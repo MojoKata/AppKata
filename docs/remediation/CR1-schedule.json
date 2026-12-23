@@ -1410,7 +1410,8 @@
     447,
     448,
     756,
-    789
+    789,
+    831
    ],
    "files": [
     "docs/requirements/R1-platform-and-architecture.md",
@@ -13109,6 +13110,17 @@
    "size": "small",
    "proof": "a timed test on release notes of 260,000 characters.",
    "note": "Filed from #781's pr-review pass 3 (P3-2, latent)."
+  },
+  {
+   "finding": 831,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_backend.py: a Trust's filter that matches nothing, and one kept unread, each give AppKata's choice with its note.",
+   "note": "Filed from the one read of #815's round 2, under the owner's stopping rule (cycle 5 of 5)."
   }
  ],
  "shared_files": [
