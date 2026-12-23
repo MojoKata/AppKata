@@ -176,6 +176,13 @@ def test_folder_permissions():
     assert w.acl_problem({**root, "rules": root["rules"] + [rule(ME, FULL)]}, ME, root=True) == "your account can change it"
     assert w.acl_problem({**root, "rules": root["rules"] + [rule(ME, FULL)]}, other, root=True) == f"another account ({ME}) can change it"
     assert w.acl_problem(app, ME, root=False) == "" and w.acl_problem(app, other, root=False) == "it belongs to another account"
+    # a grant to OWNER RIGHTS is the owner's own and names no other account: whose the folder is is asked first, as it was
+    owners = [rule(w.OWNER_RIGHTS, FULL)]
+    assert w.acl_problem({**root, "rules": root["rules"] + owners}, other, root=True) == ""
+    assert w.acl_problem({**app, "rules": app["rules"] + owners}, ME, root=False) == ""
+    assert w.acl_problem({**app, "rules": app["rules"] + owners}, other, root=False) == "it belongs to another account"
+    assert w.acl_problem({**root, "owner": ME, "rules": root["rules"] + owners}, ME, root=True) == "it belongs to your account and not to Administrators"
+    assert w.acl_problem({**root, "rules": root["rules"] + owners + [rule(ME, FULL)]}, ME, root=True) == "your account can change it"
 
 
 def test_mark_of_the_web_text():
@@ -3667,6 +3674,14 @@ SYSTEM_DRIVE = {"owner": w.TRUSTED_INSTALLER, "protected": True, "rules": [
 # a folder as Windows makes one on a data drive: it inherits Modify for every account that is signed in, on itself too
 ON_A_DATA_DRIVE = {"owner": ME, "protected": False, "rules": [rule(w.ADMINS, FULL), rule(w.SYSTEM, FULL), rule(w.AUTH_USERS, MODIFY), rule(w.USERS, RX)]}
 REPLACED_BY = "can be renamed or replaced by another account (%s)"
+# How it slipped past (the first run on Windows after #780): the table above_problem() was held to had the folders Windows makes,
+# and none that grants by OWNER RIGHTS (S-1-3-4), which is no account: its grant is the folder's own owner's. Python makes a
+# folder for its user alone so (`os.mkdir` with mode 0o700, since its fix of CVE-2024-4030), which is how pytest makes the tests'
+# folders, and what is made in one inherits the grant: on Windows every install for everyone under a test's folder was refused,
+# "can be renamed or replaced by another account (S-1-3-4)". Off Windows the folders' permissions are stand-ins, and no Windows
+# run came between #780 and its merge. The class is a SID that names no account read as one: CREATOR OWNER has its rows, and
+# OWNER RIGHTS has them now, here and in acl_problem()'s test; on Windows the folder is made, below.
+PRIVATE = {"owner": w.ADMINS, "protected": True, "rules": [rule(w.OWNER_RIGHTS, FULL), rule(w.SYSTEM, FULL), rule(w.ADMINS, FULL)]}
 
 
 @pytest.mark.parametrize("acl, problem", [
@@ -3689,14 +3704,41 @@ REPLACED_BY = "can be renamed or replaced by another account (%s)"
     ({**SYSTEM_DRIVE, "rules": SYSTEM_DRIVE["rules"] + [rule(EVERYONE, 0x80000)]}, REPLACED_BY % EVERYONE),           # take ownership
     ({**SYSTEM_DRIVE, "rules": SYSTEM_DRIVE["rules"] + [rule(w.CREATOR_OWNER, 0x10000000)]}, REPLACED_BY % w.CREATOR_OWNER),
     ({**SYSTEM_DRIVE, "rules": SYSTEM_DRIVE["rules"] + [rule(w.CREATOR_OWNER, 0x10000000, prop=2)]}, ""),
+    # a grant to OWNER RIGHTS is the folder's own owner's, whoever that is, and the owner is asked first (PRIVATE, above)
+    (PRIVATE, ""),
+    ({**PRIVATE, "owner": ME, "protected": False}, ""),
+    ({**PRIVATE, "owner": OTHER}, "belongs to another account"),
+    ({**PRIVATE, "rules": PRIVATE["rules"] + [rule(w.AUTH_USERS, MODIFY)]}, REPLACED_BY % w.AUTH_USERS),
 ], ids=["the system drive's root", "the same, inheriting", "C:\\Users", "the user's own folder", "one the script made", "a folder made on a data drive",
         "Modify only for what is made in it", "Modify denied", "another account's, on a data drive", "another account's", "Modify for one other account",
         "others may make files and folders in it", "delete subfolders and files", "delete", "change permissions", "take ownership",
-        "full control for CREATOR OWNER", "the same, for what is made in it"])
+        "full control for CREATOR OWNER", "the same, for what is made in it",
+        "full control for OWNER RIGHTS, Administrators'", "the same, the user's and inherited", "the same, another account's",
+        "the same, and Modify for every account"])
 def test_which_folder_above_the_everyone_folder_is_relied_on_and_which_is_refused(acl, problem):
     assert w.above_problem(acl, ME) == problem
     # and it is not the rule for the Everyone folder itself: the system drive's root is no folder to put everyone's apps in
     assert w.acl_problem(SYSTEM_DRIVE, ME, True) != "" and w.above_problem(_as_made_above(), OTHER) == ""
+
+
+@on_windows
+def test_a_folder_that_grants_its_owner_by_owner_rights_is_relied_on_above_the_everyone_folder(tmp_path):
+    """On Windows itself, in a session with administrator rights or without: a folder with the
+    permissions Python gives one it makes for its user alone, set here by icacls so that it is so
+    whatever Python does, and a folder made in it, which inherits them. Each is read as Windows
+    has it, and relied on above an Everyone folder: its owner is this session's user or
+    Administrators, and OWNER RIGHTS names nobody else."""
+    private = tmp_path / "private"
+    (private / "inside").mkdir(parents=True)
+    done = w.run_hidden(["icacls", str(private), "/inheritance:r", "/grant:r", f"*{w.OWNER_RIGHTS}:(OI)(CI)F", f"*{w.SYSTEM}:(OI)(CI)F",
+                         f"*{w.ADMINS}:(OI)(CI)F"])
+    assert done.returncode == 0, done.stdout + done.stderr
+    for folder, protected in ((private, True), (private / "inside", False)):
+        acl, me = w.read_acl(str(folder))
+        assert acl["protected"] is protected and acl["owner"] in (me, w.ADMINS)
+        assert sorted((r["sid"], r["rights"], r["type"]) for r in acl["rules"]) == sorted((sid, FULL, "Allow") for sid in (w.OWNER_RIGHTS, w.SYSTEM, w.ADMINS))
+        assert w.above_problem(acl, me) == "", folder
+    assert w.above_refusal(str(private / "inside" / "Programs")) == ""
 
 
 @pytest.mark.parametrize("which", ["the folder it is in", "a folder further up"])

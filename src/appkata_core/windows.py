@@ -27,6 +27,8 @@ SHIM_MARK = "@rem made by AppKata"
 ADMINS, SYSTEM, USERS, AUTH_USERS, CREATOR_OWNER, TRUSTED_INSTALLER = (
     "S-1-5-32-544", "S-1-5-18", "S-1-5-32-545", "S-1-5-11", "S-1-3-0",
     "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
+# OWNER RIGHTS is no account: a grant that names it is the folder's own owner's, whoever that is (acl_problem, above_problem)
+OWNER_RIGHTS = "S-1-3-4"
 
 
 # ---------------------------------------------------------------- folders (R15.4)
@@ -1001,7 +1003,11 @@ def acl_problem(acl: dict, me: str, root: bool) -> str:
     own: Administrators (or Windows itself) own it, only they may change it, Users may only create
     folders in it, and CREATOR OWNER has what it is given for subfolders. One that you own is not
     protected either: its owner may set its permissions, so no other account could trust it, and
-    each of them was refused there for good (CR1, #343)."""
+    each of them was refused there for good (CR1, #343).
+
+    A grant to OWNER RIGHTS (S-1-3-4) is the owner's own, and the owner is asked first: it names
+    no other account. It was read as one, "another account (S-1-3-4)" (above_problem has how it
+    was found)."""
     trusted = {ADMINS, SYSTEM, TRUSTED_INSTALLER}
     owner = acl.get("owner")
     if root and owner == me and me not in trusted:
@@ -1010,6 +1016,7 @@ def acl_problem(acl: dict, me: str, root: bool) -> str:
         return "it belongs to another account"
     if not root:
         trusted = trusted | {me}
+    trusted = trusted | {OWNER_RIGHTS}       # the owner's, who is one of them by now
     if not acl.get("protected"):
         return "it inherits permissions that let other accounts change it"
     for r in acl.get("rules", []):
@@ -1369,10 +1376,18 @@ def above_problem(acl: dict, me: str) -> str:
     the system drive. What they may not is put another folder in its place, or in the place of
     one inside it: so it belongs to you, Administrators or Windows itself, and nobody else may
     rename it, delete it, delete what is in it, set its permissions or take it over. A grant that
-    is only for what is made in it later (inherit-only) says nothing of the folder itself."""
+    is only for what is made in it later (inherit-only) says nothing of the folder itself.
+
+    A grant to OWNER RIGHTS (S-1-3-4) is the folder's own owner's, and names no other account:
+    the owner is one of those four by then. It was read as another account, so every folder under
+    one that grants its owner so was refused, "can be renamed or replaced by another account
+    (S-1-3-4)": a folder Python makes for its user alone has that grant (`os.mkdir` with mode
+    0o700, since its fix of CVE-2024-4030), and what is made in it inherits it. Found by the
+    first run on Windows after #780, where the tests' own folders are such."""
     trusted = {me, ADMINS, SYSTEM, TRUSTED_INSTALLER}
     if acl.get("owner") not in trusted:
         return "belongs to another account"
+    trusted.add(OWNER_RIGHTS)               # the owner's, who is one of them
     for r in acl.get("rules", []):
         if r.get("type") != "Allow" or r.get("sid") in trusted or r.get("prop", 0) & 2:
             continue
