@@ -308,9 +308,10 @@ routes can be an `OSError` and whose failing answers keep their headers (`fake_h
 
 1. #418 has two commits. Reading 047c484's YAML reader again after #179, I found manifests it
     read differently from YAML, seven of them to "Matches the project" for a Flatpak built from a
-    fork (475b4f8's message lists the seven, and says "six": its count is wrong). With no amending allowed, the correction is a commit of
-    its own. The reader now refuses what it knows it can't read, but it is no YAML parser, and I
-    can't show there is no seventh. Two things I know it doesn't settle: a key written twice
+    fork (475b4f8's message lists the seven, and says "six": its count is wrong). With no
+    amending allowed, the correction is a commit of its own. The reader now refuses what it knows
+    it can't read, but it is no YAML parser, and I can't show there is no eighth. Two things I
+    know it doesn't settle: a key written twice
     (the reader takes the last; whether flatpak-builder does was not checked), and a real,
     unused source in the app's own module, which matches by the requirement's own wording, as
     the finding says.
