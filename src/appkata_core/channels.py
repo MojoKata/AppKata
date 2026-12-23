@@ -297,6 +297,7 @@ def _judge(url: str, addresses: list[str], counts=None) -> tuple[int | None, lis
 
 _HEX = re.compile(r"[0-9a-f]+", re.I)
 _PACKED = re.compile(r"\.(?:tar(?:\.\w+)?|tgz|tbz2?|txz|zip|patch|diff)$", re.I)
+_A_COMMITS_FILE = re.compile(r"([0-9a-f]{7,64})\.[\w.+-]+", re.I)      # `<commit>.<any extension>`: seven digits are a commit to a forge
 
 
 def _names(src: dict, rest: list[str]) -> str | None:
@@ -313,7 +314,10 @@ def _names(src: dict, rest: list[str]) -> str | None:
 
     An archive or a file names what its path does. A forge serves `archive/<commit>` for a
     commit that is on none of the project's branches (GitHub: any commit of a fork), and
-    `archive/pull/7/head` and `archive/refs/pull/7/head` for a pull request's."""
+    `archive/pull/7/head` and `archive/refs/pull/7/head` for a pull request's. A part of the
+    path is a commit when it is all hex digits once the ending of an archive or a patch is taken
+    off, and also when it starts with seven or more of them before a dot, whatever follows: the
+    endings a forge serves aren't this reader's to list (Forgejo's `<commit>.bundle`)."""
     name, commit = src.get("branch") or src.get("tag") or "", src.get("commit") or ""
     if not name or _HEX.fullmatch(name):
         by_keys = commit or name
@@ -321,7 +325,7 @@ def _names(src: dict, rest: list[str]) -> str | None:
         short = name.removeprefix("refs/")
         by_keys = "" if "/" not in short or short.startswith(("heads/", "tags/")) else None
     rest = rest[1:] if rest[:1] == ["-"] else rest               # GitLab's `/-/archive/...`
-    stems = [_PACKED.sub("", part) for part in rest]
+    stems = [m.group(1) if (m := _A_COMMITS_FILE.fullmatch(part)) else _PACKED.sub("", part) for part in rest]
     if not rest or rest[0] == "releases":
         by_path = ""
     elif rest[1:2] == ["refs"]:

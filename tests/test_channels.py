@@ -968,7 +968,11 @@ WHAT_A_SOURCE_NAMES = {
         (_its("file", f"{VICTIM}/raw/{A_PULL_REQUESTS}/refs/heads/app.tar.gz"), "unchecked", "", True),
     "an archive of a fork's commit that says it is a git source of a tag":
         (_its("archive", f"{VICTIM}/archive/{A_PULL_REQUESTS}.tar.gz", tag="v2"), "unchecked", "", True),
+    "an archive of a fork's commit under an ending the reader has no list of, Forgejo's bundle":
+        (_its("file", f"{VICTIM}/archive/{A_PULL_REQUESTS}.bundle"), "unchecked", "", True),
+    "an archive of a version that is digits and dots": (_its("archive", VICTIM + "/archive/1.2.3.tar.gz"), "matches", "", False),
     # a commit not given whole, which a forge reads its own way: nothing to ask
+    "an archive of a commit's first digits under such an ending": (_its("file", f"{VICTIM}/archive/{A_PULL_REQUESTS[:12]}.tar.zst.sig"), "unchecked", "", False),
     "git, a commit's first digits": (_its("git", commit=A_PULL_REQUESTS[:20]), "unchecked", "", False),
     "git, a tag that is the first digits of a pull request's commit": (_its("git", tag=A_PULL_REQUESTS[:10]), "unchecked", "", False),
     "an archive of a commit's first digits": (_its("archive", f"{VICTIM}/archive/{A_PULL_REQUESTS[:7]}.tar.gz"), "unchecked", "", False),
