@@ -1328,8 +1328,9 @@ def _secure_target(portable: "Portable", target: str, prev: dict) -> None:
     refused for the last one's folder.
 
     The Programs folder itself is Administrators', so that every account may install into it: it
-    is made, or set right, with administrator rights, before anything is placed (CR1, #343).
-    Declining that prompt cancels the install (R15.2)."""
+    is made with administrator rights, before anything is placed (CR1, #343), and declining that
+    prompt cancels the install (R15.2). One that is already there is used as it is or refused,
+    never changed (CR1, #793)."""
     if OS != "windows" or portable.scope != "everyone":
         return
     from . import windows

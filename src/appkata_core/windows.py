@@ -1041,7 +1041,7 @@ def read_acl(path: str) -> tuple[dict, str]:
 
 def protect(path: str, me: str) -> None:
     """Set the permissions of R15.4.3's item 2 on an app's folder, which the user owns. (The
-    Programs folder is Administrators', and is made and set right by everyone_folder_script.)"""
+    Programs folder is Administrators', and is made by everyone_folder_script.)"""
     grants = [f"*{me}:(OI)(CI)F", f"*{ADMINS}:(OI)(CI)F", f"*{SYSTEM}:(OI)(CI)F", f"*{USERS}:(OI)(CI)RX"]
     p = run_hidden(["icacls", path, "/inheritance:r", "/grant:r", *grants])
     if p.returncode:
@@ -1107,21 +1107,32 @@ def drive_problem(path: str) -> str:
     return ""
 
 
-# The Programs folder for everyone's apps is made, and set right, with administrator rights
-# (R15.4.3; CR1, #343). AppKata made it itself, without them, so it belonged to the account that
-# happened to install for everyone first: a folder whose owner may set its permissions, which every
-# other account's AppKata rightly refused, so only that one account could ever install for
-# everyone. Now it is Administrators', by a script run as R15.7.5's and R15.5's are
-# (run_script_elevated: Windows' own PowerShell by its full path, .NET alone, its values as
-# base64), and the same folder passes the check for every account.
+# The Programs folder for everyone's apps is made with administrator rights (R15.4.3; CR1, #343).
+# AppKata made it itself, without them, so it belonged to the account that happened to install
+# for everyone first: a folder whose owner may set its permissions, which every other account's
+# AppKata rightly refused, so only that one account could ever install for everyone. Now it is
+# Administrators', by a script run as R15.7.5's and R15.5's are (run_script_elevated: Windows'
+# own PowerShell by its full path, .NET alone, its values as base64), and the same folder passes
+# the check for every account.
 #
-# The script is handed a path of the user's choosing (the folder is a setting), so it holds the
-# folder to what AppKata found before it asked: it is on a disk fixed in this computer (_FIXED,
-# above), which the script asks before it opens anything; one that is there is no link, and is
-# the user's or Administrators' already; anyone else's is left as it is, and AppKata then refuses it. The
-# folders above it that aren't there are made first, for Administrators and SYSTEM to change and
-# Users to read: made with the folder's own permissions, each would let every account make
-# folders in it.
+# The script only makes the folder: it changes none that is already there (CR1, #793, the
+# owner's decision). It did: a folder that was there, and the user's or Administrators', was
+# given to Administrators with item 1's permissions. But the script is handed a path of the
+# user's choosing (the folder is a setting, in AppKata's own data, which any program of the
+# user's can write): set to a folder some installer made, Administrators' as many under
+# `C:\Program Files` are, the next install for everyone showed the prompt the user expected and
+# the script then let Users make folders in that one. A refusal can't be turned against another
+# folder, so one that is there and isn't as the script makes it is refused by secure_folder, as
+# an app's folder is (#338, #339), with no prompt, and the script fails at one: the call that
+# makes the folder makes a new one or nothing. With the branch went what it trusted and how it
+# went: the user's SID, told to it by the user's own PowerShell, as an owner it may take a
+# folder from, and the folder read and then set by its path, in separate opens, so that a link
+# put at the path in between had the folder it leads to set (#780's review, P1-1, P1-2, K1-2).
+#
+# What the script is told is held to a disk fixed in this computer (_FIXED, above), which it
+# asks before it opens anything. The folders above the folder that aren't there are made first,
+# for Administrators and SYSTEM to change and Users to read: made with the folder's own
+# permissions, each would let every account make folders in it.
 #
 # It goes to the folder as it asks, and never by the path: from the drive's root down it opens
 # each folder above by that folder's own name, inside the folder before it, which it keeps open
@@ -1139,16 +1150,15 @@ def drive_problem(path: str) -> str:
 # script. It looked for the missing folders by their paths and then made each by its path, in
 # statements of their own, and `CreateDirectory` makes nothing for a path that is there and goes
 # on through it: a folder above made a junction between the two had the Everyone folder made in
-# the junction's target, with "create folders" for every account (#780's review, B1-C1).
-#
-# The folder itself, when it is there, is read and set by its path as before, now under folders
-# that are held open; whether that step stays is the owner's question (#793).
+# the junction's target, with "create folders" for every account (#780's review, B1-C1). The
+# Everyone folder itself is the last folder made so, and the script's one use of its whole path
+# is the question about the drive.
 EVERYONE_SDDL = "O:BAG:BAD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICIIO;FA;;;CO)(A;OICI;0x1200a9;;;BU)(A;;0x4;;;BU)"     # R15.4.3's item 1
 ABOVE_SDDL = "O:BAG:BAD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;BU)"
 _EVERYONE_FOLDER = r"""$ErrorActionPreference = 'Stop'
 function V([string]$b) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) }
 @FIXED@
-$folder = V '@FOLDER@'; $me = V '@ME@'
+$folder = V '@FOLDER@'
 $code = 1
 try {
     if (-not (Fixed $folder)) { throw 'no fixed drive' }
@@ -1217,15 +1227,7 @@ try {
         if (-not $next) { $next = Opened ($in.DangerousGetHandle()) ($names[$i]) 3 $above }
         $in = $next
     }
-    $at = [IO.DirectoryInfo]::new($folder)
-    if ($at.Exists) {
-        if (([int]$at.Attributes -band 0x400) -ne 0) { throw 'a link' }
-        $whose = $at.GetAccessControl([Security.AccessControl.AccessControlSections]::Owner).GetOwner([Security.Principal.SecurityIdentifier]).Value
-        if ($whose -ne '@ADMINS@' -and (-not $me -or $whose -ne $me)) { throw 'owner' }
-        $at.SetAccessControl($own)
-    } else {
-        [void](Opened ($in.DangerousGetHandle()) ($names[-1]) 3 $own)
-    }
+    [void](Opened ($in.DangerousGetHandle()) ($names[-1]) 3 $own)
     $code = 0
 } catch { }
 exit $code
@@ -1236,26 +1238,30 @@ class Declined(Exception):
     """The user declined Windows' prompt for administrator rights (R15.2): the action is cancelled."""
 
 
-def everyone_folder_script(path: str, me: str = "") -> str:
+def everyone_folder_script(path: str) -> str:
     """The script that runs with administrator rights for the Programs folder for everyone's apps
-    (R15.4.3): it makes `path`, or gives one that is `me`'s or Administrators' to Administrators,
-    with item 1's permissions. Exits with 0 when done."""
-    values = {"FOLDER": _b64(os.path.abspath(path)), "ME": _b64(me), "SDDL": EVERYONE_SDDL, "ABOVE": ABOVE_SDDL, "ADMINS": ADMINS, "FIXED": _FIXED}
+    (R15.4.3): it makes `path`, Administrators', with item 1's permissions, and the folders above
+    it that aren't there. It changes no folder that is there, `path` least of all: with anything
+    at that name it makes nothing. Exits with 0 when the folder was made."""
+    values = {"FOLDER": _b64(os.path.abspath(path)), "SDDL": EVERYONE_SDDL, "ABOVE": ABOVE_SDDL, "FIXED": _FIXED}
     return re.sub(r"@([A-Z_]+)@", lambda m: values[m.group(1)], _EVERYONE_FOLDER)
 
 
-def make_everyone_folder(path: str, me: str = "") -> None:
-    """Have Windows (UAC) make the Programs folder for everyone's apps, or set right one that is
-    `me`'s or Administrators'. Declined when the prompt is; an OSError when the script couldn't."""
-    code = run_script_elevated(everyone_folder_script(path, me))
+def make_everyone_folder(path: str) -> None:
+    """Have Windows (UAC) make the Programs folder for everyone's apps, which isn't there.
+    Declined when the prompt is; an OSError when the script couldn't, as when something is at
+    `path` by the time it runs."""
+    code = run_script_elevated(everyone_folder_script(path))
     if code == 1223:
         raise Declined()
     if code:
-        raise OSError(f"couldn't make or set right {path}, the folder for everyone's apps, with administrator rights")
+        raise OSError(f"couldn't make {path}, the folder for everyone's apps, with administrator rights")
 
 
 # what the refusal of a loosened app folder goes on to say (R15.4.3)
 NOT_SET_RIGHT = "setting it right would keep whatever was put in it meanwhile, so uninstall the app and install it again"
+# and that of a Programs folder for everyone's apps that is there and isn't as AppKata makes one (R15.4.3; CR1, #793)
+NEVER_CHANGED = "AppKata changes no folder that is already there, so remove it, or choose another folder for everyone's apps in Settings"
 
 
 def link_problem(path: str) -> str:
@@ -1374,13 +1380,17 @@ def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
     (:func:`already_there`).
 
     No folder above the Programs folder is one that another account can rename or put another
-    in the place of (:func:`above_refusal`): asked with the Programs folder, before it is read,
-    made or set right. The app's folder is in the Programs folder, so its call asks nothing above.
+    in the place of (:func:`above_refusal`): asked with the Programs folder, before it is read
+    or made. The app's folder is in the Programs folder, so its call asks nothing above.
 
-    The Programs folder is Administrators' (acl_problem): one that isn't there is made, and one
-    that the user owns, or that Administrators own with permissions that were loosened, is set
-    right, by the script that runs with administrator rights (make_everyone_folder), never from
-    here. Anyone else's is refused. Declined when the user declines that script's prompt.
+    The Programs folder is Administrators' (acl_problem): one that isn't there is made, by the
+    script that runs with administrator rights (make_everyone_folder), never from here. Declined
+    when the user declines that script's prompt. One that is there is used as it is or refused,
+    and never changed, by AppKata or by that script, which isn't asked: the user's own, another
+    account's, or Administrators' with permissions that were loosened, each is refused with what
+    is wrong with it and what to do (NEVER_CHANGED). The folder is a setting, and a step with
+    administrator rights that set right whatever folder the setting named gave an Administrators'
+    folder of the setting's choosing to every account to make folders in (CR1, #793).
 
     An app's folder is protected once, when it is made here, and only checked after
     that: one found loosened is refused, whoever owns it, and never set right. Setting it right
@@ -1397,16 +1407,13 @@ def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
     if root:
         if why := above_refusal(path):
             raise refuse(why)
-        acl, me = read_acl(path) if os.path.isdir(path) else (None, "")
-        problem = acl_problem(acl, me, True) if acl else ""
-        if acl is None or (problem and acl.get("owner") in (me, ADMINS)):
-            make_everyone_folder(path, me)
+        if not os.path.isdir(path):
+            make_everyone_folder(path)
             if why := link_problem(path):   # once it is there: where its path ends
                 raise refuse(why)
-            acl, me = read_acl(path)
-            problem = acl_problem(acl, me, True)
-        if problem:
-            raise refuse(problem)
+        acl, me = read_acl(path)
+        if problem := acl_problem(acl, me, True):
+            raise refuse(f"{problem}; {NEVER_CHANGED}")
         return
     try:
         os.mkdir(path)

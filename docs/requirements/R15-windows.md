@@ -31,7 +31,7 @@ R15.4.2. What each means:
 
 | | Just me | Everyone |
 |---|---|---|
-| Portable apps | `%LOCALAPPDATA%\Programs\<app>\` | `C:\Programs\<app>\` (R15.4.3); UAC when `C:\Programs` is made or set right |
+| Portable apps | `%LOCALAPPDATA%\Programs\<app>\` | `C:\Programs\<app>\` (R15.4.3); UAC when `C:\Programs` is made |
 | Start-menu shortcut | The user's Start menu | The all-users Start menu; UAC at install and uninstall, and when a version's program has another file name (R15.5) |
 | Installers | The per-user arguments (R15.7.2) | The per-machine arguments, elevated |
 | `.msix` | Always | Not offered |
@@ -90,13 +90,17 @@ everyone, by any account, find the folder as it should be and have no prompt for
      it, the error says so: that account may have installed an app of the same name for
      everyone. A first install that fails or is cancelled removes the app folder it made.
    - Then both folders' owner and permissions are checked. A folder owned by another account
-     is refused. `C:\Programs` that the user owns, or that Administrators own with permissions
-     that were loosened, is set right by the script of item 1, which makes it Administrators'
-     with item 1's permissions; the script changes no folder that is a link or that anyone else
-     owns. An app folder is given its permissions once, when it is made:
-     one whose permissions were loosened is refused, whoever owns it, because setting it right
-     would keep whatever another account put in it meanwhile. The error says to uninstall the
-     app and install it again, which removes the folder and makes a new one.
+     is refused. The script of item 1 only makes `C:\Programs`: it changes no folder that is
+     already there, and with anything at that name it makes nothing. So a `C:\Programs` that is
+     there and isn't as item 1 makes it (the user's own, or Administrators' with permissions
+     that were loosened) is refused too, with no UAC prompt, and never set right. `C:\Programs`
+     is a setting: a script that set right whatever folder the setting names would give every
+     account "create folders" in an Administrators' folder of the setting's choosing, by the
+     user's own UAC prompt. The error says to remove the folder, or to choose another folder
+     for everyone's apps in Settings (R11.1.4). An app folder is given its permissions once,
+     when it is made: one whose permissions were loosened is refused, whoever owns it, because
+     setting it right would keep whatever another account put in it meanwhile. The error says
+     to uninstall the app and install it again, which removes the folder and makes a new one.
 
 R15.4.4. Another user's AppKata sees an app installed for everyone as **Installed outside
 AppKata** (R4.5), through its all-users Start-menu shortcut.
