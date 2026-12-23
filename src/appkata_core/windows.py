@@ -675,28 +675,58 @@ def remove_link(path: str) -> None:
 # Uninstall delete that file with administrator rights, behind the prompt the user expects for a
 # shortcut (CR1, #784). A name with anything of a path in it (a separator, a drive's colon), or
 # that is no `.lnk`, is refused by the script itself, whatever AppKata checked before it asked.
+#
+# That left the shortcuts that are in that folder: other programs' own, under names AppKata could
+# give one. A record that named one of those had Uninstall delete it with administrator rights,
+# and an app of that name had its install write over it (what was left of #784). So a shortcut
+# that is already at the name is deleted, to be made again or for good, only when it is the
+# app's: it starts a program in the app's folder, which the script is told, and that folder is in
+# a folder for everyone's apps (R15.4.3) by what the script reads of it itself, since the folder
+# it is told comes from the same record. Such a folder is Administrators' or Windows' own, has
+# permissions of its own, and lets Users make folders in it, by a grant for that folder alone:
+# no program of the user's can make one, and the folders other programs are installed into
+# (Program Files, the root of a drive) aren't one. Which program the shortcut starts is read from
+# the shortcut and compared as text; the only folder opened for this is one above that program.
+NOT_OURS = 0x4B410003           # its exit code when a shortcut that isn't the app's is at the name: left as it is
 _ALL_USERS = r"""$ErrorActionPreference = 'Stop'
 function V([string]$b) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) }
-$name = V '@NAME@'; $target = V '@TARGET@'; $desc = V '@DESC@'
+$name = V '@NAME@'; $target = V '@TARGET@'; $desc = V '@DESC@'; $in = V '@IN@'
 $code = 1
 try {
     if (($name.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0) -or (-not $name.EndsWith('.lnk', [StringComparison]::Ordinal)) -or ($name.Length -lt 5)) { throw 'no name' }
     $menu = [Environment]::GetFolderPath('CommonPrograms')
     if (-not $menu) { throw 'no menu' }
     $dest = [IO.Path]::Combine($menu, $name)
+    $shell = [Activator]::CreateInstance([Type]::GetTypeFromProgID('WScript.Shell', $true))
+    if ([IO.File]::Exists($dest)) {
+        $code = @NOT_OURS@
+        $starts = [string]$shell.CreateShortcut($dest).TargetPath
+        if ((-not $starts) -or (-not $in)) { throw 'not the apps' }
+        $app = [IO.DirectoryInfo]::new([IO.Path]::GetFullPath($in))
+        $top = $app.Parent
+        if ((-not $top) -or (-not $top.Parent)) { throw 'no folder for everyone' }
+        if (-not [IO.Path]::GetFullPath($starts).StartsWith($app.FullName.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'not the apps' }
+        if ((-not $top.Exists) -or (([int]$top.Attributes -band 0x400) -ne 0)) { throw 'no folder for everyone' }
+        $sid = [Security.Principal.SecurityIdentifier]
+        $sec = $top.GetAccessControl([Security.AccessControl.AccessControlSections]'Access, Owner')
+        if (@('@ADMINS@', '@SYSTEM@', '@INSTALLER@') -notcontains $sec.GetOwner($sid).Value) { throw 'no folder for everyone' }
+        $may = $false
+        foreach ($r in $sec.GetAccessRules($true, $false, $sid)) {
+            if (($r.IdentityReference.Value -eq '@USERS@') -and ([int]$r.AccessControlType -eq 0) -and ([int]$r.InheritanceFlags -eq 0) -and (([int]$r.FileSystemRights -band 4) -ne 0)) { $may = $true }
+        }
+        if ((-not $sec.AreAccessRulesProtected) -or (-not $may)) { throw 'no folder for everyone' }
+        $code = 1
+        [IO.File]::SetAttributes($dest, [IO.FileAttributes]::Normal)
+        [IO.File]::Delete($dest)
+    }
     if ($target) {
         [void][IO.Directory]::CreateDirectory($menu)
-        if ([IO.File]::Exists($dest)) { [IO.File]::Delete($dest) }
-        $shell = [Activator]::CreateInstance([Type]::GetTypeFromProgID('WScript.Shell', $true))
         $s = $shell.CreateShortcut($dest)
         $s.TargetPath = $target
         $s.WorkingDirectory = [IO.Path]::GetDirectoryName($target)
         $s.IconLocation = $target + ',0'
         $s.Description = $desc
         $s.Save()
-    } elseif ([IO.File]::Exists($dest)) {
-        [IO.File]::SetAttributes($dest, [IO.FileAttributes]::Normal)
-        [IO.File]::Delete($dest)
     }
     $code = 0
 } catch { }
@@ -704,11 +734,15 @@ exit $code
 """
 
 
-def all_users_script(name: str, target: str = "", description: str = "") -> str:
+def all_users_script(name: str, target: str = "", description: str = "", folder: str = "") -> str:
     """The script that runs with administrator rights for the all-users Start menu: it makes the
     shortcut named `name` (with its `.lnk`) there, to the program `target`, or with no `target`
-    deletes the shortcut of that name. It is told no folder. Exits with 0 when done."""
-    values = {"NAME": _b64(name), "TARGET": _b64(target), "DESC": _b64(description)}
+    deletes the shortcut of that name. It is told no folder to do that in. `folder` is the app's
+    own folder: a shortcut already at the name is deleted, to be made again or for good, only
+    when it starts a program in that folder, and the folder is in a folder for everyone's apps.
+    Exits with 0 when done, and with NOT_OURS when it left a shortcut that isn't the app's."""
+    values = {"NAME": _b64(name), "TARGET": _b64(target), "DESC": _b64(description), "IN": _b64(os.path.abspath(folder) if folder else ""),
+              "NOT_OURS": str(NOT_OURS), "ADMINS": ADMINS, "SYSTEM": SYSTEM, "INSTALLER": TRUSTED_INSTALLER, "USERS": USERS}
     return re.sub(r"@([A-Z_]+)@", lambda m: values[m.group(1)], _ALL_USERS)
 
 
@@ -723,21 +757,25 @@ def all_users_name(lnk: str) -> str:
     return name if os.path.normcase(os.path.abspath(folder)) == os.path.normcase(os.path.abspath(start_menu("everyone"))) else ""
 
 
-def make_shortcut(lnk: str, target: str, elevate: bool = False, description: str = "") -> None:
+def make_shortcut(lnk: str, target: str, elevate: bool = False, description: str = "", folder: str = "") -> None:
     """A Start-menu .lnk with the program's own icon and folder (R15.5), in the place of whatever
     is at `lnk`: the caller asks first whose that is (shortcut_is_for). For the all-users Start
     menu it's made by the script that runs with administrator rights (all_users_script), which is
-    told its name alone, and no file is made for it here. `lnk` is then in that Start menu, under
-    a name shortcut_name() gives for everyone (all_users_name): a ValueError for any other,
-    before Windows is asked. Declined when the user declines that script's prompt, an OSError
-    when the script couldn't."""
+    told its name and no folder to make it in, and no file is made for it here. `lnk` is then in
+    that Start menu, under a name shortcut_name() gives for everyone (all_users_name): a
+    ValueError for any other, before Windows is asked. `folder` is the app's own folder, by
+    which that script tells a shortcut of the app's, which it replaces, from any other at the
+    name, which it leaves. Declined when the user declines that script's prompt, an OSError when
+    the script couldn't, or left another's shortcut."""
     if elevate:
         name = all_users_name(lnk)
         if not name:
             raise ValueError(f"not a shortcut in the all-users Start menu: {lnk!r}")
-        code = run_script_elevated(all_users_script(name, target, description[:250]))
+        code = run_script_elevated(all_users_script(name, target, description[:250], folder))
         if code == 1223:        # declined: no failure to report, the action is cancelled (R15.2; CR1, #347)
             raise Declined()
+        if code == NOT_OURS:
+            raise OSError(code, "a shortcut of that name that isn't this app's is in the all-users Start menu; not replacing it")
         if code:
             raise OSError(code, "couldn't add the shortcut to the all-users Start menu")
         return
@@ -756,7 +794,9 @@ def remove_shortcut(lnk: str, elevate: bool = False, folder: str = "") -> int:
 
     `folder` is the folder of the app the shortcut was made for: one that starts no program in
     it is another's by now (another app of that name, the user's own), and is left, with a line
-    in the log (shortcut_is_for; CR1, #320).
+    in the log (shortcut_is_for; CR1, #320). The script with administrator rights is told that
+    folder and asks the same itself, and of the folder too, which comes from the same record:
+    what it leaves (NOT_OURS) is left, with a line in the log, and nothing more is to remove.
 
     Returns 0 when nothing is left to remove, and otherwise the exit code of the step with
     administrator rights: 1223 when the user declined its prompt, another when the script
@@ -775,7 +815,12 @@ def remove_shortcut(lnk: str, elevate: bool = False, folder: str = "") -> int:
     if not elevate:
         os.remove(lnk)
         return 0
-    return run_script_elevated(all_users_script(name))
+    code = run_script_elevated(all_users_script(name, folder=folder))
+    if code == NOT_OURS:
+        log.warning("%s wasn't removed: by what the step with administrator rights found, it starts no program of an app for everyone in %s",
+                    lnk, folder or "any folder")
+        return 0
+    return code
 
 
 _TARGETS = ("$sh = New-Object -ComObject WScript.Shell; $out = @{}; "

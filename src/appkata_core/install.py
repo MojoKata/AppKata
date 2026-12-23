@@ -1214,7 +1214,7 @@ def _activate_windows(rec: dict, app: dict, portable: "Portable", target: str) -
         old = next((x for x in rec.get("shortcuts", []) if x["path"] == lnk), None)
         if not old or old.get("target") != run or not os.path.exists(lnk):
             try:
-                windows.make_shortcut(lnk, run, elevate=elevated, description=app.get("summary", ""))
+                windows.make_shortcut(lnk, run, elevate=elevated, description=app.get("summary", ""), folder=target)
             except windows.Declined:        # the prompt for the all-users Start menu, declined: a cancel, and no
                 raise Cancelled() from None     # failure (R15.2; CR1, #347); what was placed is taken back (_undo_portable)
             except OSError as e:

@@ -450,7 +450,7 @@ def windows_road(winenv, monkeypatch):
     from appkata_core import install
     road = {"made": [], "refuse": None}
 
-    def make_shortcut(lnk, target, elevate=False, description=""):
+    def make_shortcut(lnk, target, elevate=False, description="", folder=""):
         if road["refuse"]:
             error, road["refuse"] = road["refuse"], None
             raise error
@@ -1227,11 +1227,16 @@ def everyone_road(winenv, monkeypatch):
     a file where it is told to, the folders' permissions are taken as right, and what is started with
     administrator rights is kept in `elevated` and answered with `code` after doing what its
     script's values say: a shortcut of the name it is told made in the all-users Start menu, or
-    deleted from it. The
+    deleted from it. One that is already at the name is deleted, to be made again or for good,
+    only when it is the app's, as the script holds it: it starts a program in the folder the
+    script is told, and the folder that one is in is a folder for everyone's apps, which
+    `for_everyone` answers: here any folder that is there and no link, and by its owner and
+    permissions on the `folders` road below. Any other is left, and the answer is NOT_OURS. The
     script for the Everyone folder (R15.4.3) is answered by `folder_step`, which `folders` below
     fills in. `code` is one exit code for every step, or one for each: {"folder": 5, "shortcut": 0}."""
     from appkata_core import install
-    road = {"elevated": [], "started": [], "powershell": [], "code": 0, "folder_step": lambda v: 0}
+    road = {"elevated": [], "started": [], "powershell": [], "code": 0, "folder_step": lambda v: 0,
+            "for_everyone": lambda top: os.path.isdir(top) and not os.path.islink(top) and not w.is_junction(top)}
 
     def powershell(script, env=None, timeout=120):
         if "AK_WHERE" in (env or {}):                           # which program a shortcut starts: read, and nothing made
@@ -1260,12 +1265,19 @@ def everyone_road(winenv, monkeypatch):
         if os.path.basename(v["name"]) != v["name"] or ":" in v["name"] or not v["name"].endswith(".lnk"):
             return 1                                            # a name with a path in it, or no .lnk: refused by the script itself
         dest = os.path.join(w.start_menu("everyone"), v["name"])       # the script asks Windows where that is, as AppKata does
+        if os.path.exists(dest):
+            with open(dest, encoding="utf-8") as f:
+                starts = f.read()
+            app = v["in"].rstrip(os.sep)
+            if not app or not starts.startswith(app + os.sep) or os.path.dirname(os.path.dirname(app)) == os.path.dirname(app):
+                return w.NOT_OURS                               # it starts no program in the app's folder
+            if not road["for_everyone"](os.path.dirname(app)):
+                return w.NOT_OURS                               # or that folder is in no folder for everyone's apps
+            os.remove(dest)
         if v.get("target"):
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             with open(dest, "w", encoding="utf-8") as f:
                 f.write(v["target"])
-        elif os.path.exists(dest):
-            os.remove(dest)
         return 0
 
     def make_junction(target, link):
@@ -1350,12 +1362,15 @@ def test_the_elevated_step_adds_and_deletes_only_a_shortcut_named_by_the_few_cha
         w.make_shortcut(os.path.join(menu, name), str(tmp_path / "tool.exe"), elevate=True)        # no .lnk at all
     assert everyone_road["elevated"] == [] and not everyone_road["powershell"] and os.listdir(menu) == [name + ".lnk"]
     good = os.path.join(menu, w.shortcut_name(name, "everyone") + ".lnk")          # the name AppKata gives it: added, and deleted
-    w.make_shortcut(good, str(tmp_path / "tool.exe"), elevate=True)
+    app = tmp_path / "Programs" / "tool"
+    app.mkdir(parents=True)
+    w.make_shortcut(good, str(app / "tool.exe"), elevate=True, folder=str(app))
     assert os.path.exists(good)
-    w.remove_shortcut(good, elevate=True)
+    assert w.remove_shortcut(good, elevate=True, folder=str(app)) == 0
     added, removed = everyone_road["elevated"]
     assert _held(added)["name"] == os.path.basename(good) == _held(removed)["name"] and os.listdir(menu) == [name + ".lnk"]
-    w.remove_shortcut(good, elevate=True)                        # none there: Windows isn't asked
+    assert _held(added)["in"] == str(app) == _held(removed)["in"]
+    w.remove_shortcut(good, elevate=True, folder=str(app))       # none there: Windows isn't asked
     assert len(everyone_road["elevated"]) == 2
 
 
@@ -1380,9 +1395,10 @@ def test_an_edited_record_has_nothing_deleted_with_administrator_rights_outside_
     from appkata_core import install
     caplog.set_level(logging.WARNING, logger="appkata.windows")
     said = re.sub(r"\s+", " ", reqdocs.item("R15.5"))
-    assert ("The script is told that file name and no folder: it asks Windows itself where the all-users Start menu is, as AppKata does, and "
-            "refuses a name with a path in it. So it makes or deletes a shortcut in that folder and nowhere else, whatever an install's record "
-            "says, and AppKata asks it to delete only a shortcut that is directly in that folder under a name AppKata gives one.") in said
+    assert ("The script is told that file name and no folder to make or delete it in: it asks Windows itself where the all-users Start menu is, "
+            "as AppKata does, and refuses a name with a path in it. So it makes or deletes a shortcut in that folder and nowhere else, whatever "
+            "an install's record says, and AppKata asks it to delete only a shortcut that is directly in that folder under a name AppKata "
+            "gives one.") in said
     root, base = server
     a = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
     p = install.Portable(folder_everyone=str(tmp_path / "Programs"), scope="everyone", app_menu=True, command_dir="")
@@ -1391,7 +1407,8 @@ def test_an_edited_record_has_nothing_deleted_with_administrator_rights_outside_
     lnk = os.path.join(menu, "Tool.lnk")
     (added,) = everyone_road["elevated"]
     v = _held(added)
-    assert {k: v[k] for k in v if k not in ("script", "text")} == {"name": "Tool.lnk", "target": rec["exec"], "desc": APP["summary"]}
+    assert {k: v[k] for k in v if k not in ("script", "text")} == {"name": "Tool.lnk", "target": rec["exec"], "desc": APP["summary"],
+                                                                   "in": rec["target"]}
     assert rec["shortcuts"] == [{"path": lnk, "elevated": True, "target": rec["exec"]}] and os.path.exists(lnk)
     victim = {"a file of Windows' own": tmp_path / "Windows" / "System32" / "drivers" / "etc" / "hosts",
               "a shortcut in another folder": tmp_path / "Desktop" / "Tool.lnk",
@@ -1415,7 +1432,104 @@ def test_an_edited_record_has_nothing_deleted_with_administrator_rights_outside_
         "if (($name.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0) -or (-not $name.EndsWith('.lnk', [StringComparison]::Ordinal)) -or "
         "($name.Length -lt 5)) { throw 'no name' }", "$menu = [Environment]::GetFolderPath('CommonPrograms')", "$dest = [IO.Path]::Combine($menu, $name)",
         "[IO.File]::Delete($dest)")]
-    assert steps == sorted(steps) and script.count("$dest = ") == 1 and script.count("V '") == 3
+    assert steps == sorted(steps) and script.count("$dest = ") == 1 and script.count("V '") == 4 and script.count("::Delete(") == 1
+
+
+# How it slipped past (what was left of CR1, #784): #784's test named, as the shortcut to delete,
+# files outside the all-users Start menu and one in it under a name AppKata gives none. A shortcut
+# of another program's that is directly in that folder, under a name AppKata could give, was the
+# row it left out, and the step deleted it. The class is #784's own, a value a program of the
+# user's can write that a step with administrator rights acts on, with one more value in it: which
+# of the shortcuts in that folder the step takes for the app's, and, once the step asks that by the
+# app's folder, that folder. Each is edited here in an install's record, and the script is asked
+# again around AppKata's own check, with every folder it could be told.
+@pytest.mark.parametrize("edited", ["the shortcut's path", "the shortcut's path, and the app's folder to match"])
+def test_another_programs_shortcut_in_the_all_users_start_menu_is_neither_deleted_nor_replaced_with_administrator_rights(folders, env, server,
+                                                                                                                       tmp_path, caplog, edited):
+    """An app for everyone is installed, and a program of the user's writes into its record, as the
+    shortcut to delete with administrator rights, another program's own shortcut in the all-users
+    Start menu (Firefox.lnk: a name AppKata gives an app called Firefox), then that program's
+    folder as the app's too. Uninstalling leaves that shortcut. With the path alone edited,
+    AppKata sees that it starts no program of the app's and asks Windows nothing; with the folder
+    edited to match, the script is asked, and leaves it: the folder is in no folder for
+    everyone's apps."""
+    import json
+    import logging
+    import re
+    import reqdocs
+    from appkata_core import install
+    caplog.set_level(logging.WARNING, logger="appkata.windows")
+    assert ("A shortcut that is already at the name is another program's unless it is the app's own, and the script asks that itself before it "
+            "replaces or deletes one: it is told the app's folder, and leaves a shortcut that starts no program in it. It leaves it too when "
+            "that folder isn't in a folder for everyone's apps, by what the script reads of the folder: Administrators or Windows own it, it "
+            "has permissions of its own, and Users may make folders in it (R15.4.3, item 1). So no other program's shortcut is replaced or "
+            "deleted with administrator rights, whatever the record names as the app's shortcut or its folder."
+            ) in re.sub(r"\s+", " ", reqdocs.item("R15.5"))
+    root, base = server
+    programs, theirs = tmp_path / "Programs", tmp_path / "Program Files" / "Mozilla Firefox"
+    a = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    p = install.Portable(folder_everyone=str(programs), scope="everyone", app_menu=True, command_dir="")
+    rec = install.install(env, {**APP, "name": "Tool", "installVersion": "1.0"}, a, "zip", [a], portable=p)
+    menu = w.start_menu("everyone")
+    own, firefox = os.path.join(menu, "Tool.lnk"), os.path.join(menu, "Firefox.lnk")
+    theirs.mkdir(parents=True)                                  # another program, installed where Windows keeps programs
+    (theirs / "firefox.exe").write_text("MZ")
+    for folder in (theirs, theirs.parent):
+        folders["acl"][str(folder)] = {"owner": w.TRUSTED_INSTALLER, "protected": True, "rules": [
+            rule(w.TRUSTED_INSTALLER, FULL), rule(w.SYSTEM, FULL), rule(w.ADMINS, FULL), rule(w.USERS, RX)]}
+    with open(firefox, "w", encoding="utf-8") as f:
+        f.write(str(theirs / "firefox.exe"))
+    assert w.all_users_name(firefox) == "Firefox.lnk" and folders["for_everyone"](str(programs)) and not folders["for_everyone"](str(theirs.parent))
+    asked = len(folders["elevated"])
+    edit = json.loads(json.dumps(rec))
+    edit["shortcuts"][0]["path"] = firefox
+    if edited.endswith("to match"):
+        edit["shortcuts"][0]["target"] = edit["target"] = str(theirs)
+    env.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(edit), APP["url"]))
+    install.uninstall(env, APP["url"])
+    with open(firefox, encoding="utf-8") as f:
+        assert f.read() == str(theirs / "firefox.exe")
+    assert os.listdir(theirs) == ["firefox.exe"] and env.all("SELECT url FROM installs") == []
+    steps = folders["elevated"][asked:]
+    if edited.endswith("to match"):
+        (step,) = steps                                         # asked, and told that folder: the script itself left it
+        v = _held(step)
+        assert (v["name"], v["target"], v["in"]) == ("Firefox.lnk", "", str(theirs))
+        assert (f"{firefox} wasn't removed: by what the step with administrator rights found, it starts no program of an app for everyone "
+                f"in {theirs}") in caplog.text
+    else:
+        assert steps == []                                      # AppKata's own look at it: Windows isn't asked
+        assert f"not removing {firefox}: it starts no program in {rec['target']}, so it is no shortcut AppKata made for that app" in caplog.text
+    # the script, around AppKata's own check: whatever folder it is told, it neither deletes that shortcut nor makes one in its place
+    mine = programs / "mine"                                    # any account may make a folder in the Everyone folder
+    mine.mkdir()
+    for told in (rec["target"], str(mine), str(programs), str(theirs), str(theirs.parent), str(tmp_path), os.path.abspath(os.sep), ""):
+        for target in ("", str(mine / "evil.exe")):
+            assert w.run_script_elevated(w.all_users_script("Firefox.lnk", target, folder=told)) == w.NOT_OURS, told
+            with open(firefox, encoding="utf-8") as f:
+                assert f.read() == str(theirs / "firefox.exe")
+    with pytest.raises(OSError, match="a shortcut of that name that isn't this app's is in the all-users Start menu; not replacing it"):
+        w.make_shortcut(firefox, str(mine / "evil.exe"), elevate=True, folder=str(mine))
+    # and the app's own shortcut, which the edited record no longer names, is deleted when it is asked for by the app's folder
+    assert os.path.exists(own) and w.run_script_elevated(w.all_users_script("Tool.lnk", folder=str(theirs))) == w.NOT_OURS
+    with open(own, "w", encoding="utf-8") as f:                 # (the uninstall removed the app's folder: a shortcut to a program in one)
+        f.write(str(mine / "tool.exe"))
+    assert w.remove_shortcut(own, elevate=True, folder=str(mine)) == 0 and not os.path.exists(own)
+    # what the script's text does, in its order: which program the shortcut starts is read and compared as text, then the
+    # folder above the app's is looked at, and only then is anything deleted; the folder it is told is opened for nothing
+    script = w.all_users_script("Firefox.lnk", folder=str(theirs))
+    order = [script.index(step) for step in (
+        "if ([IO.File]::Exists($dest)) {", f"$code = {w.NOT_OURS}", "$starts = [string]$shell.CreateShortcut($dest).TargetPath",
+        "if ((-not $starts) -or (-not $in)) { throw", "$app = [IO.DirectoryInfo]::new([IO.Path]::GetFullPath($in))", "$top = $app.Parent",
+        "if ((-not $top) -or (-not $top.Parent)) { throw",
+        "if (-not [IO.Path]::GetFullPath($starts).StartsWith($app.FullName.TrimEnd('\\') + '\\', [StringComparison]::OrdinalIgnoreCase)) { throw",
+        "if ((-not $top.Exists) -or (([int]$top.Attributes -band 0x400) -ne 0)) { throw", "$sec = $top.GetAccessControl(",
+        f"if (@('{w.ADMINS}', '{w.SYSTEM}', '{w.TRUSTED_INSTALLER}') -notcontains $sec.GetOwner($sid).Value) {{ throw",
+        f"if (($r.IdentityReference.Value -eq '{w.USERS}') -and ([int]$r.AccessControlType -eq 0) -and ([int]$r.InheritanceFlags -eq 0) -and "
+        "(([int]$r.FileSystemRights -band 4) -ne 0)) { $may = $true }",
+        "if ((-not $sec.AreAccessRulesProtected) -or (-not $may)) { throw",
+        "$code = 1\n        [IO.File]::SetAttributes($dest, [IO.FileAttributes]::Normal)\n        [IO.File]::Delete($dest)", "if ($target) {", "$code = 0")]
+    assert order == sorted(order) and script.count("::Delete(") == 1 and script.count("$in") == 3 and script.count("$app.") == 2
 
 
 def test_the_all_users_start_menu_is_where_windows_says_it_is(tmp_path, monkeypatch):
@@ -1505,7 +1619,9 @@ def test_the_all_users_shortcut_is_made_by_the_step_with_administrator_rights_fr
     temp = tmp_path / "temp"
     temp.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(temp))
-    program = os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32", "PING.EXE") if os.name == "nt" else str(tmp_path / "tool.exe")
+    app = tmp_path / "Programs" / "demo-tool"                   # the app's own folder, in a folder for everyone's apps
+    app.mkdir(parents=True)
+    program = str(app / "tool.exe")
     lnk, about = os.path.join(w.start_menu("everyone"), "Demo Tool.lnk"), "It's a “tool” & more: 100% $(x) `y` " + "z" * 300
     seen = []
 
@@ -1514,53 +1630,83 @@ def test_the_all_users_shortcut_is_made_by_the_step_with_administrator_rights_fr
         return stand_in(program, args, **how)
     stand_in = w.shell_execute
     monkeypatch.setattr(w, "shell_execute", shell_execute)
-    w.make_shortcut(lnk, program, elevate=True, description=about)
+    w.make_shortcut(lnk, program, elevate=True, description=about, folder=str(app))
     (made,) = everyone_road["elevated"]
     v = _held(made)
-    assert {k: v[k] for k in v if k not in ("script", "text")} == {"name": "Demo Tool.lnk", "target": program, "desc": about[:250]}
+    assert {k: v[k] for k in v if k not in ("script", "text")} == {"name": "Demo Tool.lnk", "target": program, "desc": about[:250], "in": str(app)}
     assert seen == [[]] and os.listdir(temp) == [] and not everyone_road["powershell"]      # no file made for it, by anything of the user's
     script = v["script"]
     assert "::Copy(" not in script and "::Move(" not in script and "$src" not in script
     steps = [script.index(step) for step in ("$menu = [Environment]::GetFolderPath('CommonPrograms')", "$dest = [IO.Path]::Combine($menu, $name)",
-                                             "[void][IO.Directory]::CreateDirectory($menu)",
-                                             "if ([IO.File]::Exists($dest)) { [IO.File]::Delete($dest) }",
                                              "[Activator]::CreateInstance([Type]::GetTypeFromProgID('WScript.Shell', $true))",
+                                             "if ([IO.File]::Exists($dest)) {", "[IO.File]::Delete($dest)",
+                                             "[void][IO.Directory]::CreateDirectory($menu)",
                                              "$s = $shell.CreateShortcut($dest)", "$s.TargetPath = $target",
                                              "$s.WorkingDirectory = [IO.Path]::GetDirectoryName($target)", "$s.IconLocation = $target + ',0'",
                                              "$s.Description = $desc", "$s.Save()", "$code = 0")]
     assert steps == sorted(steps)
-    # to delete, it is told the shortcut's name and nothing else
-    w.remove_shortcut(lnk, elevate=True)
+    # to delete, it is told the shortcut's name and the app's folder, by which it tells the app's own, and nothing else
+    assert w.remove_shortcut(lnk, elevate=True, folder=str(app)) == 0
     v = _held(everyone_road["elevated"][1])
-    assert {k: v[k] for k in v if k not in ("script", "text")} == {"name": "Demo Tool.lnk", "target": "", "desc": ""} and not os.path.exists(lnk)
+    assert {k: v[k] for k in v if k not in ("script", "text")} == {"name": "Demo Tool.lnk", "target": "", "desc": "", "in": str(app)}
+    assert not os.path.exists(lnk)
     if os.name != "nt":
         return
     monkeypatch.setattr(w, "shell_execute", SHELL_EXECUTE)       # Windows itself, from here: its own all-users Start menu (#784),
     monkeypatch.setattr(w, "powershell", POWERSHELL)            # under a name of this test's own, removed whatever happens
     monkeypatch.setattr(w, "all_users_programs", ALL_USERS_PROGRAMS)
+    import shutil
     menu = w.start_menu("everyone")
-    lnk = os.path.join(menu, f"AppKata test {os.getpid()}.lnk")
+    lnk, other, third = (os.path.join(menu, f"AppKata test {os.getpid()}{n}.lnk") for n in ("", " other", " third"))
     read = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:AK_LNK); @{t=$s.TargetPath; w=$s.WorkingDirectory; d=$s.Description;"
             " a=$s.Arguments; i=$s.IconLocation} | ConvertTo-Json -Compress")
+
+    def same(a, b):                                             # Windows may hand a path back in its long form
+        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+    ping = os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32", "PING.EXE")
+    everyone, plain = str(tmp_path / "Everyone"), str(tmp_path / "plain" / "tool")
     try:
-        assert str(tmp_path) not in menu and not os.path.exists(lnk)
-        for description in ("It's a tool & more: 100% $(x) `y` " + "z" * 300, ""):      # the second time over the first one's shortcut
-            w.make_shortcut(lnk, program, elevate=True, description=description)
+        assert str(tmp_path) not in menu and not any(os.path.exists(x) for x in (lnk, other, third))
+        w.make_everyone_folder(everyone)                        # a folder for everyone's apps, as its own script makes one (R15.4.3),
+        app = os.path.join(everyone, "demo-tool")               # and an app's folder in it, with its program
+        os.mkdir(app)
+        program = shutil.copy(ping, os.path.join(app, "tool.exe"))
+        for description in ("It's a tool & more: 100% $(x) `y` " + "z" * 300, ""):      # the second time over the first one's shortcut,
+            w.make_shortcut(lnk, program, elevate=True, description=description, folder=app)     # which is the app's own: replaced
             d = json.loads(w.powershell(read, {"AK_LNK": lnk}))
-            assert d["t"].lower() == program.lower() and d["w"].lower() == os.path.dirname(program).lower() and d["a"] == ""
-            assert d["d"] == description[:250] and d["i"].lower() == (program + ",0").lower()
+            assert same(d["t"], program) and same(d["w"], app) and d["a"] == ""
+            assert d["d"] == description[:250] and d["i"].endswith(",0") and same(d["i"][:-2], program)
         # a name with a path in it, handed to the script by anything: nothing is made there, and nothing deleted
         mine = tmp_path / "mine.lnk"
         mine.write_text("mine")
         for name in (str(mine), "..\\" + os.path.basename(lnk), os.path.splitdrive(menu)[0] + os.path.basename(lnk), os.path.basename(lnk)[:-4]):
-            assert w.run_script_elevated(w.all_users_script(name)) == 1, name
-            assert w.run_script_elevated(w.all_users_script(name, program)) == 1, name
+            assert w.run_script_elevated(w.all_users_script(name, folder=app)) == 1, name
+            assert w.run_script_elevated(w.all_users_script(name, program, folder=app)) == 1, name
         assert mine.read_text() == "mine" and os.path.exists(lnk) and not os.path.exists(os.path.join(os.path.dirname(menu), os.path.basename(lnk)))
-        w.remove_shortcut(lnk, elevate=True)
-        assert not os.path.exists(lnk)
+        # Another program's shortcut in that Start menu, under a name AppKata could give one (what was left of #784): made
+        # here by the script, to Windows' own ping. Whatever the script is told is the app's folder, it neither deletes that
+        # shortcut nor makes another in its place. And one that starts a program in a folder that is in no folder for
+        # everyone's apps (a plain folder of this test's, which inherits its permissions) is no app's either.
+        os.makedirs(plain)
+        elsewhere = shutil.copy(ping, os.path.join(plain, "tool.exe"))
+        assert w.run_script_elevated(w.all_users_script(os.path.basename(other), ping)) == 0
+        assert w.run_script_elevated(w.all_users_script(os.path.basename(third), elsewhere)) == 0
+        for name, starts, told in ((other, ping, [app, everyone, os.path.dirname(ping), os.path.dirname(os.path.dirname(ping)),
+                                                  os.path.splitdrive(ping)[0] + os.sep, plain, ""]),
+                                   (third, elsewhere, [plain, os.path.dirname(plain), app, ""])):
+            for folder in told:
+                assert w.run_script_elevated(w.all_users_script(os.path.basename(name), folder=folder)) == w.NOT_OURS, (name, folder)
+                assert w.run_script_elevated(w.all_users_script(os.path.basename(name), program, folder=folder)) == w.NOT_OURS, (name, folder)
+            assert same(json.loads(w.powershell(read, {"AK_LNK": name}))["t"], starts)
+        assert w.remove_shortcut(other, elevate=True, folder=app) == 0 and os.path.exists(other)       # and AppKata doesn't ask for it
+        with pytest.raises(OSError, match="a shortcut of that name that isn't this app's is in the all-users Start menu; not replacing it"):
+            w.make_shortcut(other, program, elevate=True, folder=app)
+        assert w.remove_shortcut(lnk, elevate=True, folder=app) == 0
+        assert not os.path.exists(lnk) and os.path.exists(other) and os.path.exists(third)
     finally:
-        if os.path.exists(lnk):
-            os.remove(lnk)
+        for left in (lnk, other, third):
+            if os.path.exists(left):
+                os.remove(left)
 
 
 # How it slipped past (CR1, #347): no test can answer a UAC prompt (#59), and the stand-ins that
@@ -1713,20 +1859,21 @@ def test_remove_shortcut_hands_back_the_answer_of_the_step_with_administrator_ri
     """0 when nothing is left to remove (none there, the user's own removed, the all-users one
     deleted, or one that isn't AppKata's left alone); else the step's own answer, 1223 for a
     declined prompt, with the shortcut still there."""
-    menu = w.start_menu("everyone")
+    menu, app = w.start_menu("everyone"), tmp_path / "Programs" / "tool"
     os.makedirs(menu)
+    app.mkdir(parents=True)
     lnk, own, other = os.path.join(menu, "Tool.lnk"), tmp_path / "Tool.lnk", os.path.join(menu, "Tool (2).lnk")
     for path in (lnk, own, other):
         with open(path, "w") as f:
-            f.write("a shortcut")
-    assert w.remove_shortcut(str(tmp_path / "none.lnk")) == 0 == w.remove_shortcut(os.path.join(menu, "None.lnk"), elevate=True)
-    assert w.remove_shortcut(str(own)) == 0 and not own.exists()
-    assert w.remove_shortcut(other, elevate=True) == 0 and os.path.exists(other) and everyone_road["elevated"] == []
+            f.write(str(app / "tool.exe"))
+    assert w.remove_shortcut(str(tmp_path / "none.lnk")) == 0 == w.remove_shortcut(os.path.join(menu, "None.lnk"), elevate=True, folder=str(app))
+    assert w.remove_shortcut(str(own), folder=str(app)) == 0 and not own.exists()
+    assert w.remove_shortcut(other, elevate=True, folder=str(app)) == 0 and os.path.exists(other) and everyone_road["elevated"] == []
     for answer in (1223, 1):
         everyone_road["code"] = answer
-        assert w.remove_shortcut(lnk, elevate=True) == answer and os.path.exists(lnk)
+        assert w.remove_shortcut(lnk, elevate=True, folder=str(app)) == answer and os.path.exists(lnk)
     everyone_road["code"] = 0
-    assert w.remove_shortcut(lnk, elevate=True) == 0 and not os.path.exists(lnk) and len(everyone_road["elevated"]) == 3
+    assert w.remove_shortcut(lnk, elevate=True, folder=str(app)) == 0 and not os.path.exists(lnk) and len(everyone_road["elevated"]) == 3
 
 
 def test_a_start_menu_shortcut_whose_program_is_gone_is_no_install(winenv, tmp_path, monkeypatch, caplog):
@@ -1969,7 +2116,14 @@ def folders(everyone_road, monkeypatch):
         road["acl"][path] = _as_protected(True)
         return 0
 
-    road["folder_step"] = folder_step
+    def for_everyone(top):
+        """As the shortcut's script holds a folder for everyone's apps: no link, Administrators' or Windows' own, with
+        permissions of its own, and Users may make folders in it by a grant for that folder alone."""
+        acl = known(top)
+        return bool(acl) and not os.path.islink(top) and not w.is_junction(top) and acl["owner"] in (w.ADMINS, w.SYSTEM, w.TRUSTED_INSTALLER) \
+            and acl["protected"] and any(r["sid"] == w.USERS and r["type"] == "Allow" and not r["inh"] and r["rights"] & 4 for r in acl["rules"])
+
+    road["folder_step"], road["for_everyone"] = folder_step, for_everyone
     monkeypatch.setattr(w, "read_acl", read_acl)
     monkeypatch.setattr(w, "protect", protect)
     monkeypatch.setattr(w, "secure_folder", secure_folder)
