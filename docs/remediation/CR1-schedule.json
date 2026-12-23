@@ -612,7 +612,8 @@
     "docs/github-workflows.md",
     "docs/testing.md",
     "tests/test_skip_lists.py",
-    "tests/skips/windows.txt"
+    "tests/skips/windows.txt",
+    "tests/skips/tier1.txt"
    ]
   },
   {
