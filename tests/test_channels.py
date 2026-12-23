@@ -1140,6 +1140,57 @@ def test_the_forge_is_asked_each_question_once_and_ten_at_most_about_one_build(d
     assert "ten at most for one build, each asked once" in " ".join(reqdocs.item("R16.1.5").split())
 
 
+THE_COMMIT = A_PULL_REQUESTS
+# a fork's commit, or a pull request's, written so that git and a forge still read it as that
+# commit and it isn't hex digits to a reader: what GitHub is asked about each
+A_COMMIT_BY_ANOTHER_SPELLING = {
+    "an archive of `<commit>~0`, as the finding has it": (_its("archive", f"{VICTIM}/archive/{THE_COMMIT}~0.tar.gz"), []),
+    "an archive of `<commit>^0`, in percent escapes": (_its("archive", f"{VICTIM}/archive/{THE_COMMIT}%5E0.tar.gz"), []),
+    "an archive of `<commit>~0`, in percent escapes": (_its("archive", f"{VICTIM}/archive/{THE_COMMIT}%7e0.zip"), []),
+    "an archive of `<commit>@{0}`": (_its("archive", f"{VICTIM}/archive/{THE_COMMIT}@%7B0%7D.tar.gz"), []),
+    "an archive of the commit, two of its digits in percent escapes": (_its("archive", f"{VICTIM}/archive/%38%36{THE_COMMIT[2:]}.tar.gz"), _held(THE_COMMIT, *EVERY_NAME)),
+    "an archive of `<commit>~0`, a letter of `archive` in percent escapes": (_its("archive", f"{VICTIM}/%61rchive/{THE_COMMIT}~0.tar.gz"), []),
+    "GitHub's tarball of `<commit>^0`": (_its("archive", f"{VICTIM}/tarball/{THE_COMMIT}^0"), []),
+    "a file at `<commit>~0`": (_its("file", f"{VICTIM}/raw/{THE_COMMIT}~0/app.tar.gz"), []),
+    "a file at `<commit>~0` under a branch's ref": (_its("file", f"{VICTIM}/raw/refs/heads/{THE_COMMIT}~0/app.tar.gz"), []),
+    "git, `<commit>~0` as its tag, as the finding has it": (_its("git", tag=THE_COMMIT + "~0"), []),
+    "git, `<commit>^0` as its branch": (_its("git", branch=THE_COMMIT + "^0"), []),
+    "git, `<commit>@{0}` as its tag": (_its("git", tag=THE_COMMIT + "@{0}"), []),
+    "git, `<commit>~0` as a branch written whole": (_its("git", branch=f"refs/heads/{THE_COMMIT}~0"), []),
+    "git, a file inside the commit": (_its("git", tag=THE_COMMIT + ":README.md"), []),
+    "git, the commits between two names": (_its("git", tag="v2..main"), []),
+}
+
+
+@pytest.mark.parametrize("case", [*A_COMMIT_BY_ANOTHER_SPELLING, "a tag's own name in percent escapes", "a name that isn't UTF-8"])
+def test_a_commit_written_as_a_git_revision_or_in_percent_escapes_is_no_name_of_the_projects(db, case):
+    """R16.1.4 (pr-review of #779, P2-1): a commit was a name made of hex digits, and any other
+    name with no `/` was the project's own tag or branch. git and a forge read `<commit>~0`,
+    `<commit>^0` and `<commit>@{0}` as revisions, each that commit, and a forge decodes the
+    percent escapes of an address. So a fork's commit or an unmerged pull request's, written any
+    of those ways, was fetched under the project's address and counted unasked: the Flatpak was
+    "Matches the project", the git one with "Built by Flathub from <commit>~0". How it slipped
+    past: every commit in the tests was written as its hex digits, as pass 1 ran it. The class is
+    "a name judged by its letters", which asking the forge ends (decision 12); what is held here
+    is that a name git lets no branch or tag have is never the project's, and nobody is asked,
+    and that an address is read with its escapes decoded, as the forge reads it."""
+    import reqdocs
+    app_id, asked = "org.evil.App", []
+    manifest, asks = A_COMMIT_BY_ANOTHER_SPELLING.get(case) or {
+        "a tag's own name in percent escapes": (_its("archive", VICTIM + "/archive/refs/t%61gs/v%32.tar.gz"), _tag("v2")),
+        "a name that isn't UTF-8": (_its("archive", VICTIM + "/archive/v2%FF.tar.gz"), [])}[case]
+    db.x("INSERT INTO apps(url, forge, releases) VALUES(?,?,?)", (VICTIM, "github", json.dumps([{"tag": "v2"}, {"tag": "v2~0"}])))
+    for sync in range(2):
+        asked.clear()
+        c = channels.check_flatpak(db, _answering({**_flathubs(app_id, manifest), **THE_VICTIMS}, asked), VICTIM, app_id, "c1")
+        expected = ("matches", "", "") if case == "a tag's own name in percent escapes" else ("unchecked", NOT_MADE, "")
+        assert (c["state"], c["detail"], c["built_from"]) == expected, sync
+        assert [u.split("?")[0].removeprefix(VICTIMS_API) for u in asked if u.startswith(VICTIMS_API)] == (asks if sync == 0 else []), sync
+    said = " ".join(reqdocs.item("R16.1.4").split())
+    assert "with its percent escapes read as the forge reads them" in said
+    assert "a name git lets no tag or branch have, which a git revision is (`<commit>~0`, `<commit>^0`, `main@{0}`)" in said
+
+
 def test_whose_a_commit_is_is_asked_of_the_apps_own_forge_and_an_outage_leaves_it_for_the_next_sync(db, no_waiting):
     """R16.1.4, R16.1.5: GitLab says which branches and tags hold a commit, and whether the
     project has a tag or a branch of a name; a forge AppKata can't ask leaves the link Unchecked;

@@ -77,7 +77,7 @@ the project never took. A release's file counts, and so does a git source that n
 builds the default branch). Any other name is settled by asking the project's forge what it is,
 never by how it looks: a git source's `branch`, `tag` or `commit`, and the name in the address of
 an archive or a file (`archive/<name>.tar.gz`, `raw/<name>/...`; what follows the name there is a
-file inside it, and is not read).
+file inside it, and is not read), with its percent escapes read as the forge reads them.
 
 - **A tag or a branch** counts when the forge says the project has one of that name, written by
   its name or as `refs/heads/...` or `refs/tags/...`, so a tag `2024` is a tag.
@@ -87,8 +87,9 @@ file inside it, and is not read).
   releases, then with each of its branches.
 - **Anything else doesn't count:** a pull request's ref (`refs/pull/7/head`), a name the forge
   says is no tag and no branch of the project (a commit given by its first digits is one), a name
-  with a `/` in it that isn't written under `heads/` or `tags/`, and any name on a forge AppKata
-  can't ask.
+  git lets no tag or branch have, which a git revision is (`<commit>~0`, `<commit>^0`, `main@{0}`)
+  and about which nobody is asked, a name with a `/` in it that isn't written under `heads/` or
+  `tags/`, and any name on a forge AppKata can't ask.
 
 At most ten requests are made to the forge for one build, and a name they haven't settled doesn't
 count. With no other source of the project the link is **Unchecked**, with no "Built by" line, and

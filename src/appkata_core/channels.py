@@ -303,6 +303,10 @@ _A_COMMITS_FILE = re.compile(r"([0-9a-f]{7,64})\.[\w.+-]+", re.I)      # `<commi
 _ARCHIVED = re.compile(r"\.(?:tar(?:\.\w+)?|tgz|tbz2?|tb2|txz|zip|bundle|gz|bz2)$", re.I)      # the endings a forge gives the archive of a name
 _NAMED_WHOLE = ("tarball", "zipball", "tar.gz", "zip", "legacy.tar.gz", "legacy.zip")      # GitHub's, and its host for archives': `<form>/<name>`
 _ASKS = 10          # the most requests to the app's forge about one build's sources (R16.1.5)
+# What git lets no branch's or tag's name hold (git-check-ref-format): a space or a control
+# character, `~ ^ : ? * [ \`, `..`, `@{`, `//`, a part that starts with a dot or ends in `.lock`,
+# a `/` or a dot at its end, a `/` at its start, and `@` alone.
+_NO_REFS = re.compile(r"[\x00-\x20\x7f~^:?*\[\\]|\.\.|@\{|//|(?:^|/)\.|\.lock(?:/|$)|^/|[/.]$|^@$")
 
 Reading = tuple[str, tuple[str, ...]]       # a name, and the kinds of ref it may be (`heads`, `tags`); no kind: a commit given whole
 
@@ -319,16 +323,25 @@ def _asked_as(name: str, first: str = "tags") -> Reading | None:
     without, is that branch or that tag. Any other name under `refs/` is another's ref
     (`refs/pull/7/head`), and any other name with a `/` in it is looked for under `refs/` first,
     where it is no branch and no tag (`pull/7/head`). A name of 40 or 64 hex digits is a commit to
-    git before it is any ref's name."""
+    git before it is any ref's name.
+
+    A name that git lets no branch or tag have (`_NO_REFS`) is neither, and nobody is asked: git
+    and a forge read `<commit>~0`, `<commit>^0` and `<commit>@{0}` as revisions, each that commit,
+    so a fork's commit or a pull request's written so was fetched under the project's address as
+    the commit itself is (pr-review of #779, P2-1)."""
     short = name.removeprefix("refs/")
     for kind in ("heads", "tags"):
         if short.startswith(kind + "/"):
-            return (short[len(kind) + 1:], (kind,)) if short[len(kind) + 1:] else None
+            return (short[len(kind) + 1:], (kind,)) if _a_refs_name(short[len(kind) + 1:]) else None
     if short != name or "/" in name:
         return None
     if _WHOLE.fullmatch(name):
         return name.lower(), ()
-    return name, (first, "tags" if first == "heads" else "heads")
+    return (name, (first, "tags" if first == "heads" else "heads")) if _a_refs_name(name) else None
+
+
+def _a_refs_name(name: str) -> bool:
+    return bool(name) and not _NO_REFS.search(name)
 
 
 def _in_a_path(tail: list[str], kind: str) -> list[Reading | None]:
@@ -347,7 +360,7 @@ def _in_a_path(tail: list[str], kind: str) -> list[Reading | None]:
         under, parts = tail[1], tail[2:]
     else:
         return [_asked_as(tail[0])] if len(tail) > 1 else []
-    return [("/".join(parts[:n]), (under,)) for n in range(1, len(parts))]
+    return [_asked_as(f"refs/{under}/" + "/".join(parts[:n])) for n in range(1, len(parts))]
 
 
 def _names(src: dict, rest: list[str], kind: str = "") -> list[list[Reading]] | None:
@@ -374,7 +387,16 @@ def _names(src: dict, rest: list[str], kind: str = "") -> list[list[Reading]] | 
     `zipball/` and the forms of GitHub's host for archives (`tar.gz/`, `zip/`), and the one a path
     after `raw/` or `blob/` starts with (`_in_a_path`). What follows it there is a file inside
     that name's tree, and is not read. Both are asked of every source, whatever type it says it
-    is: neither may be got round by the other."""
+    is: neither may be got round by the other.
+
+    The path is read as the forge reads it, its percent escapes decoded: `%5E0` is `^0`, and
+    `%38%36...` the digits of a commit (P2-1). A part that isn't UTF-8 once decoded names nothing
+    this reader can ask about."""
+    from urllib.parse import unquote_to_bytes
+    try:
+        rest = [unquote_to_bytes(part).decode("utf-8") for part in rest]
+    except UnicodeDecodeError:
+        return None
     readings: list[list[Reading | None]] = []
     name, commit = src.get("branch") or src.get("tag") or "", src.get("commit") or ""
     if name:
@@ -434,7 +456,7 @@ class _Forge:
             releases = json.loads(kept["apps"].get("releases") or "[]")
         except ValueError:
             releases = []
-        self.tags = [r["tag"] for r in releases if isinstance(r, dict) and isinstance(r.get("tag"), str) and r["tag"]][:3]
+        self.tags = [r["tag"] for r in releases if isinstance(r, dict) and isinstance(r.get("tag"), str) and _a_refs_name(r["tag"])][:3]
         self.left, self.said = _ASKS, {}
 
     def _ask(self, path: str):
