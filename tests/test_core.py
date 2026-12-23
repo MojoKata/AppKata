@@ -294,10 +294,10 @@ def test_r4_2_gives_gos_names_and_when_they_name_no_cpu():
 # that they be passed over; none gave an app whose own name holds one of the words. The class: a
 # word that marks a side file, searched for anywhere in a name. The first test takes every word
 # through the names an app can have and the names a side file has; the rest are the finding's own.
-SIDE_WORDS = ["debug", "debuginfo", "debugsource", "dbgsym", "symbols", "src", "source", "sources"]
+SIDE_WORDS = ["debug", "debuginfo", "debugsource", "dbgsym", "symbols", "src", "source", "sources", "checksum", "checksums", "sha256sums"]
 
 
-@pytest.mark.parametrize("word", SIDE_WORDS + ["checksum", "checksums", "sha256sums"])      # the last three marked one too
+@pytest.mark.parametrize("word", SIDE_WORDS + ["sha512sum"])
 def test_an_app_whose_own_name_holds_a_side_files_word_gets_its_download(word):
     for name in (f"{word}git-8.30.linux-amd64.AppImage", f"{word}git_8.30-1_amd64.deb", f"{word.capitalize()}tron-0.5.0-x86_64.AppImage",
                  f"Pixel{word.capitalize()}-2.1-linux-x86_64.AppImage", f"{word}-viewer-1.0-x86_64.AppImage",
@@ -307,7 +307,7 @@ def test_an_app_whose_own_name_holds_a_side_files_word_gets_its_download(word):
         assert assets.choose(A(name), "windows", "x86_64").asset.name == name
 
 
-@pytest.mark.parametrize("word", SIDE_WORDS)
+@pytest.mark.parametrize("word", SIDE_WORDS + ["sha512sum"])
 def test_a_side_file_is_never_the_download_by_a_word_of_its_name_after_the_first(word):
     app, win = "name-1.0-x86_64.AppImage", "name-1.0-win64.zip"
     for sep in "-_.":
@@ -329,6 +329,36 @@ def test_an_archive_named_for_nothing_but_the_source_or_the_symbols_is_a_side_fi
     # a .zip comes first on Windows (R15.3): read as a download, source.zip was chosen before the installer
     assert assets.choose(A(side, "Name-Setup-1.0.exe"), "windows", "x86_64").asset.name == "Name-Setup-1.0.exe"
     assert assets.choose(A(side), "windows", "x86_64").asset is None and assets.choose(A(side), "linux", "x86_64").asset is None
+
+
+# How it slipped past: #303's tests gave the checksum words only as an app's own name (Checksum-Tool),
+# and its fix reasoned that a checksum file is known by its extension; no test gave a checksum file
+# of an installable kind. The class: a side file whose extension is a download's. Each side-file
+# word is taken through an archive named for nothing else and through a later word of an archive,
+# beside an installer on Windows, where a .zip comes first (PR #781's review, B1-3). It found three
+# more of the class than the finding gave: debuginfo.zip, debugsource-1.0.zip and dbgsym.zip.
+@pytest.mark.parametrize("word", SIDE_WORDS + ["sha512sum", "sha1sums", "SHA256SUMS", "Checksums"])
+def test_an_archive_of_a_side_files_kind_is_never_chosen_before_the_installer_beside_it(word):
+    setup = "tool-1.0-setup-x64.exe"
+    for side in (f"{word}.zip", f"{word}-1.0.zip", f"{word}_v1.2.3.tar.gz", f"tool-1.0-{word}.zip", f"tool_1.0_{word}_x64.zip",
+                 f"tool-1.0-win-x64.{word}.zip"):
+        assert assets.choose(A(side, setup), "windows", "x86_64").asset.name == setup, side
+        assert [c.asset.name for c in assets.candidates(A(side, setup), "windows", "x86_64")] == [setup], side
+        assert assets.choose(A(side), "windows", "x86_64").asset is None and assets.choose(A(side), "linux", "x86_64").asset is None, side
+        # your own filter chooses among the downloads: it brings no side file back (R2.6.4)
+        assert assets.choose(A(side, setup), "windows", "x86_64", override=r"\.(zip|tar\.gz)$").asset is None, side
+
+
+def test_the_findings_checksum_archives_are_passed_over_and_the_installer_is_the_plans_first_card():
+    setup = "tool-1.0-setup-x64.exe"
+    for side in ("checksums.zip", "sha256sums.zip", "Checksums-1.0.zip", "tool-1.0-checksums.zip"):       # the finding's four
+        rel = A(side, setup)
+        assert assets.choose(rel, "windows", "x86_64").asset is rel[1], side
+        assert [(c.asset.name, c.kind) for c in assets.candidates(rel, "windows", "x86_64")] == [(setup, "exe")], side
+    # a release's checksum lists are still found for the file's check (R4.4), whatever they are passed over as
+    rel = A("tool-x86_64.AppImage", "SHA256SUMS", "checksums.txt", "checksums.zip")
+    assert [a.name for a in assets.checksums_for(rel[0], rel)] == ["SHA256SUMS", "checksums.txt"]
+    assert assets.choose(rel, "linux", "x86_64").asset is rel[0]
 
 
 def test_the_findings_own_apps_get_their_downloads_and_real_side_files_stay_passed_over():
@@ -354,9 +384,11 @@ def test_r4_2_says_which_files_are_side_files():
     assert [w for w in ticked if w in SIDE_WORDS] == SIDE_WORDS                 # the words, as the code has them
     for ext in (w for w in ticked if w.startswith(".") and w != "."):           # each extension it gives is one
         assert assets.SKIP.search("name-x86_64.AppImage" + ext), ext
-    for side in ("name-debug.AppImage", "name-1.0-src.zip", "source.zip", "symbols-1.2.tar.gz"):       # its examples
+    for side in ("name-debug.AppImage", "name-1.0-src.zip", "name-1.0-checksums.zip", "source.zip", "symbols-1.2.tar.gz",
+                 "checksums.zip", "sha256sums.zip"):       # its examples
         assert side in ticked and assets.SKIP.search(side)
-    for name in ("sourcegit", "Debugtron", "symbols-viewer"):
+    assert "sha512sum" in ticked and assets.SKIP.search("name-1.0-sha512sum.zip")      # "and its like"
+    for name in ("sourcegit", "Debugtron", "symbols-viewer", "Checksum-Tool"):
         assert name in ticked and not assets.SKIP.search(name + "-1.0-x86_64.AppImage")
 
 

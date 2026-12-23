@@ -30,13 +30,20 @@ ARCH_WORDS = {
 OTHER_ARCH = (r"(?<![a-z0-9])(i[3-6]86|(?<!\d\.)386(?!\.\d)|x86(?![_-]?64)|win32|(?<!^)arm|armhf|armv[5-7]l?|armel"
               r"|ppc64(?:le|el)?|s390x|riscv64|loong64|mips(?:64)?(?:r6)?(?:el|le)?)(?![a-z0-9])")
 # A release's side files (R4.2), which are never the download, by what they are: a checksum, a
-# signature or a list, by its extension; debug symbols or the source code, by a word of the name
-# after its first, or as all an archive is named for (source.zip, symbols-1.2.tar.gz). The words
-# were searched for anywhere in the name, so an app whose own name holds one had no download:
-# sourcegit, Debugtron, PixelDebug, symbols-viewer, Checksum-Tool (CR1 #303).
+# signature or a list, by its extension; debug symbols, the source code or the checksums in a file
+# of an installable kind, by a word of the name after its first, or as all an archive is named
+# for (source.zip, symbols-1.2.tar.gz, checksums.zip). The words were searched for anywhere in
+# the name, so an app whose own name holds one had no download: sourcegit, Debugtron, PixelDebug,
+# symbols-viewer, Checksum-Tool (CR1 #303). That fix took the checksum words out whole, since a
+# checksum file has no installable extension; an archive of checksums has one, and a .zip comes
+# first on Windows, so checksums.zip was the download before the installer beside it, and its
+# install found no program in it (PR #781's review, B1-3). The words are one list for both
+# places: an archive named for nothing else had its own, shorter one, so debuginfo.zip,
+# debugsource-1.0.zip and dbgsym.zip were downloads too.
+SIDE_WORD = r"debug|debuginfo|debugsource|dbgsym|symbols|src|sources?|checksums?|sha\d+sums?"
 SKIP = re.compile(r"\.(sha\d+|sha256sum|md5|asc|sig|minisig|sbom|spdx|json|txt|blockmap|yml|yaml|zsync|sym|pdb|dsym)$"
-                  r"|[-_.](debug|debuginfo|debugsource|dbgsym|symbols|src|sources?)([-_.]|$)"
-                  r"|^(debug|symbols|src|sources?)([-_.]code)?([-_.]v?\d[\d.]*)?\.(zip|tgz|tar\.[a-z0-9]+)$", re.I)
+                  rf"|[-_.]({SIDE_WORD})([-_.]|$)"
+                  rf"|^({SIDE_WORD})([-_.]code)?([-_.]v?\d[\d.]*)?\.(zip|tgz|tar\.[a-z0-9]+)$", re.I)
 UNIVERSAL = re.compile(r"universal|all[-_.]?arch|noarch", re.I)
 # A word of a file's name starts with no letter before it and ends with none after, and a capital
 # after a small letter starts one too ("ToolWin64", "macOS"). `win` and `mac` are in other words:

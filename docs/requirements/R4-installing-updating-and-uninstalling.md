@@ -29,11 +29,13 @@ R4.2. **Choosing an asset.** For the current OS and architecture:
 
 A release's side files are never the download, with a filter or without one: a checksum, a
 signature or a list, by its extension (`.sha256`, `.asc`, `.sig`, `.txt`, `.json`, `.yml`,
-`.zsync`, `.blockmap`, `.pdb` and the like), and debug symbols or the source code, by a word of
-the file's name after its first, between `-`, `_` or `.`: `debug`, `debuginfo`, `debugsource`,
-`dbgsym`, `symbols`, `src`, `source` or `sources` (`name-debug.AppImage`, `name-1.0-src.zip`), or
-by an archive named for nothing else (`source.zip`, `symbols-1.2.tar.gz`). An app whose own name
-holds such a word (`sourcegit`, `Debugtron`, `symbols-viewer`) is chosen like any other.
+`.zsync`, `.blockmap`, `.pdb` and the like), and debug symbols, the source code or the checksums
+in an archive, by a word of the file's name after its first, between `-`, `_` or `.`: `debug`,
+`debuginfo`, `debugsource`, `dbgsym`, `symbols`, `src`, `source`, `sources`, `checksum`,
+`checksums` or `sha256sums` and its like, `sha512sum` (`name-debug.AppImage`, `name-1.0-src.zip`,
+`name-1.0-checksums.zip`), or by an archive named for nothing else (`source.zip`,
+`symbols-1.2.tar.gz`, `checksums.zip`, `sha256sums.zip`). An app whose own name holds such a word
+(`sourcegit`, `Debugtron`, `symbols-viewer`, `Checksum-Tool`) is chosen like any other.
 
 Format order on Linux:
 
