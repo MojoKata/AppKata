@@ -1111,7 +1111,9 @@
     375,
     377,
     649,
-    822
+    822,
+    825,
+    826
    ],
    "files": [
     "docs/requirements/R15-windows.md",
@@ -1358,7 +1360,9 @@
     803,
     817,
     818,
-    819
+    819,
+    824,
+    827
    ],
    "files": [
     "docs/requirements/R16-package-channels.md",
@@ -1382,7 +1386,7 @@
     "tests/test_install_review.py",
     "scripts/channels_e2e.py"
    ],
-   "oversize": "23 findings: 20 from the review and the stack's runs, and #817, #818, #819 filed by #815's relay, in the same package-channel files."
+   "oversize": "25 findings: 20 from the review and the stack's runs, and #817, #818, #819, #824, #827 filed by #815's relay and review, in the same package-channel files."
   },
   {
    "id": "U28",
@@ -13018,6 +13022,52 @@
    "size": "small",
    "proof": "its issue's test.",
    "note": "Filed by the follow-ups' relay batch 4 (#815); decided with #813's corpus (the owner's walk thru of 2026-12-23, item 9)."
+  },
+  {
+   "finding": 825,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "tests/test_windows.py",
+    "src/appkata_core/install.py"
+   ],
+   "size": "small",
+   "proof": "its issue's test; the Windows VM run for U22's.",
+   "note": "Filed from #815's pr-review pass 1 (latent), under the owner's stopping rule."
+  },
+  {
+   "finding": 826,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "tests/test_windows.py"
+   ],
+   "size": "small",
+   "proof": "its issue's test; the Windows VM run for U22's.",
+   "note": "Filed from #815's pr-review pass 1 (latent), under the owner's stopping rule."
+  },
+  {
+   "finding": 824,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "src/appkata_core/sync.py",
+    "tests/test_channels.py"
+   ],
+   "size": "small",
+   "proof": "its issue's test; the Windows VM run for U22's.",
+   "note": "Filed from #815's pr-review pass 1 (latent), under the owner's stopping rule."
+  },
+  {
+   "finding": 827,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/flatpak.py",
+    "tests/test_channels.py"
+   ],
+   "size": "small",
+   "proof": "its issue's test; the Windows VM run for U22's.",
+   "note": "Filed from #815's pr-review pass 1 (latent), under the owner's stopping rule."
   }
  ],
  "shared_files": [
