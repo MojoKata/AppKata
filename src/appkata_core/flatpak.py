@@ -4,13 +4,14 @@ command goes through `run`, so tests can replace it."""
 from __future__ import annotations
 
 import configparser
+import logging
 import os
 import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
 
-from . import applog
+from . import applog, dbus
 
 FLATHUB = "flathub"
 FLATHUB_REPO = "https://dl.flathub.org/repo/flathub.flatpakrepo"
@@ -43,8 +44,20 @@ def remotes(system: bool = False) -> list[str]:
     return [l.strip() for l in p.stdout.splitlines() if l.strip()] if p.returncode == 0 else []
 
 
-def has_remote(name: str = FLATHUB) -> bool:
-    return name in remotes(False) or name in remotes(True)
+def has_remote(name: str = FLATHUB, system: bool = False) -> bool:
+    """Whether this installation has the remote: the user's, where AppKata installs (R16.3.4),
+    unless `system`. Each installation has its own remotes, and a command that names one sees only
+    that one's. This answered for both at once, so with Flathub set up for all users alone, as
+    Linux Mint ships it, "Add Flathub?" was never asked and every `--user` command that followed
+    found no such remote (CR1.6-11)."""
+    return name in remotes(system)
+
+
+def remote_scope(name: str = FLATHUB) -> bool | None:
+    """Where to read a remote's facts when nothing is installed from it yet: False for the user's
+    installation when it has the remote, True for the system's when only that one has it, None when
+    neither does. The answer is the `system` of remote_info, metadata and history_log."""
+    return False if has_remote(name) else True if has_remote(name, True) else None
 
 
 def remote_options(system: bool = False) -> dict[str, set[str]]:
@@ -117,7 +130,8 @@ def info(app_id: str, system: bool = False) -> dict:
 
 # ---------------------------------------------------------------- remote facts
 def remote_info(app_id: str, remote: str = FLATHUB, system: bool = False) -> dict:
-    """The newest build on the remote: version, commit, date (R16.1.5, R16.5.5)."""
+    """The newest build on the remote: version, commit, date (R16.1.5, R16.5.5), asked of the
+    installation that has the remote (remote_scope)."""
     p = run(["remote-info", _scope(system), remote, app_id])
     return parse_info(p.stdout) if p.returncode == 0 else {}
 
@@ -138,14 +152,15 @@ def parse_log(text: str) -> list[dict]:
     return out
 
 
-def history_log(app_id: str, remote: str = FLATHUB) -> list[dict]:
-    p = run(["remote-info", "--user", "--log", remote, app_id])
+def history_log(app_id: str, remote: str = FLATHUB, system: bool = False) -> list[dict]:
+    p = run(["remote-info", _scope(system), "--log", remote, app_id])
     return parse_log(p.stdout) if p.returncode == 0 else []
 
 
-def metadata(app_id: str, remote: str = FLATHUB, commit: str = "") -> str:
-    """The app's metadata keyfile (its permissions, extra data) from the remote (R16.6)."""
-    args = ["remote-info", "--user", "--show-metadata", remote, app_id]
+def metadata(app_id: str, remote: str = FLATHUB, commit: str = "", system: bool = False) -> str:
+    """The app's metadata keyfile (its permissions, extra data) from the remote (R16.6), as the
+    installation that has the remote sees it: an installed app's own, or remote_scope's."""
+    args = ["remote-info", _scope(system), "--show-metadata", remote, app_id]
     if commit:
         args[3:3] = [f"--commit={commit}"]
     p = run(args)
@@ -270,10 +285,52 @@ def install(app_id: str, remote: str = FLATHUB, progress=None, cancel=None) -> I
                      i.get("branch", "stable"))
 
 
+# flatpak's own service for changing the system's installation as a user. polkit decides who may,
+# and asks for the administrator password through the desktop's agent unless the call's flags
+# forbid asking: for Uninstall that flag is 4, which is what `flatpak uninstall` sends when given
+# `--noninteractive` or `-y`.
+SYSTEM_HELPER = "org.freedesktop.Flatpak.SystemHelper"
+HELPER_PATH = "/org/freedesktop/Flatpak/SystemHelper"
+HELPER_MAY_ASK = 0                # Uninstall's flags: none of keep-ref (1), force-remove (2), no-interaction (4)
+PASSWORD_WAIT = 3600              # seconds the helper's answer is waited for: the user is typing a password
+_NO_HELPER = tuple("org.freedesktop.DBus.Error." + e for e in ("ServiceUnknown", "NameHasNoOwner", "Spawn.", "AuthFailed", "Disconnected"))
+
+
+def _helper_uninstall(app_id: str, ref: str) -> bool:
+    """Have flatpak's system helper uninstall `ref` from the system's installation, free to ask for
+    the administrator password. False when there is no helper to ask (no system bus, or none on
+    it); raises FlatpakError with the helper's own words when it refuses (the prompt was
+    dismissed, or no agent could show one)."""
+    logging.getLogger("appkata.cmd").info("asking flatpak's system helper to uninstall %s", ref)
+    try:
+        with dbus.Connection() as bus:
+            bus.call(SYSTEM_HELPER, HELPER_PATH, SYSTEM_HELPER, "Uninstall", "uss", [HELPER_MAY_ASK, ref, ""],
+                     interactive=True, timeout=PASSWORD_WAIT)
+    except OSError:
+        return False
+    except dbus.DBusError as e:
+        if e.name.startswith(_NO_HELPER):
+            return False
+        if not e.name.endswith(".NotInstalled"):
+            raise FlatpakError(f"couldn't uninstall {app_id}: {str(e).removeprefix(e.name + ': ')}") from None
+    return True
+
+
 def uninstall(app_id: str, system: bool = False) -> None:
-    """The app's data in ~/.var/app is kept (R16.4.3)."""
+    """The app's data in ~/.var/app is kept (R16.4.3).
+
+    A copy installed for all users that the command can't uninstall is then uninstalled by
+    flatpak's system helper, asked directly so that it may ask for the administrator password
+    (R16.4.2). Told `--noninteractive` or `-y`, flatpak forbids its helper to ask, and told
+    neither it wants a terminal to confirm on: so for a user polkit doesn't let through
+    unasked, anyone outside the administrators' group, the command failed at once, "Flatpak
+    system operation Uninstall not allowed for user", and no prompt was ever shown (CR1.6-29).
+    With no helper to ask, the command's own error stands."""
     p = run(["uninstall", _scope(system), "--noninteractive", "-y", app_id])
-    if p.returncode and "not installed" not in (p.stderr or "").lower():
+    if not p.returncode or "not installed" in (p.stderr or "").lower():
+        return
+    ref = info(app_id, True).get("ref", "") if system else ""
+    if not (ref and _helper_uninstall(app_id, ref)):
         raise _err(p, f"couldn't uninstall {app_id}")
 
 

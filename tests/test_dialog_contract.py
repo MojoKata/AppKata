@@ -819,3 +819,49 @@ def test_settings_portable_apps_hint_says_when_its_settings_apply_as_r11_1_4_doe
     assert "updates; apps already installed stay where they are" not in hint
     for setting in ("Command links folder", "Keep older versions"):          # the two it names are rows of the section
         assert f'label: "{setting}"' in section
+
+
+# ---------------------------------------------------------------- a Flatpak whose remote the user doesn't have (CR1.3-38)
+
+@pytest.mark.parametrize("files", [["App-1.0-x86_64.AppImage"], []], ids=["beside an AppImage", "the only way to install"])
+def test_the_card_of_a_flatpak_whose_remote_isnt_set_up_is_shown_and_cant_be_chosen_or_installed(ui, be, monkeypatch, files):
+    # R16.3.4, the owner's decision on CR1.11-52: a Flatpak link on a remote other than Flathub
+    # that the user doesn't have still gets its card, which says the remote isn't set up. The card
+    # could be chosen like any other, and Install then asked "Add Flathub?" again after every Yes.
+    # planFor now says why the card can't be installed; the dialog dims it, takes no click on it,
+    # and Install is off while it is the one chosen, as when it is the only card. A choice of the
+    # Flatpak saved earlier doesn't open the dialog on it.
+    from PySide6.QtCore import QObject
+    from appkata_core import appstream, channels, flatpak
+    from test_channels import TwoInstallations
+    from test_sandbox_backend import _plan_with
+    from test_sandbox_ui_surfaces import _items, _seen
+    why = "The vendor Flatpak remote isn't set up on this computer"
+    monkeypatch.setattr(sb, "have_tools", lambda: True)
+    monkeypatch.setattr(sb, "support_status", lambda: {"status": "ok"})
+    fp = TwoInstallations(system=["flathub"])
+    monkeypatch.setattr(flatpak, "run", fp)
+    monkeypatch.setattr(flatpak, "available", lambda: True)
+    monkeypatch.setattr(appstream, "load_cached", lambda root="/": None)
+    be.db.x("INSERT OR REPLACE INTO sources(url, settings) VALUES(?,?)", (URL, json.dumps({"flatpak": "vendor org.example.Demo"})))
+    _plan_with(be, monkeypatch, files)
+    monkeypatch.setattr(channels, "enabled", lambda: True)
+    monkeypatch.setattr(channels, "manager", lambda: "")
+    monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": "", "version": "1.0", "updateTo": "",
+                                                 "installChoice": {"channel": "flatpak"}})
+    plan = be.planFor(URL)
+    assert [(c["channel"], c.get("unavailable", "")) for c in plan["cards"]] == [("release", "")] * len(files) + [("flatpak", why)]
+    assert plan["chosen"] == 0 and plan["ask"] and not any(c["recommended"] for c in plan["cards"] if c.get("unavailable"))
+    sent = []
+    monkeypatch.setattr(be, "installWith", lambda *a: sent.append(a))
+    dlg = _dialog(ui, "install")
+    _call(dlg, "openWith", plan, False)
+    cards = {a.parentItem().property("off"): a.property("enabled") for a in _items(dlg) if a.objectName() == "cardArea"}
+    assert cards == ({"": True, why: False} if files else {why: False})             # the card takes no click
+    assert why in _seen(dlg)
+    save = dlg.findChild(QObject, "save")
+    assert save.property("enabledButton") is bool(files)
+    dlg.setProperty("sel", len(files))                             # were it the one chosen all the same
+    assert _prop(dlg, "cur")["unavailable"] == why and save.property("enabledButton") is False
+    _call(dlg, "close")
+    assert sent == [] and not fp.ran("install") and not fp.ran("remote-add")

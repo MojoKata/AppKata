@@ -7,7 +7,7 @@ import os
 
 import pytest
 
-from appkata_core import appstream, audit, catalog, channels, explore
+from appkata_core import appstream, audit, catalog, channels, explore, flatpak
 from appkata_core.autoupdate import Detection
 from appkata_core.db import DB, now
 from appkata_core.http import Http, Unreachable
@@ -132,3 +132,89 @@ def test_demo_channels_recommend(db, tmp_path):
     assert [c["channel"] for c in cards] == ["package", "release", "flatpak"]
     assert cards[0]["recommended"] and cards[0]["recommendedBy"] == "Mara" and cards[0]["behind"] == 3
     assert cards[0]["label"] == "Ubuntu package"
+
+
+# ---------------------------------------------------------------- a remote other than Flathub (R16.3.4; CR1.3-38)
+VENDOR_APP = "org.keepassxc.KeePassXC"
+APPIMAGE = {"kind": "appimage", "category": "portable", "label": "AppImage"}
+
+
+@pytest.fixture
+def vendor(db, monkeypatch):
+    """The app's Flatpak link names the remote `vendor`, and a Trust recommends its Flatpak. flatpak
+    is the stub of tests/test_channels.py: Flathub for all users, and `vendor` for whom the test says."""
+    from test_channels import TwoInstallations
+    fp = TwoInstallations(system=["flathub"])
+    fp.offer(VENDOR_APP, "2.7.10", "c" * 64)
+    monkeypatch.setattr(flatpak, "run", fp)
+    monkeypatch.setattr(flatpak, "available", lambda: True)
+    monkeypatch.setattr(channels, "enabled", lambda: True)
+    monkeypatch.setattr(channels, "manager", lambda: "")
+    monkeypatch.setattr(channels, "distro_name", lambda: "Ubuntu")
+    monkeypatch.setattr(appstream, "load_cached", lambda root="/": None)
+    db.x("UPDATE sources SET settings=? WHERE url=?", (json.dumps({"flatpak": f"vendor {VENDOR_APP}"}), KEEPASSXC))
+    tid = db.x("INSERT INTO trusts(url, name, own, score, verified_commit) VALUES(?,?,?,?,?)",
+               ("https://example.com/mara/r", "Mara", 0, 4, "abc")).lastrowid
+    db.x("INSERT INTO reviews(trust_id, url, app, settings) VALUES(?,?,?,?)", (tid, KEEPASSXC, "KeePassXC", json.dumps({"channel": "flatpak"})))
+    return fp
+
+
+@pytest.mark.parametrize("who, why", [
+    ("nobody", "The vendor Flatpak remote isn't set up on this computer"),
+    ("all users only", "The vendor Flatpak remote is set up for all users only, not for you"),
+    ("the user", "")])
+def test_the_card_of_a_flatpak_whose_remote_the_user_doesnt_have_is_shown_last_and_says_why(db, tmp_path, vendor, who, why):
+    """The card could be chosen like any other, and Install then asked "Add Flathub?" without end."""
+    from appkata.channelui import Channels
+    vendor.remotes = {False: ["vendor"] * (who == "the user"), True: ["flathub"] + ["vendor"] * (who == "all users only")}
+    cards = Channels(db, str(tmp_path)).cards(KEEPASSXC, [APPIMAGE], RELEASES)
+    fl = next(c for c in cards if c["channel"] == "flatpak")
+    assert (fl["label"], fl["value"], fl["remote"]) == ("vendor", VENDOR_APP, "vendor")          # shown either way
+    assert fl.get("unavailable", "") == why
+    if why:
+        assert [c["channel"] for c in cards] == ["release", "flatpak"]
+        assert [c["recommended"] for c in cards] == [True, False] and "recommendedBy" not in fl
+    else:
+        assert [c["channel"] for c in cards] == ["flatpak", "release"]
+        assert [c["recommended"] for c in cards] == [True, False] and fl["recommendedBy"] == "Mara"
+    assert not vendor.ran("remote-add") and not vendor.ran("install")
+
+
+def test_the_card_of_the_flatpak_that_is_installed_can_be_chosen_whoever_has_its_remote(db, tmp_path, vendor):
+    """Install options… on a copy adopted from the system's installation (R16.4.2): its card is
+    where who updates it is chosen (R16.5.3), and nothing is installed from the remote."""
+    from appkata.channelui import Channels
+    vendor.remotes[True].append("vendor")
+    vendor.put(VENDOR_APP, system=True, remote="vendor")
+    _install(db, {"channel": "flatpak", "flatpak": VENDOR_APP, "remote": "vendor", "installation": "system", "adopted": True}, "2.7.10")
+    cards = Channels(db, str(tmp_path)).cards(KEEPASSXC, [APPIMAGE], RELEASES)
+    assert [(c["channel"], c.get("unavailable", "")) for c in cards] == [("flatpak", ""), ("release", "")]
+
+
+@pytest.mark.parametrize("remote, label", [("flathub", "Flathub · verified"), ("vendor", "vendor")])
+def test_a_flatpak_on_another_remote_is_named_by_its_remote_and_shows_nothing_of_flathubs_check(db, tmp_path, vendor, remote, label):
+    """R16.1.4, R16.6.1 (CR1.6-8): Flathub's check is kept by the app ID. The install dialog's card,
+    App Detail's channels and the installed copy's own label showed it for a link, and a copy, of
+    any remote: "vendor · verified", "Matches the project", "Built by Flathub from <tag>"."""
+    from appkata.channelui import Channels
+    import reqdocs
+    db.x("INSERT INTO channel_checks(url, kind, value, state, verified, built_from) VALUES(?,?,?,?,?,?)",
+         (KEEPASSXC, "flatpak", VENDOR_APP, "matches", 1, "2.7.10"))
+    db.x("UPDATE sources SET settings=? WHERE url=?", (json.dumps({"flatpak": f"{remote} {VENDOR_APP}"}), KEEPASSXC))
+    db.x("DELETE FROM reviews")                          # no Trust's Channel line: R16.3.2's own order
+    vendor.remotes[False] = ["flathub", "vendor"]
+    flathub = remote == "flathub"
+    shown = (1, "matches", "2.7.10") if flathub else (None, "unchecked", "")
+    ch = Channels(db, str(tmp_path))
+    cards = ch.cards(KEEPASSXC, [APPIMAGE], RELEASES)
+    assert [c["channel"] for c in cards] == (["flatpak", "release"] if flathub else ["release", "flatpak"])
+    fl = next(c for c in cards if c["channel"] == "flatpak")
+    assert (fl["label"], fl["remote"], fl["recommended"]) == ("Flathub" if flathub else "vendor", remote, flathub)
+    assert (fl["verified"], fl["state"], fl["builtFrom"]) == shown            # the chip, the check, "Built by Flathub from"
+    (s,) = ch.summary(KEEPASSXC)
+    assert (s["label"], s["verified"], s["check"]) == (label, shown[0], shown[1])
+    _install(db, {"channel": "flatpak", "flatpak": VENDOR_APP, "remote": remote}, "2.7.10")
+    view = _app(db)["ch"]
+    assert (view["label"], view["verified"], view["check"], view["builtFrom"]) == (label, shown[0], "matches" if flathub else "", shown[2])
+    assert "The remote's name alone (R16.1.2), for a Flatpak on a remote other than Flathub" in " ".join(reqdocs.item("R16.6.1").split())
+    assert "has that remote's name in place of \"Flathub\"" in " ".join(reqdocs.item("R16.3.1").split())

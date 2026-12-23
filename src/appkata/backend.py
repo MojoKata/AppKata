@@ -817,7 +817,9 @@ class Backend(QObject):
             out["reasons"].append("channels")      # R16.3.3
         out["ask"] = bool(out["reasons"])
         want, want_ch = saved.get("kind"), saved.get("channel")
-        out["chosen"] = next((i for i, c in enumerate(out["cards"]) if want_ch and c["channel"] == want_ch), None)
+        # never a card that can't be installed (R16.3.4): the saved channel's remote may be gone since
+        out["chosen"] = next((i for i, c in enumerate(out["cards"])
+                              if want_ch and c["channel"] == want_ch and not c.get("unavailable")), None)
         if out["chosen"] is None:
             out["chosen"] = next((i for i, c in enumerate(out["cards"]) if want and c.get("kind") == want), 0)
         out["updates"] = saved.get("updates", "")
@@ -1404,7 +1406,7 @@ class Backend(QObject):
             l = found.get(kind)
             if not l:
                 return {"found": "", "from": "", "check": "", "detail": ""}
-            c = chmod.get_check(self.db, url, kind, l.value)
+            c = chmod.get_check(self.db, url, kind, l.value, l.remote)
             return {"found": (l.remote + " " + l.value) if kind == "flatpak" and l.remote != "flathub" else l.value,
                     "from": l.via if l.source == "trust" else "AppStream" if l.source == "appstream" else "",
                     "check": c.get("state", ""), "detail": c.get("detail", "")}

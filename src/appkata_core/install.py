@@ -2570,6 +2570,21 @@ def channel_verdict(rec: dict) -> dict:
     return pkgbackend.signed_by(rec["package"], rec.get("manager"))
 
 
+def remote_refusal(remote: str) -> str:
+    """Why no Flatpak can be installed from this remote, or "" (R16.3.4): a remote other than
+    Flathub that the user's own installation doesn't have. AppKata adds no remote but Flathub
+    (R16.1.2), and installs a Flatpak for the user alone, which a remote set up for all users
+    only can't serve. The install raised NeedsFlathub for such a remote, so the user was asked
+    "Add Flathub?", and asked again after each Yes: adding Flathub doesn't add the remote, and
+    nothing ever named the one that was missing (CR1.3-38). The install dialog's card says the
+    same words and can't be chosen (channelui.Channels.cards)."""
+    if remote == flatpak.FLATHUB or flatpak.has_remote(remote):
+        return ""
+    if flatpak.has_remote(remote, system=True):
+        return f"The {remote} Flatpak remote is set up for all users only, not for you"
+    return f"The {remote} Flatpak remote isn't set up on this computer"
+
+
 def install_channel(db: DB, app: dict, option: dict, progress=None, cancel=None, phase=None, on_wait=None,
                     confirmed: bool = False, add_flathub: bool = False) -> dict:
     """Install from a Flatpak remote or the distribution's repositories (R16.3.4, R16.3.5).
@@ -2581,8 +2596,10 @@ def install_channel(db: DB, app: dict, option: dict, progress=None, cancel=None,
         phase("Installing")
     if option["channel"] == "flatpak":
         remote = option.get("remote") or flatpak.FLATHUB
-        if not flatpak.has_remote(remote):
-            if remote != flatpak.FLATHUB or not add_flathub:
+        if why := remote_refusal(remote):
+            raise InstallError(why)
+        if not flatpak.has_remote(remote):         # Flathub, the one remote AppKata adds (R16.1.2)
+            if not add_flathub:
                 raise NeedsFlathub()
             flatpak.add_flathub()
         meta = flatpak.metadata(option["value"], remote)
