@@ -796,8 +796,8 @@ class Backend(QObject):
                 "label": {"appimage": "AppImage", "tarball": "tar archive", "zip": "zip archive", "flatpak": "Flatpak bundle",
                           "exe": ".exe", "deb": ".deb package", "rpm": ".rpm package", "msi": ".msi installer", "msix": ".msix package",
                           "dmg": "disk image", "pkg": ".pkg installer"}.get(ch.kind, ch.kind),
-                "admin": cat == "system" and ch.kind not in ("flatpak",),
-                "manager": {"deb": "apt", "rpm": "dnf", "flatpak": "flatpak --user"}.get(ch.kind, "its installer")})
+                "admin": cat == "system",
+                "manager": {"deb": "apt", "rpm": "dnf", "flatpak": "Flatpak"}.get(ch.kind, "its installer")})
             if ch.kind == "exe" and ek in ("squirrel", "electron"):       # updates itself (R15.7.1)
                 out["candidates"][-1]["updatesItself"] = ek == "squirrel"
         # package channels next to the release's files (R16.3.1)
