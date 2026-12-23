@@ -387,8 +387,12 @@ and on Windows who it's for) and recorded in the Audit. Updates use it without a
 takes the later release's file of that name, else its file of that kind, and where several files
 of that kind rank the same there (R4.9.1), the one of them whose name is most like the saved
 file's (after `Tool-1.0-win64-PDBs.zip`, `Tool-1.1-win64-PDBs.zip` and not `Tool-1.1-win64.zip`).
-If a later release lacks that kind of file, the preferred one is used; if that is an `.exe`, it
-is probed again for what it is (R4.2.1).
+Which name is most like it is judged first by the words the two names share, whatever their case
+and numbers apart (`PDBs`, and not `1.1`), as a share of the words they have; and between names
+equal in that, by how much of the two names is the same from the start and from the end: a number
+that tells two files apart counts where it stands (an Ubuntu 24.04 and an Ubuntu 26.04 `.deb`),
+and a version's numbers count nowhere else. If a later release lacks that kind of file, the
+preferred one is used; if that is an `.exe`, it is probed again for what it is (R4.2.1).
 
 R4.9.4. Apps installed before a choice was saved keep to the kind of file they were installed
 from.

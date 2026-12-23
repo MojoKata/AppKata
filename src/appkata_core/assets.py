@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import contextlib
-import difflib
 import functools
 import re
 import shutil
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -449,19 +449,69 @@ def best(cands: list, why: str = "", prefer: str = "", picked: str = "") -> Choi
 def _of_card(cands: list, picked: str) -> list:
     """The files, of those :func:`offered`, of the card the picked file is on (:func:`same_card`),
     the one to take first: the best of them, and where several rank the same (:func:`of_each_kind`),
-    the one of those whose name is most like the picked file's. A release's `Tool-2.0-win64.zip`
-    and `Tool-2.0-win64-legacy.zip` rank the same, and the answer that picked `Tool-1.0-win64-legacy.zip`
-    is kept at the update (R4.9.3): by the rank alone the update took the shorter name, the other file."""
+    the one of those whose name is most like the picked file's (:func:`_alike`). A release's
+    `Tool-2.0-win64.zip` and `Tool-2.0-win64-legacy.zip` rank the same, and the answer that picked
+    `Tool-1.0-win64-legacy.zip` is kept at the update (R4.9.3): by the rank alone the update took the
+    shorter name, the other file."""
     same = [c for c in cands if same_card(picked, c[2].name)]
     tied = [c for c in same if c[0] == same[0][0]]
     if len(tied) > 1:
-        # max() gives the first of those that are as much like it, which is the first by rank
-        # judged on the names' first 255 characters, as long as a file's name is anywhere it is kept:
-        # SequenceMatcher is quadratic in its strings' length (7 s at 8,000 characters)
-        like = max(tied, key=lambda c: difflib.SequenceMatcher(None, picked.lower()[:255], c[2].name.lower()[:255],
-                                                               autojunk=False).ratio())
+        # max() gives the first of those that are as much like it, which is the first by rank;
+        # judged on the names' first 255 characters, as long as a file's name is anywhere it is kept
+        alike = _alike(picked.lower()[:255])
+        like = max(tied, key=lambda c: alike(c[2].name.lower()[:255]))
         same = [like] + [c for c in same if c is not like]
     return same
+
+
+# A word of a file's name, for telling names apart: letters and digits with no mark between them.
+_WORD = re.compile(r"[^\W_]+")
+
+
+def _words(name: str) -> Counter:
+    """The words of a file's name that aren't numbers, and how often it has each."""
+    return Counter(w for w in _WORD.findall(name) if not w.isdigit())
+
+
+def _alike(picked: str) -> Callable[[str], tuple]:
+    """How much a name is like the picked file's (R4.9.3), as what `max` compares: first the words
+    the two names share, numbers left out, as a share of the words they have; then the characters
+    the names have in common from the start and, in what is left of them, from the end, as a share
+    of their length.
+
+    The words tell `Tool-1.1-win64-PDBs.zip` from `Tool-1.1-win64.zip` after `Tool-1.0-win64-PDBs.zip`
+    wherever the release's version stands in the name, and whatever stands between: the version is
+    a number, and no word of it counts, so a later version that happens to hold a number of the
+    other file's name (`-Ubuntu-24.04` at version 40.24.04) decides nothing. Where the words are
+    the same, a number tells the files apart (an Ubuntu 24.04 and an Ubuntu 26.04 `.deb`), and it
+    counts where it stands: the names agree further from their ends with the file that has it.
+    Both are shares, as SequenceMatcher's ratio was, so a name with a part more is less like it
+    for that part: after `Tool-25.32-win64.zip` it is `Tool-13.6-win64.zip`, not `Tool-26.04-13.6-win64.zip`.
+
+    Each is one pass over the name. This was `difflib.SequenceMatcher`'s ratio, which finds the
+    longest matching runs again and again: 7 s for three names of 8,000 characters, and with
+    the names cut at 255 still up to 105 ms a pair (`abab…` beside `aaaa…`), for each file of the
+    release that ranks the same, at every catalog build: 3.6 s for 50 such files, 55 s for 1,000
+    (PR #815's review, P2-1). A thousand files of 255 characters take 5 to 9 ms now."""
+    words = _words(picked)
+    count = sum(words.values())
+
+    def like(name: str) -> tuple:
+        its = _words(name)
+        both = count + sum(its.values())
+        start = 0
+        for a, b in zip(picked, name):
+            if a != b:
+                break
+            start += 1
+        end = 0
+        for a, b in zip(reversed(picked[start:]), reversed(name[start:])):
+            if a != b:
+                break
+            end += 1
+        length = len(picked) + len(name)
+        return 2 * sum((words & its).values()) / both if both else 0.0, 2 * (start + end) / length if length else 0.0
+    return like
 
 
 def of_each_kind(cands: list) -> list[Choice]:

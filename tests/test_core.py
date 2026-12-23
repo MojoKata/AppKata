@@ -479,22 +479,44 @@ def _name_roads(name, os_name="linux"):
     one = A(name)
     return {"_scored": lambda: assets.choose(one, os_name, "x86_64", "debian"),
             "exe_hint": lambda: assets.exe_hint(name), "exe_type": lambda: assets.exe_type(name, b"", [name]),
-            "checksums_for": lambda: assets.checksums_for(one[0], one)}
+            "checksums_for": lambda: assets.checksums_for(one[0], one),
+            # two files that rank the same beside a saved name, told apart by the names' words and their ends (R4.9.3)
+            "_words": lambda: assets._of_card([(0, 0, a, "") for a in A("2" + name, "3" + name)], "1" + name)}
 
 
-def test_tied_names_are_told_apart_at_once_however_long_they_are():
-    # Decision 9's road (e79e182): three files that rank the same beside a saved answer were told apart
-    # by difflib.SequenceMatcher over the whole names, which is quadratic in their length: 7.1 s at
-    # 8,000 characters. The class is "nothing run on a file's name takes longer as the name grows past
-    # what any forge gives" (P3-1 of #781's pass 3): the likeness is judged on the names' first 255.
+# Names of 255 characters that rank the same, as a saved name and the files of a later release:
+# the shapes the review found dearest to tell apart (PR #815's review, P2-1), and one letter repeated
+TIED_SHAPES = [("a", "ab"), ("ab", "a"), ("abc", "cba"), ("aaab", "ab"), ("abab", "aabb"), ("x", "x")]
+
+
+def test_tied_names_are_told_apart_at_once_however_many_and_however_long_they_are():
+    # Decision 9's road (e79e182): files that rank the same beside a saved answer were told apart by
+    # difflib.SequenceMatcher over the whole names, 7.1 s for three names of 8,000 characters. Its
+    # answer was a cut at 255 characters and a test of one letter repeated, which is the cheap shape:
+    # two letters by turns beside one cost up to 105 ms a pair at that length, for every file that
+    # ranks the same, 3.6 s for 50 of them and 55 s for 1,000 (P2-1). How it slipped past: the test
+    # bounded the length the finding named and timed one shape and three files. The class: work on
+    # a release's names that grows faster than their text. So what tells names apart is timed on the
+    # shapes that were dearest, on as many files as a release holds, and on names of any length.
     import time
+
+    def timed(cands, why, picked, what):
+        start = time.perf_counter()
+        c = assets.best(cands, why, picked=picked)
+        took = time.perf_counter() - start
+        # 5 to 10 ms, measured; the finding's took 55 s
+        assert c.asset is not None and took < 0.25, f"telling {what} apart took {took:.2f} s"
+
+    for saved, theirs in TIED_SHAPES:
+        picked = "Win-" + (saved * 255)[:247] + ".zip"
+        rel = A(*("Win-" + (theirs * 255)[:243] + f"{i:04d}.zip" for i in range(1000)))
+        cands, why = assets.offered(rel, "windows", "x86_64")
+        assert len(picked) == 255 and {len(c[2].name) for c in cands} == {255}
+        assert len(cands) == 1000 and len({c[0] for c in cands}) == 1, "the files rank the same, every one"
+        timed(cands, why, picked, f"1,000 names of 255 characters ({saved!r} beside {theirs!r})")
     long = "x" * 8000
     rel = A(f"Tool-1.0-win64-{long}-a.zip", f"Tool-1.0-win64-{long}-b.zip", f"Tool-1.0-win64-{long}-c.zip")
-    start = time.perf_counter()
-    c = assets.choose(rel, "windows", "x86_64", picked=f"Tool-0.9-win64-{long}-b.zip")
-    took = time.perf_counter() - start
-    assert c.asset is not None
-    assert took < 0.5, f"telling three tied names of 8,000 characters apart took {took:.2f} s"
+    timed(*assets.offered(rel, "windows", "x86_64"), f"Tool-0.9-win64-{long}-b.zip", "three names of 8,000 characters")
     # and the likeness still picks the file most like the saved one (R4.9.3)
     short = A("Tool-2.0-win64-legacy.zip", "Tool-2.0-win64.zip")
     assert assets.choose(short, "windows", "x86_64", picked="Tool-1.0-win64-legacy.zip").asset.name == "Tool-2.0-win64-legacy.zip"
@@ -889,6 +911,18 @@ def test_the_findings_side_files_are_cards_beside_the_apps_own_file_and_never_th
      "OBS-Studio-33.0.0-Windows-x64-PDBs.zip"),
     ("tool-1.0-win64.zip", ["symbols-win64.zip", "tool-1.1-win64.zip"], "tool-1.1-win64.zip"),            # never the shorter name for being shorter
     ("b-x64.zip", ["a-x64.zip", "b-x64.zip", "c-x64.zip"], "b-x64.zip"),                                  # the file of that name, as before
+    # the word that tells the files apart, wherever it stands: before a part that changes too, in the middle, before the version
+    ("Tool-1.0-legacy-build5-win64.zip", ["Tool-1.1-modern-build6-win64.zip", "Tool-1.1-legacy-build6-win64.zip"], "Tool-1.1-legacy-build6-win64.zip"),
+    ("Tool-1.0-cuda-0a1b2c3-win64.zip", ["Tool-1.1-cpu-4d5e6f7-win64.zip", "Tool-1.1-cuda-4d5e6f7-win64.zip"], "Tool-1.1-cuda-4d5e6f7-win64.zip"),
+    ("Tool-1.0-win64.zip", ["Tool-1.1-win64.zip", "Tool-1.1-legacy-win64.zip"], "Tool-1.1-win64.zip"),
+    ("Tool-1.0-legacy-win64.zip", ["Tool-1.1-win64.zip", "Tool-1.1-legacy-win64.zip"], "Tool-1.1-legacy-win64.zip"),
+    ("Tool-win64-legacy-1.0.zip", ["Tool-win64-1.1.zip", "Tool-win64-legacy-1.1.zip"], "Tool-win64-legacy-1.1.zip"),
+    ("tool_1.0_win64_legacy.zip", ["Tool-1.1-win64-full.zip", "Tool-1.1-win64-legacy.zip"], "Tool-1.1-win64-legacy.zip"),     # whatever the marks and the case
+    # a number that tells them apart counts where it stands, and a version's numbers count nowhere else
+    ("tool-1.0-py3.10-win64.zip", ["tool-1.10-py3.11-win64.zip", "tool-1.10-py3.10-win64.zip"], "tool-1.10-py3.10-win64.zip"),
+    ("Tool-26.1-win64-qt-24.04.zip", ["Tool-24.2-win64-qt-26.04.zip", "Tool-24.2-win64-qt-24.04.zip"], "Tool-24.2-win64-qt-24.04.zip"),
+    ("Tool-1.0-win64-qt5.zip", ["Tool-5.0-win64-qt6.zip", "Tool-5.0-win64-qt5.zip"], "Tool-5.0-win64-qt5.zip"),
+    ("Tool-25.32-win64.zip", ["Tool-26.04-13.6-win64.zip", "Tool-13.6-win64.zip"], "Tool-13.6-win64.zip"),      # a longer name is less like it for its length
     # a later release with one file of that kind, or one R4.2 ranks first: that one, as before
     ("KeePassXC-2.7.12-Win64-LegacyWindows.zip", ["KeePassXC-2.8.0-Win64.zip", "KeePassXC-2.8.0-Win64.msi"], "KeePassXC-2.8.0-Win64.zip"),
     ("tool-1.0-legacy.zip", ["tool-1.1-x64.zip", "tool-1.1-legacy.zip"], "tool-1.1-x64.zip"),
@@ -938,6 +972,9 @@ def test_r4_2_says_what_a_name_holds_that_isnt_read_and_r4_9_that_a_close_call_i
     # the cards, and what an update takes
     assert "each file that ranks the same as the first card's has a card of its own, right after it, and none of those cards is Recommended" in r492
     assert "the one of them whose name is most like the saved file's" in r493
+    # how "most like" is judged: the words, numbers apart, then the names' ends (PR #815's review, P2-1)
+    assert ("first by the words the two names share, whatever their case and numbers apart" in r493
+            and "by how much of the two names is the same from the start and from the end" in r493)
     assert assets.choose(A("Tool-1.1-win64.zip", "Tool-1.1-win64-PDBs.zip"), "windows", "x86_64", picked="Tool-1.0-win64-PDBs.zip").asset.name \
         == "Tool-1.1-win64-PDBs.zip"                    # R4.9.3's own example
     # a tarball that names no platform is the source code (the rule was in the code alone)
