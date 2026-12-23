@@ -257,3 +257,201 @@ Nothing: it names only the files of `docs/relay-u10/`.
 
 Checked at `e7e88d0`: the transcript ran on Fable 5.2 throughout; the guard names only the relay folders; `tests/test_windows.py` and the four document checks pass (145 passed, 7 skipped). U06's newer commits merged in (`4962705`; the schedule's conflict settled by keeping both sides: U10's #784 and U06's placements). Pushed; CI runs tier 1.
 Doubts 1 and 2 wait for the Windows VM run at the unit's end; if Users' read and run is missing from the Everyone folder there, the fix is #367's, in this unit. Doubts 3 and 4 (a `subst` or mapped drive or an 8.3 name refused; #339's advice to uninstall and install again) go under Needs your eye. Doubt 5 (a leftover app folder blocks the next Everyone install of that app) is kept as it is and taken to the owner's walk thru when the pull requests are ready. Doubt 7 is for batch 3: #373's Everyone-folder rows and the stand-in's owner change with #343, and `secure_folder` making missing parents with `os.makedirs` is #340's and #768's ground. Doubts 8 and 9 stand as written.
+
+## Batch 3
+
+Fable 5.2, 2026-12-22. Nothing was taken over: the worktree was clean at a037e5b.
+
+**Files touched:** `src/appkata_core/windows.py`, `src/appkata_core/install.py`, `tests/test_windows.py`,
+`docs/requirements/R15-windows.md`, and this file.
+
+**Counts:** fixed 4, no defect 0, remedy changed 0, set aside 0, still left 0, new 2.
+
+After the last commit: `tests/test_windows.py` 153 passed, 7 skipped (the 7 that need Windows, as
+before); the four document tests 26 passed; the guard names only `docs/relay-u10/`.
+
+### The findings
+
+"Before" is the commit before the fix, exported with `git archive` to this batch's scratch folder,
+with the new `tests/test_windows.py` and R15's new words copied over it, and that file run there.
+
+| Finding | Outcome | Commit | Tests | Failing before |
+|---|---|---|---|---|
+| #343 | fixed | 066615c | `test_every_account_installs_for_everyone_into_a_folder_that_administrators_own`, `test_an_everyone_folder_that_isnt_made_administrators_stops_the_install_before_anything_is_placed` (4), `test_the_everyone_folder_is_made_and_set_right_by_a_script_with_administrator_rights` (with a Windows half), new lines in `test_folder_permissions`, and the Everyone folder's rows of #373's table, which changed | on a037e5b: 20 failed, 104 passed. The install ones fail on what happened: the folder was read and set by AppKata where the script is expected, and a declined or failed step "DID NOT RAISE"; `acl_problem` returned "" for a folder the user owns |
+| #340 | fixed | c0a46b2 | `test_which_folder_above_the_everyone_folder_is_relied_on_and_which_is_refused` (18 rows), `test_an_everyone_folder_under_a_folder_another_account_can_replace_is_refused_before_anything_is_made` (4), `test_the_folders_above_that_arent_there_are_made_by_the_script_and_one_that_cant_be_read_is_refused`; on Windows, two cases in `test_portable_zip_for_everyone` | on 066615c: 23 failed, 124 passed. The 4 through the install "DID NOT RAISE InstallError"; no folder above was read; the 18 rows fail for want of the function |
+| #768 | fixed | 0a8be07 | `test_the_administrators_side_opens_nothing_by_the_downloads_path_and_copies_no_more_than_was_checked` (it replaces `…opens_the_download_once_follows_no_link…`; with a Windows half), and the installers' road, whose stand-in for the script now takes over open files and is told no path: 17 more tests run on it | on c0a46b2: 19 failed, 128 passed, each on "the script is told a path of the user's" (`'src' not in {'src': '…/downloads/demo-tool/setup.msi', …}`) |
+| #784 | fixed | 6b074d4 | `test_an_edited_record_has_nothing_deleted_with_administrator_rights_outside_the_all_users_start_menu` (5), `test_the_all_users_start_menu_is_where_windows_says_it_is`, `test_the_elevated_step_adds_and_deletes_only_a_shortcut_named_by_the_few_characters` (5; it replaces `…takes_a_path_of_any_name_as_a_value…`), and the everyone road's stand-in, which is told a name | on 0a8be07: 31 failed, 122 passed: 30 on "the script is told a path, and makes or deletes what is there", 1 for want of `all_users_programs`. And with the stand-in following the script as it was (a scratch copy only): the new test's file was deleted in 4 of its 5 cases, and the fifth followed `ProgramData` |
+
+What each one is now:
+
+- **#343.** `secure_folder(root=True)` never makes or sets the Everyone folder itself. A missing
+    one, the user's own, or Administrators' loosened goes to `make_everyone_folder`
+    (`windows.py:959`): a third script for Windows' own PowerShell (`_EVERYONE_FOLDER`, `:917`), run
+    as the other two are. It sets one security descriptor (`EVERYONE_SDDL`, `:915`: Administrators as
+    owner, item 1's grants) as it makes the folder, or on one that is there, is no link and is the
+    user's or Administrators'. `acl_problem(root=True)` passes only Administrators', SYSTEM's or
+    TrustedInstaller's, the same for every account. `protect()` lost its Everyone-folder half and
+    its `root` argument. A declined prompt is `windows.Declined`, which `_secure_target` turns into
+    `install.Cancelled`.
+- **#340.** `above_refusal(path)` (`:1025`), asked by `secure_folder` of the Everyone folder after the
+    links and before anything is read, made or asked of Windows: each folder above that is there,
+    the nearest first, by `above_problem` (`:997`). The rule: it belongs to the user, Administrators,
+    SYSTEM or TrustedInstaller, and no one else has, on the folder itself, "delete subfolders and
+    files" (0x40), DELETE, WRITE_DAC, WRITE_OWNER or GENERIC_ALL. Inherit-only grants and Deny rules
+    aren't counted; making files and folders in it is allowed.
+- **#768.** The finding's remedy. `run_elevated` opens the download as the user, checks it from that
+    open file and holds it open; for an `.msi` it also makes the log's file (`open(…, "xb")`). The
+    script gets AppKata's process id and the two handles' numbers and takes each over
+    (`OpenProcess(0x40)`, `DuplicateHandle`), then holds it to a file on a disk, the length and the
+    SHA-256 as before, read from its start. `$src` and `$logto` are gone: its values are a file name,
+    a SHA-256, arguments and numbers. New 3 of batch 1 (the log's copy) is covered by the same.
+- **#784.** The finding's remedy. `all_users_script(name, …)` is told the `.lnk`'s name; the script
+    refuses one with any character Windows allows in no file name, and asks
+    `[Environment]::GetFolderPath('CommonPrograms')`. `all_users_programs()` (`:57`) asks Windows the
+    same from Python (SHGetFolderPathW), and `start_menu("everyone")` is that. `remove_shortcut`
+    with `elevate` asks Windows only for a `.lnk` directly in that folder under a name
+    `shortcut_name()` gives (`all_users_name`, `:715`); anything else is left and logged.
+
+### New
+
+1. **Not fixed; it came with #343's fix, and the choice is the owner's.** `src/appkata_core/windows.py:917-945`
+    (`_EVERYONE_FOLDER`) and `:1086` (`secure_folder`): the script sets the owner and the permissions of
+    whatever folder the **Install apps for everyone in** setting names, when that folder is there
+    and is the user's or Administrators'. The setting is in AppKata's own data, which any program of
+    the user's can write, as #784's record is. Case: the setting is changed to a folder some
+    installer made (many under `C:\Program Files` are Administrators'); the next install for
+    everyone has the UAC prompt the user expects, and the script replaces that folder's permissions
+    with item 1's: Users may now make folders in it, and own what they make there. A folder that
+    isn't there is only made (wherever the setting says).
+    The question: does the script ever change a folder that is already there?
+    - A. No: it only makes the folder. One that is there and isn't right (the user's own, or
+        loosened) is refused, as an app folder is (#338, #339); the user removes it or picks
+        another. R15.4.3 loses "is set right", and the decision's "or repaired".
+    - B. As it is now (the decision's words): the user's and Administrators' are set right.
+    I would recommend A.
+2. **Not fixed.** `src/appkata_core/windows.py:746` (`remove_shortcut`) and `:715`: what is left of
+    #784. A record edited to name another app's shortcut that is directly in the all-users Start
+    menu (`…\Programs\Firefox.lnk`, with `"elevated": true`) still has Uninstall delete it with
+    administrator rights: the name is one AppKata could give, and the script can't tell whose the
+    shortcut is. Bounded to `.lnk` files in that one folder. A remedy would need the shortcut to
+    say it is AppKata's (its target under the Everyone folder, or a mark in it), read by the
+    script before it deletes.
+
+### Needs your eye
+
+- 066615c (#343): **a new UAC prompt.** The first install for everyone on a computer asks for
+    administrator rights for the folder, naming Windows PowerShell, before anything is placed, also
+    with no Start-menu shortcut. With a shortcut that install has **two prompts** (the folder's, then
+    the shortcut's: the shortcut's target is known only once the app is placed). R15.2 names the
+    third script, R15.4.2's table says "UAC when `C:\Programs` is made or set right", and R15.4.3's
+    opening, items 1 and 2 and the last bullet of item 3 are rewritten.
+- 066615c (#343): declining that prompt cancels the install. A script that couldn't: "couldn't make
+    or set right `<folder>`, the folder for everyone's apps, with administrator rights". Two new
+    reasons after "isn't safe for apps for everyone:": "it belongs to your account and not to
+    Administrators" and "your account can change it".
+- 066615c (#343): a folder the user made by hand and set as the Everyone folder becomes
+    Administrators' at the first install: the user can no longer rename or delete it without
+    administrator rights. (See New 1.)
+- 066615c (#343): "Folders above it that aren't there are made too, for Administrators and SYSTEM to
+    change and Users to read and run" (R15.4.3 item 1) is mine: the decision says nothing of them.
+    Before, AppKata made them with whatever they inherited.
+- c0a46b2 (#340): R15.4.3 item 3 has a new bullet, and its first line says "both folders and every
+    folder above them". New errors: "`<Everyone folder>` isn't safe for apps for everyone: the
+    folder `<above>` above it can be renamed or replaced by another account (`<SID>`)", "… belongs
+    to another account", "… can't be checked (`<why>`)". **Which rights count is mine**; the record
+    says it needs the VM to get right.
+- c0a46b2 (#340): a folder above that the installing user owns passes for that user, and is
+    "another account's" to every other. So an Everyone folder under one user's own folder (the
+    Windows VM's tests put it in the temp folder) works for that account alone.
+- 0a8be07 (#768): R15.7.5's steps 1 to 3 are reworded, and no longer point at #768. Two things
+    change for the user: a link at the download's own name is now followed, by AppKata as the user,
+    and the install goes on when it leads to the bytes that were checked (it failed with R4.4's
+    message); and with something already at the log's name, msiexec is asked for no log at all.
+- 6b074d4 (#784): R15.5 gains three sentences ("The script is told that file name and no folder
+    …"). Uninstalling an app whose record names a shortcut that isn't AppKata's in the all-users
+    Start menu leaves that file, says nothing to the user, and logs "not removing … with
+    administrator rights".
+
+### Needs a run
+
+Nothing of this batch has run on Windows: three scripts changed or new, and two calls through
+ctypes. The Windows VM:
+
+    sh scripts/test-windows-vm.sh --tests
+
+**On the VM the tests now write outside their temp folder**, each cleaned up in a `finally`: the real
+all-users Start menu (`Tool.lnk`, `x_mkdir _PUBLIC__appkata_marker__CMDCMDLINE_.lnk`,
+`AppKata test <pid>.lnk`), since the script is told no folder; and a folder `AppKata test <pid>` at
+the system drive's root (#340's proof). What to look at, all in `tests/test_windows.py`:
+
+- `test_the_everyone_folder_is_made_and_set_right_by_a_script_with_administrator_rights`, its
+    Windows half: `_EVERYONE_FOLDER` whole. The folder and a missing folder above it made, each
+    with its owner and grants read back; a plain folder and a loosened one set right; a junction
+    and a file left alone.
+- `test_portable_zip_for_everyone`: the Everyone folder is Administrators' with item 1's grants
+    (this was #367's open question about icacls: the script now sets them, and `protect()` no longer
+    touches that folder); **#340**: `above_refusal` against real folders (the test's temp folder up
+    to `C:\`), an Everyone folder under a folder granting Authenticated Users Modify refused, and
+    one directly under the system drive's root installed and removed.
+- `test_the_administrators_side_opens_nothing_by_the_downloads_path_and_copies_no_more_than_was_checked`,
+    its Windows half: the downloads folder as a junction; a link at the download's name; a longer
+    and a shorter file; a pipe's handle (CHANGED); a number that is no handle and a process id
+    that is no process (NOT_STARTED); a file handed over after being read to its end.
+- `test_the_administrators_side_starts_only_the_file_that_was_checked_from_a_folder_of_its_own` and
+    `test_an_msi_for_everyone_logs_in_the_administrators_folder_and_its_log_is_handed_back`, their
+    Windows halves, unchanged: they now run the handed-over files.
+- `test_the_all_users_shortcut_is_made_by_the_step_with_administrator_rights_from_values_and_no_file`,
+    its Windows half: the shortcut in Windows' own all-users Start menu, and four names with a
+    path in them refused by the script (exit code 1, nothing made or deleted).
+- `test_the_all_users_start_menu_is_where_windows_says_it_is`: `all_users_programs()` against the
+    registry's "Common Programs".
+
+What the VM can't show: a second account (the stand-in carries it); a standard user whose prompt
+an administrator answers, which is the one case that needs `EnterDebugMode` in #768's script; a
+declined prompt (#59).
+
+### Guard
+
+Nothing: it names only the files of `docs/relay-u10/`.
+
+### Doubts
+
+1. **The PowerShell is unrun**, and this batch changed the one script that had run (`_ELEVATED`,
+    proven in U04). What I would check first on the VM:
+    - `_ELEVATED` (`windows.py:364`): `DefinePInvokeMethod` for `DuplicateHandle` with
+        `[IntPtr].MakeByRefType()` and the call with `[ref]$got`; `$file::new(…)` on a type held in a
+        variable; a function (`Taken`) defined inside the `try`; `[IntPtr]$h` from a `[long]`;
+        `[IO.FileStream]::new($from, Read)` over a duplicated handle whose position is at the
+        file's end, then `Seek(0)`.
+    - `_EVERYONE_FOLDER` (`:917`): `SetSecurityDescriptorSddlForm(sddl, 'Access, Owner, Group')`
+        with hex rights in the SDDL (`0x1200a9`, `0x4`); `DirectoryInfo.SetAccessControl` setting the
+        owner to Administrators; `[Collections.Generic.Stack[string]]`.
+    - `_ALL_USERS` (`:678`): `GetFolderPath('CommonPrograms')`, `IndexOfAny(GetInvalidFileNameChars())`.
+    - `all_users_programs()` (`:57`): `SHGetFolderPathW` through ctypes, a 260-character buffer.
+2. **New 1**: I built what the decision says and would not have chosen it.
+3. **#340's rule lets the installing user own a folder above**, as the finding's remedy does ("the
+    owner and no-write-for-others rule"). Stricter, and the same for every account as #343's is,
+    would be Administrators, SYSTEM and TrustedInstaller alone; then an Everyone folder under the
+    user's profile is refused, the VM's temp folder with it.
+4. **Each folder above costs one PowerShell start** (`read_acl`) at every install for everyone: one
+    for `C:\Programs`, about eight under the VM's temp folder. One call could read them all.
+5. **For batch 4.** `R4-installing-updating-and-uninstalling.md:72` says of both folders "Neither
+    needs administrator rights", which #343 made untrue for Everyone: it is #225's sentence.
+    `windows.Declined` now exists and `_secure_target` maps it to `Cancelled`; #347's shortcut still
+    raises `OSError(1223, "cancelled")`, and `remove_shortcut` still drops the script's exit code.
+    `make_shortcut(elevate=True)` and `remove_shortcut(elevate=True)` take a path and hand over
+    `all_users_name(lnk)`; #320's two apps sharing a shortcut meet there.
+6. **`run_elevated` holds the download open** while the installer runs, without sharing delete: no
+    other program can remove or rename it meanwhile, and `_drop` runs after. Its handle is
+    duplicated into the elevated process with the access AppKata's own has (read).
+7. **The script's name check is not `shortcut_name()`'s** (letters, digits and a few): it refuses
+    what is no file name. AppKata's own check is the stricter one, made before Windows is asked.
+8. **`checked_length` takes an open file now**, and `elevated_script`'s and `all_users_script`'s
+    arguments changed; nothing outside `windows.py` and the tests called them.
+9. **How #768's and #784's tests fail before**: by the stand-ins' own assertion that the script is
+    told no path, since a stand-in can't follow a path it isn't given. For #784 the scratch run
+    above is the behaviour itself.
+10. Three tests were renamed (`…given_the_grants…` to `test_an_apps_folder_…`, and the two named in
+    the table); no skip list named them. No test was added that is skipped off Windows.
+11. As before: the mutation baseline of `windows.py` and `install.py` is stale by these changes.
+12. The scratch folder `u10-batch-3` is removed. Nothing is left running.
