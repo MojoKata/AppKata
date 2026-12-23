@@ -715,12 +715,8 @@ NAMED_ELSEWHERE = {
         YAML_HEAD + f"  - name: unused\n    sources:\n      - type: git\n        url: {VICTIM}\n        tag: v9\n" + ITS_SOURCE,
     "YAML, in a module inside the app's own":
         YAML_HEAD + ITS_SOURCE + f"    modules:\n      - name: unused\n        sources:\n          - type: git\n            url: {VICTIM}\n",
-    "YAML, in a quoted scalar that runs over lines":
-        YAML_HEAD + ITS_SOURCE + f"        dest: \"a\n      - type: git\n        url: {VICTIM}\n        dest: b\"\n",
     "YAML, in the text of a block scalar":
         YAML_HEAD + ITS_SOURCE + f"    x-note: |-\n      kept\n      sources:\n      - type: git\n        url: {VICTIM}\n",
-    "YAML, in a flow mapping that runs over lines":
-        YAML_HEAD + ITS_SOURCE + f"        x-checker-data: {{\n        url: {VICTIM} }}\n",
     "YAML, in a second document":
         YAML_HEAD + ITS_SOURCE + f"---\nmodules:\n  - name: app\n    sources:\n      - type: git\n        url: {VICTIM}\n",
     "JSON, in a comment":
@@ -743,12 +739,31 @@ ITS_OWN = {
     "JSON, by a tag": (json.dumps({"modules": [{"name": "dep", "sources": [{"type": "git", "url": FORK}]},
                                                {"name": "app", "sources": [{"type": "git", "url": VICTIM + ".git", "tag": "v2"}]}]}), "v2"),
 }
+A_SOURCE_TO_YAML_ALONE = f"      - type: git\n        url: {VICTIM}\n"         # lines that are text to YAML, and a source to one who reads line by line
+AN_UNUSED_MODULE = f"  - name: unused\n    sources:\n      - type: git\n        url: {VICTIM}\n"
+THE_APP_AFTER = f"  - name: app\n    sources:\n      - type: git\n        url: {FORK}\n"
 NOTHING_TO_JUDGE = {
     "a dependency on a forge, the app's own tarball on a download host": _manifest_of("org.evil.App", LIBPEAS, ITS_TARBALL),
     "the app's own module kept in a file of its own": YAML_HEAD + f"  - name: dep\n    sources:\n      - type: git\n        url: {FORK}\n  - app.json\n",
-    "a quoted scalar that is never closed": YAML_HEAD + ITS_SOURCE.replace("tag: v2", 'tag: "v2'),
     "JSON that isn't": '{"modules": [{"sources": [{"type": "git", "url": "%s"}]}' % FORK,
     "no manifest's text": "",
+    # YAML this reader doesn't read, each built from the fork and naming the victim's project where
+    # YAML has text and a line-by-line reader a source: none is judged
+    "YAML with a quoted scalar that runs over lines": YAML_HEAD + ITS_SOURCE + '        dest: "a\n' + A_SOURCE_TO_YAML_ALONE + '        dest: b"\n',
+    "YAML with a quoted scalar that runs over lines, after a tag": YAML_HEAD + ITS_SOURCE + '        dest: !!str "a\n' + A_SOURCE_TO_YAML_ALONE + '        dest: b"\n',
+    "YAML with a quoted scalar that runs over lines, after an anchor": YAML_HEAD + ITS_SOURCE + "        dest: &d 'a\n" + A_SOURCE_TO_YAML_ALONE + "        dest: b'\n",
+    "YAML with a quoted scalar that runs over lines, as a list item after a tab": YAML_HEAD + ITS_SOURCE + '      -\t"a\n' + A_SOURCE_TO_YAML_ALONE + '        b"\n',
+    "YAML with a quoted scalar that runs over lines, inside a flow collection that seems closed":
+        YAML_HEAD + ITS_SOURCE + '        dest: ["a":"]\n' + A_SOURCE_TO_YAML_ALONE + '        b"]\n',
+    "YAML with a flow mapping that runs over lines": YAML_HEAD + ITS_SOURCE + f"        x-checker-data: {{\n        url: {VICTIM} }}\n",
+    "YAML whose comment ends at a form feed": YAML_HEAD + ITS_SOURCE + f"        # the project is\x0c        url: {VICTIM}\n",
+    # the other way round: lines YAML reads, the app's own module, hidden from a reader that takes
+    # a plain scalar's second line for the start of a quoted one, or everything after a block
+    # scalar's mark on a line of its own for its text
+    "YAML whose last module follows a plain scalar's line that starts with a quote":
+        YAML_HEAD + AN_UNUSED_MODULE + "    x-note: it\n      'is\n" + THE_APP_AFTER + "    x-more: isn't\n",
+    "YAML whose last module follows a block scalar's mark on a line of its own":
+        YAML_HEAD + AN_UNUSED_MODULE + "    x-note:\n      |\n      kept\n" + THE_APP_AFTER,
 }
 
 

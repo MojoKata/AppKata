@@ -6,3 +6,5 @@
 #622  medium  CR1.7-31 Minimum age is never applied to a Flatpak channel's update, though R16.5.7 says it counts from the commit's date.
 #738  small  CR1.6-31 After a Flatpak is updated outside AppKata, its record holds the shortened commit, so App Detail can never show "Same file" for it
 #782  small  CR1.6-39 With an app installed both per user and for all users, Sync compares an adopted system-wide Flatpak's record with the user's copy
+#790  small  CR1.6-40 A package matched by AppStream keeps "Matches the project" after AppStream stops naming the project, until its version changes
+#418 follow-up  small  the manifest reader refuses org.keepassxc.KeePassXC's real Flathub manifest (comments indented inside a list under finish-args): see the coordinator's notes after batch 3

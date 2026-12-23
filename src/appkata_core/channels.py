@@ -230,11 +230,13 @@ def _judge(url: str, addresses: list[str]) -> tuple[int | None, list[str]]:
     return hit, others
 
 
-def _yaml_line(line: str, quote: str, depth: int) -> tuple[str, str, int]:
-    """One line of YAML without its comment, and whether it ends inside a quoted scalar (`quote`)
-    or a flow collection (`depth`), given how the line before it ended. A quote or a bracket
-    opens one only where a scalar starts; a `#` starts a comment only after a space."""
-    start, lead, i = True, not quote and not depth, 0
+def _yaml_line(line: str) -> str | None:
+    """One line of YAML without its comment, or None when it is more than this reader reads: a
+    quoted scalar or a flow collection still open at the line's end, a tag, an anchor, a `? ` key.
+    A quote or a bracket opens one only where a scalar starts, as YAML has it: after a list item's
+    dash, after a key's colon, and anywhere after `[ { , :` inside a flow collection. A `#` starts
+    a comment only after a space."""
+    quote, depth, start, lead, i = "", 0, True, True, 0
     while i < len(line):
         ch, after = line[i], line[i + 1:i + 2]
         if quote:
@@ -245,57 +247,65 @@ def _yaml_line(line: str, quote: str, depth: int) -> tuple[str, str, int]:
             elif ch == quote:
                 quote, start = "", False
         elif ch == "#" and (i == 0 or line[i - 1] in " \t"):
-            return line[:i].rstrip(), quote, depth
+            line = line[:i]
+            break
         elif ch in " \t":
             pass
-        elif ch == "-" and lead and after in ("", " "):
+        elif ch == "-" and lead and after in ("", " ", "\t"):
             pass                                              # a list item's dash: its scalar starts after it
+        elif start and (ch in "!&" or (ch == "?" and after in ("", " ", "\t"))):
+            return None
         elif ch in "'\"" and start:
             quote, lead = ch, False
         elif ch in "[{" and (start or depth):
-            depth, lead = depth + 1, False
+            depth, lead, start = depth + 1, False, True
         elif ch in "]}" and depth:
             depth, start = depth - 1, False
         else:
-            start = (ch == ":" and after in ("", " ", "\t")) or (ch == "," and depth > 0)
+            start = (ch == ":" and (depth > 0 or after in ("", " ", "\t"))) or (ch == "," and depth > 0)
             lead = False
         i += 1
-    return line.rstrip(), quote, depth
+    return None if quote or depth else line.rstrip()
 
 
 def _yaml_lines(text: str) -> list[str] | None:
     """A YAML document's lines as `appstream._yaml_block` reads them: the first document alone,
-    no comments, the text of a block scalar (`|`, `>`) left out, and a quoted scalar or a flow
-    collection that runs over several lines joined into one. None when one is never closed.
-    What is left out or joined is text the build never reads as the manifest's own keys, and a
-    reader that took it line by line would (CR1.6-14)."""
+    without comments and without the text of a block scalar (`|`, `>`). None when the document
+    holds what that reader would take line by line and YAML doesn't (`_yaml_line`): this is no
+    YAML parser, and what it can't read it doesn't judge. A manifest is its packager's own, and a
+    line that only looks like a source, inside a quoted scalar that runs over lines, would have
+    been read as one (CR1.6-14)."""
+    if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x85\u2028\u2029]", text):
+        return None                                           # line ends that are YAML's and not ours, or ours and not YAML's
     out: list[str] = []
-    held, quote, depth, block = None, "", 0, None
-    for raw in text.splitlines():
-        if held is None:
-            if block is not None:
-                if not raw.strip() or len(raw) - len(raw.lstrip(" ")) > block:
-                    continue                                  # the block scalar's own text
-                block = None
-            if raw.rstrip() in ("---", "...") or raw.startswith("--- "):
-                if out:
-                    break                                     # the next document
-                continue
-        line, quote, depth = _yaml_line(raw, quote, depth)
-        held = line if held is None else f"{held} {line.strip()}"
-        if quote or depth:
+    block = None
+    for raw in re.split(r"\r\n|\r|\n", text):
+        if block is not None:
+            if not raw.strip() or len(raw) - len(raw.lstrip(" ")) > block:
+                continue                                      # the block scalar's own text
+            block = None
+        if raw.rstrip() in ("---", "...") or raw.startswith("--- "):
+            if out:
+                break                                         # the next document
             continue
-        line, held = held, None
+        if raw.startswith("%") and not out:
+            continue                                          # a directive before the document
+        line = _yaml_line(raw)
+        if line is None:
+            return None
         if not line.strip():
             continue
         # a block scalar: `key: |`, `- |`, with its chomping and indentation marks. Its text is every
-        # line after it that is indented deeper than the key, or than the dash of a bare item.
+        # line after it that is indented deeper than the key, or than the dash of a bare item. One
+        # with neither on its line is the value of a key above it, which this doesn't look for.
         m = re.match(r"^((?:\s*-(?=\s))*)(\s*)(?:(\S.*?):\s+)?([|>][0-9+-]{0,2})$", line)
         if m:
-            block = len(m.group(1)) + len(m.group(2)) if m.group(3) else max(len(m.group(1)) - 1, 0)
+            if not m.group(1) and not m.group(3):
+                return None
+            block = len(m.group(1)) + len(m.group(2)) if m.group(3) else len(m.group(1)) - 1
             line = line[:m.start(4)] + '""'
         out.append(re.sub(r"""^(\s*(?:-\s+)*)(["'])([\w.-]+)\2(?=\s*:(?:\s|$))""", r"\1\3", line))        # "url": is url:
-    return None if held is not None else out
+    return out
 
 
 def _json(text: str):
@@ -326,7 +336,7 @@ def parse_manifest(text: str) -> list[dict]:
     looks), not a comment (R16.1.4; CR1.6-14, as the owner decided it). The file was read with
     one pattern over its whole text, and any `url:` anywhere was a source: a Flatpak built from a
     fork matched the project by a comment that named it, and the fork went unnamed. The manifest
-    is its packager's own, the party the check is about."""
+    is its packager's own, the party the check is about. One that can't be read has no sources."""
     data = _read_manifest(text)
     modules = data.get("modules") if isinstance(data, dict) else None
     own = modules[-1] if isinstance(modules, list) and modules else None

@@ -103,7 +103,11 @@ R15.5. **Shortcuts and the stable name** (R4.3.1.1, R4.3.1.2).
   description: it is handed no file from a folder the user's other programs can change. The
   app's name is never part of a command line, and the shortcut's file name keeps the name's
   letters, digits and spaces, `.`, `-` and `_`, with `_` for each other character ("Notepad++"
-  is "Notepad__" there).
+  is "Notepad__" there). The script is told that file name and no folder: it asks Windows
+  itself where the all-users Start menu is, as AppKata does, and refuses a name with a path in
+  it. So it makes or deletes a shortcut in that folder and nowhere else, whatever an install's
+  record says, and AppKata asks it to delete only a shortcut that is directly in that folder
+  under a name AppKata gives one.
 
 R15.6. **Command links** (R4.3.1.3) are `<app>.cmd` files: a first line `@rem made by AppKata`, then
 `@"<install folder>\<app>\current\<Program>.exe" %*`. The default command links folder is

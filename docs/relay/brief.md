@@ -8,7 +8,7 @@ then `docs/relay/progress.md`, then your batch file. Nothing else from earlier a
 AppKata is the owner's own project, and CR1 is its own code review. The review's findings are GitHub
 issues, and the owner approved a schedule of work units, one pull request each
 (`docs/remediation/CR1-schedule.json`). This relay is the unit **U06, "Flatpak channels and the link checks"**:
-21 findings (19, and two its batches found), fixed in five batches by one agent at a time on the branch `cr1-u06-flatpak-channels`. You fix your batch's findings in the owner's own code and prove
+22 findings (19, and three its batches found), fixed in five batches by one agent at a time on the branch `cr1-u06-flatpak-channels`. You fix your batch's findings in the owner's own code and prove
 each fix. You push nothing and write nothing on GitHub.
 
 | Batch | Findings | What |
@@ -16,7 +16,7 @@ each fix. You push nothing and write nothing on GitHub.
 | 1 | #415, #168, #667 | a system-wide Flathub and a system-wide Flatpak: installing, uninstalling, updating, pinning |
 | 2 | #430, #167, #412 | a Flatpak from a remote other than Flathub: setting it up, and what is shown of it |
 | 3 | #411, #418, #417, #416, #179 | the link checks: what they match, what they keep, and what Recommended takes from them |
-| 4 | #270, #622, #738, #782 | what Sync does with Flatpak and package records |
+| 4 | #270, #622, #738, #782, #790, and #418's follow-up | what Sync does with Flatpak and package records |
 | 5 | #324, #662, #556, #423, #737, #785 | Flatpak bundles from a release, the channels end-to-end test, the demo switch, a review's text |
 
 Your batch is one file, `docs/relay/batch-N.txt`. Its first lines say where its items came from. The
