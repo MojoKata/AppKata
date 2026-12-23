@@ -56,6 +56,9 @@ PARTS = [
       rf"^_internal/PySide6/(?!Qt6\w+\.dll$)(?!{MS})[^/]+$", rf"^_internal/shiboken6/(?!{MS})"]),
     ("icu", {"linux"}, "ICU {ICU}", "Unicode-3.0", [SITE + r"PySide6/Qt/lib/libicu\w+\.so[.\d]*$"]),
     ("xcb", {"linux"}, "xcb-util", "MIT", [SITE + r"PySide6/Qt/lib/libxcb-[\w-]+\.so[.\d]*$"]),
+    # the C++ runtime library the Windows wheel brings (google_re2.libs/msvcp140-<hash>.dll) is msvc's
+    ("re2", {"linux", "windows"}, "RE2 and its Python binding, google-re2 {GOOGLE_RE2}",
+     "BSD-3-Clause; Abseil, built into it, Apache-2.0", [SITE + r"re2/", r"^_internal/re2/"]),
     ("truststore", {"windows"}, "truststore {TRUSTSTORE}", "MIT", []),
     ("pyinstaller", {"windows"}, "PyInstaller's bootloader {PYINSTALLER}", "GPL-2.0-or-later with the bootloader exception",
      [r"^appkata\.exe$"]),
@@ -78,7 +81,7 @@ def pins():
     packaging/licenses/SOURCES says the texts there were made from."""
     env = read(os.path.join(ROOT, "packaging", "versions.env"))
     win = read(os.path.join(ROOT, "scripts", "build-windows.sh"))
-    p = {v: _assigned(env, v) for v in ("PY_SERIES", "PYSIDE", "PYTHON_BUILD", "PYWINE_IMAGE")}
+    p = {v: _assigned(env, v) for v in ("PY_SERIES", "PYSIDE", "PYTHON_BUILD", "PYWINE_IMAGE", "GOOGLE_RE2")}
     p.update({v: _assigned(win, v) for v in ("TRUSTSTORE", "PYINSTALLER")})
     p["PYTHON"] = p["PYTHON_BUILD"].split("+")[0]
     p["ICU"] = sources().get("ICU", "")
@@ -118,7 +121,7 @@ def _built(built, *names):
 def bodies(platform, built):
     p = pins()
     piece = lambda name: read(os.path.join(LICENSES, name))
-    b = {"qt": piece("qt.txt"), "pyside": piece("pyside.txt"), "python": piece("python.txt")}
+    b = {"qt": piece("qt.txt"), "pyside": piece("pyside.txt"), "python": piece("python.txt"), "re2": piece("re2.txt")}
     if platform == "linux":
         b["python"] += "\n" + piece("python-linux.txt")
         b["icu"] = piece("icu.txt")
@@ -137,6 +140,9 @@ def bodies(platform, built):
         b["python"] += ("\n\n" + fill("The Windows build of Python adds these conditions and the licenses of the "
                                      "libraries it carries, from its own LICENSE.txt:") + "\n\n" + lic[at:].strip() + "\n\n" + piece("python-windows.txt"))
         b["msvc"] = piece("msvc-runtime.txt")
+        b["re2"] += "\n" + fill("The binding's wheel for Windows also carries Microsoft's C++ runtime library, msvcp140.dll, "
+                                "under a name of its own (msvcp140-<hash>.dll, in the folder google_re2.libs): see \"The "
+                                "Microsoft Visual C++ runtime\", below.") + "\n"
         b["truststore"] = (fill(f"truststore {p['TRUSTSTORE']}, which lets AppKata check certificates with Windows' "
                                 "own store: https://github.com/sethmlarson/truststore") + "\nSource code: "
                            f"https://github.com/sethmlarson/truststore/tree/v{p['TRUSTSTORE']}\n\n"
@@ -519,6 +525,36 @@ def refresh_icu(p):
     return ver
 
 
+def refresh_re2(p):
+    """google-re2's wheel holds one module, built from RE2 of the day its version ends in, with Abseil
+    and pybind11 compiled into it: the versions RE2's MODULE.bazel of that day names (pybind11's is
+    pybind11_bazel's). The wheel's own LICENSE file is RE2's alone."""
+    ver = p["GOOGLE_RE2"]
+    day = re.fullmatch(r"\d+\.\d+\.(\d{4})(\d{2})(\d{2})", ver)
+    if not day:
+        sys.exit(f"google-re2 {ver}: its version doesn't end in RE2's day (1.1.YYYYMMDD)")
+    tag = "-".join(day.groups())
+    raw = "https://raw.githubusercontent.com"
+    module = fetch_text(f"{raw}/google/re2/{tag}/MODULE.bazel")
+    dep = lambda name: re.search(rf'bazel_dep\(name = "{name}", version = "([^"]+)"\)', module)  # noqa: E731
+    if not dep("abseil-cpp") or not dep("pybind11_bazel"):
+        sys.exit(f"RE2 {tag}'s MODULE.bazel names no abseil-cpp or no pybind11_bazel: what is the binding built with now?")
+    absl, pybind = dep("abseil-cpp").group(1), dep("pybind11_bazel").group(1).split(".bzl.")[0]
+    out = (fill(f"RE2 {tag}, by The RE2 Authors, with its Python binding, google-re2 {ver} (the re2 module): "
+                "https://github.com/google/re2. AppKata runs its download filters on it.")
+           + f"\nSource code: https://github.com/google/re2/tree/{tag} (the binding is its python folder)\n\n"
+           + fetch_text(f"{raw}/google/re2/{tag}/LICENSE").strip() + "\n\n"
+           + fill("The binding's module is built with these two, which are compiled into it, at the versions RE2's "
+                  "MODULE.bazel of that day names:") + "\n\n"
+           + f"--- Abseil {absl} (https://github.com/abseil/abseil-cpp/tree/{absl}) ---\n\n"
+           + fetch_text(f"{raw}/abseil/abseil-cpp/{absl}/LICENSE").strip() + "\n\n"
+           + f"--- pybind11 {pybind} (https://github.com/pybind/pybind11/tree/v{pybind}) ---\n\n"
+           + fetch_text(f"{raw}/pybind/pybind11/v{pybind}/LICENSE").strip() + "\n")
+    with open(os.path.join(LICENSES, "re2.txt"), "w", encoding="utf-8") as f:
+        f.write(out)
+    return {"abseil": absl, "pybind11": pybind}
+
+
 def refresh():
     p = pins()
     os.makedirs(LICENSES, exist_ok=True)
@@ -527,11 +563,13 @@ def refresh():
     pbs_files, facts = refresh_python(p)
     win = refresh_python_windows(p, pbs_files)
     icu = refresh_icu(p)
+    re2 = refresh_re2(p)
     with open(os.path.join(LICENSES, "SOURCES"), "w", encoding="utf-8") as f:
         f.write("# What scripts/third_party_notices.py refresh made the texts here from;\n"
                 "# tests/test_third_party_notices.py checks they are the versions the builds pin\n"
                 f"PYSIDE={p['PYSIDE']}\nPYTHON_BUILD={p['PYTHON_BUILD']}\nPYWINE_IMAGE={p['PYWINE_IMAGE']}\n"
-                f"ICU={icu}\nZSTD={facts['zstd']}\nZLIBNG_WINDOWS={win['zlibng']}\n")
+                f"ICU={icu}\nZSTD={facts['zstd']}\nZLIBNG_WINDOWS={win['zlibng']}\n"
+                f"GOOGLE_RE2={p['GOOGLE_RE2']}\nABSEIL={re2['abseil']}\nPYBIND11={re2['pybind11']}\n")
     print(f"refreshed {os.path.relpath(LICENSES, ROOT)}")
 
 

@@ -1422,7 +1422,7 @@ class Backend(QObject):
     @Slot(str, str, result="QVariant")
     def previewAssetFilter(self, url: str, rx: str):
         """Which file the asset filter picks from the latest release (R2.6.4)."""
-        from appkata_core.assets import choose
+        from appkata_core.assets import FilterError, choose, name_filter
         from appkata_core.platform import OS, arch, linux_family
         assets = self._source_assets(url)
         if not assets:
@@ -1433,10 +1433,10 @@ class Backend(QObject):
                                      assets, OS, arch(), linux_family())
             return {"file": ch.asset.name if ch.asset else "", "note": "" if ch.asset else ch.reason, "kind": ch.kind,
                     "recommended": rec["assetFilter"], "by": rec_by.get("assetFilter", "")}
-        try:
-            re.compile(rx or "")
-        except re.error as e:
-            return {"file": "", "note": f"Not a valid regular expression: {e}", "bad": True}
+        try:                              # RE2 syntax, as what runs it takes it (R2.6.4)
+            name_filter(rx or "")
+        except FilterError as e:
+            return {"file": "", "note": f"Not valid RE2 syntax: {e}", "bad": True}
         ch = choose(assets, OS, arch(), linux_family(), rx or "")
         return {"file": ch.asset.name if ch.asset else "", "note": "" if ch.asset else ch.reason, "kind": ch.kind}
 

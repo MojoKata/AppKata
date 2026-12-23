@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from .forges import Asset
@@ -21,6 +22,43 @@ OS_WORDS = {
     "macos": re.compile(r"mac|darwin|osx|\.dmg$|\.pkg$", re.I),
 }
 OTHER_OS = re.compile(r"android|\.apk$|\.aab$|\bios\b|\.ipa$|freebsd|openbsd|netbsd|haiku", re.I)
+
+# A Download filter (R2.6.4, R10.3.1) is a pattern from outside: a Trust's AppKata.md recommends one,
+# for apps you never installed too. It runs on RE2, whose search takes time in proportion to the name
+# whatever the pattern is. Python's `re` backtracks, and nothing can stop it: `^(.|.|.)+!$` takes
+# 3^28 steps there on a name of 28 characters, each time AppKata picks that app's file (CR1 #249).
+# RE2 has no back-references and no lookarounds, so a filter with one isn't valid. FILTER_MEMORY is
+# what one filter may use, RE2's `max_mem`: a pattern too large for it isn't valid either (the
+# largest it takes searches a name of 255 characters in about 10 ms; 80 ms at RE2's own 8 MiB), and
+# a search that outgrows it goes on in RE2's slower way, still in proportion to the name.
+# RE2 comes with its Python binding, google-re2 (the `re2` module), which every release carries and
+# nothing stands in for: without it no filter runs.
+FILTER_MEMORY = 1 << 20
+
+
+class FilterError(ValueError):
+    """A Download filter that isn't valid RE2 syntax: its text is what RE2 says of it."""
+
+
+def name_filter(pattern: str) -> Callable[[str], bool]:
+    """A Download filter (R2.6.4) as a test of a file's name: found anywhere in it, whatever its
+    case. The one place a filter is compiled and run, on RE2; FilterError when it isn't valid there."""
+    # imported here, where it is used: the core's modules load on the standard library alone, which
+    # the scripts run on a system's own python3 count on (scripts/sandbox/, scripts/channels_e2e.py)
+    import re2
+    options = re2.Options()
+    options.case_sensitive = False
+    options.log_errors = False          # RE2 writes each pattern it refuses to stderr otherwise
+    options.max_mem = FILTER_MEMORY
+    try:
+        rx = re2.compile(pattern, options)
+    except re2.error as e:              # RE2's words, which the binding gives as bytes
+        said = e.args[0] if e.args else ""
+        raise FilterError(said.decode("utf-8", "replace") if isinstance(said, bytes) else str(said)) from None
+    except UnicodeEncodeError:          # half of a surrogate pair, as JSON can carry one
+        raise FilterError("a character that isn't valid Unicode") from None
+    # the name as bytes: a name with half a surrogate pair is still a name to choose among
+    return lambda name: rx.search(name.encode("utf-8", "replace")) is not None
 
 
 @dataclass
@@ -115,8 +153,8 @@ def choose(assets: list[Asset], os_name: str, arch: str, family: str = "", overr
            invert: bool = False, prefer: str = "") -> Choice:
     """prefer: "portable", "system" or a kind ("deb"), used when the release has such a file."""
     if override:
-        rx = re.compile(override, re.I)
-        assets = [a for a in assets if bool(rx.search(a.name)) != invert]
+        matches = name_filter(override)
+        assets = [a for a in assets if matches(a.name) != invert]
         if not assets:
             return Choice(None, "", "the asset filter matches nothing")
     order = preference(os_name, family)

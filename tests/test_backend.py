@@ -608,6 +608,24 @@ def test_the_add_source_preview_answers_whatever_asking_the_forge_ends_in(be, mo
     assert got[0]["ok"] is False and says in got[0]["error"] and got[0]["host"] == "git.example.org", got
 
 
+# ---------------------------------------------------------------- Source settings' download filter is RE2 (R2.6.4, R2.6.7; CR1, #249)
+# The filter typed here runs on RE2, as a Trust's does (tests/test_core.py has the engine's tests and
+# how the fault slipped past): what RE2 doesn't take is not a valid filter, and Save stays off.
+@pytest.mark.parametrize("typed, why", [
+    (r"(\w+)-\1\.AppImage$", r"invalid escape sequence: \1"),          # a back-reference
+    (r"^(?!.*arm64).*\.AppImage$", "invalid perl operator: (?!"),       # a lookaround
+    ("(", "missing ): ("),                                              # as before: no regex at all
+], ids=["back-reference", "lookaround", "unclosed"])
+def test_source_settings_refuse_a_filter_that_isnt_valid_re2_and_save_stays_off(be, typed, why):
+    source(be, release("1.0", APPIMAGE))
+    assert be.previewAssetFilter(URL, typed) == {"file": "", "note": f"Not valid RE2 syntax: {why}", "bad": True}
+    assert be.previewAssetFilter(URL, r"X86_64\.appimage$") == {"file": APPIMAGE, "note": "", "kind": "appimage"}
+    from appkata import backend
+    with open(os.path.join(os.path.dirname(backend.__file__), "qml", "SourceSettingsDialog.qml"), encoding="utf-8") as f:
+        save = next(line for line in f if 'text: "Save"' in line)
+    assert "enabledButton: !root.preview.bad" in save           # Save follows the preview's `bad`
+
+
 # ---------------------------------------------------------------- a Source that is to be asked again later (R2.10; CR1, #277)
 def a_forge_that_says_come_back(status, headers, asked):
     """Http's opener for hosts whose every answer is this failing status with these headers."""

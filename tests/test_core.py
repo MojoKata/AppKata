@@ -1,5 +1,12 @@
 """Unit tests for the pure-Python pieces: URLs, versions, assets, metadata, AppKata.md, scoring."""
 
+import ast
+import glob
+import os
+import re
+import subprocess
+import sys
+
 import pytest
 
 from appkata_core import assets, metadata, scoring, trustfile, urls, versions
@@ -78,6 +85,182 @@ def test_choose_native_and_filters():
     assert assets.choose(win, "windows", "x86_64").asset.name == "app-1.0-x64.msi"
     mac = A("App-1.0-universal.dmg", "App-1.0-linux.AppImage")
     assert assets.choose(mac, "macos", "arm64").asset.name == "App-1.0-universal.dmg"
+
+
+# ---------------------------------------------------------------- download filters run on RE2 (R2.6.4, R10.3.1; CR1 #249)
+# How it slipped past: every test of a filter asked what it matches, none what it costs, and a
+# Trust's filter was checked as a setting (does it compile?) where it is a program from outside
+# that AppKata runs for every follower, on Python's `re`, which backtracks and can't be stopped.
+# The class: a pattern from outside run on a backtracking engine. The tests below hold the filter
+# to RE2, and test_no_pattern_from_outside_runs_on_pythons_re holds every other pattern to the code's own.
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+NESTED = [r"^(.|.|.)+!$", r"^(?:[\w.-]+)+!$"]         # the finding's two: 3^n and 2^n steps on `re`
+NOT_RE2 = [(r"(\w+)-\1\.AppImage$", r"invalid escape sequence: \1"),            # a back-reference
+           (r"^(?!.*arm64).*\.AppImage$", "invalid perl operator: (?!"),        # lookarounds
+           (r"(?<=linux-)x86_64", "invalid perl operator: (?<="),
+           ("(", "missing ): (")]
+
+
+@pytest.mark.parametrize("pattern", NESTED)
+def test_a_filter_with_nested_repetition_is_kept_and_ends_at_once_on_a_255_character_name(pattern):
+    sec = f"## Zettlr::Settings\n\n- Download filter: `{pattern}`\n"
+    assert trustfile.parse_section("Zettlr", sec) == ({"text": "", "opts": {"assetFilter": pattern}, "verdict": {}, "versions": []}, [])
+    # In a process of its own, with a time limit: on `re` this search takes more steps than there is
+    # time for, holds the GIL and answers to nothing, so a test in this process would never end.
+    name = "Zettlr-3.5.1-x86_64.AppImage".ljust(255, "a")
+    code = ("import sys\nfrom appkata_core import assets\nfrom appkata_core.forges import Asset\n"
+            "print(assets.choose([Asset(sys.argv[2], '')], 'linux', 'x86_64', override=sys.argv[1]).reason)")
+    path = os.pathsep.join(p for p in (os.path.join(ROOT, "src"), os.environ.get("PYTHONPATH", "")) if p)
+    ran = subprocess.run([sys.executable, "-c", code, pattern, name], capture_output=True, text=True, timeout=30,
+                         env={**os.environ, "PYTHONPATH": path})
+    assert (ran.returncode, ran.stdout.strip()) == (0, "the asset filter matches nothing"), ran.stderr
+
+
+def test_the_largest_filter_re2_takes_still_ends_at_once():
+    # what one filter may use is bounded (assets.FILTER_MEMORY): the search of a name takes time in
+    # proportion to the name times the pattern's size, and the size has a ceiling
+    unit = "[ab]*a[ab]{999}"                       # each needs 2^999 states of a DFA: RE2's slow way
+    name = ("ab" * 128)[:255]
+    import time
+    taken = None
+    for n in (64, 128, 256, 512):
+        pattern = "|".join(f"{unit}c{i}" for i in range(n))
+        try:
+            matches = assets.name_filter(pattern)
+        except assets.FilterError as e:
+            assert str(e) == "pattern too large - compile failed"
+            break
+        start = time.perf_counter()
+        assert matches(name) is False
+        taken = time.perf_counter() - start
+    else:
+        pytest.fail("no pattern was too large: is FILTER_MEMORY still RE2's max_mem?")
+    assert taken is not None and taken < 2, taken       # about 10 ms, measured; 2 s is a machine under load
+
+
+@pytest.mark.parametrize("pattern,why", NOT_RE2)
+def test_a_filter_re2_does_not_take_is_ignored_in_a_trusts_file_with_a_parse_warning(pattern, why):
+    sec = ("Notes.\n\n## Zettlr::Settings\n\n- Forge: gitlab\n"
+           f"- Download filter: `{pattern}`\n- Download filter (windows): `setup.*\\.exe$`\n\n"
+           f"## Zettlr[3.5.1]\n\nFine.\n\n### Zettlr[3.5.1]::Settings\n\n- Download filter (linux): `{pattern}`\n")
+    parsed, warns = trustfile.parse_section("Zettlr", sec)
+    assert parsed["opts"] == {"forge": "gitlab", "platforms": {"WIN": {"assetFilter": "setup.*\\.exe$"}}}
+    assert parsed["versions"][0]["opts"] == {}
+    assert warns == [f"Zettlr::Settings: the Download filter “{pattern}” isn't valid RE2 syntax ({why}); it's ignored.",
+                     f"Zettlr[3.5.1]::Settings: the Download filter (linux) “{pattern}” isn't valid RE2 syntax ({why}); it's ignored."]
+
+
+def test_the_parse_warning_of_a_whole_file_names_the_filter_and_shows_a_long_one_cut():
+    long = "x" * 200 + r"(?=y)"
+    text = (trustfile.HEADER + "\n| Zettlr | https://github.com/Zettlr/Zettlr | foss | 4 | 4 |\n\n# Zettlr\n\n"
+            f"## Zettlr::Settings\n\n- Download filter: `{long}`\n")
+    tf = trustfile.parse(text)
+    assert tf.warnings == ["Zettlr::Settings: the Download filter “" + "x" * 80 + "…” isn't valid RE2 syntax "
+                           "(invalid perl operator: (?=); it's ignored."]
+
+
+def test_every_download_filter_is_compiled_and_run_on_re2():
+    rel = A("Tool-1.0-linux-x86_64.AppImage", "Tool-1.0-linux-x86_64.tar.gz", "Tool-1.0-linux-arm64.AppImage")
+    pick = lambda rx: assets.choose(rel, "linux", "x86_64", override=rx)      # noqa: E731
+    # found anywhere in the name, whatever its case
+    assert pick(r"X86_64\.TAR\.GZ$").asset.name == "Tool-1.0-linux-x86_64.tar.gz"
+    assert pick(r"\.tar").asset.name == "Tool-1.0-linux-x86_64.tar.gz"
+    assert pick("nomatch").reason == "the asset filter matches nothing"
+    for pattern, why in NOT_RE2:
+        with pytest.raises(assets.FilterError, match=re.escape(why)):
+            pick(pattern)
+    assert issubclass(assets.FilterError, ValueError)
+    # RE2 reads a name and a pattern as UTF-8: half a surrogate pair, which JSON can carry, is no error
+    # in a name, and no valid filter
+    odd = A("Tool-\udc80-x86_64.AppImage")
+    assert assets.choose(odd, "linux", "x86_64", override=r"x86_64\.AppImage$").asset is odd[0]
+    with pytest.raises(assets.FilterError, match="isn't valid Unicode"):
+        pick("\ud800")
+
+
+# Every filter the documents, the demo data, the tour and the tests give as an example
+EXAMPLES_IN_CODE = {"scripts/demo_data.py": [r"x86_64\.AppImage$"], "src/appkata/tour.py": [r"linux-x86-64\.AppImage$"],
+                    "src/appkata/qml/SourceSettingsDialog.qml": [r"linux-x86_64\.AppImage$"],
+                    "screenshots/src/render.js": [r"x86_64\.AppImage$"],
+                    "tests/test_core.py": [r"\.rpm$", r"x64\.msi$", r"x86_64\.AppImage$", r"setup.*\.exe$", "nomatch"],
+                    "tests/test_version_reviews.py": [r"x86_64\.AppImage$"], "tests/test_qml_slots.py": ["amd64", "arm64"]}
+NAMES = ["LocalSend-1.17.0-linux-x86-64.AppImage", "LocalSend-1.17.0-linux-x86-64.deb", "LocalSend-1.17.0-windows-x86-64.exe",
+         "LocalSend-1.17.0-linux-arm-64.AppImage", "Zettlr-3.5.1-x86_64.AppImage", "Zettlr-3.5.1-x86_64.appimage.zsync",
+         "Zettlr-3.5.1-arm64.AppImage", "Zettlr-3.5.1-x64.exe", "Zettlr-3.5.1-amd64.deb", "Tool-linux-x86_64.AppImage",
+         "tool_setup_1.0.EXE", "Setup-1.0-x64.exe", "app-1.0-x64.msi", "app-1.0-x64.msix", "app-2.0.x86_64.rpm",
+         "app_2.0_ARM64.deb", "x86_64xAppImage", "nomatch.txt", "sha256sum.txt", ""]
+
+
+def test_every_example_filter_is_valid_re2_and_matches_what_it_matched():
+    examples = set()
+    docs = glob.glob(os.path.join(ROOT, "docs", "requirements", "**", "*.md"), recursive=True) + [os.path.join(ROOT, "docs", "AppKata.md")]
+    for path in docs:
+        with open(path, encoding="utf-8") as f:     # "- Download filter (linux): `x86_64\.AppImage$`", its backticks escaped or not
+            examples |= set(re.findall(r"Download filter(?: \(\w+\))?: \\?`(.+?)\\?`", f.read()))
+    assert examples, "the requirements give no example of a Download filter any more"
+    for rel, patterns in EXAMPLES_IN_CODE.items():
+        with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+            text = f.read()
+        for pattern in patterns:      # as the file's string literal writes it
+            assert pattern.replace("\\", "\\\\") in text or pattern in text, f"{rel} no longer gives {pattern}"
+        examples |= set(patterns)
+    for pattern in sorted(examples):
+        matches = assets.name_filter(pattern)
+        assert [n for n in NAMES if matches(n)] == [n for n in NAMES if re.search(pattern, n, re.I)], pattern
+
+
+# `re` is for the code's own patterns. One whose text comes from outside (a Trust's file, a setting,
+# a forge's answer) runs on RE2, through assets.name_filter.
+ITS_OWN = {("src/appkata_core/assets.py", "ARCH_WORDS.get(arch, re.escape(arch))"): "ARCH_WORDS' own, or the name escaped",
+           ("src/appkata_core/assets.py", "rx"): "ARCH_WORDS' own values",
+           ("src/appkata_core/versions.py", "regex"): "clean()'s extraction pattern, which no caller gives: one from a "
+                                                       "setting (R2.6.2) would have to run on RE2"}
+
+
+def _patterns_not_the_codes_own(path):
+    """(the pattern as written, line) of each call of an `re` function in path whose pattern isn't a
+    literal, a constant of the module, or built of those and re.escape()."""
+    with open(path, encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    escape = lambda n: isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "escape"   # noqa: E731
+
+    def own(node, names):
+        if isinstance(node, ast.Constant):
+            return isinstance(node.value, (str, bytes))
+        if isinstance(node, ast.JoinedStr):
+            return all(isinstance(v, ast.Constant) or own(v.value, names) for v in node.values)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return own(node.left, names) and own(node.right, names)
+        return escape(node) or (isinstance(node, ast.Name) and node.id in names)
+
+    names = {t.id for n in tree.body if isinstance(n, ast.Assign) and own(n.value, set()) for t in n.targets if isinstance(t, ast.Name)}
+    names |= {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and escape(n.value) for t in n.targets if isinstance(t, ast.Name)}
+    modules = {a.asname or a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names if a.name == "re"}
+    for n in ast.walk(tree):
+        if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name)
+                and n.func.value.id in modules and n.func.attr in ("compile", "search", "match", "fullmatch", "sub", "subn",
+                                                                   "split", "findall", "finditer")):
+            if not n.args or not own(n.args[0], names):
+                yield (ast.unparse(n.args[0]) if n.args else "", n.lineno)
+
+
+def test_no_pattern_from_outside_runs_on_pythons_re():
+    found = {}
+    for path in sorted(glob.glob(os.path.join(ROOT, "src", "**", "*.py"), recursive=True)):
+        rel = os.path.relpath(path, ROOT).replace(os.sep, "/")
+        for pattern, line in _patterns_not_the_codes_own(path):
+            found.setdefault((rel, pattern), []).append(line)
+    new = {k: v for k, v in found.items() if k not in ITS_OWN}
+    assert not new, f"`re` given a pattern that isn't the code's own (assets.name_filter runs one from outside): {new}"
+    assert not set(ITS_OWN) - set(found), f"no longer there: take them off ITS_OWN: {set(ITS_OWN) - set(found)}"
+
+
+def test_the_check_finds_a_pattern_from_outside(tmp_path):
+    bad = tmp_path / "bad.py"
+    bad.write_text("import re\nimport re as _re\nOWN = r'a+'\n\ndef f(setting, name, app):\n    a = re.escape(app)\n"
+                   "    re.search(OWN, name); re.compile(rf'^{a}$'); re.sub('a' + re.escape(app), '', name)\n"
+                   "    re.compile(setting, re.I)\n    return _re.search(f'^{setting}$', name)\n")
+    assert list(_patterns_not_the_codes_own(str(bad))) == [("setting", 8), ("f'^{setting}$'", 9)]
     assert assets.choose(A("x.exe"), "linux", "x86_64").reason == "no download for Linux x86_64"
 
 

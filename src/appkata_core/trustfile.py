@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from functools import cmp_to_key
 
 from . import versions
+from .assets import FilterError, name_filter
 from .urls import try_normalize
 
 COLUMNS = ["app", "source", "tags", "trust", "rating"]
@@ -70,16 +71,27 @@ _FLATPAK = re.compile(r"^(?:[A-Za-z0-9_.-]+\s+)?[A-Za-z][\w-]*(?:\.[\w-]+){2,}$"
 _PACKAGE = re.compile(r"^[a-z0-9][a-z0-9+._-]*$")
 
 
+def _filter_text(raw: str) -> str:
+    """A Download filter line's pattern: best written in backticks, so Markdown leaves it alone."""
+    raw = raw.strip()
+    return raw[1:-1] if len(raw) >= 2 and raw[0] == raw[-1] == "`" else raw
+
+
+def _filter_fault(rx: str) -> str:
+    """Why a Download filter isn't valid, or "": it is RE2 syntax (R10.3.1), checked by what runs it."""
+    try:
+        name_filter(rx)
+    except FilterError as e:
+        return str(e)
+    return ""
+
+
 def _setting_value(key: str, raw: str):
     """A Settings line's value, or None when it isn't valid for that option."""
     raw = raw.strip()
-    if key == "assetFilter":            # a regex, best written in backticks so Markdown leaves it alone
-        rx = raw[1:-1] if len(raw) >= 2 and raw[0] == raw[-1] == "`" else raw
-        try:
-            re.compile(rx)
-        except re.error:
-            return None
-        return rx
+    if key == "assetFilter":
+        rx = _filter_text(raw)
+        return None if _filter_fault(rx) else rx
     if key == "forge":
         return FORGE_NAMES.get(raw.strip("`").lower())
     if key == "flatpak":
@@ -150,6 +162,11 @@ def _parse_block(lines: list[str], where: str = "") -> tuple[dict, dict, list[st
             continue
         value = _setting_value(key, m.group(3))
         if value is None:
+            if key == "assetFilter":     # said, since the file AppKata picks is then not the reviewer's (CR1 #249)
+                rx = _filter_text(m.group(3))
+                shown = rx if len(rx) <= 80 else rx[:80] + "…"
+                on = f" ({m.group(2)})" if m.group(2) else ""
+                warns.append(f"{where}: the Download filter{on} “{shown}” isn't valid RE2 syntax ({_filter_fault(rx)}); it's ignored.")
             continue
         if m.group(2):
             plat = PLATFORM_NAMES.get(m.group(2).lower())

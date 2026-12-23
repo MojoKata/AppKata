@@ -35,6 +35,7 @@ LIBS = {
         SP + "PySide6/QtCore.abi3.so": "pyside", SP + "PySide6/libpyside6.abi3.so.6.11": "pyside",
         SP + "PySide6/Qt/plugins/designer/libPySidePlugin.so": "pyside", SP + "shiboken6/Shiboken.abi3.so": "pyside",
         SP + "PySide6/Qt/lib/libicuuc.so.73": "icu", SP + "PySide6/Qt/lib/libxcb-cursor.so.0": "xcb",
+        SP + "re2/_re2.cpython-314-x86_64-linux-gnu.so": "re2",
     },
     "windows": {
         "appkata.exe": "pyinstaller", "_internal/python314.dll": "python", "_internal/_ssl.pyd": "python",
@@ -44,6 +45,9 @@ LIBS = {
         "_internal/PySide6/pyside6.abi3.dll": "pyside", "_internal/PySide6/QtCore.pyd": "pyside",
         "_internal/PySide6/MSVCP140.dll": "msvc", "_internal/shiboken6/Shiboken.pyd": "pyside",
         "_internal/shiboken6/VCRUNTIME140_1.dll": "msvc",
+        # google-re2's wheel: its module, and the C++ runtime library it brings under a name of its own
+        "_internal/re2/_re2.cp314-win_amd64.pyd": "re2",
+        "_internal/google_re2.libs/msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll": "msvc",
     },
 }
 MIT = ("Copyright (c) 2026 A. Author\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of "
@@ -147,6 +151,12 @@ def test_each_section_gives_the_license_texts(made):
     assert "GNU LESSER GENERAL PUBLIC LICENSE" in qt and "Version 3, 29 June 2007" in qt
     assert "The Qt Company GPL Exception 1.0" in qt and "libpng" in qt and "harfbuzz" in qt.lower()
     assert "GNU Lesser General Public License, version 3" in sections[f"PySide6 and Shiboken6 {p['PYSIDE']}"]
+    # RE2's binding (CR1 #249): its wheel gives RE2's license alone, and its module holds Abseil and pybind11 too
+    re2 = sections[f"RE2 and its Python binding, google-re2 {p['GOOGLE_RE2']}"]
+    assert "Copyright (c) 2009 The RE2 Authors" in re2 and "Neither the name of Google Inc." in re2
+    assert f"--- Abseil {tpn.sources()['ABSEIL']} " in re2 and "Apache License Version 2.0, January 2004" in re2
+    assert f"--- pybind11 {tpn.sources()['PYBIND11']} " in re2 and "Wenzel Jakob" in re2
+    assert ("msvcp140-<hash>.dll" in re2) == (platform == "windows")
     if platform == "linux":
         assert "Apache License" in python and "zstd" in python and "sqlite" in python.lower()
         assert "UNICODE, INC. LICENSE AGREEMENT" in sections[f"ICU {p['ICU']}"]
@@ -170,10 +180,16 @@ def test_the_texts_are_of_the_versions_the_builds_pin():
     # a version moved without `scripts/third_party_notices.py refresh`: the notices would name and
     # quote another Qt, Python or Wine image than the build carries
     made, p = tpn.sources(), tpn.pins()
-    assert {k: made.get(k) for k in ("PYSIDE", "PYTHON_BUILD", "PYWINE_IMAGE")} == \
-        {k: p[k] for k in ("PYSIDE", "PYTHON_BUILD", "PYWINE_IMAGE")}, "run scripts/third_party_notices.py refresh"
-    for name in ("qt.txt", "pyside.txt", "python.txt", "python-linux.txt", "python-windows.txt", "icu.txt", "msvc-runtime.txt"):
+    assert {k: made.get(k) for k in ("PYSIDE", "PYTHON_BUILD", "PYWINE_IMAGE", "GOOGLE_RE2")} == \
+        {k: p[k] for k in ("PYSIDE", "PYTHON_BUILD", "PYWINE_IMAGE", "GOOGLE_RE2")}, "run scripts/third_party_notices.py refresh"
+    for name in ("qt.txt", "pyside.txt", "python.txt", "python-linux.txt", "python-windows.txt", "icu.txt", "msvc-runtime.txt",
+                 "re2.txt"):
         assert os.path.getsize(os.path.join(tpn.LICENSES, name)) > 400, name
+    # RE2's text is of the RE2 the pinned binding holds: the day its version ends in
+    day = p["GOOGLE_RE2"].rsplit(".", 1)[1]
+    with open(os.path.join(tpn.LICENSES, "re2.txt"), encoding="utf-8") as f:
+        head = f.readline()
+    assert head.startswith(f"RE2 {day[:4]}-{day[4:6]}-{day[6:]}, ") and f"google-re2 {p['GOOGLE_RE2']} " in head, head
 
 
 def test_both_builds_write_and_check_them():

@@ -71,8 +71,18 @@ def test_every_pip_pin_in_the_repository_is_in_the_inventory():
 
 def test_every_package_installed_by_a_variable_is_in_the_inventory():
     have = {n for n, _ in _pins("pypi")}
-    for name in ["PySide6-Essentials", "shiboken6", "pyinstaller", "truststore"]:
+    for name in ["PySide6-Essentials", "shiboken6", "pyinstaller", "truststore", "google-re2"]:
         assert name in have
+    # and any name==$VAR a script or a packaging file installs, wherever it is: a variable PIP_VARS
+    # doesn't name would leave its package's age unchecked (google-re2 came in by one, CR1 #249)
+    files = glob.glob(os.path.join(ROOT, "scripts", "**", "*.sh"), recursive=True) + \
+        glob.glob(os.path.join(ROOT, "packaging", "**", "*"), recursive=True)
+    for path in files:
+        if not os.path.isfile(path) or path.endswith((".png", ".ico", ".svg", ".asc")):
+            continue
+        for name, var in re.findall(r"(?<![\w.-])([A-Za-z][\w.-]*)==\$\{?(\w+)\}?", open(path, errors="replace").read()):
+            assert name in pn.PIP_VARS.get(var, []), f"{os.path.relpath(path, ROOT)}: {name}==${var} isn't in pins-newest.py's PIP_VARS"
+            assert name in have, f"{os.path.relpath(path, ROOT)}: {name}==${var} has no value pins-newest.py's FILES give"
 
 
 def test_every_image_url_and_action_pin_is_in_the_inventory():

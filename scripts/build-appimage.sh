@@ -1,8 +1,8 @@
 #!/bin/sh
 # Build releases/AppKata-<version>-x86_64.AppImage (R1.6) and its .sha256.
 #
-#   python-build-standalone (CPython of PY_SERIES, x86_64, glibc 2.17+)  +  PySide6-Essentials from PyPI
-#   (both versions in packaging/versions.env, R1.2)
+#   python-build-standalone (CPython of PY_SERIES, x86_64, glibc 2.17+)  +  PySide6-Essentials and
+#   google-re2 from PyPI (each version in packaging/versions.env, R1.2)
 #   +  src/appkata, src/appkata_core  →  AppDir  →  appimagetool
 #
 # Builds in an Ubuntu 22.04 container (glibc 2.35, the oldest R1.1 supports): the bundled Python runs
@@ -51,8 +51,11 @@ mkdir -p "$APPDIR/usr/lib/appkata" "$APPDIR/usr/share/applications" "$APPDIR/usr
 tar -xzf "$PYTHON_TARBALL" -C "$APPDIR/usr"            # → usr/python
 PY="$APPDIR/usr/python/bin/python3"
 "$PY" -m pip install --quiet --no-compile --no-deps --disable-pip-version-check --cache-dir "$CACHE/pip" \
-    "PySide6-Essentials==$PYSIDE" "shiboken6==$PYSIDE"
+    "PySide6-Essentials==$PYSIDE" "shiboken6==$PYSIDE" "google-re2==$GOOGLE_RE2"
 SITE="$APPDIR/usr/python/lib/python$PY_SERIES/site-packages"
+# RE2 runs every download filter (R2.6.4), and nothing stands in for it: its wheel must be one for
+# this Python that loads here, on the oldest glibc R1.1 supports
+"$PY" -c 'import re2; re2.compile("a")' || { echo "google-re2 $GOOGLE_RE2 doesn't load on this Python" >&2; exit 1; }
 # Qt's X11 plugin needs five xcb-util libraries no Debian-family desktop installs, libxcb-cursor
 # above all: without them AppKata doesn't start on X11, every Mint edition's session (review 3,
 # R3-32). They carry no settings of their own; taken from Ubuntu 22.04, the oldest glibc R1.1
