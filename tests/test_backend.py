@@ -732,6 +732,25 @@ def test_a_channels_copy_has_the_chip_its_record_says_and_none_for_being_from_a_
     assert (d["verify"], d["verifyTip"], d["signer"], d["forecast"]) == (chip, tip, "", "")       # the signer is in the tooltip
 
 
+@pytest.mark.parametrize("line, check", [("org.example.Demo", "matches"), ("flathub org.example.Demo", "matches"),
+                                         ("vendor org.example.Demo", "unchecked")])
+def test_source_settings_show_flathubs_check_only_for_a_flatpak_link_on_flathub(be, monkeypatch, line, check):
+    """R2.6.7, R16.1.4 (CR1.6-8): the hint under the Flatpak field is the link that applies without
+    the user's own, with its check. The check is kept by the app ID and is Flathub's, and it was
+    shown for a Trust's link on any remote."""
+    from appkata_core import appstream
+    monkeypatch.setattr(channels, "enabled", lambda: True)
+    monkeypatch.setattr(channels, "manager", lambda: "")
+    monkeypatch.setattr(appstream, "load_cached", lambda root="/": None)
+    source(be, published("1.0"))
+    tid = be.db.x("INSERT INTO trusts(url, name, own, score, verified_commit) VALUES(?,?,?,?,?)",
+                  ("https://example.com/mara/r", "Mara", 0, 4, "abc")).lastrowid
+    be.db.x("INSERT INTO reviews(trust_id, url, app, settings) VALUES(?,?,?,?)", (tid, URL, "Demo", json.dumps({"flatpak": line})))
+    be.db.x("INSERT INTO channel_checks(url, kind, value, state, verified) VALUES(?,?,?,?,?)", (URL, "flatpak", "org.example.Demo", "matches", 1))
+    hint = be.sourceSettings(URL)["flatpakHint"]
+    assert hint == {"found": line.removeprefix("flathub "), "from": "Mara", "check": check, "detail": ""}
+
+
 def test_a_package_no_repository_checked_is_named_by_no_distribution(be):
     """Its label and the rows that name its distribution took the record's signer, which was the
     distribution's name for every package."""

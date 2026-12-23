@@ -1406,7 +1406,7 @@ class Backend(QObject):
             l = found.get(kind)
             if not l:
                 return {"found": "", "from": "", "check": "", "detail": ""}
-            c = chmod.get_check(self.db, url, kind, l.value)
+            c = chmod.get_check(self.db, url, kind, l.value, l.remote)
             return {"found": (l.remote + " " + l.value) if kind == "flatpak" and l.remote != "flathub" else l.value,
                     "from": l.via if l.source == "trust" else "AppStream" if l.source == "appstream" else "",
                     "check": c.get("state", ""), "detail": c.get("detail", "")}

@@ -107,7 +107,7 @@ class Channels:
         return out
 
     def checks(self, url: str, found: dict) -> dict:
-        out = {k: channels.get_check(self.db, url, k, l.value) for k, l in found.items()}
+        out = {k: channels.get_check(self.db, url, k, l.value, l.remote) for k, l in found.items()}
         for k, v in ((self.fake or {}).get("checks") or {}).get(url, {}).items():     # DEV ONLY
             out[k] = {**out.get(k, {}), **v}
         return out

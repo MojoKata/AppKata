@@ -1603,6 +1603,66 @@ def test_a_flatpak_is_installed_from_its_links_remote_by_the_command_the_require
     assert not fp.ran("remote-add") and fp.apps[False]["org.a.B"]["origin"] == remote
 
 
+def test_a_flatpak_link_on_another_remote_is_never_checked_against_flathub_nor_shown_by_flathubs_check(db, monkeypatch, two_installations):
+    """R16.1.4 (CR1.6-8): the check was made, kept and read by the app ID alone, so a link
+    `vendor <app ID>` got Flathub's verdict on that ID: verified, "Matches the project", "Built by
+    Flathub from <tag>" and a verified Flatpak's first place, for a build nobody checked. How it
+    slipped past: no check a test made, and no card it built, was of a link that named a remote."""
+    import reqdocs
+    fp, url, aid = two_installations, "https://github.com/localsend/localsend", "org.localsend.localsend_app"
+    manifest = f"app-id: {aid}\nmodules:\n  - name: localsend\n    sources:\n      - type: git\n" \
+               "        url: https://github.com/localsend/localsend.git\n        tag: v1.18.2\n"
+    asked = []
+    http = fake_http({"https://flathub.org/api/v2/verification/": (200, '{"verified": true}', {"ETag": '"e1"'}),
+                      f"https://raw.githubusercontent.com/flathub/{aid}/HEAD/{aid}.yml": manifest}, asked)
+    unchecked = {"state": "unchecked", "detail": "", "verified": None, "built_from": "", "etag": "", "commit_seen": "", "checked_at": None}
+
+    def shows(check):
+        return {k: check[k] for k in unchecked}
+
+    # a Sync: for the other remote's link nothing is asked of Flathub, of GitHub or of flatpak, and
+    # nothing is kept, though the project's own metainfo has the ID
+    fp.remotes[False] = ["flathub", "vendor"]
+    fp.offer(aid, "1.18.2", "d" * 64)
+    monkeypatch.setattr(channels, "manager", lambda: "")
+    monkeypatch.setattr(appstream, "load_cached", lambda root="/": None)
+    db.x("INSERT INTO sources(url, settings) VALUES(?,?)", (url, json.dumps({"flatpak": f"vendor {aid}"})))
+    db.x("INSERT INTO app_meta(url, appstream_id) VALUES(?,?)", (url, aid))
+    sync.check_links(db, http)
+    assert asked == [] and not fp.ran("remote-info") and db.all("SELECT * FROM channel_checks") == []
+    # the same app ID on Flathub is checked as ever
+    db.x("UPDATE sources SET settings=?", (json.dumps({"flatpak": aid}),))
+    sync.check_links(db, http)
+    assert [u for u, _ in asked] == [f"https://flathub.org/api/v2/verification/{aid}/status",
+                                     f"https://raw.githubusercontent.com/flathub/{aid}/HEAD/{aid}.yml"]
+    assert fp.ran("remote-info") == [["remote-info", "--user", "flathub", aid]]
+    (flathubs,) = db.all("SELECT * FROM channel_checks")
+    assert (flathubs["state"], flathubs["verified"], flathubs["built_from"], flathubs["commit_seen"]) == ("matches", 1, "v1.18.2", "d" * 64)
+    # and the two links don't share the answer: back on the other remote, Flathub's check stays
+    # as it is for the day the link is Flathub's again, and isn't the link's
+    db.x("UPDATE sources SET settings=?", (json.dumps({"flatpak": f"vendor {aid}"}),))
+    asked.clear()
+    sync.check_links(db, http)
+    assert asked == [] and db.all("SELECT * FROM channel_checks") == [flathubs]
+    assert channels.get_check(db, url, "flatpak", aid, "flathub") == flathubs
+    for remote in ("vendor", "flathub-beta", ""):
+        assert shows(channels.get_check(db, url, "flatpak", aid, remote)) == unchecked, remote
+    assert shows(channels.check_flatpak(db, http, url, aid, "c1", metainfo_id=aid, remote="vendor")) == unchecked
+    assert asked == [] and db.all("SELECT * FROM channel_checks") == [flathubs]
+    # the cards: a verified Flatpak comes first; one on another remote takes a community Flatpak's
+    # place and shows nothing of Flathub's, even handed Flathub's check for its app ID
+    files = [{"kind": "appimage"}]
+    cards = channels.options(db, url, files, {"flatpak": channels.Link("flatpak", aid, "flathub")}, {"flatpak": flathubs})
+    assert [(c["channel"], c["recommended"]) for c in cards] == [("flatpak", True), ("release", False)]
+    assert (cards[0]["verified"], cards[0]["state"], cards[0]["builtFrom"]) == (1, "matches", "v1.18.2")
+    cards = channels.options(db, url, files, {"flatpak": channels.Link("flatpak", aid, "vendor")}, {"flatpak": flathubs})
+    assert [(c["channel"], c["recommended"]) for c in cards] == [("release", True), ("flatpak", False)]
+    assert (cards[1]["remote"], cards[1]["verified"], cards[1]["state"], cards[1]["builtFrom"]) == ("vendor", None, "unchecked", "")
+    said = " ".join(reqdocs.item("R16.1.4").split())
+    assert "made only for a link on Flathub" in said and "it is **Unchecked**" in said
+    assert "a community Flatpak or one on a remote other than Flathub" in " ".join(reqdocs.item("R16.3.2").split())
+
+
 @pytest.mark.skipif(not os.path.exists(dbus.SYSTEM_BUS), reason="no system bus")
 def test_system_bus():
     with dbus.Connection() as c:

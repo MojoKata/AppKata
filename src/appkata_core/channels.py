@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 
 from . import urls, versions
 from .db import DB, now
+from .flatpak import FLATHUB
 from .http import Http, NotFound, SourceError
 from .platform import OS, linux_family
 
@@ -137,10 +138,26 @@ def recommended_channel(db: DB, url: str) -> tuple[str, str]:
 
 
 # ---------------------------------------------------------------- link checks (R16.1.4, R16.1.5)
-def get_check(db: DB, url: str, kind: str, value: str) -> dict:
-    return db.one("SELECT * FROM channel_checks WHERE url=? AND kind=? AND value=?", (url, kind, value)) or \
-        {"url": url, "kind": kind, "value": value, "state": UNCHECKED, "detail": "", "verified": None, "etag": "",
-         "commit_seen": "", "version_seen": "", "tag": "", "built_from": "", "checked_at": None}
+def checkable(kind: str, remote: str) -> bool:
+    """Whether there is anything to check a link against (R16.1.4): a package's, and a Flatpak's
+    on Flathub. A Flatpak's check is Flathub's own (its verified flag, the manifest it builds
+    from), so it says nothing of the build another remote offers under the same app ID."""
+    return kind != "flatpak" or remote == FLATHUB
+
+
+def get_check(db: DB, url: str, kind: str, value: str, remote: str = "") -> dict:
+    """A link's check as it is kept, or the blank one: Unchecked, with no verified flag. `remote`
+    is a Flatpak link's own, and only a link on Flathub has a check (`checkable`): for any other
+    remote, and where none is named, the answer is the blank one whatever is kept for the app ID.
+    The check was kept and read by the app ID alone, so a link `vendor org.example.App` was shown
+    with what Flathub says of org.example.App, "vendor · verified", "Matches the project" and
+    "Built by Flathub from <tag>", and ranked first as a verified Flatpak, though the build it
+    installs is the other remote's, which nobody checked (CR1.6-8)."""
+    blank = {"url": url, "kind": kind, "value": value, "state": UNCHECKED, "detail": "", "verified": None, "etag": "",
+             "commit_seen": "", "version_seen": "", "tag": "", "built_from": "", "checked_at": None}
+    if not checkable(kind, remote):
+        return blank
+    return db.one("SELECT * FROM channel_checks WHERE url=? AND kind=? AND value=?", (url, kind, value)) or blank
 
 
 def _save_check(db: DB, c: dict) -> dict:
@@ -211,10 +228,14 @@ def _manifest(http: Http, app_id: str) -> str:
     raise NotFound(f"no manifest for {app_id}")
 
 
-def check_flatpak(db: DB, http: Http, url: str, app_id: str, remote_commit: str = "", metainfo_id: str = "") -> dict:
+def check_flatpak(db: DB, http: Http, url: str, app_id: str, remote_commit: str = "", metainfo_id: str = "",
+                  remote: str = FLATHUB) -> dict:
     """R16.1.4: the metainfo ID, Flathub's verified flag (every sync), and the build
-    manifest's sources (only when the remote's commit changed)."""
-    c = get_check(db, url, "flatpak", app_id)
+    manifest's sources (only when the remote's commit changed). For a link on Flathub alone: one
+    on another `remote` stays Unchecked, and nothing is asked of Flathub or kept for it."""
+    c = get_check(db, url, "flatpak", app_id, remote)
+    if not checkable("flatpak", remote):
+        return c
     flag, c["etag"] = _verified_flag(http, app_id, c.get("etag") or "")
     if flag is not None:
         c["verified"] = int(flag)
@@ -350,7 +371,9 @@ def options(db: DB, url: str, release_files: list[dict], found: dict[str, Link],
     cards: list[dict] = []
     fl = found.get("flatpak")
     pk = found.get("package")
-    flc = checks.get("flatpak", {})
+    # a Flatpak on a remote other than Flathub has no check, whatever the caller found for its app
+    # ID: no chip, no "Built by Flathub", and a community Flatpak's place in the order (CR1.6-8)
+    flc = checks.get("flatpak", {}) if fl and checkable("flatpak", fl.remote) else {}
     pkc = checks.get("package", {})
 
     def chan(kind: str, link: Link, chk: dict) -> dict:

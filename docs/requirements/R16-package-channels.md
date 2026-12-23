@@ -50,6 +50,10 @@ to check against), or, in the warning colour, "<Trust> links org.example.App, bu
 from github.com/someone/fork". A channel that fails its check is never **Recommended**; it can
 still be installed.
 
+The Flatpak checks are Flathub's own, so they are made only for a link on Flathub. A Flatpak link
+on any other remote (R16.1.2) has nothing to check against: it is **Unchecked**, AppKata asks
+Flathub nothing about it, and what Flathub says of the same app ID is never shown for it.
+
 R16.1.5. **When the checks run.** Each check runs when its answer can change:
 
 - **Flathub's verified flag:** every sync (R9.2), as a conditional request (`If-None-Match`), so an
@@ -104,7 +108,8 @@ the release files (R4.2.1), then each linked channel. A channel card shows:
 
 - **Flatpak**: "Flathub · <app ID>", a **Verified** or **Community** chip (R16.6.1), "Built by
   Flathub from <tag>" when its manifest says so, "Sandboxed · for you only; no admin password",
-  and its download size.
+  and its download size. A Flatpak on another remote has that remote's name in place of "Flathub"
+  (R16.1.2), and neither the chip nor the "Built by" line (R16.1.4).
 - **Package**: "<Distribution> package · <name> <version>" and its repository ("universe"),
   "Installed for all users with apt (or dnf); needs your admin password", how far it is behind the
   project ("4 releases behind", R16.7.2), and its size.
@@ -113,8 +118,8 @@ the release files (R4.2.1), then each linked channel. A channel card shows:
 
 R16.3.2. **Which card is Recommended.** A Trust's `Channel` line (R10.3.1; your own first, then
 Score), "Recommended by <Trust>". Otherwise, in this order: a verified Flatpak, the release files
-in the order of R4.2, a community Flatpak, the distribution's package. A channel that failed its
-link check (R16.1.4) comes last.
+in the order of R4.2, a community Flatpak or one on a remote other than Flathub, the distribution's
+package. A channel that failed its link check (R16.1.4) comes last.
 
 R16.3.3. **When the dialog asks.** As in R4.9.1, when there is more than one card. The answer (the
 channel, or the kind of file) is saved with the app (R4.9.3) and used for updates. Apps with only a
@@ -273,6 +278,8 @@ R16.6.1. The App Detail panel shows each channel the app has, with who publishes
 
 - **Flathub · verified**: published by the project itself.
 - **Flathub · community**: packaged by someone else.
+- The remote's name alone (R16.1.2), for a Flatpak on a remote other than Flathub: who publishes
+  there isn't known.
 - **Ubuntu (universe)**, **Fedora**, or the repository's name (R16.1.2); **Package** for a package
   no repository's key checked (R16.3.6), whose repository AppKata can't name.
 - The link check (R16.1.4).

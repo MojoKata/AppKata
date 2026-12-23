@@ -136,9 +136,13 @@ def channel_view(rec: dict, version: str, releases: list[dict], det, check: dict
     pv = pend.get("projectVersion") or (channels.project_version("flatpak", pend.get("version", "")) if pend.get("version") else "")
     if rec.get("channel") == "flatpak":
         remote = rec.get("remote") or "flathub"
+        if not channels.checkable("flatpak", remote):
+            # the check kept for the app ID is Flathub's, of Flathub's build: a copy from another
+            # remote is labelled with the remote's name alone, and shows no check (CR1.6-8)
+            check = {}
         flag = check.get("verified")
         name = "Flathub" if remote == "flathub" else remote
-        label = name + (" · verified" if flag else " · community" if flag is not None and remote == "flathub" else "")
+        label = name + ("" if flag is None else " · verified" if flag else " · community")
         raw = ""
     else:
         # its repository's own name (R16.1.2), which the record has only where one checked it (R16.3.6)

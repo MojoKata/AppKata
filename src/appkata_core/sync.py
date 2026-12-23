@@ -612,7 +612,7 @@ def check_links(db: DB, http: Http, progress: Progress | None = None) -> None:
         found = channels.links(db, url, cat, mgr)
         meta = db.one("SELECT appstream_id FROM app_meta WHERE url=?", (url,)) or {}
         fl, pk = found.get("flatpak"), found.get("package")
-        if fl:
+        if fl and channels.checkable("flatpak", fl.remote):      # Flathub's checks, for a link on Flathub alone (R16.1.4; CR1.6-8)
             where = flatpak.remote_scope(fl.remote) if has_fp else None     # the installation that has the remote
             commit = flatpak.remote_info(fl.value, fl.remote, where).get("commit", "") if where is not None else ""
             try:
