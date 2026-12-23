@@ -293,11 +293,13 @@ installs straight away with the preferred file.
 
 R4.9.2. **The dialog**, titled "Install <App> <version>":
 
-- One card per kind of file, in order of preference, the first marked **Recommended**. On Linux,
+- One card per kind of file, in order of preference, the first marked **Recommended**; on Windows
+  a portable `.exe` and an installer `.exe` are two kinds (R15.3). On Linux,
   one card per package channel too (R16.3.1). Each
   shows the kind (AppImage, `.rpm` package…), a **Portable** or **System package** chip, what it
   means ("Runs from your install folder; no admin password. Updates replace the file." or
   "Installed for all users with dnf; needs your admin password."), the file name and its size.
+  **Install** takes the file of the card that is chosen.
 - For an unclassified `.exe`: "This file is **A portable program** / **An installer**"; Install
   stays disabled until one is picked.
 - For a portable choice: where it will go (`<install folder>/<app>`), and this app's **Add to
@@ -318,10 +320,12 @@ R4.9.2. **The dialog**, titled "Install <App> <version>":
   runs sandboxed it can't update itself, so AppKata updates it." (R4.10.5)
 - "You can change this later from the app's ⋯ menu.", **Cancel** and **Install**.
 
-R4.9.3. **The answer is saved** with the app (the kind of file, what an `.exe` is, the two
-portable options, on Linux the app's kind and the sandbox when the card was changed, and on Windows
-who it's for) and recorded in the Audit. Updates use it without asking; if a later release
-lacks that kind of file, the preferred one is used.
+R4.9.3. **The answer is saved** with the app (the kind of file and the file's name, what an `.exe`
+is, the two portable options, on Linux the app's kind and the sandbox when the card was changed,
+and on Windows who it's for) and recorded in the Audit. Updates use it without asking: an update
+takes the later release's file of that name, else its file of that kind. If a later release
+lacks that kind of file, the preferred one is used; if that is an `.exe`, it is probed again for
+what it is (R4.2.1).
 
 R4.9.4. Apps installed before a choice was saved keep to the kind of file they were installed
 from.

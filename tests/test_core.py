@@ -344,11 +344,17 @@ def test_the_install_plans_files_and_the_installs_file_come_from_one_list(tools,
     name = lambda choice: choice.asset.name if choice.asset else None       # noqa: E731
     # the card the dialog preselects is the catalog's file, and no card when the catalog has no file
     assert name(catalog.choose_with(eff, rel, os_name, "x86_64", family)) == (name(cards[0]) if cards else None)
-    for card in cards:              # the kind a card saves installs that kind's first card, here and at each update
-        first = next(c for c in cards if c.kind == card.kind)
+    for card in cards:              # installing a card downloads that card's own file (CR1 #792), here and at each update
+        assert name(catalog.choose_with(eff, rel, os_name, "x86_64", family, prefer=card.kind, picked=name(card))) == name(card)
+        later = name(card).replace("1.0", "1.1")                # the same card of the next release, whose files have other names
+        assert name(catalog.choose_with(eff, A(*(n.replace("1.0", "1.1") for n in ONE_RELEASE)), os_name, "x86_64", family,
+                                        prefer=card.kind, picked=name(card))) == later
+        first = next(c for c in cards if c.kind == card.kind)   # a kind alone, with no file named, is the first card of that kind
         assert name(catalog.choose_with(eff, rel, os_name, "x86_64", family, prefer=card.kind)) == name(first)
-    for prefer in KINDS:            # and whatever is preferred, the install takes a file the plan has a card for
+    for prefer in KINDS:            # and whatever is preferred or picked, the install takes a file the plan has a card for
         assert name(catalog.choose_with(eff, rel, os_name, "x86_64", family, prefer=prefer)) in ([name(c) for c in cards] or [None])
+        for picked in ONE_RELEASE + ["Tool-0.9-portable.exe", "Tool-0.9.pkg", "nothing"]:
+            assert name(catalog.choose_with(eff, rel, os_name, "x86_64", family, prefer=prefer, picked=picked)) in ([name(c) for c in cards] or [None])
     if yours and yours != "(":      # every card is a file your filter leaves
         assert all(re.search(yours, name(c)) for c in cards)
 
@@ -371,6 +377,71 @@ def test_the_plans_cards_with_a_filter_of_yours_and_with_one_a_trust_recommends(
     assert assets.offered(rel, "linux", "x86_64", "debian", "nomatch") == ([], "the download filter matches nothing")
     assert assets.offered(rel, "linux", "x86_64", "debian", "(") == ([], "the download filter isn't valid RE2 syntax")
     assert assets.offered(A("Tool.dmg"), "linux", "x86_64") == ([], "no download for Linux x86_64")
+
+
+# ---------------------------------------------------------------- the picked card's own file (R4.9.2, R4.9.3; CR1 #792)
+# How it slipped past: the test of the class above held a card to the first card of its kind, which
+# is what the code did. The install knew the picked card by its kind alone, and a release's portable
+# .exe and its installer .exe are two cards of one kind (R15.3), the portable one first: picking
+# the installer's card downloaded the portable file, and ran it as the installer the card said it
+# was. The class: a card known to the install by less than the plan shows of it. The test above now
+# installs every card of every plan by its file; these are the finding's own release, and what an
+# update takes after it.
+TWO_EXES = ["tool-1.0-portable.exe", "tool-1.0-setup.exe", "tool-1.0-x64.msi"]
+
+
+def test_each_card_of_a_release_with_a_portable_and_an_installer_exe_installs_its_own_file():
+    rel = A(*TWO_EXES)
+    cards = assets.candidates(rel, "windows", "x86_64")
+    assert [(c.asset.name, c.kind) for c in cards] == [("tool-1.0-portable.exe", "exe"), ("tool-1.0-x64.msi", "msi"),
+                                                       ("tool-1.0-setup.exe", "exe")]
+    for card in cards:
+        got = assets.choose(rel, "windows", "x86_64", prefer=card.kind, picked=card.asset.name)
+        assert (got.asset.name, got.kind) == (card.asset.name, card.kind)
+    assert assets.choose(rel, "windows", "x86_64", prefer="exe").asset.name == "tool-1.0-portable.exe"      # the kind alone: the first of them
+
+
+@pytest.mark.parametrize("picked,later,taken", [
+    # the next release's file of the same card: its names are others
+    ("tool-1.0-setup.exe", ["tool-1.1-portable.exe", "tool-1.1-setup.exe", "tool-1.1-x64.msi"], "tool-1.1-setup.exe"),
+    ("tool-1.0-portable.exe", ["tool-1.1-portable.exe", "tool-1.1-setup.exe", "tool-1.1-x64.msi"], "tool-1.1-portable.exe"),
+    ("tool-1.0-x64.msi", ["tool-1.1-portable.exe", "tool-1.1-setup.exe", "tool-1.1-x64.msi"], "tool-1.1-x64.msi"),
+    ("tool-1.0-setup.exe", ["tool-1.1-portable.exe", "Tool-Installer-1.1-x64.exe", "tool-1.1.exe"], "Tool-Installer-1.1-x64.exe"),
+    # a release that names its files alike each time: the file of that name, whatever else is of its card
+    ("tool-setup.exe", ["tool-portable.exe", "tool-x64.exe", "tool-setup.exe"], "tool-setup.exe"),
+    # a release with no file of that card: the preferred one (R4.9.3), never the other .exe for being an .exe
+    ("tool-1.0-portable.exe", ["tool-1.1-setup.exe", "tool-1.1-x64.msi"], "tool-1.1-x64.msi"),
+    ("tool-1.0-setup.exe", ["tool-1.1-portable.exe", "tool-1.1-x64.msi"], "tool-1.1-portable.exe"),
+    ("tool-1.0-setup.exe", ["tool-1.1-x64.msi", "tool-1.1-portable.exe", "tool-1.1-win64.zip"], "tool-1.1-win64.zip"),
+    ("tool-1.0-x64.msi", ["tool-1.1-setup.exe"], "tool-1.1-setup.exe")])
+def test_an_update_takes_the_later_releases_file_of_the_card_that_was_installed(picked, later, taken):
+    kind = assets.kind_of(picked)
+    assert assets.choose(A(*later), "windows", "x86_64", prefer=kind, picked=picked).asset.name == taken
+    assert assets.choose(A(*reversed(later)), "windows", "x86_64", prefer=kind, picked=picked).asset.name == taken
+
+
+def test_what_the_saved_answer_says_an_exe_is_goes_with_its_cards_file_alone():
+    """R4.9.3 saves what an `.exe` is with the answer. It was read for whichever .exe was chosen:
+    the portable file was run with the installer's arguments."""
+    saved = {"kind": "exe", "exeKind": "inno", "file": "tool-1.0-setup.exe"}
+    assert assets.exe_kind_saved(saved, "tool-1.0-setup.exe") == "inno"
+    assert assets.exe_kind_saved(saved, "tool-1.1-setup.exe") == "inno"             # the next release's file of that card
+    assert assets.exe_kind_saved(saved, "tool-1.1-portable.exe") == ""              # another card's file is looked at for itself
+    assert assets.exe_kind_saved({**saved, "exeKind": "portable", "file": "tool-1.0-portable.exe"}, "tool-1.1-setup.exe") == ""
+    assert assets.exe_kind_saved(saved, "tool-1.1-x64.msi") == ""
+    assert assets.exe_kind_saved({"kind": "exe", "exeKind": "portable"}, "tool.exe") == "portable"      # an answer that names no file
+    assert assets.exe_kind_saved({}, "tool.exe") == "" and assets.exe_kind_saved({"file": "tool.exe"}, "tool.exe") == ""
+    assert assets.same_card("tool-1.0-setup.exe", "Tool-Installer-2.0-x64.exe") and assets.same_card("a-portable.exe", "b-standalone.exe")
+    assert not assets.same_card("tool-setup.exe", "tool-portable.exe") and not assets.same_card("tool.exe", "tool.msi")
+    assert assets.same_card("Tool-1.0-x86_64.AppImage", "tool-2.0.appimage") and not assets.same_card("readme.txt", "notes.txt")
+
+
+def test_r4_9_says_that_a_picked_card_installs_its_own_file_and_what_an_update_takes():
+    with open(os.path.join(ROOT, "docs", "requirements", "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
+        r4 = " ".join(f.read().split())
+    assert "**Install** takes the file of the card that is chosen" in r4
+    assert "a portable `.exe` and an installer `.exe` are two kinds" in r4
+    assert "the file's name" in r4.split("R4.9.3.")[1].split("R4.9.4.")[0]
 
 
 # ---------------------------------------------------------------- download filters run on RE2 (R2.6.4, R10.3.1; CR1 #249)

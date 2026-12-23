@@ -135,6 +135,25 @@ def order_key(kind: str, name: str) -> str:
     return "exe-portable" if kind == "exe" and exe_hint(name) == "portable" else kind
 
 
+def same_card(name: str, other: str) -> bool:
+    """Whether two files are ones the install dialog shows on one card (R4.9.2): files of one kind,
+    where a portable .exe and an installer .exe are two (R15.3). A release's file and the next
+    release's file of that kind are, whatever their names; a file of no installable kind is on none."""
+    kind = kind_of(name)
+    return bool(kind) and order_key(kind, name) == order_key(kind_of(other), other)
+
+
+def exe_kind_saved(saved: dict, name: str) -> str:
+    """What the saved answer of the install dialog says an .exe is (R4.9.3), for this file: said of
+    the file the answer names and of a later release's file of its card, and of no other, which is
+    looked at for what it is itself. An answer that names no file says it of any .exe. It was read
+    for whichever .exe was chosen: a portable program was run with an installer's arguments, and an
+    installer placed as a portable program (CR1 #792)."""
+    if kind_of(name) != "exe" or (saved.get("file") and not same_card(saved["file"], name)):
+        return ""
+    return saved.get("exeKind") or ""
+
+
 # What installing a native package runs (install.install): the command that reads the package's
 # name from the file, and the package manager that installs it.
 PACKAGE_TOOLS = {"deb": ("dpkg-deb", "apt-get"), "rpm": ("rpm", "dnf")}
@@ -225,10 +244,19 @@ def offered(assets: list[Asset], os_name: str, arch: str, family: str = "", over
     return cands, "" if cands else f"no download for {pretty(os_name)} {arch}"
 
 
-def best(cands: list, why: str = "", prefer: str = "") -> Choice:
-    """The file to download, of those :func:`offered`. prefer: "portable", "system" or a kind
-    ("deb"), used when one of them is such a file."""
-    if prefer and cands:
+def best(cands: list, why: str = "", prefer: str = "", picked: str = "") -> Choice:
+    """The file to download, of those :func:`offered`. picked: the name of the file whose card was
+    picked in the install dialog, or of the file that was installed (R4.9.2, R4.9.3). It is that
+    file when it is one of them; else, in another release, the best file of its card
+    (:func:`same_card`); else the preferred one. prefer: "portable", "system" or a kind ("deb"),
+    used when no file is named and one of them is such a file.
+
+    The install took a kind for the card that was picked, and of a release's portable .exe and its
+    installer .exe, two cards of one kind, the kind is the first: picking the installer's card
+    downloaded the portable file (CR1 #792)."""
+    if picked:
+        cands = [c for c in cands if c[2].name == picked] or [c for c in cands if same_card(picked, c[2].name)] or cands
+    elif prefer and cands:
         cands = [c for c in cands if c[3] == prefer or category(c[3], exe_type(c[2].name)) == prefer] or cands
     if not cands:
         return Choice(None, "", why)
@@ -255,9 +283,9 @@ def candidates(assets: list[Asset], os_name: str, arch: str, family: str = "", o
 
 
 def choose(assets: list[Asset], os_name: str, arch: str, family: str = "", override: str = "",
-           invert: bool = False, prefer: str = "") -> Choice:
-    """The file to download for this computer. prefer: as :func:`best` takes it."""
-    return best(*offered(assets, os_name, arch, family, override, invert), prefer)
+           invert: bool = False, prefer: str = "", picked: str = "") -> Choice:
+    """The file to download for this computer. prefer, picked: as :func:`best` takes them."""
+    return best(*offered(assets, os_name, arch, family, override, invert), prefer, picked)
 
 
 def _scored(assets: list[Asset], os_name: str, arch: str, order: list[str]) -> list:

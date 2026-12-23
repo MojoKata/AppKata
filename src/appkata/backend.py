@@ -773,7 +773,7 @@ class Backend(QObject):
         return self._plan(url, a["updateTo"] or a["version"]) if a else {}
 
     def _plan(self, url: str, version: str) -> dict:
-        from appkata_core.assets import category, exe_type
+        from appkata_core.assets import category, exe_type, same_card
         from appkata_core.platform import OS, arch, linux_family
         a = self._app(url) or {}
         out = {"url": url, "name": a.get("name", ""), "version": version, "candidates": [], "chosen": 0, "ask": False,
@@ -817,12 +817,16 @@ class Backend(QObject):
         if any(c["channel"] != "release" for c in out["cards"]):
             out["reasons"].append("channels")      # R16.3.3
         out["ask"] = bool(out["reasons"])
-        want, want_ch = saved.get("kind"), saved.get("channel")
+        want, want_ch, file = saved.get("kind"), saved.get("channel"), saved.get("file") or ""
         # never a card that can't be installed (R16.3.4): the saved channel's remote may be gone since
         out["chosen"] = next((i for i, c in enumerate(out["cards"])
                               if want_ch and c["channel"] == want_ch and not c.get("unavailable")), None)
         if out["chosen"] is None:
-            out["chosen"] = next((i for i, c in enumerate(out["cards"]) if want and c.get("kind") == want), 0)
+            # the card of the saved answer's file, which is the file an install takes (R4.9.3). By
+            # its kind alone, Install options… of an app installed from the installer .exe opened
+            # on the portable .exe's card, and Save kept that one (CR1 #792)
+            mine = (lambda c: same_card(file, c.get("name") or "")) if file else (lambda c: want and c.get("kind") == want)
+            out["chosen"] = next((i for i, c in enumerate(out["cards"]) if mine(c)), 0)
         out["updates"] = saved.get("updates", "")
         out["distro"] = self.ch.distro if self.ch.enabled else ""
         eff, rec = self._app_options(url), self._recommended(url)
@@ -871,7 +875,9 @@ class Backend(QObject):
     # the install dialog's own keys in app_settings.install: how to install (R4.9.3) and the package
     # channel (R16.3). Everything else in that row — the sandbox pin, the "seen" marker, the user's
     # sandbox choice — belongs to other code and survives a dialog answer.
-    _PORTABLE_KEYS = ("kind", "exeKind", "appMenu", "commandLink", "stableName", "autoUpdate", "scope", "motw", "cliKind")
+    # `file` is the name of the picked card's file: the install takes that file, and an update the
+    # later release's file of its card, where the kind alone names the first of two .exe cards (CR1 #792)
+    _PORTABLE_KEYS = ("kind", "file", "exeKind", "appMenu", "commandLink", "stableName", "autoUpdate", "scope", "motw", "cliKind")
     _CHANNEL_KEYS = ("channel", "updates")
 
     def _answer_install_dialog(self, url: str, answer: dict) -> None:
@@ -1113,15 +1119,20 @@ class Backend(QObject):
                 self._busy[url] = {**self._busy[url], "phase": "Downloading"}
                 self.busyChanged.emit()
                 rel = sync.ensure_assets(self.db, self.http, url, target)
-                from appkata_core.assets import choose
+                from appkata_core.assets import exe_kind_saved
                 from appkata_core.platform import OS, arch, linux_family
                 assets = [Asset(**x) for x in (rel or {}).get("assets", [])]
                 saved = dict(choice or {}) or a.get("installChoice") or {}
                 prefer = saved.get("kind") or a.get("installKind") or ""
-                ch = catalog.choose_with(a.get("sourceSettings") or {}, assets, OS, arch(), linux_family(), prefer)
+                # the file of the card that was picked, by its name, and at an update the release's
+                # file of that card (R4.9.2, R4.9.3). By the card's kind alone, the installer .exe's
+                # card downloaded the portable .exe, the first of that kind, and what the card said
+                # an .exe is was said of that other file (CR1 #792)
+                ch = catalog.choose_with(a.get("sourceSettings") or {}, assets, OS, arch(), linux_family(), prefer,
+                                         saved.get("file") or "")
                 if not rel or not ch.asset:
                     raise install.InstallError(f"no download for this computer in {target}")
-                ek = saved.get("exeKind", "")
+                ek = exe_kind_saved(saved, ch.asset.name)
                 if ch.kind == "exe" and not ek:
                     from appkata_core.assets import exe_type
                     ek = exe_type(ch.asset.name, install.head_bytes(ch.asset.url), [x.name for x in assets])
@@ -1152,7 +1163,7 @@ class Backend(QObject):
                             self._msvcrtNeeded.emit({"url": url, "name": a["name"]})
                 if "appMenu" in (rec.get("options") or {}):       # what install() applied (a tool's menu entry dropped)
                     port.app_menu = bool(rec["options"]["appMenu"])
-                self._save_options(url, port, {"kind": ch.kind, "exeKind": ek} if ek else {"kind": ch.kind})
+                self._save_options(url, port, {"kind": ch.kind, "file": ch.asset.name, **({"exeKind": ek} if ek else {})})
                 self._settle_sandbox(url, ch.kind, had if was else None)
                 action = "updated" if was and not version else "installed" if pin else "reinstalled"
                 if version and pin:      # an older version stays put until unpinned

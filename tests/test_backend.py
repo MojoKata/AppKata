@@ -807,6 +807,132 @@ def test_a_download_filter_that_matches_nothing_gives_the_plan_no_file_as_it_giv
     assert [c["name"] for c in be._plan(URL, "1.0")["candidates"]] == [APPIMAGE, TARBALL]
 
 
+# ---------------------------------------------------------------- the picked card's own file (R4.9.2, R4.9.3; CR1 #792)
+# How it slipped past: every test of an install's choice had one card of each kind, and the dialog
+# sent the picked card's kind. On Windows a release's portable .exe and its installer .exe are two
+# cards of one kind, the portable one first: the installer's card downloaded the portable file, and
+# the install ran it as the installer the card said. tests/test_core.py holds every card of every
+# plan to its own file; these take each card of the finding's release through the application: the
+# dialog's answer, the install, the catalog, the dialog opened again, and the update after it.
+TWO_EXES = ("tool-1.0-portable.exe", "tool-1.0-setup.exe", "tool-1.0-x64.msi")
+
+
+@pytest.fixture
+def windows(monkeypatch):
+    """This computer as a Windows one, for what picks a release's file: the catalog, the plan and
+    the install. A file's first bytes, which say what an .exe is (R4.2.1), come from its name."""
+    import appkata_core.platform as platform
+    from appkata_core import catalog, install
+    monkeypatch.setattr(platform, "OS", "windows")
+    monkeypatch.setattr(platform, "arch", lambda: "x86_64")
+    build = catalog.build
+    monkeypatch.setattr(catalog, "build", lambda db, **k: build(db, "windows", "x86_64", **k))
+    monkeypatch.setattr(install, "head_bytes", lambda url: b"MZ Inno Setup" if "setup" in url else b"MZ")
+
+
+@pytest.fixture
+def handed(monkeypatch):
+    """What each install is handed, (the file's name, its kind, what an .exe is), by an install
+    that places nothing: it stops there, or with `handed.ends = True` ends as one that went well."""
+    from appkata_core import install
+
+    class Handed(list):
+        ends = False
+    got = Handed()
+
+    def stop(db, app, asset, kind, *a, **k):
+        got.append((asset.name, kind, app.get("exeKind", "")))
+        if not got.ends:
+            raise install.InstallError("stopped by the test")
+        return {}
+    monkeypatch.setattr(install, "install", stop)
+    return got
+
+
+def answer(card):
+    """What the install dialog sends for the card of a release's file (InstallDialog.qml's Install)."""
+    return {"kind": card["kind"], "label": card["label"], "category": card["category"], "file": card["name"],
+            "exeKind": card["exeKind"] if card["kind"] == "exe" else "", "appMenu": True, "commandLink": True, "stableName": True,
+            "autoUpdate": False, "scope": "me", "motw": False, "install": True}
+
+
+def cards_of(plan):
+    return [(c["name"], c["kind"], c["exeKind"]) for c in plan["cards"]]
+
+
+@linux_files
+@pytest.mark.parametrize("picked", [0, 1, 2], ids=["the-portable-exe", "the-msi", "the-installer-exe"])
+def test_installing_a_card_of_the_plan_downloads_that_cards_file_and_the_update_after_it_too(be, windows, handed, picked):
+    source(be, release("1.0", *TWO_EXES))
+    plan = be._plan(URL, "1.0")
+    assert cards_of(plan) == [("tool-1.0-portable.exe", "exe", "portable"), ("tool-1.0-x64.msi", "msi", ""),
+                              ("tool-1.0-setup.exe", "exe", "inno")]
+    assert plan["chosen"] == 0 and plan["ask"]
+    card = cards_of(plan)[picked]
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append(text))
+    handed.ends = True
+    be.installWith(URL, answer(plan["cards"][picked]))
+    assert wait(lambda: handed and toasts and not be.busy), "the install never got to its file"
+    assert handed == [card] and toasts == ["Demo 1.0 installed."]                  # the finding: the portable file, as an installer
+    saved = be._install_settings(URL)
+    assert (saved["file"], saved["kind"], saved.get("exeKind", "")) == card         # R4.9.3: saved with the app
+    for apps in ({a["url"]: a for a in be._apps}, next_start_on_windows(be)):       # the catalog's file, at the next start too
+        assert (apps[URL]["asset"]["name"], apps[URL]["asset"]["kind"], apps[URL]["asset"]["exeKind"]) == card
+    for again in (be._plan(URL, "1.0"), be.planFor(URL)):                           # Install options… opens on that card
+        assert cards_of(again)[again["chosen"]] == card
+    # the next release: the same card's file there, taken with no dialog and as what the answer said it is
+    synced(be.db, release("1.1", *(n.replace("1.0", "1.1") for n in reversed(TWO_EXES))), release("1.0", *TWO_EXES))
+    be.reload()
+    later = (card[0].replace("1.0", "1.1"), card[1], card[2])
+    assert file_chosen({a["url"]: a for a in be._apps}) == later[0]
+    del handed[:]
+    be.install(URL)
+    assert wait(lambda: handed and len(toasts) == 2 and not be.busy)
+    assert handed == [later] and be._install_settings(URL)["file"] == later[0]
+    assert cards_of(be.planFor(URL))[be.planFor(URL)["chosen"]] == later
+
+
+def next_start_on_windows(be):
+    """next_start(), which the `windows` fixture's catalog builds as it builds this Backend's."""
+    return next_start(be)
+
+
+@linux_files
+def test_an_update_whose_release_lacks_the_installed_cards_file_takes_the_preferred_one_as_what_it_is(be, windows, handed):
+    """R4.9.3: "if a later release lacks that kind of file, the preferred one is used". The other
+    .exe was taken for being an .exe, and run as what the saved answer said the first one was: an
+    installer run as a portable program, or a portable program run with an installer's arguments."""
+    source(be, release("1.0", *TWO_EXES))
+    plan = be._plan(URL, "1.0")
+    be.installWith(URL, {**answer(plan["cards"][2]), "install": False})             # the installer's card, saved for the next install
+    assert be._install_settings(URL)["file"] == "tool-1.0-setup.exe" and handed == []
+    synced(be.db, release("1.1", "tool-1.1-portable.exe", "tool-1.1-x64.msi"), release("1.0", *TWO_EXES))
+    be.reload()
+    asset = be._app(URL)["asset"]
+    assert (asset["name"], asset["kind"], asset["exeKind"], asset["category"]) == ("tool-1.1-portable.exe", "exe", "portable", "portable")
+    assert cards_of(be.planFor(URL))[be.planFor(URL)["chosen"]] == ("tool-1.1-portable.exe", "exe", "portable")
+    be.install(URL)
+    assert wait(lambda: handed and not be.busy)
+    assert handed == [("tool-1.1-portable.exe", "exe", "portable")]                 # it was handed over as "inno"
+
+
+@linux_files
+def test_every_card_of_a_linux_plan_installs_its_own_file(be, handed):
+    """The class on this computer's own files: for every card a plan shows, installing it downloads
+    that card's file."""
+    source(be, release("1.0", APPIMAGE, TARBALL))
+    plan = be._plan(URL, "1.0")
+    assert [c["name"] for c in plan["cards"]] == [APPIMAGE, TARBALL]
+    for i, card in enumerate(plan["cards"]):
+        del handed[:]
+        be.installWith(URL, {"kind": card["kind"], "label": card["label"], "category": card["category"], "file": card["name"],
+                             "exeKind": "", "appMenu": True, "commandLink": True, "stableName": True, "autoUpdate": False})
+        assert wait(lambda: handed and not be.busy)
+        assert handed == [(card["name"], card["kind"], "")]
+        assert file_chosen({a["url"]: a for a in be._apps}) == card["name"] and be.planFor(URL)["chosen"] == i
+
+
 # ---------------------------------------------------------------- a Source that is to be asked again later (R2.10; CR1, #277)
 def a_forge_that_says_come_back(status, headers, asked):
     """Http's opener for hosts whose every answer is this failing status with these headers."""

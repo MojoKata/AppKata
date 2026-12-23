@@ -10,7 +10,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from . import sandbox, scoring, trustfile, versions
-from .assets import best, category, exe_type, of_each_kind, offered
+from .assets import best, category, exe_kind_saved, exe_type, of_each_kind, offered
 from . import APPKATA_REPO, __version__
 from .db import DB
 from .forges import Asset
@@ -278,9 +278,10 @@ def build(db: DB, os_name: str = OS, cpu: str | None = None,
         chosen = None
         prefer = saved.get("kind") or (inst["kind"] if inst else "")      # keep to the way it was installed (R4.9.4)
         if rel:
-            ch = choose_with(eff, [Asset(**a) for a in rel.get("assets", [])], os_name, cpu, family, prefer)
+            # the saved answer's own file, or this release's file of its card (R4.9.3; CR1 #792)
+            ch = choose_with(eff, [Asset(**a) for a in rel.get("assets", [])], os_name, cpu, family, prefer, saved.get("file") or "")
             if ch.asset:
-                ek = saved.get("exeKind") or (exe_type(ch.asset.name, release=[x["name"] for x in rel.get("assets", [])]) if ch.kind == "exe" else "")
+                ek = exe_kind_saved(saved, ch.asset.name) or (exe_type(ch.asset.name, release=[x["name"] for x in rel.get("assets", [])]) if ch.kind == "exe" else "")
                 chosen = {"name": ch.asset.name, "url": ch.asset.url, "size": ch.asset.size, "digest": ch.asset.digest,
                           "kind": ch.kind, "exeKind": ek, "category": category(ch.kind, ek)}
         c1, c2 = colors(url)
@@ -420,15 +421,16 @@ def offered_with(eff: dict, assets: list, os_name: str, cpu: str, family: str) -
     return got
 
 
-def choose_with(eff: dict, assets: list, os_name: str, cpu: str, family: str, prefer: str = ""):
+def choose_with(eff: dict, assets: list, os_name: str, cpu: str, family: str, prefer: str = "", picked: str = ""):
     """The file to download, with the Source's download filter: what the catalog shows and what an
-    install takes."""
-    return best(*offered_with(eff, assets, os_name, cpu, family), prefer)
+    install takes. prefer, picked: the kind and the file of the saved answer (R4.9.3), as
+    assets.best() takes them."""
+    return best(*offered_with(eff, assets, os_name, cpu, family), prefer, picked)
 
 
 def candidates_with(eff: dict, assets: list, os_name: str, cpu: str, family: str) -> list:
     """The best file of each kind, with the Source's download filter: the install plan's cards
-    (R4.9.2). Each is the file :func:`choose_with` gives when its kind is the one preferred."""
+    (R4.9.2). Each is the file :func:`choose_with` gives when it is the one picked."""
     return of_each_kind(offered_with(eff, assets, os_name, cpu, family)[0])
 
 

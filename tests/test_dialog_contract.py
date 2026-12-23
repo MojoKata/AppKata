@@ -464,6 +464,32 @@ def test_the_install_dialogs_choice_goes_into_the_install(ui, be, monkeypatch):
     assert be.sandboxInfo(URL)["reviewBadge"] is False           # chosen knowing the suggestion (R2)
 
 
+@pytest.mark.parametrize("picked", [0, 1, 2], ids=["the-portable-exe", "the-msi", "the-installer-exe"])
+def test_the_install_dialog_sends_the_file_of_the_card_that_is_chosen(ui, be, monkeypatch, picked):
+    # CR1 #792: the dialog sent the card's kind, and a release's portable .exe and its installer
+    # .exe are two cards of one kind, so the install took the first of them for either card. It
+    # sends the card's own file, which the backend's tests install (tests/test_backend.py).
+    monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": ""})
+    installs = []
+    monkeypatch.setattr(be, "_install", lambda *a, **k: installs.append(a))
+    cards = [{"channel": "release", "name": name, "kind": kind, "exeKind": exe_kind, "category": category, "label": label,
+              "size": 1, "scopes": ["me"], "admin": category == "system", "manager": "its installer"}
+             for name, kind, exe_kind, category, label in (("tool-1.0-portable.exe", "exe", "portable", "portable", ".exe"),
+                                                            ("tool-1.0-x64.msi", "msi", "", "system", ".msi installer"),
+                                                            ("tool-1.0-setup.exe", "exe", "inno", "system", ".exe"))]
+    dlg = _dialog(ui, "install")
+    _call(dlg, "openWith", {"url": URL, "name": "Demo", "version": "1.0", "chosen": 0, "ask": True, "reasons": ["both"],
+                            "cards": cards, "portable": {"appMenu": True, "commandLink": True, "stableName": True},
+                            "sandbox": {"applicable": False}}, False)
+    dlg.setProperty("sel", picked)
+    assert _prop(dlg, "cur")["name"] == cards[picked]["name"]
+    _press(dlg, "save")
+    assert len(installs) == 1
+    sent = installs[0][2]
+    assert (sent["file"], sent["kind"], sent["exeKind"]) == (cards[picked]["name"], cards[picked]["kind"], cards[picked]["exeKind"])
+    assert be._install_settings(URL)["file"] == cards[picked]["name"]               # saved with the answer (R4.9.3)
+
+
 def test_a_reviews_off_is_offered_on_the_install_card_and_applied_only_by_a_click(ui, be, monkeypatch):
     # Review 2, F8: a review's `Sandbox: off` no longer applies by itself; the card shows the reviewed
     # baseline and offers "Use theirs", and only that click sends Off.

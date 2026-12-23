@@ -428,7 +428,9 @@ Dialog {
                     root.close()
                     return
                 }
-                backend.installWith(root.plan.url, { kind: c.kind, label: c.label, category: root.portableChoice ? "portable" : "system",
+                // `file`: the card's own file, which the install takes (R4.9.2). Its kind alone names
+                // the first of a release's two .exe cards, the portable one's (CR1 #792)
+                backend.installWith(root.plan.url, { kind: c.kind, file: c.name, label: c.label, category: root.portableChoice ? "portable" : "system",
                                                      exeKind: c.kind === "exe" ? (c.category === "unknown" ? root.exeAs : c.exeKind) : "",
                                                      appMenu: root.appMenu, commandLink: root.commandLink, stableName: root.stableName,
                                                      autoUpdate: root.autoUpdate,
