@@ -773,7 +773,7 @@ class Backend(QObject):
         return self._plan(url, a["updateTo"] or a["version"]) if a else {}
 
     def _plan(self, url: str, version: str) -> dict:
-        from appkata_core.assets import candidates, category, exe_type
+        from appkata_core.assets import category, exe_type
         from appkata_core.platform import OS, arch, linux_family
         a = self._app(url) or {}
         out = {"url": url, "name": a.get("name", ""), "version": version, "candidates": [], "chosen": 0, "ask": False,
@@ -785,7 +785,8 @@ class Backend(QObject):
         assets = [Asset(**x) for x in (rel or {}).get("assets", [])]
         saved = a.get("installChoice") or {}
         p = self.portable()
-        for ch in candidates(assets, OS, arch(), linux_family()):
+        # with the Source's download filter, as the catalog and the install choose (R4.2; CR1 #788)
+        for ch in catalog.candidates_with(a.get("sourceSettings") or {}, assets, OS, arch(), linux_family()):
             ek = ""
             if ch.kind == "exe":        # look inside the file for an installer's markers (R4.2.1)
                 ek = exe_type(ch.asset.name, install.head_bytes(ch.asset.url), [x.name for x in assets])

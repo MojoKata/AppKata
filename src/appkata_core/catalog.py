@@ -10,7 +10,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from . import sandbox, scoring, trustfile, versions
-from .assets import category, choose, exe_type
+from .assets import best, category, exe_type, of_each_kind, offered
 from . import APPKATA_REPO, __version__
 from .db import DB
 from .forges import Asset
@@ -409,13 +409,27 @@ def effective_source(ss: dict, rec: dict, rec_by: dict, os_name: str, cpu: str, 
             "recommendedBy": {k: rec_by[k] for k in ("forge", "assetFilter") if k in rec_by}}
 
 
+def offered_with(eff: dict, assets: list, os_name: str, cpu: str, family: str) -> tuple[list, str]:
+    """assets.offered() with the Source's download filter: the files this computer can install, or
+    none and why. A Trust's recommended filter that leaves no file here is ignored; your own filter
+    is not (R2.6.4, R10.3.1). The catalog, the install plan and the install all choose from this
+    one list (:func:`choose_with`, :func:`candidates_with`; CR1 #788)."""
+    got = offered(assets, os_name, cpu, family, eff.get("assetFilter", ""))
+    if not got[0] and eff.get("assetFilter") and eff.get("by", {}).get("assetFilter") not in ("you", ""):
+        got = offered(assets, os_name, cpu, family)
+    return got
+
+
 def choose_with(eff: dict, assets: list, os_name: str, cpu: str, family: str, prefer: str = ""):
-    """choose() with the Source's download filter. A Trust's recommended filter that matches nothing
-    here is ignored; your own filter is not (R2.6.4, R10.3.1)."""
-    ch = choose(assets, os_name, cpu, family, eff.get("assetFilter", ""), prefer=prefer)
-    if not ch.asset and eff.get("assetFilter") and eff.get("by", {}).get("assetFilter") not in ("you", ""):
-        ch = choose(assets, os_name, cpu, family, "", prefer=prefer)
-    return ch
+    """The file to download, with the Source's download filter: what the catalog shows and what an
+    install takes."""
+    return best(*offered_with(eff, assets, os_name, cpu, family), prefer)
+
+
+def candidates_with(eff: dict, assets: list, os_name: str, cpu: str, family: str) -> list:
+    """The best file of each kind, with the Source's download filter: the install plan's cards
+    (R4.9.2). Each is the file :func:`choose_with` gives when its kind is the one preferred."""
+    return of_each_kind(offered_with(eff, assets, os_name, cpu, family)[0])
 
 
 def asset_filter(ssettings: dict, os_name: str, cpu: str) -> str:

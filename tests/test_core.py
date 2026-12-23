@@ -314,6 +314,65 @@ def test_a_native_package_needs_its_reader_and_its_package_manager(tools):
         assert assets.tools_missing(kind) == []
 
 
+# ---------------------------------------------------------------- one list for the catalog, the plan and the install (R4.2, R4.9; CR1 #788)
+# How it slipped past: the install plan took a release's files from candidates(), which had no
+# filter to take, while the catalog and the install chose with the Source's; and no test of a plan
+# set a filter. The class: readers of a release's files that don't start from one list. The first
+# test holds the plan's cards and the install's file to each other, for every filter there can be.
+ONE_RELEASE = ["Tool-1.0-x86_64.AppImage", "Tool-1.0-linux-x86_64.tar.gz", "tool_1.0_amd64.deb", "tool-1.0-1.x86_64.rpm",
+               "Tool-1.0-aarch64.AppImage", "Tool-1.0-x86_64.AppImage.sha256", "Tool-1.0-src.tar.gz",
+               "Tool-1.0-win64.zip", "Tool-1.0-portable.exe", "Tool-Setup-1.0.exe", "Tool-1.0-x64.msi", "Tool-1.0.dmg"]
+KINDS = ["appimage", "flatpak", "deb", "rpm", "tarball", "zip", "exe", "msi", "msix", "dmg", "pkg", "portable", "system", ""]
+
+
+def _with_filters(yours, recommended, os_name):
+    from appkata_core import catalog
+    ss = {"asset_filters": {f"{os_name}-x86_64": yours}} if yours else {}
+    rec, by = ({"assetFilter": recommended}, {"assetFilter": "foss-picks"}) if recommended else ({}, {})
+    return catalog.effective_source(ss, rec, by, os_name, "x86_64", False)
+
+
+@pytest.mark.parametrize("os_name,family", [("linux", "debian"), ("linux", "fedora"), ("linux", ""), ("windows", "")])
+@pytest.mark.parametrize("yours,recommended", [("", ""), (r"\.tar\.gz$", ""), (r"\.(deb|rpm|msi)$", ""), ("nomatch", ""), ("(", ""),
+                                               ("sha256", ""), ("aarch64", ""), ("", r"\.tar\.gz$"), ("", r"\.(deb|rpm|msi)$"),
+                                               ("", "nomatch"), ("", "("), ("portable|Setup", "nomatch"), ("nomatch", "portable")])
+def test_the_install_plans_files_and_the_installs_file_come_from_one_list(tools, os_name, family, yours, recommended):
+    from appkata_core import catalog
+    tools("rpm", "dnf", "dpkg-deb", "apt-get")
+    eff, rel = _with_filters(yours, recommended, os_name), A(*ONE_RELEASE)
+    cards = catalog.candidates_with(eff, rel, os_name, "x86_64", family)
+    name = lambda choice: choice.asset.name if choice.asset else None       # noqa: E731
+    # the card the dialog preselects is the catalog's file, and no card when the catalog has no file
+    assert name(catalog.choose_with(eff, rel, os_name, "x86_64", family)) == (name(cards[0]) if cards else None)
+    for card in cards:              # the kind a card saves installs that kind's first card, here and at each update
+        first = next(c for c in cards if c.kind == card.kind)
+        assert name(catalog.choose_with(eff, rel, os_name, "x86_64", family, prefer=card.kind)) == name(first)
+    for prefer in KINDS:            # and whatever is preferred, the install takes a file the plan has a card for
+        assert name(catalog.choose_with(eff, rel, os_name, "x86_64", family, prefer=prefer)) in ([name(c) for c in cards] or [None])
+    if yours and yours != "(":      # every card is a file your filter leaves
+        assert all(re.search(yours, name(c)) for c in cards)
+
+
+def test_the_plans_cards_with_a_filter_of_yours_and_with_one_a_trust_recommends():
+    from appkata_core import catalog
+    rel = A("Tool-1.0-x86_64.AppImage", "Tool-1.0-linux-x86_64.tar.gz")
+    cards = lambda yours, recommended: [c.asset.name for c in catalog.candidates_with(      # noqa: E731
+        _with_filters(yours, recommended, "linux"), rel, "linux", "x86_64", "debian")]
+    assert cards("", "") == ["Tool-1.0-x86_64.AppImage", "Tool-1.0-linux-x86_64.tar.gz"]
+    assert cards(r"\.tar\.gz$", "") == ["Tool-1.0-linux-x86_64.tar.gz"]             # the finding's: the plan had both, the AppImage first
+    assert cards("", r"\.tar\.gz$") == ["Tool-1.0-linux-x86_64.tar.gz"]             # a Trust's recommended filter, with none of yours
+    assert cards(r"AppImage$", r"\.tar\.gz$") == ["Tool-1.0-x86_64.AppImage"]       # yours before theirs
+    assert cards("nomatch", "") == [] and cards("(", "") == []                      # yours that leaves nothing: no file, as the catalog has none
+    assert cards("", "nomatch") == cards("", "(") == cards("", "")                  # theirs that leaves nothing is ignored (R10.3.1)
+    assert cards("nomatch", r"\.tar\.gz$") == []                                   # and never stands in for yours
+    # assets.candidates takes the filter itself, as choose does
+    assert [c.asset.name for c in assets.candidates(rel, "linux", "x86_64", "debian", override=r"\.tar\.gz$")] == ["Tool-1.0-linux-x86_64.tar.gz"]
+    assert [c.asset.name for c in assets.candidates(rel, "linux", "x86_64", "debian", override="AppImage", invert=True)] == ["Tool-1.0-linux-x86_64.tar.gz"]
+    assert assets.offered(rel, "linux", "x86_64", "debian", "nomatch") == ([], "the download filter matches nothing")
+    assert assets.offered(rel, "linux", "x86_64", "debian", "(") == ([], "the download filter isn't valid RE2 syntax")
+    assert assets.offered(A("Tool.dmg"), "linux", "x86_64") == ([], "no download for Linux x86_64")
+
+
 # ---------------------------------------------------------------- download filters run on RE2 (R2.6.4, R10.3.1; CR1 #249)
 # How it slipped past: every test of a filter asked what it matches, none what it costs, and a
 # Trust's filter was checked as a setting (does it compile?) where it is a program from outside

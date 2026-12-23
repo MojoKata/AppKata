@@ -193,20 +193,14 @@ def exe_type(name: str, head: bytes = b"", release: list[str] | tuple = ()) -> s
     return found or exe_hint(name) or "unknown"
 
 
-def candidates(assets: list[Asset], os_name: str, arch: str, family: str = "") -> list[Choice]:
-    """The best file of each installable kind for this computer, in order of preference."""
-    seen, out = set(), []
-    for _, _, a, k in _scored(assets, os_name, arch, preference(os_name, family)):
-        key = order_key(k, a.name)
-        if key not in seen:
-            seen.add(key)
-            out.append(Choice(a, k))
-    return out
-
-
-def choose(assets: list[Asset], os_name: str, arch: str, family: str = "", override: str = "",
-           invert: bool = False, prefer: str = "") -> Choice:
-    """prefer: "portable", "system" or a kind ("deb"), used when the release has such a file."""
+def offered(assets: list[Asset], os_name: str, arch: str, family: str = "", override: str = "",
+            invert: bool = False) -> tuple[list, str]:
+    """The files of a release this computer can install, best first, each as (score, the length of
+    its name, the asset, its kind); or none of them, and why. `override` is a Download filter
+    (R2.6.4). This is the one place a filter narrows a release's files and widens the formats, and
+    :func:`choose` and :func:`candidates` both start from it: the catalog, the install plan and the
+    install read one list. The plan took its files with no filter, so with one set the install
+    dialog showed and preselected one file and the install took another (CR1 #788)."""
     if override:
         # A filter that isn't valid chooses no file, for this one app, and raises nothing: nothing
         # that keeps a filter keeps such a one, but this runs for every app each time the catalog is
@@ -215,10 +209,10 @@ def choose(assets: list[Asset], os_name: str, arch: str, family: str = "", overr
         try:
             matches = name_filter(override)
         except FilterError:
-            return Choice(None, "", "the download filter isn't valid RE2 syntax")
+            return [], "the download filter isn't valid RE2 syntax"
         assets = [a for a in assets if matches(a.name) != invert]
         if not assets:
-            return Choice(None, "", "the download filter matches nothing")
+            return [], "the download filter matches nothing"
     order = preference(os_name, family)
     if override:
         # The user picked the file: any format this computer can install will do. A native package
@@ -228,13 +222,42 @@ def choose(assets: list[Asset], os_name: str, arch: str, family: str = "", overr
         order = order + [k for k in preference(os_name, "debian") + preference(os_name, "fedora")
                          if k not in order and not tools_missing(k)]
     cands = _scored(assets, os_name, arch, order)
+    return cands, "" if cands else f"no download for {pretty(os_name)} {arch}"
+
+
+def best(cands: list, why: str = "", prefer: str = "") -> Choice:
+    """The file to download, of those :func:`offered`. prefer: "portable", "system" or a kind
+    ("deb"), used when one of them is such a file."""
     if prefer and cands:
-        want = [c for c in cands if c[3] == prefer or category(c[3], exe_type(c[2].name)) == prefer]
-        cands = want or cands
+        cands = [c for c in cands if c[3] == prefer or category(c[3], exe_type(c[2].name)) == prefer] or cands
     if not cands:
-        return Choice(None, "", f"no download for {pretty(os_name)} {arch}")
+        return Choice(None, "", why)
     _, _, a, k = cands[0]
     return Choice(a, k)
+
+
+def of_each_kind(cands: list) -> list[Choice]:
+    """The best file of each installable kind, of those :func:`offered`, in order of preference:
+    what the install dialog shows a card for (R4.9.2)."""
+    seen, out = set(), []
+    for _, _, a, k in cands:
+        key = order_key(k, a.name)
+        if key not in seen:
+            seen.add(key)
+            out.append(Choice(a, k))
+    return out
+
+
+def candidates(assets: list[Asset], os_name: str, arch: str, family: str = "", override: str = "",
+               invert: bool = False) -> list[Choice]:
+    """The best file of each installable kind for this computer, in order of preference."""
+    return of_each_kind(offered(assets, os_name, arch, family, override, invert)[0])
+
+
+def choose(assets: list[Asset], os_name: str, arch: str, family: str = "", override: str = "",
+           invert: bool = False, prefer: str = "") -> Choice:
+    """The file to download for this computer. prefer: as :func:`best` takes it."""
+    return best(*offered(assets, os_name, arch, family, override, invert), prefer)
 
 
 def _scored(assets: list[Asset], os_name: str, arch: str, order: list[str]) -> list:

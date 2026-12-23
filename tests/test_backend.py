@@ -744,6 +744,69 @@ def test_a_filter_in_the_database_that_isnt_valid_leaves_its_one_app_with_no_fil
     assert file_chosen({a["url"]: a for a in be._apps}) == APPIMAGE and wait(lambda: asked == [URL])
 
 
+# ---------------------------------------------------------------- the install plan and the download filter (R4.2, R4.9; CR1 #788)
+# How it slipped past: no test of a plan set a download filter. The plan asked for a release's files
+# with no filter, where the catalog and the install apply the Source's: the three read a release
+# each in its own way. tests/test_core.py holds the plan's files and the install's file to one
+# list; these take a filter through the three as the application does.
+TARBALL = "demo-1.0-linux-x86_64.tar.gz"
+
+
+def filtered(be, pattern):
+    """The Demo Source with this download filter of the user's own, as Source settings keep one."""
+    be.db.x("UPDATE sources SET settings=? WHERE url=?", (json.dumps({"asset_filters": {this_platform(): pattern}} if pattern else {}), URL))
+    be.reload()
+
+
+@pytest.fixture
+def taken(monkeypatch):
+    """The file each install is handed, (its name, its kind), by an install that stops there."""
+    from appkata_core import install
+    got = []
+
+    def stop(db, app, asset, kind, *a, **k):
+        got.append((asset.name, kind))
+        raise install.InstallError("stopped by the test")
+    monkeypatch.setattr(install, "install", stop)
+    return got
+
+
+linux_files = pytest.mark.skipif(os.name == "nt", reason="the release's files are Linux's")
+
+
+@linux_files
+def test_the_install_plan_shows_what_the_download_filter_leaves_and_the_install_takes_that_file(be, taken):
+    source(be, release("1.0", APPIMAGE, TARBALL))
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    plan = be._plan(URL, "1.0")                 # with no filter: a card for each kind, the AppImage first
+    assert [c["name"] for c in plan["candidates"]] == [APPIMAGE, TARBALL] and plan["chosen"] == 0 and not plan["ask"]
+    filtered(be, r"\.tar\.gz$")
+    assert file_chosen({a["url"]: a for a in be._apps}) == TARBALL              # the catalog's file
+    for plan in (be._plan(URL, "1.0"), be.planFor(URL)):                        # the dialog's, at Install and at Install options…
+        assert [c["name"] for c in plan["candidates"]] == [TARBALL] and [c["name"] for c in plan["cards"]] == [TARBALL]
+        assert plan["chosen"] == 0 and not plan["ask"] and not plan.get("error")
+    be.install(URL)
+    assert wait(lambda: taken and toasts and not be.busy), "the install never got to its file"
+    assert taken == [(TARBALL, "tarball")] and toasts == [("error", "Demo: stopped by the test")]      # the install's
+
+
+@linux_files
+def test_a_download_filter_that_matches_nothing_gives_the_plan_no_file_as_it_gives_the_catalog_and_the_install(be, taken):
+    source(be, release("1.0", APPIMAGE, TARBALL))
+    filtered(be, "nomatch")
+    assert file_chosen({a["url"]: a for a in be._apps}) == ""
+    plan = be._plan(URL, "1.0")
+    assert plan["candidates"] == [] and plan["cards"] == [] and "no download for" in plan["error"]
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    be.install(URL)
+    assert wait(lambda: toasts and not be.busy)
+    assert toasts == [("error", "Demo: no download for this computer in 1.0")] and taken == []
+    filtered(be, "")                            # and with the filter gone the plan has its files again
+    assert [c["name"] for c in be._plan(URL, "1.0")["candidates"]] == [APPIMAGE, TARBALL]
+
+
 # ---------------------------------------------------------------- a Source that is to be asked again later (R2.10; CR1, #277)
 def a_forge_that_says_come_back(status, headers, asked):
     """Http's opener for hosts whose every answer is this failing status with these headers."""
