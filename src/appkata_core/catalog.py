@@ -10,7 +10,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from . import sandbox, scoring, trustfile, versions
-from .assets import best, category, exe_kind_saved, exe_type, of_each_kind, offered
+from .assets import best, catalog_build, category, exe_kind_saved, exe_type, of_each_kind, offered
 from . import APPKATA_REPO, __version__
 from .db import DB
 from .forges import Asset
@@ -179,6 +179,12 @@ def build(db: DB, os_name: str = OS, cpu: str | None = None,
     """Every Catalog app with its origins, reviews, score and state. `runs_sandboxed(url, record)`:
     whether an installed app runs sandboxed (R17.12), the backend's answer, which App Detail gives
     too (review 3, R3-27); by default, whether its launcher is there."""
+    # what the apps' download filters answered in the build before is known in this one (R2.6.4)
+    with catalog_build():
+        return _build(db, os_name, cpu, runs_sandboxed)
+
+
+def _build(db: DB, os_name: str, cpu: str | None, runs_sandboxed: Callable[[str, dict], bool] | None) -> list[dict]:
     cpu = cpu or arch()
     runs_sandboxed = runs_sandboxed or (lambda url, rec: sandbox.runs_sandboxed(rec))
     family = linux_family() if os_name == "linux" else ""

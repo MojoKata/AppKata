@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import re
 import shutil
@@ -118,16 +119,87 @@ def _compiled(pattern: str, memory: int) -> tuple:
         return None, "a character that isn't valid Unicode"
 
 
+class _Asked:
+    """What was asked of the filters and is kept: whether each is valid, and what each answered for
+    each name, since the catalog build before the last one began.
+
+    The catalog is built again at the start, after a sync and after most settings, in the window's
+    own thread, and each build asked every app's filter about every file of the app's release.
+    Nothing was kept of an answer. So a filter RE2 runs in its slow way, valid and 18 characters
+    long (`(a?){1000}a{1000}z`, 0.12 ms a name where a plain one takes a hundredth of that), cost
+    a Trust's 300 apps 1.1 s at every build (PR #781's review, B2-1). And the cache of compiled
+    filters has none of a round of more filters than it keeps, so a catalog with more distinct
+    filters than FILTERS_KEPT had every one compiled again at every build, 4 s each time for 4680
+    (P2-1). An answer depends on the filter and the name alone, so a build asks only what is new
+    to it: a release that came in, a filter that was changed. The first build of a process asks
+    everything once.
+
+    Two rounds are kept and no count: what a build asked, it finds at the next, whatever the size
+    of the catalog, and what no build asked again is dropped. A cache of a set size is a cliff
+    for a catalog a little larger than it, which is what the finding was."""
+
+    def __init__(self) -> None:
+        self.now: dict = {}                     # asked since the last catalog build began
+        self.before: dict = {}                  # asked during the build before it
+        self.built: dict | None = None          # the filters compiled for the build under way
+
+    def kept(self, key: tuple, ask: Callable):
+        """The answer kept under this key; else what `ask` gives now, kept."""
+        try:
+            return self.now[key]
+        except KeyError:
+            pass
+        try:
+            answer = self.before[key]
+        except KeyError:
+            answer = ask()
+        self.now[key] = answer
+        return answer
+
+
+_asked = _Asked()
+
+
+@contextlib.contextmanager
+def catalog_build():
+    """Around one build of the catalog (catalog.build). What the build before asked of the filters
+    is still known in this one, and what the one before that asked and no one has since is dropped.
+    And each filter this build has to compile is compiled once for it, however many apps have the
+    filter and whatever the cache of compiled filters keeps: they are held until the build ends."""
+    _asked.before, _asked.now, _asked.built = _asked.now, {}, {}
+    try:
+        yield
+    finally:
+        _asked.built = None
+
+
+def _built(pattern: str, memory: int) -> tuple:
+    """:func:`_compiled`, through what the catalog build under way holds."""
+    built = _asked.built
+    if built is None:
+        return _compiled(pattern, memory)
+    try:
+        return built[pattern, memory]
+    except KeyError:
+        got = built[pattern, memory] = _compiled(pattern, memory)
+        return got
+
+
 def name_filter(pattern: str) -> Callable[[str], bool]:
     """A Download filter (R2.6.4) as a test of a file's name: found anywhere in it, whatever its
-    case. The one place a filter is compiled and run, on RE2; FilterError when it isn't valid there."""
+    case. The one place a filter is compiled and run, on RE2; FilterError when it isn't valid there.
+    Whether it is valid, and what it answers for a name, is asked of RE2 once (:class:`_Asked`)."""
     if not isinstance(pattern, str):    # a stored value of another type, as a file from outside can give one
         raise FilterError("not text")
-    rx, why = _compiled(pattern, FILTER_MEMORY)
-    if rx is None:
+    memory = FILTER_MEMORY
+    why = _asked.kept((memory, pattern), lambda: _built(pattern, memory)[1])
+    if why:
         raise FilterError(why)
-    # the name as bytes: a name with half a surrogate pair is still a name to choose among
-    return lambda name: rx.search(name.encode("utf-8", "replace")) is not None
+
+    def found(name: str) -> bool:
+        # the name as bytes: a name with half a surrogate pair is still a name to choose among
+        return _built(pattern, memory)[0].search(name.encode("utf-8", "replace")) is not None
+    return lambda name: _asked.kept((memory, pattern, name), lambda: found(name))
 
 
 def filter_fault(pattern: str) -> str:

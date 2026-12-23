@@ -698,6 +698,122 @@ def test_a_filter_is_compiled_once_in_a_process_valid_or_not(compiles, fresh):
             assets.name_filter(stored)
 
 
+# ---------------------------------------------------------------- what a catalog build asks of the filters (R2.6.4; PR #781's review, P2-1 and B2-1)
+# How it slipped past: round 1 counted compiles over two rounds of 600 filters, which a cache of
+# 4096 holds, and took "kept" for "once in a process"; and it timed a search, never a build. The
+# class: work the catalog's build does again for every app at every build, bounded only by a cache
+# of a set size (the compiles) or by nothing (the searches). `asked` is the count of both: every
+# pattern RE2 compiles and every name it searches, by whatever road.
+@pytest.fixture
+def asked(monkeypatch):
+    import re2
+    compiled, searched, real = [], [], re2.compile
+
+    class Counted:
+        def __init__(self, pattern, rx):
+            self.pattern, self.rx = pattern, rx
+
+        def search(self, name):
+            searched.append((self.pattern, name.decode()))
+            return self.rx.search(name)
+
+    monkeypatch.setattr(re2, "compile", lambda pattern, options=None: (compiled.append(pattern), Counted(pattern, real(pattern, options)))[1])
+    return compiled, searched
+
+
+def _catalog(tmp_path, filters, files=("{app}-1.0-linux-x86_64.AppImage", "{app}-1.0-linux-x86_64.tar.gz", "{app}_1.0_amd64.deb")):
+    """A database with one Trust that lists an app for each filter, the filter in the app's
+    Settings, and a release of these files for each app; `release(db, i, version)` gives app i another."""
+    import json
+    from appkata_core import sync
+    from appkata_core.db import DB, now
+    db = DB(str(tmp_path / "a.db"))
+    tid = db.x("INSERT INTO trusts(url, name, path, enabled, added_at, verified_commit) VALUES(?,?,?,?,?,?)",
+               ("https://github.com/x/t", "T", "AppKata.md", 1, now(), "c")).lastrowid
+    tf = trustfile.parse(_trust_file(filters))
+    assert tf.warnings == []
+    sync._store_reviews(db, tid, tf)
+
+    def release(db, i, version="1.0"):
+        named = [f.format(app=f"App{i}").replace("1.0", version) for f in files]
+        rel = [{"version": version, "date": "2026-01-01", "assets": [{"name": n, "url": "https://x/" + n, "size": 1, "digest": ""} for n in named]}]
+        db.x("INSERT OR REPLACE INTO apps(url, name, releases) VALUES(?,?,?)", (f"https://github.com/o/r{i}", f"App{i}", json.dumps(rel)))
+        return named
+    names = [release(db, i) for i in range(len(filters))]
+    return db, names, release
+
+
+def _chosen(apps):
+    """Each app's chosen file, by the app's number."""
+    return [name for _, name in sorted((int(a["name"][3:]), a["asset"]["name"]) for a in apps)]
+
+
+def test_a_catalog_build_compiles_each_filter_once_whatever_the_cache_keeps_and_none_at_the_next(asked, fresh, tmp_path, monkeypatch):
+    import functools
+    from appkata_core import catalog
+    compiled, searched = asked
+    # a cache that keeps two filters stands for a catalog with more filters than the cache keeps
+    # (assets.FILTERS_KEPT); 40 filters, each for three apps, the apps in turn
+    monkeypatch.setattr(assets, "_compiled", functools.lru_cache(maxsize=2)(assets._compiled.__wrapped__))
+    filters = [f"{fresh}{i}|AppImage" for i in range(40)]
+    db, names, release = _catalog(tmp_path, filters * 3)
+    del compiled[:], searched[:]
+    assert _chosen(catalog.build(db, "linux", "x86_64")) == [n[0] for n in names]
+    assert sorted(compiled) == sorted(filters)                      # once each: 120 apps, 40 filters
+    assert len(searched) == 360 and len(set(searched)) == 360       # every app's three files, once
+    # the next build, and the one after it, ask RE2 nothing: no filter and no name is new
+    del compiled[:], searched[:]
+    for _ in range(2):
+        assert _chosen(catalog.build(db, "linux", "x86_64")) == [n[0] for n in names]
+    assert (compiled, searched) == ([], [])
+    # a release that came in is asked about, and nothing else
+    new = release(db, 7, "1.1")
+    assert _chosen(catalog.build(db, "linux", "x86_64"))[7] == new[0]
+    assert compiled == [filters[7]] and searched == [(filters[7], n) for n in new]
+    # what no build has asked for two builds is dropped: the room is the catalog's size, not a count
+    db.x("DELETE FROM reviews")
+    catalog.build(db, "linux", "x86_64")
+    catalog.build(db, "linux", "x86_64")
+    assert assets._asked.now == {} and assets._asked.before == {} and assets._asked.built is None
+
+
+def test_a_filter_re2_runs_in_its_slow_way_costs_a_trusts_apps_once_and_not_at_every_build(asked, fresh, tmp_path):
+    import time
+    from appkata_core import catalog
+    compiled, searched = asked
+    # the finding's filter, valid and 18 characters, for every app of a Trust's table; it finds no
+    # file, so each app's file is chosen without it, after it was asked about every name
+    slow = "(a?){1000}a{1000}z" + fresh
+    assert assets.filter_fault(slow) == ""
+    files = tuple(f"{{app}}-1.0-{part}" for part in ("linux-x86_64.AppImage", "linux-aarch64.AppImage", "linux-x86_64.tar.gz", "win64-setup.exe",
+                                                    "win64-portable.zip", "macos-arm64.dmg", "macos-x64.dmg", "x64.msi", "linux-armv7l.AppImage",
+                                                    "1.x86_64.rpm", "amd64.deb", "arm64.deb", "linux-riscv64.tar.gz", "src.tar.gz"))
+    db, names, release = _catalog(tmp_path, [slow] * 150, files)
+    del compiled[:], searched[:]
+    start = time.perf_counter()
+    first = catalog.build(db, "linux", "x86_64")
+    took_first = time.perf_counter() - start
+    assert _chosen(first) == [n[0] for n in names]
+    assert compiled == [] and len(searched) == 150 * 14 and len(set(searched)) == 150 * 14
+    del searched[:]
+    start = time.perf_counter()
+    again = catalog.build(db, "linux", "x86_64")
+    took_again = time.perf_counter() - start
+    assert again == first and searched == []
+    plain = fresh + r"-linux-x86_64\.AppImage$"
+    db2, names2, _ = _catalog(tmp_path / "plain", [plain] * 150, files)
+    catalog.build(db2, "linux", "x86_64")
+    start = time.perf_counter()
+    catalog.build(db2, "linux", "x86_64")
+    took_plain = time.perf_counter() - start
+    # measured: 0.30 s the first build, then 0.02 s, as with a plain filter; it was 0.30 s at every build
+    assert took_again < took_plain * 3 + 0.05, (took_first, took_again, took_plain)
+    with open(os.path.join(ROOT, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        said = " ".join(f.read().split()).split("R2.6.4.")[1].split("R2.6.5.")[0]
+    assert "is still the filter's to set" in said and "keeps what a filter answered for a name" in said
+    assert "only about the names it didn't ask about the time before" in said
+
+
 HEAVY = [r"[\p{Greek}\p{Cyrillic}]{%d}x|AppImage", r"\pL{%d}", r"(?i)(\pL|\pN){%d}"]      # the finding's lines, N from 300 up
 
 
