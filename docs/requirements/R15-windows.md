@@ -96,9 +96,10 @@ everyone, by any account, find the folder as it should be and have no prompt for
      Windows applies counts. A denial of it counts where it names the user or a group of the
      user's, and not where it names another account. And the folder has to give the user that
      right without administrator rights: AppKata reads its permissions too, and counts for the
-     user none of the groups that give something only with administrator rights (SYSTEM, and
-     those Windows itself keeps out of an administrator's session until a UAC prompt is
-     answered: Administrators, the operators' groups and a domain's administrators' groups). So
+     user none of the groups that give something only with administrator rights (SYSTEM and
+     TrustedInstaller, which are never a user's, and those Windows itself keeps out of an
+     administrator's session until a UAC prompt is answered: Administrators, the operators'
+     groups and a domain's administrators' groups). So
      an AppKata that runs with administrator rights, or on a computer with UAC turned off,
      makes no `C:\Programs` in a folder that only administrators can make things in. Both have
      to say yes. A folder that fails either is refused, with no UAC prompt: the error names

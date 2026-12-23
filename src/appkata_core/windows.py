@@ -1506,19 +1506,22 @@ _DENIES_FOLDERS = APPEND_DATA | 0x40000000 | 0x10000000
 # folder every account can make folders in was made where only administrators can make things,
 # by a setting any program of the user's can write. So these count for nobody, in a grant and as
 # a folder's owner: Administrators, "a local account and member of Administrators" (S-1-5-114),
-# SYSTEM and TrustedInstaller; the computer's operators' groups (Power Users 547, Account 548,
-# Server 549, Print 550 and Backup Operators 551, Network Configuration 556 and Cryptographic
-# Operators 569); and a domain's groups of administrators, by the last number of their SID
-# (Enterprise Read-only Domain Controllers 498, Domain Admins 512, Domain Controllers 516, Cert
-# Publishers 517, Schema Admins 518, Enterprise Admins 519, Group Policy Creator Owners 520,
-# Read-only Domain Controllers 521). Each is a group Windows itself keeps out of an
-# administrator's session until a UAC prompt is answered, where it only takes rights away: a
+# SYSTEM and TrustedInstaller, which are never a user's; the computer's operators' groups (Power
+# Users 547, Account 548, Server 549, Print 550 and Backup Operators 551, Pre-Windows 2000
+# Compatible Access 554, Network Configuration 556 and Cryptographic Operators 569); and a
+# domain's groups of administrators, by the last number of their SID (Enterprise Read-only Domain
+# Controllers 498, Domain Admins 512, Domain Controllers 516, Cert Publishers 517, Schema Admins
+# 518, Enterprise Admins 519, Group Policy Creator Owners 520, Read-only Domain Controllers 521,
+# RAS and IAS Servers 553). Each but SYSTEM and TrustedInstaller is a group Windows itself keeps
+# out of an administrator's session until a UAC prompt is answered (the list of "Teach Your Apps
+# To Play Nicely With Windows Vista User Account Control", MSDN Magazine, January 2007, Figure 3;
+# the read of #815's last round, L1), where it only takes rights away: a
 # folder that names one of the operators' or a domain's groups alone would otherwise pass in a
 # session that has answered one, as Program Files did. An account is never one of them, the
 # built-in Administrator neither: what it may do comes from its groups.
 ADMIN_ONLY = frozenset({ADMINS, "S-1-5-114", SYSTEM, TRUSTED_INSTALLER,
-                        *(f"S-1-5-32-{n}" for n in (547, 548, 549, 550, 551, 556, 569))})
-_ADMIN_ONLY_OF_A_DOMAIN = re.compile(r"S-1-5-21-\d+-\d+-\d+-(498|512|516|517|518|519|520|521)")
+                        *(f"S-1-5-32-{n}" for n in (547, 548, 549, 550, 551, 554, 556, 569))})
+_ADMIN_ONLY_OF_A_DOMAIN = re.compile(r"S-1-5-21-\d+-\d+-\d+-(498|512|516|517|518|519|520|521|553)")
 
 
 def admin_only(sid) -> bool:

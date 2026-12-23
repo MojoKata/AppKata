@@ -4216,8 +4216,8 @@ def test_which_folder_gives_the_user_create_folders(acl, who, given):
 @pytest.mark.parametrize("sid, only_with_them", [
     (w.ADMINS, True), (LOCAL_ADMIN, True), (w.SYSTEM, True), (w.TRUSTED_INSTALLER, True),
     # the operators' groups of the computer, and a domain's administrators' groups, by the last number of the SID
-    *[(f"S-1-5-32-{n}", True) for n in (547, 548, 549, 550, 551, 556, 569)],
-    *[(f"S-1-5-21-7-8-9-{n}", True) for n in (498, 512, 516, 517, 518, 519, 520, 521)],
+    *[(f"S-1-5-32-{n}", True) for n in (547, 548, 549, 550, 551, 554, 556, 569)],
+    *[(f"S-1-5-21-7-8-9-{n}", True) for n in (498, 512, 516, 517, 518, 519, 520, 521, 553)],
     # and those that give a user what they give without them: the account itself (the built-in Administrator's too, whose rights are
     # its group's), Users, Guests, Remote Desktop Users, every signed-in account, everyone, a domain's users, "a local account"
     (ME, False), (OTHER, False), ("S-1-5-21-7-8-9-500", False), (w.USERS, False), ("S-1-5-32-546", False), ("S-1-5-32-555", False),
@@ -4247,9 +4247,9 @@ def test_an_appkata_with_administrator_rights_makes_the_everyone_folder_only_whe
     among those that only take rights away: a denial that names one still counts."""
     said = _r15_4_3()
     assert ("And the folder has to give the user that right without administrator rights: AppKata reads its permissions too, and counts "
-            "for the user none of the groups that give something only with administrator rights (SYSTEM, and those Windows itself "
-            "keeps out of an administrator's session until a UAC prompt is answered: Administrators, the operators' groups and a "
-            "domain's administrators' groups). So an AppKata that runs with administrator rights, or on a computer with UAC turned off, makes "
+            "for the user none of the groups that give something only with administrator rights (SYSTEM and TrustedInstaller, which are never "
+            "a user's, and those Windows itself keeps out of an administrator's session until a UAC prompt is answered: Administrators, "
+            "the operators' groups and a domain's administrators' groups). So an AppKata that runs with administrator rights, or on a computer with UAC turned off, makes "
             "no `C:\\Programs` in a folder that only administrators can make things in. Both have to say yes.") in said
     folders["groups"] = groups
     mine = sorted({ME, *groups} - {w.ADMINS, LOCAL_ADMIN, BACKUP_OPERATORS, DOMAIN_ADMINS})
