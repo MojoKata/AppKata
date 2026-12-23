@@ -289,6 +289,28 @@ def test_portable_zip_for_me(winenv, server, tmp_path):
         assert not os.path.exists(rec["target"]) and not os.path.exists(lnk) and not os.path.exists(shim)
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
             assert bin_dir not in winreg.QueryValueEx(k, "Path")[0]
+
+        # two apps of one name (CR1, #320), with Windows' own shortcuts, read by its own PowerShell: each has its own,
+        # uninstalling one leaves the other's, and the user's own shortcut at the name is neither written over nor removed
+        first, second = ({**APP, "name": "Notes", "url": f"https://example.org/{who}/notes", "repo": f"{who}/notes"} for who in ("first", "second"))
+        n3 = _tool_zip(root, "3.0")
+        a3 = Asset(n3, f"{base}/{n3}")
+        one = install.install(winenv, {**first, "installVersion": "3.0"}, a3, "zip", [a3], portable=p)
+        two = install.install(winenv, {**second, "installVersion": "3.0"}, a3, "zip", [a3], portable=p)
+        plain, own, beside = (os.path.join(w.start_menu("me"), x + ".lnk") for x in ("Notes", "Notes (notes-2)", "Notes (notes)"))
+        assert [x["path"] for x in one["shortcuts"]] == [plain] and [x["path"] for x in two["shortcuts"]] == [own]
+        assert w.shortcut_is_for(plain, one["target"]) and w.shortcut_is_for(own, two["target"])
+        assert not w.shortcut_is_for(plain, two["target"]) and not w.shortcut_is_for(own, one["target"])
+        install.uninstall(winenv, first["url"])
+        assert not os.path.exists(plain) and w.shortcut_is_for(own, two["target"]) and os.path.isfile(two["exec"])
+        ping = os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32", "PING.EXE")
+        w.make_shortcut(plain, ping)
+        one = install.install(winenv, {**first, "installVersion": "3.0"}, a3, "zip", [a3], portable=p)
+        assert [x["path"] for x in one["shortcuts"]] == [beside] and w.shortcut_is_for(beside, one["target"])
+        assert w.shortcut_targets(plain)[os.path.normcase(plain)].lower() == ping.lower()
+        install.uninstall(winenv, first["url"])
+        install.uninstall(winenv, second["url"])
+        assert os.listdir(w.start_menu("me")) == ["Notes.lnk"] and w.shortcut_targets(plain)[os.path.normcase(plain)].lower() == ping.lower()
     finally:
         w.remove_from_user_path(bin_dir)
 
@@ -443,6 +465,7 @@ def windows_road(winenv, monkeypatch):
         os.symlink(target, link)
 
     monkeypatch.setattr(w, "make_shortcut", make_shortcut)
+    monkeypatch.setattr(w, "shortcut_targets", _programs_read, raising=False)       # which program each of them starts (#320)
     monkeypatch.setattr(w, "add_to_user_path", lambda folder: None)
     monkeypatch.setattr(w, "remove_from_user_path", lambda folder: None)
     if os.name != "nt":
@@ -1176,20 +1199,25 @@ def _said(args: str) -> dict:
     return {**said, "script": script, "text": re.sub(r"V '[A-Za-z0-9+/=]*'", "V ''", script)}
 
 
-def _programs_of(env: dict) -> str:
-    """A stand-in's answer to the PowerShell of shortcut_targets(): the stand-ins' shortcuts are
-    plain files that hold their program's path, read here for a `.lnk` and for every `.lnk`
-    under a folder, and handed back as that script does, base64 of JSON."""
-    import base64
-    import json
+def _programs_read(*where: str) -> dict:
+    """shortcut_targets()' stand-in: the stand-ins' shortcuts are plain files that hold their
+    program's path, read here for a `.lnk` and for every `.lnk` under a folder."""
     out = {}
-    for p in env["AK_WHERE"].split("|"):
+    for p in where:
         found = [os.path.join(d, f) for d, _, names in os.walk(p) for f in names] if os.path.isdir(p) else [p] if os.path.isfile(p) else []
         for f in found:
             if f.lower().endswith(".lnk"):
                 with open(f, encoding="utf-8") as h:
-                    out[f] = h.read()
-    return base64.b64encode(json.dumps(out).encode("utf-8")).decode("ascii")
+                    out[os.path.normcase(os.path.normpath(f))] = h.read()
+    return out
+
+
+def _programs_of(env: dict) -> str:
+    """A stand-in's answer to the PowerShell of shortcut_targets(): the same, handed back as
+    that script does, base64 of JSON."""
+    import base64
+    import json
+    return base64.b64encode(json.dumps(_programs_read(*env["AK_WHERE"].split("|"))).encode("utf-8")).decode("ascii")
 
 
 @pytest.fixture
@@ -1597,6 +1625,88 @@ def test_the_all_users_shortcuts_prompt_declined_cancels_and_its_step_failing_is
     assert _held(step)["target"] == "" and os.path.isfile(rec["exec"]) and os.path.exists(lnk)
     assert install.uninstall(env, APP["url"]) == []             # and with the prompt answered, it is uninstalled whole
     assert not os.path.lexists(programs / "tool") and not os.path.exists(lnk) and env.all("SELECT url FROM installs") == []
+
+
+# How it slipped past (CR1, #320): every test of Windows' road installs one app, into a Start menu
+# that is empty. A command link is checked for AppKata's first line before it is replaced (R15.6),
+# and has its test; the shortcut was checked for nothing, and nothing put one in its way. The class
+# is a place AppKata writes that is named by the app's name, while an install is kept by its id:
+# here two apps of one name are installed side by side, nothing either one's record names is the
+# other's, and each action on one (an update, an uninstall) leaves all of the other's in place.
+@pytest.mark.parametrize("scope", ["me", "everyone"])
+def test_two_apps_of_one_name_have_a_shortcut_each_and_one_that_isnt_the_apps_own_is_neither_replaced_nor_removed(everyone_road, env, server, tmp_path,
+                                                                                                                  monkeypatch, caplog, scope):
+    import logging
+    import re
+    import reqdocs
+    from appkata_core import install
+    caplog.set_level(logging.WARNING, logger="appkata.windows")
+    said = re.sub(r"\s+", " ", reqdocs.item("R15.5"))
+    assert ("A shortcut is an app's own when it starts a program in that app's folder. When a shortcut of the app's name is already there and "
+            "isn't the app's own (another app of the same name has it, or the user made it), this app's is named `<Name> (<app>)`, with its "
+            "folder's name (R4.3.1): `Notes (notes-2)`, which in the all-users Start menu is `Notes _notes-2_`, by the rule below. It keeps "
+            "that name, also once the other shortcut is gone. AppKata replaces and removes only an app's own shortcut: uninstalling one of "
+            "two apps of a name leaves the other's, and a shortcut that was put in the place of the app's is left where it is.") in said
+    monkeypatch.setattr(w, "add_to_user_path", lambda folder: None)
+    monkeypatch.setattr(w, "remove_from_user_path", lambda folder: None)
+    root, base = server
+    # without the stable name each version's program has its own path, so an update makes the shortcut again
+    p = install.Portable(folder=str(tmp_path / "apps"), folder_everyone=str(tmp_path / "Programs"), scope=scope, app_menu=True, stable_name=False,
+                         command_dir=str(tmp_path / "bin"))
+    first, second = ({**APP, "name": "Notes", "url": f"https://example.org/{who}/notes", "repo": f"{who}/notes"} for who in ("first", "second"))
+    menu, second_name = w.start_menu(scope), "Notes (notes-2)" if scope == "me" else "Notes _notes-2_"
+    plain = os.path.join(menu, "Notes.lnk")
+
+    def put(app, version):
+        a = Asset(_plain_zip(root, version), f"{base}/tool-{version}-win-x64.zip")
+        return install.install(env, {**app, "installVersion": version}, a, "zip", [a], portable=p)
+
+    def starts(lnk):
+        with open(lnk, encoding="utf-8") as f:
+            return f.read()
+
+    def names(rec):
+        return {rec["target"], *rec["links"], *rec["shims"], *(x["path"] for x in rec["shortcuts"])}
+    one = put(first, "1.0")
+    two = put(second, "1.0")
+    own = os.path.join(menu, second_name + ".lnk")
+    assert (one["id"], two["id"]) == ("notes", "notes-2") and names(one) & names(two) == set()
+    assert one["shortcuts"] == [{"path": plain, "elevated": scope == "everyone", "target": one["exec"]}] and starts(plain) == one["exec"]
+    assert two["shortcuts"] == [{"path": own, "elevated": scope == "everyone", "target": two["exec"]}] and starts(own) == two["exec"]
+    two = put(second, "2.0")                                     # an update writes the second app's own, under the name it has
+    assert [x["path"] for x in two["shortcuts"]] == [own] and starts(own) == two["exec"] != starts(plain) == one["exec"]
+    one = put(first, "2.0")
+    assert [x["path"] for x in one["shortcuts"]] == [plain] and starts(plain) == one["exec"] and starts(own) == two["exec"]
+    assert install.uninstall(env, first["url"]) == []            # uninstalling one leaves all of the other's
+    assert not os.path.exists(plain) and not os.path.lexists(one["target"]) and all(os.path.lexists(x) for x in names(two))
+    two = put(second, "3.0")                                     # and the other keeps its name, with the plain one free
+    assert [x["path"] for x in two["shortcuts"]] == [own] and starts(own) == two["exec"] and not os.path.exists(plain)
+    # a shortcut of the user's own at the app's name: an app installed now is named beside it, and it is left as it is
+    theirs = str(tmp_path / "my notes.exe")
+    with open(plain, "w", encoding="utf-8") as f:
+        f.write(theirs)
+    one = put(first, "1.0")
+    beside = os.path.join(menu, ("Notes (notes)" if scope == "me" else "Notes _notes_") + ".lnk")
+    assert one["id"] == "notes" and [x["path"] for x in one["shortcuts"]] == [beside] and starts(beside) == one["exec"] and starts(plain) == theirs
+    # a shortcut put in the place of the app's since: an uninstall leaves it, and so does an update, which writes at the other name
+    with open(own, "w", encoding="utf-8") as f:
+        f.write(theirs)
+    asked = len(everyone_road["elevated"])
+    assert install.uninstall(env, second["url"]) == []
+    assert starts(own) == theirs and not os.path.lexists(two["target"]) and len(everyone_road["elevated"]) == asked     # and Windows isn't asked
+    assert f"not removing {own}: it starts no program in {two['target']}, so it is no shortcut AppKata made for that app" in caplog.text
+    with open(beside, "w", encoding="utf-8") as f:
+        f.write(theirs)
+    with pytest.raises(install.InstallError) as e:              # both names taken: nothing is replaced, and nothing placed is left
+        put(first, "2.0")
+    assert str(e.value) == f"couldn't add the Start-menu shortcut: {plain} and {beside} are there and aren't this app's; not replacing them"
+    assert starts(plain) == starts(beside) == theirs and not os.path.lexists(os.path.join(one["target"], "2.0"))
+    os.remove(plain)
+    one = put(first, "2.0")                                      # with the plain name free again, the app's goes there
+    assert [x["path"] for x in one["shortcuts"]] == [plain] and starts(plain) == one["exec"] and starts(beside) == theirs
+    assert install.uninstall(env, first["url"]) == []
+    assert sorted(os.listdir(menu)) == sorted(os.path.basename(x) for x in (beside, own)) and starts(own) == starts(beside) == theirs
+    assert env.all("SELECT url FROM installs") == []
 
 
 def test_remove_shortcut_hands_back_the_answer_of_the_step_with_administrator_rights(everyone_road, tmp_path):

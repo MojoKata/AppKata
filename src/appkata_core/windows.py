@@ -724,7 +724,8 @@ def all_users_name(lnk: str) -> str:
 
 
 def make_shortcut(lnk: str, target: str, elevate: bool = False, description: str = "") -> None:
-    """A Start-menu .lnk with the program's own icon and folder (R15.5). For the all-users Start
+    """A Start-menu .lnk with the program's own icon and folder (R15.5), in the place of whatever
+    is at `lnk`: the caller asks first whose that is (shortcut_is_for). For the all-users Start
     menu it's made by the script that runs with administrator rights (all_users_script), which is
     told its name alone, and no file is made for it here. `lnk` is then in that Start menu, under
     a name shortcut_name() gives for everyone (all_users_name): a ValueError for any other,
@@ -746,12 +747,16 @@ def make_shortcut(lnk: str, target: str, elevate: bool = False, description: str
                {"AK_LNK": lnk, "AK_T": target, "AK_W": os.path.dirname(target), "AK_D": description[:250]})
 
 
-def remove_shortcut(lnk: str, elevate: bool = False) -> int:
+def remove_shortcut(lnk: str, elevate: bool = False, folder: str = "") -> int:
     """Remove a Start-menu shortcut; one in the all-users Start menu by the script that runs with
     administrator rights, which is told its name alone (all_users_script). `lnk` comes from an
     install's record, a file any program of the user's can write: when it is no shortcut of
     AppKata's in the all-users Start menu (all_users_name), nothing is asked of Windows and
     nothing is deleted (#784).
+
+    `folder` is the folder of the app the shortcut was made for: one that starts no program in
+    it is another's by now (another app of that name, the user's own), and is left, with a line
+    in the log (shortcut_is_for; CR1, #320).
 
     Returns 0 when nothing is left to remove, and otherwise the exit code of the step with
     administrator rights: 1223 when the user declined its prompt, another when the script
@@ -760,12 +765,15 @@ def remove_shortcut(lnk: str, elevate: bool = False) -> int:
     can delete, in every account's Start menu (CR1, #347)."""
     if not os.path.exists(lnk):
         return 0
+    name = all_users_name(lnk) if elevate else ""
+    if elevate and not name:
+        log.warning("not removing %s with administrator rights: it is no shortcut of AppKata's in the all-users Start menu", lnk)
+        return 0
+    if folder and not shortcut_is_for(lnk, folder):
+        log.warning("not removing %s: it starts no program in %s, so it is no shortcut AppKata made for that app", lnk, folder)
+        return 0
     if not elevate:
         os.remove(lnk)
-        return 0
-    name = all_users_name(lnk)
-    if not name:
-        log.warning("not removing %s with administrator rights: it is no shortcut of AppKata's in the all-users Start menu", lnk)
         return 0
     return run_script_elevated(all_users_script(name))
 
@@ -792,6 +800,28 @@ def shortcut_targets(*where: str) -> dict[str, str]:
     if not isinstance(read, dict):
         raise ValueError("not a list of shortcuts")
     return {os.path.normcase(os.path.normpath(k)): str(v or "") for k, v in read.items()}
+
+
+def shortcut_is_for(lnk: str, folder: str) -> bool:
+    """Whether the shortcut at `lnk` starts a program inside `folder`, an app's own folder
+    (R15.5): how AppKata tells the shortcut it made for that app from any other at that name.
+    A shortcut is named after its app, and two apps can have one name, as the user's own
+    shortcut can: the second app's install wrote over the first one's shortcut, and uninstalling
+    either removed the one the other still had (CR1, #320). The folder is the app's alone, so
+    what starts a program in it is that app's. False for one that isn't there, names no file or
+    can't be read: what AppKata can't tell to be the app's it doesn't replace or remove."""
+    try:
+        program = shortcut_targets(lnk).get(os.path.normcase(os.path.normpath(lnk)), "")
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        log.warning("couldn't read which program %s starts: %s", lnk, e)
+        return False
+    if not program or not folder:
+        return False
+
+    def within(path: str, top: str) -> bool:
+        return os.path.normcase(os.path.abspath(path)).startswith(os.path.normcase(os.path.abspath(top)).rstrip("\\/") + os.sep)
+    # by the names alone, or, for a program on a disk, with each written as Windows itself does (a short name in either)
+    return within(program, folder) or (not program.startswith("\\\\") and within(os.path.realpath(program), os.path.realpath(folder)))
 
 
 def shim_text(program: str) -> str:

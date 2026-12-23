@@ -94,6 +94,13 @@ R15.5. **Shortcuts and the stable name** (R4.3.1.1, R4.3.1.2).
   `current`, with the program's own icon and its folder as the working directory. It is made at
   install and doesn't change on updates. It sets no AppUserModelID: one the app doesn't use
   itself would break pinning and grouping on the taskbar.
+- A shortcut is an app's own when it starts a program in that app's folder. When a shortcut of
+  the app's name is already there and isn't the app's own (another app of the same name has it,
+  or the user made it), this app's is named `<Name> (<app>)`, with its folder's name (R4.3.1):
+  `Notes (notes-2)`, which in the all-users Start menu is `Notes _notes-2_`, by the rule below.
+  It keeps that name, also once the other shortcut is gone. AppKata replaces and removes only
+  an app's own shortcut: uninstalling one of two apps of a name leaves the other's, and a
+  shortcut that was put in the place of the app's is left where it is.
 - An app that updates itself (R4.10.2) has an `app` folder and no junction; its shortcut points
   into that folder.
 - For Everyone (R15.4.2) the shortcut is in the all-users Start menu, which only administrators

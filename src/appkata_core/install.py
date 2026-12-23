@@ -1209,10 +1209,7 @@ def _activate_windows(rec: dict, app: dict, portable: "Portable", target: str) -
         rec["files"].insert(0, target)
     want = []
     if portable.app_menu:
-        try:        # the all-users Start menu is where Windows says it is, never where the environment does (CR1, #784)
-            lnk = os.path.join(windows.start_menu(portable.scope), windows.shortcut_name(app["name"], portable.scope) + ".lnk")
-        except OSError as e:
-            raise InstallError(f"couldn't add the Start-menu shortcut: {e}") from None
+        lnk = _shortcut_path(rec, app["name"], app_id, portable.scope, target, run)
         elevated = portable.scope == "everyone"
         old = next((x for x in rec.get("shortcuts", []) if x["path"] == lnk), None)
         if not old or old.get("target") != run or not os.path.exists(lnk):
@@ -1225,7 +1222,7 @@ def _activate_windows(rec: dict, app: dict, portable: "Portable", target: str) -
         want.append({"path": lnk, "elevated": elevated, "target": run})
     for x in rec.get("shortcuts", []):
         if x["path"] not in [w["path"] for w in want]:
-            _remove_shortcut(x)
+            _remove_shortcut(x, target)
     rec["shortcuts"] = want
     shims = []
     if portable.command_dir:
@@ -1240,15 +1237,44 @@ def _activate_windows(rec: dict, app: dict, portable: "Portable", target: str) -
     rec["options"] = {"appMenu": portable.app_menu, "commandLink": bool(portable.command_dir), "stableName": portable.stable_name}
 
 
-def _remove_shortcut(x: dict) -> None:
+def _shortcut_path(rec: dict, name: str, app_id: str, scope: str, target: str, run: str) -> str:
+    """Where an app's Start-menu shortcut goes (R15.5): `<Name>.lnk`, or `<Name> (<id>).lnk` when
+    the first is a shortcut that isn't this app's, each as Windows takes the name for that Start
+    menu (windows.shortcut_name). `target` is the app's folder, `run` the program the shortcut
+    is to start.
+
+    Everything else of an install is kept by its id, and the shortcut by the app's name, which
+    two Sources' apps can share and the user's own shortcut can have: the second app's install
+    wrote over the first one's shortcut, and each one's uninstall removed the one the other still
+    recorded (CR1, #320). A shortcut is this app's when it starts a program in the app's own
+    folder (windows.shortcut_is_for), and AppKata writes only where nothing is or such a one is.
+    The place its record names comes first, so an app keeps the name it was given, also once the
+    other app of that name is gone: one that is there and starts `run`, as the record says, is
+    not written again, and so not read."""
+    from . import windows
+    try:        # the all-users Start menu is where Windows says it is, never where the environment does (CR1, #784)
+        menu = windows.start_menu(scope)
+    except OSError as e:
+        raise InstallError(f"couldn't add the Start-menu shortcut: {e}") from None
+    places = [os.path.join(menu, windows.shortcut_name(n, scope) + ".lnk") for n in (name, f"{name} ({app_id})")]
+    had = {x["path"]: x for x in rec.get("shortcuts", [])}
+    for lnk in [p for p in places if p in had] + places:
+        if not os.path.lexists(lnk) or (lnk in had and had[lnk].get("target") == run) or windows.shortcut_is_for(lnk, target):
+            return lnk
+    raise InstallError(f"couldn't add the Start-menu shortcut: {places[0]} and {places[1]} are there and aren't this app's; not replacing them")
+
+
+def _remove_shortcut(x: dict, target: str) -> None:
     """Remove a Start-menu shortcut a record names (R15.5), or stop: an app for everyone has its
     shortcut deleted with administrator rights, and declining that prompt cancels what asked for
     it (R15.2), as a shortcut that couldn't be deleted fails it. The answer was dropped: an
     uninstall whose prompt was declined went on to remove the app and its record, and the
-    shortcut stayed in every account's Start menu, for an administrator to delete (CR1, #347)."""
+    shortcut stayed in every account's Start menu, for an administrator to delete (CR1, #347).
+    `target` is the app's folder: a shortcut that starts no program in it is another's by now,
+    and stays (CR1, #320)."""
     from . import windows
     try:
-        code = windows.remove_shortcut(x["path"], x.get("elevated", False))
+        code = windows.remove_shortcut(x["path"], x.get("elevated", False), folder=target)
     except (OSError, TimeoutError) as e:
         raise InstallError(f"couldn't remove the Start-menu shortcut {x['path']}: {e}") from None
     if code == 1223:
@@ -1465,7 +1491,7 @@ def _undo_portable(db: DB, app: dict, rec: dict, prev: dict, portable: "Portable
                 from . import windows
                 for x in rec.get("shortcuts", []):
                     if x not in prev.get("shortcuts", []):
-                        windows.remove_shortcut(x["path"], x.get("elevated", False))
+                        windows.remove_shortcut(x["path"], x.get("elevated", False), folder=target)
                 for x in rec.get("shims", []):
                     if x not in prev.get("shims", []):
                         windows.remove_shim(x)
@@ -2169,7 +2195,7 @@ def _remove_portable_windows(rec: dict, name: str) -> None:
     from . import windows
     check_not_running(rec.get("target", ""), name)
     for x in rec.get("shortcuts", []):
-        _remove_shortcut(x)
+        _remove_shortcut(x, rec.get("target", ""))
     for x in rec.get("shims", []):
         windows.remove_shim(x)
     for l in rec.get("links", []):
