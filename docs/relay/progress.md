@@ -344,3 +344,230 @@ routes can be an `OSError` and whose failing answers keep their headers (`fake_h
 Checked at `bee32cb`: the transcript ran on Fable 5.2 throughout; the guard names only `docs/relay/`; `tests/test_channels.py`, `tests/test_channel_ui.py`, `tests/test_docs_facts.py`, `tests/test_requirements_trace.py` and the four document checks pass (364). Pushed; CI runs tier 1.
 The manifest reader against eight real Flathub manifests (batch 3's command, run by the coordinator): seven are read (gedit, LocalSend, Kate, Flatseal, GIMP, Inkscape, mpv; mpv's has no source of its own at the top). **org.keepassxc.KeePassXC's is refused** (`_read_manifest` gives None, so the link is Unchecked): its `finish-args` list has comment lines indented deeper than the list's items (`    # X11 + XShm access` above `  - --share=ipc`). That is ordinary YAML, and batch 4 takes it as #418's follow-up: comments anywhere are skipped, with a test from that manifest's shape, and the eight-manifest command run again (it needs `raw.githubusercontent.com`; it's light, run it).
 The new fault is filed as #790 and joins batch 4. Doubts 1–6 stand as written; the reader that is no YAML parser, #411's reading of "first", the Community chip on a 404, the changes in the same lines, and R16.1.5's sentences go under Needs your eye.
+
+## Batch 4
+
+Done 2026-12-22 by one agent (Fable 5.2). No uncommitted work was found, so nothing was taken over.
+
+**Files touched:** `src/appkata_core/sync.py`, `src/appkata_core/flatpak.py`, `src/appkata_core/pkgbackend.py`,
+`src/appkata_core/catalog.py`, `src/appkata_core/channels.py`, `docs/requirements/R16-package-channels.md`,
+`tests/test_channels.py`, `tests/test_backend.py`, `docs/relay/progress.md`. `tests/test_backend.py` is in no
+record of this batch: #738's proof asks that App Detail says "Same file", which only the backend's
+own tests can show (they are the ones that need PySide6).
+
+**Counts:** fixed 5, no defect 0, remedy changed 1, set aside 0, still left 0, new 5 (three of them
+fixed in a finding's commit, two only listed).
+
+| Finding | Outcome | Commit | Test | Shown failing |
+|---|---|---|---|---|
+| #270 | fixed, by the record's note: two new readers, the old ones as they were | 3d84c7b | `tests/test_channels.py`: `test_sync_removes_an_install_only_when_it_was_told_the_copy_is_gone` (14 cases: 9 ways the question can't be asked, 5 answers that mean "removed") | 02bc5bf exported with `git archive`, the new test file put over it: 21 failed, 21 errors, 285 passed. Of the 14 new cases, 9 fail on the records deleted, and the 5 "removed" ones only on the package manager not being asked in untranslated words (they are the controls). The other 7 failures and the 21 errors are older tests whose stubs replace the two new readers (`flatpak.listed`, `pkgbackend.query_installed`), which that code doesn't have |
+| #622 | fixed, by the owner's decision | 934b093 | `tests/test_channels.py`: `test_a_flatpaks_update_is_held_until_its_build_is_the_minimum_age_old` (7), `test_a_held_flatpak_update_is_offered_once_old_enough_and_its_date_is_asked_for_once_a_build`, `test_minimum_age_doesnt_hold_a_packages_update_nor_one_the_system_makes`, `test_flatpak_is_asked_in_its_own_untranslated_words` | 3d84c7b exported the same way: 8 failed, 329 passed. The 4 held cases, the one that goes from held to offered, and the untranslated words; and two older tests that now read the `date` kept in `pending`. The 3 cases that are offered at once, and the package's, pass there: the controls |
+| #738 | fixed, by asking `flatpak info` | 9f626a4 | `tests/test_channels.py`: `test_the_commit_kept_after_an_update_made_outside_appkata_is_the_whole_commit` (2). `tests/test_backend.py`: `test_a_flatpak_updated_outside_appkata_is_the_same_file_as_the_commit_a_reviewer_had` | 934b093 exported the same way, both test files put over it: 10 failed, 425 passed. The 3 new ones (12 digits kept; `sameFileAs` empty), and 7 older cases that now read the commit kept too |
+| #782 | fixed | 1dbf6fa | `tests/test_channels.py`: `test_with_an_app_in_both_installations_sync_holds_a_record_against_its_own_copy` (a record of the system's installation, and of the user's) | 9f626a4 exported the same way: 2 failed, 339 passed. The system's record at its first step (the other copy's update taken for its own), the user's at the second (the updater named is the other copy's). The later steps (the other copy's pending update, this copy's removal) were not seen failing apart: the test stops at the first |
+| #790 | fixed | 9dee0be | `tests/test_channels.py`: `test_a_package_matched_by_appstream_matches_only_while_appstream_names_the_project` (8: what the metadata says in its place × how AppStream stopped naming it) | 1dbf6fa exported the same way: 8 failed, 341 passed, each on "matches · AppStream" kept (the same with this commit's R16 put over it) |
+| #418 follow-up | remedy changed: not comments, a quoted scalar that runs over lines | 44a27c4 | `tests/test_channels.py`: `test_keepassxcs_own_manifest_on_flathub_is_read`, `test_a_quoted_scalar_that_runs_over_deeper_lines_is_one_line_folded_as_yaml_folds_it` (11), 14 new cases of `test_a_flatpaks_manifest_matches_only_by_a_source_of_the_apps_own_module` (40 now), one of `test_a_packages_link_check_warns_only_of_another_forge_project` | 9dee0be exported the same way: 48 failed, 328 passed, 29 of them on R16.1.4's new sentence alone; with this commit's R16 put over it, 19 failed, 357 passed, each on the code |
+
+At 44a27c4 `tests/test_channels.py` and `tests/test_backend.py` pass whole (376 and 96), and the four
+document checks (26). Two tests of `tests/test_install_review.py` were run beside
+them after #270 and #622 (`-k "every_program_appkata_runs or harness_finds"`): the commands the
+code runs by name are still all reserved.
+
+What the tests share, for batch 5: `TwoInstallations` now has `broken` (a command that fails for one
+installation), `changes` (the lines of `flatpak history`) and a `date` for each offer, which
+`remote-info` prints; `_apps_row` gives an app's state, note and update as the Apps view has them,
+and `Later` moves that view's clock.
+
+**Remedy changed**
+
+- #418's follow-up: the coordinator's notes give the comments indented deeper than `finish-args`'
+    items as what the reader refused. It never refused those (a comment line is dropped before
+    anything is read; the new test holds that shape). It refused line 98 of the manifest, a build
+    command of the dependency botan: a double-quoted scalar that runs over six lines, which
+    475b4f8 refused on purpose. Such a scalar is now read, folded into one line as YAML folds it,
+    where every further line is indented deeper than the line it opens on and none is empty; any
+    other is refused as before (batch 3's five cases of it still are). The commit says why that
+    limit is what keeps the fault 475b4f8 fixed from coming back.
+
+**Needs your eye**
+
+- 3d84c7b (#270): R16.4.1 says "A check that couldn't be made removes nothing: when flatpak or the
+    package manager isn't there to ask, its command fails, or the package is in the middle of a
+    change, the install stays as it is until a sync that can ask." It also names `flatpak list`
+    where it said `flatpak info`: `list` is what runs. The log gets a line when a check is skipped.
+- 3d84c7b (#270), mine and in no finding: a package dpkg has unpacked or half configured (a Sync
+    during an upgrade) was "removed outside AppKata" too. It is "couldn't ask" now.
+- 934b093 (#622): a Flatpak that AppKata updates, whose pending build is younger than the minimum
+    age, shows "Held · N days left" in place of the Update button, isn't sorted to the top, and is
+    left out of Update all. R16.5.7 stays as it is, by the decision.
+- 934b093 (#622), mine and in no requirement: a pending build whose date flatpak doesn't give is
+    held the whole minimum age (and asked about again at each Sync), as a release without a date is.
+- 934b093 (#622), mine and in no finding: every flatpak command runs with `LC_ALL=C.UTF-8`.
+    flatpak's own error line in a toast ("couldn't install …: <flatpak's words>") is then English
+    whatever the session's language.
+- 1dbf6fa (#782): R16.4.1 says "A Flatpak is checked in the installation AppKata installed or
+    adopted it in (R16.4.2): where the same Flatpak is installed both for the user and for all
+    users, what happens to the other copy (an update, a removal, a newer build waiting) changes
+    nothing of the one AppKata tracks." A copy moved from one installation to the other outside
+    AppKata is "removed outside AppKata".
+- 9dee0be (#790): R16.1.5 has a line for the AppStream URLs: "every sync, from the distribution's
+    AppStream data on this computer, which costs no request. A match they no longer give goes at
+    the next sync, and the packaging metadata is judged in its place." A package's "Matches the
+    project" can so go, or turn into a warning, between two of its versions.
+- 44a27c4 (#418's follow-up): R16.1.4 says "An address is judged as what is fetched:
+    `github.com/owner/app/../../someone/fork` names `someone/fork`." A Flatpak or a package whose
+    address leaves the project that way was "Matches the project" and is a warning.
+- 44a27c4, mine: an address with an encoded slash (`%2f`), a backward slash or white space in it
+    counts for nothing, like a home page. `%2e` is read as a dot.
+- 44a27c4: batch 3's line "a quoted scalar … that runs over lines … is can't read" now holds only
+    for one whose further lines aren't all deeper, or that has an empty line.
+
+**Needs a run**
+
+- CI's tier 1 on the push. Here only `tests/test_channels.py`, `tests/test_backend.py`, the four
+    document checks and the two tests named above ran. `tests/test_channel_ui.py`,
+    `tests/test_docs_facts.py`, `tests/test_requirements_trace.py`, `tests/test_forges.py` and the
+    Windows run are among what did not.
+- The real package managers' words, which `pkgbackend.query_installed` reads (#270). rpm's were
+    run here (rpm 4.19.1.1: "package x is not installed", exit 1; the same line after "error:
+    cannot open Packages database", exit 1, for a database that can't be opened). dpkg-query's are
+    from its source and were not run. In the Ubuntu channels container, from a copy of this branch:
+    `python3 -c "import sys; sys.path.insert(0,'src'); from appkata_core import pkgbackend as p; print([p.query_installed(n, 'apt') for n in ('bash', 'no-such-package-xyz')], p.query_installed('bash', 'dnf'))"`
+    should print `['<a version>', ''] None` (no rpm there).
+- `scripts/test-channels.sh ubuntu` and `scripts/test-channels.sh fedora`, from this worktree's
+    root: the first run of the changed Sync against a real flatpak. What only it can show:
+    `flatpak remote-info` prints the pending build's date as `Date: 2026-09-24 10:00:00 +0000`
+    under `LC_ALL=C.UTF-8` (#622; after the script's "a new build is pending" step the record's
+    `pending` should hold a `date`), `flatpak info` gives the whole commit (#738), and
+    `flatpak history --columns=time,change,ref,commit,installation,tool` names the installation
+    `user` or `system` (#782). `scripts/channels_e2e.py` has no case for any of the three and I
+    added none: it is in no record of this batch.
+- Not needed: a VM.
+
+**Guard:** nothing but the files of `docs/relay/`.
+
+**New**
+
+Fixed in a finding's commit, each small and in a file that finding changes (the commits say so):
+
+- `src/appkata_core/channels.py` (`_address`, `_judge`), in 44a27c4: an address was judged by its
+    parts as written, so `https://github.com/victim/app/../../someone/fork` was "a file under the
+    project": **"Matches the project", with the tag, for a Flatpak built from the fork**, and for a
+    package whose spec or metadata names such an address. Run:
+    `git ls-remote https://github.com/flathub/flathub/../../flatpak/flatpak HEAD` gives
+    flatpak/flatpak's HEAD (git 2.52, curl 8.12.1; "warning: redirecting to
+    https://github.com/flatpak/flatpak/"). It came in with #411's "or anything under it" (bb452e5).
+    A wrong trust verdict a packager can cause: the coordinator may want it filed at more than Low.
+- `src/appkata_core/channels.py` (`_yaml_lines`), in 44a27c4: a plain `url:` that goes on in the
+    next line, indented deeper, is one scalar to YAML and was read as its first line alone. Case:
+    `url: https://github.com/victim/app` and under it `/../../someone/fork`. With the curl here it
+    builds nothing ("URL rejected: Malformed input", for the space); an older curl was not tried.
+- `src/appkata_core/flatpak.py` (`run`), in 934b093: flatpak translates the labels `parse_info`
+    reads and the errors `uninstall` and `unmask` read, and was run in the session's language.
+    Case: a session in German; an install's record gets no commit or version. Read from flatpak's
+    source (its labels are `_("Commit:")`…), not run: no flatpak here.
+
+Listed only:
+
+- `src/appkata_core/sync.py:541` with `src/appkata_core/flatpak.py:399` (`updates`), and
+    `src/appkata_core/sync.py:545` with `src/appkata_core/pkgbackend.py:874` (`pending_updates`): a
+    `flatpak remote-ls --updates`, `apt list --upgradable` or `dnf check-update` that fails (no
+    network, a lock) is read as "nothing newer", and Sync takes `pending` out of every record
+    (`sync.py:597`, `:617`). Case: a Sync while offline; "Update available" and the "Held" note go
+    until a Sync that can ask. #270's class, for the pending update. Read only, not run.
+- `src/appkata_core/pkgbackend.py:611` (`installed_version`), which install, update, uninstall and
+    the foreign scan still ask: a failed dpkg-query or rpm, and a package dpkg has unpacked or whose
+    triggers are pending ("installed" isn't in "install ok triggers-pending"), are "not installed".
+    Case: `install_channel` right after an install whose triggers haven't run records `pkgVersion`
+    as "". Read only, not run. Sync no longer asks this reader.
+
+**Doubts**
+
+1. The manifest reader is still no YAML parser. What stands behind the follow-up is a comparison
+    with libyaml (PyYAML's `CSafeLoader`, which the system's `python3` has and the project's venv
+    doesn't), run from the scratch folder: 3.3 million generated manifests, 249,000 of them YAML
+    that loads, 176,000 judged by the reader, none with a verdict other than the one libyaml's
+    reading gives; and the seven real manifests kept read the same. It compares the reader with
+    YAML, so it can't find a fault of the judging: the dot segments came from reading its output.
+    A shorter copy of it is below, since the scratch folder is gone (the counts are from the
+    longer one, run with the fork's module last and with the project's last); as a test it would
+    need PyYAML where the tests run (`pytest.importorskip("yaml")` would skip it in the venv).
+2. 44a27c4's message says curl takes the dot segments out before it asks. What I saw is only what
+    the `git ls-remote` above printed: the other repository's HEAD, after a redirect, so it may be
+    GitHub that resolves them. `%2e%2e` in their place gave "Not Found" there, and a space was
+    refused by curl: reading `%2e` as a dot, and white space as no address, are caution, not
+    something seen to fetch.
+3. #622: the hold is on the newest build, the only one `flatpak update` installs. A remote that
+    publishes more often than the minimum age keeps its app held for good; a release-based app
+    falls back to an older release that is old enough, and a Flatpak could only by
+    `flatpak update --commit`, which pins it (R16.5.7). I built what the decision says.
+4. #622: `_demo_channel_installs` (the tour's demo channels, `backend.py`) works out its own state
+    and doesn't apply the hold: with a minimum age set, a demo Flatpak's update is still offered.
+5. #622: `LC_ALL=C.UTF-8` is set for every flatpak command, the long ones' progress too. Where the
+    system has no such locale flatpak falls back to "C", which is as good for the labels.
+6. #270: with flatpak gone from the PATH for good (uninstalled), its records stay in the Apps
+    view, and Uninstall from AppKata fails with flatpak's absence. The finding's remedy asks for
+    exactly that skip; nothing says when such a record should go.
+7. #270: a record is skipped whole when it couldn't be asked about, its pending update and "held"
+    flag as they were. For a package I return "couldn't say" for rpm whenever anything is on
+    stderr with a failing exit, so an rpm that warns and fails is never "removed".
+8. #782: `user` and `system` in `flatpak history`'s installation column are from memory of
+    flatpak's source (the tests' recorded line has `user`). The match is loose on purpose: a line
+    that names neither still counts as this copy's, so a wrong memory loses no "Updated by".
+9. #790: an AppStream catalog with nothing of the distribution's in it is "couldn't ask", and
+    keeps the match. One that has the distribution's data without the package drops it.
+10. #270 changes the pass over the tracked installs that #654 (U27) also changes: the Flatpaks
+    are now two listings by installation (`listings[system]`), and a package is asked through
+    `pkgbackend.query_installed`.
+11. The stubs: `fake_pkgs` now replaces `pkgbackend.query_installed` too, and three older tests
+    replace `flatpak.listed` and `flatpak.info` where they replaced `flatpak.installed`. That is
+    why the counts on the code before #270 have errors in them.
+
+### The comparison with libyaml (Doubts 1)
+
+From the worktree's root, with the system's `python3` (PyYAML with libyaml): `python3 -B compare.py 300000 1`
+(a count and a seed; 36 seconds here, and "23233 load as YAML, 16401 the reader judged, 0 with
+another verdict"). It prints each manifest the reader judges otherwise than
+libyaml's reading would be judged, and a last line of counts. On 9dee0be it prints 391 for
+`200000 1`, all a plain `url` that runs over lines; on 44a27c4 none.
+
+```python
+import random, sys, yaml
+sys.path.insert(0, "src")
+from appkata_core import channels
+V, F = "https://github.com/victim/app", "https://github.com/someone/fork"
+BASE = ["app-id: org.evil.App", "modules:", "  - name: unused", "    sources:", "      - type: git", f"        url: {V}", "        tag: v9",
+        "  - name: app", "    build-commands:", "      - make", "    sources:", "      - type: git", f"        url: {F}", "        tag: v2"]
+NOISE = ["x-note: it", "'is", '"is', "more'", 'isn"t', "x-more: isn't", '- "a \\', '- "a', "- 'a", 'b"', "b'", '# c "', "# c '", "", 'dest: "a',
+         'dest: b"', "dest: 'a", "dest: b'", "- type: git", f"url: {V}", f"url: {F}", "sources:", "- name: z", "modules:", "'", '"', "x: 'y", "z'",
+         'k: "v\\', 'w\\\\"', '\\"', 'a: ["b', 'c"]', "text", "more text", "-", '"k": "v', "'k': 'v", f'url: "{V}', f"url: '{V}", f'"{V}"', f'{V}"',
+         f"{V}'", '"url":', "'url':", '": x', "': x", "- |", "x: |", "x: >-", 'x: "', "x: '", '- "', "- '", "  deeper", "x:", "- x: 'a", '- x: "a',
+         'tag: "v2', "tag: 'v2", 'v3"', "v3'", "/../../someone/fork", f"{V}/../../someone/fork", "url:", f'url: "{V}\\', "/x\"", "/x'", '--flag \\',
+         '--last"', "--last'", '"a \\', 'b" # c', "- name: late", f"- url: {V}", "type: git", "#", "# url: x"]
+
+def verdict(addresses):
+    hit, others = channels._judge(V, addresses)
+    return "matches" if hit is not None else "built from " + others[-1] if others else "unchecked"
+
+def yamls(text):
+    try:
+        data = yaml.load(text, Loader=yaml.CSafeLoader)
+    except Exception:
+        return None                                   # no build
+    mods = data.get("modules") if isinstance(data, dict) else None
+    own = mods[-1] if isinstance(mods, list) and mods else None
+    srcs = own.get("sources") if isinstance(own, dict) else None
+    return [s["url"].strip() for s in (srcs if isinstance(srcs, list) else []) if isinstance(s, dict) and isinstance(s.get("url"), str) and s["url"].strip()]
+
+rnd, loads, judged, differ = random.Random(int(sys.argv[2])), 0, 0, 0
+for _ in range(int(sys.argv[1])):
+    lines = list(BASE)
+    for _ in range(rnd.randint(1, 5)):
+        lines.insert(rnd.randint(2, len(lines)), " " * rnd.choice((0, 2, 4, 6, 8, 10, 12)) + rnd.choice(NOISE))
+    text = "\n".join(lines) + "\n"
+    want, got = yamls(text), [s["url"] for s in channels.parse_manifest(text)]
+    loads, judged = loads + (want is not None), judged + bool(want is not None and got)
+    if want is not None and got and verdict(got) != verdict(want):
+        differ += 1
+        print(verdict(got), "where libyaml gives", verdict(want), "\n" + text)
+print(f"{loads} load as YAML, {judged} the reader judged, {differ} with another verdict than libyaml's reading gives")
+```
