@@ -480,6 +480,81 @@ def test_a_native_package_needs_its_reader_and_its_package_manager(tools):
         assert assets.tools_missing(kind) == []
 
 
+# ---------------------------------------------------------------- a filter chooses among the files this computer can run (R2.6.4, R4.2; CR1 #798)
+# How it slipped past: R2.6.4 said a filter "overrides automatic asset selection", and nothing held
+# that sentence to the code, where a filter narrows the release's files first and R4.2's rules then
+# pass over what this computer can't run. Each fix of a CPU's or a platform's name (CR1 #301, #302,
+# #791) took a file out of a filter's reach too, and its tests chose without a filter. The owner's
+# decision (2026-12-23): the code is right, and the sentence was wrong. The class: a rule of R4.2
+# that a filter is said to set aside. Each kind of file R4.2 passes over is asked for by a filter
+# that names it alone, beside a file this computer can run, on each platform.
+NOT_THIS_COMPUTERS = [
+    # (the file a filter names, the file this computer can run, the platform, the CPU, the family, the filter)
+    ("foo-1.0-win32.zip", "foo-1.0-win64.zip", "windows", "x86_64", "", "win32"),                      # the finding's two
+    ("tool_1.0_linux_386.tar.gz", "tool_1.0_linux_amd64.tar.gz", "linux", "x86_64", "", "386"),
+    ("foo-1.0-arm64.zip", "foo-1.0-x64.zip", "windows", "x86_64", "", "arm64"),                        # another CPU's name
+    ("foo_1.0_i386.deb", "foo_1.0_amd64.deb", "linux", "x86_64", "debian", "i386"),
+    ("foo-1.0-1.aarch64.rpm", "foo-1.0-1.x86_64.rpm", "linux", "x86_64", "fedora", "aarch64"),
+    ("Tool-1.0-aarch64.AppImage", "Tool-1.0-x86_64.AppImage", "linux", "x86_64", "", "aarch64"),
+    ("Tool-1.0-x86_64.AppImage", "Tool-1.0-aarch64.AppImage", "linux", "arm64", "", "x86_64"),
+    ("tool_1.0_linux_armv7.tar.gz", "tool_1.0_linux_arm64.tar.gz", "linux", "arm64", "", "armv7"),
+    ("Tool-1.0-x64.dmg", "Tool-1.0-arm64.dmg", "macos", "arm64", "", "x64"),
+    ("Tool-1.0.dmg", "Tool-1.0-x86_64.AppImage", "linux", "x86_64", "", r"\.dmg$"),                    # another platform's file
+    ("Tool-Setup-1.0.exe", "Tool-1.0-x86_64.AppImage", "linux", "x86_64", "", r"\.exe$"),
+    ("tool-darwin-amd64.tar.gz", "tool-linux-amd64.tar.gz", "linux", "x86_64", "", "darwin"),
+    ("tool-windows-amd64.zip", "tool-linux-amd64.tar.gz", "linux", "x86_64", "", "windows"),
+    ("tool-freebsd-amd64.tar.gz", "tool-linux-amd64.tar.gz", "linux", "x86_64", "", "freebsd"),
+    ("Tool-1.0-android.apk", "Tool-1.0-x86_64.AppImage", "linux", "x86_64", "", r"\.apk$"),
+    ("tool-linux-amd64.tar.gz", "tool-windows-amd64.zip", "windows", "x86_64", "", "linux"),
+    ("tool-macos-x64.zip", "tool-windows-x64.zip", "windows", "x86_64", "", "macos"),
+    ("Tool-1.0-x86_64.AppImage", "Tool-1.0-x64-setup.exe", "windows", "x86_64", "", "AppImage"),
+    ("Tool-1.0-x64-setup.exe", "Tool-1.0-arm64.dmg", "macos", "arm64", "", "setup")]
+
+
+@pytest.mark.parametrize("named,runs,os_name,cpu,family,picks", NOT_THIS_COMPUTERS, ids=[f"{c[0]} on {c[2]} {c[3]}" for c in NOT_THIS_COMPUTERS])
+def test_a_filter_that_names_another_cpus_or_platforms_file_gives_no_download(tools, named, runs, os_name, cpu, family, picks):
+    from appkata_core import catalog
+    tools("dpkg-deb", "apt-get", "rpm", "dnf")              # every package tool is here: none of these is passed over for want of one
+    nothing = (None, "", f"no download for {assets.pretty(os_name)} {cpu}")
+    chosen = lambda rel, **how: (lambda c: (c.asset.name if c.asset else None, c.kind, c.reason))(      # noqa: E731
+        assets.choose(rel, os_name, cpu, family, **how))
+    assert re.search(picks, named, re.I) and not re.search(picks, runs, re.I)                           # the filter names that file alone
+    for rel in (A(named), A(named, runs), A(runs, named)):
+        assert chosen(rel, override=picks) == nothing                       # alone, and beside the file this computer runs
+        assert assets.candidates(rel, os_name, cpu, family, override=picks) == []               # the plan has no card for it
+        assert assets.offered(rel, os_name, cpu, family, picks) == ([], nothing[2])
+        # your own filter is never set aside for it, and so the catalog has no file (R2.6.4)
+        yours = {"assetFilter": picks, "by": {"assetFilter": "you"}}
+        assert catalog.choose_with(yours, rel, os_name, cpu, family).asset is None
+        assert catalog.choose_with(yours, rel, os_name, cpu, family, picked=named).asset is None       # nor does a saved answer bring it in
+    # without the filter, and with one that leaves both, the file this computer runs is the download
+    assert chosen(A(named, runs))[0] == chosen(A(named, runs), override=".")[0] == runs
+    assert chosen(A(named, runs), override=picks, invert=True)[0] == runs
+    assert chosen(A(named)) == chosen(A(named), override=".") == nothing
+    # a Trust's recommended filter that names such a file "matches no file here", and is ignored (R4.2, R10.3.1)
+    theirs = {"assetFilter": picks, "by": {"assetFilter": "foss-picks"}}
+    assert catalog.choose_with(theirs, A(named, runs), os_name, cpu, family).asset.name == runs
+
+
+def test_r2_6_4_says_a_filter_chooses_among_the_files_this_computer_can_run():
+    import reqdocs
+    said = " ".join(reqdocs.item("R2.6.4").split())
+    assert "overrides" not in said                         # what it said, and the code never did
+    assert said.startswith("**Download filter.** A regex for each OS and architecture that chooses the download in place of "
+                           "AppKata's own choice (R4.2), among the files of the release this computer can run and no others.")
+    assert "one of another platform, one named for another CPU" in said and "or a release's side file" in said
+    assert "with a filter as without one" in said
+    # the two messages, as the choice gives them
+    assert '"no download for <OS> <arch>"' in said and '"the download filter matches nothing"' in said
+    assert assets.choose(A("foo-1.0-win32.zip"), "windows", "x86_64", override="win32").reason == "no download for Windows x86_64"
+    assert assets.choose(A("foo-1.0-win32.zip"), "windows", "x86_64", override="win64").reason == "the download filter matches nothing"
+    # what a filter adds: the other family's package, where its tools are (CR1 #333; the test above this section)
+    assert "the other family's package" in said and "`rpm` and `dnf`, `dpkg-deb` and `apt-get`" in said
+    assert assets.PACKAGE_TOOLS == {"deb": ("dpkg-deb", "apt-get"), "rpm": ("rpm", "dnf")}
+    # and R4.2 still says which files are chosen on Windows
+    assert "Only x64 files are chosen." in " ".join(reqdocs.item("R4.2").split())
+
+
 # ---------------------------------------------------------------- one list for the catalog, the plan and the install (R4.2, R4.9; CR1 #788)
 # How it slipped past: the install plan took a release's files from candidates(), which had no
 # filter to take, while the catalog and the install chose with the Source's; and no test of a plan

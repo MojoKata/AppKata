@@ -98,8 +98,17 @@ R2.6.3. **Generic HTML source.** For a page that isn't a forge:
 When no version string can be found, the version is a pseudo-version: the asset's ETag, or a
 hash of its link.
 
-R2.6.4. **Download filter.** A regex for each OS and architecture that overrides automatic asset
-selection (R4.2). The dialog edits the filter for the current platform and keeps the others.
+R2.6.4. **Download filter.** A regex for each OS and architecture that chooses the download in
+place of AppKata's own choice (R4.2), among the files of the release this computer can run and no
+others. A file R4.2 passes over is never the download, whatever the filter matches: one of
+another platform, one named for another CPU (on an x64 computer only x64 files are chosen, with a
+filter as without one), or a release's side file. A filter that matches only such files leaves
+the app with "no download for <OS> <arch>", as a release with no file for this computer does,
+where one that matches no file at all says "the download filter matches nothing". What a filter
+adds is on Linux alone: the other family's package (an `.rpm` on a Debian-family computer, a
+`.deb` on a Fedora-family one), which is among the files only where that family's tools are
+installed (`rpm` and `dnf`, `dpkg-deb` and `apt-get`). The dialog edits the filter for the
+current platform and keeps the others.
 A filter is [RE2 syntax](https://github.com/google/re2/wiki/Syntax), and every filter runs on RE2,
 yours and one a Trust recommends (R10.3.1) alike: the time it takes to search a file's name grows
 only with the name's length, whatever the filter is. A filter RE2 doesn't take isn't valid: one
