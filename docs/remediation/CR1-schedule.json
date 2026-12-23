@@ -456,7 +456,8 @@
     367,
     370,
     741,
-    768
+    768,
+    784
    ],
    "files": [
     "docs/requirements/R15-windows.md",
@@ -12361,6 +12362,24 @@
    "size": "small",
    "proof": "tests/test_channels.py: the same app in both installations, the record adopted from the system's; Sync reads the system copy.",
    "note": "Filed by U06's relay batch 1 (#779); in U06's own files, so U06 takes it, in batch 4 beside #270 and #738, which change the same loop."
+  },
+  {
+   "finding": 784,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "src/appkata_core/install.py",
+    "tests/test_windows.py",
+    "docs/requirements/R15-windows.md"
+   ],
+   "related": [
+    337,
+    370,
+    768
+   ],
+   "size": "medium",
+   "proof": "tests/test_windows.py: the elevated script is handed a name alone, a name with a path is refused, and the folder is Windows' CommonPrograms; the Windows VM run at the unit's end.",
+   "note": "Filed by U10's relay batch 1 (#780); in U10's own files, so U10 takes it, in batch 3 beside #768 (the elevated step's paths)."
   }
  ],
  "shared_files": [

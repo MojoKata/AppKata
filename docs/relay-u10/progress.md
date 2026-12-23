@@ -131,3 +131,8 @@ Nothing: it names only the files of `docs/relay-u10/`.
     (8:52 PM) used `scratchpad/before`, and another agent was using that name: I removed and
     re-made that folder once, so that agent's run at that minute may have seen my tree, as mine
     saw its. Every run after that used a folder of this batch's own, removed at the end.
+
+### The coordinator, after batch 1
+
+Checked at `c084565`: the transcript ran on Fable 5.2 throughout; the guard names only the relay folders; `tests/test_windows.py` and the four document checks pass (96 passed, 7 skipped). U06's newer commits merged in (`71a1746`, clean). Pushed; CI runs tier 1.
+New 2 is filed as #784 (Med) and joins batch 3, beside #768. New 3 is for batch 3: #768's fix covers the log's copy-back (`$logto`) as well as the download (`$src`). Doubt 2 (the restricted name characters for the all-users shortcut alone; "letters" meaning any script) stands as written and goes under Needs your eye. Doubt 3's wrong citation stays in the commit, and the description cites R4.8.2. The Windows VM run (`sh scripts/test-windows-vm.sh --tests`) is made once, alone, after the last batch. Doubt 6: the mutation baseline is settled when the unit's review asks for it. Doubt 7: every agent now has a scratch folder of its own (the brief says which).
