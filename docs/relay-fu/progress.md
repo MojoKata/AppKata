@@ -423,7 +423,7 @@ Checked at `2c7438f`: the transcript ran on Fable 5.2 throughout; `tests/test_wi
 
 ## Batch 3b
 
-Batch 3's three items left, on U10's last round: #793 (decision 5), decision 6, K1-1. Fable 5.2, high. Dec 23, 3:26 AM to 3:57 AM.
+Batch 3's three items left, on U10's last round: #793 (decision 5), decision 6, K1-1. Fable 5.2, high. Dec 23, 3:26 AM to 3:56 AM.
 
 At the batch's head (`fbec769`): `tests/test_windows.py` run whole, 236 passed, 7 skipped (the 7 need Windows); the four
 document checks, 26 passed; the guard as under Guard. After K1-1's fix, once: `tests/test_install_review.py`, whose tests
@@ -550,4 +550,6 @@ the two U38 lines, and `.github/workflows/ci.yml`, `agents`, `docs/github-workfl
     on #793 says it loses that, and nothing in the repository quotes it.
 7. `tests/test_install_review.py` was run once though this batch didn't touch it (K1-1 changes what `switch_to`
     stores, and its tests are the ones that call it on Linux): 4 minutes 44, in the background, under 2 GB.
-8. The scratch folder `fu-batch-3b` is removed. Nothing is left running.
+8. The scratch folder `fu-batch-3b` is removed. The run of `tests/test_install_review.py` left a `gpg-agent`
+    (`test_review_commit_and_push_...`, started 3:49 AM), which I stopped by its PID; the older one of that test's
+    (`pytest-32426`, with its `scdaemon`) is not this batch's and was left alone. Nothing of this batch is running.
