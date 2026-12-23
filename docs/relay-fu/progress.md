@@ -420,3 +420,134 @@ merges below).
 ### The coordinator, after batch 3
 
 Checked at `2c7438f`: the transcript ran on Fable 5.2 throughout; `tests/test_windows.py` and the four document checks pass. B1-2 is fixed (`6ddd1af`); #793, decision 6 and K1-1 were left because this branch held #780 only as of `ed585c3`: the coordinator's slip, set right now. #780's head (`091904f`) is merged in: its six conflicts were in files U10 never touched, where this branch's side already held #779's final change, and what came in is exactly U10's last round (`ed585c3..fa6e1ce`, patch-ids equal). So batch 3b takes the three left items now, on top of `eb8359d`'s rewritten `_EVERYONE_FOLDER`, `4774260`'s refusal and `f9cf2f4`'s take-back. The new fault (a junction already in the downloads path, pointed elsewhere while the file is held) is filed for U19. Doubts 1–5 stand: 2 and 3 (every unelevated installer is held, an `.msi` for Just me too; no retry when another program has the download open) go under Needs your eye; 1 and 4 are the Windows VM run's.
+
+## Batch 3b
+
+Batch 3's three items left, on U10's last round: #793 (decision 5), decision 6, K1-1. Fable 5.2, high. Dec 23, 3:26 AM to 3:57 AM.
+
+At the batch's head (`fbec769`): `tests/test_windows.py` run whole, 236 passed, 7 skipped (the 7 need Windows); the four
+document checks, 26 passed; the guard as under Guard. After K1-1's fix, once: `tests/test_install_review.py`, whose tests
+call `switch_to`, 660 passed. No container, VM, build script or whole suite was run, and no PowerShell or Windows call
+was run anywhere.
+
+**Files touched:** `src/appkata_core/windows.py`, `src/appkata_core/install.py`, `docs/requirements/R15-windows.md`,
+`docs/requirements/R4-installing-updating-and-uninstalling.md`, `tests/test_windows.py`.
+
+**Counts:** fixed 3, no defect 0, remedy changed 0, set aside 0, still left 0, new 1.
+
+### The findings
+
+"Before" is a `git archive` tree of the commit named, with the new test file and the new requirement text over it.
+
+| Finding | Outcome | Commit | Test | Shown failing |
+|---|---|---|---|---|
+| #793 (decision 5) | fixed: the owner's A | `43d88df` | `tests/test_windows.py`: new, `test_an_everyone_folder_that_is_already_there_and_isnt_right_is_refused_and_changed_by_nothing` (5 kinds of folder, #793's installer's folder among them); the Everyone folder's rows of `test_which_folder_for_everyone_is_used_which_is_made_and_which_is_refused` (8 of 11 change); `test_an_install_for_everyone_that_is_refused_at_a_folder_names_it_and_places_nothing` (4 cases); `test_a_loosened_folder_for_everyone_is_refused_and_never_set_right_the_apps_and_the_everyone_folder` (3); `test_the_everyone_folder_is_made_by_a_script_with_administrator_rights_that_changes_no_folder_that_is_there` (the script's text, and its Windows half); a folder put at the name while the prompt waits, in `test_the_everyone_folders_script_follows_no_link_...` | `5658b7d`: 44 failed. Most for want of the new constant, so twice more in scratch with that one line added to the old code: 25 failed, the old code asking Windows to elevate the script for a folder that is there; and with the stand-in following the old script, the behaviour itself: "DID NOT RAISE InstallError" for the installer's folder, the user's own and the loosened one (the app was installed into each, the folder given item 1's permissions), "DID NOT RAISE PermissionError" for the three loosened Everyone folders |
+| decision 6 | fixed: as decided | `ee05494` | new, `test_an_app_folder_an_uninstall_couldnt_remove_is_still_refused_and_the_error_says_what_removing_it_takes`; the four rows of the table for an app folder that is there; `test_an_app_for_everyone_is_never_installed_into_a_folder_that_was_there_before_its_first_install` (3 of 5) | `43d88df`: 9 failed. The new test goes all the way on the old code (the update refused, the uninstall leaving the folder and reporting it) and fails on the words: "...no app AppKata installed is in it" and no more |
+| K1-1 | fixed: the remedy as written | `fbec769` | new, `test_a_switch_to_a_kept_version_stores_the_apps_new_name_so_a_cancelled_update_after_it_is_taken_back_without_a_prompt` (the check's two answer lists); `_named_as_stored` also in P1-5's test | `ee05494`: 2 failed, on the pair: the row says `Tool`, its record's shortcut is `Tool Pro.lnk`. With that check out of the scratch copy, on the behaviour: asked `make Tool Pro.lnk`, `make Tool.lnk`, `delete Tool Pro.lnk` for the one prompt expected, the check's own probe |
+
+What #793's commit does: `_EVERYONE_FOLDER` ends, after the folders above, with the one call that makes the folder
+inside the folder it holds open (`FILE_CREATE`: a new folder or a failure), so with anything at the name it exits with 1.
+`$me`, `@ADMINS@`, `DirectoryInfo`, `GetAccessControl` and `SetAccessControl` are gone from it; the script is told the
+folder alone. `secure_folder` asks for the script only where no folder is at the path; one that is there is read once
+and used or refused. `everyone_folder_script(path)` and `make_everyone_folder(path)` lose their `me`.
+
+### Needs your eye
+
+- `43d88df` (#793): **R15.4.3** item 3's last point: "The script of item 1 only makes `C:\Programs`: it changes no folder
+    that is already there, and with anything at that name it makes nothing. So a `C:\Programs` that is there and isn't
+    as item 1 makes it (the user's own, or Administrators' with permissions that were loosened) is refused too, with no
+    UAC prompt, and never set right. `C:\Programs` is a setting: a script that set right whatever folder the setting
+    names would give every account "create folders" in an Administrators' folder of the setting's choosing, by the
+    user's own UAC prompt. The error says to remove the folder, or to choose another folder for everyone's apps in
+    Settings (R11.1.4)." **R15.4.2**'s cell reads "UAC when `C:\Programs` is made", and **R4.3.1** loses "or has to be
+    set right".
+- `43d88df`: the new words, on every refusal of an Everyone folder for its owner or permissions: "`<folder>` isn't safe
+    for apps for everyone: `<what is wrong>`; AppKata changes no folder that is already there, so remove it, or choose
+    another folder for everyone's apps in Settings". **That advice is mine**: the decision says "the user removes it or
+    picks another", and the message is where the user learns it. It is one constant (`windows.NEVER_CHANGED`). The
+    script's own failure now reads "couldn't make `<folder>`, the folder for everyone's apps, with administrator rights".
+- `43d88df`: what a user can meet. **An Everyone folder made before #343**, by AppKata without administrator rights (the
+    user's own), is refused now where it was set right: "it belongs to your account and not to Administrators; ...".
+    No one has such a folder but the owner's own machines and the test VM (`C:\Programs` there, if an earlier run left
+    one). And a folder the user made by hand for the setting is refused: AppKata has to make it itself.
+- `ee05494` (decision 6): **R15.4.3** item 3 gains "Otherwise the error says to remove the folder. A folder that an
+    uninstall left behind, because something in it couldn't be removed, is refused the same way, and the error says
+    that removing it then needs administrator rights." The words, for every app folder that is there with no record
+    and isn't another account's: "`<folder>` isn't safe for apps for everyone: it is already there, and no app AppKata
+    installed is in it; remove it to install the app here, which needs administrator rights where an uninstall
+    couldn't remove it". See doubt 1 for "where".
+- `fbec769` (K1-1): no requirement changes. `installs.name` now changes at a switch to a kept version, as it does at
+    an update: nothing shown reads it but an uninstall's and a launch's messages.
+
+### New
+
+- **A file where the Everyone folder goes costs a UAC prompt that can only fail.** `src/appkata_core/windows.py`,
+    `secure_folder`'s `if not os.path.isdir(path): make_everyone_folder(path)`: with a file at the setting's path (no
+    link, so `link_problem` passes) Windows is asked to elevate the script, which makes nothing at a name that is
+    taken, and the install fails with "couldn't make `<path>`, the folder for everyone's apps, with administrator
+    rights". The same before this batch (the old script's `Exists` was false for a file). Since #793 the outcome is
+    known before the prompt: `os.path.lexists(path)` and no folder is a refusal AppKata can give itself, with the
+    words of a folder that is there. Low; not fixed here, as it is a new refusal and its words.
+
+### Needs a run
+
+- `sh scripts/test-windows-vm.sh --tests` (the Windows VM; `tests/test_windows.py` there). For this batch it must show:
+    - **The trimmed script runs at all**: `_EVERYONE_FOLDER` lost eight lines and one value, and nothing here parsed
+        it. Every install for everyone that finds no Everyone folder goes through it.
+    - `test_the_everyone_folder_is_made_by_a_script_with_administrator_rights_that_changes_no_folder_that_is_there`,
+        its Windows half, rewritten here and never run: the folder and a missing folder above made, with owner and
+        grants read back, then used; the script run again on the folder it made (an `OSError`, the folder as it was);
+        a folder as Windows makes one, with a file in it, refused by `secure_folder` with "`<what is wrong>`; AppKata
+        changes no folder that is already there, ..." and left as it was by the script run all the same (owner,
+        permissions and the file compared); the folder the script made, loosened with `icacls`, refused with "another
+        account (S-1-5-11) can change it; ..." and left as loose as it was; then a link, a file and a junction on the
+        way, as before. The test asks only that the plain folder has *a* problem: which one depends on who owns what
+        the VM's session makes.
+    - `test_portable_zip_for_everyone`: the Everyone folder made by the script, Administrators', with item 1's grants
+        (#367), under `tmp_path` and at the drive's root (#340).
+    - `test_each_script_with_administrator_rights_holds_every_path_...`, its Windows half: the script still exits
+        with 1 for each form of a path on no fixed disk.
+    - `test_the_all_users_shortcut_is_made_by_the_step_...`: it makes its Everyone folder with `make_everyone_folder`.
+    - Decision 6's and K1-1's tests run there with the road's stand-ins and real junctions: decision 6's
+        `_cant_delete` reads install's long path (`\\?\`) there, which no run here reached.
+- **If the VM has a `C:\Programs` (or an Everyone folder in a test's reach) that an earlier AppKata made as the
+    user's own**, an install for everyone into it is refused now. No test here uses a fixed folder: each makes its own
+    under `tmp_path`, and `scripts/windows_e2e.py`'s `appkata-e2e-Programs` is used by no portable app for everyone.
+- Not shown by any run there: a second account (decision 6's "another account's file" is a stand-in for what the
+    user may not delete); a declined UAC prompt (K1-1's rests on the stand-in, as P1-5's: #59).
+
+### Guard
+
+Nothing to add for this batch: its five files are in U51's `files`. The guard's output is batch 3's, line for line:
+the two U38 lines, and `.github/workflows/ci.yml`, `agents`, `docs/github-workflows.md`, `docs/testing.md` and
+`tests/test_sandbox_backend.py` to add, none of them changed here.
+
+### Doubts
+
+1. **Decision 6's "needs administrator rights" is said with a "where".** The refusal can't tell a folder an uninstall
+    left from one the user made by hand, which the user can delete without them, so the words are "remove it to
+    install the app here, which needs administrator rights where an uninstall couldn't remove it". The decision's own
+    words are flatter ("says removing it needs administrator rights"). If the owner wants them flat it is one
+    constant, `windows.ALREADY_THERE`, and one sentence of R15.4.3.
+2. **Another account's app folder gets no such advice** (`ANOTHERS_THERE`, `4774260`'s words, unchanged): it may be
+    that account's installed app, and telling this user to remove it with administrator rights would be telling them
+    to remove another's app. A leftover of *another account's* uninstall is refused in those words too.
+3. **#793's advice is on every refusal of the Everyone folder's owner or permissions**, another account's folder
+    included ("it belongs to another account; AppKata changes no folder that is already there, so remove it, or choose
+    another folder ..."). "Choose another" is the half that fits there. The refusals for a link, a drive and a folder
+    above are unchanged.
+4. **Nothing of the script ran.** Its last statement was the old script's `else` branch, unchanged, and the lines
+    above it are untouched; what was removed is the `$me` value, the `if ($at.Exists)` branch and its braces. The
+    test holds the text's order and that it has no call that reads or sets an owner or permissions.
+5. **A folder that is there and right is still used**, whoever made it: Administrators' (or Windows' own), permissions
+    of its own, nobody else able to change it. `C:\Program Files\Vendor` as an installer protects it would pass, and
+    the app folder's `mkdir` there then fails for want of "create folders". Nothing is changed by anyone; the same
+    before this batch.
+6. **Existing tests changed with #793**, beyond the table: four are renamed (`..._is_made_and_which_is_refused`,
+    `test_a_loosened_folder_for_everyone_...`, `test_an_everyone_folder_that_isnt_made_stops_...`, the script's test),
+    the declined-or-failed test lost its "the user's own" half (no prompt is asked there now), and the `folders`
+    stand-in's script makes or fails. #343's decision still says "or repaired" on its issue: the decision's comment
+    on #793 says it loses that, and nothing in the repository quotes it.
+7. `tests/test_install_review.py` was run once though this batch didn't touch it (K1-1 changes what `switch_to`
+    stores, and its tests are the ones that call it on Linux): 4 minutes 44, in the background, under 2 GB.
+8. The scratch folder `fu-batch-3b` is removed. Nothing is left running.
