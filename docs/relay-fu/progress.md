@@ -557,3 +557,164 @@ the two U38 lines, and `.github/workflows/ci.yml`, `agents`, `docs/github-workfl
 ### The coordinator, after batch 3b
 
 Checked at `a3dcc8c`: the transcript ran on Fable 5.2 throughout; `tests/test_windows.py` and the four document checks pass (262 passed, 7 skipped). The new fault is filed as #821 and joins batch 4 (it is in this unit's files and small). Doubts 1–3 (decision 6's conditional words, #793's advice, another account's folder) go under Needs your eye; 4–6 are the Windows VM run's to settle; 7's older `gpg-agent` is not this relay's.
+
+## Batch 4
+
+U11's release files and two follow-ups: #798 (decision 8), decision 9, decision 12's follow-up, #821. Fable 5.2, high. Dec 23, 3:58 AM to 4:48 AM.
+
+At the batch's head (`24b6a3b`): `tests/test_core.py`, `tests/test_backend.py`, `tests/test_dialog_contract.py`,
+`tests/test_channels.py` and `tests/test_windows.py` run whole, 1532 passed, 7 skipped (the 7 need Windows); the four
+document checks, 26 passed; the guard as under Guard. Once each, to see whether a change reached them, files this
+batch didn't touch: `tests/test_install_review.py` (660 passed), `tests/test_channel_ui.py`,
+`tests/test_sandbox_backend.py`, `tests/test_layout.py`, `tests/test_tour_data.py`, `tests/test_tour_rules.py`,
+`tests/test_requirements_trace.py` and `tests/test_demo_remake.py`: all passed, none changed. No container, VM, build
+script or whole suite was run, and no forge was asked anything.
+
+**Files touched:** `src/appkata_core/assets.py`, `src/appkata_core/catalog.py` (a docstring), `src/appkata_core/channels.py`,
+`src/appkata_core/db.py`, `src/appkata_core/windows.py`, `src/appkata/backend.py`, `src/appkata/qml/InstallDialog.qml`,
+`docs/requirements/R2-apps-and-sources.md`, `docs/requirements/R4-installing-updating-and-uninstalling.md`,
+`docs/requirements/R15-windows.md`, `docs/requirements/R16-package-channels.md`, `tests/test_core.py`,
+`tests/test_backend.py`, `tests/test_dialog_contract.py`, `tests/test_channels.py`, `tests/test_windows.py`.
+
+**Counts:** fixed 4, no defect 0, remedy changed 0, set aside 0, still left 0, new 2.
+
+### The findings
+
+"Before" is a `git archive` tree of the commit named, with the new test files and the new requirement text over it.
+
+| Finding | Outcome | Commit | Test | Shown failing |
+|---|---|---|---|---|
+| #798 (decision 8) | fixed: the owner's A (the sentence; no code) | `9941252` | `tests/test_core.py`: `test_a_filter_that_names_another_cpus_or_platforms_file_gives_no_download` (19 files, on Linux, Windows and macOS), `test_r2_6_4_says_a_filter_chooses_among_the_files_this_computer_can_run` | `723fb1e`: 1 failed, the sentence's test ("overrides" is still there). The 19 behaviour cases pass on it, as the decision has it: the code stays |
+| decision 9 | fixed: as decided, with the readings under doubts 1 to 4 | `e79e182` | `tests/test_core.py`: `test_files_of_one_kind_that_rank_the_same_each_have_a_card_and_are_marked_close` (14 releases), `test_the_findings_side_files_are_cards_beside_the_apps_own_file_and_never_the_only_card`, `test_an_update_takes_of_the_files_that_rank_the_same_the_one_most_like_the_file_that_was_picked` (9), `test_an_ubuntu_releases_package_is_kept_at_each_update`, `test_r4_2_says_what_a_name_holds_that_isnt_read_and_r4_9_that_a_close_call_is_asked`, and the class test `test_the_install_plans_files_and_the_installs_file_come_from_one_list` over a second release (52 more); `tests/test_backend.py`: `test_a_first_install_between_two_files_that_rank_the_same_asks_and_keeps_to_the_one_picked` (2), `test_files_that_rank_the_same_and_arent_the_first_cards_ask_nothing`, `test_no_card_of_a_close_call_is_recommended`, `test_the_findings_archives_on_windows_each_have_a_card_and_the_plan_asks`; `tests/test_dialog_contract.py`: `test_the_dialog_of_a_close_call_shows_a_card_for_each_file_and_installs_the_one_chosen` (4), `test_the_install_dialog_says_why_it_asks_and_nothing_when_it_has_nothing_to_ask` (8) | `9941252`: 38 failed, most for want of the new `close` field or of the dialog line's object name. With that one field added to the scratch copy, 33: 25 on the behaviour (one card where two are expected, `[('symbols-win64.zip', False)]`; the update taking the shorter name, `'symbols-win64.zip'` for `'tool-1.1-win64.zip'` and `KeePassXC-2.8.0-Win64.zip` for the LegacyWindows one; the plan with no reason to ask), and the 8 of the dialog's first line still for want of its name. That line was read by a scratch test before the fix: "AppKata couldn't tell whether this download is a portable program or an installer." with nothing to ask |
+| decision 12's follow-up | fixed: both halves of the coordinator's note, with doubts 7 to 10 | `16cfaea` | `tests/test_channels.py`: `test_a_tag_of_a_release_the_last_fetch_kept_is_the_projects_and_nothing_is_asked` (9 sources), `test_only_a_tag_the_last_fetch_kept_counts_unasked_and_only_on_a_forge_that_can_be_asked`, `test_what_the_forge_said_for_good_isnt_asked_at_the_next_build_and_the_rest_is`, `test_gitlab_and_forgejo_keep_what_they_said_for_good_too`, `test_a_sync_after_an_outage_asks_only_what_the_forge_hadnt_answered_about_that_build` (3 outages); 17 existing cases and the Forgejo test expect nothing asked about the release tag `v2` | `e79e182`: 34 failed, 20 of them existing cases with their new expectations. The release's tag is asked about (`['/git/ref/tags/v2'] == []`, and `unchecked` where the fake GitHub has no such tag); a tag and a commit answered at one build are asked about again at the next (`/git/ref/tags/2024`, GitLab's `refs`). The outage's tests fail there for want of the table; with the table alone added to the scratch copy, the sync after the outage asks all six questions again where three are left |
+| #821 | fixed: the remedy as written | `24b6a3b` | `tests/test_windows.py`: `test_a_file_where_the_everyone_folder_goes_is_refused_with_no_prompt` | `16cfaea`: 1 failed, for want of the new constant; with that one line added to the scratch copy, on the behaviour: `OSError: couldn't make <path>, the folder for everyone's apps, with administrator rights`, after the step was asked for |
+
+What decision 9's commit does: `assets.of_each_kind` gives each file that ranks the same as the first card's (the same
+score, the same card) a card of its own right after it, each marked `close`; `Backend._plan` then has the reason
+`close` and asks, and marks none of those cards Recommended. `assets.best` takes, of a later release's files of the
+saved file's card that rank the same, the one whose name is most like the saved one (`_of_card`, difflib's ratio);
+`_plan` opens Install options… on that card. `InstallDialog.qml` has a first line for the reason.
+
+What the follow-up's commit does: `_Forge` asks by question (`tags v2`, `holds HEAD <commit>`, `refs <commit>`,
+`branches`) and keeps what it read of each answer in a new table, `forge_answers` (url, asked, answer, build, kept):
+`kept` for good where the answer is that the project has a tag or that a commit is held (a row `commit <sha>`),
+else with the build it was asked about, until `check_flatpak` has judged that build (`_Forge.judged`). A release's
+tag in `apps.releases` counts in `_Forge.known` before anything is asked.
+
+### Needs your eye
+
+- `9941252` (#798): **R2.6.4**'s first sentences: a filter "chooses the download in place of AppKata's own choice
+    (R4.2), among the files of the release this computer can run and no others. A file R4.2 passes over is never the
+    download, whatever the filter matches: one of another platform, one named for another CPU (on an x64 computer only
+    x64 files are chosen, with a filter as without one), or a release's side file." It gives the two messages
+    ("no download for <OS> <arch>", "the download filter matches nothing"), and one thing no requirement said: "What a
+    filter adds is on Linux alone: the other family's package (an `.rpm` on a Debian-family computer, a `.deb` on a
+    Fedora-family one), which is among the files only where that family's tools are installed" (CR1 #333's rule).
+- `e79e182` (decision 9): **R4.2** gains "Two things a name can hold are not read": a side file's word that runs into
+    another word marks no side file (`name-1.0-DebugSymbols.zip`); the first word of a name is the app's own, so
+    `symbols-win64.zip` is a download and an app named for such a word alone has none in `Checksum-1.6.zip`; "A file's
+    name ranks it and doesn't settle what it is". And a sentence that was in the code alone: "A tarball is a download
+    only when its name gives Linux, this computer's architecture or `universal`".
+- `e79e182`: **R4.9.1** gains the fourth reason to ask, "or the call between its files is close: the file it would
+    install has others of its kind beside it that R4.2 ranks the same ... AppKata picks none of them by itself".
+    **R4.9.2**: each such file "has a card of its own, right after it, and none of those cards is Recommended", and the
+    dialog's line, "AppKata can't tell by their names which of this release's files for <OS> <arch> is the one to
+    install. Choose one; AppKata keeps to it for updates." **R4.9.3**: an update takes, of several files of that kind
+    that rank the same, "the one of them whose name is most like the saved file's".
+- `e79e182`: what a user meets. In the demo catalog a first install now asks for **OBS Studio on a Debian-family
+    computer** (its `.deb` for Ubuntu 24.04 and for 26.04), and the dialogs of **KeePassXC and OBS Studio on Windows**
+    have a second zip card (`...-Win64-LegacyWindows.zip`, `...-x64-PDBs.zip`). Any release with two files of its
+    first kind that no word tells apart asks: a gnu and a musl tarball where there is no AppImage, a package for each
+    distribution release.
+- `e79e182`: **Install options… no longer opens with "AppKata couldn't tell whether this download is a portable program
+    or an installer."** for an app there is nothing to ask about (it said so of every AppImage). That line is the
+    unclassified `.exe`'s alone now. A fault no finding covered, in the binding this commit changed.
+- `16cfaea` (decision 12's follow-up): **R16.1.5** gains "Nor is the forge asked what it has already said. A tag of a
+    release the last fetch kept (R2.4) is the project's with nothing asked ... That the project has a tag, and that
+    one of its branches or tags holds a commit, is kept for good ... Any other answer is asked for again at the next
+    build ... a sync after an outage asks only what the forge hadn't answered about that build, and the ten requests
+    are the build's across those syncs." **R16.1.4**: "The tag of a release is one the forge has said already, when
+    the release was fetched". The usual build, a git source at a release's tag, costs no request now.
+- `16cfaea`: a new table, `forge_answers`, made by the schema's `CREATE TABLE IF NOT EXISTS`: no schema version,
+    nothing migrated.
+- `24b6a3b` (#821): **R15.4.3** gains "So is a file at that name, where the script could only fail after its prompt."
+    The words: "`<folder>` isn't safe for apps for everyone: what is at its path is a file and no folder; AppKata
+    changes no folder that is already there, so remove it, or choose another folder for everyone's apps in Settings".
+
+### New
+
+- **No card is marked Recommended where no channel is beside the release's files.** `src/appkata/channelui.py:134`
+    (`return [{"channel": "release", **f} for f in release_files]`, an app with no link) and
+    `src/appkata/backend.py:849` (off Linux, and with channels off): the cards have no `recommended`, which only
+    `channels.options` sets, so the dialog shows the pill on none of them. R4.9.2 says "the first marked
+    **Recommended**", and R15.3 "the install dialog asks, with the portable file **Recommended**": on Windows it never
+    is. Run here: a plan of a zip and an `.msi` on Windows, and of an AppImage and a `.deb` on Linux with channels
+    off, each `recommended: None` on both cards and no "Recommended" among the dialog's texts. Low.
+- **Two things rank a release's file that no requirement says.** `src/appkata_core/assets.py:505-506` (`_scored`):
+    a file whose name gives this platform's word ranks two before one that doesn't, and a `.zip` with `portable` in
+    its name ranks one behind a `.zip` without. R4.2 gives the order by the CPU's name alone, and R15.3 says portable
+    files come first. By the second, `Tool-x64-DebugSymbols.zip` beside `Tool-x64-portable.zip` is the download with
+    nothing asked (one point apart, so no close call); by the first, `symbols-win64.zip` beside `tool-1.0-x64.zip`.
+    Whether each is said in R4.2 or taken out is a choice, and #813's corpus is the gate for a name rule. Low.
+
+### Needs a run
+
+- CI's tier 1 (the whole suite) for every test file not run here.
+- `sh scripts/test-windows-vm.sh --tests`: `test_a_file_where_the_everyone_folder_goes_is_refused_with_no_prompt` on
+    Windows itself (the stand-in's road, with Windows' own paths and `os.path.lexists`), beside what batches 3 and 3b
+    listed. Nothing of #821 needs the script to run: the point is that it isn't asked.
+- The tour (CI's `tour` job for Linux; `sh scripts/test-windows-vm.sh --shots` for Windows), each screen viewed: the
+    install dialogs on Windows that show KeePassXC or OBS Studio have one card more, and every Install options…
+    screen of an app with nothing to ask (C11 on Linux) has lost its first line.
+- Not run, and no run here could: that the forges still answer as decision 12's fakes do. The follow-up changes
+    which questions are asked, not how.
+
+### Guard
+
+Nothing to add for this batch: its sixteen files are in U51's `files`. The guard's output is batch 3's, line for
+line: the two U38 lines, and `.github/workflows/ci.yml`, `agents`, `docs/github-workflows.md`, `docs/testing.md` and
+`tests/test_sandbox_backend.py` to add, none of them changed here.
+
+### Doubts
+
+1. **Decision 9's "close" is mine: the same score.** What R4.2 ranks (this CPU's name before `universal` before
+    none) and the two unstated ranks under New are not close calls. So two of the review's shapes are still installed
+    unasked: a side file whose name gives more of the platform than the app's own (`symbols-win64.zip` beside
+    `tool-1.0-x64.zip`), and `...-DebugSymbols.zip` beside `...-portable.zip`. A margin of two points would ask about
+    both, and in the demo catalog also about syncthing's `illumos` tarball beside its `linux` one.
+2. **"Kinds that can't both be right" is read as R4.9.1's existing reason** (files of more than one of R4.2.1's three
+    kinds), under which the review's own cases, an archive of symbols beside an installer, were asked already, the
+    archive first. No code was added for it. A zip of symbols beside a portable `.exe` (two cards, both portable) is
+    still installed unasked. If the owner meant more, it is one more reason in `Backend._plan`.
+3. **Only the first card's close files have cards**: the file an install takes when nothing is asked. With every
+    kind's, vscodium's dialog in the demo catalog had six cards on Linux (four tarballs) and five on Windows, and
+    localsend's gained its CLI's. So a later card's file is still the shorter name of those that rank the same.
+4. **The first of the close cards is the one chosen as the dialog opens**, and Install is on at once: only the
+    Recommended mark is withheld. "Rather than picking one" could mean no card chosen until the user picks, as an
+    unclassified `.exe` holds Install off; that is a change to how the dialog keeps its choice, not made.
+5. **"Most like" is difflib's ratio of the two names**, lower-cased, the first by rank where two are as much like
+    it. It keeps the demo catalog's three across versions; a project that renames its files gets the first by rank.
+6. **Decision 12's follow-up keeps no "no" for good**, where the coordinator's note has "(a commit's answer doesn't
+    change)": a commit nothing holds today can be merged tomorrow, and a tag made later. A "no" is kept until its
+    build is judged, which is what an outage needs. If it is to be kept longer, it is `for_good` in `_Forge`.
+7. **A "yes" is kept for good and never taken back**: not when the tag is deleted or the branch rewritten, and it
+    is the app's address's, so it outlives a change of the Source's forge type. Rows are never removed with a
+    Source, as `channel_checks`'s aren't.
+8. **A release's tag counts unasked for every release the last fetch kept**, a deleted tag's too, on any forge that
+    can be asked. On a forge of no known type it doesn't count, as no name does there.
+9. **Two Flatpak links of one app share what is kept for a build**: starting the one's check drops the other's
+    unfinished answers. It costs requests in that rare case, and no answer is used for the wrong build.
+10. **Existing tests changed with the follow-up**: 17 cases in three tables and three lines of the Forgejo test
+    expect nothing asked about `v2`, their `apps` row's release (`_released`), and the GitLab and the Forgejo tests
+    clear what is kept for good before each case, so each still asks as the first. With decision 9, the class test of
+    the plan's and the install's one list picks only names a card or the first release can give.
+11. **#798's sentence says more than the decision's words**: what a filter adds (the other family's package), without
+    which "among the files this computer can run" would not be true of R4.2 as written.
+12. **#821's words end in #793's constant**, as the issue asks, which speaks of a folder: "what is at its path is a
+    file and no folder; AppKata changes no folder that is already there, so remove it, ...". The first half is
+    `windows.NOT_A_FOLDER`.
+13. `tests/test_windows.py` whole takes 72 s and ran once in the foreground before that was seen; the later runs
+    were in the background.
+14. The scratch folder `fu-batch-4` is removed. The run of `tests/test_install_review.py` left a `gpg-agent`
+    (`pytest-32950`, started 4:38 AM) with its `scdaemon`, which I stopped by its PID; the older one (`pytest-32426`)
+    is not this batch's and was left alone. Nothing of this batch is running.
