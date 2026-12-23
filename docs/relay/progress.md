@@ -100,3 +100,107 @@ a stand-in for flatpak's system helper on the system bus. Later batches can use 
 
 Checked at `71fd0df`: the transcript ran on Fable 5.2 throughout; the guard names only `docs/relay/`; `tests/test_channels.py` and the four document checks pass (247). Pushed; CI runs tier 1.
 The new fault is filed as #782 and joins batch 4. Doubts 1 and 4 (#667's fallback to the helper, R16.3.4's three sentences) stand as written and go under Needs your eye. Doubt 2 and #415's and #667's desktop runs wait for the unit's end: the Mint desktop VM runs once, alone, after the last batch. Doubt 3 is for batch 2: a remote other than Flathub that only the system's installation has now raises `NeedsFlathub` at once, so #430's message must not say it isn't set up on this computer. Doubt 6 (`flatpak update --system`) is not filed until it reproduces.
+
+## Batch 2
+
+Done 2026-12-22 by one agent (Fable 5.2). No uncommitted work was found, so nothing was taken over.
+
+**Files touched:** `src/appkata_core/install.py`, `src/appkata_core/channels.py`, `src/appkata_core/sync.py`,
+`src/appkata_core/catalog.py`, `src/appkata/channelui.py`, `src/appkata/backend.py`,
+`src/appkata/qml/InstallDialog.qml`, `docs/requirements/R16-package-channels.md`, `tests/test_channels.py`,
+`tests/test_channel_ui.py`, `tests/test_dialog_contract.py`, `tests/test_backend.py`, `docs/relay/progress.md`.
+`src/appkata_core/db.py` is in #412's record and was not changed (see #412 under Remedy changed).
+
+**Counts:** fixed 2, no defect 0, remedy changed 1, set aside 0, still left 0, new 1.
+
+| Finding | Outcome | Commit | Test | Shown failing |
+|---|---|---|---|---|
+| #430 | fixed, by the owner's decision on #167 | 643b62e | `tests/test_channels.py`: `test_a_flatpak_on_another_remote_is_refused_by_the_remotes_name_where_the_user_doesnt_have_it` (who has the remote × with and without `add_flathub`, 8 cases). `tests/test_channel_ui.py`: `test_the_card_of_a_flatpak_whose_remote_the_user_doesnt_have_is_shown_last_and_says_why` (3), `test_the_card_of_the_flatpak_that_is_installed_can_be_chosen_whoever_has_its_remote`. `tests/test_dialog_contract.py`: `test_the_card_of_a_flatpak_whose_remote_isnt_set_up_is_shown_and_cant_be_chosen_or_installed` (2) | 95850c0 exported with `git archive`, the three test files put over it: 12 failed, 284 passed. Of the 8 in `test_channels.py`, 4 fail on `NeedsFlathub` raised; the 4 where the user has the remote fail only because `install.remote_refusal` isn't there. The 2 dialog cases fail at the plan; with this commit's Python put over the old QML too, they fail at the card (no card takes the "can't be chosen" state) |
+| #167 | fixed (the requirement's text; the code was right) | 1e4070c | `tests/test_channels.py`: `test_a_flatpak_is_installed_from_its_links_remote_by_the_command_the_requirement_gives` (a link naming no remote, `flathub`, another) | 643b62e exported the same way: 3 failed, 229 passed, each on R16.3.4's text |
+| #412 | remedy changed in one part: no `remote` column | 01758fe | `tests/test_channels.py`: `test_a_flatpak_link_on_another_remote_is_never_checked_against_flathub_nor_shown_by_flathubs_check`. `tests/test_channel_ui.py`: `test_a_flatpak_on_another_remote_is_named_by_its_remote_and_shows_nothing_of_flathubs_check` (2). `tests/test_backend.py`: `test_source_settings_show_flathubs_check_only_for_a_flatpak_link_on_flathub` (3) | 1e4070c exported the same way: 4 failed, 338 passed. The Sync asked Flathub about the other remote's link; its card came first as a verified Flatpak; Source settings' hint read "matches". The fourth, the Flathub case of the `test_channel_ui.py` test, fails on R16.6.1's sentence alone |
+
+At 01758fe the four touched test files pass whole (397), and the four document checks (26).
+
+**Remedy changed**
+
+- #412: "key `channel_checks` by remote as well" is done without a column. Every Flatpak row of the
+    table is Flathub's, since nothing else is checked or kept any more, and `channels.get_check`
+    takes the link's remote and gives the blank check for any other. The behaviour the record's
+    proof asks is there (two links with the same app ID on two remotes don't share an answer: the
+    test moves one link from Flathub to another remote and back). A column would have needed a new
+    schema version and a step for databases made before it, which the brief rules out; so the
+    record's last proof, "a database made before the change opens", has nothing left to prove.
+
+**Needs your eye**
+
+- 643b62e (#430): a Flatpak card whose remote isn't Flathub and isn't the user's is shown dimmed,
+    takes no click, and says in the warning colour "The <remote> Flatpak remote isn't set up on this
+    computer" (the decision's words, not the record's "The Flatpak remote <name> …"). Install is off
+    while it is the card chosen, as when it is the only card. R16.3.4 has a new paragraph for it.
+- 643b62e (#430), mine and not in the decision: where only the system's installation has the
+    remote, the words are "The <remote> Flatpak remote is set up for all users only, not for you"
+    (batch 1's doubt 3). R16.3.4 says so.
+- 643b62e (#430), mine and not in the decision: such a card comes last and is never Recommended,
+    a Trust's `Channel: flatpak` notwithstanding, "like a channel that failed its link check"
+    (R16.3.4's paragraph). Without it the dialog opened on a card that can't be installed.
+- 643b62e (#430): the install's own error for such a remote is the same words, as a toast
+    ("<App>: The vendor Flatpak remote isn't set up on this computer").
+- 1e4070c (#167): R16.3.4 opens "from the remote its link names (R16.1.3), which is Flathub where
+    the link names none", step 2's command has `<remote>`, and step 1 starts "For a Flatpak on Flathub:".
+- 01758fe (#412): a Flatpak link on another remote is Unchecked everywhere: no Verified/Community
+    chip, no "Built by Flathub from", no "· verified" in App Detail, and Source settings' hint
+    shows no check. R16.1.4 (a new paragraph), R16.3.1 and R16.6.1 (a sentence and a bullet) say so.
+    The record named no requirement file; the brief's rule on observable rules put them there.
+- 01758fe (#412): R16.3.2's order now reads "a community Flatpak or one on a remote other than
+    Flathub", the place the record's note took.
+
+**Needs a run**
+
+- CI's tier 1 on the push. Here only `tests/test_channels.py`, `tests/test_channel_ui.py`,
+    `tests/test_dialog_contract.py`, `tests/test_backend.py` and the four document checks ran.
+    `tests/test_docs_facts.py` (in #167's proof), `tests/test_requirements_trace.py`,
+    `tests/test_qml_slots.py` and `tests/test_layout.py` are among what did not.
+- CI's `tour` job (`scripts/test-layout.sh`): `InstallDialog.qml` changed. No tour screen has such
+    a card (the demo facts give no refusal), so the tour only shows the other cards are as before.
+- The dimmed card was never seen drawn: the dialog test reads its properties offscreen. In the
+    Mint desktop VM at the unit's end, from a copy of this branch: Source settings of any app →
+    Flatpak: `vendor org.gnome.Calculator` → Install. The Flatpak card should be last, dimmed,
+    with the sentence in the warning colour, no click taking it, and no "Add Flathub?".
+- Not needed for these three: `scripts/test-channels.sh`. No flatpak command changed; the one new
+    question to flatpak is `flatpak remotes --system`, which batch 1's `has_remote` already asks.
+
+**Guard:** nothing but the files of `docs/relay/`.
+
+**New**
+
+- `src/appkata/backend.py:751` (`install`) with `:936-939` (`_choose_channel`): a channel saved as
+    the app's choice isn't used by a later first install. `_choose_channel` saves
+    `{"channel": "flatpak"}` before the install starts. When that install fails, is cancelled, or
+    "Add Flathub?" is dismissed, or the app is uninstalled later, the next **Install** sees a saved
+    choice and calls `_install(url, "")`, which is the release's road (`:1118-1120`): it installs
+    the release's file with no dialog, or says "no download for this computer" for an app with only
+    a channel. R16.3.3 says the saved channel is used. Read only, not run.
+
+**Doubts**
+
+1. The two things under Needs your eye marked "mine" go past the decision. Either can come out
+    without the other: the system-only words are one branch of `install.remote_refusal`, the
+    ordering is six lines of `Channels.cards`.
+2. The card of the Flatpak that is installed already never gets the refusal (`Channels.refusal`):
+    in Install options its card is only where who updates it is chosen, and an adopted copy's
+    remote can be the system's alone. Otherwise Save would have been off for it.
+3. `channels.get_check`'s `remote` defaults to "" and so to the blank check for a Flatpak, the
+    safe side for a reader that forgets it; `check_flatpak`'s defaults to Flathub, so its callers
+    and batch 1's stub lambda stand. `sync.check_links` doesn't call it for another remote at all.
+4. A remote is Flathub by its name, `flathub`, as everywhere in the code: one named `flathub-beta`
+    is another remote and Unchecked, and a remote someone named `flathub` with another address
+    would be checked as Flathub. Not changed, not filed.
+5. With `APPKATA_DEMO_CHANNELS` no card is refused, and a demo check written for a Flatpak on
+    another remote would no longer show its chip on the card (`channels.options` drops it). The
+    demo file has none today.
+6. `scripts/channels_e2e.py` has no case of a remote other than Flathub, and I added none (the
+    file is in no record of this batch). Batch 5's #662 is that test: a second local remote under
+    another name, set up for nobody, the user, and all users only, would be the real-flatpak proof
+    of #430 and #167.
+7. `channelui.py` now imports `appkata_core.install` (for `remote_refusal`), and `channels.py`
+    imports `FLATHUB` from `flatpak.py`. Neither made a cycle here; the Windows test run is CI's.
