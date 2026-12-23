@@ -171,23 +171,62 @@ def _save_check(db: DB, c: dict) -> dict:
 
 _FORGES = ("github.com", "gitlab.com", "codeberg.org", "gitlab.gnome.org", "invent.kde.org", "gitlab.freedesktop.org",
            "git.sr.ht", "salsa.debian.org", "bitbucket.org")
+SAME_ID = "same ID as the project's metainfo"
 
 
-def project_of(u: str) -> str:
-    """The forge project a download or repository URL belongs to, normalized, or ""."""
+def _forge(host: str) -> bool:
+    return host in _FORGES or host.startswith(("gitlab.", "git.", "codeberg."))
+
+
+def _address(u: str) -> tuple[str, list[str]]:
+    """(host, the path's parts) of a download or repository address, or ("", [])."""
     u = (u or "").strip().strip("'\"")
-    if not u:
-        return ""
-    m = re.match(r"^(?:https?|git)://([^/]+)/([^/?#]+)/([^/?#]+)", u) or \
-        re.match(r"^(?:[\w.-]+@)?([\w.-]+):([^/]+)/([^/?#]+)", u)
+    m = re.match(r"^(?:https?|git)://(?:[^/@?#]*@)?([^/?#]+)/([^?#]+)", u) or \
+        re.match(r"^(?:[\w.-]+@)?([\w.-]+):([^/?#][^?#]*)", u)
     if not m:
+        return "", []
+    return m.group(1).lower(), [part for part in m.group(2).split("/") if part]
+
+
+def project_of(u: str, own_host: str = "") -> str:
+    """The forge project a download or repository URL belongs to, normalized, or "": an address
+    on a host that is no forge (a download host, a home page) names no project (CR1.6-7). A forge
+    is one of `_FORGES`, a host named like one, or `own_host`, the app's own. The project is the
+    path up to a part ending in `.git`, or up to GitLab's `/-/`, so that a project in a subgroup is
+    named whole; otherwise its first two parts."""
+    host, parts = _address(u)
+    if not (_forge(host) or (own_host and host == own_host)):
         return ""
-    host, owner, name = m.group(1).lower(), m.group(2), m.group(3)
-    if name.endswith(".git"):
-        name = name[:-4]
-    if host not in _FORGES and not host.startswith(("gitlab.", "git.", "codeberg.")):
-        return urls.try_normalize(u) or ""
-    return urls.try_normalize(f"https://{host}/{owner}/{name}") or ""
+    cut = next((i + 1 for i, part in enumerate(parts) if part.endswith(".git")), 0) or (parts.index("-") if "-" in parts else 0)
+    parts = parts[:max(cut, 2)]
+    if len(parts) < 2:
+        return ""
+    return urls.try_normalize(f"https://{host}/{'/'.join(parts).removesuffix('.git')}") or ""
+
+
+def _judge(url: str, addresses: list[str]) -> tuple[int | None, list[str]]:
+    """What a build's sources, or a packaging's addresses, say of the app at `url` (R16.1.4):
+    (which of them is the first of the app's own project, or None; the other forge projects they
+    name). The app's own is its project's address or anything under it (a release's file, an
+    archive of a tag), on its own host, whatever that host is, and in whatever case: a forge's
+    paths are the same project in any. An address that names no forge project is neither."""
+    try:
+        app = urls.parse(url)
+    except ValueError:
+        app = None
+    own_host = app.host if app and app.kind == "forge" else ""
+    own_path = app.path.lower().split("/") if own_host else []
+    hit, others = None, []
+    for i, a in enumerate(addresses):
+        host, parts = _address(a)
+        under = [part.lower() for part in parts[:len(own_path)]]
+        if under:
+            under[-1] = under[-1].removesuffix(".git")
+        if own_host and host == own_host and under == own_path:
+            hit = i if hit is None else hit
+        elif project_of(a, own_host):
+            others.append(project_of(a, own_host))
+    return hit, others
 
 
 def parse_manifest(text: str) -> list[dict]:
@@ -232,32 +271,48 @@ def check_flatpak(db: DB, http: Http, url: str, app_id: str, remote_commit: str 
                   remote: str = FLATHUB) -> dict:
     """R16.1.4: the metainfo ID, Flathub's verified flag (every sync), and the build
     manifest's sources (only when the remote's commit changed). For a link on Flathub alone: one
-    on another `remote` stays Unchecked, and nothing is asked of Flathub or kept for it."""
+    on another `remote` stays Unchecked, and nothing is asked of Flathub or kept for it.
+
+    The ID and the verified flag come first (CR1.6-7, as the owner decided it): a Flatpak whose ID
+    the project's own metainfo names, and which Flathub says is verified, matches whatever the
+    manifest's sources name. Otherwise the manifest decides, and only another project on a forge
+    is a warning (`_judge`); the ID alone makes an Unchecked link match, and takes no warning away.
+    The manifest was judged first and the ID only for a link still Unchecked, and every address
+    counted as a project: gedit's verified Flatpak, built from its own tarball on
+    download.gnome.org, was shown as built elsewhere and came last."""
     c = get_check(db, url, "flatpak", app_id, remote)
     if not checkable("flatpak", remote):
         return c
+    was_verified = c.get("verified")
     flag, c["etag"] = _verified_flag(http, app_id, c.get("etag") or "")
     if flag is not None:
         c["verified"] = int(flag)
-    need_manifest = (remote_commit and remote_commit != c.get("commit_seen")) or (not remote_commit and not c.get("checked_at"))
+    own_id = bool(metainfo_id) and metainfo_id.removesuffix(".desktop").lower() == app_id.lower()
+    first = own_id and bool(c["verified"])
+    # An answer that was the ID's is kept in the manifest's place, so what the manifest said isn't
+    # known any more. When the ID no longer gives that answer (the Flatpak lost its verified flag,
+    # R16.1.5, or the project's metainfo names another ID), the manifest is read again.
+    again = c["state"] == MATCHES and c["detail"] == SAME_ID and not first and (bool(was_verified) or not own_id)
+    if again:
+        c["state"], c["detail"], c["commit_seen"] = UNCHECKED, "", ""
+    need_manifest = again or (remote_commit and remote_commit != c.get("commit_seen")) or (not remote_commit and not c.get("checked_at"))
     if need_manifest:
         try:
             srcs = parse_manifest(_manifest(http, app_id))
-            projects = [project_of(s["url"]) for s in srcs]
-            hit = next((s for s, p in zip(srcs, projects) if p == url), None)
-            if hit:
+            hit, others = _judge(url, [s["url"] for s in srcs])
+            others = [p for p in others if not p.startswith("https://github.com/flathub/")]
+            if hit is not None:
                 c["state"], c["detail"] = MATCHES, ""
-                c["tag"] = hit.get("tag") or ""
-                c["built_from"] = hit.get("tag") or (hit.get("commit") or "")[:10]
-            elif any(projects):
-                others = [p for p in projects if p and not p.startswith("https://github.com/flathub/")]
+                c["tag"] = srcs[hit].get("tag") or ""
+                c["built_from"] = srcs[hit].get("tag") or (srcs[hit].get("commit") or "")[:10]
+            elif srcs:
                 c["state"] = MISMATCH if others else UNCHECKED
                 c["detail"] = f"its build comes from {others[-1].split('://', 1)[1]}" if others else ""
             c["commit_seen"] = remote_commit or c.get("commit_seen", "")
         except SourceError:
             pass                   # Flathub or GitHub unreachable: keep what we knew (UNCHECKED at first)
-    if c["state"] == UNCHECKED and metainfo_id and metainfo_id.removesuffix(".desktop").lower() == app_id.lower():
-        c["state"], c["detail"] = MATCHES, "same ID as the project's metainfo"
+    if own_id and c["state"] != MATCHES and (first or c["state"] == UNCHECKED):
+        c["state"], c["detail"] = MATCHES, SAME_ID
     return _save_check(db, c)
 
 
@@ -319,14 +374,16 @@ def check_package(db: DB, http: Http, url: str, name: str, version: str, catalog
     try:
         if mgr == "apt":
             text = _debian_metadata(http, _deb_source(name))
-            found = [project_of(m.group(1)) for m in re.finditer(r"^Repository(?:-Browse)?:\s*(\S+)", text, re.M)]
+            found = [m.group(1) for m in re.finditer(r"^Repository(?:-Browse)?:\s*(\S+)", text, re.M)]
         else:
-            found = [project_of(u) for u in spec_urls(_fedora_spec(http, name))]
-        found = [f for f in found if f]
-        if url in found:
+            found = spec_urls(_fedora_spec(http, name))
+        # as for a Flatpak's sources (CR1.6-7): a home page or a download host names no project,
+        # and was a warning, "its packaging points to wiki.gnome.org/Apps/Gedit"
+        hit, others = _judge(url, found)
+        if hit is not None:
             c["state"], c["detail"] = MATCHES, ""
-        elif found:
-            c["state"], c["detail"] = MISMATCH, f"its packaging points to {found[0].split('://', 1)[1]}"
+        elif others:
+            c["state"], c["detail"] = MISMATCH, f"its packaging points to {others[0].split('://', 1)[1]}"
         c["version_seen"] = version
     except SourceError:
         pass

@@ -559,6 +559,128 @@ def test_check_package_appstream(db):
     assert c["state"] == "matches"
 
 
+def _manifest_of(app_id: str, *modules) -> str:
+    """A flatpak-builder manifest in YAML: each module a (name, source, ...), a source a
+    (type, url) or (type, url, tag). The last module is the app's own."""
+    out = [f"app-id: {app_id}", "runtime: org.freedesktop.Platform", "modules:"]
+    for name, *sources in modules:
+        out += [f"  - name: {name}", "    buildsystem: meson", "    sources:"]
+        for kind, address, *tag in sources:
+            out += [f"      - type: {kind}", f"        url: {address}"] + [f"        tag: {t}" for t in tag]
+    return "\n".join(out) + "\n"
+
+
+def _flathub(app_id: str, manifest: str, verified, asked=None):
+    """Flathub and its GitHub repository for one app: the verified flag (None: no such app there)
+    and the manifest."""
+    flag = (404, "", {}) if verified is None else (200, json.dumps({"verified": verified}), {})
+    return fake_http({f"https://flathub.org/api/v2/verification/{app_id}/status": flag,
+                      f"https://raw.githubusercontent.com/flathub/{app_id}/HEAD/{app_id}.yml": manifest}, [] if asked is None else asked)
+
+
+GEDIT = "https://gitlab.gnome.org/GNOME/gedit"
+LIBPEAS = ("libpeas", ("git", "https://github.com/GNOME/libpeas.git", "libpeas-1.36.0"))
+ITS_TARBALL = ("gedit", ("archive", "https://download.gnome.org/sources/gedit/46/gedit-46.2.tar.xz"))
+A_FORK = ("gedit", ("git", "https://github.com/someone/fork.git", "v46"))
+FROM_A_FORK = "its build comes from github.com/someone/fork"
+BY_ITS_ID = "same ID as the project's metainfo"
+# the app, the manifest's modules, Flathub's verified flag, the ID in the project's own metainfo;
+# then the check's state and detail, and the cards in their order with which is Recommended
+LINK_CHECKS = {
+    "gedit as the finding has it: a dependency on a forge, its own tarball on a download host, verified, the ID its own":
+        (GEDIT, [LIBPEAS, ITS_TARBALL], True, "org.gnome.gedit", ("matches", BY_ITS_ID), [("flatpak", True), ("release", False)]),
+    "a tarball on a download host, verified, no metainfo":
+        (GEDIT, [ITS_TARBALL], True, "", ("unchecked", ""), [("flatpak", True), ("release", False)]),
+    "a tarball on a download host, a community Flatpak, no metainfo":
+        (GEDIT, [ITS_TARBALL], False, "", ("unchecked", ""), [("release", True), ("flatpak", False)]),
+    "a tarball on a download host, a community Flatpak, the ID its own":
+        (GEDIT, [ITS_TARBALL], False, "org.gnome.gedit.desktop", ("matches", BY_ITS_ID), [("release", True), ("flatpak", False)]),
+    "another forge project, no verified flag, another ID":
+        (GEDIT, [A_FORK], False, "org.gnome.Other", ("mismatch", FROM_A_FORK), [("release", True), ("flatpak", False)]),
+    "another forge project, verified, no metainfo: the flag alone takes no warning away":
+        (GEDIT, [A_FORK], True, "", ("mismatch", FROM_A_FORK), [("release", True), ("flatpak", False)]),
+    "another forge project, a community Flatpak, the ID its own: the ID alone takes no warning away":
+        (GEDIT, [A_FORK], False, "org.gnome.gedit", ("mismatch", FROM_A_FORK), [("release", True), ("flatpak", False)]),
+    "another forge project, verified, the ID its own: the two come first":
+        (GEDIT, [A_FORK], True, "org.gnome.gedit", ("matches", BY_ITS_ID), [("flatpak", True), ("release", False)]),
+    "its own project on a forge of its own, by a tag's archive":
+        ("https://code.example.org/owner/app", [("app", ("archive", "https://code.example.org/owner/app/archive/v2.tar.gz"))], False, "",
+         ("matches", ""), [("release", True), ("flatpak", False)]),
+    "another project on the app's own forge":
+        ("https://code.example.org/owner/app", [("app", ("git", "https://code.example.org/other/thing.git", "v2"))], False, "",
+         ("mismatch", "its build comes from code.example.org/other/thing"), [("release", True), ("flatpak", False)]),
+    "its own project in a GitLab subgroup, written in another case":
+        ("https://gitlab.com/group/sub/app", [("app", ("git", "https://gitlab.com/Group/sub/App.git", "v2"))], False, "",
+         ("matches", ""), [("release", True), ("flatpak", False)]),
+    "another project in the same GitLab subgroup":
+        ("https://gitlab.com/group/sub/app", [("app", ("git", "https://gitlab.com/group/sub/other.git", "v2"))], False, "",
+         ("mismatch", "its build comes from gitlab.com/group/sub/other"), [("release", True), ("flatpak", False)]),
+}
+
+
+@pytest.mark.parametrize("case", list(LINK_CHECKS))
+def test_a_flatpaks_link_check_warns_only_of_another_forge_project_and_the_id_and_the_verified_flag_come_first(db, case):
+    """R16.1.4 (CR1.6-7, as the owner decided it): every address in the manifest counted as a
+    project, a tarball on the project's own download host included, and the manifest was judged
+    before the ID. So gedit's verified Flatpak was shown as built elsewhere and came last. How it
+    slipped past: the one manifest the tests had builds from a release file on github.com."""
+    import reqdocs
+    url, modules, verified, metainfo_id, verdict, order = LINK_CHECKS[case]
+    app_id = "org.gnome.gedit"
+    c = channels.check_flatpak(db, _flathub(app_id, _manifest_of(app_id, *modules), verified), url, app_id, "c1", metainfo_id)
+    assert (c["state"], c["detail"]) == verdict and c["verified"] == int(verified) and c["commit_seen"] == "c1"
+    cards = channels.options(db, url, [{"kind": "appimage"}], {"flatpak": channels.Link("flatpak", app_id)},
+                             {"flatpak": channels.get_check(db, url, "flatpak", app_id, "flathub")})
+    assert [(card["channel"], card["recommended"]) for card in cards] == order        # a failed check is last, and never Recommended
+    said = " ".join(reqdocs.item("R16.1.4").split())
+    assert "Only another project on a forge fails a check" in said and "An address that names no forge project" in said
+    assert "the ID and the verified flag come first" in said and "neither does the verified flag alone" in said
+
+
+def test_a_flatpak_that_loses_what_came_before_its_manifest_is_judged_by_its_manifest_again(db):
+    """R16.1.5, "Losing verification shows at the next sync": a match that was the ID's and the
+    verified flag's is kept in the manifest's place, so when either goes, the manifest is read
+    again though the build is the same one."""
+    app_id, asked = "org.gnome.gedit", []
+    manifest_at = f"https://raw.githubusercontent.com/flathub/{app_id}/HEAD/{app_id}.yml"
+
+    def sync(verified, metainfo_id=app_id, commit="c1"):
+        asked.clear()
+        c = channels.check_flatpak(db, _flathub(app_id, _manifest_of(app_id, A_FORK), verified, asked), GEDIT, app_id, commit, metainfo_id)
+        return c["state"], c["detail"], manifest_at in [u for u, _ in asked]
+
+    assert sync(True) == ("matches", BY_ITS_ID, True)
+    assert sync(True) == ("matches", BY_ITS_ID, False)               # the same build: nothing to read
+    assert sync(False) == ("mismatch", FROM_A_FORK, True)            # the flag is gone: what does the manifest say?
+    assert sync(False) == ("mismatch", FROM_A_FORK, False)
+    assert sync(True) == ("matches", BY_ITS_ID, False)               # and back: the two come first, unread
+    assert sync(True, metainfo_id="org.gnome.Other") == ("mismatch", FROM_A_FORK, True)      # the project's metainfo names another ID
+
+
+SPECS = {
+    "a home page and a download host name no project":
+        ("URL: https://gedit-technology.github.io/apps/gedit/\nSource0: https://download.gnome.org/sources/%{name}/46/%{name}-46.2.tar.xz\n",
+         ("unchecked", "")),
+    "its own project":
+        ("URL: https://gitlab.gnome.org/GNOME/gedit\nSource0: https://download.gnome.org/sources/%{name}/46/%{name}-46.2.tar.xz\n", ("matches", "")),
+    "its own project's archive, and a home page before it":
+        ("URL: https://wiki.gnome.org/Apps/Gedit\nSource0: https://gitlab.gnome.org/GNOME/gedit/-/archive/46.2/gedit-46.2.tar.gz\n", ("matches", "")),
+    "another forge project":
+        ("URL: https://wiki.gnome.org/Apps/Gedit\nSource0: https://github.com/someone/fork/archive/v46/fork-46.tar.gz\n",
+         ("mismatch", "its packaging points to github.com/someone/fork")),
+}
+
+
+@pytest.mark.parametrize("case", list(SPECS))
+def test_a_packages_link_check_warns_only_of_another_forge_project(db, case):
+    """R16.1.4 (CR1.6-7's rule, for a package): a spec's home page and its tarball's download host
+    were projects too, "its packaging points to gedit-technology.github.io/apps/gedit"."""
+    spec, verdict = SPECS[case]
+    http = fake_http({"https://src.fedoraproject.org/rpms/gedit/raw/rawhide/f/gedit.spec": "Name: gedit\n" + spec}, [])
+    c = channels.check_package(db, http, GEDIT, "gedit", "46.2-1.fc40", None, "dnf")
+    assert (c["state"], c["detail"]) == verdict and c["version_seen"] == "46.2-1.fc40"
+
+
 # ---------------------------------------------------------------- install, uninstall, adopt (R16.3–R16.4)
 class FakeBackend(pkgbackend.Backend):
     name, manager = "fake", "apt"
