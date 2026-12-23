@@ -1866,6 +1866,9 @@ def test_the_all_users_start_menu_is_where_windows_says_it_is(tmp_path, monkeypa
     assert asked == [(w.PROFILE_LIST, "ProgramData"), (w.SHELL_FOLDERS, "Common Programs")] * 2
     assert w.filled("%programdata%\\Start Menu", "ProgramData", "D:\\Data") == "D:\\Data\\Start Menu" == w.filled("D:\\Data\\Start Menu", "ProgramData", "E:")
     assert w.filled("%ProgramData%\\%ProgramData%", "ProgramData", "D:\\Data") == "D:\\Data\\%ProgramData%"       # once: what is left is refused
+    assert w.filled("C:\\İ\\%ProgramData%\\x", "ProgramData", "D:") == "C:\\İ\\D:\\x"                    # a letter that lowers to two moves nothing
+    assert w.filled("%ProgramData%", "ProgramData", "D:\\1\\g<0>") == "D:\\1\\g<0>"                          # the value is taken as it is
+    assert w.filled("%\u017fystemDrive%\\x", "SystemDrive", "D:") == "%\u017fystemDrive%\\x"                  # ASCII letters only ("ſ" isn't "s"): left, and refused
     for registration, menu in (("%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs", "D:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs"),
                                ("E:\\All Users\\Start Menu\\Programs", "E:\\All Users\\Start Menu\\Programs")):
         values[(w.SHELL_FOLDERS, "Common Programs")] = registration

@@ -90,9 +90,11 @@ def registered(key: str, value: str) -> str:
 
 def filled(text: str, name: str, value: str) -> str:
     """`text` with `%name%` in it, in any case of its letters, replaced by `value`: once, which
-    is how a folder's registration has one."""
-    at = text.lower().find(f"%{name}%".lower())
-    return text if at < 0 else text[:at] + value + text[at + len(name) + 2:]
+    is how a folder's registration has one. Found in `text` itself, never in a lowered copy: a
+    letter that lowers to two ("İ") would move the cut (CR1 #815, L2). ASCII letters only, a
+    part of what the script's OrdinalIgnoreCase finds: where the two differ, a `%` is left here,
+    and the folder is refused."""
+    return re.sub(re.escape(f"%{name}%"), lambda _: value, text, count=1, flags=re.I | re.A)
 
 
 def all_users_programs() -> str:
