@@ -576,3 +576,169 @@ print(f"{loads} load as YAML, {judged} the reader judged, {differ} with another 
 
 Checked at `c92d445`: the transcript ran on Fable 5.2 throughout; the guard names only `docs/relay/`; `tests/test_channels.py`, `tests/test_backend.py`, `tests/test_channel_ui.py` and the four document checks pass (512). Pushed; CI runs tier 1.
 Doubt 1: the coordinator's diagnosis of KeePassXC's manifest was wrong; the batch's is right, and all eight manifests now read. Doubt 2's `..` address and the continued plain `url` came in with this branch's own reader (#411, #418) and never reached master: no issue, and the description names both fixes. flatpak's language (`934b093`) was on master: filed as #794, closed by this unit. The two listed faults are filed as #795 and #796 and go to U27, which changes the same loop (#654). Doubts 5–10 stand as written and go under Needs your eye where they change what the user sees or what R16 says; doubt 8's real-tool runs are in CI's channels jobs and the Mint desktop VM run at the unit's end. Batch 5 is the last.
+
+## Batch 5
+
+Done 2026-12-22 by one agent (Fable 5.2). No uncommitted work was found, so nothing was taken over.
+
+**Files touched:** `src/appkata_core/assets.py`, `src/appkata_core/install.py`, `src/appkata/backend.py`,
+`src/appkata/channelui.py`, `src/appkata/qml/InstallDialog.qml`, `src/appkata/qml/AppDetail.qml`,
+`scripts/channels_e2e.py`, `scripts/demo_data.py` (a docstring),
+`docs/requirements/R4-installing-updating-and-uninstalling.md`, `docs/requirements/R16-package-channels.md`,
+`tests/test_core.py`, `tests/test_dialog_contract.py`, `tests/test_install_review.py`, `tests/test_channels.py`,
+`tests/test_channel_ui.py`, `tests/test_backend.py`, `docs/relay/progress.md`. `tests/test_channels.py` is in
+no record of this batch: #556's record says no test reads the script, and its test went there.
+`src/appkata_core/catalog.py`, which #324's note names, needed no change.
+
+**Counts:** fixed 6, no defect 0, remedy changed 0, set aside 0, still left 0, new 3 (one fixed in a
+finding's commit, two only listed).
+
+| Finding | Outcome | Commit | Test | Shown failing |
+|---|---|---|---|---|
+| #324 | fixed, by the owner's decision | 79701db | `tests/test_core.py`: `test_a_flatpak_bundle_is_a_per_user_package_and_no_system_package`. `tests/test_dialog_contract.py`: `test_the_card_of_a_flatpak_bundle_says_it_is_a_per_user_package_installed_for_you_only` (3: beside an AppImage, a .deb, both), `test_app_detail_says_a_flatpak_bundle_is_a_per_user_package` (4) | 0eb0418 exported with `git archive`, the two test files put over it: 6 failed, 93 passed. The two that pass are the controls of the App Detail test (an .rpm, an AppImage) |
+| #662 | fixed | 2bec54a | `tests/test_install_review.py`: `test_a_flatpak_bundle_is_recorded_under_its_apps_id_whatever_comes_with_it` (6), `test_a_flatpak_bundle_whose_app_flatpak_doesnt_name_or_have_is_not_recorded` (5), `test_a_flatpak_bundle_that_flatpak_refuses_fails_with_flatpaks_own_last_line` | 79701db exported the same way, `-k bundle`: 11 failed, 1 passed. Of the 6, four on the ID recorded (the runtime's, three times; "runtime/org.appkata.Platform/x86_64/1" once) and two (the app alone, an update) only on flatpak not being run in its untranslated words; the 5 on no error raised; the one that passes is the control (flatpak's own refusal) |
+| #556 | fixed | 314c1d9 | `tests/test_channels.py`: `test_the_end_to_end_run_fails_where_its_flatpak_half_was_asked_for_and_flatpak_isnt_there` (4) | 2bec54a exported the same way: 1 failed, 379 passed: "flatpak missing" ends "all passed", exit 0. The other three are the controls |
+| #423 | fixed, by the owner's decision | 80c1f2e | `tests/test_channel_ui.py`: `test_a_normal_channels_shows_no_made_up_facts_whatever_the_environment_or_the_data_folder_holds` (3), `test_only_the_tours_backend_takes_the_made_up_channel_facts` (2); `test_demo_channels_recommend` puts the facts in as the tour does | 314c1d9 exported the same way: 4 failed, 15 passed. The two with the switch set on the facts shown; "the file alone" on the shipped code naming the switch; "a normal run" on the slot loading the facts. "the tour" passes: the control |
+| #737 | fixed | 4b6eaa6 | `tests/test_backend.py`: `test_a_review_names_the_channel_its_copy_was_installed_from_and_a_flatpaks_commit` (10: five Flatpaks, three packages, a release's file, a release's bundle), read from `reviewData` and from the file `saveReview` writes | 80c1f2e exported the same way: 8 failed, 98 passed. The two that pass are the controls (the release's file and bundle) |
+| #785 | fixed, at Install's entry (Doubts 6) | a8e7c0f | `tests/test_backend.py`: `test_a_first_install_with_a_channel_saved_goes_through_that_channel` (8: four ways the first install ended × beside an AppImage, the only way to install), `test_a_saved_channel_that_is_no_longer_offered_is_decided_as_a_first_install` | 4b6eaa6 exported the same way: 9 failed, 106 passed. The 8 as the finding says: the release's AppImage taken with no dialog, or "no download for this computer in 1.0". The ninth fails on a difference that was no fault: the release's file was installed there too, chosen by `_install` and not from the plan |
+
+At a8e7c0f the six touched test files pass whole (1251: `test_install_review.py` 638, `test_channels.py` 380,
+`test_backend.py` 115, `test_dialog_contract.py` 62, `test_core.py` 37, `test_channel_ui.py` 19), and the four
+document checks (26). `test_install_review.py` takes four and a half minutes here.
+
+What the tests share: `flatpak_stub` (`tests/test_install_review.py`), a stand-in `flatpak` program first on
+the PATH for a bundle from a release; `a_flatpak_link` (`tests/test_backend.py`), a real Backend with a
+Flatpak link and batch 1's `TwoInstallations` behind `flatpak.run` and `flatpak._stream`.
+
+**Needs your eye**
+
+- 79701db (#324): a release's Flatpak bundle has the chip **Per-user package** and the sentence
+    "Installed for you only with Flatpak; no admin password." (the decision's words, with a full stop
+    like the other cards'). The chip is grey, like System package's.
+- 79701db (#324): App Detail's chip and the note under **Install options…** say
+    "flatpak · per-user package". R4.9.5 has it as a third example.
+- 79701db (#324), what a third kind brings and the decision doesn't say: a release with a bundle
+    and a `.deb` (or `.rpm`) and no portable file now opens the install dialog; both were "system"
+    before and the bundle was installed unasked. R4.9.1 reads "files of more than one of R4.2.1's
+    three kinds … (for example an AppImage and an `.rpm`, or a Flatpak bundle and a `.deb`)".
+- 79701db (#324): R4.2.1's heading is "Portable, per-user package or system package", and its
+    table's new row "Flatpak bundle | Per-user package (R4.3.2): installed for you only, with no
+    admin password".
+- 79701db, mine and in no finding: the dialog's opening sentence counts its cards ("This release
+    can be installed three ways on Linux x86_64"); it said "two ways" whatever their number.
+- 2bec54a (#662): R4.3.2 has two more sentences: the record keeps the ID of the bundle's app as
+    flatpak reports it, never a runtime's, and only once `flatpak info --user` has it; "where
+    flatpak names no app, or doesn't have the one it named, the install fails and nothing is
+    recorded". The record named no requirement file; the brief's rule on observable rules put them there.
+- 2bec54a (#662): two new error toasts, "<App>: flatpak didn't say which app it installed, so
+    AppKata can't keep track of it" and "<App>: flatpak said it installed <ID>, but <ID> isn't
+    installed for you". In the first case flatpak has installed something AppKata has no record of.
+- 80c1f2e (#423): nothing the user sees. `APPKATA_DEMO_CHANNELS` does nothing any more.
+- 4b6eaa6 (#737): a review's Details for a Flatpak are Date, Platform, Channel ("Flathub
+    org.example.Demo (verified)", or "vendor org.example.Demo" for another remote) and Commit; for
+    a package Date, Platform and Channel ("Ubuntu package 1.0-1", by the repository that checked
+    it; "Package 1.0-1" where none did). Neither has a File line any more: it held the channel's
+    own name ("flathub org.example.Demo", "demo"). No requirement changed: the forms are R10.3.4's
+    examples.
+- a8e7c0f (#785): R16.3.3 has two more sentences: a channel can be saved for an app that isn't
+    installed, "**Install** then goes through that channel again without asking; where the channel
+    is no longer offered, the install is decided as a first one."
+
+**Needs a run**
+
+- CI's tier 1 on the push. Here only the six touched test files and the four document checks ran.
+    `tests/test_docs_facts.py`, `tests/test_requirements_trace.py`, `tests/test_qml_slots.py`,
+    `tests/test_layout.py`, `tests/test_sandbox_backend.py`, `tests/test_sandbox_ui_surfaces.py`,
+    `tests/test_demo_promises.py`, `tests/test_windows.py` and the Windows run are among what did not.
+- CI's `tour` job (`scripts/test-layout.sh`), for #423 and #324: the channel screens C10, A17 and S17
+    must still draw their made-up channel facts (the tour's backend is the one made with
+    `heal=False`), and `InstallDialog.qml` and `AppDetail.qml` changed. No tour screen has a bundle.
+- `scripts/test-channels.sh ubuntu`, from this worktree's root. `scripts/channels_e2e.py` has three
+    things that were never run:
+    - #556: the check "flatpak is here", first of the Flatpak half. Its proof's other half, by hand:
+        the same container with `flatpak` not installed and no `--no-flatpak` must end
+        "== FAILED: flatpak is here", exit 1 (in `scripts/test-channels.sh`'s `docker run`, with
+        `apt_setup` without `flatpak`; the script itself is U21's and was not changed).
+    - #662: `bundle_from_a_release`, after "adopted and uninstalled": a bundle made with
+        `flatpak build-bundle` from the local repository, installed by `install.install` with every
+        Flatpak of the user's uninstalled first (so its runtime is pulled in from `aktest` and
+        printed first), recorded as `org.appkata.Hello`, uninstalled; then once more with the
+        runtime there. Seven checks.
+    - #430 and #167, as the notes after batch 2 placed it: `another_remote`, before it: the local
+        repository as `akother`, set up for nobody, then `--system` only, then `--user`. Three checks.
+- The Mint desktop VM at the unit's end, by hand, from a copy of this branch: on an app whose
+    release has an AppImage and a `.flatpak`, **Install**: the bundle's card should have the grey
+    **Per-user package** chip and its sentence. For #785: choose a Flatpak card with Flathub not set
+    up, dismiss "Add Flathub?", press **Install** again: "Add Flathub?" comes back, and no AppImage
+    is downloaded.
+- Not needed: the Windows VM.
+
+**Guard:** nothing but the files of `docs/relay/`.
+
+**New**
+
+Fixed in a finding's commit, small and in a file that finding changes (the commit says so):
+
+- `src/appkata/qml/InstallDialog.qml:88`, in 79701db: "This release can be installed two ways" over
+    three cards. Case: a release with an AppImage, a Flatpak bundle and a `.deb`, which were three
+    cards before #324 too.
+
+Listed only:
+
+- `src/appkata/backend.py:1012` (`_install_channel`, its `work`): a channel install cancelled while
+    it waits its turn isn't taken out of the queue. The release's road checks first
+    (`backend.py:1134`, "if url in self._cancel: raise install.Cancelled()"); this one doesn't.
+    Case: two installs queued, **Cancel** on the second, a Flatpak: when its turn comes
+    `flatpak install` is started, and `flatpak._stream` ends it at its first line of output: an
+    error toast, "<App>: couldn't install <ID>: flatpak failed", where "cancelled" should be said
+    and nothing started (R4.8.3). Read only, not run.
+- `src/appkata/qml/AppDetail.qml:273` with `docs/requirements/R4-installing-updating-and-uninstalling.md`
+    (R4.9.5): the requirement's example of the chip is ".rpm · system package", and the chip says
+    "rpm · system package" ("deb · system package"): the kind's name, with no dot. A text that
+    differs, either way round. I wrote my own example as the chip shows it ("flatpak · per-user
+    package"). Read only.
+
+**Doubts**
+
+1. #324's category is the word "peruser" in the plan and the QML (`category === "peruser"`),
+    `assets.PER_USER` in the code. `choose(prefer="system")` no longer takes a bundle; nothing in the
+    application calls `choose` with a category (only kinds), so that half of the record's proof is
+    the function's alone.
+2. #662: what flatpak prints for a bundle is from the finding's own run (flatpak 1.14.6: "Installing
+    app/org.appkata.Hello/x86_64/stable"). I take the last `app/` ref, since a bundle holds one app
+    and what it needs comes first. `flatpak info`'s "Ref:" line is checked where it is there, and
+    an `info` without one is taken as confirming. What `flatpak install` prints when the bundle's
+    app is installed already (an update from the next release's bundle) I don't know: "Updating
+    app/…" is read the same, and anything without an `app/` ref now fails the install where it
+    recorded a guess. Only the channels container shows the real thing, and it has no update case.
+3. #662's two e2e functions were written blind: no flatpak here. `flatpak list --columns=application`
+    printing no header when piped is the same assumption `flatpak.listed` makes. If
+    `bundle_from_a_release` fails for a reason of the script's own, its `finally` puts the runtime
+    back so that `flathub_for_all_users_alone` after it is not disturbed.
+4. #556's test loads the script into the test process. The script sets `APPKATA_DATA` by default
+    and puts `/src/src` on `sys.path` as it loads; the test sets both back (`monkeypatch`).
+5. #423: the backend knows the tour by `heal=False`, which is what `app.py` passes for `--tour`
+    and nothing else in the application does. A `tour=` argument would say it better, but
+    `app.py` is in no record of this unit and six other units change it. The tests' backends are
+    made with `heal=False` too, which is how "the tests inject them as the tour does" holds. The
+    sibling tour slots (`demoSelfUpdated`, `demoMsvcrt`, `demoSandbox`, `demoBusy`, `demoSelfInstall`)
+    are not gated: the record leaves them to #449, and `_staged` is there for it. `--tour` is
+    itself a flag of the released program: a run with it and a `demo-channels.json` in the data
+    folder shows the made-up facts, as the tour.
+6. #785 is fixed in `Backend.install`, not in `_install` as the finding sketched: `_install` is
+    also the road of an update and of a chosen version, and the channel's card needs the plan,
+    which `install` already makes off the main thread. The behaviour is the remedy's. One thing
+    I chose: with a channel saved, the next Install shows no dialog (as a saved kind of file shows
+    none). The other reading of R16.3.3 would open the dialog on the saved card.
+7. #785, not changed: any saved install setting, not only the dialog's answer, makes Install skip
+    the probe (`saved` is the whole `app_settings.install` row). An app that was installed with no
+    dialog, given a sandbox of the user's, and uninstalled, is installed next time with no dialog
+    even if its release then has two kinds of file. Not listed under New: R4.9 asks "the first
+    time an app is installed", and whether that is a first time is the owner's reading.
+8. #737: "(verified)" is Flathub's flag as the link check last kept it, not asked anew. A package's
+    line doesn't name the package, only its repository and version, as R10.3.4's examples do
+    ("Debian package 3.5.1-1"); R10.3.2 says "the Details say which package it was".
+9. The mutation baseline for channels (`docs/hardening/mutation/survivors/channels.json`) lists 19
+    survivors in `channelui.demo`, which is gone. It was not touched.
+10. In the "shown failing" runs, the cases that fail only on a requirement's sentence are none this
+    batch: each new test's requirement check comes after its checks of the code.
