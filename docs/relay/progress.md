@@ -173,7 +173,7 @@ At 01758fe the four touched test files pass whole (397), and the four document c
 
 **New**
 
-- `src/appkata/backend.py:751` (`install`) with `:936-939` (`_choose_channel`): a channel saved as
+- `src/appkata/backend.py:751` (`install`) with `:938-942` (`_choose_channel`): a channel saved as
     the app's choice isn't used by a later first install. `_choose_channel` saves
     `{"channel": "flatpak"}` before the install starts. When that install fails, is cancelled, or
     "Add Flathub?" is dismissed, or the app is uninstalled later, the next **Install** sees a saved
