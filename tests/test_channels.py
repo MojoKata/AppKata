@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import sys
 import urllib.error
 from datetime import datetime, timedelta, timezone
 
@@ -2749,13 +2750,82 @@ def test_minimum_age_doesnt_hold_a_packages_update_nor_one_the_system_makes(db, 
     assert _apps_row(db) == ("system", "", "")
 
 
-def test_flatpak_is_asked_in_its_own_untranslated_words(monkeypatch):
-    """What `parse_info` reads are flatpak's labels, which it translates: "Datum:" is no date."""
+# what the user's session may say of its language, and the languages flatpak then fetches `.Locale` extensions in
+A_USERS_LANGUAGE = {
+    "LANG alone": ({"LANG": "de_DE.UTF-8"}, ["de"]),
+    "LANG, and LANGUAGE as Ubuntu's session sets it": ({"LANG": "de_DE.UTF-8", "LANGUAGE": "de_DE:en"}, ["de", "en"]),
+    "LANG, and messages in another language": ({"LANG": "de_DE.UTF-8", "LC_MESSAGES": "fr_FR.UTF-8"}, ["de"]),
+    "LANG, and another category in another language": ({"LANG": "en_US.UTF-8", "LC_TIME": "sv_SE.UTF-8"}, ["en", "sv"]),
+    "LC_ALL alone": ({"LC_ALL": "pt_BR.UTF-8"}, ["pt"]),
+    "LC_ALL over LANG and a category": ({"LC_ALL": "pt_BR.UTF-8", "LANG": "de_DE.UTF-8", "LC_TIME": "sv_SE.UTF-8"}, ["pt"]),
+    "no locale at all": ({}, []),
+}
+
+
+def _flatpaks_env(monkeypatch, theirs: dict) -> dict:
+    for name in [n for n in os.environ if n in ("LANG", "LANGUAGE") or n.startswith("LC_")]:
+        monkeypatch.delenv(name)
+    for name, value in theirs.items():
+        monkeypatch.setenv(name, value)
+    return flatpak._env()
+
+
+@pytest.mark.parametrize("case", list(A_USERS_LANGUAGE))
+def test_flatpak_is_asked_in_its_own_untranslated_words_and_fetches_the_users_languages(monkeypatch, case):
+    """What `parse_info` reads are flatpak's labels, which it translates: "Datum:" is no date. So
+    its messages are asked for in C. Every category was (`LC_ALL=C.UTF-8`), and flatpak takes
+    from the others which languages of a `.Locale` extension to fetch for the user's installation:
+    with none, every language (pr-review of #779, P1-4). How it slipped past: the test of the
+    environment read `LC_ALL` alone, and no test asked what else flatpak reads there."""
     import subprocess
+    theirs, languages = A_USERS_LANGUAGE[case]
+    env = _flatpaks_env(monkeypatch, theirs)
+    assert "LC_ALL" not in env and env["LC_MESSAGES"] == "C"                 # LC_ALL would override LC_MESSAGES, and every other category
+    assert env.get("LANGUAGE") == theirs.get("LANGUAGE") and env.get("LANG") == theirs.get("LC_ALL", theirs.get("LANG"))
+    assert (env.get("LC_CTYPE") == "C.UTF-8") is (not theirs)
+    # every command gets it: the short ones, and the long ones with their progress read
     seen = []
-    monkeypatch.setattr(flatpak.applog, "run", lambda cmd, **kw: seen.append(kw["env"]["LC_ALL"]) or subprocess.CompletedProcess(cmd, 0, "", ""))
-    flatpak.remote_info("org.a.B")
-    assert seen == ["C.UTF-8"]
+
+    class Popen:
+        def __init__(self, cmd, **kw):
+            seen.append((cmd[1], kw["env"]))
+            self.args, self.returncode, self.stdout, self.stderr = cmd, 0, io.StringIO("Installing… 100%\n"), io.StringIO("")
+
+        def wait(self):
+            return 0
+    with monkeypatch.context() as faked:
+        faked.setattr(flatpak.applog, "run", lambda cmd, **kw: seen.append((cmd[1], kw["env"])) or subprocess.CompletedProcess(cmd, 0, "", ""))
+        faked.setattr(flatpak.subprocess, "Popen", Popen)
+        flatpak.remote_info("org.a.B")
+        flatpak.install("org.a.B", progress=lambda done, total: None)
+        flatpak.update("org.a.B", progress=lambda done, total: None)
+        flatpak.install("org.a.B")
+    assert [verb for verb, _ in seen] == ["remote-info", "install", "info", "update", "info", "install", "info"]
+    assert all(e == env for _, e in seen)
+    # and what flatpak makes of it: `flatpak_get_current_locale_langs` asks GLib for the languages of
+    # each category, and drops "C". Asked of the GLib here, where there is one.
+    probe = ("import ctypes, ctypes.util\n"
+             "g = ctypes.CDLL(ctypes.util.find_library('glib-2.0'))\n"
+             "g.g_get_language_names_with_category.restype = ctypes.POINTER(ctypes.c_char_p)\n"
+             "g.g_get_language_names_with_category.argtypes = [ctypes.c_char_p]\n"
+             "langs = set()\n"
+             "for c in 'LANG LC_ALL LC_MESSAGES LC_ADDRESS LC_COLLATE LC_CTYPE LC_IDENTIFICATION LC_MONETARY LC_MEASUREMENT"
+             " LC_NAME LC_NUMERIC LC_PAPER LC_TELEPHONE LC_TIME'.split():\n"
+             "    p, i = g.g_get_language_names_with_category(c.encode()), 0\n"
+             "    while p[i]:\n"
+             "        langs.add(p[i].decode().split('@')[0].split('_')[0].split('.')[0])\n"
+             "        i += 1\n"
+             "print(' '.join(sorted(langs - {'C'})))\n")
+    import ctypes.util
+    if sys.platform.startswith("linux") and ctypes.util.find_library("glib-2.0"):
+        def fetched(e):
+            return subprocess.run([sys.executable, "-c", probe], env=e, capture_output=True, text=True, check=True).stdout.split()
+        assert fetched(env) == languages
+        if theirs and "LANGUAGE" not in theirs:
+            assert fetched({**env, "LC_ALL": "C.UTF-8"}) == []           # as it was: no language, which flatpak reads as every language
+
+
+def test_flatpaks_dates_are_read_from_its_own_words():
     assert flatpak.build_date(flatpak.parse_info("    Commit: abc\n   Subject: Update (Date: none)\n      Date: 2026-09-24 10:00:00 +0000\n")) == BUILT_LONG_AGO[1]
     assert [flatpak.build_date(i) for i in ({}, {"date": "?"}, {"date": "24 Sep 2026"})] == ["", "", ""]
 

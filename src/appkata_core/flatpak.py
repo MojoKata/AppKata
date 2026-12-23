@@ -27,10 +27,29 @@ def available() -> bool:
 
 
 def _env() -> dict:
-    """flatpak's own words, untranslated: `parse_info` and `parse_log` read its labels ("Commit:",
-    "Date:"), and `uninstall` and `unmask` its errors, and flatpak translates them all. Under
-    another language a record got no commit, and a pending build no date (R16.5.7)."""
-    return {**os.environ, "LC_ALL": "C.UTF-8"}
+    """flatpak's own words, untranslated, in the user's own languages otherwise.
+
+    `parse_info` and `parse_log` read flatpak's labels ("Commit:", "Date:"), and `uninstall` and
+    `unmask` its errors, and flatpak translates them all. Under another language a record got no
+    commit, and a pending build no date (R16.5.7). So its messages are asked for in C:
+    `LC_MESSAGES`, the one category they are translated by, and under "C" they don't follow
+    `LANGUAGE` either.
+
+    That category alone. `LC_ALL=C.UTF-8` said it of every category, and flatpak reads the others
+    too: which languages of an app's and a runtime's `.Locale` extensions the user's installation
+    fetches are the languages of the environment's categories and of `LANGUAGE`, and with none it
+    fetches every language. So an install or an update made here took them all, where the user's
+    own `flatpak` takes one (pr-review of #779, P1-4). `LC_ALL` overrides every category,
+    `LC_MESSAGES` too: the user's own becomes `LANG`, which says the same of the others."""
+    env = dict(os.environ)
+    everything = env.pop("LC_ALL", "")
+    if everything:
+        env = {name: value for name, value in env.items() if not name.startswith("LC_")}
+        env["LANG"] = everything
+    env["LC_MESSAGES"] = "C"
+    if not (env.get("LANG") or env.get("LC_CTYPE")):
+        env["LC_CTYPE"] = "C.UTF-8"       # no locale at all: names and versions still come as UTF-8, and "C" is no language
+    return env
 
 
 def run(args: list[str], **kw) -> subprocess.CompletedProcess:
