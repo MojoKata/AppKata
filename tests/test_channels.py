@@ -1237,6 +1237,8 @@ class TwoInstallations:
         self.apps: dict = {False: {}, True: {}}          # installation → app ID → what is installed
         self.offers: dict = {}                           # app ID → the newest build on every remote
         self.masked: dict = {False: set(), True: set()}
+        self.admin = True                                # polkit lets this user change the system's installation unasked
+        self.says: dict = {}                             # a command → the error it ends with, whatever it was told
         self.calls: list = []
 
     def offer(self, app, version, commit, more=""):
@@ -1308,7 +1310,13 @@ class TwoInstallations:
                                 f"      Origin: {i['origin']}\nInstallation: {where}\n      Commit: {i['commit']}\n")
         if no:
             return no
+        if verb in self.says:
+            return answer(err=self.says[verb])
         if verb == "uninstall":
+            if not {"--noninteractive", "-y"} & flags:   # no terminal to confirm on: flatpak answers its own question with n
+                return answer(rc=1)
+            if system and not self.admin:                # either flag forbids the system helper to ask (CR1.6-29)
+                return answer(err=f"error: Failed to uninstall {words[0]}: Flatpak system operation Uninstall not allowed for user")
             del self.apps[system][words[0]]
         elif verb == "update":
             i.update(self.offers[words[0]])
@@ -1439,6 +1447,94 @@ def test_a_flatpak_is_changed_in_its_own_installation_by_the_command_the_require
     assert ran and all(set(given) <= set(c) for c in ran), (given, fp.calls)
     if road != "find updates":                          # both installations' updates are read; every other road names one
         assert ran == fp.ran(given[0])
+
+
+# R16.4.2, R16.4.3 (CR1.6-29): uninstalling a copy installed for all users asks for the administrator
+# password where the user may not do it without one. How it slipped past: the flatpak every test
+# and the channels container met let the user do anything (the container runs as root), so who
+# may change the system's installation, and whether flatpak may ask, was no part of any test. The
+# stub above now has a user polkit doesn't let through unasked, and the one below is flatpak's
+# system helper on the system bus, which asks for the password unless its caller forbids it.
+NOT_ALLOWED = "Flatpak system operation Uninstall not allowed for user"
+
+
+class SystemHelper:
+    """A stand-in for `dbus.Connection`: the system bus with flatpak's system helper on it, for a
+    user who must type the administrator password and types it, dismisses the prompt, or has no
+    system bus at all, or one without the helper (`password`: "typed", "dismissed", "no bus",
+    "no helper")."""
+
+    def __init__(self, fp, password):
+        self.fp, self.password, self.calls = fp, password, []
+
+    def __call__(self, *a, **kw):                        # dbus.Connection()
+        if self.password == "no bus":
+            raise FileNotFoundError(2, "No such file or directory")
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        pass
+
+    def call(self, dest, path, iface, member, sig="", args=(), interactive=False, timeout=120):
+        self.calls.append((dest, path, iface, member, sig, list(args)))
+        assert timeout >= 600, "the answer comes when the password is typed: no two minutes' wait"
+        flags, ref, installation = args
+        kind, app, arch, branch = ref.split("/")
+        if self.password == "no helper":
+            raise dbus.DBusError("org.freedesktop.DBus.Error.ServiceUnknown", f"The name {dest} was not provided by any .service files")
+        if flags & 4 or self.password != "typed":        # forbidden to ask, or the prompt was dismissed
+            raise dbus.DBusError("org.freedesktop.DBus.Error.AccessDenied", NOT_ALLOWED)
+        if (kind, installation) != ("app", "") or app not in self.fp.apps[True]:
+            raise dbus.DBusError("org.freedesktop.Flatpak.Error.NotInstalled", f"{ref} not installed")
+        del self.fp.apps[True][app]
+        return []
+
+
+UNINSTALLS = {         # the case → the copy's installation, polkit lets the user through, the password; whether it goes, the helper is asked, the error
+    "the user's own copy": ("user", True, "typed", (True, False, "")),
+    "the user's own copy, which flatpak can't remove": ("user", "busy", "typed", (False, False, "couldn't uninstall org.a.B: error: it is busy")),
+    "for all users, a user polkit lets through": ("system", True, "typed", (True, False, "")),
+    "for all users, a user who types the password": ("system", False, "typed", (True, True, "")),
+    "for all users, a user who dismisses the prompt": ("system", False, "dismissed", (False, True, f"couldn't uninstall org.a.B: {NOT_ALLOWED}")),
+    "for all users, with no system bus to ask on": ("system", False, "no bus", (False, False, f"couldn't uninstall org.a.B: error: Failed to uninstall org.a.B: {NOT_ALLOWED}")),
+    "for all users, with no helper on the bus": ("system", False, "no helper", (False, True, f"couldn't uninstall org.a.B: error: Failed to uninstall org.a.B: {NOT_ALLOWED}")),
+}
+
+
+@pytest.mark.parametrize("case", list(UNINSTALLS))
+def test_uninstalling_a_flatpak_installed_for_all_users_asks_for_the_password_where_one_is_needed(db, monkeypatch, two_installations, case):
+    """It failed at once, with no prompt, for every user outside the administrators' group."""
+    import reqdocs
+    installation, admin, password, (goes, asked, error) = UNINSTALLS[case]
+    fp, system = two_installations, installation == "system"
+    fp.admin = admin is True
+    if admin == "busy":
+        fp.says["uninstall"] = "error: it is busy"
+    for both in (False, True):
+        fp.put("org.a.B", both)
+    helper = SystemHelper(fp, password)
+    monkeypatch.setattr(dbus, "Connection", helper)
+    db.x("INSERT INTO installs(url, name, version, kind, record) VALUES(?,?,?,?,?)", (KEEPASSXC, "KeePassXC", "2.0", "flatpak", json.dumps(
+        {"channel": "flatpak", "flatpak": "org.a.B", "remote": "flathub", "installation": installation, "commit": "b" * 64})))
+    if error:
+        with pytest.raises(install.InstallError) as e:
+            install.uninstall(db, KEEPASSXC)
+        assert str(e.value) == error
+    else:
+        install.uninstall(db, KEEPASSXC)
+    assert ("org.a.B" not in fp.apps[system]) is goes and "org.a.B" in fp.apps[not system]
+    assert (db.one("SELECT 1 FROM installs WHERE url=?", (KEEPASSXC,)) is None) is goes
+    assert fp.ran("uninstall") == [["uninstall", f"--{installation}", "--noninteractive", "-y", "org.a.B"]]
+    assert helper.calls == ([("org.freedesktop.Flatpak.SystemHelper", "/org/freedesktop/Flatpak/SystemHelper", "org.freedesktop.Flatpak.SystemHelper",
+                              "Uninstall", "uss", [0, "app/org.a.B/x86_64/stable", ""])] if asked else [])
+    for *to, sig, args in helper.calls:                  # and the call is one the bus can carry
+        raw = dbus.marshal_message(dbus.CALL, 1, dict(zip(("destination", "path", "interface", "member"), to)), sig, args, dbus.ALLOW_INTERACTIVE)
+        assert dbus.unmarshal_message(raw)[0]["args"] == args
+    said = " ".join(reqdocs.item("R16.4.3").split())
+    assert "AppKata asks flatpak's system helper to uninstall it" in said and "dismissing it leaves the app installed" in said
 
 
 @pytest.mark.skipif(not os.path.exists(dbus.SYSTEM_BUS), reason="no system bus")

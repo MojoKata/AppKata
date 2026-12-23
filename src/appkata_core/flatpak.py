@@ -4,13 +4,14 @@ command goes through `run`, so tests can replace it."""
 from __future__ import annotations
 
 import configparser
+import logging
 import os
 import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
 
-from . import applog
+from . import applog, dbus
 
 FLATHUB = "flathub"
 FLATHUB_REPO = "https://dl.flathub.org/repo/flathub.flatpakrepo"
@@ -284,10 +285,52 @@ def install(app_id: str, remote: str = FLATHUB, progress=None, cancel=None) -> I
                      i.get("branch", "stable"))
 
 
+# flatpak's own service for changing the system's installation as a user. polkit decides who may,
+# and asks for the administrator password through the desktop's agent unless the call's flags
+# forbid asking: for Uninstall that flag is 4, which is what `flatpak uninstall` sends when given
+# `--noninteractive` or `-y`.
+SYSTEM_HELPER = "org.freedesktop.Flatpak.SystemHelper"
+HELPER_PATH = "/org/freedesktop/Flatpak/SystemHelper"
+HELPER_MAY_ASK = 0                # Uninstall's flags: none of keep-ref (1), force-remove (2), no-interaction (4)
+PASSWORD_WAIT = 3600              # seconds the helper's answer is waited for: the user is typing a password
+_NO_HELPER = tuple("org.freedesktop.DBus.Error." + e for e in ("ServiceUnknown", "NameHasNoOwner", "Spawn.", "AuthFailed", "Disconnected"))
+
+
+def _helper_uninstall(app_id: str, ref: str) -> bool:
+    """Have flatpak's system helper uninstall `ref` from the system's installation, free to ask for
+    the administrator password. False when there is no helper to ask (no system bus, or none on
+    it); raises FlatpakError with the helper's own words when it refuses (the prompt was
+    dismissed, or no agent could show one)."""
+    logging.getLogger("appkata.cmd").info("asking flatpak's system helper to uninstall %s", ref)
+    try:
+        with dbus.Connection() as bus:
+            bus.call(SYSTEM_HELPER, HELPER_PATH, SYSTEM_HELPER, "Uninstall", "uss", [HELPER_MAY_ASK, ref, ""],
+                     interactive=True, timeout=PASSWORD_WAIT)
+    except OSError:
+        return False
+    except dbus.DBusError as e:
+        if e.name.startswith(_NO_HELPER):
+            return False
+        if not e.name.endswith(".NotInstalled"):
+            raise FlatpakError(f"couldn't uninstall {app_id}: {str(e).removeprefix(e.name + ': ')}") from None
+    return True
+
+
 def uninstall(app_id: str, system: bool = False) -> None:
-    """The app's data in ~/.var/app is kept (R16.4.3)."""
+    """The app's data in ~/.var/app is kept (R16.4.3).
+
+    A copy installed for all users that the command can't uninstall is then uninstalled by
+    flatpak's system helper, asked directly so that it may ask for the administrator password
+    (R16.4.2). Told `--noninteractive` or `-y`, flatpak forbids its helper to ask, and told
+    neither it wants a terminal to confirm on: so for a user polkit doesn't let through
+    unasked, anyone outside the administrators' group, the command failed at once, "Flatpak
+    system operation Uninstall not allowed for user", and no prompt was ever shown (CR1.6-29).
+    With no helper to ask, the command's own error stands."""
     p = run(["uninstall", _scope(system), "--noninteractive", "-y", app_id])
-    if p.returncode and "not installed" not in (p.stderr or "").lower():
+    if not p.returncode or "not installed" in (p.stderr or "").lower():
+        return
+    ref = info(app_id, True).get("ref", "") if system else ""
+    if not (ref and _helper_uninstall(app_id, ref)):
         raise _err(p, f"couldn't uninstall {app_id}")
 
 

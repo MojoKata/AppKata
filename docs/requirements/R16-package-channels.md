@@ -185,8 +185,12 @@ foreign.
 R16.4.3. **Uninstalling** (R4.7):
 
 - **Flatpak:** `flatpak uninstall --user --noninteractive <app ID>`, with `--system` in place of
-  `--user` for one installed for all users (R16.4.2). The app's data in `~/.var/app/<app ID>` is
-  kept, like other user data.
+  `--user` for one installed for all users (R16.4.2). Told not to ask, flatpak doesn't ask for the
+  administrator password either: for a user who may not remove such a copy without it, the command
+  fails at once. When it fails for a copy installed for all users, AppKata asks flatpak's system
+  helper to uninstall it (`Uninstall` of `org.freedesktop.Flatpak.SystemHelper`, on the system
+  bus), which may ask: the desktop shows its password prompt, and dismissing it leaves the app
+  installed. The app's data in `~/.var/app/<app ID>` is kept, like other user data.
 - **Package:** a dry run first. When it would remove anything but the package itself, the
   confirmation lists what else goes and the user must confirm; the refusals of R16.3.5 apply. This
   applies to `.deb` and `.rpm` files installed from releases (R4.3.3) too. Packages left unneeded are
