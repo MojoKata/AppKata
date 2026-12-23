@@ -576,9 +576,10 @@ def installer_road(windows_road, monkeypatch):
     """The installers' road on any OS: no signature, no Uninstall entries, and Windows' own start of a
     program replaced by `started`, the calls, each answered with `road["code"]` or, for the script
     that runs with administrator rights, by what that script would find: the file's own SHA-256
-    compared with the one it was given, or that it couldn't open it."""
+    compared with the one it was given, or that it couldn't open it. An `.msi` it starts leaves
+    `road["log"]` as its log where the script was told to hand one back."""
     import hashlib
-    road = {"started": [], "code": 0, "swap": None}
+    road = {"started": [], "code": 0, "swap": None, "log": None}
 
     def shell_execute(program, args="", elevate=False, wait=True, cwd="", show=1, timeout=3600):
         road["started"].append({"program": program, "args": args, "elevate": elevate, "show": show})
@@ -589,9 +590,14 @@ def installer_road(windows_road, monkeypatch):
             road["swap"](v["src"])
         try:
             with open(v["src"], "rb") as f:
-                return road["code"] if hashlib.sha256(f.read()).hexdigest() == v["want"] else w.CHANGED
+                if hashlib.sha256(f.read()).hexdigest() != v["want"]:
+                    return w.CHANGED
         except OSError:
             return w.NOT_STARTED                                  # what it can't open as a file, it makes no copy of
+        if v["msi"] and v.get("logto") and road["log"] is not None and not os.path.lexists(v["logto"]):
+            with open(v["logto"], "w", encoding="utf-16") as f:  # msiexec's log (`log`), handed back only where nothing is at its name
+                f.write(road["log"])
+        return road["code"]
     monkeypatch.setattr(w, "shell_execute", shell_execute)
     monkeypatch.setattr(w, "authenticode", lambda path: ("NotSigned", ""))
     monkeypatch.setattr(w, "uninstall_entries", lambda: {})
@@ -603,7 +609,7 @@ ODD = "Demo's $(tool) `setup` ‘1.0’"            # a name PowerShell would re
 
 
 @pytest.mark.parametrize("kind, exe_kind, args", [
-    ("msi", "", '/qn /norestart /l*v "{log}" ALLUSERS=1'),
+    ("msi", "", "/qn /norestart ALLUSERS=1"),
     ("exe", "inno", "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS"),
     ("exe", "electron", "/S /allusers"),
 ])
@@ -625,7 +631,8 @@ def test_an_installer_for_everyone_is_started_by_the_script_that_copies_and_chec
     v = _elevated_values(started["args"])
     folder = os.path.join(install.downloads_dir(), rec["id"])
     assert v["src"] == os.path.join(folder, name) and v["name"] == name and v["want"] == hashlib.sha256(data).hexdigest()
-    assert v["argl"] == args.format(log=os.path.join(folder, "msi.log")) and v["msi"] is (kind == "msi")
+    assert v["argl"] == args and v["msi"] is (kind == "msi")
+    assert v["logto"] == (os.path.join(folder, "msi.log") if kind == "msi" else "")     # where its log is handed back (#741), no word to msiexec
     assert not any(odd in v["script"] for odd in ("Demo", "$(tool)", "‘", folder))         # its values are base64, not pasted text
     assert rec["sha256"] == {"1.0": v["want"]} and rec["installer"] == (exe_kind or "msi")
 
@@ -1211,3 +1218,85 @@ def test_the_all_users_shortcut_is_made_by_the_step_with_administrator_rights_fr
         assert d["d"] == description[:250] and d["i"].lower() == (program + ",0").lower()
     w.remove_shortcut(lnk, elevate=True)
     assert os.listdir(menu) == []
+
+
+# How it slipped past (CR1, #741; found by reading, beside #327): the tests of the script that runs
+# with administrator rights ask which file it starts and never what that file is told to write.
+# msiexec was told, with those rights, to write its log in the downloads folder, at a path any
+# program of the user's can put something at first. The class is a path of the user's that a
+# program with administrator rights writes at: the arguments handed over name none, the log is
+# written in the administrators' folder, and its copy is made only where nothing is.
+@pytest.mark.parametrize("there", ["nothing", "an earlier run's log", "a folder"])
+def test_an_msi_for_everyone_logs_in_the_administrators_folder_and_its_log_is_handed_back(installer_road, env, server, tmp_path, monkeypatch, caplog,
+                                                                                         there):
+    import logging
+    import re
+    import reqdocs
+    from appkata_core import install
+    caplog.set_level(logging.WARNING, logger="appkata.install")
+    root, base = server
+    (root / "setup.msi").write_bytes(b"MZ, an installer as its release published it")
+    a = Asset("setup.msi", f"{base}/setup.msi", 44)
+    folder = os.path.join(install.downloads_dir(), "demo-tool")
+    log = os.path.join(folder, "msi.log")
+    os.makedirs(folder)
+    if there == "an earlier run's log":
+        with open(log, "w", encoding="utf-16") as f:
+            f.write("MSI (c): an earlier run\n")
+    elif there == "a folder":
+        os.mkdir(log)
+    installer_road.update(code=1603, log="MSI (c): this run\n" * 50 + "MainEngineThread is returning 1603\n")
+    with pytest.raises(install.InstallError, match="^the installer exited with code 1603$"):
+        install.install(env, {**APP, "installVersion": "1.0"}, a, "msi", [a],
+                        portable=install.Portable(folder_everyone=str(tmp_path / "Programs"), scope="everyone"))
+    (started,) = installer_road["started"]
+    v = _elevated_values(started["args"])
+    assert v["src"] == os.path.join(folder, "setup.msi") and v["argl"] == "/qn /norestart ALLUSERS=1" and v["logto"] == log
+    if there == "a folder":                                     # nothing is replaced: the install says what it has to, without the log
+        assert "msiexec log (end)" not in caplog.text and f"couldn't remove an earlier msiexec log {log}: " in caplog.text and os.path.isdir(log)
+    else:
+        assert "msiexec log (end):\n" in caplog.text and "MainEngineThread is returning 1603" in caplog.text
+        assert caplog.text.count("this run") == 39 and "an earlier run" not in caplog.text
+
+    # the script: msiexec's log is in the folder only administrators can change, and after the installer is
+    # done its copy is made by one open that makes a new file (1: CREATE_NEW) and follows no link (0x00200000)
+    script = w.elevated_script("C:\\d\\setup.msi", "ab" * 32, 44, "/qn /norestart ALLUSERS=1", True, log)
+    steps = [script.index(step) for step in ("::CreateDirectory($dir, $only)", "if ($msi -and $logto) {", "$mlog = [IO.Path]::Combine($dir, 'msi.log')",
+                                             "$argl = '/l*v \"' + $mlog + '\" ' + $argl", "$start.Arguments = '/i \"' + $copy + '\" ' + $argl",
+                                             "[Diagnostics.Process]::Start($start)", "$code = $p.ExitCode", "if ($mlog) {", "[IO.File]::OpenRead($mlog)",
+                                             "$k::CreateFileW($logto, 0x40000000, 0, [IntPtr]::Zero, 1, 0x00200000, [IntPtr]::Zero)",
+                                             "if (-not $to.IsInvalid) {", "$in.CopyTo($out)", "[IO.Directory]::Delete($dir, $true)")]
+    assert steps == sorted(steps)
+    said = re.sub(r"\s+", " ", reqdocs.item("R15.7.5"))
+    assert ("An `.msi` writes its log in that folder, never at a path the user's other programs can change. Afterwards the script leaves a copy "
+            "of the log beside the download, only as a new file: where something is at the log's name already, a link among them, there is no copy") in said
+    assert script.count("$logto") == 3 and script.count("$src") == 2 and "msi.log" not in script.replace("$dir, 'msi.log'", "")
+    assert _elevated_values("-EncodedCommand " + _encoded(script))["logto"] == log
+    assert _elevated_values("-EncodedCommand " + _encoded(w.elevated_script("C:\\d\\setup.exe", "ab" * 32, 44, "/S", False)))["logto"] == ""
+    if os.name != "nt":
+        return
+    # Windows itself (the test VM's session has administrator rights): msiexec, for a file that is no package
+    import hashlib
+    monkeypatch.setattr(w, "shell_execute", SHELL_EXECUTE)
+    setup, mine, theirs = tmp_path / "no package.msi", tmp_path / "mine" / "msi.log", tmp_path / "theirs.txt"
+    setup.write_bytes(b"not a package")
+    mine.parent.mkdir()
+    sha = hashlib.sha256(setup.read_bytes()).hexdigest()
+
+    def run():
+        return w.run_elevated(str(setup), sha, w.msi_arguments("everyone"), msi=True, log_file=str(mine))
+    code = run()
+    assert w.exit_meaning(code) == "failed" and code not in (w.CHANGED, w.NOT_STARTED, 1)
+    assert "Verbose logging started" in mine.read_text(encoding="utf-16", errors="replace")
+    theirs.write_text("theirs")                                 # a link at the log's name isn't followed, a file there isn't replaced
+    os.remove(mine)
+    os.symlink(theirs, mine)
+    assert run() == code and theirs.read_text() == "theirs" and os.path.islink(mine)
+    os.remove(mine)
+    mine.write_text("mine")
+    assert run() == code and mine.read_text() == "mine"
+
+
+def _encoded(script: str) -> str:
+    import base64
+    return base64.b64encode(script.encode("utf-16-le")).decode("ascii")

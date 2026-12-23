@@ -1258,7 +1258,14 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
     before = windows.uninstall_entries()
     try:
         if elevate:
-            code = windows.run_elevated(file, sha256, windows.msi_arguments(scope, msi_log) if kind == "msi" else args, msi=kind == "msi")
+            # an .msi's log is written where only administrators can, and handed back at msi_log where nothing is:
+            # so not an earlier run's (CR1, #741)
+            if msi_log and os.path.lexists(msi_log):
+                try:
+                    os.remove(msi_log)
+                except OSError as e:
+                    log.warning("couldn't remove an earlier msiexec log %s: %s", msi_log, e)
+            code = windows.run_elevated(file, sha256, windows.msi_arguments(scope) if kind == "msi" else args, msi=kind == "msi", log_file=msi_log)
         else:
             code = windows.shell_execute(prog, args, cwd=os.path.dirname(file))
     except (OSError, TimeoutError) as e:
@@ -1270,9 +1277,12 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
     if meaning == "busy":
         raise InstallError("another installation is running. Try again when it's finished")
     if meaning == "failed":
-        if msi_log and os.path.exists(msi_log):
-            with open(msi_log, encoding="utf-16", errors="replace") as f:
-                log.warning("msiexec log (end):\n%s", "".join(f.readlines()[-40:]))
+        try:                # a log that isn't there, or can't be read (a folder at its name), takes nothing from the error
+            if msi_log and os.path.isfile(msi_log):
+                with open(msi_log, encoding="utf-16", errors="replace") as f:
+                    log.warning("msiexec log (end):\n%s", "".join(f.readlines()[-40:]))
+        except OSError as e:
+            log.warning("couldn't read msiexec's log %s: %s", msi_log, e)
         raise InstallError(f"the installer exited with code {code}")
     entry = windows.changed_entry(before, windows.uninstall_entries(), [app["name"], app.get("repo", "").rsplit("/", 1)[-1]])
     entry = entry or prev.get("entry")

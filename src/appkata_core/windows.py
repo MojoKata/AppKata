@@ -330,11 +330,18 @@ def shell_execute(program: str, args: str = "", elevate: bool = False, wait: boo
 # disk (no pipe, no device), only of the length AppKata checked, and copying no more than that
 # length and one byte, by which a longer file would fail the comparison. `[IO.File]::Copy` followed
 # a link and copied whatever it reached, however long.
+#
+# What the installer is told to write is held to the same: msiexec's log goes in the administrators'
+# folder, and never at a path of the user's, where msiexec would open, with administrator rights,
+# whatever a program of the user's had put there first (CR1, #741). When the installer is done the
+# script hands a copy back, beside the download, by one open that only ever makes a new file and
+# follows no link at that name; where something is at the name already there is no copy.
 CHANGED = 0x4B410001            # its exit code when the copy isn't the file AppKata checked
 NOT_STARTED = 0x4B410002        # ...and when it couldn't make the copy or start it
 _ELEVATED = r"""$ErrorActionPreference = 'Stop'
 function V([string]$b) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) }
 $src = V '@SRC@'; $want = V '@SHA@'; $name = V '@NAME@'; $argl = V '@ARGS@'; $msi = @MSI@; $len = [long]@LEN@
+$logto = V '@LOG@'
 $code = @NOT_STARTED@
 try {
     $k = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly([Reflection.AssemblyName]::new('AppKataOpen'), [Reflection.Emit.AssemblyBuilderAccess]::Run).DefineDynamicModule('AppKataOpen').DefineType('AppKataOpen', [Reflection.TypeAttributes]'Public, Class')
@@ -379,6 +386,11 @@ try {
         if ($got -ne $want) { $code = @CHANGED@ }
         else {
             $start = [Diagnostics.ProcessStartInfo]::new()
+            $mlog = ''
+            if ($msi -and $logto) {
+                $mlog = [IO.Path]::Combine($dir, 'msi.log')
+                $argl = '/l*v "' + $mlog + '" ' + $argl
+            }
             if ($msi) {
                 $start.FileName = [IO.Path]::Combine([Environment]::SystemDirectory, 'msiexec.exe')
                 $start.Arguments = '/i "' + $copy + '" ' + $argl
@@ -390,6 +402,18 @@ try {
             $p = [Diagnostics.Process]::Start($start)
             $p.WaitForExit()
             $code = $p.ExitCode
+            if ($mlog) {
+                try {
+                    $in = [IO.File]::OpenRead($mlog)
+                    try {
+                        $to = $k::CreateFileW($logto, 0x40000000, 0, [IntPtr]::Zero, 1, 0x00200000, [IntPtr]::Zero)
+                        if (-not $to.IsInvalid) {
+                            $out = [IO.FileStream]::new($to, [IO.FileAccess]::Write)
+                            try { $in.CopyTo($out) } finally { $out.Dispose() }
+                        }
+                    } finally { $in.Dispose() }
+                } catch { }
+            }
         }
     } finally {
         try { [IO.Directory]::Delete($dir, $true) } catch { }
@@ -408,11 +432,12 @@ def _b64(text: str) -> str:
     return base64.b64encode(text.encode("utf-8")).decode("ascii")
 
 
-def elevated_script(file: str, sha256: str, length: int, args: str, msi: bool) -> str:
+def elevated_script(file: str, sha256: str, length: int, args: str, msi: bool, log_file: str = "") -> str:
     """The script run_elevated() runs with administrator rights, for this file: its SHA-256 and
-    its length are the ones AppKata checked."""
+    its length are the ones AppKata checked. `log_file` is where an `.msi`'s log is handed back."""
     values = {"SRC": _b64(os.path.abspath(file)), "SHA": _b64(sha256.lower()), "LEN": str(int(length)), "NAME": _b64(os.path.basename(file)),
-              "ARGS": _b64(args), "MSI": "$true" if msi else "$false", "CHANGED": str(CHANGED), "NOT_STARTED": str(NOT_STARTED)}
+              "ARGS": _b64(args), "MSI": "$true" if msi else "$false", "LOG": _b64(os.path.abspath(log_file) if log_file else ""),
+              "CHANGED": str(CHANGED), "NOT_STARTED": str(NOT_STARTED)}
     return re.sub(r"@([A-Z_]+)@", lambda m: values[m.group(1)], _ELEVATED)
 
 
@@ -458,12 +483,16 @@ def system_folder() -> str:
     return buf.value
 
 
-def run_elevated(file: str, sha256: str, args: str = "", msi: bool = False, timeout: float = 3600) -> int:
+def run_elevated(file: str, sha256: str, args: str = "", msi: bool = False, timeout: float = 3600, log_file: str = "") -> int:
     """Run a downloaded installer with administrator rights (R15.7.5): Windows asks (UAC) for a
     script that copies the file to a folder only administrators can change, checks that the copy
     is the file AppKata checked (`sha256`), and runs the copy, an `.msi` through msiexec. Returns
     the installer's exit code, 1223 when the prompt was declined, CHANGED when the file is no
     longer the one that was checked, NOT_STARTED when the copy couldn't be made or started.
+
+    `args` names no file for the installer to write. An `.msi`'s log is asked for with `log_file`:
+    msiexec writes it in the administrators' folder, and the script leaves a copy at `log_file`
+    when nothing is at that name (the caller removes what an earlier run left).
 
     The script is given the length of the checked bytes too, and copies no more: the file is read
     here once more for it, and one that already isn't the checked file is refused before Windows asks."""
@@ -473,7 +502,7 @@ def run_elevated(file: str, sha256: str, args: str = "", msi: bool = False, time
         return NOT_STARTED
     if length is None:
         return CHANGED
-    return run_script_elevated(elevated_script(file, sha256, length, args, msi), timeout)
+    return run_script_elevated(elevated_script(file, sha256, length, args, msi, log_file), timeout)
 
 
 def run_hidden(cmd: list[str], **kw) -> subprocess.CompletedProcess:

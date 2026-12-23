@@ -147,7 +147,11 @@ folder Windows itself names, never in a folder the environment names. The script
    "Windows couldn't make the administrators' copy of the installer or start it; nothing was
    installed".
 3. Starts the copy through the shell (R15.2), an `.msi` with Windows' own `msiexec`, waits, and
-   hands back its exit code (R15.7.3). Then it removes the folder.
+   hands back its exit code (R15.7.3). An `.msi` writes its log in that folder, never at a path
+   the user's other programs can change. Afterwards the script leaves a copy of the log beside
+   the download, only as a new file: where something is at the log's name already, a link among
+   them, there is no copy, and the error of R15.7.3 comes without the installer's output. The
+   folders above the log's name are as the download's (step 1). Then it removes the folder.
 
 An installer that AppKata starts without administrator rights and that asks Windows for them
 itself (R15.2; "The installer decides" in R15.7.2) is started from the downloads folder: the UAC
