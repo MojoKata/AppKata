@@ -1161,6 +1161,106 @@ def test_every_card_of_a_linux_plan_installs_its_own_file(be, handed):
         assert file_chosen({a["url"]: a for a in be._apps}) == card["name"] and be.planFor(URL)["chosen"] == i
 
 
+# ---------------------------------------------------------------- a close call asks (R4.9.1 to R4.9.3; PR #781's review, P1-2, P2-2 and P2-3)
+# The owner's decision of 2026-12-23: a name ranks a release's file and doesn't decide. Where the
+# file an install would take has others of its kind that rank the same, the shorter name was
+# installed with nothing asked and the other file had no card. tests/test_core.py holds which files
+# are close and which file each card and each update takes; these take such a release through the
+# application: the first Install, the dialog's answer, the catalog, the dialog again, the update.
+# How it slipped past: no release in a test of a plan had two files of one kind that rank the same.
+QT6 = "demo-1.0-x86_64-qt6.AppImage"            # ranks the same as APPIMAGE: nothing reads `qt6`
+
+
+@linux_files
+@pytest.mark.parametrize("picked", [0, 1], ids=["the-shorter-name", "the-other-file"])
+def test_a_first_install_between_two_files_that_rank_the_same_asks_and_keeps_to_the_one_picked(be, handed, picked):
+    files = (APPIMAGE, QT6, TARBALL)
+    source(be, release("1.0", *files))
+    plans, toasts = [], []
+    be.installPlan.connect(lambda plan: plans.append(dict(plan)))
+    be.toast.connect(lambda kind, text: toasts.append(text))
+    plan = be._plan(URL, "1.0")
+    assert [(c["name"], c["close"]) for c in plan["cards"]] == [(APPIMAGE, True), (QT6, True), (TARBALL, False)]
+    assert plan["ask"] and plan["reasons"] == ["close"] and plan["chosen"] == 0
+    assert not any(c.get("recommended") for c in plan["cards"])
+    handed.ends = True
+    be.install(URL)                                     # the first Install: the dialog, and nothing installed meanwhile
+    assert wait(lambda: plans), "an install between two files that rank the same showed no dialog"
+    assert not wait(lambda: handed, 0.3) and [c["name"] for c in plans[0]["cards"]] == list(files)
+    card = plan["cards"][picked]
+    be.installWith(URL, {"kind": card["kind"], "label": card["label"], "category": card["category"], "file": card["name"],
+                         "exeKind": "", "appMenu": True, "commandLink": True, "stableName": True, "autoUpdate": False, "install": True})
+    assert wait(lambda: handed and toasts and not be.busy), "the install never got to its file"
+    assert handed == [(card["name"], "appimage", "")] and toasts == ["Demo 1.0 installed."]
+    assert be._install_settings(URL)["file"] == card["name"]                        # R4.9.3: saved with the app
+    for apps in ({a["url"]: a for a in be._apps}, next_start(be)):                  # the catalog's file, at the next start too
+        assert file_chosen(apps) == card["name"]
+    for again in (be._plan(URL, "1.0"), be.planFor(URL)):                           # Install options… opens on that card
+        assert again["chosen"] == picked and again["cards"][picked]["name"] == card["name"]
+    # the next release, its files in another order: the file most like the one picked, with no dialog
+    synced(be.db, release("1.1", *(n.replace("1.0", "1.1") for n in reversed(files))), release("1.0", *files))
+    be.reload()
+    later = card["name"].replace("1.0", "1.1")
+    assert file_chosen({a["url"]: a for a in be._apps}) == later
+    del handed[:]
+    be.install(URL)
+    assert wait(lambda: handed and len(toasts) == 2 and not be.busy)
+    assert handed == [(later, "appimage", "")] and len(plans) == 1 and be._install_settings(URL)["file"] == later
+    again = be.planFor(URL)
+    assert again["cards"][again["chosen"]]["name"] == later
+
+
+@linux_files
+def test_files_that_rank_the_same_and_arent_the_first_cards_ask_nothing(be, installs):
+    musl = "demo-1.0-linux-x86_64-musl.tar.gz"
+    source(be, release("1.0", APPIMAGE, TARBALL, musl))
+    plan = be._plan(URL, "1.0")                 # the AppImage is what an install takes, and nothing ranks the same as it
+    assert [(c["name"], c["close"]) for c in plan["cards"]] == [(APPIMAGE, False), (TARBALL, False)]
+    assert not plan["ask"] and plan["reasons"] == [] and plan["chosen"] == 0
+    be.install(URL)
+    assert wait(lambda: installs)
+    assert installs == [(True, (URL, "", plan["candidates"][0]))]
+    filtered(be, "tar")                         # with a filter that leaves the two tarballs, the call is close
+    plan = be._plan(URL, "1.0")
+    assert [(c["name"], c["close"]) for c in plan["cards"]] == [(TARBALL, True), (musl, True)] and plan["reasons"] == ["close"]
+    filtered(be, "musl")                        # and a filter of your own that leaves one made the call: one card, nothing to ask
+    plan = be._plan(URL, "1.0")
+    assert [(c["name"], c["close"]) for c in plan["cards"]] == [(musl, False)] and not plan["ask"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="package channels are Linux's (R16)")
+def test_no_card_of_a_close_call_is_recommended(be, a_flatpak_link):
+    """R4.9.2: the first card is Recommended (with a channel beside it, R16.3.2), unless it is one
+    of the files that rank the same: nothing says which of those it should be."""
+    def cards(*files):
+        synced(be.db, release("1.0", *files))
+        be.db.x("INSERT OR REPLACE INTO sources(url, settings, added_at) VALUES(?,?,?)", (URL, json.dumps({"flatpak": "org.example.Demo"}), now()))
+        be.reload()
+        plan = be._plan(URL, "1.0")
+        return [(c.get("name") or c["channel"], bool(c.get("close")), c["recommended"]) for c in plan["cards"]], plan["reasons"], plan["chosen"]
+    assert cards(APPIMAGE, TARBALL) == ([(APPIMAGE, False, True), (TARBALL, False, False), ("flatpak", False, False)], ["channels"], 0)
+    assert cards(APPIMAGE, QT6, TARBALL) == ([(APPIMAGE, True, False), (QT6, True, False), (TARBALL, False, False), ("flatpak", False, False)],
+                                             ["channels", "close"], 0)
+
+
+@linux_files
+def test_the_findings_archives_on_windows_each_have_a_card_and_the_plan_asks(be, windows):
+    """P1-2's and P2-2's archives beside the app's own zip, where the names' lengths chose."""
+    for own, side in (("MyApp-1.0-win-x64.zip", "MyApp-1.0-win-x64-DebugSymbols.zip"), ("tool-1.0-win64.zip", "symbols-win64.zip")):
+        synced(be.db, release("1.0", own, side))
+        be.db.x("INSERT OR IGNORE INTO sources(url, settings, added_at) VALUES(?,?,?)", (URL, "{}", now()))
+        be.reload()
+        plan = be._plan(URL, "1.0")
+        assert sorted((c["name"], c["kind"], c["close"]) for c in plan["cards"]) == sorted([(own, "zip", True), (side, "zip", True)])
+        assert plan["ask"] and plan["reasons"] == ["close"]
+    # beside an installer the dialog asked already, for the two kinds (R4.2.1): as it was
+    synced(be.db, release("1.0", "MyApp-1.0-win-x64-setup.exe", "MyApp-1.0-win-x64-DebugSymbols.zip"))
+    be.reload()
+    plan = be._plan(URL, "1.0")
+    assert [(c["name"], c["close"]) for c in plan["cards"]] == [("MyApp-1.0-win-x64-DebugSymbols.zip", False), ("MyApp-1.0-win-x64-setup.exe", False)]
+    assert plan["ask"] and plan["reasons"] == ["both"]
+
+
 # ---------------------------------------------------------------- a Source that is to be asked again later (R2.10; CR1, #277)
 def a_forge_that_says_come_back(status, headers, asked):
     """Http's opener for hosts whose every answer is this failing status with these headers."""

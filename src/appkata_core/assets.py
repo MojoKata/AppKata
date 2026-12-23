@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import difflib
 import functools
 import re
 import shutil
@@ -261,6 +262,7 @@ class Choice:
     asset: Asset | None
     kind: str            # "appimage" | "flatpak" | "deb" | "rpm" | "tarball" | "zip" | "dmg" | "pkg" | "msi" | "exe" | "msix"
     reason: str = ""
+    close: bool = False  # one of several files of its card that rank the same (R4.9.1): a close call, which is the user's
 
 
 def kind_of(name: str) -> str:
@@ -412,7 +414,7 @@ def best(cands: list, why: str = "", prefer: str = "", picked: str = "") -> Choi
     installer .exe, two cards of one kind, the kind is the first: picking the installer's card
     downloaded the portable file (CR1 #792)."""
     if picked:
-        cands = [c for c in cands if c[2].name == picked] or [c for c in cands if same_card(picked, c[2].name)] or cands
+        cands = [c for c in cands if c[2].name == picked] or _of_card(cands, picked) or cands
     elif prefer and cands:
         cands = [c for c in cands if c[3] == prefer or category(c[3], exe_type(c[2].name)) == prefer] or cands
     if not cands:
@@ -421,21 +423,50 @@ def best(cands: list, why: str = "", prefer: str = "", picked: str = "") -> Choi
     return Choice(a, k)
 
 
+def _of_card(cands: list, picked: str) -> list:
+    """The files, of those :func:`offered`, of the card the picked file is on (:func:`same_card`),
+    the one to take first: the best of them, and where several rank the same (:func:`of_each_kind`),
+    the one of those whose name is most like the picked file's. A release's `Tool-2.0-win64.zip`
+    and `Tool-2.0-win64-legacy.zip` rank the same, and the answer that picked `Tool-1.0-win64-legacy.zip`
+    is kept at the update (R4.9.3): by the rank alone the update took the shorter name, the other file."""
+    same = [c for c in cands if same_card(picked, c[2].name)]
+    tied = [c for c in same if c[0] == same[0][0]]
+    if len(tied) > 1:
+        # max() gives the first of those that are as much like it, which is the first by rank
+        like = max(tied, key=lambda c: difflib.SequenceMatcher(None, picked.lower(), c[2].name.lower(), autojunk=False).ratio())
+        same = [like] + [c for c in same if c is not like]
+    return same
+
+
 def of_each_kind(cands: list) -> list[Choice]:
-    """The best file of each installable kind, of those :func:`offered`, in order of preference:
-    what the install dialog shows a card for (R4.9.2)."""
+    """What the install dialog shows a card for (R4.9.2), of the files :func:`offered`, in order of
+    preference: the best file of each installable kind, and right after the first of them every
+    other file of its kind that ranks the same as it, each of those marked `close`.
+
+    A file's name ranks it (R4.2) and doesn't settle what it is. Two files of one kind with the same
+    score differ by words nothing reads (`Tool-1.0-x64.zip` and `Tool-1.0-x64-PDBs.zip`, an
+    Ubuntu 24.04 and an Ubuntu 26.04 `.deb`, `symbols-win64.zip` and `tool-1.0-win64.zip`), and
+    only the length of their names chose between them: the shorter was the download, with nothing
+    asked, and the other had no card. Such a call is the user's (the owner's decision of
+    2026-12-23, on PR #781's P1-2, P2-2 and P2-3): each of them has a card, and the plan asks
+    (R4.9.1). Only the first card's, the file an install takes when nothing is asked: a later
+    kind's has its one card, as before."""
     seen, out = set(), []
-    for _, _, a, k in cands:
+    for score, _, a, k in cands:
         key = order_key(k, a.name)
         if key not in seen:
             seen.add(key)
             out.append(Choice(a, k))
+        elif len(seen) == 1 and score == cands[0][0]:       # the first kind's files come first in the order, the best of them first
+            out[0].close = True
+            out.append(Choice(a, k, close=True))
     return out
 
 
 def candidates(assets: list[Asset], os_name: str, arch: str, family: str = "", override: str = "",
                invert: bool = False) -> list[Choice]:
-    """The best file of each installable kind for this computer, in order of preference."""
+    """The best file of each installable kind for this computer, in order of preference, with the
+    files that rank the same as the first (:func:`of_each_kind`)."""
     return of_each_kind(offered(assets, os_name, arch, family, override, invert)[0])
 
 

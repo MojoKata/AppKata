@@ -951,6 +951,85 @@ def test_the_card_of_a_flatpak_bundle_says_it_is_a_per_user_package_installed_fo
     assert [(c["kind"], c["category"]) for c in sent] == [("flatpak", "peruser")]
 
 
+# ---------------------------------------------------------------- a close call (R4.9.1, R4.9.2; PR #781's review, P1-2, P2-2 and P2-3)
+
+@pytest.mark.parametrize("files, os_name, heading", [
+    (["OBS-Studio-32.2.2-Windows-x64.zip", "OBS-Studio-32.2.2-Windows-x64-PDBs.zip"], "windows", "close"),
+    (["tool-1.0-win64.zip", "symbols-win64.zip"], "windows", "close"),
+    (["Demo-1.0-x86_64.AppImage", "Demo-1.0-x86_64-qt6.AppImage", "Demo-1.0-linux-x86_64.tar.gz"], "linux", "close"),
+    (["demo_1.0-ubuntu24.04_amd64.deb", "demo_1.0-ubuntu26.04_amd64.deb", "Demo-1.0-linux-x86_64.tar.gz"], "linux", "kinds"),
+], ids=["a zip and its PDBs", "P2-2's symbols", "two AppImages", "two packages beside a tarball"])
+def test_the_dialog_of_a_close_call_shows_a_card_for_each_file_and_installs_the_one_chosen(ui, be, monkeypatch, files, os_name, heading):
+    # The owner's decision of 2026-12-23: a name ranks a file and doesn't decide. Of two files of one
+    # kind that rank the same the shorter name was installed with nothing asked, and the other had no
+    # card. The plan asks, the dialog says why and shows both by their names, and Install takes the
+    # file of the card that is chosen. How it slipped past: no plan in a test had two such files.
+    from appkata_core import install, platform
+    from test_sandbox_backend import _plan_with
+    from test_sandbox_ui_surfaces import _items, _seen
+    monkeypatch.setattr(sb, "have_tools", lambda: True)
+    monkeypatch.setattr(sb, "support_status", lambda: {"status": "ok"})
+    monkeypatch.setattr(platform, "OS", os_name)
+    monkeypatch.setattr(platform, "arch", lambda: "x86_64")
+    monkeypatch.setattr(platform, "linux_family", lambda: "debian")
+    monkeypatch.setattr(install, "head_bytes", lambda url: b"MZ")
+    plan = _plan_with(be, monkeypatch, files)
+    close = [c["name"] for c in plan["cards"] if c["close"]]
+    assert len(close) == 2 and set(close) <= set(files) and plan["ask"] and "close" in plan["reasons"] and plan["chosen"] == 0
+    sent = []
+    monkeypatch.setattr(be, "installWith", lambda *a: sent.append(_plain(a[1])))
+    dlg = _dialog(ui, "install")
+    _call(dlg, "openWith", plan, False)
+    seen = _seen(dlg)
+    says = (f"AppKata can't tell by their names which of this release's files for {plan['os']} is the one to install. "
+            "Choose one; AppKata keeps to it for updates.")
+    if heading == "close":
+        assert says in seen, seen
+    else:           # asked about R4.2.1's kinds too: that is what the dialog says, and the close files still have their cards
+        assert "This release can be installed three ways on Linux x86_64. Choose one; AppKata keeps to it for updates." in seen and says not in seen
+    shown = [_prop(a.parentItem(), "c")["name"] for a in _items(dlg) if a.objectName() == "cardArea"]
+    assert sorted(shown) == sorted(c["name"] for c in plan["cards"]) and all(name in seen for name in files)        # a card each, by its file's name
+    assert "Recommended" not in seen
+    r4 = open(os.path.join(os.path.dirname(HARNESS), "..", "..", "docs", "requirements", "R4-installing-updating-and-uninstalling.md"),
+              encoding="utf-8").read()
+    assert '"' + says.replace(plan["os"], "<OS> <arch>") + '"' in " ".join(r4[r4.index("R4.9.2. "):r4.index("R4.9.3. ")].split())
+    for i, name in enumerate(close):            # the first of them is the one chosen as the dialog opens; either is sent as its own file
+        dlg.setProperty("sel", plan["cards"].index(next(c for c in plan["cards"] if c["name"] == name)))
+        assert _prop(dlg, "cur")["name"] == name
+        _press(dlg, "save")
+        assert len(sent) == i + 1 and (sent[-1]["file"], sent[-1]["kind"]) == (name, plan["cards"][0]["kind"])
+        _call(dlg, "openWith", plan, False)
+    _call(dlg, "close")
+
+
+CANT_TELL_WHICH = "AppKata can't tell by their names which of this release's files for Linux x86_64 is the one to install. Choose one; AppKata keeps to it for updates."
+CANT_TELL_WHAT = "AppKata couldn't tell whether this download is a portable program or an installer."
+TWO_WAYS = "This release can be installed two ways on Linux x86_64. Choose one; AppKata keeps to it for updates."
+
+
+@pytest.mark.parametrize("reasons, says", [([], ""), (["exe"], CANT_TELL_WHAT), (["close"], CANT_TELL_WHICH), (["close", "exe"], CANT_TELL_WHICH),
+                                           (["both"], TWO_WAYS), (["both", "close"], TWO_WAYS), (["both", "exe", "close"], TWO_WAYS),
+                                           (["channels", "close"], "Demo can be installed two ways on Linux x86_64. Choose one; AppKata keeps to it for updates.")],
+                         ids=lambda v: "+".join(v) or "nothing to ask" if isinstance(v, list) else None)
+def test_the_install_dialog_says_why_it_asks_and_nothing_when_it_has_nothing_to_ask(ui, be, reasons, says):
+    # With no reason to ask, which is how Install options… opens for most apps, the dialog's first
+    # line was the unclassified .exe's: "AppKata couldn't tell whether this download is a portable
+    # program or an installer", of an AppImage. Found while a close call got its own line (R4.9.2).
+    # How it slipped past: no test read the line with nothing to ask.
+    from PySide6.QtCore import QObject
+    from test_sandbox_ui_surfaces import _seen
+    card = {"channel": "release", "category": "portable", "kind": "appimage", "label": "AppImage", "close": "close" in reasons}
+    plan = {**_plan(be), "reasons": reasons, "os": "Linux x86_64",
+            "cards": [{**card, "name": "Demo-1.0-x86_64.AppImage"}, {**card, "name": "Demo-1.0-x86_64-qt6.AppImage"}]}
+    dlg = _dialog(ui, "install")
+    for changing in (False, True):              # a first install's dialog, and Install options…
+        _call(dlg, "openWith", plan, changing)
+        why = dlg.findChild(QObject, "why")
+        assert (why.property("visible"), why.property("text")) == (bool(says), says)
+        assert [t for t in _seen(dlg) if t in (CANT_TELL_WHICH, CANT_TELL_WHAT, TWO_WAYS) or " ways on " in t] == [says] * bool(says)
+        _call(dlg, "close")
+
+
 def _plain(v):
     return v.toVariant() if hasattr(v, "toVariant") else v
 

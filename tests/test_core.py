@@ -573,14 +573,23 @@ def _with_filters(yours, recommended, os_name):
     return catalog.effective_source(ss, rec, by, os_name, "x86_64", False)
 
 
+# The same release with a second file beside each kind's that ranks the same as it. Those of the
+# first card's kind have cards of their own (R4.9.1), and what holds of a plan's cards holds of
+# them too (the close calls, below); a later kind's second file has none, and no card names it.
+WITH_CLOSE_FILES = ONE_RELEASE + ["Tool-1.0-x86_64-qt6.AppImage", "Tool-1.0-linux-x86_64-musl.tar.gz", "tool_1.0_amd64-noble.deb",
+                                  "tool-1.0-1.fc43.x86_64.rpm", "Tool-1.0-win64-PDBs.zip", "Tool-1.0-standalone.exe",
+                                  "Tool-Installer-1.0.exe", "Tool-1.0-x64-legacy.msi"]
+
+
+@pytest.mark.parametrize("names", [ONE_RELEASE, WITH_CLOSE_FILES], ids=["one file of each kind", "with close files"])
 @pytest.mark.parametrize("os_name,family", [("linux", "debian"), ("linux", "fedora"), ("linux", ""), ("windows", "")])
 @pytest.mark.parametrize("yours,recommended", [("", ""), (r"\.tar\.gz$", ""), (r"\.(deb|rpm|msi)$", ""), ("nomatch", ""), ("(", ""),
                                                ("sha256", ""), ("aarch64", ""), ("", r"\.tar\.gz$"), ("", r"\.(deb|rpm|msi)$"),
                                                ("", "nomatch"), ("", "("), ("portable|Setup", "nomatch"), ("nomatch", "portable")])
-def test_the_install_plans_files_and_the_installs_file_come_from_one_list(tools, os_name, family, yours, recommended):
+def test_the_install_plans_files_and_the_installs_file_come_from_one_list(tools, os_name, family, yours, recommended, names):
     from appkata_core import catalog
     tools("rpm", "dnf", "dpkg-deb", "apt-get")
-    eff, rel = _with_filters(yours, recommended, os_name), A(*ONE_RELEASE)
+    eff, rel = _with_filters(yours, recommended, os_name), A(*names)
     cards = catalog.candidates_with(eff, rel, os_name, "x86_64", family)
     name = lambda choice: choice.asset.name if choice.asset else None       # noqa: E731
     # the card the dialog preselects is the catalog's file, and no card when the catalog has no file
@@ -588,13 +597,14 @@ def test_the_install_plans_files_and_the_installs_file_come_from_one_list(tools,
     for card in cards:              # installing a card downloads that card's own file (CR1 #792), here and at each update
         assert name(catalog.choose_with(eff, rel, os_name, "x86_64", family, prefer=card.kind, picked=name(card))) == name(card)
         later = name(card).replace("1.0", "1.1")                # the same card of the next release, whose files have other names
-        assert name(catalog.choose_with(eff, A(*(n.replace("1.0", "1.1") for n in ONE_RELEASE)), os_name, "x86_64", family,
-                                        prefer=card.kind, picked=name(card))) == later
+        for order in (names, names[::-1]):                      # whatever order the forge gives that release's files in
+            assert name(catalog.choose_with(eff, A(*(n.replace("1.0", "1.1") for n in order)), os_name, "x86_64", family,
+                                            prefer=card.kind, picked=name(card))) == later
         first = next(c for c in cards if c.kind == card.kind)   # a kind alone, with no file named, is the first card of that kind
         assert name(catalog.choose_with(eff, rel, os_name, "x86_64", family, prefer=card.kind)) == name(first)
     for prefer in KINDS:            # and whatever is preferred or picked, the install takes a file the plan has a card for
         assert name(catalog.choose_with(eff, rel, os_name, "x86_64", family, prefer=prefer)) in ([name(c) for c in cards] or [None])
-        for picked in ONE_RELEASE + ["Tool-0.9-portable.exe", "Tool-0.9.pkg", "nothing"]:
+        for picked in ONE_RELEASE + [name(c) for c in cards] + ["Tool-0.9-portable.exe", "Tool-0.9.pkg", "nothing"]:
             assert name(catalog.choose_with(eff, rel, os_name, "x86_64", family, prefer=prefer, picked=picked)) in ([name(c) for c in cards] or [None])
     if yours and yours != "(":      # every card is a file your filter leaves
         assert all(re.search(yours, name(c)) for c in cards)
@@ -683,6 +693,157 @@ def test_r4_9_says_that_a_picked_card_installs_its_own_file_and_what_an_update_t
     assert "**Install** takes the file of the card that is chosen" in r4
     assert "a portable `.exe` and an installer `.exe` are two kinds" in r4
     assert "the file's name" in r4.split("R4.9.3.")[1].split("R4.9.4.")[0]
+
+
+# ---------------------------------------------------------------- a close call is the user's (R4.2, R4.9.1 to R4.9.3; PR #781's review, P1-2, P2-2 and P2-3)
+# The owner's decision of 2026-12-23 on the three: a name ranks a file and doesn't decide. No new
+# rule reads a run-together word (DebugSymbols) or an archive's first word (symbols-win64.zip):
+# R4.2 says what isn't read, and where files of one kind rank the same, each has a card and the
+# plan asks, where the shorter name was the download and the other had no card at all.
+# How it slipped past: every release in these tests had one file of a kind, or two that a rule
+# tells apart, so nothing showed that between two it ranks the same the choice was made by the
+# length of a name. The class: a call a rank can't make, made all the same. The first test holds
+# every such pair to a card each; the class test above (the plan's files and the install's) takes
+# a release with a close file beside every kind's through each card, each filter and the update.
+CLOSE_CALLS = [
+    # (the release's files, the platform, the family, the cards in order: (the file, whether it is close))
+    (["MyApp-1.0-win-x64.zip", "MyApp-1.0-win-x64-DebugSymbols.zip", "MyApp-1.0-win-x64-setup.exe"], "windows", "",     # P1-2's word
+     [("MyApp-1.0-win-x64.zip", True), ("MyApp-1.0-win-x64-DebugSymbols.zip", True), ("MyApp-1.0-win-x64-setup.exe", False)]),
+    (["symbols-win64.zip", "tool-1.0-win64.zip"], "windows", "", [("symbols-win64.zip", True), ("tool-1.0-win64.zip", True)]),   # P2-2's
+    (["checksums-1.0-windows.zip", "tool-1.0-windows.zip"], "windows", "", [("tool-1.0-windows.zip", True), ("checksums-1.0-windows.zip", True)]),
+    # three real releases of the demo catalog: OBS Studio 32.2.2's and KeePassXC 2.7.12's
+    (["OBS-Studio-32.2.2-Windows-x64.zip", "OBS-Studio-32.2.2-Windows-x64-PDBs.zip", "OBS-Studio-32.2.2-Windows-x64-Installer.exe"], "windows", "",
+     [("OBS-Studio-32.2.2-Windows-x64.zip", True), ("OBS-Studio-32.2.2-Windows-x64-PDBs.zip", True),
+      ("OBS-Studio-32.2.2-Windows-x64-Installer.exe", False)]),
+    (["KeePassXC-2.7.12-Win64.zip", "KeePassXC-2.7.12-Win64-LegacyWindows.zip", "KeePassXC-2.7.12-Win64.msi",
+      "KeePassXC-2.7.12-Win64-LegacyWindows.msi"], "windows", "",      # the two .msi too rank the same: not the first card's, so one card
+     [("KeePassXC-2.7.12-Win64.zip", True), ("KeePassXC-2.7.12-Win64-LegacyWindows.zip", True), ("KeePassXC-2.7.12-Win64.msi", False)]),
+    (["OBS-Studio-32.2.2-Ubuntu-24.04-x86_64.deb", "OBS-Studio-32.2.2-Ubuntu-26.04-x86_64.deb"], "linux", "debian",
+     [("OBS-Studio-32.2.2-Ubuntu-24.04-x86_64.deb", True), ("OBS-Studio-32.2.2-Ubuntu-26.04-x86_64.deb", True)]),
+    # a kind that isn't the first has its one card, as before: only the file an install takes unasked is a call to ask about
+    (["tool-x86_64.AppImage", "tool-linux-x86_64-gnu.tar.gz", "tool-linux-x86_64-musl.tar.gz"], "linux", "",
+     [("tool-x86_64.AppImage", False), ("tool-linux-x86_64-gnu.tar.gz", False)]),
+    (["tool-linux-x86_64-gnu.tar.gz", "tool-linux-x86_64-musl.tar.gz"], "linux", "",                   # and with no AppImage, it is
+     [("tool-linux-x86_64-gnu.tar.gz", True), ("tool-linux-x86_64-musl.tar.gz", True)]),
+    (["a-x64.zip", "b-x64.zip", "c-x64.zip"], "windows", "", [("a-x64.zip", True), ("b-x64.zip", True), ("c-x64.zip", True)]),
+    (["Tool-1.0-portable.exe", "Tool-1.0-standalone.exe", "Tool-Setup-1.0.exe"], "windows", "",          # R15.3's two kinds of .exe, each its own
+     [("Tool-1.0-portable.exe", True), ("Tool-1.0-standalone.exe", True), ("Tool-Setup-1.0.exe", False)]),
+    # no close call, where R4.2 ranks one file before the other: by its CPU's name, `universal`, or this platform's name
+    (["Tool-x86_64.AppImage", "Tool-universal.AppImage", "Tool.AppImage"], "linux", "", [("Tool-x86_64.AppImage", False)]),
+    (["syncthing-linux-amd64-v2.1.6.tar.gz", "syncthing-illumos-amd64-v2.1.6.tar.gz"], "linux", "", [("syncthing-linux-amd64-v2.1.6.tar.gz", False)]),
+    (["tool-1.0-x64.zip", "tool-1.0.zip", "tool-1.0-x64-setup.exe", "tool-1.0-setup.exe"], "windows", "",
+     [("tool-1.0-x64.zip", False), ("tool-1.0-x64-setup.exe", False)]),
+    # nor between two kinds, which R4.2's order of preference ranks; a side file has no card, close or not
+    (["Tool-1.0-x86_64.AppImage", "Tool-1.0-linux-x86_64.tar.gz", "Tool-1.0-x86_64-debug.AppImage", "Tool-1.0-x86_64.AppImage.zsync"], "linux", "",
+     [("Tool-1.0-x86_64.AppImage", False), ("Tool-1.0-linux-x86_64.tar.gz", False)])]
+
+
+@pytest.mark.parametrize("names,os_name,family,cards", CLOSE_CALLS, ids=[c[0][1] for c in CLOSE_CALLS])
+def test_files_of_one_kind_that_rank_the_same_each_have_a_card_and_are_marked_close(tools, names, os_name, family, cards):
+    tools("dpkg-deb", "apt-get")
+    shown = lambda rel, **how: [(c.asset.name, c.close) for c in assets.candidates(rel, os_name, "x86_64", family, **how)]      # noqa: E731
+    kinds = lambda got: list(dict.fromkeys(assets.order_key(assets.kind_of(n), n) for n, _ in got))                              # noqa: E731
+    assert shown(A(*names)) == cards
+    for order in (names[::-1], sorted(names), sorted(names, reverse=True)):         # the release's files in any order
+        got = shown(A(*order))
+        # names of one length that rank the same come in the release's own order; each kind's cards stay together
+        assert sorted(got) == sorted(cards) and kinds(got) == kinds(cards), order
+    rel = A(*names)
+    assert assets.choose(rel, os_name, "x86_64", family).asset.name == cards[0][0]     # the catalog's file is the first card's
+    for name, _ in cards:               # each card installs its own file (CR1 #792), a close one too
+        assert assets.choose(rel, os_name, "x86_64", family, picked=name).asset.name == name
+    # a filter of your own that leaves one of them made the call: one card, and nothing close about it
+    for name, close in cards:
+        if close:
+            assert shown(rel, override="^" + re.escape(name) + "$") == [(name, False)]
+
+
+def test_the_findings_side_files_are_cards_beside_the_apps_own_file_and_never_the_only_card():
+    """P1-2 and P2-2 as the review ran them, on Windows. Beside an installer the archive was the
+    first card and the plan asked already (two of R4.2.1's kinds): unchanged. Beside the app's own
+    archive it was a coin toss on the names' lengths, with one card."""
+    cards = lambda *names: [(c.asset.name, c.kind, c.close) for c in assets.candidates(A(*names), "windows", "x86_64")]      # noqa: E731
+    assert cards("MyApp-1.0-win-x64-setup.exe", "MyApp-1.0-win-x64-DebugSymbols.zip") == [
+        ("MyApp-1.0-win-x64-DebugSymbols.zip", "zip", False), ("MyApp-1.0-win-x64-setup.exe", "exe", False)]
+    for side, own in (("symbols-win64.zip", "tool-1.0-win64.zip"), ("debug-x64.zip", "tool-1.0-x64.zip"),         # P2-2's
+                      ("dbgsym-win64.zip", "tool-1.0-win64.zip"), ("sha256sums-x64.zip", "tool-1.0-x64.zip")):
+        assert cards(side, "tool-1.0-x64-setup.exe") == [(side, "zip", False), ("tool-1.0-x64-setup.exe", "exe", False)], side
+        both = sorted([(side, "zip", True), (own, "zip", True)], key=lambda c: len(c[0]))               # the shorter name first, as it ranked
+        assert cards(side, own) == cards(own, side) == both, side
+    for side in ("MyApp-1.0-win-x64-DebugSymbols.zip", "MyApp-1.0-win-x64-debugsymbols.zip", "MyApp-1.0-win-x64-withdebug.zip"):
+        assert cards(side, "MyApp-1.0-win-x64.zip") == [("MyApp-1.0-win-x64.zip", "zip", True), (side, "zip", True)], side
+
+
+@pytest.mark.parametrize("picked,later,taken", [
+    # the answer picked one of two files that rank the same: the update takes the later release's file most like it
+    ("KeePassXC-2.7.12-Win64-LegacyWindows.zip", ["KeePassXC-2.8.0-Win64.zip", "KeePassXC-2.8.0-Win64-LegacyWindows.zip",
+                                                  "KeePassXC-2.8.0-Win64.msi", "KeePassXC-2.8.0-Win64-LegacyWindows.msi"],
+     "KeePassXC-2.8.0-Win64-LegacyWindows.zip"),
+    ("KeePassXC-2.7.12-Win64.zip", ["KeePassXC-2.8.0-Win64.zip", "KeePassXC-2.8.0-Win64-LegacyWindows.zip",
+                                    "KeePassXC-2.8.0-Win64-LegacyWindows.msi", "KeePassXC-2.8.0-Win64.msi"], "KeePassXC-2.8.0-Win64.zip"),
+    ("KeePassXC-2.7.12-Win64-LegacyWindows.msi", ["KeePassXC-2.8.0-Win64.zip", "KeePassXC-2.8.0-Win64-LegacyWindows.zip",
+                                                  "KeePassXC-2.8.0-Win64.msi", "KeePassXC-2.8.0-Win64-LegacyWindows.msi"],
+     "KeePassXC-2.8.0-Win64-LegacyWindows.msi"),
+    ("OBS-Studio-32.2.2-Windows-x64-PDBs.zip", ["OBS-Studio-33.0.0-Windows-x64.zip", "OBS-Studio-33.0.0-Windows-x64-PDBs.zip"],
+     "OBS-Studio-33.0.0-Windows-x64-PDBs.zip"),
+    ("tool-1.0-win64.zip", ["symbols-win64.zip", "tool-1.1-win64.zip"], "tool-1.1-win64.zip"),            # never the shorter name for being shorter
+    ("b-x64.zip", ["a-x64.zip", "b-x64.zip", "c-x64.zip"], "b-x64.zip"),                                  # the file of that name, as before
+    # a later release with one file of that kind, or one R4.2 ranks first: that one, as before
+    ("KeePassXC-2.7.12-Win64-LegacyWindows.zip", ["KeePassXC-2.8.0-Win64.zip", "KeePassXC-2.8.0-Win64.msi"], "KeePassXC-2.8.0-Win64.zip"),
+    ("tool-1.0-legacy.zip", ["tool-1.1-x64.zip", "tool-1.1-legacy.zip"], "tool-1.1-x64.zip"),
+    # and with none of that kind, the preferred one (R4.9.3), which may be a close call that was never the user's: the first by rank
+    ("tool-1.0-x64.msi", ["tool-1.1-x64.zip", "tool-1.1-x64-PDBs.zip"], "tool-1.1-x64.zip")])
+def test_an_update_takes_of_the_files_that_rank_the_same_the_one_most_like_the_file_that_was_picked(picked, later, taken):
+    kind = assets.kind_of(picked)
+    for order in (later, later[::-1]):
+        assert assets.choose(A(*order), "windows", "x86_64", prefer=kind, picked=picked).asset.name == taken
+
+
+def test_an_ubuntu_releases_package_is_kept_at_each_update(tools):
+    tools("dpkg-deb", "apt-get")
+    debs = lambda version: [f"OBS-Studio-{version}-Ubuntu-24.04-x86_64.deb", f"OBS-Studio-{version}-Ubuntu-26.04-x86_64.deb"]      # noqa: E731
+    for mine in (0, 1):
+        file = debs("32.2.2")[mine]
+        for version in ("32.2.3", "32.3.0", "33.0.0", "40.24.04"):          # each update saves its own file's name (R4.9.3)
+            for order in (debs(version), debs(version)[::-1]):
+                assert assets.choose(A(*order), "linux", "x86_64", "debian", prefer="deb", picked=file).asset.name == debs(version)[mine]
+            file = debs(version)[mine]
+
+
+def test_r4_2_says_what_a_name_holds_that_isnt_read_and_r4_9_that_a_close_call_is_asked():
+    import reqdocs
+    r42, r491, r492, r493 = (" ".join(reqdocs.item(i).split()) for i in ("R4.2", "R4.9.1", "R4.9.2", "R4.9.3"))
+    said = r42[r42.index("Two things a name can hold are not read."):r42.index("Format order on Linux:")]
+    ticked = re.findall(r"`([^`]+)`", said)
+    # a word that runs into another marks no side file: its examples are downloads, as R4.2's own words have it
+    assert "A side file's word that runs into another word" in said and "marks no side file" in said
+    for name in ("name-1.0-DebugSymbols.zip", "name-debugsymbols.zip", "name-withdebug.AppImage"):
+        assert name in ticked and not assets.SKIP.search(name)
+        os_name = "linux" if name.endswith(".AppImage") else "windows"
+        assert assets.choose(A(name), os_name, "x86_64").asset.name == name
+    # the first word is the app's own: an archive that goes on past a version is a download, one that doesn't is a side file
+    assert "the first word of a name is the app's own" in said
+    for name in ("symbols-win64.zip", "checksums-1.0-windows.zip"):
+        assert name in ticked and assets.choose(A(name), "windows", "x86_64").asset.name == name
+    assert "Checksum-1.6.zip" in ticked and "has no download" in said
+    assert assets.choose(A("Checksum-1.6.zip"), "windows", "x86_64").reason == "no download for Windows x86_64"
+    assert "A file's name ranks it and doesn't settle what it is" in said and "the install dialog asks (R4.9.1)" in said
+    # when it asks, with its two examples
+    assert "or the call between its files is close" in r491 and "AppKata picks none of them by itself" in r491
+    for pair, os_name, family in ((["Tool-1.0-win64.zip", "Tool-1.0-win64-PDBs.zip"], "windows", ""),
+                                  (["tool_1.0-ubuntu24.04_amd64.deb", "tool_1.0-ubuntu26.04_amd64.deb"], "linux", "debian")):
+        assert [c.close for c in assets.candidates(A(*pair), os_name, "x86_64", family)] == [True, True]
+    assert "`Tool-1.0-win64.zip` and `Tool-1.0-win64-PDBs.zip`" in r491 and "a `.deb` for each of two Ubuntu releases" in r491
+    # the cards, and what an update takes
+    assert "each file that ranks the same as the first card's has a card of its own, right after it, and none of those cards is Recommended" in r492
+    assert "the one of them whose name is most like the saved file's" in r493
+    assert assets.choose(A("Tool-1.1-win64.zip", "Tool-1.1-win64-PDBs.zip"), "windows", "x86_64", picked="Tool-1.0-win64-PDBs.zip").asset.name \
+        == "Tool-1.1-win64-PDBs.zip"                    # R4.9.3's own example
+    # a tarball that names no platform is the source code (the rule was in the code alone)
+    assert "A tarball is a download only when its name gives Linux, this computer's architecture or `universal`" in r42
+    assert "`name-1.2.tar.xz`" in r42 and assets.choose(A("name-1.2.tar.xz"), "linux", "x86_64").asset is None
+    for name in ("name-1.2-linux.tar.xz", "name-1.2-x86_64.tar.xz", "name-1.2-universal.tar.xz"):
+        assert assets.choose(A(name), "linux", "x86_64").asset.name == name
 
 
 # ---------------------------------------------------------------- download filters run on RE2 (R2.6.4, R10.3.1; CR1 #249)

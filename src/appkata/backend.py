@@ -839,7 +839,7 @@ class Backend(QObject):
                 "label": {"appimage": "AppImage", "tarball": "tar archive", "zip": "zip archive", "flatpak": "Flatpak bundle",
                           "exe": ".exe", "deb": ".deb package", "rpm": ".rpm package", "msi": ".msi installer", "msix": ".msix package",
                           "dmg": "disk image", "pkg": ".pkg installer"}.get(ch.kind, ch.kind),
-                "admin": cat == "system",
+                "admin": cat == "system", "close": ch.close,
                 "manager": {"deb": "apt", "rpm": "dnf", "flatpak": "Flatpak"}.get(ch.kind, "its installer")})
             if ch.kind == "exe" and ek in ("squirrel", "electron"):       # updates itself (R15.7.1)
                 out["candidates"][-1]["updatesItself"] = ek == "squirrel"
@@ -858,6 +858,15 @@ class Backend(QObject):
             out["reasons"].append("exe")
         if any(c["channel"] != "release" for c in out["cards"]):
             out["reasons"].append("channels")      # R16.3.3
+        # A close call (R4.9.1): the file an install would take with nothing asked has others of its
+        # kind beside it that rank the same, each on a card of its own (assets.of_each_kind). The
+        # names rank the files and don't decide between them, so the dialog asks, and no card of
+        # them is Recommended: nothing here says which it should be
+        if any(c["close"] for c in out["candidates"]):
+            out["reasons"].append("close")
+        for c in out["cards"]:
+            if c.get("close") and c.get("recommended"):
+                c["recommended"] = False
         out["ask"] = bool(out["reasons"])
         want, file = saved.get("kind"), saved.get("file") or ""
         # never a card that can't be installed (R16.3.4): the saved channel's remote may be gone
@@ -868,9 +877,13 @@ class Backend(QObject):
         if out["chosen"] is None:
             # the card of the saved answer's file, which is the file an install takes (R4.9.3). By
             # its kind alone, Install options… of an app installed from the installer .exe opened
-            # on the portable .exe's card, and Save kept that one (CR1 #792)
+            # on the portable .exe's card, and Save kept that one (CR1 #792). And of a card's files
+            # that rank the same, each on a card, it is the one an install takes: that file's own
+            # card, or in a later release the card whose file is most like it (assets.best)
+            takes = catalog.choose_with(a.get("sourceSettings") or {}, assets, OS, arch(), linux_family(), "", file).asset if file else None
             mine = (lambda c: same_card(file, c.get("name") or "")) if file else (lambda c: want and c.get("kind") == want)
-            out["chosen"] = next((i for i, c in enumerate(out["cards"]) if mine(c)), 0)
+            out["chosen"] = next((i for i, c in enumerate(out["cards"]) if takes and mine(c) and c.get("name") == takes.name),
+                                 next((i for i, c in enumerate(out["cards"]) if mine(c)), 0))
         out["updates"] = saved.get("updates", "")
         out["distro"] = self.ch.distro if self.ch.enabled else ""
         eff, rec = self._app_options(url), self._recommended(url)

@@ -39,12 +39,25 @@ nothing but one of these words (`source.zip`, `symbols-1.2.tar.gz`, `checksums.z
 (`File-Checksum-Tool-1.0-x86_64.AppImage`), and an app whose own name holds one of the words
 (`sourcegit`, `Debugtron`, `symbols-viewer`, `Checksum-Tool`) is chosen like any other.
 
+Two things a name can hold are not read. A side file's word that runs into another word, with no
+`-`, `_` or `.` between them, marks no side file (`name-1.0-DebugSymbols.zip`,
+`name-debugsymbols.zip`, `name-withdebug.AppImage`). And the first word of a name is the app's
+own, so an archive whose name starts with a side file's word and goes on with more than a version
+is a download like any other (`symbols-win64.zip`, `checksums-1.0-windows.zip`), while an app
+named for such a word alone has no download in an archive that carries nothing else
+(`Checksum-1.6.zip`). A file's name ranks it and doesn't settle what it is: where the file
+AppKata would install ranks the same as another of its kind, the install dialog asks (R4.9.1).
+
 Format order on Linux:
 
 1. AppImage
 2. Flatpak bundle
 3. `.deb` (Debian-family) or `.rpm` (Fedora-family)
 4. `.tar.gz` / `.tar.xz`
+
+A tarball is a download only when its name gives Linux, this computer's architecture or
+`universal`: one that names none of them is taken for the source code and passed over
+(`name-1.2.tar.xz`).
 
 A Linux package wrapped in a `.zip` isn't looked inside: [G#56](https://github.com/MojoKata/AppKata/issues/56).
 
@@ -316,13 +329,22 @@ is needed to get the app's settings right:
 R4.9.1. **When it asks:** the app also has a package channel on Linux (R16.3.3), or the release
 has files of more than one of R4.2.1's three kinds, a portable file, a per-user package (a Flatpak
 bundle) and a system package (for example an AppImage and an `.rpm`, or a Flatpak bundle and a
-`.deb`), or a Windows `.exe` it couldn't classify. Otherwise it installs straight away with the
+`.deb`), or a Windows `.exe` it couldn't classify, or the call between its files is close: the
+file it would install has others of its kind beside it that R4.2 ranks the same, which differ by
+words AppKata doesn't read (`Tool-1.0-win64.zip` and `Tool-1.0-win64-PDBs.zip`, or a `.deb` for
+each of two Ubuntu releases). A file's name ranks it, and doesn't decide between files that rank
+the same: AppKata picks none of them by itself. Otherwise it installs straight away with the
 preferred file.
 
 R4.9.2. **The dialog**, titled "Install <App> <version>":
 
 - One card per kind of file, in order of preference, the first marked **Recommended**; on Windows
-  a portable `.exe` and an installer `.exe` are two kinds (R15.3). On Linux,
+  a portable `.exe` and an installer `.exe` are two kinds (R15.3). When the call is close
+  (R4.9.1), each file that ranks the same as the first card's has a card of its own, right after
+  it, and none of those cards is Recommended; where the dialog isn't asking about a channel or
+  about R4.2.1's kinds too, it says "AppKata can't tell by their names which of this release's
+  files for <OS> <arch> is the one to install. Choose one; AppKata keeps to it for updates."
+  On Linux,
   one card per package channel too (R16.3.1). Each
   shows the kind (AppImage, `.rpm` package…), a **Portable**, **Per-user package** or **System
   package** chip, what it means ("Runs from your install folder; no admin password. Updates replace
@@ -352,9 +374,11 @@ R4.9.2. **The dialog**, titled "Install <App> <version>":
 R4.9.3. **The answer is saved** with the app (the kind of file and the file's name, what an `.exe`
 is, the two portable options, on Linux the app's kind and the sandbox when the card was changed,
 and on Windows who it's for) and recorded in the Audit. Updates use it without asking: an update
-takes the later release's file of that name, else its file of that kind. If a later release
-lacks that kind of file, the preferred one is used; if that is an `.exe`, it is probed again for
-what it is (R4.2.1).
+takes the later release's file of that name, else its file of that kind, and where several files
+of that kind rank the same there (R4.9.1), the one of them whose name is most like the saved
+file's (after `Tool-1.0-win64-PDBs.zip`, `Tool-1.1-win64-PDBs.zip` and not `Tool-1.1-win64.zip`).
+If a later release lacks that kind of file, the preferred one is used; if that is an `.exe`, it
+is probed again for what it is (R4.2.1).
 
 R4.9.4. Apps installed before a choice was saved keep to the kind of file they were installed
 from.
