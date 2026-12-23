@@ -323,35 +323,54 @@ def shell_execute(program: str, args: str = "", elevate: bool = False, wait: boo
 # module in the user's own module folder, and the user's environment could name another Windows
 # folder. Its values come as base64, never as text pasted into it.
 #
-# The download's path is the user's too, so the script opens it once and holds what it opened to
-# what AppKata checked: with no link at the path followed (Windows' own CreateFileW and its
-# FILE_FLAG_OPEN_REPARSE_POINT, which .NET's FileStream can't ask for; the call is declared in
-# memory, where a compiled declaration would be built in the user's TEMP folder), only a file on a
-# disk (no pipe, no device), only of the length AppKata checked, and copying no more than that
-# length and one byte, by which a longer file would fail the comparison. `[IO.File]::Copy` followed
-# a link and copied whatever it reached, however long.
+# The download's path is the user's too, and so is every folder above it. So the script opens
+# nothing by that path: AppKata, which runs as the user, opens the download, checks it, and holds it
+# open, and the script takes that open file over from AppKata's process (OpenProcess and
+# DuplicateHandle, declared in memory, where a compiled declaration would be built in the user's
+# TEMP folder). It did open the path itself, with FILE_FLAG_OPEN_REPARSE_POINT, which keeps Windows
+# from following a link at the file's own name and no more: with the downloads folder made a
+# junction into a folder where any user can make a link of Windows' own kind, the open went, with
+# administrator rights, to a file on a server of the link's choosing, and Windows signed in there
+# as the account that had answered the UAC prompt (CR1, #768). What it is handed it still holds to
+# what AppKata checked: only a file on a disk (no pipe, no device), only of the length AppKata
+# checked, read from its start, and copying no more than that length and one byte, by which a
+# longer file would fail the comparison. What a program of the user's can do to the open file, or
+# put in its place in AppKata's process, it could do as the user anyway: the copy is compared.
 #
 # What the installer is told to write is held to the same: msiexec's log goes in the administrators'
 # folder, and never at a path of the user's, where msiexec would open, with administrator rights,
 # whatever a program of the user's had put there first (CR1, #741). When the installer is done the
-# script hands a copy back, beside the download, by one open that only ever makes a new file and
-# follows no link at that name; where something is at the name already there is no copy.
+# script hands a copy back, beside the download, into a file AppKata made there as the user, only
+# as a new file, and holds open for it: the script takes that one over as it does the download,
+# and opens nothing by its path either. Where something is at the name already there is no log.
 CHANGED = 0x4B410001            # its exit code when the copy isn't the file AppKata checked
-NOT_STARTED = 0x4B410002        # ...and when it couldn't make the copy or start it
+NOT_STARTED = 0x4B410002        # ...and when it couldn't take the file over, make the copy or start it
 _ELEVATED = r"""$ErrorActionPreference = 'Stop'
 function V([string]$b) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) }
-$src = V '@SRC@'; $want = V '@SHA@'; $name = V '@NAME@'; $argl = V '@ARGS@'; $msi = @MSI@; $len = [long]@LEN@
-$logto = V '@LOG@'
+$want = V '@SHA@'; $name = V '@NAME@'; $argl = V '@ARGS@'; $msi = @MSI@; $len = [long]@LEN@
+$owner = [int]@OWNER@; $held = [long]@HELD@; $logh = [long]@LOGH@
 $code = @NOT_STARTED@
 try {
     $k = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly([Reflection.AssemblyName]::new('AppKataOpen'), [Reflection.Emit.AssemblyBuilderAccess]::Run).DefineDynamicModule('AppKataOpen').DefineType('AppKataOpen', [Reflection.TypeAttributes]'Public, Class')
     $how = [Reflection.MethodAttributes]'Public, Static, PinvokeImpl'
     $file = [Microsoft.Win32.SafeHandles.SafeFileHandle]
-    $m = $k.DefinePInvokeMethod('CreateFileW', 'kernel32.dll', $how, [Reflection.CallingConventions]::Standard, $file, [Type[]]@([string], [int], [int], [IntPtr], [int], [int], [IntPtr]), [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
+    $m = $k.DefinePInvokeMethod('OpenProcess', 'kernel32.dll', $how, [Reflection.CallingConventions]::Standard, [IntPtr], [Type[]]@([int], [bool], [int]), [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
+    $m.SetImplementationFlags($m.GetMethodImplementationFlags() -bor [Reflection.MethodImplAttributes]::PreserveSig)
+    $m = $k.DefinePInvokeMethod('DuplicateHandle', 'kernel32.dll', $how, [Reflection.CallingConventions]::Standard, [bool], [Type[]]@([IntPtr], [IntPtr], [IntPtr], [IntPtr].MakeByRefType(), [int], [bool], [int]), [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
     $m.SetImplementationFlags($m.GetMethodImplementationFlags() -bor [Reflection.MethodImplAttributes]::PreserveSig)
     $m = $k.DefinePInvokeMethod('GetFileType', 'kernel32.dll', $how, [Reflection.CallingConventions]::Standard, [int], [Type[]]@($file), [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
     $m.SetImplementationFlags($m.GetMethodImplementationFlags() -bor [Reflection.MethodImplAttributes]::PreserveSig)
     $k = $k.CreateType()
+    try { [Diagnostics.Process]::EnterDebugMode() } catch { }
+    $theirs = $file::new($k::OpenProcess(0x40, $false, $owner), $true)
+    if ($theirs.IsInvalid) { throw 'process' }
+    $mine = [Diagnostics.Process]::GetCurrentProcess().Handle
+    function Taken([long]$h) {
+        $got = [IntPtr]::Zero
+        if (-not $k::DuplicateHandle($theirs.DangerousGetHandle(), [IntPtr]$h, $mine, [ref]$got, 0, $false, 2)) { throw 'handle' }
+        $file::new($got, $true)
+    }
+    $from = Taken $held
     $dir = [IO.Path]::Combine([Environment]::GetFolderPath('Windows'), 'Temp', 'AppKata-' + [Guid]::NewGuid().ToString('N'))
     $only = [Security.AccessControl.DirectorySecurity]::new()
     $only.SetSecurityDescriptorSddlForm('O:BAG:BAD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)')
@@ -360,12 +379,11 @@ try {
     try {
         $copy = [IO.Path]::Combine($dir, $name)
         $got = ''
-        $from = $k::CreateFileW($src, [int]::MinValue, 1, [IntPtr]::Zero, 3, 0x00200000, [IntPtr]::Zero)
-        if ($from.IsInvalid) { throw 'open' }
         try {
             if ($k::GetFileType($from) -eq 1) {
                 $in = [IO.FileStream]::new($from, [IO.FileAccess]::Read)
                 if ($in.Length -eq $len) {
+                    [void]$in.Seek(0, [IO.SeekOrigin]::Begin)
                     $out = [IO.FileStream]::new($copy, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
                     try {
                         $buf = [byte[]]::new(1048576)
@@ -387,7 +405,7 @@ try {
         else {
             $start = [Diagnostics.ProcessStartInfo]::new()
             $mlog = ''
-            if ($msi -and $logto) {
+            if ($msi -and $logh) {
                 $mlog = [IO.Path]::Combine($dir, 'msi.log')
                 $argl = '/l*v "' + $mlog + '" ' + $argl
             }
@@ -406,11 +424,11 @@ try {
                 try {
                     $in = [IO.File]::OpenRead($mlog)
                     try {
-                        $to = $k::CreateFileW($logto, 0x40000000, 0, [IntPtr]::Zero, 1, 0x00200000, [IntPtr]::Zero)
-                        if (-not $to.IsInvalid) {
+                        $to = Taken $logh
+                        if ($k::GetFileType($to) -eq 1) {
                             $out = [IO.FileStream]::new($to, [IO.FileAccess]::Write)
                             try { $in.CopyTo($out) } finally { $out.Dispose() }
-                        }
+                        } else { $to.Dispose() }
                     } finally { $in.Dispose() }
                 } catch { }
             }
@@ -432,25 +450,33 @@ def _b64(text: str) -> str:
     return base64.b64encode(text.encode("utf-8")).decode("ascii")
 
 
-def elevated_script(file: str, sha256: str, length: int, args: str, msi: bool, log_file: str = "") -> str:
-    """The script run_elevated() runs with administrator rights, for this file: its SHA-256 and
-    its length are the ones AppKata checked. `log_file` is where an `.msi`'s log is handed back."""
-    values = {"SRC": _b64(os.path.abspath(file)), "SHA": _b64(sha256.lower()), "LEN": str(int(length)), "NAME": _b64(os.path.basename(file)),
-              "ARGS": _b64(args), "MSI": "$true" if msi else "$false", "LOG": _b64(os.path.abspath(log_file) if log_file else ""),
+def elevated_script(name: str, sha256: str, length: int, args: str, msi: bool, owner: int, held: int, log_held: int = 0) -> str:
+    """The script run_elevated() runs with administrator rights, for a file of this name: its
+    SHA-256 and its length are the ones AppKata checked. It is told no path of the user's: `held`
+    is the open download, a handle in the process `owner` (AppKata's own), and `log_held` the
+    open file an `.msi`'s log is handed back into, or 0 for none."""
+    values = {"SHA": _b64(sha256.lower()), "LEN": str(int(length)), "NAME": _b64(os.path.basename(name)), "ARGS": _b64(args),
+              "MSI": "$true" if msi else "$false", "OWNER": str(int(owner)), "HELD": str(int(held)), "LOGH": str(int(log_held)),
               "CHANGED": str(CHANGED), "NOT_STARTED": str(NOT_STARTED)}
     return re.sub(r"@([A-Z_]+)@", lambda m: values[m.group(1)], _ELEVATED)
 
 
-def checked_length(file: str, sha256: str) -> int | None:
-    """The file's length when its SHA-256 is `sha256`, None when it isn't: the length of the bytes
-    that were checked, read in the one pass that checks them."""
+def checked_length(f, sha256: str) -> int | None:
+    """The length of an open file when its SHA-256 is `sha256`, None when it isn't: the length of
+    the bytes that were checked, read in the one pass that checks them."""
     import hashlib
     h, length = hashlib.sha256(), 0
-    with open(file, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-            length += len(chunk)
+    for chunk in iter(lambda: f.read(1 << 20), b""):
+        h.update(chunk)
+        length += len(chunk)
     return length if h.hexdigest() == sha256.lower() else None
+
+
+def handle_of(f) -> int:
+    """Windows' own handle of a file this process has open, as the number another process is told
+    to take it over by (run_elevated)."""
+    import msvcrt
+    return msvcrt.get_osfhandle(f.fileno())
 
 
 def run_script_elevated(script: str, timeout: float = 3600) -> int:
@@ -490,19 +516,42 @@ def run_elevated(file: str, sha256: str, args: str = "", msi: bool = False, time
     the installer's exit code, 1223 when the prompt was declined, CHANGED when the file is no
     longer the one that was checked, NOT_STARTED when the copy couldn't be made or started.
 
-    `args` names no file for the installer to write. An `.msi`'s log is asked for with `log_file`:
-    msiexec writes it in the administrators' folder, and the script leaves a copy at `log_file`
-    when nothing is at that name (the caller removes what an earlier run left).
+    The file is opened here, as the user, read once more for its SHA-256 and its length, and held
+    open until the script is done: the script takes the open file over and opens nothing by the
+    file's path (#768). One that already isn't the checked file is refused before Windows asks.
 
-    The script is given the length of the checked bytes too, and copies no more: the file is read
-    here once more for it, and one that already isn't the checked file is refused before Windows asks."""
+    `args` names no file for the installer to write. An `.msi`'s log is asked for with `log_file`:
+    msiexec writes it in the administrators' folder, and the script copies it into the file made
+    here at `log_file`, only as a new file (the caller removes what an earlier run left): where
+    something is at that name, there is no log."""
     try:
-        length = checked_length(file, sha256)
+        f = open(file, "rb")
     except OSError:
         return NOT_STARTED
-    if length is None:
-        return CHANGED
-    return run_script_elevated(elevated_script(file, sha256, length, args, msi, log_file), timeout)
+    with f:
+        try:
+            length = checked_length(f, sha256)
+        except OSError:
+            return NOT_STARTED
+        if length is None:
+            return CHANGED
+        log = None
+        if log_file:
+            try:
+                log = open(log_file, "xb")
+            except OSError:
+                log = None
+        try:
+            script = elevated_script(os.path.basename(file), sha256, length, args, msi, os.getpid(), handle_of(f), handle_of(log) if log else 0)
+            return run_script_elevated(script, timeout)
+        finally:
+            if log:
+                log.close()
+                try:                # one nothing was written into is no log
+                    if not os.path.getsize(log_file):
+                        os.remove(log_file)
+                except OSError:
+                    pass
 
 
 def run_hidden(cmd: list[str], **kw) -> subprocess.CompletedProcess:

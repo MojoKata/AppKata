@@ -163,22 +163,24 @@ prompt names Windows PowerShell and not the installer. That PowerShell is the on
 folder Windows itself names, never in a folder the environment names. The script:
 
 1. Makes a new folder in Windows' own `Temp` folder that only Administrators and SYSTEM can
-   change, and copies the download there. It opens the download once and never follows a link
-   at the download's own name; the folders above it are not yet covered
-   ([#768](https://github.com/MojoKata/AppKata/issues/768)). It takes the download only when it
-   is a file on a disk of the length AppKata checked, and copies no more than that length.
+   change, and copies the download there. It opens nothing by the download's path, as R16.8.5
+   does on Linux: AppKata, which runs as the user, opens the download and checks it, and the
+   script takes over that open file from AppKata. So no link is followed with administrator
+   rights, at the download's own name or in a folder above it. It takes the download only when
+   it is a file on a disk of the length AppKata checked, and copies no more than that length.
 2. Compares the copy's SHA-256 with the one AppKata took of the download. When they differ, or
-   what it opened was no such file, it starts nothing, and the install fails with R4.4's message.
-   A download that can't be opened as a file (it is gone, a folder is at its path, or Windows
-   refuses to open it) isn't known to have changed: nothing is started, and the install fails with
-   "Windows couldn't make the administrators' copy of the installer or start it; nothing was
-   installed".
+   what it was handed was no such file, it starts nothing, and the install fails with R4.4's
+   message. A download that can't be opened as a file (it is gone, a folder is at its path, or
+   Windows refuses to open it), or that the script can't take over from AppKata, isn't known to
+   have changed: nothing is started, and the install fails with "Windows couldn't make the
+   administrators' copy of the installer or start it; nothing was installed".
 3. Starts the copy through the shell (R15.2), an `.msi` with Windows' own `msiexec`, waits, and
    hands back its exit code (R15.7.3). An `.msi` writes its log in that folder, never at a path
-   the user's other programs can change. Afterwards the script leaves a copy of the log beside
-   the download, only as a new file: where something is at the log's name already, a link among
-   them, there is no copy, and the error of R15.7.3 comes without the installer's output. The
-   folders above the log's name are as the download's (step 1). Then it removes the folder.
+   the user's other programs can change. Afterwards the script copies the log into a file beside
+   the download that AppKata made for it, as the user and only as a new file, and holds open:
+   the script opens nothing by that path either. Where something is at the log's name already,
+   a link among them, there is no log, and the error of R15.7.3 comes without the installer's
+   output. Then it removes the folder.
 
 An installer that AppKata starts without administrator rights and that asks Windows for them
 itself (R15.2; "The installer decides" in R15.7.2) is started from the downloads folder: the UAC

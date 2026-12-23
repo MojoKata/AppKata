@@ -613,10 +613,11 @@ def _elevated_values(args: str) -> dict:
     import re
     script = base64.b64decode(args.split("-EncodedCommand ")[1]).decode("utf-16-le")
     said = {name: base64.b64decode(value).decode("utf-8") for name, value in re.findall(r"\$(\w+) = V '([A-Za-z0-9+/=]*)'", script)}
-    return {**said, "msi": re.search(r"\$msi = \$(true|false)", script).group(1) == "true", "script": script}
+    numbers = {name: int(value) for name, value in re.findall(r"\$(\w+) = \[(?:int|long)\](\d+)", script)}       # $len, $owner, $held, $logh
+    return {**said, **numbers, "msi": re.search(r"\$msi = \$(true|false)", script).group(1) == "true", "script": script}
 
 
-SYSTEM_FOLDER, SHELL_EXECUTE, POWERSHELL = w.system_folder, w.shell_execute, w.powershell
+SYSTEM_FOLDER, SHELL_EXECUTE, POWERSHELL, HANDLE_OF = w.system_folder, w.shell_execute, w.powershell, getattr(w, "handle_of", None)
 
 
 @pytest.fixture(autouse=True)
@@ -634,29 +635,44 @@ def windows_system_folder(monkeypatch):
 def installer_road(windows_road, monkeypatch):
     """The installers' road on any OS: no signature, no Uninstall entries, and Windows' own start of a
     program replaced by `started`, the calls, each answered with `road["code"]` or, for the script
-    that runs with administrator rights, by what that script would find: the file's own SHA-256
-    compared with the one it was given, or that it couldn't open it. An `.msi` it starts leaves
-    `road["log"]` as its log where the script was told to hand one back."""
+    that runs with administrator rights, by what that script would find. It is told no path
+    (CR1, #768): `handles` are the files AppKata held open as it asked, by the numbers it handed
+    over (handle_of's stand-in), and the script's stand-in takes one over as the script does, from
+    this process alone and only while it is held open. Then the file's own SHA-256, from its
+    start, is compared with the one it was given. An `.msi` it starts leaves `road["log"]` as its
+    log in the file it was handed for one. `swap` is what happens to the download, by its path,
+    after AppKata's check and before the script reads."""
     import hashlib
-    road = {"started": [], "code": 0, "swap": None, "log": None}
+    road = {"started": [], "code": 0, "swap": None, "log": None, "handles": {}}
+
+    def handle_of(f):
+        road["handles"][1000 + 4 * len(road["handles"])] = f
+        return 1000 + 4 * (len(road["handles"]) - 1)
+
+    def taken(v, number):
+        f = road["handles"].get(number)
+        return f if v["owner"] == os.getpid() and f is not None and not f.closed else None
 
     def shell_execute(program, args="", elevate=False, wait=True, cwd="", show=1, timeout=3600):
         road["started"].append({"program": program, "args": args, "elevate": elevate, "show": show})
         if not elevate:
             return road["code"]
         v = _elevated_values(args)
+        assert "src" not in v and "logto" not in v, "the script is told a path of the user's"
         if road["swap"]:
-            road["swap"](v["src"])
-        try:
-            with open(v["src"], "rb") as f:
-                if hashlib.sha256(f.read()).hexdigest() != v["want"]:
-                    return w.CHANGED
-        except OSError:
-            return w.NOT_STARTED                                  # what it can't open as a file, it makes no copy of
-        if v["msi"] and v.get("logto") and road["log"] is not None and not os.path.lexists(v["logto"]):
-            with open(v["logto"], "w", encoding="utf-16") as f:  # msiexec's log (`log`), handed back only where nothing is at its name
-                f.write(road["log"])
+            road["swap"](road["handles"][v["held"]].name)
+        f = taken(v, v["held"])
+        if f is None:
+            return w.NOT_STARTED                                  # what it can't take over, it makes no copy of
+        f.seek(0)
+        if hashlib.sha256(f.read(v["len"] + 1)).hexdigest() != v["want"]:
+            return w.CHANGED
+        log = taken(v, v["logh"])
+        if v["msi"] and log is not None and road["log"] is not None:
+            log.write(road["log"].encode("utf-16"))             # msiexec's log (`log`), into the file AppKata made for it
+            log.flush()
         return road["code"]
+    monkeypatch.setattr(w, "handle_of", handle_of, raising=False)
     monkeypatch.setattr(w, "shell_execute", shell_execute)
     monkeypatch.setattr(w, "authenticode", lambda path: ("NotSigned", ""))
     monkeypatch.setattr(w, "uninstall_entries", lambda: {})
@@ -689,9 +705,16 @@ def test_an_installer_for_everyone_is_started_by_the_script_that_copies_and_chec
     assert started["args"].startswith("-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand ")
     v = _elevated_values(started["args"])
     folder = os.path.join(install.downloads_dir(), rec["id"])
-    assert v["src"] == os.path.join(folder, name) and v["name"] == name and v["want"] == hashlib.sha256(data).hexdigest()
+    assert v["name"] == name and v["want"] == hashlib.sha256(data).hexdigest() and v["len"] == len(data)
     assert v["argl"] == args and v["msi"] is (kind == "msi")
-    assert v["logto"] == (os.path.join(folder, "msi.log") if kind == "msi" else "")     # where its log is handed back (#741), no word to msiexec
+    # it is told no path (#768): the download is the file AppKata had open as it asked, handed over by this process and a number,
+    # and so is the file an .msi's log is handed back in (#741), of which msiexec is told nothing
+    held = installer_road["handles"]
+    assert v["owner"] == os.getpid() and held[v["held"]].name == os.path.join(folder, name) and held[v["held"]].mode == "rb"
+    assert (held[v["logh"]].name, held[v["logh"]].mode) == (os.path.join(folder, "msi.log"), "xb") if kind == "msi" else v["logh"] == 0
+    assert all(f.closed for f in held.values())               # and held no longer than the script ran
+    told = {k: x for k, x in v.items() if k != "script"}
+    assert set(told) == {"want", "name", "argl", "msi", "len", "owner", "held", "logh"} and not any(str(tmp_path) in str(x) for x in told.values())
     assert not any(odd in v["script"] for odd in ("Demo", "$(tool)", "‘", folder))         # its values are base64, not pasted text
     assert rec["sha256"] == {"1.0": v["want"]} and rec["installer"] == (exe_kind or "msi")
 
@@ -839,14 +862,14 @@ def test_the_administrators_side_starts_only_the_file_that_was_checked_from_a_fo
     import hashlib
     import re
     import shutil
-    script = w.elevated_script("C:\\d\\setup.exe", "ab" * 32, 44, "/S", False)
+    script = w.elevated_script("setup.exe", "ab" * 32, 44, "/S", False, 4321, 708)
     assert not re.search(r"\b[A-Z][a-z]+-[A-Z][A-Za-z]+\b", script)              # no cmdlet: one could come from the user's own modules
     assert "$env:" not in script and "%" not in script                         # nor a folder the user's environment names
     assert "'O:BAG:BAD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)'" in script          # the folder: Administrators' and SYSTEM's, nothing inherited
-    steps = [script.index(step) for step in ("::CreateDirectory($dir, $only)", "::CreateFileW($src,", "$out.Write($buf, 0, $n)", "ComputeHash($in)",
+    steps = [script.index(step) for step in ("$from = Taken $held", "::CreateDirectory($dir, $only)", "$out.Write($buf, 0, $n)", "ComputeHash($in)",
                                              "if ($got -ne $want)", "[Diagnostics.Process]::Start($start)", "[IO.Directory]::Delete($dir, $true)")]
-    assert steps == sorted(steps)                                              # made, copied, hashed, compared, then started; removed after
-    assert script.count("$copy") >= 4 and "$start.FileName = $src" not in script and "+ $src" not in script     # only the copy is ever started
+    assert steps == sorted(steps)                                              # taken over, made, copied, hashed, compared, then started; removed after
+    assert script.count("$copy") >= 4 and "$src" not in script and "$start.FileName = $from" not in script       # only the copy is ever started
     if os.name != "nt":
         return
     setup = tmp_path / "setup one.exe"
@@ -878,54 +901,112 @@ def test_the_administrators_side_starts_only_the_file_that_was_checked_from_a_fo
 # path) and left the same step on Windows as it was: `[IO.File]::Copy`, which follows a link and
 # copies whatever it reaches, whole, into the administrators' folder. The class is one rule kept on
 # one system's road and not the other's: R15.7.5 now says for Windows what R16.8.5 says for Linux.
-def test_the_administrators_side_opens_the_download_once_follows_no_link_and_copies_no_more_than_was_checked(tmp_path, monkeypatch):
+#
+# And again (CR1, #768): round 2 had the script open the path itself with a flag that keeps Windows
+# from following a link at the file's own name, R15.7.5 said "following no link put at its path",
+# and the test asked for that flag. The flag says nothing of the folders above the file, which are
+# the user's too, and Linux's road had never opened the path as root at all. The class is the same
+# one, a step with administrator rights that opens a path of the user's: the test now holds the
+# script to being told no path, for the download and for the log it hands back alike.
+def test_the_administrators_side_opens_nothing_by_the_downloads_path_and_copies_no_more_than_was_checked(tmp_path, monkeypatch):
     """On any system, what the script's text must hold to, and what AppKata hands it. On Windows
-    itself it is run (the test VM's session has administrator rights) on a link, on a longer
-    file and on a folder at the download's path, and on a file of more than one read."""
+    itself it is run (the test VM's session has administrator rights): the downloads folder as a
+    junction, a link at the download's path, a longer and a shorter file, a pipe, a number that
+    is no open file, a folder at the download's path, and a file of more than one read."""
     import hashlib
+    import re
     import shutil
-    setup = tmp_path / "setup one.exe"
+    import reqdocs
+    said = re.sub(r"\s+", " ", reqdocs.item("R15.7.5"))
+    assert ("It opens nothing by the download's path, as R16.8.5 does on Linux: AppKata, which runs as the user, opens the download and checks "
+            "it, and the script takes over that open file from AppKata. So no link is followed with administrator rights, at the download's "
+            "own name or in a folder above it.") in said
+    assert "the script opens nothing by that path either" in said and "#768" not in said
+    setup = tmp_path / "downloads" / "setup one.exe"
+    setup.parent.mkdir()
     setup.write_bytes(b"MZ" + b"\0" * 70000)
     sha = hashlib.sha256(setup.read_bytes()).hexdigest()
     with monkeypatch.context() as m:
-        asked = []
-        m.setattr(w, "shell_execute", lambda program, args="", **how: asked.append(args) or 0)
-        assert w.run_elevated(str(setup), sha.upper(), "/S") == 0
-        script = _elevated_values(asked[0])["script"]
-        # the user's path is opened once: by Windows' own CreateFileW, to read, an existing file, and with
-        # FILE_FLAG_OPEN_REPARSE_POINT (0x00200000), so a link there is opened itself and not followed
-        assert "[IO.File]::Copy" not in script and script.count("$src") == 2
-        assert "::CreateFileW($src, [int]::MinValue, 1, [IntPtr]::Zero, 3, 0x00200000, [IntPtr]::Zero)" in script
-        # only a file on a disk, of the length AppKata checked, and no more of it than that length and one byte
+        asked, held = [], []
+        m.setattr(w, "handle_of", lambda f: held.append(f) or 700 + 4 * len(held), raising=False)
+        m.setattr(w, "shell_execute", lambda program, args="", **how: asked.append((args, [f.closed for f in held])) or 0)
+        assert w.run_elevated(str(setup), sha.upper(), "/S", msi=True, log_file=str(tmp_path / "downloads" / "msi.log")) == 0
+        v = _elevated_values(asked[0][0])
+        script = v["script"]
+        assert "src" not in v and "logto" not in v, "the script is told a path of the user's"
+        # it is told this process and two numbers: the download, open to read, and a new file for the log, both held open
+        # while the script runs and no longer. No path is among its values, and its text opens none of the user's.
+        assert (v["owner"], v["held"], v["logh"], v["name"], v["len"]) == (os.getpid(), 704, 708, "setup one.exe", 70002)
+        assert [(f.name, f.mode) for f in held] == [(str(setup), "rb"), (str(tmp_path / "downloads" / "msi.log"), "xb")]
+        assert asked[0][1] == [False, False] and all(f.closed for f in held)
+        assert not any(str(tmp_path) in str(x) for k, x in v.items() if k != "script")
+        assert not os.path.exists(tmp_path / "downloads" / "msi.log")          # a log nothing was written into is none
+        for opens in ("CreateFileW", "[IO.File]::Copy", "$src", "$logto", "[IO.File]::Open(", "[IO.File]::Create(", "[IO.File]::OpenWrite("):
+            assert opens not in script, opens
+        assert [m.group(1) for m in re.finditer(r"\[IO\.File(?:Stream)?\]::(?:new|OpenRead)\((\$\w+)", script)] == ["$from", "$copy", "$copy", "$mlog", "$to"]
+        # taken over from AppKata's process alone (0x40: to duplicate a handle of it), with the access AppKata's own handle has (2)
+        assert "$theirs = $file::new($k::OpenProcess(0x40, $false, $owner), $true)" in script
+        assert "if (-not $k::DuplicateHandle($theirs.DangerousGetHandle(), [IntPtr]$h, $mine, [ref]$got, 0, $false, 2)) { throw 'handle' }" in script
+        # only a file on a disk, of the length AppKata checked, from its start, and no more of it than that length and one byte
         assert "$len = [long]70002\n" in script
-        steps = [script.index(step) for step in ("::CreateFileW($src,", "if ($k::GetFileType($from) -eq 1) {", "if ($in.Length -eq $len) {",
-                                                 "$left = $len + 1", "while ($left -gt 0) {", "$in.Read($buf, 0, [int][Math]::Min($left, [long]$buf.Length))",
-                                                 "$left -= $n", "[IO.File]::OpenRead($copy)", "if ($got -ne $want) { $code = %d }" % w.CHANGED)]
+        steps = [script.index(step) for step in ("$code = %d\ntry {" % w.NOT_STARTED, "if ($theirs.IsInvalid) { throw 'process' }", "$from = Taken $held",
+                                                 "if ($k::GetFileType($from) -eq 1) {", "if ($in.Length -eq $len) {",
+                                                 "[void]$in.Seek(0, [IO.SeekOrigin]::Begin)", "$left = $len + 1", "while ($left -gt 0) {",
+                                                 "$in.Read($buf, 0, [int][Math]::Min($left, [long]$buf.Length))", "$left -= $n",
+                                                 "[IO.File]::OpenRead($copy)", "if ($got -ne $want) { $code = %d }" % w.CHANGED,
+                                                 # the log: into the file it was handed, when that is a file on a disk
+                                                 "$to = Taken $logh", "if ($k::GetFileType($to) -eq 1) {", "$in.CopyTo($out)")]
         assert steps == sorted(steps)
         # the length is that of the very bytes whose SHA-256 was checked: a file that already isn't those is
         # refused before Windows is asked, and so is one that can't be read
         with open(setup, "ab") as f:
             f.write(b"\0")
         assert w.run_elevated(str(setup), sha, "/S") == w.CHANGED and w.run_elevated(str(tmp_path / "gone.exe"), sha, "/S") == w.NOT_STARTED
-        assert len(asked) == 1
+        assert w.run_elevated(str(tmp_path), sha, "/S") == w.NOT_STARTED and len(asked) == 1
+        # something at the log's name: no file is made or handed over for it, and the script asks msiexec for no log
+        (tmp_path / "downloads" / "msi.log").write_text("theirs")
+        assert w.run_elevated(str(setup), hashlib.sha256(setup.read_bytes()).hexdigest(), "", msi=True, log_file=str(tmp_path / "downloads" / "msi.log")) == 0
+        assert _elevated_values(asked[1][0])["logh"] == 0 and (tmp_path / "downloads" / "msi.log").read_text() == "theirs"
+        assert script.index("if ($msi -and $logh) {") < script.index("$mlog = [IO.Path]::Combine($dir, 'msi.log')") < script.index("if ($mlog) {")
     if os.name != "nt":
         return
-    real, ran = tmp_path / "real.exe", tmp_path / "ran.txt"
+    real, ran = tmp_path / "real" / "setup two.exe", tmp_path / "ran.txt"
+    real.parent.mkdir()
     shutil.copy(os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32", "cmd.exe"), real)
     data = real.read_bytes()
     sha, args = hashlib.sha256(data).hexdigest(), f'/d /c "cd>{ran}"'
-    # a link at the download's path to a file of the very bytes that were checked: followed, it would pass every check
-    link = tmp_path / "setup two.exe"
-    os.symlink(real, link)
-    assert w.run_script_elevated(w.elevated_script(str(link), sha, len(data), args, False)) == w.CHANGED and not ran.exists()
+
+    def handed(path, length=len(data), owner=os.getpid(), number=None):
+        """The script's exit code for a file opened here, as the user, read to its end as AppKata
+        reads one it checks, and handed to it; or for `number` in its place."""
+        with open(path, "rb") as f:
+            f.read()
+            return w.run_script_elevated(w.elevated_script("setup.exe", sha, length, args, False, owner, number or w.handle_of(f)))
+    # the downloads folder is a junction, and the download's own name a link: AppKata follows both, as the user, to the very
+    # bytes that were checked, and the script, which is told no path, starts its own copy of them
+    w.make_junction(str(real.parent), str(tmp_path / "junction"))
+    assert w.run_elevated(str(tmp_path / "junction" / "setup two.exe"), sha, args) == 0 and ran.exists()
+    os.remove(ran)
+    os.symlink(real, tmp_path / "setup three.exe")
+    assert w.run_elevated(str(tmp_path / "setup three.exe"), sha, args) == 0 and ran.exists()
+    os.remove(ran)
     # a longer file, whose first bytes are the checked ones, and a shorter one
-    longer, shorter = tmp_path / "setup three.exe", tmp_path / "setup four.exe"
+    longer, shorter = tmp_path / "setup four.exe", tmp_path / "setup five.exe"
     longer.write_bytes(data + b"\0" * (3 << 20))
     shorter.write_bytes(data[:-1])
     for other in (longer, shorter):
-        assert w.run_script_elevated(w.elevated_script(str(other), sha, len(data), args, False)) == w.CHANGED and not ran.exists()
+        assert handed(other) == w.CHANGED and not ran.exists()
+    # what it is handed is no file on a disk (a pipe): not what was checked. No open file at all, or no such process: nothing to take over
+    r, wr = os.pipe()
+    import msvcrt
+    assert handed(real, number=msvcrt.get_osfhandle(r)) == w.CHANGED and not ran.exists()
+    os.close(r), os.close(wr)
+    assert handed(real, number=0x7FFFFFF0) == w.NOT_STARTED and handed(real, owner=0x7FFFFFF0) == w.NOT_STARTED and not ran.exists()
     # a folder at the path can't be opened as a file
-    assert w.run_script_elevated(w.elevated_script(str(tmp_path), sha, len(data), args, False)) == w.NOT_STARTED and not ran.exists()
+    assert w.run_elevated(str(tmp_path), sha, args) == w.NOT_STARTED and not ran.exists()
+    # the file itself: read from its start, though AppKata's own reading of it stopped at its end
+    assert handed(real) == 0 and ran.exists()
+    os.remove(ran)
     # and the checked file itself is copied whole and started: one of more than one read (cmd.exe with 3 MB after it)
     assert w.run_elevated(str(longer), hashlib.sha256(longer.read_bytes()).hexdigest(), args) == 0 and ran.exists()
 
@@ -945,27 +1026,35 @@ def _a_folder(path):
     os.mkdir(path)
 
 
-@pytest.mark.parametrize("when", ["before Windows is asked", "once the script runs"])
-@pytest.mark.parametrize("swap, case", [(_gone, "it is gone"), (_a_folder, "a folder is at its path"), (_replaced, "")],
-                         ids=["gone", "a folder", "other bytes"])
+@pytest.mark.parametrize("swap, case, when", [
+    (_gone, "it is gone", "before Windows is asked"), (_a_folder, "a folder is at its path", "before Windows is asked"),
+    (_replaced, "", "before Windows is asked"), (_replaced, "", "once the script runs"),
+    ("closed", "that the script can't take over from AppKata", "once the script runs"),
+    (_gone, "gone from its path, and still the open file", "once the script runs"),
+], ids=["gone", "a folder", "other bytes", "other bytes, once the script runs", "not handed over", "gone, once the script runs"])
 def test_a_download_that_cant_be_opened_as_a_file_fails_with_the_message_r15_7_5_gives_it(installer_road, env, server, tmp_path, monkeypatch,
                                                                                          swap, case, when):
-    """What R15.7.5's step 2 says of a download that can't be opened as a file, and of one whose
-    bytes are others, is what the install fails with: where AppKata reads the file once more
-    before Windows is asked, and where the script that runs with administrator rights opens it
-    (here its stand-in, which answers an open that fails as the script's text does)."""
+    """What R15.7.5's step 2 says of a download that can't be opened as a file, of one the script
+    can't take over, and of one whose bytes are others, is what the install fails with: where
+    AppKata opens and reads the file before Windows is asked, and where the script that runs with
+    administrator rights takes it over (here its stand-in, which answers as the script's text
+    does). What becomes of the download's path once AppKata holds the file open changes nothing:
+    the script is told no path, and reads the file that was checked."""
     import re
     import reqdocs
     from appkata_core import install
     r4, r15 = (re.sub(r"\s+", " ", reqdocs.item(rid)) for rid in ("R4.4", "R15.7.5"))
     step = r15[r15.index(" 2. "):r15.index(" 3. ")]
     changed = re.search(r"A file that changed after AppKata's check is not installed: \"([^\"]+)\"", r4).group(1)
-    assert re.search(r"When they differ, or what it opened was no such file, it starts nothing, and the install fails with R4\.4's message\.", step)
-    unopened = re.search(r"A download that can't be opened as a file \(([^)]+)\).*?: nothing is started, and the install fails with \"([^\"]+)\"", step)
+    assert re.search(r"When they differ, or what it was handed was no such file, it starts nothing, and the install fails with R4\.4's message\.", step)
+    unopened = re.search(r"A download that can't be opened as a file \(([^)]+)\), or (that the script can't take over from AppKata), isn't known to "
+                         r"have changed: nothing is started, and the install fails with \"([^\"]+)\"", step)
     assert unopened, step
-    assert not case or case in re.split(r", or |, ", unopened.group(1))
-    said = unopened.group(2) if case else changed
-    assert {changed, unopened.group(2)} == {_refusal(w.CHANGED), _refusal(w.NOT_STARTED)} and said == _refusal(w.NOT_STARTED if case else w.CHANGED)
+    still = case.startswith("gone from its path")
+    assert not case or still or case in re.split(r", or |, ", unopened.group(1)) + [unopened.group(2)]
+    said = "" if still else unopened.group(3) if case else changed
+    assert {changed, unopened.group(3)} == {_refusal(w.CHANGED), _refusal(w.NOT_STARTED)}
+    assert still or said == _refusal(w.NOT_STARTED if case else w.CHANGED)
 
     root, base = server
     (root / "setup.msi").write_bytes(b"MZ, an installer as its release published it")
@@ -973,16 +1062,25 @@ def test_a_download_that_cant_be_opened_as_a_file_fails_with_the_message_r15_7_5
     if when == "before Windows is asked":
         run_elevated = w.run_elevated
         monkeypatch.setattr(w, "run_elevated", lambda file, *args, **how: (swap(file), run_elevated(file, *args, **how))[1])
+    elif swap == "closed":                                      # AppKata no longer holds the file open: nothing to take over
+        installer_road["swap"] = lambda path: [f.close() for f in installer_road["handles"].values()]
     else:
         installer_road["swap"] = swap
-    with pytest.raises(install.InstallError) as e:
-        install.install(env, {**APP, "installVersion": "1.0"}, a, "msi", [a],
-                        portable=install.Portable(folder_everyone=str(tmp_path / "Programs"), scope="everyone"))
-    assert str(e.value) == said
-    assert len(installer_road["started"]) == int(when != "before Windows is asked") and not env.one("SELECT 1 FROM installs")
-    # the script itself: it leaves with NOT_STARTED unless it gets as far as comparing, and an open that fails gets no further
-    script = w.elevated_script("C:\\d\\setup.msi", "ab" * 32, 44, "", True)
-    steps = [script.index(part) for part in ("$code = %d\ntry {" % w.NOT_STARTED, "::CreateFileW($src,", "if ($from.IsInvalid) { throw 'open' }",
+
+    def run():
+        return install.install(env, {**APP, "installVersion": "1.0"}, a, "msi", [a],
+                               portable=install.Portable(folder_everyone=str(tmp_path / "Programs"), scope="everyone"))
+    if still:
+        assert run()["installer"] == "msi" and env.one("SELECT 1 FROM installs")
+    else:
+        with pytest.raises(install.InstallError) as e:
+            run()
+        assert str(e.value) == said and not env.one("SELECT 1 FROM installs")
+    assert len(installer_road["started"]) == int(when != "before Windows is asked")
+    # the script itself: it leaves with NOT_STARTED unless it gets as far as comparing, and what it can't take over gets no further
+    script = w.elevated_script("setup.msi", "ab" * 32, 44, "", True, 4321, 708)
+    steps = [script.index(part) for part in ("$code = %d\ntry {" % w.NOT_STARTED, "if ($theirs.IsInvalid) { throw 'process' }",
+                                             "::DuplicateHandle($theirs.DangerousGetHandle(),", "{ throw 'handle' }", "$from = Taken $held",
                                              "if ($k::GetFileType($from) -eq 1) {", "if ($got -ne $want) { $code = %d }" % w.CHANGED)]
     assert steps == sorted(steps) and script.count("$code = %d" % w.CHANGED) == 1
 
@@ -1319,33 +1417,39 @@ def test_an_msi_for_everyone_logs_in_the_administrators_folder_and_its_log_is_ha
                         portable=install.Portable(folder_everyone=str(tmp_path / "Programs"), scope="everyone"))
     (started,) = installer_road["started"]
     v = _elevated_values(started["args"])
-    assert v["src"] == os.path.join(folder, "setup.msi") and v["argl"] == "/qn /norestart ALLUSERS=1" and v["logto"] == log
+    held = installer_road["handles"]
+    assert held[v["held"]].name == os.path.join(folder, "setup.msi") and v["argl"] == "/qn /norestart ALLUSERS=1"
     if there == "a folder":                                     # nothing is replaced: the install says what it has to, without the log
+        assert v["logh"] == 0 and len(held) == 1               # and no file was made or handed over for one
         assert "msiexec log (end)" not in caplog.text and f"couldn't remove an earlier msiexec log {log}: " in caplog.text and os.path.isdir(log)
     else:
+        assert (held[v["logh"]].name, held[v["logh"]].mode) == (log, "xb")       # a new file, made by AppKata as the user (#768)
         assert "msiexec log (end):\n" in caplog.text and "MainEngineThread is returning 1603" in caplog.text
         assert caplog.text.count("this run") == 39 and "an earlier run" not in caplog.text
 
     # the script: msiexec's log is in the folder only administrators can change, and after the installer is
-    # done its copy is made by one open that makes a new file (1: CREATE_NEW) and follows no link (0x00200000)
-    script = w.elevated_script("C:\\d\\setup.msi", "ab" * 32, 44, "/qn /norestart ALLUSERS=1", True, log)
-    steps = [script.index(step) for step in ("::CreateDirectory($dir, $only)", "if ($msi -and $logto) {", "$mlog = [IO.Path]::Combine($dir, 'msi.log')",
+    # done it is copied into the file the script was handed for it, which it opens by no path (#768)
+    script = w.elevated_script("setup.msi", "ab" * 32, 44, "/qn /norestart ALLUSERS=1", True, 4321, 708, 712)
+    steps = [script.index(step) for step in ("::CreateDirectory($dir, $only)", "if ($msi -and $logh) {", "$mlog = [IO.Path]::Combine($dir, 'msi.log')",
                                              "$argl = '/l*v \"' + $mlog + '\" ' + $argl", "$start.Arguments = '/i \"' + $copy + '\" ' + $argl",
                                              "[Diagnostics.Process]::Start($start)", "$code = $p.ExitCode", "if ($mlog) {", "[IO.File]::OpenRead($mlog)",
-                                             "$k::CreateFileW($logto, 0x40000000, 0, [IntPtr]::Zero, 1, 0x00200000, [IntPtr]::Zero)",
-                                             "if (-not $to.IsInvalid) {", "$in.CopyTo($out)", "[IO.Directory]::Delete($dir, $true)")]
+                                             "$to = Taken $logh", "if ($k::GetFileType($to) -eq 1) {",
+                                             "$out = [IO.FileStream]::new($to, [IO.FileAccess]::Write)", "$in.CopyTo($out)",
+                                             "[IO.Directory]::Delete($dir, $true)")]
     assert steps == sorted(steps)
     said = re.sub(r"\s+", " ", reqdocs.item("R15.7.5"))
-    assert ("An `.msi` writes its log in that folder, never at a path the user's other programs can change. Afterwards the script leaves a copy "
-            "of the log beside the download, only as a new file: where something is at the log's name already, a link among them, there is no copy") in said
-    assert script.count("$logto") == 3 and script.count("$src") == 2 and "msi.log" not in script.replace("$dir, 'msi.log'", "")
-    assert _elevated_values("-EncodedCommand " + _encoded(script))["logto"] == log
-    assert _elevated_values("-EncodedCommand " + _encoded(w.elevated_script("C:\\d\\setup.exe", "ab" * 32, 44, "/S", False)))["logto"] == ""
+    assert ("An `.msi` writes its log in that folder, never at a path the user's other programs can change. Afterwards the script copies the log "
+            "into a file beside the download that AppKata made for it, as the user and only as a new file, and holds open: the script opens "
+            "nothing by that path either. Where something is at the log's name already, a link among them, there is no log") in said
+    assert script.count("$logh") == 3 and "$logto" not in script and "$src" not in script and "msi.log" not in script.replace("$dir, 'msi.log'", "")
+    assert _elevated_values("-EncodedCommand " + _encoded(script))["logh"] == 712
+    assert _elevated_values("-EncodedCommand " + _encoded(w.elevated_script("setup.exe", "ab" * 32, 44, "/S", False, 4321, 708)))["logh"] == 0
     if os.name != "nt":
         return
     # Windows itself (the test VM's session has administrator rights): msiexec, for a file that is no package
     import hashlib
     monkeypatch.setattr(w, "shell_execute", SHELL_EXECUTE)
+    monkeypatch.setattr(w, "handle_of", HANDLE_OF)
     setup, mine, theirs = tmp_path / "no package.msi", tmp_path / "mine" / "msi.log", tmp_path / "theirs.txt"
     setup.write_bytes(b"not a package")
     mine.parent.mkdir()
