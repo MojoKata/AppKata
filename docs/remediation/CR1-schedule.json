@@ -529,7 +529,8 @@
     752,
     753,
     761,
-    766
+    766,
+    722
    ],
    "files": [
     "docs/build.md",
@@ -639,7 +640,8 @@
     603,
     650,
     686,
-    687
+    687,
+    723
    ],
    "files": [
     "docs/build.md",
@@ -655,7 +657,8 @@
     "src/appkata_core/windows.py",
     "tests/test_audit_log_explore.py",
     "tests/test_install_review.py",
-    "tests/test_windows.py"
+    "tests/test_windows.py",
+    "docs/requirements/R2-apps-and-sources.md"
    ]
   },
   {
@@ -766,7 +769,9 @@
     770,
     773,
     774,
-    775
+    775,
+    776,
+    777
    ],
    "files": [
     "docs/architecture/A1-app-sandboxing/A1.11-claims.md",
@@ -791,7 +796,26 @@
     "tests/test_sandbox.py",
     "tests/test_sandbox_backend.py",
     "tests/test_sandbox_lifecycle.py",
-    "tests/test_sandbox_transitions.py"
+    "tests/test_sandbox_transitions.py",
+    "docs/requirements/R17-app-sandboxing/R17.4-the-launcher.md",
+    "tests/test_sandbox_ui_surfaces.py"
+   ]
+  },
+  {
+   "id": "U50",
+   "name": "The sandbox: the home's hidden places are read-only by default",
+   "findings": [
+    772
+   ],
+   "files": [
+    "src/appkata_core/sandbox.py",
+    "src/appkata/backend.py",
+    "src/appkata/qml/SandboxDialog.qml",
+    "docs/requirements/R17-app-sandboxing/R17.3-templates.md",
+    "docs/requirements/R17-app-sandboxing/R17.17-limits.md",
+    "tests/test_sandbox.py",
+    "tests/test_install_review.py",
+    "tests/test_dialog_contract.py"
    ]
   },
   {
@@ -926,7 +950,9 @@
     579,
     597,
     601,
-    614
+    614,
+    724,
+    726
    ],
    "files": [
     ".coworker/deps.json",
@@ -960,7 +986,9 @@
     "tests/test_mutate.py",
     "tests/test_pinned_inputs.py",
     "tests/test_sandbox_run.py",
-    "tests/test_skip_lists.py"
+    "tests/test_skip_lists.py",
+    "tests/test_imports_on_windows.py",
+    "tests/test_own_home.py"
    ]
   },
   {
@@ -1138,7 +1166,8 @@
     508,
     511,
     615,
-    709
+    709,
+    725
    ],
    "files": [
     "docs/architecture/A1-app-sandboxing/A1.7-screens.md",
@@ -1398,7 +1427,8 @@
     69,
     706,
     747,
-    748
+    748,
+    721
    ],
    "files": [
     "src/appkata/backend.py",
@@ -1636,7 +1666,8 @@
     609,
     611,
     612,
-    613
+    613,
+    727
    ],
    "files": [
     ".github/workflows/ci.yml",
@@ -1852,7 +1883,8 @@
     558,
     559,
     560,
-    578
+    578,
+    771
    ],
    "files": [
     "docs/build.md",
@@ -1894,13 +1926,17 @@
    "name": "The session-bus proxy lookup, and a request's name lookups",
    "findings": [
     711,
-    715
+    715,
+    720,
+    728
    ],
    "files": [
     "src/appkata_core/http.py",
     "src/appkata_core/sandbox.py",
     "tests/test_forges.py",
-    "tests/test_sandbox_one_fact.py"
+    "tests/test_sandbox_one_fact.py",
+    "docs/requirements/R11-settings.md",
+    "tests/test_sandbox.py"
    ],
    "depends_on": [
     "U03",
@@ -12152,6 +12188,162 @@
    "size": "small",
    "proof": "A test of the added root: ~/.xserverrc is never shared, as ~/.xinitrc is.",
    "note": "Found by pr-review pass 3 of #735 (U05, 2026-11-26), latent; filed under the owner's stopping rule; a missing place, a Low under R17.17's limit until #772."
+  },
+  {
+   "finding": 720,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/http.py",
+    "tests/test_forges.py",
+    "docs/requirements/R11-settings.md"
+   ],
+   "size": "small",
+   "proof": "tests/test_forges.py's token_key cases: ssh://git@git.lan:2222/o/r and git://git.lan:9418/o/r give git.lan, git@github.com:o/r gives github.com, each the host urls.parse gives the Source made from the same address; the project's document checks for R11.1.6.",
+   "note": "Proposed unit: U48 (http.py and tests/test_forges.py are its files, it is small and its dependencies are merged; R11-settings.md is shared). U20 holds the same code files but is at 19 findings. Ready: R11.1.6 already says a pasted address is kept 'as its Source's host is', and urls.parse drops an ssh:/git: port and reads git@host:path; the remedy makes token_key agree and says so in R11.1.6. Still present on master 0711b0d (http.py token_key)."
+  },
+  {
+   "finding": 721,
+   "readiness": "ready",
+   "files": [
+    "tests/test_sandbox_backend.py"
+   ],
+   "size": "small",
+   "proof": "A test beside test_a_launcher_appkatas_start_wrote_and_couldnt_put_back_is_audited_as_it_runs: the start's rewrite whose record can't be stored and whose menu entry can't be put back while the launcher is: _heal_launchers returns nothing, no Audit row, the launcher as it was; shown failing with backend.py's condition cut to `e is not None and not isinstance(e, install.NotPutBack)`.",
+   "note": "Proposed unit: U31 (Backend actions and their Audit entries; holds tests/test_sandbox_backend.py and backend.py), bringing it to 20. The condition is now at src/appkata/backend.py:2635, not 2499. Tests only; U17 also holds the file if U31 is full."
+  },
+  {
+   "finding": 722,
+   "readiness": "ready",
+   "files": [
+    "tests/test_selfinstall.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_selfinstall.py: write_icons with no APPDIR and Qt offscreen writes appkata.png, a PNG, nothing beside it; a render that fails leaves no .tmp. Shown failing with _render_whole's body made `return False`.",
+   "note": "Proposed unit: U12 (Windows Setup, AppKata's own update; holds tests/test_selfinstall.py, the only file). U31 holds selfinstall.py too but would be past 20 with #721. Tests only."
+  },
+  {
+   "finding": 723,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/desktop.py",
+    "docs/requirements/R2-apps-and-sources.md",
+    "tests/test_audit_log_explore.py"
+   ],
+   "related": [
+    686
+   ],
+   "size": "small",
+   "proof": "tests/test_audit_log_explore.py (beside #686's test_autostart_and_links), with writes limited as test_selfinstall's helper limits them: an existing autostart entry and appkata:// entry are as they were after set_autostart(True) and register_scheme(True) fail, and nothing is left beside them; the project's document checks for R2.11.3.1.",
+   "note": "Decided by the owner 2026-12-22 (walk thru, A): desktop.py writes the autostart and appkata:// entries whole (beside, then renamed over), as R2.11.3.1 says; beside #686's change to the same two functions."
+  },
+  {
+   "finding": 724,
+   "readiness": "ready",
+   "files": [
+    "tests/test_imports_on_windows.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_imports_on_windows.py on a copy where scripts/mutate.py reads `OUT_OF_MEMORY = -signal.Signals.SIGUSR1` at load: it fails; the head passes.",
+   "note": "Decided by the owner 2026-12-22 (walk thru, A): signal.Signals is cut to the members Windows has; a POSIX-only os call made as a module loads is left to the tier 3 Windows VM run, which caught #710."
+  },
+  {
+   "finding": 725,
+   "readiness": "ready",
+   "files": [
+    "tests/test_sandbox_ui_surfaces.py"
+   ],
+   "size": "small",
+   "proof": "A test in tests/test_sandbox_ui_surfaces.py that moves App Detail's url from one app with Password service straight to another (no empty url between), on a stand-in bus whose answer changes, and sees the second ask and its words; shown failing with AppDetail.qml's `if (had && providesPasswords) backend.askPasswordService()` line deleted.",
+   "note": "Proposed unit: U26 (Screens; holds AppDetail.qml and tests/test_sandbox_ui_surfaces.py), bringing it to 20. Tests only; U28 also holds the test file if U26 is full."
+  },
+  {
+   "finding": 726,
+   "readiness": "ready",
+   "files": [
+    "tests/conftest.py",
+    "tests/test_own_home.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_own_home.py's inner run gains a link from the real ~/bin into its own tmp_path/apps/<app>: the run fails with the real home's folders changed (as at 402c8d7); with 11cabcf's _command_link it passed.",
+   "note": "Proposed unit: U21 (Test tooling and the checks; holds tests/conftest.py; tests/test_own_home.py is held by no unstarted unit). The remedy is the issue's: also count a link whose target lies under the run's temporary folder (pytest's basetemp or tempfile.gettempdir()), and fix the docstring."
+  },
+  {
+   "finding": 727,
+   "readiness": "ready",
+   "files": [
+    "scripts/ci_times.py",
+    "tests/test_ci_times.py",
+    "docs/github-workflows.md"
+   ],
+   "size": "small",
+   "proof": "tests/test_ci_times.py: a part whose image setup took 4 minutes and whose tests 90 s passes the budget and reports the setup's time; a part whose test step is past 5 minutes fails it.",
+   "note": "Proposed unit: U38 (The workflows and what holds them; holds all three files). Measuring the test step from the jobs API's steps, or the tests' own durations, is the implementer's choice of two ways to the same behaviour. docs/github-workflows.md's 'Tier 1's parts' says what the budget measures."
+  },
+  {
+   "finding": 728,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/sandbox.py",
+    "tests/test_sandbox.py"
+   ],
+   "related": [
+    711
+   ],
+   "size": "small",
+   "proof": "tests/test_sandbox.py: a bwrap only in the install folder, an xdg-dbus-proxy in a folder outside /usr on PATH, no bwrap on HOST_PATH: support_status_in(<install folder>) gives tools_hints' elsewhere words naming the file, as support_status does.",
+   "note": "Proposed unit: U48 (holds #711, which reworks bus_filter and tools_hints, the two this fix calls; sandbox.py is its file; tests/test_sandbox.py is shared). The fix is support_status_in calling bus_filter and passing `found if found and not runs else \"\"`, at sandbox.py:2803 now; if #711 changes what bus_filter returns, the fix follows it in the same unit."
+  },
+  {
+   "finding": 771,
+   "readiness": "ready",
+   "files": [
+    "scripts/test-windows-vm.sh"
+   ],
+   "size": "medium",
+   "proof": "A scripts/test-windows-vm.sh --tests run: the whole pytest output is in the log file the script names, and the short summary printed as now.",
+   "note": "Proposed unit: U45 (The Windows VM test and the Windows build; holds the script). Medium only for its proof, a Windows VM run. The second part (read the assertion if it comes back, a monotonic or tolerant bound if it is the clock) is conditional and changes tests/test_forges.py only then."
+  },
+  {
+   "finding": 772,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/sandbox.py",
+    "src/appkata/backend.py",
+    "src/appkata/qml/SandboxDialog.qml",
+    "docs/requirements/R17-app-sandboxing/R17.3-templates.md",
+    "docs/requirements/R17-app-sandboxing/R17.17-limits.md",
+    "tests/test_sandbox.py",
+    "tests/test_install_review.py",
+    "tests/test_dialog_contract.py"
+   ],
+   "size": "large",
+   "proof": "Tests: each of #735's nine places granted read-write by a review and by the picker comes out read-only or refused; an app's own config folder named by the review stays read-write; the picker says why a hidden place is read-only. A launcher container run (Mint 22.3 and LMDE 7) shows a hidden-place grant mounted read-only.",
+   "note": "Decided by the owner 2026-12-22 (walk thru, A): the home's hidden places are read-only by default; a grant there is read-write only when a review names it as the app's own; the never-shared list stays for places refused even read-only; R17.3.1 and R17.17 say the rule, the picker says why. Proof: the launcher containers, on CI once the job lands (fallback: local, once at the unit's end)."
+  },
+  {
+   "finding": 776,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/sandbox.py",
+    "src/appkata/backend.py",
+    "docs/requirements/R17-app-sandboxing/R17.4-the-launcher.md",
+    "tests/test_sandbox.py",
+    "tests/test_sandbox_ui_surfaces.py"
+   ],
+   "size": "medium",
+   "proof": "tests/test_sandbox.py: summary_chips for a grant whose way changed after granting (a link made on it) carries the mark, one whose way didn't carries none; tests/test_sandbox_ui_surfaces.py: App Detail's chips and the Sandbox dialog's show it.",
+   "note": "Proposed unit: U17 (the owner chose on 2026-11-26 to file it for the Sandbox dialog's unit; holds sandbox.py, backend.py and SandboxDialog.qml). Ready: a 'warn' chip with a reason, in the pattern of summary_chips' '<folder> · refused: <why>', is small interface the app already has; it goes under Needs your eye. R17.4 (line ~91, where the launcher's stderr line is described) says the chips mark it."
+  },
+  {
+   "finding": 777,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "tests/test_sandbox.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_sandbox.py with the stand-in for the portal's ask: Standard to Strict with the portal failing, then an update back to Standard (and a rewrite_launcher back to Standard), revokes; once the portal answers, the owed mark is gone and nothing more is revoked.",
+   "note": "Proposed unit: U17 (holds install.py, sandbox.py and the sandbox transition tests). Ready: R17.14 already says where the portal can't be asked AppKata asks again before the app is next given a launcher under that id; install.py:1130 skips it when the record keeps a launcher. The remedy (a revoke-owed mark in the record, cleared when revoke_documents returns True) is the issue's."
   }
  ],
  "shared_files": [
