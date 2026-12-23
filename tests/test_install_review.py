@@ -1271,7 +1271,7 @@ import json, os, re, sys
 here = os.path.dirname(os.path.abspath(__file__))
 state = json.load(open(os.path.join(here, "state.json")))
 args = sys.argv[1:]
-state["calls"].append(args + [os.environ.get("LC_ALL", "")])
+state["calls"].append(args + [os.environ.get("LC_MESSAGES", "")])
 code = 0
 if args[0] == "install":
     sys.stdout.write(state["prints"])
@@ -1358,7 +1358,7 @@ def test_a_flatpak_bundle_is_recorded_under_its_apps_id_whatever_comes_with_it(e
     assert json.loads(env.one("SELECT record FROM installs WHERE url=?", (APP["url"],))["record"])["flatpak"] == app_id
     calls = state()["calls"]
     assert calls[0][:4] == ["install", "--user", "-y", "--noninteractive"] and calls[0][4].endswith(a.name)
-    assert calls[0][-1] == "C.UTF-8"                              # flatpak's own words, whatever the session's language (#794)
+    assert calls[0][-1] == "C"                                    # flatpak's own words, whatever the session's language (#794, P1-4)
     assert calls[1][:-1] == ["info", "--user", app_id]            # the ID is confirmed before it is kept
     # Open starts the app, and Uninstall removes the app: what came with it stays, as flatpak leaves it
     started = []
