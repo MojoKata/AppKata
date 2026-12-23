@@ -10,7 +10,8 @@ the release checklist, in [`RELEASE.md`](RELEASE.md); what users can check a dow
 
 | Event | Jobs | What it leaves |
 |---|---|---|
-| A pull request, a push to `master` | `tier1` in 3 parts, `channels` in 3 runs, `launcher` in 2, `tour`, `appimage`, `windows`, then `coverage` and `ci-times`, then `site` and `ci` | the AppImage and `setup.exe`, each with its `.sha256`, unsigned, as the run's artifacts (`appimage`, `windows`; GitHub keeps them 90 days); the Linux screenshots (`tour`, 90 days); the coverage report (`coverage`, 30 days); each part's tests' times (`durations-1` to `-3`, 30 days); the Pages site as this commit would publish it (`site`, 30 days) |
+| A pull request, a push to `master` | `changes`, then `tier1` in 3 parts, `channels` in 3 runs, `launcher` in 2, `tour`, `appimage`, `windows`, then `coverage` and `ci-times`, then `site` and `ci` | the AppImage and `setup.exe`, each with its `.sha256`, unsigned, as the run's artifacts (`appimage`, `windows`; GitHub keeps them 90 days); the Linux screenshots (`tour`, 90 days); the coverage report (`coverage`, 30 days); each part's tests' times (`durations-1` to `-3`, 30 days); the Pages site as this commit would publish it (`site`, 30 days) |
+| A pull request whose tree a passing run tested already ("The CI shortcut", below) | `changes`, then `ci`, which passes at once | the tree it tested (`tested-tree`, 30 days), as every pull request's passing run keeps |
 | A push to `master` | the same, then `pages` | the site, published at the repository's GitHub Pages ("The Pages site", below), with this push's tour |
 | A `v*` tag | the same, built without the caches (but the tour's demo data), and `version`; then, once the owner approves, `sign` and `release` | a **draft** release: the AppImage, its `.sha256` and `.asc`, `setup.exe` and its `.sha256`; the release's tour (`tour`), which the site keeps once the release is published |
 | By hand, [`mutate.yml`](../.github/workflows/mutate.yml) (and a trial on a pull request that changes it or its tools) | `plan`, then a `mutate` job per 1000 code lines or so, 14 at once: mutation testing ([`testing.md`](testing.md#mutation-testing)) | each job's outcomes, survivors and log (`mutation-<job>`, 90 days), which `scripts/mutate.py gather` turns into the areas' baselines |
@@ -20,6 +21,7 @@ the script it would run on a development machine, so a CI failure reproduces loc
 
 | Job | Runs | About |
 |---|---|---|
+| `changes` | `agents/skills/pr-stack/same_tree.py` on a pull request: whether a passing run tested this tree already ("The CI shortcut", below) | |
 | `tier1 1 of 3` to `3 of 3` | `scripts/test-tier1.sh`, a part each, measured ("Tier 1's parts", below) | 1 min each |
 | `coverage` | `scripts/coverage_report.py report --check` on the parts' data ("Coverage", below) | ½ min |
 | `channels ubuntu`, `ubuntu-pk`, `mint` | `scripts/test-channels.sh`, a run each ("The container runs", below) | 3 min each, est. |
@@ -29,7 +31,7 @@ the script it would run on a development machine, so a CI failure reproduces loc
 | `site` | `scripts/coverage_site.py release-tours` and `build` on the coverage report and the tour ("The Pages site", below) | |
 | `appimage` | `scripts/build-appimage.sh` | 1 min |
 | `windows` | `scripts/build-windows.sh`: PyInstaller and Inno Setup under Wine, in Docker, as the Windows VM tests it (`build.md`, "Windows") | 3 min |
-| `ci` | passes only when tier 1's parts, `coverage`, the `channels` and `launcher` runs and both builds did | |
+| `ci` | passes at once when `changes` found the tree tested; otherwise only when tier 1's parts, `coverage`, the `channels` and `launcher` runs and both builds did; on a pull request, keeps the tree it passed (`tested-tree`) | |
 | `pages` | pushes to `master` only, after `ci` and `site`: publishes the site | |
 | `version` | tags only: the tag must be `v` and `__version__` (`src/appkata_core/__init__.py`) | |
 | `sign` | tags only, in the `release` environment: signs the AppImage | |
@@ -38,12 +40,43 @@ the script it would run on a development machine, so a CI failure reproduces loc
 `ci` is the one check the `master` ruleset requires (GENESIS.md, step 4): a pull request can't
 merge while tier 1 fails, an area's coverage falls below its floor, a package channel's or a launcher's
 run fails or either build breaks, and jobs can be added without changing the ruleset. `tests/test_workflows.py`
-holds `ci` to the jobs it needs: its `RESULTS` line names each, and wants a success of each.
+holds `ci` to the jobs it needs: its `RESULTS` line names each, and wants a success of each; and
+every job a pull request runs to the CI shortcut ("The CI shortcut", below).
 `ci-times`, `tour` and `site` report beside it and don't hold a merge; a `tour` that fails leaves
 `site`, and so `pages`, without a run. The rest of tiers 2 and 3 ([`testing.md`](testing.md)), which
 need KVM, a desktop or the Windows VM, stays on the development machine: GitHub advises against
 self-hosted runners for a public repository, since anyone can open a pull request and run code on
 them.
+
+## The CI shortcut
+
+A pull request stacked on another takes `master` in once the one below it is squashed
+([`agents/skills/pr-stack/SKILL.md`](../agents/skills/pr-stack/SKILL.md), "The CI shortcut"). The
+tree that merge makes is one a passing run already tested, so its run shouldn't wait the whole of
+CI again before the owner can merge. The same holds for an empty commit pushed to a branch whose
+tree passed.
+
+- **Each pull request's run whose `ci` passes keeps the tree it tested**, `git rev-parse
+  'HEAD^{tree}'` of its checkout (the pull request merged into `master`), as the `tested-tree`
+  artifact (one file, `tree`, 30 days). A run whose `ci` fails keeps none, so a run after a failure
+  runs everything.
+- **`changes`, the run's first job**, looks for its own tree among the trees kept by the finished
+  runs of `ci.yml` on the pull request's head commit and the head's parents, whatever each run's own
+  conclusion: `agents/skills/pr-stack/same_tree.py` (standard library and `gh`), with `actions: read`
+  and `contents: read` only, and `--workflow .github/workflows/ci.yml` (the script's default is
+  another file). It checks out three commits deep (the merge, its parents and the head's) with the
+  submodules, since the script is in `agents/`. It never fails the run: any doubt answers "not
+  tested", and everything runs.
+- **Every job a pull request runs waits for `changes`** and is skipped when it answers "tested":
+  tier 1's parts, `coverage`, `channels`, `launcher`, `tour`, `site`, `ci-times`, `appimage` and
+  `windows`. `ci` needs `changes` and passes at once on it; otherwise it makes its usual check.
+- **Pushes to `master` and tags always run in full** (`changes` answers "not tested" for them): the
+  site, its tour and a release are built from them.
+
+A skipped run keeps no coverage, tour or site of its own: the run it matched, which `changes` names in
+its log, has them. So `scripts/coverage_impact.py --pr N` finds no coverage on a head whose only run
+was skipped; it takes the matched run by its id instead (`coverage_impact.py BASE_RUN HEAD_RUN`). `tests/test_workflows.py` holds every job but those that run only on a push or a tag
+to the condition, and `ci` to needing `changes`, passing on it and keeping the tree.
 
 ## Tier 1's parts
 
