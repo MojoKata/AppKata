@@ -126,6 +126,114 @@ def test_a_first_install_with_no_download_for_this_computer_says_so(be):
     assert wait(lambda: not be.busy)
 
 
+# ---------------------------------------------------------------- a first install with a channel saved (R16.3.3; CR1.8-41)
+
+@pytest.fixture
+def a_flatpak_link(be, monkeypatch):
+    """Demo with a Flatpak link of the user's on Flathub, on a computer with flatpak (the stand-in
+    of tests/test_channels.py). Returns the stand-in and how each `flatpak install` is to end."""
+    import subprocess
+    from appkata_core import appstream, flatpak, platform
+    from test_channels import TwoInstallations
+    fp, ends = TwoInstallations(user=["flathub"]), []
+    fp.offer("org.example.Demo", "1.0", "c0" * 32)
+
+    def stream(args, progress=None, cancel=None):         # flatpak._stream, which runs the long commands itself
+        how = ends.pop(0) if args[0] == "install" and ends else ""
+        if how:
+            fp.calls.append(list(args))
+            return subprocess.CompletedProcess(args, *{"failed": (1, "", "error: No space left on device\n"),
+                                                       "cancelled": (-15, "", "")}[how])      # ended as Cancel ends it: terminated
+        return fp(args)
+    monkeypatch.setattr(flatpak, "run", fp)
+    monkeypatch.setattr(flatpak, "_stream", stream)
+    monkeypatch.setattr(flatpak, "available", lambda: True)
+    monkeypatch.setattr(appstream, "load_cached", lambda root="/": None)
+    monkeypatch.setattr(channels, "enabled", lambda: True)
+    monkeypatch.setattr(channels, "manager", lambda: "")
+    monkeypatch.setattr(platform, "OS", "linux")
+    monkeypatch.setattr(platform, "arch", lambda: "x86_64")
+    monkeypatch.setattr(platform, "linux_family", lambda: "debian")
+    return fp, ends
+
+
+FLATPAK_INSTALL = ["install", "--user", "--noninteractive", "-y", "flathub", "org.example.Demo"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="package channels are Linux's (R16)")
+@pytest.mark.parametrize("files", [[APPIMAGE], ["demo-1.0.dmg"]], ids=["beside an AppImage", "the only way to install"])
+@pytest.mark.parametrize("ended", ["failed", "cancelled", "Add Flathub? dismissed", "uninstalled since"])
+def test_a_first_install_with_a_channel_saved_goes_through_that_channel(be, a_flatpak_link, monkeypatch, files, ended):
+    # R16.3.3: "The answer (the channel, or the kind of file) is saved with the app (R4.9.3) and
+    # used". The channel is saved before its install starts, so an app can have one saved and not
+    # be installed. The next Install saw a saved choice and took the release's road, which knows
+    # files only: the release's file was installed with no dialog, or an app with only a channel
+    # had "no download for this computer".
+    # How it slipped past: no test pressed Install twice; the first install's tests stop at the plan.
+    from appkata_core import install
+    fp, ends = a_flatpak_link
+    if ended == "Add Flathub? dismissed":
+        fp.remotes[False].clear()                                  # the user has no Flathub yet
+    source(be, release("1.0", *files))
+    be.db.x("UPDATE sources SET settings=? WHERE url=?", (json.dumps({"flatpak": "org.example.Demo"}), URL))
+    be.reload()
+    plans, asked, toasts, from_a_release = [], [], [], []
+    be.installPlan.connect(lambda plan: plans.append(dict(plan)))
+    be.flathubNeeded.connect(lambda info: asked.append(dict(info)["option"]["channel"]))
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    monkeypatch.setattr(install, "install", lambda *a, **k: from_a_release.append(a[2].name))
+    is_installed = lambda: bool((be._app(URL) or {}).get("installed"))        # noqa: E731
+    settled = lambda: not be.busy and not be._install_lock.locked()           # noqa: E731
+
+    # the first Install: the dialog asks, the user picks the Flatpak, and the install ends as `ended`
+    be.install(URL)
+    assert wait(lambda: plans), "the first install of an app with a channel showed no dialog"
+    card = next(c for c in plans[0]["cards"] if c["channel"] == "flatpak")
+    ends[:] = [ended] if ended in ("failed", "cancelled") else []
+    be.installWith(URL, {"channel": "flatpak", "label": card["label"], "option": card, "updates": "", "install": True})
+    if ended == "Add Flathub? dismissed":
+        assert wait(lambda: asked == ["flatpak"] and settled())
+    elif ended == "uninstalled since":
+        assert wait(lambda: is_installed() and settled())
+        be.uninstall(URL)
+        assert wait(lambda: not is_installed() and settled())
+    else:
+        assert wait(lambda: any(kind == "error" for kind, _ in toasts) and settled()), toasts
+    assert not is_installed() and be._app(URL)["installChoice"]["channel"] == "flatpak"
+    before = len(fp.ran("install"))
+    assert before == (0 if ended == "Add Flathub? dismissed" else 1)
+    del toasts[:]
+
+    # Install again: through the Flatpak, with no dialog, and nothing of the release's is taken
+    be.install(URL)
+    if ended == "Add Flathub? dismissed":
+        assert wait(lambda: asked == ["flatpak", "flatpak"] and settled()), (asked, toasts, from_a_release)
+        assert fp.ran("install") == [] and not is_installed()
+    else:
+        assert wait(lambda: is_installed() and settled()), (toasts, from_a_release, fp.ran("install"))
+        assert fp.ran("install") == [FLATPAK_INSTALL] * 2
+        assert be.db.one("SELECT kind, asset FROM installs WHERE url=?", (URL,)) == {"kind": "flatpak", "asset": "flathub org.example.Demo"}
+    assert from_a_release == [] and len(plans) == 1 and not any(kind == "error" for kind, _ in toasts), (from_a_release, toasts)
+    req = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "requirements", "R16-package-channels.md"),
+               encoding="utf-8").read()
+    assert "**Install** then goes through that channel again without asking" in " ".join(req[req.index("R16.3.3. "):req.index("R16.3.4. ")].split())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="package channels are Linux's (R16)")
+def test_a_saved_channel_that_is_no_longer_offered_is_decided_as_a_first_install(be, a_flatpak_link, installs):
+    # the link is gone since the choice was saved: the plan has the release's file alone, and
+    # nothing to ask
+    fp, _ = a_flatpak_link
+    source(be, release("1.0", APPIMAGE))
+    be._answer_install_dialog(URL, {"channel": "flatpak"})
+    be.reload()
+    plan = be._plan(URL, "1.0")
+    assert [c["channel"] for c in plan["cards"]] == ["release"] and not plan["ask"]
+    be.install(URL)
+    assert wait(lambda: installs) and not wait(lambda: len(installs) > 1, 0.2)
+    assert installs == [(True, (URL, "", plan["candidates"][0]))] and fp.ran("install") == []
+
+
 # ---------------------------------------------------------------- Add and install (R7.2; CR1, #463)
 
 def test_add_and_install_installs_once_the_source_is_synced(be, installs, monkeypatch):
@@ -732,6 +840,25 @@ def test_a_channels_copy_has_the_chip_its_record_says_and_none_for_being_from_a_
     assert (d["verify"], d["verifyTip"], d["signer"], d["forecast"]) == (chip, tip, "", "")       # the signer is in the tooltip
 
 
+@pytest.mark.parametrize("line, check", [("org.example.Demo", "matches"), ("flathub org.example.Demo", "matches"),
+                                         ("vendor org.example.Demo", "unchecked")])
+def test_source_settings_show_flathubs_check_only_for_a_flatpak_link_on_flathub(be, monkeypatch, line, check):
+    """R2.6.7, R16.1.4 (CR1.6-8): the hint under the Flatpak field is the link that applies without
+    the user's own, with its check. The check is kept by the app ID and is Flathub's, and it was
+    shown for a Trust's link on any remote."""
+    from appkata_core import appstream
+    monkeypatch.setattr(channels, "enabled", lambda: True)
+    monkeypatch.setattr(channels, "manager", lambda: "")
+    monkeypatch.setattr(appstream, "load_cached", lambda root="/": None)
+    source(be, published("1.0"))
+    tid = be.db.x("INSERT INTO trusts(url, name, own, score, verified_commit) VALUES(?,?,?,?,?)",
+                  ("https://example.com/mara/r", "Mara", 0, 4, "abc")).lastrowid
+    be.db.x("INSERT INTO reviews(trust_id, url, app, settings) VALUES(?,?,?,?)", (tid, URL, "Demo", json.dumps({"flatpak": line})))
+    be.db.x("INSERT INTO channel_checks(url, kind, value, state, verified) VALUES(?,?,?,?,?)", (URL, "flatpak", "org.example.Demo", "matches", 1))
+    hint = be.sourceSettings(URL)["flatpakHint"]
+    assert hint == {"found": line.removeprefix("flathub "), "from": "Mara", "check": check, "detail": ""}
+
+
 def test_a_package_no_repository_checked_is_named_by_no_distribution(be):
     """Its label and the rows that name its distribution took the record's signer, which was the
     distribution's name for every package."""
@@ -846,6 +973,93 @@ def test_same_file_is_said_only_of_a_reviewers_whole_sha256(be, written, same, i
     a_review_of(be.db, "1.0", [["SHA-256", written]])
     be.reload()
     assert be.detail(URL)["sameFileAs"] == (["Desk"] if same else [])
+
+
+# ---------------------------------------------------------------- a Flatpak updated outside AppKata (R10.3.4; CR1.6-31)
+def test_a_flatpak_updated_outside_appkata_is_the_same_file_as_the_commit_a_reviewer_had(be, monkeypatch):
+    """Sync kept the commit as `flatpak list` shows it, 12 digits, and "Same file as … reviewed" is
+    said only of a whole commit (#466): after an update made elsewhere the pill could never show."""
+    from appkata_core import flatpak
+    was, there_now = "b" * 64, "c" * 64
+    source(be, published("1.0"))
+    installed_as(be, "1.0", {**FLATPAK, "remote": "flathub", "commit": was, "perms": [], "verified": "signed", "signer": "Flathub"})
+    a_review_of(be.db, "1.0", [["Commit", there_now]])
+    be.reload()
+    assert be.detail(URL)["sameFileAs"] == []
+    monkeypatch.setattr(channels, "manager", lambda: "")
+    monkeypatch.setattr(flatpak, "available", lambda: True)
+    monkeypatch.setattr(flatpak, "listed", lambda system=False: {} if system else {
+        "org.example.Demo": flatpak.Installed("org.example.Demo", "1.0", "flathub", "user", there_now[:12])})
+    monkeypatch.setattr(flatpak, "info", lambda app_id, system=False: {"commit": there_now, "version": "1.0", "origin": "flathub"})
+    monkeypatch.setattr(flatpak, "updates", lambda system=False: {})
+    monkeypatch.setattr(flatpak, "history", lambda since="": [])
+    monkeypatch.setattr(flatpak, "remote_options", lambda system=False: {"flathub": set()})
+    sync.track_channel_installs(be.db)
+    be.reload()
+    assert [r["action"] for r in be.db.all("SELECT action FROM audit WHERE actor='system'")] == ["was updated outside AppKata"]
+    assert be.detail(URL)["sameFileAs"] == ["Desk"]
+
+
+# ---------------------------------------------------------------- a review of a channel's copy (R8.4.5.1, R10.3.4; CR1.8-38)
+COMMIT = "c0" * 32
+
+
+def installed_from(be, kind, asset, record, version="1.0"):
+    """Demo, installed with the row install.install or install.install_channel writes for this kind."""
+    be.db.x("INSERT INTO installs(url, name, version, date, asset, kind, record, installed_at) VALUES(?,?,?,?,?,?,?,?)",
+            (URL, "Demo", version, "", asset, kind, json.dumps(record), now()))
+    be.reload()
+
+
+@pytest.mark.parametrize("kind, asset, record, flathub_says, lines", [
+    ("flatpak", "flathub org.example.Demo", {**FLATPAK, "remote": "flathub", "commit": COMMIT}, 1,
+     {"Channel": "Flathub org.example.Demo (verified)", "Commit": COMMIT}),
+    ("flatpak", "flathub org.example.Demo", {**FLATPAK, "remote": "flathub", "commit": COMMIT}, 0,
+     {"Channel": "Flathub org.example.Demo", "Commit": COMMIT}),
+    ("flatpak", "flathub org.example.Demo", {**FLATPAK, "remote": "flathub", "commit": COMMIT}, None,
+     {"Channel": "Flathub org.example.Demo", "Commit": COMMIT}),
+    ("flatpak", "vendor org.example.Demo", {**FLATPAK, "remote": "vendor", "commit": COMMIT}, 1,           # Flathub's flag isn't the vendor's
+     {"Channel": "vendor org.example.Demo", "Commit": COMMIT}),
+    ("flatpak", "flathub org.example.Demo", {**FLATPAK, "remote": "flathub", "commit": "", "adopted": True}, 1,
+     {"Channel": "Flathub org.example.Demo (verified)"}),
+    ("apt", "demo", {**PACKAGE, "verified": "signed", "signer": "Ubuntu", "repository": "Ubuntu"}, None, {"Channel": "Ubuntu package 1.0-1"}),
+    ("dnf", "demo", {**PACKAGE, "manager": "dnf", "pkgVersion": "1.0-2.fc41", "verified": "signed", "signer": "Fedora"}, None,
+     {"Channel": "Fedora package 1.0-2.fc41"}),
+    ("apt", "demo", {**PACKAGE, "verified": "unverified", "signer": "", "repository": ""}, None, {"Channel": "Package 1.0-1"}),
+    # the controls: a release's own file, and a release's Flatpak bundle, which is a file of the release too
+    ("appimage", APPIMAGE, {"sha256": {"1.0": DOWNLOADED}}, 1, {"Channel": "GitHub release", "File": APPIMAGE, "SHA-256": DOWNLOADED}),
+    ("flatpak", "demo-1.0-x86_64.flatpak", {"flatpak": "org.example.Demo", "sha256": {"1.0": DOWNLOADED}}, 1,
+     {"Channel": "GitHub release", "File": "demo-1.0-x86_64.flatpak", "SHA-256": DOWNLOADED}),
+], ids=["a verified Flatpak", "a community Flatpak", "a Flatpak never checked", "a Flatpak on another remote", "a Flatpak with no commit kept",
+        "a package of the distribution", "a Fedora package", "a package no repository checked", "a release's file", "a release's bundle"])
+def test_a_review_names_the_channel_its_copy_was_installed_from_and_a_flatpaks_commit(be, tmp_path, monkeypatch, kind, asset, record,
+                                                                                    flathub_says, lines):
+    # R8.4.5.1: the review's Details are written "from the install record (R4.1): Date, Platform,
+    # Channel, and File and SHA-256, or the Flatpak Commit", and R10.3.4 gives the Channel's forms:
+    # "GitHub release", "Flathub org.zettlr.Zettlr (verified)", "Debian package 3.5.1-1". Every review
+    # said "<forge> release", so a review of a Flatpak or a package named a release it wasn't
+    # installed from, gave the channel's own name ("flathub org.example.Demo", "demo") as its File,
+    # and had no Commit: the one line "Same file as … reviewed" compares for a Flatpak (R10.3.4).
+    # How it slipped past: the tests of the Details installed a release's file each time.
+    source(be, published("1.0"))
+    be.db.x("UPDATE apps SET forge='github' WHERE url=?", (URL,))            # as a sync of a GitHub project leaves it
+    if flathub_says is not None:
+        be.db.x("INSERT INTO channel_checks(url, kind, value, state, verified) VALUES(?,?,?,?,?)",
+                (URL, "flatpak", "org.example.Demo", "matches", flathub_says))
+    installed_from(be, kind, asset, record)
+    said = be.reviewData(URL)["details"]                           # the review dialog's Details: what Save publishes
+    assert [k for k, _ in said[:2]] == ["Date", "Platform"] and dict(said[2:]) == lines and len(said) == 2 + len(lines)
+    # and saved: the review's own file has those lines, and a reader's "Same file as" finds the commit
+    path = tmp_path / "AppKata.md"
+    path.write_text("# My Trust\n")
+    be._prefs["reviewPath"] = str(path)
+    monkeypatch.setattr(threading.Thread, "start", lambda t: t.run())
+    monkeypatch.setattr(sync, "sync_own", lambda *a, **k: None)
+    monkeypatch.setattr(sync, "own_trust", lambda *a, **k: None)
+    be.saveReview(URL, [], 4, None, "", False, False, "1.0", True)
+    written = [line[2:] for line in path.read_text().split("### Demo[1.0]::Details")[1].split("###")[0].splitlines() if line.startswith("- ")]
+    assert written[2:] == [f"{k}: {v}" for k, v in lines.items()], written
+    assert not any("release" in line for line in written) or "File" in lines
 
 
 # ---------------------------------------------------------------- AppKata's own folders and the sandbox (R17.3.1; CR1, #632)

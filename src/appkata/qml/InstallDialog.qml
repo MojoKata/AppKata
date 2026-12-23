@@ -85,7 +85,7 @@ Dialog {
               ? (root.plan.name || "It") + " can be installed " + (words[root.cands.length] || root.cands.length) + " ways on "
                 + (root.plan.os || "this computer") + ". Choose one; AppKata keeps to it for updates."
               : (root.plan.reasons || []).indexOf("both") >= 0
-              ? "This release can be installed two ways on " + (root.plan.os || "this computer") + ". Choose one; AppKata keeps to it for updates."
+              ? "This release can be installed " + (words[root.cands.length] || root.cands.length) + " ways on " + (root.plan.os || "this computer") + ". Choose one; AppKata keeps to it for updates."
               : "AppKata couldn't tell whether this download is a portable program or an installer."
     }
     Column {
@@ -97,11 +97,18 @@ Dialog {
                 readonly property bool on: index === root.sel
                 readonly property var c: modelData
                 readonly property bool isCh: c.channel === "flatpak" || c.channel === "package"
+                // A card that can't be installed here is still shown, and says why (R16.3.4: a Flatpak
+                // whose remote isn't Flathub and isn't the user's). It is dimmed and can't be chosen,
+                // and Install is off while it is the one chosen (CR1.3-38).
+                readonly property string off: c.unavailable || ""
+                readonly property real dim: off ? 0.5 : 1
                 width: parent.width; height: Math.max(74, cardCol.height + 26); radius: 12
                 color: on ? Theme.accentSoft : area.containsMouse ? Theme.hover : Theme.input
                 border.width: on ? 2 : 1; border.color: on ? Theme.accent : Theme.border
-                MouseArea { id: area; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.sel = index }
+                MouseArea { id: area; objectName: "cardArea"; anchors.fill: parent; enabled: card.off === ""; hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor; onClicked: root.sel = index }
                 Rectangle {     // radio
+                    opacity: card.dim
                     x: 16; anchors.verticalCenter: parent.verticalCenter; width: 20; height: 20; radius: 10
                     color: parent.on ? Theme.accent : "transparent"; border.width: parent.on ? 0 : 1.6; border.color: Theme.borderStrong
                     Rectangle { anchors.centerIn: parent; visible: parent.parent.on; width: 8; height: 8; radius: 4; color: "#ffffff" }
@@ -110,12 +117,15 @@ Dialog {
                     id: cardCol
                     x: 50; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 50 - 80; spacing: 4
                     Row {
-                        spacing: 8
+                        spacing: 8; opacity: card.dim
                         Text { text: card.c.label || ""; color: Theme.text; font.bold: true; font.pixelSize: 14 }
                         Pill { visible: !card.isCh
-                               text: card.c.category === "portable" ? "Portable" : card.c.category === "system" ? "System package" : "Not sure"
-                               color: card.c.category === "portable" ? Theme.okSoft : card.c.category === "system" ? Theme.track : Theme.warnSoft
-                               fg: card.c.category === "portable" ? Theme.ok : card.c.category === "system" ? Theme.muted : Theme.warn
+                               // a Flatpak bundle is a package for this user alone (R4.2.1, CR1.3-26)
+                               readonly property bool pkg: card.c.category === "system" || card.c.category === "peruser"
+                               text: card.c.category === "portable" ? "Portable" : card.c.category === "peruser" ? "Per-user package"
+                                     : card.c.category === "system" ? "System package" : "Not sure"
+                               color: card.c.category === "portable" ? Theme.okSoft : pkg ? Theme.track : Theme.warnSoft
+                               fg: card.c.category === "portable" ? Theme.ok : pkg ? Theme.muted : Theme.warn
                                u: 0.82; anchors.verticalCenter: parent.verticalCenter }
                         Pill { visible: card.c.channel === "flatpak"; text: "Flatpak"; color: Theme.track; fg: Theme.muted; u: 0.82; anchors.verticalCenter: parent.verticalCenter }
                         Pill { visible: card.c.channel === "flatpak" && card.c.verified !== undefined && card.c.verified !== null
@@ -125,9 +135,10 @@ Dialog {
                         Pill { visible: card.c.channel === "package" && !!card.c.origin; text: card.c.origin || ""; color: Theme.track; fg: Theme.muted; u: 0.82; anchors.verticalCenter: parent.verticalCenter }
                         Pill { visible: !!card.c.recommended; text: "Recommended"; color: Theme.accentSoft; fg: Theme.accent; u: 0.82; anchors.verticalCenter: parent.verticalCenter }
                     }
-                    Text { visible: card.isCh; width: parent.width; elide: Text.ElideRight; color: Theme.faint; font.pixelSize: 12; font.family: Theme.mono
+                    Text { visible: card.isCh; opacity: card.dim; width: parent.width; elide: Text.ElideRight; color: Theme.faint; font.pixelSize: 12; font.family: Theme.mono
                            text: (card.c.value || "") + (card.c.version ? " · " + card.c.version : "") + (card.c.channel === "package" ? " · " + (card.c.managerName || "") : "") }
                     Text {
+                        opacity: card.dim
                         width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
                         text: card.c.channel === "flatpak"
                               ? (card.c.builtFrom ? "Built by Flathub from " + card.c.builtFrom + " · " : "") + "sandboxed · for you only; no admin password"
@@ -135,6 +146,7 @@ Dialog {
                               ? "Installed for all users with " + (card.c.managerName || "apt") + "; needs your admin password."
                                 + (card.c.updater ? " " + (card.c.distro || "The system") + "'s updates keep it current." : " Not updated automatically.")
                               : card.c.category === "portable" ? "Runs from your install folder; no admin password. Updates replace the file."
+                              : card.c.category === "peruser" ? "Installed for you only with " + card.c.manager + "; no admin password."
                               : card.c.category === "system" && root.win ? "Installed by its own installer, which Windows lists in Settings → Apps."
                               : card.c.category === "system" ? "Installed for all users with " + card.c.manager + (card.c.admin ? "; needs your admin password." : ".")
                               : "A Windows program: either portable or an installer."
@@ -150,8 +162,10 @@ Dialog {
                                card.c.state === "mismatch" ? "<font color='" + Theme.warn + "'>" + (card.c.via || "The link") + ": " + (card.c.detail || "doesn't match the project") + "</font>" : ""]
                               .filter(x => x).join("  ·  ")
                     }
+                    Text { objectName: "unavailable"; visible: card.off !== ""; text: card.off; textFormat: Text.PlainText
+                           width: parent.width; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12 }
                 }
-                Text { anchors.right: parent.right; anchors.rightMargin: 16; y: 14
+                Text { anchors.right: parent.right; anchors.rightMargin: 16; y: 14; opacity: card.dim
                        text: card.c.size ? Math.round(card.c.size / 1e6) + " MB" : (card.c.sizeText || ""); color: Theme.faint; font.pixelSize: 12 }
             }
         }
@@ -407,7 +421,7 @@ Dialog {
         FButton {
             objectName: "save"                                   // the dialog contract test presses it
             text: root.change ? "Save" : "Install"; icon: root.change ? "" : "download"; primary: true
-            enabledButton: root.cur.category !== "unknown" || root.exeAs !== ""
+            enabledButton: (root.cur.category !== "unknown" || root.exeAs !== "") && !root.cur.unavailable
             onClicked: {
                 const c = root.cur
                 if (root.chan) {      // a package channel (R16.3)
@@ -418,7 +432,7 @@ Dialog {
                     root.close()
                     return
                 }
-                backend.installWith(root.plan.url, { kind: c.kind, label: c.label, category: root.portableChoice ? "portable" : "system",
+                backend.installWith(root.plan.url, { kind: c.kind, label: c.label, category: root.portableChoice ? "portable" : c.category === "peruser" ? "peruser" : "system",
                                                      exeKind: c.kind === "exe" ? (c.category === "unknown" ? root.exeAs : c.exeKind) : "",
                                                      appMenu: root.appMenu, commandLink: root.commandLink, stableName: root.stableName,
                                                      autoUpdate: root.autoUpdate,

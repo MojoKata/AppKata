@@ -898,8 +898,8 @@ def version_review(db: DB, d: str) -> None:
 
 
 def demo_channels(d: str) -> None:
-    """DEV ONLY: package-channel facts for the tour's channel screens (R16), read by the app
-    when the tour asks (backend.demoChannels) or with APPKATA_DEMO_CHANNELS=1. This computer may have no
+    """Package-channel facts for the tour's channel screens (R16), read by the app only when the
+    tour asks (backend.demoChannels): no normal run reads them. This computer may have no
     flatpak, apt or AppStream catalog, so these stand in for an Ubuntu 24.04 desktop with Flathub.
     The Ubuntu package versions and the Flathub search results are sample data."""
     mara = "Mara's FOSS picks"

@@ -32,12 +32,13 @@ A Linux package wrapped in a `.zip` isn't looked inside: [G#56](https://github.c
 On Windows, portable first (R15.3): a portable `.zip`, a portable `.exe`, `.msi`, a `.exe`
 installer, `.msix`. Only x64 files are chosen.
 
-R4.2.1. **Portable or system package.** AppKata decides from the file, without asking:
+R4.2.1. **Portable, per-user package or system package.** AppKata decides from the file, without asking:
 
 | File | Install |
 |---|---|
 | AppImage, `.tar.*` with a program inside, Windows `.zip` with a `.exe` inside | Portable (R4.3.1) |
-| `.deb`, `.rpm`, Flatpak bundle, `.msi`, `.msix` | System package (R4.3.2, R4.3.3) |
+| Flatpak bundle | Per-user package (R4.3.2): installed for you only, with no admin password |
+| `.deb`, `.rpm`, `.msi`, `.msix` | System package (R4.3.3) |
 | Windows `.exe` | Probed: AppKata reads the file's first megabyte (a ranged download) for Inno Setup, NSIS, WiX and InstallShield markers, which also give the silent-install arguments (R4.3.3). Otherwise its name decides (`portable`, `standalone` → portable; `setup`, `installer` → installer). If neither does, it's **unknown** and the install dialog asks (R4.9). |
 
 R4.3. **Install types.**
@@ -136,7 +137,10 @@ change apps already installed. An app's options can be changed from **Install op
 For a new install the starting values are, in order: the app's own saved options, the options a
 Trust recommends for it (R10.3.1, yours first), then Settings.
 
-R4.3.2. **Flatpak bundle.** Installed with `flatpak install --user`.
+R4.3.2. **Flatpak bundle.** Installed with `flatpak install --user`. The record (R4.1) keeps the
+ID of the bundle's app as flatpak reports it, never that of a runtime flatpak installs with it, and
+only once `flatpak info --user` has it: where flatpak names no app, or doesn't have the one it
+named, the install fails and nothing is recorded.
 
 R4.3.3. **System packages** (`.deb`, `.rpm`, `.msi`, `.exe` installers, `.msix`).
 These need elevation (R1.3). Installers run silently when the installer type is recognized:
@@ -276,17 +280,20 @@ R4.9. **Install options on the first install.** The first time an app is install
 probes the release's files for this computer (R4.2, R4.2.1) and shows a dialog only when a choice
 is needed to get the app's settings right:
 
-R4.9.1. **When it asks:** the app also has a package channel on Linux (R16.3.3), or the release has both a portable file and a system package (for
-example an AppImage and an `.rpm`), or a Windows `.exe` it couldn't classify. Otherwise it
-installs straight away with the preferred file.
+R4.9.1. **When it asks:** the app also has a package channel on Linux (R16.3.3), or the release
+has files of more than one of R4.2.1's three kinds, a portable file, a per-user package (a Flatpak
+bundle) and a system package (for example an AppImage and an `.rpm`, or a Flatpak bundle and a
+`.deb`), or a Windows `.exe` it couldn't classify. Otherwise it installs straight away with the
+preferred file.
 
 R4.9.2. **The dialog**, titled "Install <App> <version>":
 
 - One card per kind of file, in order of preference, the first marked **Recommended**. On Linux,
   one card per package channel too (R16.3.1). Each
-  shows the kind (AppImage, `.rpm` package…), a **Portable** or **System package** chip, what it
-  means ("Runs from your install folder; no admin password. Updates replace the file." or
-  "Installed for all users with dnf; needs your admin password."), the file name and its size.
+  shows the kind (AppImage, `.rpm` package…), a **Portable**, **Per-user package** or **System
+  package** chip, what it means ("Runs from your install folder; no admin password. Updates replace
+  the file.", "Installed for you only with Flatpak; no admin password." or "Installed for all users
+  with dnf; needs your admin password."), the file name and its size.
 - For an unclassified `.exe`: "This file is **A portable program** / **An installer**"; Install
   stays disabled until one is picked.
 - For a portable choice: where it will go (`<install folder>/<app>`), and this app's **Add to
@@ -316,9 +323,10 @@ R4.9.4. Apps installed before a choice was saved keep to the kind of file they w
 from.
 
 R4.9.5. The App Detail panel shows how the app is, or would be, installed: a chip such as
-"AppImage · portable" or ".rpm · system package". For installed apps, the ⋯ menu has **Install
-options…**, which opens the same dialog with **Save** instead of Install; changes apply from the
-next update, except the Sandbox card's, which applies at once (R17.13).
+"AppImage · portable", "flatpak · per-user package" or ".rpm · system package". For installed
+apps, the ⋯ menu has **Install options…**, which opens the same dialog with **Save** instead of
+Install; changes apply from the next update, except the Sandbox card's, which applies at once
+(R17.13).
 
 R4.9.6. On Windows, AppKata uninstalls apps installed by their own installer with the uninstall
 command it recorded at install (R15.8).

@@ -55,18 +55,22 @@ def order_key(kind: str, name: str) -> str:
     return "exe-portable" if kind == "exe" and exe_hint(name) == "portable" else kind
 
 
-# Which install methods are portable (R4.2.1). "exe" depends on the file.
+# Which install methods are portable, and which a package for this user alone (R4.2.1). "exe"
+# depends on the file. A Flatpak bundle is installed with `flatpak install --user` (R4.3.2): for
+# the user only, with no elevation, so it is no system package (CR1.3-26).
 PORTABLE = {"appimage", "tarball", "dmg", "zip"}
-SYSTEM = {"deb", "rpm", "flatpak", "pkg", "msi", "msix"}
+PER_USER = {"flatpak"}
+SYSTEM = {"deb", "rpm", "pkg", "msi", "msix"}
 
 
 def category(kind: str, exe_kind: str = "") -> str:
-    """"portable", "system" or "unknown" (a Windows .exe AppKata couldn't classify)."""
+    """"portable", "peruser" (a Flatpak bundle), "system" or "unknown" (a Windows .exe AppKata
+    couldn't classify)."""
     if kind == "exe":
         if exe_kind == "portable":
             return "portable"
         return "system" if exe_kind and exe_kind != "unknown" else "unknown"
-    return "portable" if kind in PORTABLE else "system"
+    return "portable" if kind in PORTABLE else "peruser" if kind in PER_USER else "system"
 
 
 def exe_hint(name: str) -> str:
@@ -113,7 +117,7 @@ def candidates(assets: list[Asset], os_name: str, arch: str, family: str = "") -
 
 def choose(assets: list[Asset], os_name: str, arch: str, family: str = "", override: str = "",
            invert: bool = False, prefer: str = "") -> Choice:
-    """prefer: "portable", "system" or a kind ("deb"), used when the release has such a file."""
+    """prefer: "portable", "peruser", "system" or a kind ("deb"), used when the release has such a file."""
     if override:
         rx = re.compile(override, re.I)
         assets = [a for a in assets if bool(rx.search(a.name)) != invert]

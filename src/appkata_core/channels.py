@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 
 from . import urls, versions
 from .db import DB, now
+from .flatpak import FLATHUB
 from .http import Http, NotFound, SourceError
 from .platform import OS, linux_family
 
@@ -137,10 +138,26 @@ def recommended_channel(db: DB, url: str) -> tuple[str, str]:
 
 
 # ---------------------------------------------------------------- link checks (R16.1.4, R16.1.5)
-def get_check(db: DB, url: str, kind: str, value: str) -> dict:
-    return db.one("SELECT * FROM channel_checks WHERE url=? AND kind=? AND value=?", (url, kind, value)) or \
-        {"url": url, "kind": kind, "value": value, "state": UNCHECKED, "detail": "", "verified": None, "etag": "",
-         "commit_seen": "", "version_seen": "", "tag": "", "built_from": "", "checked_at": None}
+def checkable(kind: str, remote: str) -> bool:
+    """Whether there is anything to check a link against (R16.1.4): a package's, and a Flatpak's
+    on Flathub. A Flatpak's check is Flathub's own (its verified flag, the manifest it builds
+    from), so it says nothing of the build another remote offers under the same app ID."""
+    return kind != "flatpak" or remote == FLATHUB
+
+
+def get_check(db: DB, url: str, kind: str, value: str, remote: str = "") -> dict:
+    """A link's check as it is kept, or the blank one: Unchecked, with no verified flag. `remote`
+    is a Flatpak link's own, and only a link on Flathub has a check (`checkable`): for any other
+    remote, and where none is named, the answer is the blank one whatever is kept for the app ID.
+    The check was kept and read by the app ID alone, so a link `vendor org.example.App` was shown
+    with what Flathub says of org.example.App, "vendor · verified", "Matches the project" and
+    "Built by Flathub from <tag>", and ranked first as a verified Flatpak, though the build it
+    installs is the other remote's, which nobody checked (CR1.6-8)."""
+    blank = {"url": url, "kind": kind, "value": value, "state": UNCHECKED, "detail": "", "verified": None, "etag": "",
+             "commit_seen": "", "version_seen": "", "tag": "", "built_from": "", "checked_at": None}
+    if not checkable(kind, remote):
+        return blank
+    return db.one("SELECT * FROM channel_checks WHERE url=? AND kind=? AND value=?", (url, kind, value)) or blank
 
 
 def _save_check(db: DB, c: dict) -> dict:
@@ -154,45 +171,378 @@ def _save_check(db: DB, c: dict) -> dict:
 
 _FORGES = ("github.com", "gitlab.com", "codeberg.org", "gitlab.gnome.org", "invent.kde.org", "gitlab.freedesktop.org",
            "git.sr.ht", "salsa.debian.org", "bitbucket.org")
+# Other names a forge's host is reached under, where git and curl fetch the same project: only the
+# ones seen to. `www.gitlab.com` is no such name (it leads to GitLab's own site, not to the forge).
+_ALSO = {"www.github.com": "github.com", "codeload.github.com": "github.com"}
+_PORTS = {"http": 80, "https": 443, "git": 9418, "ssh": 22}
+SAME_ID = "same ID as the project's metainfo"
+NOT_PLACED = "a source it can't place"      # an Unchecked Flatpak's detail: the ID alone doesn't make this one match
+NO_COMMIT = "unknown"       # a check's commit_seen for a manifest read where the remote gave no commit
+BY_APPSTREAM = "AppStream"  # a package check's detail where the match is the AppStream URLs' and not the packaging metadata's
 
 
-def project_of(u: str) -> str:
-    """The forge project a download or repository URL belongs to, normalized, or ""."""
-    u = (u or "").strip().strip("'\"")
-    if not u:
-        return ""
-    m = re.match(r"^(?:https?|git)://([^/]+)/([^/?#]+)/([^/?#]+)", u) or \
-        re.match(r"^(?:[\w.-]+@)?([\w.-]+):([^/]+)/([^/?#]+)", u)
+def _forge(host: str) -> bool:
+    return host in _FORGES or host.startswith(("gitlab.", "git.", "codeberg."))
+
+
+def _host(host: str, scheme: str = "") -> str:
+    """A host as it is reached, or "" for one this reader can't say that of: in lower case, without
+    the dot that ends an absolute name and without the port its scheme uses anyway, and a forge's
+    other name (`_ALSO`) as the forge. Any other port stays, as `urls.parse` keeps an app's own.
+    A host that isn't a plain name (a `%`, letters beyond ASCII, an address in brackets) is none:
+    curl decodes the one and maps the other, each to a name that isn't the one written."""
+    m = re.fullmatch(r"([a-z0-9_-]+(?:\.[a-z0-9_-]+)*)\.?(?::([0-9]*))?", host.lower()) if host.isascii() else None
     if not m:
         return ""
-    host, owner, name = m.group(1).lower(), m.group(2), m.group(3)
-    if name.endswith(".git"):
-        name = name[:-4]
-    if host not in _FORGES and not host.startswith(("gitlab.", "git.", "codeberg.")):
-        return urls.try_normalize(u) or ""
-    return urls.try_normalize(f"https://{host}/{owner}/{name}") or ""
+    port = int(m.group(2)) if m.group(2) else None
+    name = m.group(1) if port in (None, _PORTS.get(scheme)) else f"{m.group(1)}:{port}"
+    return _ALSO.get(name, name)
+
+
+def _address(u: str) -> tuple[str, list[str]]:
+    """(host, the path's parts) of a download or repository address, or ("", []) for one that
+    can't be read.
+
+    The parts are those of what is fetched: curl, and git through it, take the dot segments out of
+    an address before they ask for it (RFC 3986, 5.2.4). They were kept as parts, so
+    `<the project>/../../someone/fork` was "a file under the project" and a Flatpak built from the
+    fork matched it. A `%2e` counts as the dot some read it as, and an address with an encoded or
+    a backward slash, which hosts read differently, or with white space in it, is none.
+
+    The host is the one that is reached (`_host`). It was compared as written: `github.com:443`,
+    `github.com.`, `www.github.com` and `codeload.github.com` were hosts of their own and no
+    forge's, so a fork's address spelled with one named no project at all (pr-review of #779,
+    P1-1).
+
+    The scheme is read in any case, as curl and git read it (RFC 3986, 3.1), and whatever it is:
+    only `http`, `https` and `git`, in lower case, were read, so `HTTPS://github.com/someone/fork`
+    was no address at all (P1-2)."""
+    u = (u or "").strip().strip("'\"")
+    if re.search(r"%2f|%5c|\\|\s|[\x00-\x1f\x7f]", u, re.I):
+        return "", []
+    m = re.match(r"^([a-z][a-z0-9+.-]*)://(?:[^/@?#]*@)?([^/?#]+)(?:/([^?#]*))?", u, re.I)
+    scp = None if m else re.match(r"^(?:[\w.-]+@)?([\w.-]+):([^/?#][^?#]*)", u, re.A)
+    host = _host(m.group(2), m.group(1).lower()) if m else _host(scp.group(1)) if scp else ""
+    if not host:
+        return "", []
+    parts: list[str] = []
+    for part in ((m.group(3) or "") if m else scp.group(2)).split("/"):
+        dots = re.sub("%2e", ".", part, flags=re.I)
+        if dots == "..":
+            del parts[-1:]
+        elif dots not in ("", "."):
+            parts.append(part)
+    return host, parts
+
+
+def _beside_a_forge(host: str, own_host: str = "") -> bool:
+    """Whether a host that is no forge is one's host all the same, under a name or a port this
+    reader doesn't know: `gist.github.com`, `github.com:8443`, and the same of the app's own host.
+    What is fetched there may be a project's, and which one isn't for this reader to say."""
+    name = host.partition(":")[0]
+    return any(name == forge or name.endswith("." + forge)
+               for forge in (*_FORGES, *([own_host.partition(":")[0]] if own_host else [])))
+
+
+def project_of(u: str, own_host: str = "") -> str:
+    """The forge project a download or repository URL belongs to, normalized, or "": an address
+    on a host that is no forge (a download host, a home page) names no project (CR1.6-7). A forge
+    is one of `_FORGES`, a host named like one, or `own_host`, the app's own. The project is the
+    path up to a part ending in `.git`, or up to GitLab's `/-/`, so that a project in a subgroup is
+    named whole; otherwise its first two parts."""
+    host, parts = _address(u)
+    if not (_forge(host) or (own_host and host == own_host)):
+        return ""
+    cut = next((i + 1 for i, part in enumerate(parts) if part.endswith(".git")), 0) or (parts.index("-") if "-" in parts else 0)
+    parts = parts[:max(cut, 2)]
+    if len(parts) < 2:
+        return ""
+    return urls.try_normalize(f"https://{host}/{'/'.join(parts).removesuffix('.git')}") or ""
+
+
+def _judge(url: str, addresses: list[str], counts=None) -> tuple[int | None, list[str], bool]:
+    """What a build's sources, or a packaging's addresses, say of the app at `url` (R16.1.4):
+    (which of them is the first of the app's own project, or None; the other forge projects they
+    name; whether one of them is an address this reader can't place). The app's own is its
+    project's address or anything under it (a release's file, an archive of a tag), on its own
+    host, whatever that host is, and in whatever case: a forge's paths are the same project in
+    any. An address that names no forge project is neither. One that can't be placed is one that
+    can't be read (`_address`), or one on a forge's host under another name or port
+    (`_beside_a_forge`): it may name a project, so it doesn't count for nothing.
+
+    `counts(i, rest)`, where given, says whether address `i` of the app's own project, with
+    `rest` the parts of its path after the project's, is one that counts (`check_flatpak`): one
+    that doesn't is neither the app's own nor another project's."""
+    try:
+        app = urls.parse(url)
+    except ValueError:
+        app = None
+    own_host = app.host if app and app.kind == "forge" else ""
+    own_path = app.path.lower().split("/") if own_host else []
+    hit, others, doubt = None, [], False
+    for i, a in enumerate(addresses):
+        host, parts = _address(a)
+        under = [part.lower() for part in parts[:len(own_path)]]
+        if under:
+            under[-1] = under[-1].removesuffix(".git")
+        if own_host and host == own_host and under == own_path:
+            if hit is None and (counts is None or counts(i, parts[len(own_path):])):
+                hit = i
+        elif project_of(a, own_host):
+            others.append(project_of(a, own_host))
+        elif not host or (not _forge(host) and host != own_host and _beside_a_forge(host, own_host)):
+            doubt = True
+    return hit, others, doubt
+
+
+_HEX = re.compile(r"[0-9a-f]+", re.I)
+_PACKED = re.compile(r"\.(?:tar(?:\.\w+)?|tgz|tbz2?|txz|zip|patch|diff)$", re.I)
+_A_COMMITS_FILE = re.compile(r"([0-9a-f]{7,64})\.[\w.+-]+", re.I)      # `<commit>.<any extension>`: seven digits are a commit to a forge
+
+
+def _names(src: dict, rest: list[str]) -> str | None:
+    """What a source of the app's own project names to build (R16.1.4): "" for one of the
+    project's own branches or tags, or a release's file; a commit's digits for a commit; None for
+    anything else. `rest` is the address's path after the project's.
+
+    A git source names its `branch`, else its `tag`, else its `commit`, else the default branch,
+    as flatpak-builder takes them (`get_branch`). It looks the name up among the refs the remote
+    lists as it is, then under `refs/`, `refs/tags/` and `refs/heads/`, and a name that is none of
+    them it takes for the start of any ref's commit. So `pull/7/head` is `refs/pull/7/head`, and
+    a name that is all hex digits may be a commit. Only a name with no `/` in it, or one written
+    under `heads/` or `tags/`, is surely the project's own: nobody else can make such a ref.
+
+    An archive or a file names what its path does. A forge serves `archive/<commit>` for a
+    commit that is on none of the project's branches (GitHub: any commit of a fork), and
+    `archive/pull/7/head` and `archive/refs/pull/7/head` for a pull request's. A part of the
+    path is a commit when it is all hex digits once the ending of an archive or a patch is taken
+    off, and also when it starts with seven or more of them before a dot, whatever follows: the
+    endings a forge serves aren't this reader's to list (Forgejo's `<commit>.bundle`)."""
+    name, commit = src.get("branch") or src.get("tag") or "", src.get("commit") or ""
+    if not name or _HEX.fullmatch(name):
+        by_keys = commit or name
+    else:
+        short = name.removeprefix("refs/")
+        by_keys = "" if "/" not in short or short.startswith(("heads/", "tags/")) else None
+    rest = rest[1:] if rest[:1] == ["-"] else rest               # GitLab's `/-/archive/...`
+    stems = [m.group(1) if (m := _A_COMMITS_FILE.fullmatch(part)) else _PACKED.sub("", part) for part in rest]
+    if not rest or rest[0] == "releases":
+        by_path = ""
+    elif rest[1:2] == ["refs"]:
+        by_path = "" if rest[2:3] in (["heads"], ["tags"]) else None
+    elif any(stem.lower() in ("pull", "pulls", "merge_requests", "merge-requests") for stem in stems):
+        by_path = None
+    else:
+        by_path = next((stem for stem in stems if _HEX.fullmatch(stem)), "")
+    # both are asked of every source, whatever type it says it is: neither may be got round by the other
+    if by_keys is None or by_path is None or (by_keys and by_path and by_keys.lower() != by_path.lower()):
+        return None
+    return by_keys or by_path
+
+
+def _commit_is_the_projects(db: DB, http: Http, url: str, commit: str) -> bool:
+    """Whether the app's forge says `commit` is on the project's own branches: GitHub, that it
+    is on the default branch or is its tip (`compare/HEAD...<commit>` is `behind` or
+    `identical`); GitLab, that a branch or a tag holds it. False where it says otherwise, where
+    the commit isn't given whole (a forge reads a short one its own way), and for a forge this
+    doesn't know how to ask. An outage is the caller's (SourceError): the question stays open."""
+    from urllib.parse import quote
+    from .forges import KNOWN
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit, re.I):
+        return False
+    app = urls.parse(url)
+    kind = ((db.one("SELECT forge FROM sources WHERE url=?", (url,)) or {}).get("forge") or KNOWN.get(app.host) or "")
+    try:
+        if kind in ("github", "ghe"):
+            api = "https://api.github.com" if app.host == "github.com" else f"https://{app.host}/api/v3"
+            d = http.json(f"{api}/repos/{app.path}/compare/HEAD...{commit}?per_page=1&page=2", token_host=app.host,
+                          accept="application/vnd.github+json")      # a page after the first: no list of files with it
+            return isinstance(d, dict) and d.get("status") in ("behind", "identical")
+        if kind == "gitlab":
+            d = http.json(f"https://{app.host}/api/v4/projects/{quote(app.path, safe='')}/repository/commits/{commit}/refs"
+                          "?type=all&per_page=1", token_host=app.host)
+            return isinstance(d, list) and bool(d)
+    except NotFound:
+        pass
+    return False
+
+
+def _yaml_scan(line: str) -> tuple[str | None, str]:
+    """One line of YAML without its comment, or None when it is more than this reader reads: a
+    quoted scalar or a flow collection still open at the line's end, a tag, an anchor, a `? ` key.
+    With it, the quote of a quoted scalar that is still open at the line's end, or "".
+    A quote or a bracket opens one only where a scalar starts, as YAML has it: after a list item's
+    dash, after a key's colon, and anywhere after `[ { , :` inside a flow collection. A `#` starts
+    a comment only after a space."""
+    quote, depth, start, lead, i = "", 0, True, True, 0
+    while i < len(line):
+        ch, after = line[i], line[i + 1:i + 2]
+        if quote:
+            if quote == '"' and ch == "\\":
+                i += 1
+            elif ch == quote and quote == "'" and after == "'":
+                i += 1
+            elif ch == quote:
+                quote, start = "", False
+        elif ch == "#" and (i == 0 or line[i - 1] in " \t"):
+            line = line[:i]
+            break
+        elif ch in " \t":
+            pass
+        elif ch == "-" and lead and after in ("", " ", "\t"):
+            pass                                              # a list item's dash: its scalar starts after it
+        elif start and (ch in "!&" or (ch == "?" and after in ("", " ", "\t"))):
+            return None, ""
+        elif ch in "'\"" and start:
+            quote, lead = ch, False
+        elif ch in "[{" and (start or depth):
+            depth, lead, start = depth + 1, False, True
+        elif ch in "]}" and depth:
+            depth, start = depth - 1, False
+        else:
+            start = (ch == ":" and (depth > 0 or after in ("", " ", "\t"))) or (ch == "," and depth > 0)
+            lead = False
+        i += 1
+    return (None if quote or depth else line.rstrip()), quote
+
+
+def _yaml_line(line: str) -> str | None:
+    return _yaml_scan(line)[0]
+
+
+def _yaml_folded(raws: list[str], k: int) -> tuple[str | None, int]:
+    """The line `raws[k]`, in which a quoted scalar opens and doesn't close, with the lines the
+    scalar runs over folded into it as YAML folds them: a line break is one space, with the white
+    space around it gone, and in a double-quoted scalar a `\\` before the break takes the break
+    away. Returns that one line, without its comment, and the index of the line after the scalar;
+    (None, k) when this reader doesn't read it.
+
+    It reads only a scalar whose further lines are all indented deeper than the line it opens on,
+    and none of them empty. A line that only looks like the start of a quoted scalar is the second
+    line of a plain one (`key: it` and, under it and deeper, `'is`): YAML reads on as text until a
+    line that isn't deeper than the key, and a reader that took the quote at its word would read
+    on to the next quote, wherever that is, and lose the modules between. Lines deeper than the
+    one with the quote are text either way, so folding them hides nothing YAML reads. KeePassXC's
+    own manifest on Flathub has such a scalar, a build command of a dependency, and was refused
+    whole for it (CR1.6-14's follow-up)."""
+    line = raws[k]
+    indent = len(line) - len(line.lstrip(" "))
+    quote = _yaml_scan(line)[1]
+    while quote:
+        k += 1
+        if k >= len(raws) or not raws[k].strip() or len(raws[k]) - len(raws[k].lstrip(" ")) <= indent:
+            return None, k
+        escaped = quote == '"' and (len(line) - len(line.rstrip("\\"))) % 2 == 1
+        line = (line[:-1] if escaped else line.rstrip(" \t") + " ") + raws[k].lstrip(" \t")
+        done, quote = _yaml_scan(line)
+        if done is not None:
+            return done, k + 1
+    return None, k
+
+
+def _yaml_lines(text: str) -> list[str] | None:
+    """A YAML document's lines as `appstream._yaml_block` reads them: the first document alone,
+    without comments and without the text of a block scalar (`|`, `>`). None when the document
+    holds what that reader would take line by line and YAML doesn't (`_yaml_scan`): this is no
+    YAML parser, and what it can't read it doesn't judge. A manifest is its packager's own, and a
+    line that only looks like a source, inside a quoted scalar that runs over lines, would have
+    been read as one (CR1.6-14)."""
+    if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x85\u2028\u2029]", text):
+        return None                                           # line ends that are YAML's and not ours, or ours and not YAML's
+    out: list[str] = []
+    block = None
+    raws = re.split(r"\r\n|\r|\n", text)
+    k = 0
+    while k < len(raws):
+        raw, k = raws[k], k + 1
+        if block is not None:
+            if not raw.strip() or len(raw) - len(raw.lstrip(" ")) > block:
+                continue                                      # the block scalar's own text
+            block = None
+        if raw.rstrip() in ("---", "...") or raw.startswith("--- "):
+            if out:
+                break                                         # the next document
+            continue
+        if raw.startswith("%") and not out:
+            continue                                          # a directive before the document
+        line, quote = _yaml_scan(raw)
+        if line is None and quote:
+            line, k = _yaml_folded(raws, k - 1)                # a quoted scalar that runs over lines
+        if line is None:
+            return None
+        if not line.strip():
+            continue
+        # a block scalar: `key: |`, `- |`, with its chomping and indentation marks. Its text is every
+        # line after it that is indented deeper than the key, or than the dash of a bare item. One
+        # with neither on its line is the value of a key above it, which this doesn't look for.
+        m = re.match(r"^((?:\s*-(?=\s))*)(\s*)(?:(\S.*?):\s+)?([|>][0-9+-]{0,2})$", line)
+        if m:
+            if not m.group(1) and not m.group(3):
+                return None
+            block = len(m.group(1)) + len(m.group(2)) if m.group(3) else len(m.group(1)) - 1
+            line = line[:m.start(4)] + '""'
+        # A plain `url` that goes on in lines indented deeper than its key is one scalar to YAML,
+        # the lines joined by a space, and what is fetched is the whole of it. Its first line
+        # alone was read: the project's address, with the way out of it (`/../../someone/fork`)
+        # on the next line, was the project's.
+        m = re.match(r"^(\s*(?:-\s+)*)url\s*:\s+[^\s'\"\[{|>*]", out[-1]) if out else None
+        if m and len(line) - len(line.lstrip(" ")) > len(m.group(1)):
+            out[-1] += " " + line.strip()
+            continue
+        out.append(re.sub(r"""^(\s*(?:-\s+)*)(["'])([\w.-]+)\2(?=\s*:(?:\s|$))""", r"\1\3", line))        # "url": is url:
+    return out
+
+
+def _json(text: str):
+    """A manifest in JSON, with the comments json-glib lets flatpak-builder's have."""
+    bare = re.sub(r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*', lambda m: m.group(0) if m.group(0).startswith('"') else " ", text, flags=re.S)
+    return json.loads(bare)
+
+
+def _read_manifest(text: str):
+    """A flatpak-builder manifest, YAML or JSON, as the build reads it; None when it can't be read."""
+    from . import appstream
+    try:
+        if text.lstrip().startswith(("{", "/*", "//")):
+            return _json(text)
+        lines = _yaml_lines(text)
+        if not lines:
+            return None
+        return appstream._yaml_block(lines, 0, len(lines[0]) - len(lines[0].lstrip(" ")))[0]
+    except (ValueError, RecursionError):
+        return None
 
 
 def parse_manifest(text: str) -> list[dict]:
-    """The sources in a flatpak-builder manifest (YAML or JSON): [{"type", "url", "tag", "commit"}]."""
-    out, cur = [], None
-    for m in re.finditer(r'(?m)(?:^|[\s{,\-])"?(type|url|tag|commit|branch)"?\s*:\s*"?([^"\s,}\]#]+)', text):
-        k, v = m.group(1), m.group(2).strip()
-        if k == "type" or cur is None or (k == "url" and cur.get("url")):
-            cur = {"type": v if k == "type" else "", "url": "", "tag": "", "commit": ""}
-            out.append(cur)
-            if k == "type":
-                continue
-        cur[k] = v
-    return [s for s in out if s.get("url")]
+    """The sources of the app's own module in a flatpak-builder manifest (YAML or JSON), as
+    [{"type", "url", "tag", "commit", "branch"}]: the app's own module is the last one, which flatpak-builder
+    builds last, on top of the others. Nothing else in the file is a source of the app: not a
+    module before it or inside it (a dependency), not `x-checker-data` (where an update checker
+    looks), not a comment (R16.1.4; CR1.6-14, as the owner decided it). The file was read with
+    one pattern over its whole text, and any `url:` anywhere was a source: a Flatpak built from a
+    fork matched the project by a comment that named it, and the fork went unnamed. The manifest
+    is its packager's own, the party the check is about. One that can't be read has no sources."""
+    data = _read_manifest(text)
+    modules = data.get("modules") if isinstance(data, dict) else None
+    own = modules[-1] if isinstance(modules, list) and modules else None
+    sources = own.get("sources") if isinstance(own, dict) else None
+    out = []
+    for src in sources if isinstance(sources, list) else []:
+        if isinstance(src, dict) and isinstance(src.get("url"), str) and src["url"].strip():
+            out.append({"type": str(src.get("type") or ""), "url": src["url"].strip(),
+                        **{key: str(src.get(key) or "").strip() for key in ("tag", "commit", "branch")}})
+    return out
 
 
 def _verified_flag(http: Http, app_id: str, etag: str) -> tuple[bool | None, str]:
     """Flathub's verified flag as a conditional request: (flag, etag); flag None when unchanged or
-    unreachable (R16.1.5)."""
+    unreachable (R16.1.5). An app Flathub doesn't have (it left, or its ID changed) is not verified:
+    its 404 was taken for an outage, and the flag it had was kept for good (CR1.6-13)."""
     try:
         data, hdr, _ = http.request(f"{FLATHUB_API}/verification/{app_id}/status",
                                     headers={"If-None-Match": etag} if etag else None)
+    except NotFound:
+        return False, ""
     except SourceError:            # unreachable, or 304 Not Modified: keep what we knew
         return None, etag
     try:
@@ -211,32 +561,81 @@ def _manifest(http: Http, app_id: str) -> str:
     raise NotFound(f"no manifest for {app_id}")
 
 
-def check_flatpak(db: DB, http: Http, url: str, app_id: str, remote_commit: str = "", metainfo_id: str = "") -> dict:
+def check_flatpak(db: DB, http: Http, url: str, app_id: str, remote_commit: str = "", metainfo_id: str = "",
+                  remote: str = FLATHUB) -> dict:
     """R16.1.4: the metainfo ID, Flathub's verified flag (every sync), and the build
-    manifest's sources (only when the remote's commit changed)."""
-    c = get_check(db, url, "flatpak", app_id)
+    manifest's sources (only when the remote's commit changed). For a link on Flathub alone: one
+    on another `remote` stays Unchecked, and nothing is asked of Flathub or kept for it.
+
+    The ID and the verified flag come first (CR1.6-7, as the owner decided it): a Flatpak whose ID
+    the project's own metainfo names, and which Flathub says is verified, matches whatever the
+    manifest's sources name. Otherwise the manifest decides, and only another project on a forge
+    is a warning (`_judge`); the ID alone makes an Unchecked link match, and takes no warning away.
+    The manifest was judged first and the ID only for a link still Unchecked, and every address
+    counted as a project: gedit's verified Flatpak, built from its own tarball on
+    download.gnome.org, was shown as built elsewhere and came last."""
+    c = get_check(db, url, "flatpak", app_id, remote)
+    if not checkable("flatpak", remote):
+        return c
+    was_verified = c.get("verified")
     flag, c["etag"] = _verified_flag(http, app_id, c.get("etag") or "")
     if flag is not None:
         c["verified"] = int(flag)
-    need_manifest = (remote_commit and remote_commit != c.get("commit_seen")) or (not remote_commit and not c.get("checked_at"))
-    if need_manifest:
+    own_id = bool(metainfo_id) and metainfo_id.removesuffix(".desktop").lower() == app_id.lower()
+    first = own_id and bool(c["verified"])
+    # An answer that was the ID's is kept in the manifest's place, so what the manifest said isn't
+    # known any more. When the ID no longer gives that answer (the Flatpak lost its verified flag,
+    # R16.1.5, or the project's metainfo names another ID), the manifest is read again.
+    again = c["state"] == MATCHES and c["detail"] == SAME_ID and not first and (bool(was_verified) or not own_id)
+    if again:
+        c["state"], c["detail"], c["commit_seen"] = UNCHECKED, "", ""
+    # The manifest is read once for each build: when the remote's commit isn't the one seen, and,
+    # where no commit is known (no flatpak here, or no such remote), once. What is seen is kept
+    # only when the question was answered, and "there is no manifest" is an answer (CR1.6-12): a
+    # 404 was an error like an outage, so the three names were asked for again at every sync for
+    # good. Only an outage or a rate limit leaves the question for the next sync. Where no commit
+    # is known that wasn't so: the one try was counted whatever became of it.
+    seen = c.get("commit_seen") or ""
+    if again or (remote_commit != seen if remote_commit else not seen):
         try:
-            srcs = parse_manifest(_manifest(http, app_id))
-            projects = [project_of(s["url"]) for s in srcs]
-            hit = next((s for s, p in zip(srcs, projects) if p == url), None)
-            if hit:
-                c["state"], c["detail"] = MATCHES, ""
-                c["tag"] = hit.get("tag") or ""
-                c["built_from"] = hit.get("tag") or (hit.get("commit") or "")[:10]
-            elif any(projects):
-                others = [p for p in projects if p and not p.startswith("https://github.com/flathub/")]
-                c["state"] = MISMATCH if others else UNCHECKED
-                c["detail"] = f"its build comes from {others[-1].split('://', 1)[1]}" if others else ""
-            c["commit_seen"] = remote_commit or c.get("commit_seen", "")
+            try:
+                text = _manifest(http, app_id)
+            except NotFound:
+                text = ""                                     # no manifest: nothing to judge
+            srcs = parse_manifest(text)
+            # A source of the app's own project counts by what it names to build: one of the
+            # project's own branches or tags, a release's file, or a commit the forge says is on
+            # its branches. It counted by its address alone, and a forge serves under a project's
+            # address what was never the project's: a pull request's commit to a git source
+            # pinned to it, or to its ref, and a fork's commit as an archive (pr-review of #779,
+            # P1-6 and C1-2). The forge is asked here, once for each build, as the manifest is.
+            def counts(i: int, rest: list[str]) -> bool:
+                named = _names(srcs[i], rest)
+                return named == "" or (named is not None and _commit_is_the_projects(db, http, url, named))
+
+            hit, others, doubt = _judge(url, [s["url"] for s in srcs], counts)
+            others = [p for p in others if not p.startswith("https://github.com/flathub/")]
+            # A newly read manifest is judged from nothing. What the build before it gave was kept
+            # wherever this one didn't say otherwise: a manifest with no source to judge left
+            # "Matches the project · Built by Flathub from v1" standing for a build that no longer
+            # says so, and a mismatch kept the tag of the build before it (CR1.6-13).
+            c["state"], c["detail"], c["tag"], c["built_from"] = UNCHECKED, "", "", ""
+            if hit is not None:
+                c["state"] = MATCHES
+                c["tag"] = "" if srcs[hit].get("branch") else srcs[hit].get("tag") or ""        # a branch is built before a tag
+                c["built_from"] = c["tag"] or (srcs[hit].get("commit") or "")[:10]
+            elif others:
+                c["state"], c["detail"] = MISMATCH, f"its build comes from {others[-1].split('://', 1)[1]}"
+            elif doubt:
+                c["detail"] = NOT_PLACED
+            c["commit_seen"] = remote_commit or seen or NO_COMMIT
         except SourceError:
-            pass                   # Flathub or GitHub unreachable: keep what we knew (UNCHECKED at first)
-    if c["state"] == UNCHECKED and metainfo_id and metainfo_id.removesuffix(".desktop").lower() == app_id.lower():
-        c["state"], c["detail"] = MATCHES, "same ID as the project's metainfo"
+            pass                   # GitHub unreachable: keep what we knew (UNCHECKED at first), and ask at the next sync
+    # The ID alone speaks for a build whose sources name no project anywhere. Not for one with a
+    # source that can't be placed: its address counted for nothing, so a fork's Flatpak that kept
+    # the project's ID matched by spelling its host `github.com:443` (pr-review of #779, P1-1).
+    if own_id and c["state"] != MATCHES and (first or (c["state"] == UNCHECKED and c["detail"] != NOT_PLACED)):
+        c["state"], c["detail"] = MATCHES, SAME_ID
     return _save_check(db, c)
 
 
@@ -284,28 +683,45 @@ def spec_urls(spec: str) -> list[str]:
 
 def check_package(db: DB, http: Http, url: str, name: str, version: str, catalog=None, mgr: str | None = None) -> dict:
     """R16.1.4 for a package: the AppStream URLs, then the packaging's own metadata
-    (Debian's debian/upstream/metadata, Fedora's spec), read again only when the version changes."""
+    (Debian's debian/upstream/metadata, Fedora's spec), read again only when the version changes.
+
+    The AppStream URLs are this computer's own data, asked at every sync (R16.1.5), and a match
+    they gave lasts only while they give it. It was kept with the version it was seen at, like the
+    metadata's answer, so after the distribution's AppStream data stopped naming the project the
+    package still read "Matches the project" until its next version (CR1.6-40). When they no
+    longer give it the metadata is judged, as for a package AppStream never named. AppStream data
+    that isn't there to ask (none loaded, or none of the distribution's in it) takes nothing away."""
     mgr = manager() if mgr is None else mgr
     c = get_check(db, url, "package", name)
     if catalog is not None:
         for comp in catalog.by_package(name):
             if url in comp.project_urls():
-                c["state"], c["detail"] = MATCHES, "AppStream"
+                c["state"], c["detail"] = MATCHES, BY_APPSTREAM
                 c["version_seen"] = version
                 return _save_check(db, c)
+        if c["state"] == MATCHES and c["detail"] == BY_APPSTREAM and catalog.available:
+            c["state"], c["detail"], c["version_seen"] = UNCHECKED, "", ""
     if c.get("version_seen") == version and c.get("checked_at"):
         return c
     try:
-        if mgr == "apt":
-            text = _debian_metadata(http, _deb_source(name))
-            found = [project_of(m.group(1)) for m in re.finditer(r"^Repository(?:-Browse)?:\s*(\S+)", text, re.M)]
-        else:
-            found = [project_of(u) for u in spec_urls(_fedora_spec(http, name))]
-        found = [f for f in found if f]
-        if url in found:
-            c["state"], c["detail"] = MATCHES, ""
-        elif found:
-            c["state"], c["detail"] = MISMATCH, f"its packaging points to {found[0].split('://', 1)[1]}"
+        try:
+            if mgr == "apt":
+                text = _debian_metadata(http, _deb_source(name))
+                found = [m.group(1) for m in re.finditer(r"^Repository(?:-Browse)?:\s*(\S+)", text, re.M)]
+            else:
+                found = spec_urls(_fedora_spec(http, name))
+        except NotFound:
+            # no such file, as for most Debian packages: nothing to judge, and nothing to ask for
+            # again until the next version. It was asked for at every sync for good (CR1.6-12).
+            found = []
+        # as for a Flatpak's sources (CR1.6-7): a home page or a download host names no project,
+        # and was a warning, "its packaging points to wiki.gnome.org/Apps/Gedit"
+        hit, others, _ = _judge(url, found)
+        c["state"], c["detail"] = UNCHECKED, ""       # a new version's packaging is judged from nothing, as a new build's manifest is (CR1.6-13)
+        if hit is not None:
+            c["state"] = MATCHES
+        elif others:
+            c["state"], c["detail"] = MISMATCH, f"its packaging points to {others[0].split('://', 1)[1]}"
         c["version_seen"] = version
     except SourceError:
         pass
@@ -350,7 +766,9 @@ def options(db: DB, url: str, release_files: list[dict], found: dict[str, Link],
     cards: list[dict] = []
     fl = found.get("flatpak")
     pk = found.get("package")
-    flc = checks.get("flatpak", {})
+    # a Flatpak on a remote other than Flathub has no check, whatever the caller found for its app
+    # ID: no chip, no "Built by Flathub", and a community Flatpak's place in the order (CR1.6-8)
+    flc = checks.get("flatpak", {}) if fl and checkable("flatpak", fl.remote) else {}
     pkc = checks.get("package", {})
 
     def chan(kind: str, link: Link, chk: dict) -> dict:
