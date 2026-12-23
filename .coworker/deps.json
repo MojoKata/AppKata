@@ -218,11 +218,11 @@
   "container_images": [
     {
       "image": "ubuntu:22.04@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb5e11",
-      "why": "builds the AppImage: Ubuntu 22.04's glibc 2.35, the oldest requirement 1.1 supports (packaging/versions.env)"
+      "why": "builds the AppImage: Ubuntu 22.04's glibc 2.35, the oldest requirement 1.1 supports; and the AppImage on Ubuntu 22.04's desktop (test-appimage.sh) (packaging/versions.env)"
     },
     {
       "image": "ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852",
-      "why": "tier 1: the release's Python and PySide6 on Ubuntu 24.04; and the apt channels' runs (test-channels.sh ubuntu, ubuntu-pk: CI's channels job) (packaging/versions.env)"
+      "why": "tier 1: the release's Python and PySide6 on Ubuntu 24.04; the apt channels' runs (test-channels.sh ubuntu, ubuntu-pk: CI's channels job); and the desktop tiers' (test-appimage.sh, test-desktop-vm.sh) (packaging/versions.env)"
     },
     {
       "image": "debian:12@sha256:854dd8ab51d62866dbd8f5431d15ce77b12983a2a4a1e1fe43a2395dc7ef9f61",
@@ -238,11 +238,11 @@
     },
     {
       "image": "linuxmintd/mint22.3-amd64@sha256:304bbf7ec2a61252962c5210467d231a141661490e8962f52fd4df7688370369",
-      "why": "Linux Mint 22.3, the current release: CI's channels mint and launcher runs (test-channels.sh, test-sandbox.sh), and test-sandbox.sh's other Mint runs; pinned, so a red run has a commit behind it (packaging/versions.env)"
+      "why": "Linux Mint 22.3, the current release: CI's channels mint and launcher runs (test-channels.sh, test-sandbox.sh), test-sandbox.sh's other Mint runs, and the AppImage's (test-appimage.sh); pinned, so a red run has a commit behind it (packaging/versions.env)"
     },
     {
       "image": "linuxmintd/lmde7-amd64@sha256:c9a7c5c147487db008a46f3b646e6a01fac64c6596490931496486c0f66f0232",
-      "why": "LMDE 7, Mint's Debian edition: CI's launcher-lmde7 run (test-sandbox.sh) and its other LMDE runs; pinned, so a red run has a commit behind it (packaging/versions.env)"
+      "why": "LMDE 7, Mint's Debian edition: CI's launcher-lmde7 run (test-sandbox.sh), its other LMDE runs, and the AppImage on LMDE's desktop (test-appimage.sh); pinned, so a red run has a commit behind it (packaging/versions.env)"
     },
     {
       "image": "appkata-build-jammy",
@@ -272,9 +272,9 @@
       "image": "appkata-vmtools",
       "built": "scripts/test-desktop-vm.sh",
       "from": [
-        "ubuntu:24.04"
+        "ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852"
       ],
-      "why": "QEMU and the disk tools that build and run the desktop VMs; from its base's tag, not a digest, on purpose: a test image, never shipped, it tests the distribution as users have it today"
+      "why": "QEMU and the disk tools that build and run the desktop VMs; from NOBLE_IMAGE, by its digest (packaging/versions.env): it changes only when the pin moves"
     },
     {
       "image": "appkata-qvm",
@@ -288,33 +288,33 @@
       "image": "appkata-desktop-ubuntu22.04",
       "built": "scripts/test-appimage.sh",
       "from": [
-        "ubuntu:22.04"
+        "ubuntu:22.04@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb5e11"
       ],
-      "why": "the AppImage on ubuntu22.04's desktop as its installer lays it down; from its base's tag, not a digest, on purpose: a test image, never shipped, it tests the distribution as users have it today"
+      "why": "the AppImage on ubuntu22.04's desktop as its installer lays it down; from JAMMY_IMAGE, by its digest (packaging/versions.env): it changes only when the pin moves"
     },
     {
       "image": "appkata-desktop-ubuntu24.04",
       "built": "scripts/test-appimage.sh",
       "from": [
-        "ubuntu:24.04"
+        "ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852"
       ],
-      "why": "the AppImage on ubuntu24.04's desktop as its installer lays it down; from its base's tag, not a digest, on purpose: a test image, never shipped, it tests the distribution as users have it today"
+      "why": "the AppImage on ubuntu24.04's desktop as its installer lays it down; from NOBLE_IMAGE, by its digest (packaging/versions.env): it changes only when the pin moves"
     },
     {
       "image": "appkata-desktop-mint22.3",
       "built": "scripts/test-appimage.sh",
       "from": [
-        "linuxmintd/mint22.3-amd64:latest"
+        "linuxmintd/mint22.3-amd64@sha256:304bbf7ec2a61252962c5210467d231a141661490e8962f52fd4df7688370369"
       ],
-      "why": "the AppImage on mint22.3's desktop as its installer lays it down; from its base's tag, not a digest, on purpose: a test image, never shipped, it tests the distribution as users have it today"
+      "why": "the AppImage on mint22.3's desktop as its installer lays it down; from MINT_IMAGE, by its digest (packaging/versions.env): it changes only when the pin moves"
     },
     {
       "image": "appkata-desktop-lmde7",
       "built": "scripts/test-appimage.sh",
       "from": [
-        "linuxmintd/lmde7-amd64:latest"
+        "linuxmintd/lmde7-amd64@sha256:c9a7c5c147487db008a46f3b646e6a01fac64c6596490931496486c0f66f0232"
       ],
-      "why": "the AppImage on lmde7's desktop as its installer lays it down; from its base's tag, not a digest, on purpose: a test image, never shipped, it tests the distribution as users have it today"
+      "why": "the AppImage on lmde7's desktop as its installer lays it down; from LMDE_IMAGE, by its digest (packaging/versions.env): it changes only when the pin moves"
     },
     {
       "image": "appkata-sandbox-mint22.3",

@@ -364,7 +364,8 @@ image by its digest too (the owner, 2026-12-23): a distribution's update reaches
 commit that moves its pin, so a run that goes red always has a commit behind it.
 
 `tests/test_pinned_inputs.py`, in tier 1, reads every file the builds and CI run, the container
-runs' scripts among them, and fails on an input named by something that moves: a URL through `latest` or
+runs' scripts among them, and the local desktop tiers' (`test-appimage.sh`, `test-desktop-vm.sh`, which
+take the same digests), and fails on an input named by something that moves: a URL through `latest` or
 `continuous`, an image without its digest, a pip install that leaves a version or a dependency open,
 a download pin without its SHA-256, appimagetool without `--runtime-file` (without it, it downloads
 the newest runtime into the AppImage), an action without its SHA. When it was written it found twelve, all since pinned. Reading the

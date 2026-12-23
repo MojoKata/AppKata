@@ -19,17 +19,20 @@ import pytest
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
-# the files the builds and CI run (the local tiers' scripts aren't release inputs, but the container
-# runs CI makes of the distributions are: scripts/test-channels.sh and test-sandbox.sh take each
-# distribution's image by its digest, so a red run always has a commit behind it, the owner,
-# 2026-12-23; docs/github-workflows.md, "The container runs")
+# the files the builds and CI run, and the local desktop tiers' (no test script is a release input, but
+# the container runs CI makes of the distributions take each one's image by its digest, so a red run
+# always has a commit behind it: scripts/test-channels.sh and test-sandbox.sh; and the desktop tiers,
+# which only run locally, take the same digests: scripts/test-appimage.sh and test-desktop-vm.sh. The
+# owner, 2026-12-23; docs/github-workflows.md, "The container runs")
 FILES = ["packaging/versions.env", "scripts/build-appimage.sh", "scripts/build-windows.sh", "scripts/lib-python.sh",
          "scripts/python-standalone.sh", "scripts/lib-tier1.sh", "scripts/test-tier1.sh", "scripts/test-mutate.sh",
          # CI's tour job: the demo data, the tour, and the screenshot text check (its tesseract image is
          # built FROM NOBLE_IMAGE, pinned like tier 1's)
          "scripts/tour-data.sh", "scripts/test-layout.sh", "scripts/test-screenshot-text.sh",
          # CI's channels and launcher jobs (and test-sandbox.sh's other runs, local, on the same images)
-         "scripts/test-channels.sh", "scripts/test-sandbox.sh"]
+         "scripts/test-channels.sh", "scripts/test-sandbox.sh",
+         # the local desktop tiers: the AppImage in each distribution's desktop, and the desktop VMs' tools
+         "scripts/test-appimage.sh", "scripts/test-desktop-vm.sh"]
 
 # what the test found when it was written, each to be pinned (item 7); the test fails on anything
 # new, and on a listed item that is gone, so the list only shrinks
@@ -200,6 +203,13 @@ def test_the_check_finds_each_way_an_input_moves():
         # a Dockerfile FROM a variable that holds a tag (test-sandbox.sh's BASE=)
         'if [ "$1" = a ]; then NAME=x BASE=linuxmintd/lmde7-amd64\nelse NAME=y BASE=$MINT_IMAGE; fi\nbuild "$NAME" "FROM $BASE"':
             "image $BASE",
+        # a base looked up in a table, which nothing here can read (test-appimage.sh's desktops, as they were)
+        "base=$(echo \"$line\" | cut -d'|' -f2)\nprintf 'FROM %s\\nRUN %s\\n' \"$base\" \"$install\" | docker build -t x -": "image %s",
+        # an image built here and run by its bare name: whatever was built under it, however long ago
+        # (test-desktop-vm.sh's appkata-vmtools, test-appimage.sh's appkata-desktop-*, as they were)
+        'docker run --rm --device /dev/kvm -v "$VM:/vm" appkata-vmtools bash -c x': "image appkata-vmtools",
+        # a `case` that gives one desktop its base by tag (test-appimage.sh's desktop_image)
+        'case $1 in\n    a) BASE=$JAMMY_IMAGE ;;\n    b) BASE=ubuntu:24.04 ;;\nesac\n_df="FROM $BASE\nRUN true"': "image $BASE",
     }
     for text, what in bad.items():
         assert any(what in f for f in unpinned(text)), (text, unpinned(text))
@@ -219,6 +229,9 @@ def test_the_check_finds_each_way_an_input_moves():
         f'OPEN="--security-opt seccomp=unconfined"\ncase $r in a) image=$NOBLE_IMAGE;; b) image=ubuntu:24.04{d};; esac\n'
         'docker run --rm $OPEN --privileged -v "$HERE:/src:ro" "$image" sh -c "',
         'if [ "$1" = a ]; then NAME=x BASE=$LMDE_IMAGE\nelse NAME=y BASE=$MINT_IMAGE; fi\nbuild "$NAME" "FROM $BASE"',
+        'case $1 in\n    a) BASE=$JAMMY_IMAGE ;;\n    b) BASE=$NOBLE_IMAGE ;;\nesac\n_df="FROM $BASE\nRUN true"\n'
+        'IMG=appkata-desktop-$1:$(printf %s "$_df" | sha256sum | cut -c1-12)\ndocker run --rm -v "$HERE/releases:/r:ro" "$IMG" sh /desktop.sh',
+        'if x; then\n    image=$MINT_IMAGE name=mint22.3\n    docker run --rm -e A=1 "$image" sh -c "true"\nfi',
     ]
     for text in good:
         assert unpinned(text) == [], (text, unpinned(text))
@@ -419,12 +432,14 @@ def test_the_images_the_pinned_scripts_build_are_built_from_digests():
     """An image a script in FILES builds (deps.json's container_images, with `built`) names a digest for
     each base, as its Dockerfile takes it (the owner, 2026-12-23): the sandbox's images were declared
     from linuxmintd/...:latest, "on purpose", when test-sandbox.sh joined FILES, and a run could go red
-    with no commit behind it."""
+    with no commit behind it. The desktop tiers' images (test-appimage.sh's, test-desktop-vm.sh's) the
+    same, since those scripts joined."""
     import json
     with open(os.path.join(ROOT, ".coworker", "deps.json")) as f:
         declared = json.load(f).get("container_images", [])
     built = {e["image"]: e for e in declared if e.get("built") in FILES}
-    assert {"appkata-sandbox-mint22.3", "appkata-sandbox-lmde7", "appkata-qvm"} <= set(built), sorted(built)
+    assert {"appkata-sandbox-mint22.3", "appkata-sandbox-lmde7", "appkata-qvm", "appkata-vmtools", "appkata-desktop-ubuntu22.04",
+            "appkata-desktop-ubuntu24.04", "appkata-desktop-mint22.3", "appkata-desktop-lmde7"} <= set(built), sorted(built)
     by_tag = {name: [b for b in e["from"] if not DIGEST.search(b)] for name, e in built.items()}
     assert not any(by_tag.values()), f"built from a tag, not a digest: {by_tag}"
     said = [name for name, e in built.items() if "not a digest" in e["why"]]

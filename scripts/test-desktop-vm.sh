@@ -22,8 +22,11 @@
 # claims it); this script claims its ISO each time under AppKata's name (its checkout directory's),
 # and release gives it up, which removes the ISO only with the last claim (docs/testing.md,
 # "Downloaded ISOs").
+# The image that holds QEMU and the disk tools (appkata-vmtools) is built from NOBLE_IMAGE, pinned by
+# its digest in packaging/versions.env as CI's runs take it.
 set -eu
 HERE=$(cd "$(dirname "$0")/.." && pwd)
+. "$HERE/packaging/versions.env"
 "$HERE/coworker/bin/deps" register "$HERE"   # the coworker protocol (the coworker/ submodule, MojoKata/coworker): remembers AppKata, mentions what the host lacks
 CMD=${1:?usage: scripts/test-desktop-vm.sh build|run|release mint22.3|lmde7}
 NAME=${2:?usage: scripts/test-desktop-vm.sh build|run|release mint22.3|lmde7}
@@ -44,10 +47,12 @@ mkdir -p "$VM"
 ISODIR=$(cd "$ISODIR" && pwd -P)                              # for docker's -v
 [ -e /dev/kvm ] || { echo "no /dev/kvm" >&2; exit 1; }
 
-if ! docker image inspect appkata-vmtools >/dev/null 2>&1; then
-    printf 'FROM ubuntu:24.04\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq qemu-system-x86 qemu-utils squashfs-tools parted e2fsprogs grub-pc-bin grub2-common util-linux socat python3 curl >/dev/null\n' \
-        | docker build -q -t appkata-vmtools - >/dev/null
-fi
+# built once for its recipe and tagged by the recipe's hash, as scripts/lib-tier1.sh tags tier 1's: a
+# pin that moves makes a new image, never reuses the old
+_df="FROM $NOBLE_IMAGE
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq qemu-system-x86 qemu-utils squashfs-tools parted e2fsprogs grub-pc-bin grub2-common util-linux socat python3 curl >/dev/null"
+IMG=appkata-vmtools:$(printf '%s\n' "$_df" | sha256sum | cut -c1-12)
+docker image inspect "$IMG" >/dev/null 2>&1 || printf '%s\n' "$_df" | docker build -q -t "$IMG" - >/dev/null
 
 if [ "$CMD" = build ]; then
     [ -f "$ISODIR/$ISO" ] || { echo "no $ISODIR/$ISO: fetch it with coworker/bin/downloads fetch (docs/testing.md)" >&2; exit 1; }
@@ -82,7 +87,7 @@ chown -R kata:kata /home/kata
 k=$(ls /lib/modules | sort -V | tail -1)
 update-initramfs -c -k "$k" >/dev/null 2>&1 || update-initramfs -u -k "$k" >/dev/null 2>&1
 EOF
-    docker run --rm --privileged -v /dev:/dev -v "$ISODIR:/iso:ro" -v "$VM:/vm" -e ISO="$ISO" -e LIVE="$LIVE" appkata-vmtools bash -c '
+    docker run --rm --privileged -v /dev:/dev -v "$ISODIR:/iso:ro" -v "$VM:/vm" -e ISO="$ISO" -e LIVE="$LIVE" "$IMG" bash -c '
         set -eu
         mkdir -p /mnt/iso /mnt/root
         mount -o loop,ro /iso/$ISO /mnt/iso
@@ -122,7 +127,7 @@ tar -C "$(dirname "$(dirname "$(dirname "$PYT")")")" -czf "$VM/py.tgz" python
 sed "1a VM_NAME=$NAME" "${VMTEST_SCRIPT:-$HERE/scripts/sandbox/vm-desktop.sh}" > "$VM/run.sh"
 cp "$HERE/releases/AppKata-$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$HERE/src/appkata_core/__init__.py")-x86_64.AppImage" "$VM/AppKata.AppImage"
 rm -rf "$VM/shots"; mkdir -p "$VM/shots"
-docker run --rm --device /dev/kvm -v "$VM:/vm" appkata-vmtools bash -c '
+docker run --rm --device /dev/kvm -v "$VM:/vm" "$IMG" bash -c '
     set -e; cd /vm
     rm -f run.qcow2 serial.log; qemu-img create -f qcow2 -b base.qcow2 -F qcow2 run.qcow2 >/dev/null
     (python3 -m http.server 8000 --bind 0.0.0.0 >/dev/null 2>&1 &)

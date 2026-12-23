@@ -126,9 +126,10 @@ dependencies) and [`scripts/test-windows-vm.sh`](../scripts/test-windows-vm.sh) 
 images CI's container runs test on (the package channels' and the sandbox's, `scripts/test-channels.sh`
 and `scripts/test-sandbox.sh`) are pinned by digest too, here and in CI alike, so a run that goes red
 always has a commit behind it (the owner, 2026-12-23;
-[`github-workflows.md`](github-workflows.md#what-the-builds-take-from-outside)). Only the local
-desktop tiers' (`scripts/test-appimage.sh`, `scripts/test-desktop-vm.sh`) still take each
-distribution by its tag.
+[`github-workflows.md`](github-workflows.md#what-the-builds-take-from-outside)). The local desktop
+tiers take the same digests from the same place: `scripts/test-appimage.sh` each distribution's
+image, and `scripts/test-desktop-vm.sh` the Ubuntu 24.04 its QEMU and disk tools run on (the
+distributions it tests are their ISOs, each checked against its SHA-256).
 
 **The cooldown: a pin moves only to a release at least 14 days old** on the day it is pinned (the
 owner, 2026-11-07). A bad release (yanked, broken or malicious) is mostly found and pulled within
@@ -228,8 +229,11 @@ more steps check what a desktop session loads (review 3, R3-31, R3-32):
   desktop package sets of the platforms R1.1 names: Ubuntu 22.04 and 24.04 (`ubuntu-desktop-minimal`),
   Linux Mint 22.3 and LMDE 7 (`mint-meta-cinnamon`). Each must keep running, load the session's Qt
   plugin, show a window on X11, and load no host library that the desktop's own packages don't
-  provide. The images (`appkata-desktop-*`, 2 to 4 GB each) are built once. Until RPM support
-  retired, Fedora 39 and 44, Rocky 9 and Debian 12 ran in this step too.
+  provide. The images (`appkata-desktop-*`, 2 to 4 GB each) are built once for their recipe, each
+  from its distribution's pinned image (`JAMMY_IMAGE`, `NOBLE_IMAGE`, `MINT_IMAGE`, `LMDE_IMAGE`) and
+  tagged by the recipe's hash: a pin that moves builds a new one, and the old one stays until
+  someone removes it. Until RPM support retired, Fedora 39 and 44, Rocky 9 and Debian 12 ran in
+  this step too.
 
 - **trace**: in the Mint 22.3 desktop image, `scripts/appimage_trace.sh` runs the AppImage the ways
   AppKata is used, under `strace`. The runs are the whole tour in both themes offscreen and in the
