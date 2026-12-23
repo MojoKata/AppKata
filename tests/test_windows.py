@@ -1508,8 +1508,9 @@ def test_another_programs_shortcut_in_the_all_users_start_menu_is_neither_delete
             assert w.run_script_elevated(w.all_users_script("Firefox.lnk", target, folder=told)) == w.NOT_OURS, told
             with open(firefox, encoding="utf-8") as f:
                 assert f.read() == str(theirs / "firefox.exe")
-    with pytest.raises(OSError, match="a shortcut of that name that isn't this app's is in the all-users Start menu; not replacing it"):
+    with pytest.raises(OSError) as left:
         w.make_shortcut(firefox, str(mine / "evil.exe"), elevate=True, folder=str(mine))
+    assert str(left.value) == "a shortcut of that name that isn't this app's is in the all-users Start menu; not replacing it"      # as the user reads it
     # and the app's own shortcut, which the edited record no longer names, is deleted when it is asked for by the app's folder
     assert os.path.exists(own) and w.run_script_elevated(w.all_users_script("Tool.lnk", folder=str(theirs))) == w.NOT_OURS
     with open(own, "w", encoding="utf-8") as f:                 # (the uninstall removed the app's folder: a shortcut to a program in one)

@@ -668,8 +668,8 @@ def remove_link(path: str) -> None:
 # with administrator rights is given the computer's registrations and never the user's). One
 # already at the path is deleted first: the object would load it, and keep what isn't set here.
 #
-# It is told the shortcut's name and no path, and asks Windows itself where the all-users Start
-# menu is. It was handed the whole path, to make a shortcut at or to delete: the folder came from
+# It is told the shortcut's name and no path to it, and asks Windows itself where the all-users
+# Start menu is. It was handed the whole path, to make a shortcut at or to delete: the folder came from
 # `ProgramData` in AppKata's environment, and the path to delete from the install's record, which
 # any program of the user's can write. A record whose shortcut was a file of Windows' own had
 # Uninstall delete that file with administrator rights, behind the prompt the user expects for a
@@ -775,7 +775,7 @@ def make_shortcut(lnk: str, target: str, elevate: bool = False, description: str
         if code == 1223:        # declined: no failure to report, the action is cancelled (R15.2; CR1, #347)
             raise Declined()
         if code == NOT_OURS:
-            raise OSError(code, "a shortcut of that name that isn't this app's is in the all-users Start menu; not replacing it")
+            raise OSError("a shortcut of that name that isn't this app's is in the all-users Start menu; not replacing it")
         if code:
             raise OSError(code, "couldn't add the shortcut to the all-users Start menu")
         return
@@ -787,10 +787,10 @@ def make_shortcut(lnk: str, target: str, elevate: bool = False, description: str
 
 def remove_shortcut(lnk: str, elevate: bool = False, folder: str = "") -> int:
     """Remove a Start-menu shortcut; one in the all-users Start menu by the script that runs with
-    administrator rights, which is told its name alone (all_users_script). `lnk` comes from an
-    install's record, a file any program of the user's can write: when it is no shortcut of
-    AppKata's in the all-users Start menu (all_users_name), nothing is asked of Windows and
-    nothing is deleted (#784).
+    administrator rights, which is told its name and no folder to delete it in
+    (all_users_script). `lnk` comes from an install's record, a file any program of the user's
+    can write: when it is no shortcut of AppKata's in the all-users Start menu (all_users_name),
+    nothing is asked of Windows and nothing is deleted (#784).
 
     `folder` is the folder of the app the shortcut was made for: one that starts no program in
     it is another's by now (another app of that name, the user's own), and is left, with a line
