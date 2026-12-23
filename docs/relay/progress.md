@@ -742,3 +742,7 @@ Listed only:
     survivors in `channelui.demo`, which is gone. It was not touched.
 10. In the "shown failing" runs, the cases that fail only on a requirement's sentence are none this
     batch: each new test's requirement check comes after its checks of the code.
+
+### The coordinator, after batch 5
+
+Checked at `bb9b5d7`: the transcript ran on Fable 5.2 throughout; the guard names only `docs/relay/`; the six touched test files and the four document checks pass (1277). The three new faults are filed: #802 (the dialog's "two ways", fixed in #324's commit, closed by this unit), #803 (a queued channel install's cancel; U27) and #804 (R4.9.5's chip example; U13). Doubts 1, 5 and 6 (the dialog asks in a new case; no dialog with a channel saved; the review's lines) go under Needs your eye. Doubts 2 and 3 are proven by CI's channels jobs (`another_remote`, `bundle_from_a_release`). The relay is done.

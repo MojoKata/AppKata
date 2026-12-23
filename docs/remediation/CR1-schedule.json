@@ -273,7 +273,8 @@
     782,
     785,
     790,
-    794
+    794,
+    802
    ],
    "files": [
     "docs/requirements/R16-package-channels.md",
@@ -299,7 +300,7 @@
     "tests/test_install_review.py",
     "tests/test_backend.py"
    ],
-   "oversize": "23 findings, three over unit_size: 19 from the review, and four its own batches found in its own files (#782 in flatpak.py and sync.py, #785 in backend.py's first install, #790 in channels.py's package check, #794 in flatpak.run, fixed in #622's commit), which are cheapest fixed while the unit is in them."
+   "oversize": "24 findings, four over unit_size: 19 from the review, and five its own batches found in its own files (#782 in flatpak.py and sync.py, #785 in backend.py's first install, #790 in channels.py's package check, #794 in flatpak.run, fixed in #622's commit, #802 in the install dialog, fixed in #324's commit), which are cheapest fixed while the unit is in them."
   },
   {
    "id": "U07",
@@ -461,7 +462,10 @@
     370,
     741,
     768,
-    784
+    784,
+    800,
+    799,
+    801
    ],
    "files": [
     "docs/requirements/R15-windows.md",
@@ -521,7 +525,9 @@
     "scripts/demo_data.py",
     "src/appkata_core/__init__.py",
     "docs/requirements/R11-settings.md",
-    "src/appkata_core/catalog.py"
+    "src/appkata_core/catalog.py",
+    "src/appkata/qml/InstallDialog.qml",
+    "tests/test_dialog_contract.py"
    ],
    "depends_on": [
     "U01"
@@ -590,7 +596,8 @@
     216,
     220,
     221,
-    639
+    639,
+    804
    ],
    "files": [
     "DEVELOP.md",
@@ -845,7 +852,9 @@
     322,
     330,
     451,
-    758
+    758,
+    805,
+    806
    ],
    "files": [
     "DEVELOP.md",
@@ -864,7 +873,8 @@
     "src/appkata_core/platform.py",
     "tests/test_channels.py",
     "tests/test_install_review.py",
-    "tests/test_platform_matrix.py"
+    "tests/test_platform_matrix.py",
+    "tests/test_core.py"
    ]
   },
   {
@@ -885,7 +895,8 @@
     371,
     372,
     629,
-    700
+    700,
+    797
    ],
    "files": [
     "docs/requirements/R15-windows.md",
@@ -894,7 +905,9 @@
     "src/appkata_core/gitsig.py",
     "src/appkata_core/install.py",
     "src/appkata_core/windows.py",
-    "tests/test_windows.py"
+    "tests/test_windows.py",
+    "src/appkata_core/assets.py",
+    "tests/test_core.py"
    ]
   },
   {
@@ -1271,7 +1284,8 @@
     764,
     765,
     795,
-    796
+    796,
+    803
    ],
    "files": [
     "docs/requirements/R16-package-channels.md",
@@ -1287,7 +1301,10 @@
     "src/appkata_core/trustfile.py",
     "tests/test_channel_ui.py",
     "tests/test_channels.py",
-    "tests/test_trust.py"
+    "tests/test_trust.py",
+    "src/appkata/backend.py",
+    "tests/test_backend.py",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md"
    ]
   },
   {
@@ -12575,6 +12592,133 @@
    "size": "small",
    "proof": "tests/test_core.py: 386, arm, armv6 on an x86_64 computer, with and without an amd64 file.",
    "note": "Filed by U11's relay batch 3 (#781); its batch 4."
+  },
+  {
+   "finding": 797,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/assets.py",
+    "tests/test_core.py"
+   ],
+   "related": [
+    303
+   ],
+   "size": "small",
+   "proof": "tests/test_core.py: PortableTool-1.0-setup.exe and Deportable-Setup-1.0.exe are installers by their names.",
+   "note": "Filed by U11's relay batch 4 (#781)."
+  },
+  {
+   "finding": 800,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "src/appkata_core/install.py",
+    "tests/test_windows.py",
+    "docs/requirements/R15-windows.md"
+   ],
+   "related": [
+    793,
+    768
+   ],
+   "size": "small",
+   "proof": "tests/test_windows.py: each refused form of the Everyone folder (\\\\server\\share, \\\\?\\UNC, a mapped or removable drive); the Windows VM run.",
+   "note": "Filed by U10's relay batch 4 (#780); its batch 5."
+  },
+  {
+   "finding": 799,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "src/appkata_core/windows.py",
+    "tests/test_windows.py"
+   ],
+   "related": [
+    347,
+    320
+   ],
+   "size": "medium",
+   "proof": "tests/test_windows.py: an update in each of the three cases makes no elevated call; the Windows VM run.",
+   "note": "Filed by U10's relay batch 4 (#780); its batch 5."
+  },
+  {
+   "finding": 801,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "tests/test_windows.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_windows.py: a stand-in Get-AppxPackage that times out; the scan goes on.",
+   "note": "Filed by U10's relay batch 4 (#780); its batch 5."
+  },
+  {
+   "finding": 802,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/qml/InstallDialog.qml",
+    "tests/test_dialog_contract.py"
+   ],
+   "related": [
+    324
+   ],
+   "size": "small",
+   "proof": "tests/test_dialog_contract.py: the heading counts the cards.",
+   "note": "Filed by U06's relay batch 5 (#779) and fixed there, in #324's commit (79701db)."
+  },
+  {
+   "finding": 803,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "related": [
+    785
+   ],
+   "size": "small",
+   "proof": "tests/test_backend.py: two installs queued, the second cancelled, for a Flatpak and a package.",
+   "note": "Filed by U06's relay batch 5 (#779)."
+  },
+  {
+   "finding": 804,
+   "readiness": "ready",
+   "files": [
+    "docs/requirements/R4-installing-updating-and-uninstalling.md"
+   ],
+   "size": "small",
+   "proof": "The document checks.",
+   "note": "Filed by U06's relay batch 5 (#779); a document correction with no code behind it, so U13 takes it."
+  },
+  {
+   "finding": 805,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "src/appkata_core/pkgbackend.py",
+    "tests/test_install_review.py"
+   ],
+   "related": [
+    333
+   ],
+   "size": "small",
+   "proof": "tests/test_install_review.py: a dnf record on a Debian-family computer is removed through dnf, and its blocker asked of dnf.",
+   "note": "Filed from #781's pr-review pass 1 (C2-1, latent), under the owner's stopping rule."
+  },
+  {
+   "finding": 806,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/assets.py",
+    "tests/test_core.py",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md"
+   ],
+   "related": [
+    301,
+    303
+   ],
+   "size": "small",
+   "proof": "tests/test_core.py: Android_File_Transfer-4.5-x86_64.AppImage is a download on Linux; android, haiku and the BSD names count only as words of their own.",
+   "note": "Filed from #781's pr-review pass 1 (P1-3, latent), under the owner's stopping rule."
   }
  ],
  "shared_files": [
@@ -12685,6 +12829,10 @@
   {
    "finding": 793,
    "why": "refine: the owner's choice (does the elevated step ever change a folder that is already there?), kept for the walk thru when U06, U10 and U11's pull requests are ready; found in U10's batch 3 (#780), in U10's files."
+  },
+  {
+   "finding": 798,
+   "why": "refine: the owner's choice (does a download filter override the CPU and platform rule?), kept for the walk thru when U06, U10 and U11's pull requests are ready; found in U11's batch 4 (#781), in U11's files."
   }
  ]
 }
