@@ -1730,7 +1730,8 @@
     568,
     569,
     570,
-    587
+    587,
+    829
    ],
    "files": [
     ".coworker/deps.json",
@@ -1749,7 +1750,8 @@
     "scripts/test-sandbox.sh",
     "tests/test_sandbox.py",
     "tests/test_sandbox_exposure.py",
-    "tests/test_sandbox_run.py"
+    "tests/test_sandbox_run.py",
+    "tests/test_channels.py"
    ]
   },
   {
@@ -13082,6 +13084,17 @@
    "size": "small",
    "proof": "a test that the note's runtime name is on screen; the tour's screens.",
    "note": "Filed from the one read of #815's last round, under the owner's stopping rule."
+  },
+  {
+   "finding": 829,
+   "readiness": "ready",
+   "files": [
+    "scripts/test-desktop-vm.sh",
+    "tests/test_channels.py"
+   ],
+   "size": "small",
+   "proof": "the desktop VM run of mint22.3 passes the suite whole.",
+   "note": "Filed from #815's Mint desktop VM run."
   }
  ],
  "shared_files": [
