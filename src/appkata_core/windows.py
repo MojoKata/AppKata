@@ -56,21 +56,60 @@ def start_menu(scope: str) -> str:
     return os.path.join(base, "Microsoft", "Windows", "Start Menu", "Programs")
 
 
+# Where the all-users Start menu is, by the computer's own registration of it and by nothing of the
+# environment (R15.5; CR1, #784). Windows keeps the folder as `%ProgramData%\Microsoft\Windows\Start
+# Menu\Programs` (HKLM, `User Shell Folders`), and `ProgramData` as `%SystemDrive%\ProgramData`
+# (HKLM, `ProfileList`): both under a key only administrators write. Every way of asking the shell
+# for the folder fills those two names in from the environment of the process that asks:
+# SHGetFolderPathW, which this was, SHGetKnownFolderPath, and .NET's
+# `GetFolderPath('CommonPrograms')`, which the script with administrator rights called. And that
+# environment is whatever started the process said, or what the user's own settings say
+# (`HKCU\Environment`, which any program of the user's writes, and Windows builds the user's
+# environment from it, `ProgramData` and `SystemDrive` too). So #784's remedy, "asks Windows
+# itself", still made and deleted the shortcut in a folder of the environment's choosing: with
+# `ProgramData` naming a folder with a Start menu's folders in it, the script made the app's
+# shortcut there and said it had; with one naming none it failed. Found by the first run on
+# Windows after #780, whose tests name another `ProgramData`. Windows' own function for filling in
+# such names for no user (ExpandEnvironmentStringsForUser) reads `SystemDrive` from the process
+# too. So the two names are filled in here, and by the script the same way (`$menu` in _ALL_USERS):
+# `SystemDrive` is the drive of Windows' system folder, which Windows itself says
+# (GetSystemDirectoryW), and `ProgramData` is its registration with that drive. A registration
+# with any other name in it, or that is on no disk fixed in the computer, is none.
+PROFILE_LIST = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"
+SHELL_FOLDERS = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+
+
+def registered(key: str, value: str) -> str:
+    """A text value of the computer's own registry (HKLM, its 64-bit view), as it is written
+    there: a name between `%` in it is not filled in. "" for a value that isn't text."""
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
+        got = winreg.QueryValueEx(k, value)[0]
+    return got if isinstance(got, str) else ""
+
+
+def filled(text: str, name: str, value: str) -> str:
+    """`text` with `%name%` in it, in any case of its letters, replaced by `value`: once, which
+    is how a folder's registration has one."""
+    at = text.lower().find(f"%{name}%".lower())
+    return text if at < 0 else text[:at] + value + text[at + len(name) + 2:]
+
+
 def all_users_programs() -> str:
-    """The all-users Start menu's Programs folder, asked of Windows itself (SHGetFolderPathW for
-    CSIDL_COMMON_PROGRAMS, which is what .NET's `GetFolderPath('CommonPrograms')` asks): the folder
-    the script with administrator rights makes and deletes a shortcut in (all_users_script). It
-    was read from `ProgramData` in AppKata's environment, which is whatever started AppKata said
-    (CR1, #784). An OSError when Windows names none."""
-    import ctypes
-    from ctypes import wintypes
-    get = ctypes.windll.shell32.SHGetFolderPathW
-    get.argtypes, get.restype = [wintypes.HWND, ctypes.c_int, wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR], ctypes.c_long
-    buf = ctypes.create_unicode_buffer(260)
-    code = get(None, 0x0017, None, 0, buf)
-    if code or not buf.value:
-        raise OSError(code, "Windows names no all-users Start menu")
-    return buf.value
+    """The all-users Start menu's Programs folder: the folder the script with administrator
+    rights makes and deletes a shortcut in (all_users_script, which reads it the same way). It
+    is the computer's own registration of that folder, with `ProgramData` and `SystemDrive`
+    filled in from the registry and from Windows' system folder, and nothing from the
+    environment (above). An OSError when Windows names none: no registration, one with another
+    name in it, or one on no disk fixed in the computer."""
+    try:
+        data = filled(registered(PROFILE_LIST, "ProgramData"), "SystemDrive", system_folder()[:2])
+        menu = filled(registered(SHELL_FOLDERS, "Common Programs"), "ProgramData", data)
+        if not menu or "%" in menu or not drive_root(menu) or drive_type(drive_root(menu)) != DRIVE_FIXED:
+            raise OSError(f"its registration is {menu!r}")
+    except OSError as e:
+        raise OSError(e.errno, f"Windows names no all-users Start menu ({e.strerror or e})") from None
+    return menu
 
 
 # ---------------------------------------------------------------- names and paths (R15.16)
@@ -714,8 +753,10 @@ def remove_link(path: str) -> None:
 # with administrator rights is given the computer's registrations and never the user's). One
 # already at the path is deleted first: the object would load it, and keep what isn't set here.
 #
-# It is told the shortcut's name and no path to it, and asks Windows itself where the all-users
-# Start menu is. It was handed the whole path, to make a shortcut at or to delete: the folder came from
+# It is told the shortcut's name and no path to it, and reads where the all-users Start menu is
+# from the computer's own registration, as AppKata does and with nothing of the environment
+# (`$menu`'s line below; all_users_programs has why no call into the shell does that). It was
+# handed the whole path, to make a shortcut at or to delete: the folder came from
 # `ProgramData` in AppKata's environment, and the path to delete from the install's record, which
 # any program of the user's can write. A record whose shortcut was a file of Windows' own had
 # Uninstall delete that file with administrator rights, behind the prompt the user expects for a
@@ -740,13 +781,26 @@ NOT_OURS = 0x4B410003           # its exit code when a shortcut that isn't the a
 _ALL_USERS = r"""$ErrorActionPreference = 'Stop'
 function V([string]$b) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) }
 @FIXED@
+function Registered([string]$key, [string]$value) {
+    # a value of the computer's own registry (HKLM, which only administrators write), as it is written there: no name in it is filled in
+    $k = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64).OpenSubKey($key)
+    if (-not $k) { throw 'not registered' }
+    try { [string]$k.GetValue($value, '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) } finally { $k.Dispose() }
+}
+function Filled([string]$text, [string]$name, [string]$with) {
+    # $text with $name in it, between two percent signs (37) and in any case of its letters, replaced by $with, once; nothing is read from the environment
+    $name = [string]::Concat([char]37, $name, [char]37)
+    $at = $text.IndexOf($name, [StringComparison]::OrdinalIgnoreCase)
+    if ($at -lt 0) { return $text }
+    $text.Substring(0, $at) + $with + $text.Substring($at + $name.Length)
+}
 $name = V '@NAME@'; $target = V '@TARGET@'; $desc = V '@DESC@'; $in = V '@IN@'
 $code = 1
 try {
     if (($name.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0) -or (-not $name.EndsWith('.lnk', [StringComparison]::Ordinal)) -or ($name.Length -lt 5)) { throw 'no name' }
     if (-not (Fixed $target) -and $target) { throw 'no fixed drive' }
-    $menu = [Environment]::GetFolderPath('CommonPrograms')
-    if (-not $menu) { throw 'no menu' }
+    $menu = Filled (Registered '@SHELL_FOLDERS@' 'Common Programs') 'ProgramData' (Filled (Registered '@PROFILE_LIST@' 'ProgramData') 'SystemDrive' ([Environment]::SystemDirectory.Substring(0, 2)))
+    if ((-not $menu) -or ($menu.IndexOf([char]37) -ge 0) -or (-not (Fixed $menu))) { throw 'no menu' }
     $dest = [IO.Path]::Combine($menu, $name)
     $shell = [Activator]::CreateInstance([Type]::GetTypeFromProgID('WScript.Shell', $true))
     if ([IO.File]::Exists($dest)) {
@@ -793,7 +847,8 @@ def all_users_script(name: str, target: str = "", description: str = "", folder:
     when it starts a program in that folder, and the folder is in a folder for everyone's apps.
     Exits with 0 when done, and with NOT_OURS when it left a shortcut that isn't the app's."""
     values = {"NAME": _b64(name), "TARGET": _b64(target), "DESC": _b64(description), "IN": _b64(os.path.abspath(folder) if folder else ""),
-              "NOT_OURS": str(NOT_OURS), "ADMINS": ADMINS, "SYSTEM": SYSTEM, "INSTALLER": TRUSTED_INSTALLER, "USERS": USERS, "FIXED": _FIXED}
+              "NOT_OURS": str(NOT_OURS), "ADMINS": ADMINS, "SYSTEM": SYSTEM, "INSTALLER": TRUSTED_INSTALLER, "USERS": USERS, "FIXED": _FIXED,
+              "SHELL_FOLDERS": SHELL_FOLDERS, "PROFILE_LIST": PROFILE_LIST}
     return re.sub(r"@([A-Z_]+)@", lambda m: values[m.group(1)], _ALL_USERS)
 
 

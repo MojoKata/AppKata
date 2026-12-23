@@ -170,7 +170,11 @@ R15.5. **Shortcuts and the stable name** (R4.3.1.1, R4.3.1.2).
   in: it asks Windows itself where the all-users Start menu is, as AppKata does, and refuses a
   name with a path in it. So it makes or deletes a shortcut in that folder and nowhere else,
   whatever an install's record says, and AppKata asks it to delete only a shortcut that is
-  directly in that folder under a name AppKata gives one. A shortcut that is already at the
+  directly in that folder under a name AppKata gives one. Neither reads anything of it from the
+  environment, which is whatever started AppKata, or the user's own settings, said
+  (`ProgramData`, `SystemDrive`): each reads the computer's own registration of that folder,
+  which only administrators can change, and fills in the names in it from the registry and from
+  where Windows' own system folder is. A shortcut that is already at the
   name is another program's unless it is the app's own, and the script asks that itself before
   it replaces or deletes one: it is told the app's folder, and leaves a shortcut that starts no
   program in it. It leaves it too when that folder isn't in a folder for everyone's apps, by

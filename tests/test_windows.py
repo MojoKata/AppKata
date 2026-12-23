@@ -224,6 +224,10 @@ on_windows = pytest.mark.skipif(os.name != "nt", reason="needs Windows")
 
 
 ALL_USERS_PROGRAMS = getattr(w, "all_users_programs", None)
+# how the script with administrator rights reads where the all-users Start menu is: the computer's own registration of it, its two
+# names filled in from the registry and from Windows' system folder (test_the_all_users_start_menu_is_where_windows_says_it_is)
+MENU_STEP = ("$menu = Filled (Registered '%s' 'Common Programs') 'ProgramData' (Filled (Registered '%s' 'ProgramData') 'SystemDrive' "
+             "([Environment]::SystemDirectory.Substring(0, 2)))" % (w.SHELL_FOLDERS, w.PROFILE_LIST))
 DRIVE_ROOT, DRIVE_TYPE = getattr(w, "drive_root", lambda path: ""), getattr(w, "drive_type", None)
 
 
@@ -1678,7 +1682,7 @@ def test_an_edited_record_has_nothing_deleted_with_administrator_rights_outside_
     script = w.all_users_script(str(victim))
     steps = [script.index(step) for step in (
         "if (($name.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0) -or (-not $name.EndsWith('.lnk', [StringComparison]::Ordinal)) -or "
-        "($name.Length -lt 5)) { throw 'no name' }", "$menu = [Environment]::GetFolderPath('CommonPrograms')", "$dest = [IO.Path]::Combine($menu, $name)",
+        "($name.Length -lt 5)) { throw 'no name' }", MENU_STEP, "$dest = [IO.Path]::Combine($menu, $name)",
         "[IO.File]::Delete($dest)")]
     assert steps == sorted(steps) and script.count("$dest = ") == 1 and script.count("V '") == 4 and script.count("::Delete(") == 1
 
@@ -1781,35 +1785,90 @@ def test_another_programs_shortcut_in_the_all_users_start_menu_is_neither_delete
     assert order == sorted(order) and script.count("::Delete(") == 1 and script.count("$in") == 3 and script.count("$app.") == 2
 
 
+# How it slipped past (the first run on Windows after #780): #784's test of this gave Windows a stand-in off Windows
+# (a SHGetFolderPathW that answers whatever `ProgramData` names) and on Windows asked the real one in a process that had asked
+# before, whose first answer the shell keeps. Asked first with another `ProgramData`, as the test alone does, it failed:
+# "OSError: [Errno -2147024893] Windows names no all-users Start menu". And the script, started with that environment, made the
+# shortcut in the environment's folder and said it had, or failed where that folder wasn't there. The class is "asked of
+# Windows itself" taken on trust of the call's name: what a call into Windows reads is asked on Windows, with every value it
+# could read from the environment set to another (ProgramData, ALLUSERSPROFILE, SystemDrive), of AppKata and of the script.
 def test_the_all_users_start_menu_is_where_windows_says_it_is(tmp_path, monkeypatch):
-    """all_users_programs() asks Windows (SHGetFolderPathW, 0x17: the all-users Programs folder),
-    whatever `ProgramData` names; and when Windows names none, there is no folder from anywhere
-    else. Windows is a stand-in here; on Windows itself the answer is compared with the
-    computer's own registration of that folder, read another way than the code's."""
-    import ctypes
+    """all_users_programs() reads the computer's own registration of the all-users Programs
+    folder, and fills in `ProgramData` and `SystemDrive` from the registry and from Windows'
+    system folder, whatever the environment names; with no such registration there is no folder
+    from anywhere else. On Windows itself, in a session with administrator rights (the script is
+    run): the answer is compared with the folder Windows keeps beside the registration, read
+    another way than the code's, with the environment naming other folders that are there, and
+    the script makes its shortcut in that folder and in none of the environment's. Then the
+    registry is a stand-in, on any system."""
+    import re
+    import reqdocs
+    assert ("Neither reads anything of it from the environment, which is whatever started AppKata, or the user's own settings, said "
+            "(`ProgramData`, `SystemDrive`)") in re.sub(r"\s+", " ", reqdocs.item("R15.5"))
     monkeypatch.setattr(w, "all_users_programs", ALL_USERS_PROGRAMS)
-    monkeypatch.setenv("ProgramData", str(tmp_path / "elsewhere"))
+    elsewhere, drive = tmp_path / "elsewhere", tmp_path / "drive"
+    for top in (elsewhere, drive / "ProgramData"):
+        (top / "Microsoft" / "Windows" / "Start Menu" / "Programs").mkdir(parents=True)
+    for name, value in (("ProgramData", elsewhere), ("ALLUSERSPROFILE", elsewhere), ("SystemDrive", drive)):
+        monkeypatch.setenv(name, str(value))
     if os.name == "nt":
         import winreg
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders") as k:
-            registered = winreg.QueryValueEx(k, "Common Programs")[0]
-        assert os.path.normcase(w.all_users_programs()) == os.path.normcase(registered) == os.path.normcase(w.start_menu("everyone"))
-        assert str(tmp_path) not in w.all_users_programs() and os.path.isdir(registered)
-    asked, answer = [], ["D:\\All Users\\Start Menu\\Programs"]
+            kept = winreg.QueryValueEx(k, "Common Programs")[0]
+        assert os.path.normcase(w.all_users_programs()) == os.path.normcase(kept) == os.path.normcase(w.start_menu("everyone"))
+        assert str(tmp_path) not in w.all_users_programs() and os.path.isdir(kept)
+        assert str(tmp_path) not in w.registered(w.SHELL_FOLDERS, "Common Programs") + w.registered(w.PROFILE_LIST, "ProgramData")
+        name = f"AppKata test {os.getpid()} menu.lnk"
+        ping = os.path.join(w.system_folder(), "PING.EXE")
+        try:
+            assert w.run_script_elevated(w.all_users_script(name, ping)) == 0
+            assert os.path.isfile(os.path.join(kept, name))
+            assert [files for top in (elsewhere, drive) for _, _, files in os.walk(top) if files] == []
+        finally:
+            if os.path.exists(os.path.join(kept, name)):
+                os.remove(os.path.join(kept, name))
+    values = {(w.PROFILE_LIST, "ProgramData"): "%SystemDrive%\\ProgramData",
+              (w.SHELL_FOLDERS, "Common Programs"): "%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs"}
+    asked = []
 
-    def SHGetFolderPathW(window, folder, token, flags, buf):
-        asked.append((window, folder, token, flags))
-        if not answer[0]:
-            return -2147467259                                  # E_FAIL
-        buf.value = answer[0]
-        return 0
-    shell32 = type("shell32", (), {"SHGetFolderPathW": staticmethod(SHGetFolderPathW)})
-    monkeypatch.setattr(ctypes, "windll", type("windll", (), {"shell32": shell32}), raising=False)
-    assert w.all_users_programs() == w.start_menu("everyone") == "D:\\All Users\\Start Menu\\Programs" and asked == [(None, 0x17, None, 0)] * 2
-    answer[0] = ""
-    with pytest.raises(OSError, match="Windows names no all-users Start menu"):
-        w.start_menu("everyone")
+    def registered(key, value):
+        asked.append((key, value))
+        if values.get((key, value)) is None:
+            raise FileNotFoundError(2, "The system cannot find the file specified")
+        return values[(key, value)]
+    monkeypatch.setattr(w, "registered", registered)
+    monkeypatch.setattr(w, "system_folder", lambda: "D:\\Windows\\system32")
+    monkeypatch.setattr(w, "drive_type", lambda root: {"D:\\": w.DRIVE_FIXED, "E:\\": w.DRIVE_FIXED, "N:\\": 4}[root])
+    assert w.all_users_programs() == w.start_menu("everyone") == "D:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs"
+    assert asked == [(w.PROFILE_LIST, "ProgramData"), (w.SHELL_FOLDERS, "Common Programs")] * 2
+    assert w.filled("%programdata%\\Start Menu", "ProgramData", "D:\\Data") == "D:\\Data\\Start Menu" == w.filled("D:\\Data\\Start Menu", "ProgramData", "E:")
+    assert w.filled("%ProgramData%\\%ProgramData%", "ProgramData", "D:\\Data") == "D:\\Data\\%ProgramData%"       # once: what is left is refused
+    for registration, menu in (("%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs", "D:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs"),
+                               ("E:\\All Users\\Start Menu\\Programs", "E:\\All Users\\Start Menu\\Programs")):
+        values[(w.SHELL_FOLDERS, "Common Programs")] = registration
+        assert w.start_menu("everyone") == menu
+    # no folder: a name Windows' registration doesn't have (which only the environment could fill in), no registration, one that
+    # is no text, a folder on a server or on a drive that isn't fixed in the computer, a path that isn't whole
+    for registration in ("%ALLUSERSPROFILE%\\Microsoft\\Windows\\Start Menu\\Programs", "%ProgramData%\\%USERNAME%\\Programs", "%ProgramData%\\%ProgramData%",
+                         None, "", "\\\\server\\share\\Start Menu\\Programs", "N:\\Start Menu\\Programs", "Start Menu\\Programs"):
+        values[(w.SHELL_FOLDERS, "Common Programs")] = registration
+        with pytest.raises(OSError, match="Windows names no all-users Start menu"):
+            w.start_menu("everyone")
+    values[(w.SHELL_FOLDERS, "Common Programs")] = "%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs"
+    for data in ("%ALLUSERSPROFILE%", None, ""):
+        values[(w.PROFILE_LIST, "ProgramData")] = data
+        with pytest.raises(OSError, match="Windows names no all-users Start menu"):
+            w.start_menu("everyone")
     assert w.start_menu("me").endswith(os.path.join("Microsoft", "Windows", "Start Menu", "Programs"))     # the user's own is as it was
+    # the script reads it the same way, and nothing of the environment: no call into the shell for a folder, no variable
+    script = w.all_users_script("Tool.lnk", "C:\\Programs\\tool\\tool.exe", "A tool", "C:\\Programs\\tool")
+    assert script.count(MENU_STEP) == 1 and script.count("$menu = ") == 1
+    assert "if ((-not $menu) -or ($menu.IndexOf([char]37) -ge 0) -or (-not (Fixed $menu))) { throw 'no menu' }" in script[script.index(MENU_STEP):]
+    # a name in a registration is between two percent signs, which the script's text has none of (_held): it makes them (37)
+    assert "$name = [string]::Concat([char]37, $name, [char]37)\n    $at = $text.IndexOf($name, [StringComparison]::OrdinalIgnoreCase)" in script
+    assert "[string]$k.GetValue($value, '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)" in script
+    assert "::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64).OpenSubKey($key)" in script
+    assert not re.search(r"GetFolderPath|\$env:|EnvironmentVariable|ExpandEnvironment(Variables|Strings)|CurrentUser", script)
 
 
 def test_the_all_users_shortcut_is_named_by_the_apps_letters_digits_and_a_few_more():
@@ -1886,7 +1945,7 @@ def test_the_all_users_shortcut_is_made_by_the_step_with_administrator_rights_fr
     assert seen == [[]] and os.listdir(temp) == [] and not everyone_road["powershell"]      # no file made for it, by anything of the user's
     script = v["script"]
     assert "::Copy(" not in script and "::Move(" not in script and "$src" not in script
-    steps = [script.index(step) for step in ("$menu = [Environment]::GetFolderPath('CommonPrograms')", "$dest = [IO.Path]::Combine($menu, $name)",
+    steps = [script.index(step) for step in (MENU_STEP, "$dest = [IO.Path]::Combine($menu, $name)",
                                              "[Activator]::CreateInstance([Type]::GetTypeFromProgID('WScript.Shell', $true))",
                                              "if ([IO.File]::Exists($dest)) {", "[IO.File]::Delete($dest)",
                                              "[void][IO.Directory]::CreateDirectory($menu)",
@@ -4365,7 +4424,7 @@ def test_each_script_with_administrator_rights_holds_every_path_it_is_told_to_a_
     # anywhere else makes a shortcut that is at the name another's, which is left (NOT_OURS), and nothing above it is opened
     script = scripts["the all-users shortcut's"]
     order = [script.index(step) for step in (
-        "if (-not (Fixed $target) -and $target) { throw 'no fixed drive' }", "$menu = [Environment]::GetFolderPath('CommonPrograms')",
+        "if (-not (Fixed $target) -and $target) { throw 'no fixed drive' }", MENU_STEP,
         "if ([IO.File]::Exists($dest)) {", f"$code = {w.NOT_OURS}", "if ((-not $starts) -or (-not (Fixed $in))) { throw 'not the apps' }",
         "$app = [IO.DirectoryInfo]::new([IO.Path]::GetFullPath($in))", "$top.Exists", "$s.TargetPath = $target")]
     assert order == sorted(order)
