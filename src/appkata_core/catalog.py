@@ -128,12 +128,15 @@ def eligible_release(releases: list[dict], settings: dict, include_pre: bool = F
 def channel_hold(rec: dict, min_age) -> str:
     """Why a Flatpak channel's pending update isn't offered yet, or "": minimum age counts from the
     date of the pending build's commit (R16.5.7, R9.5.2), with the note a held release gets
-    (R6.3). A build whose date isn't known is held the whole minimum age, as a release without a
-    date is. Not for a package: its distribution already decides when a version is ready."""
+    (R6.3). A build whose date isn't known is at least as old as the sync that first saw it
+    pending (`seen`), and its minimum age counts from that: it counted from nothing, so the build
+    was held the whole minimum age at every look, for good (pr-review of #779, P1-5). Not for a
+    package: its distribution already decides when a version is ready."""
     min_age = int(min_age or 0)
     if min_age <= 0 or rec.get("channel") != "flatpak":
         return ""
-    made = _parse_date((rec.get("pending") or {}).get("date", ""))
+    pending = rec.get("pending") or {}
+    made = _parse_date(pending.get("date", "")) or _parse_date(pending.get("seen", ""))
     if made and made.tzinfo and made <= datetime.now(timezone.utc) - timedelta(days=min_age):
         return ""
     left = _days_left(made if made and made.tzinfo else None, min_age)

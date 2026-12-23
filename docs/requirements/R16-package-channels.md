@@ -327,7 +327,10 @@ Update button.
 
 R16.5.7. **Versions and minimum age.** For a Flatpak, the Versions list (R5.7.5.1) comes from
 `flatpak remote-info --log`, an older version installs with `flatpak update --commit=<commit>` and
-pins it, and minimum age (R9.5.2) uses the commit's date. For a package, the list shows only what
+pins it, and minimum age (R9.5.2) uses the commit's date. The date is the pending build's own, on
+the branch the installed copy is on (`flatpak remote-info <remote> <app ID>//<branch>`), whichever
+branch is the remote's default; where flatpak gives no date, the build is held for the minimum age
+from the sync that first found it pending. For a package, the list shows only what
 the repositories offer, older versions can't be installed, and minimum age doesn't apply: the
 distribution already decides when a version is ready.
 

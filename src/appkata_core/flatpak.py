@@ -168,10 +168,19 @@ def info(app_id: str, system: bool = False) -> dict:
 
 
 # ---------------------------------------------------------------- remote facts
-def remote_info(app_id: str, remote: str = FLATHUB, system: bool = False) -> dict:
+def _on(app_id: str, branch: str = "") -> str:
+    """The app as a remote is asked about it: its ID, or, for a copy that is installed, the ref of
+    its own branch (`<ID>//<branch>`, for this computer's architecture). Asked by the ID alone,
+    flatpak answers for the remote's default branch, whichever the copy is on, and where the
+    remote has more than one branch of the app and none is the default it answers nothing:
+    "Multiple branches available for <ID>, you must specify one of: ..."."""
+    return f"{app_id}//{branch}" if branch else app_id
+
+
+def remote_info(app_id: str, remote: str = FLATHUB, system: bool = False, branch: str = "") -> dict:
     """The newest build on the remote: version, commit, date (R16.1.5, R16.5.5), asked of the
-    installation that has the remote (remote_scope)."""
-    p = run(["remote-info", _scope(system), remote, app_id])
+    installation that has the remote (remote_scope). `branch`: an installed copy's own (`_on`)."""
+    p = run(["remote-info", _scope(system), remote, _on(app_id, branch)])
     return parse_info(p.stdout) if p.returncode == 0 else {}
 
 
@@ -206,10 +215,11 @@ def history_log(app_id: str, remote: str = FLATHUB, system: bool = False) -> lis
     return parse_log(p.stdout) if p.returncode == 0 else []
 
 
-def metadata(app_id: str, remote: str = FLATHUB, commit: str = "", system: bool = False) -> str:
+def metadata(app_id: str, remote: str = FLATHUB, commit: str = "", system: bool = False, branch: str = "") -> str:
     """The app's metadata keyfile (its permissions, extra data) from the remote (R16.6), as the
-    installation that has the remote sees it: an installed app's own, or remote_scope's."""
-    args = ["remote-info", _scope(system), "--show-metadata", remote, app_id]
+    installation that has the remote sees it: an installed app's own, or remote_scope's.
+    `branch`: an installed copy's own (`_on`)."""
+    args = ["remote-info", _scope(system), "--show-metadata", remote, _on(app_id, branch)]
     if commit:
         args[3:3] = [f"--commit={commit}"]
     p = run(args)

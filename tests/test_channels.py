@@ -2011,6 +2011,7 @@ def test_tracking(db, monkeypatch, fake_pkgs, remotes):
     a = db.one("SELECT * FROM installs WHERE url='https://github.com/a/a'")
     rec = json.loads(a["record"])
     assert a["version"] == "2.0" and rec["updatedBy"] == "GNOME Software" and rec["commit"] == "b" * 64
+    assert datetime.fromisoformat(rec["pending"].pop("seen")).utcoffset() == timedelta(0)          # when this sync first found it pending
     assert rec["pending"] == {"version": "2.1", "commit": "ccc", "date": "2026-09-24T10:00:00+00:00", "addedPerms": ["Home folder"]}
     assert not db.one("SELECT 1 FROM installs WHERE url='https://github.com/b/b'")
     acts = [r["action"] for r in db.all("SELECT action, actor FROM audit WHERE actor='system'")]
@@ -2115,7 +2116,9 @@ class TwoInstallations:
     def __init__(self, user=(), system=()):
         self.remotes = {False: list(user), True: list(system)}
         self.apps: dict = {False: {}, True: {}}          # installation → app ID → what is installed
-        self.offers: dict = {}                           # app ID → the newest build on every remote
+        self.offers: dict = {}                           # app ID → the newest build on every remote, of its branch `stable`
+        self.others: dict = {}                           # app ID → its other branches on every remote → the newest build of each
+        self.default_branch = None                       # the remotes' default branch; None: they have none
         self.masked: dict = {False: set(), True: set()}
         self.admin = True                                # polkit lets this user change the system's installation unasked
         self.says: dict = {}                             # a command → the error it ends with, whatever it was told
@@ -2123,12 +2126,19 @@ class TwoInstallations:
         self.changes: list = []                          # `flatpak history`'s lines: (the system's installation?, the tool), oldest first
         self.calls: list = []
 
-    def offer(self, app, version, commit, more="", date=BUILT_LONG_AGO[0]):
-        self.offers[app] = {"version": version, "commit": commit, "date": date, "meta": self.META.format(app=app, more=more)}
+    def offer(self, app, version, commit, more="", date=BUILT_LONG_AGO[0], branch="stable"):
+        build = {"version": version, "commit": commit, "date": date, "meta": self.META.format(app=app, more=more)}
+        if branch == "stable":
+            self.offers[app] = build
+        else:
+            self.others.setdefault(app, {})[branch] = build
 
-    def put(self, app, system, remote="flathub"):
-        """Installed from the remote's newest build, outside AppKata."""
-        self.apps[system][app] = {**self.offers[app], "origin": remote}
+    def newest(self, app, branch="stable"):
+        return self.offers[app] if branch == "stable" else self.others[app][branch]
+
+    def put(self, app, system, remote="flathub", branch="stable"):
+        """Installed from the remote's newest build of a branch, outside AppKata."""
+        self.apps[system][app] = {**self.newest(app, branch), "origin": remote, "branch": branch}
 
     def ran(self, verb):
         return [c for c in self.calls if c[0] == verb]
@@ -2167,9 +2177,17 @@ class TwoInstallations:
                 self.remotes[system].append(words[0])
             return answer()
         if verb == "remote-info":
-            o, no = offered(*words)
+            app, _, branch = words[1].partition("//")        # `<ID>//<branch>`: that branch's build, for this architecture
+            o, no = offered(words[0], app)
             if no:
                 return no
+            if not branch and app in self.others:            # the ID alone: the default branch's build, and with no default, none
+                if self.default_branch is None:
+                    return answer(err=f"error: Multiple branches available for {app}, you must specify one of: "
+                                      + ", ".join(f"{app}//{b}" for b in sorted([*self.others[app], "stable"])))
+                branch = self.default_branch
+            o = self.newest(app, branch or "stable")
+            words[1] = app
             if "--show-metadata" in flags:
                 return answer(o["meta"])
             if "--log" in flags:
@@ -2183,17 +2201,19 @@ class TwoInstallations:
             self.apps[system][words[1]] = {**o, "origin": words[0]}
             return answer()
         if verb == "list":
-            return answer("".join(f"{a}\t{i['version']}\t{i['origin']}\tstable\t{i['commit'][:12]}\n" for a, i in self.apps[system].items()))
-        if verb == "remote-ls":
-            return answer("".join(f"{a}\t{self.offers[a]['version']}\t{self.offers[a]['commit'][:12]}\n" for a, i in self.apps[system].items()
-                                  if i["commit"] != self.offers[a]["commit"]))
+            return answer("".join(f"{a}\t{i['version']}\t{i['origin']}\t{i.get('branch', 'stable')}\t{i['commit'][:12]}\n"
+                                  for a, i in self.apps[system].items()))
+        if verb == "remote-ls":                              # each copy against the newest build of its own branch
+            newer = {a: self.newest(a, i.get("branch", "stable")) for a, i in self.apps[system].items()}
+            return answer("".join(f"{a}\t{newer[a]['version']}\t{newer[a]['commit'][:12]}\n" for a, i in self.apps[system].items()
+                                  if i["commit"] != newer[a]["commit"]))
         if verb == "history":
             return answer("".join(f"Oct {n + 1} 10:01:02\tupdate\tapp/org.a.B/x86_64/stable\tabc\t{'system' if of_system else 'user'}\t{tool}\n"
                                   for n, (of_system, tool) in enumerate(self.changes)))
         i, no = installed(words[0])
         if verb == "info":
             return no or answer(i["meta"] if "--show-metadata" in flags else
-                                f"         Ref: app/{words[0]}/x86_64/stable\n      Branch: stable\n     Version: {i['version']}\n"
+                                f"         Ref: app/{words[0]}/x86_64/{i.get('branch', 'stable')}\n      Branch: {i.get('branch', 'stable')}\n     Version: {i['version']}\n"
                                 f"      Origin: {i['origin']}\nInstallation: {where}\n      Commit: {i['commit']}\n")
         if no:
             return no
@@ -2206,7 +2226,7 @@ class TwoInstallations:
                 return answer(err=f"error: Failed to uninstall {words[0]}: Flatpak system operation Uninstall not allowed for user")
             del self.apps[system][words[0]]
         elif verb == "update":
-            i.update(self.offers[words[0]])
+            i.update(self.newest(words[0], i.get("branch", "stable")))
         elif verb == "mask":
             (self.masked[system].discard if "--remove" in flags else self.masked[system].add)(words[0])
         else:
@@ -2281,9 +2301,10 @@ def test_an_update_of_a_flatpak_installed_for_all_users_says_what_more_it_asks_f
     fp.offer("org.a.B", "2.1", "c" * 64, "filesystems=home;\n")
     sync.track_channel_installs(db)
     rec = json.loads(db.one("SELECT record FROM installs WHERE url=?", (KEEPASSXC,))["record"])
+    assert datetime.fromisoformat(rec["pending"].pop("seen")).utcoffset() == timedelta(0)
     assert rec["pending"] == {"version": "2.1", "commit": "c" * 12, "date": BUILT_LONG_AGO[1], "addedPerms": ["Home folder"]}
-    assert fp.ran("remote-info") == [["remote-info", "--system", "--show-metadata", "flathub", "org.a.B"],
-                                     ["remote-info", "--system", "flathub", "org.a.B"]]      # its date (R16.5.7), asked of the same installation
+    assert fp.ran("remote-info") == [["remote-info", "--system", "--show-metadata", "flathub", "org.a.B//stable"],
+                                     ["remote-info", "--system", "flathub", "org.a.B//stable"]]      # its date (R16.5.7), asked of the same installation
 
 
 # R16.4.3, R16.5.5, R16.5.6 (CR1.11-53): a Flatpak installed for all users can be adopted (R16.4.2),
@@ -2662,6 +2683,7 @@ def _a_flatpak_with_a_newer_build(db, monkeypatch, fp, min_age, date):
     """A Flatpak AppKata installed and updates, at 2.0, whose remote has 2.1, made at `date`."""
     monkeypatch.setattr(channels, "manager", lambda: "")
     monkeypatch.setattr(catalog, "datetime", Later)
+    monkeypatch.setattr(sync, "now", lambda: Later.now(timezone.utc).replace(microsecond=0).isoformat())      # Sync's clock is the same one
     monkeypatch.setattr(Later, "by", timedelta(0))
     fp.remotes[False].append("flathub")
     fp.put("org.a.B", system=False)
@@ -2704,7 +2726,7 @@ def test_a_held_flatpak_update_is_offered_once_old_enough_and_its_date_is_asked_
     def pending():
         return json.loads(db.one("SELECT record FROM installs WHERE url=?", (KEEPASSXC,))["record"]).get("pending")
     sync.track_channel_installs(db)
-    assert _apps_row(db) == ("held", "Held · 7 days left", "") and dates() == [["remote-info", "--user", "flathub", "org.a.B"]]
+    assert _apps_row(db) == ("held", "Held · 7 days left", "") and dates() == [["remote-info", "--user", "flathub", "org.a.B//stable"]]
     made = pending()["date"]
     assert datetime.fromisoformat(made).utcoffset() == timedelta(0) and pending()["commit"] == "c" * 12
     # the days go by with no Sync at all: the note counts down, and the update is offered when the build is old enough
@@ -2727,6 +2749,73 @@ def test_a_held_flatpak_update_is_offered_once_old_enough_and_its_date_is_asked_
     fp.offer("org.a.B", "2.3", "e" * 64, date=_printed(timedelta(days=9)))
     sync.track_channel_installs(db)
     assert len(dates()) == 4 and _apps_row(db) == ("update", "", "2.3")
+
+
+def test_a_pending_build_with_no_date_is_held_from_the_sync_that_first_found_it(db, monkeypatch, two_installations):
+    """R16.5.7 (pr-review of #779, P1-5): with no date the minimum age counted from nothing, so
+    the build was held the whole of it at every look, for good: an update never offered. Where
+    flatpak gives none, the build is at least as old as the sync that first found it pending.
+    How it slipped past: the test of a build with no date looked once, on the day it was found."""
+    import reqdocs
+    fp = two_installations
+    _a_flatpak_with_a_newer_build(db, monkeypatch, fp, 7, "")
+
+    def pending():
+        return json.loads(db.one("SELECT record FROM installs WHERE url=?", (KEEPASSXC,))["record"]).get("pending")
+    sync.track_channel_installs(db)
+    first = pending()["seen"]
+    assert pending()["date"] == "" and _apps_row(db) == ("held", "Held · 7 days left", "")
+    monkeypatch.setattr(Later, "by", timedelta(days=3))
+    sync.track_channel_installs(db)                              # still no date, and the same build: found when it was
+    assert (pending()["date"], pending()["seen"]) == ("", first) and _apps_row(db) == ("held", "Held · 4 days left", "")
+    monkeypatch.setattr(Later, "by", timedelta(days=7, minutes=1))
+    sync.track_channel_installs(db)
+    assert pending()["seen"] == first and _apps_row(db) == ("update", "", "2.1")
+    # another build with no date: found now, and held from now
+    fp.offer("org.a.B", "2.2", "d" * 64, date="")
+    sync.track_channel_installs(db)
+    assert pending()["seen"] > first and _apps_row(db) == ("held", "Held · 7 days left", "")
+    # a date read later is the build's own, and counts in the first sight's place
+    fp.offer("org.a.B", "2.2", "d" * 64, date=_printed(timedelta(days=-1)))       # made six days and a minute ago by the moved clock
+    sync.track_channel_installs(db)
+    assert pending()["date"] and _apps_row(db) == ("held", "Held · 1 day left", "")
+    assert "held for the minimum age from the sync that first found it pending" in " ".join(reqdocs.item("R16.5.7").split())
+
+
+# what the remote has of the app: its branch `beta`, built just now, where the copy is; and `stable`, built long ago
+THE_REMOTES_BRANCHES = {
+    "the remote's default branch is another one": ("stable", ("held", "Held · 7 days left", "")),
+    "the remote has no default branch": (None, ("held", "Held · 7 days left", "")),
+    "the remote has no default branch, and the build is old enough": (None, ("update", "", "3.1-beta")),
+}
+
+
+@pytest.mark.parametrize("case", list(THE_REMOTES_BRANCHES))
+def test_a_pending_builds_date_and_permissions_are_those_of_the_copys_own_branch(db, monkeypatch, two_installations, case):
+    """R16.5.7, R16.6.3 (pr-review of #779, P1-5): the pending build is the one of the installed
+    copy's branch, and its date and permissions were asked for by the app's ID alone. flatpak
+    answers that for the remote's default branch: the hold counted from another build's date, here
+    one made long ago, so a build made today was offered today. Where the remote has two branches
+    and no default, flatpak answers nothing: no date, and no "Asks for more". How it slipped
+    past: the stub's remotes had one branch of each app, as Flathub has of most."""
+    import reqdocs
+    default, shown = THE_REMOTES_BRANCHES[case]
+    fp = two_installations
+    fp.default_branch = default
+    fp.offer("org.a.B", "3.0-beta", "a" * 64, branch="beta")
+    _a_flatpak_with_a_newer_build(db, monkeypatch, fp, 7, BUILT_LONG_AGO[0])        # the copy AppKata tracks, and `stable` at 2.1, built long ago
+    fp.put("org.a.B", system=False, branch="beta")                                  # the copy is on `beta`
+    age = timedelta(days=8) if "old enough" in case else timedelta(0)
+    fp.offer("org.a.B", "3.1-beta", "f" * 64, "filesystems=home;\n", date=_printed(age), branch="beta")
+    sync.track_channel_installs(db)
+    rec = json.loads(db.one("SELECT record FROM installs WHERE url=?", (KEEPASSXC,))["record"])
+    assert (rec["pending"]["version"], rec["pending"]["commit"]) == ("3.1-beta", "f" * 12)
+    assert fp.ran("remote-info") == [["remote-info", "--user", "--show-metadata", "flathub", "org.a.B//beta"],
+                                     ["remote-info", "--user", "flathub", "org.a.B//beta"]]
+    assert datetime.fromisoformat(rec["pending"]["date"]) == datetime.strptime(_printed(age), "%Y-%m-%d %H:%M:%S %z")
+    assert rec["pending"]["addedPerms"] == ["Home folder"]                           # what `beta`'s build asks for, not `stable`'s
+    assert _apps_row(db) == shown
+    assert "on the branch the installed copy is on (`flatpak remote-info <remote> <app ID>//<branch>`)" in " ".join(reqdocs.item("R16.5.7").split())
 
 
 def test_minimum_age_doesnt_hold_a_packages_update_nor_one_the_system_makes(db, monkeypatch, fake_pkgs, two_installations):
