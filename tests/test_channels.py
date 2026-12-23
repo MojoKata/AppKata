@@ -707,6 +707,8 @@ def test_a_flatpak_that_loses_what_came_before_its_manifest_is_judged_by_its_man
 VICTIM, FORK = "https://github.com/victim/app", "https://github.com/someone/fork"
 YAML_HEAD = "app-id: org.evil.App\nruntime: org.freedesktop.Platform\nmodules:\n"
 ITS_SOURCE = f"  - name: app\n    sources:\n      - type: git\n        url: {FORK}.git\n        tag: v2\n"
+AN_UNUSED_MODULE = f"  - name: unused\n    sources:\n      - type: git\n        url: {VICTIM}\n"
+THE_APP_AFTER = f"  - name: app\n    sources:\n      - type: git\n        url: {FORK}\n"
 # manifests of a Flatpak built from the fork, each naming the victim's project somewhere that is
 # no source of the app's own module
 NAMED_ELSEWHERE = {
@@ -720,6 +722,18 @@ NAMED_ELSEWHERE = {
         YAML_HEAD + ITS_SOURCE + f"    x-note: |-\n      kept\n      sources:\n      - type: git\n        url: {VICTIM}\n",
     "YAML, in a second document":
         YAML_HEAD + ITS_SOURCE + f"---\nmodules:\n  - name: app\n    sources:\n      - type: git\n        url: {VICTIM}\n",
+    # a quoted scalar that runs over lines indented deeper than the one it opens on is read, as YAML reads it: text
+    "YAML, in a quoted scalar that runs over deeper lines":
+        YAML_HEAD + ITS_SOURCE + f'        x-note: "kept \\\n          sources:\n          - type: git\n            url: {VICTIM}"   # the app\n',
+    "YAML, in a single-quoted scalar that runs over deeper lines, as a list's item":
+        YAML_HEAD + ITS_SOURCE + f"    x-notes:\n      - 'it''s\n          - type: git\n          url: {VICTIM}\n          '\n",
+    "YAML, in a module before the app's own, after a plain scalar whose quote closes a line deeper":
+        YAML_HEAD + AN_UNUSED_MODULE + "    x-note: it\n      'is\n        more'\n" + THE_APP_AFTER + "    x-more: isn't\n",
+    # an address is what is fetched (curl and git take the dot segments out before they ask)
+    "YAML, the project's address with the way out of it to the fork": YAML_HEAD + ITS_SOURCE.replace(f"{FORK}.git", f"{VICTIM}/../../someone/fork.git"),
+    "YAML, the project's address with the way out of it written %2e": YAML_HEAD + ITS_SOURCE.replace(f"{FORK}.git", f"{VICTIM}/%2E%2e/./%2e%2E/someone/fork"),
+    "JSON, the project's address with the way out of it to the fork": json.dumps({"modules": [{"name": "app", "sources": [
+        {"type": "archive", "url": f"{VICTIM}/releases/../../../someone/fork/archive/v2.tar.gz"}]}]}),
     "JSON, in a comment":
         '{\n  /* "url": "%s" */\n  "modules": [\n    // {"sources": [{"type": "git", "url": "%s"}]}\n'
         '    {"name": "app", "sources": [{"type": "git", "url": "%s.git", "tag": "v2"}]}\n  ]\n}\n' % (VICTIM, VICTIM, FORK),
@@ -737,12 +751,14 @@ ITS_OWN = {
          "    commit: 0123456789abcdef0123\n  - cargo-sources.json\n", "0123456789"),
     "YAML, by a release's file": (YAML_HEAD + ITS_SOURCE.replace(f"{FORK}.git", f"{VICTIM}/releases/download/v2/app.tar.gz")
                                   .replace("type: git", "type: archive").replace("        tag: v2\n", ""), ""),
+    "YAML, by a tag, its address a quoted scalar that runs over lines":
+        (YAML_HEAD + ITS_SOURCE.replace(f"{FORK}.git", '"https://github.com/victim/\\\n            app.git"   # as YAML folds it'), "v2"),
+    "YAML, by a tag, its address going up and back down into the project":
+        (YAML_HEAD + ITS_SOURCE.replace(f"{FORK}.git", "https://github.com/someone/../victim/x/../app.git"), "v2"),
     "JSON, by a tag": (json.dumps({"modules": [{"name": "dep", "sources": [{"type": "git", "url": FORK}]},
                                                {"name": "app", "sources": [{"type": "git", "url": VICTIM + ".git", "tag": "v2"}]}]}), "v2"),
 }
 A_SOURCE_TO_YAML_ALONE = f"      - type: git\n        url: {VICTIM}\n"         # lines that are text to YAML, and a source to one who reads line by line
-AN_UNUSED_MODULE = f"  - name: unused\n    sources:\n      - type: git\n        url: {VICTIM}\n"
-THE_APP_AFTER = f"  - name: app\n    sources:\n      - type: git\n        url: {FORK}\n"
 NOTHING_TO_JUDGE = {
     "a dependency on a forge, the app's own tarball on a download host": _manifest_of("org.evil.App", LIBPEAS, ITS_TARBALL),
     "the app's own module kept in a file of its own": YAML_HEAD + f"  - name: dep\n    sources:\n      - type: git\n        url: {FORK}\n  - app.json\n",
@@ -756,6 +772,15 @@ NOTHING_TO_JUDGE = {
     "YAML with a quoted scalar that runs over lines, as a list item after a tab": YAML_HEAD + ITS_SOURCE + '      -\t"a\n' + A_SOURCE_TO_YAML_ALONE + '        b"\n',
     "YAML with a quoted scalar that runs over lines, inside a flow collection that seems closed":
         YAML_HEAD + ITS_SOURCE + '        dest: ["a":"]\n' + A_SOURCE_TO_YAML_ALONE + '        b"]\n',
+    "YAML with a quoted scalar that runs over lines, one of them empty": YAML_HEAD + ITS_SOURCE + f'        dest: "a\n\n          url: {VICTIM}"\n',
+    "YAML with a quoted scalar that runs over lines and never ends": YAML_HEAD + ITS_SOURCE + f'        dest: "a\n          url: {VICTIM}\n',
+    "YAML with a quoted scalar that runs over lines, inside a flow sequence that doesn't end with it":
+        YAML_HEAD + ITS_SOURCE + f'        dest: ["a\n          b",\n          url: {VICTIM} ]\n',
+    # an address that is none: what it fetches, if anything, isn't for this reader to say
+    "YAML, the project's address on one line and the way out of it on the next":
+        YAML_HEAD + ITS_SOURCE.replace(f"{FORK}.git", f"{VICTIM}\n          /../../someone/fork"),
+    "YAML, the project's address with an encoded slash in the way out of it": YAML_HEAD + ITS_SOURCE.replace(f"{FORK}.git", f"{VICTIM}/..%2F..%2fsomeone/fork"),
+    "YAML, the project's address with a backward slash in the way out of it": YAML_HEAD + ITS_SOURCE.replace(f"{FORK}.git", f"{VICTIM}\\..\\..\\someone\\fork"),
     "YAML with a flow mapping that runs over lines": YAML_HEAD + ITS_SOURCE + f"        x-checker-data: {{\n        url: {VICTIM} }}\n",
     "YAML whose comment ends at a form feed": YAML_HEAD + ITS_SOURCE + f"        # the project is\x0c        url: {VICTIM}\n",
     # the other way round: lines YAML reads, the app's own module, hidden from a reader that takes
@@ -790,6 +815,110 @@ def test_a_flatpaks_manifest_matches_only_by_a_source_of_the_apps_own_module(db,
     said = " ".join(reqdocs.item("R16.1.4").split())
     assert "the sources of the app's own module (the last one) should include the app's git URL" in said
     assert "The manifest is read as YAML or JSON, not searched as text" in said and "(`x-checker-data`) are not sources of the app" in said
+    assert "An address is judged as what is fetched" in said
+
+
+# CR1.6-14's follow-up: the reader refused KeePassXC's own manifest on Flathub, so its link was
+# Unchecked. Not for the comments indented deeper than the items of `finish-args`, which it always
+# skipped: for one build command of a dependency, a double-quoted scalar that runs over six lines.
+# How it slipped past: every manifest the reader had read was one a test wrote. This one is cut
+# from the real file (github.com/flathub/org.keepassxc.KeePassXC, at 2.8.0), each kind of line kept.
+KEEPASSXC_MANIFEST = """id: org.keepassxc.KeePassXC
+runtime: org.kde.Platform
+runtime-version: '6.11'
+command: keepassxc-wrapper
+finish-args:
+    # X11 + XShm access
+  - --share=ipc
+  - --socket=x11
+    # Required for native messaging (Tor browser)
+    # TODO uncomment when host access is no longer required.
+    # - --filesystem=xdg-data
+  - --filesystem=xdg-run/gvfs
+cleanup:
+  - '*.a'
+  - /share/man
+modules:
+  - name: keepassxc
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+    sources:
+      - type: git
+        url: https://github.com/keepassxreboot/keepassxc.git
+        tag: 2.8.0
+        commit: 1c2f23ef5914c0f442a00533def1689857afb5a7
+    post-install:
+      - install -Dm755 ./utils/keepassxc-flatpak-wrapper.sh /app/bin/keepassxc-wrapper
+      - |
+        for f in COPYING LICENSE*; do
+          install -Dm644 $f /app/share/licenses/org.keepassxc.KeePassXC/$f
+        done
+
+    modules:
+      - name: minizip
+        sources:
+          - type: git
+            url: 'https://github.com/madler/zlib'
+            tag: 'v1.3.2'
+
+      - name: botan
+        buildsystem: simple
+        build-commands:
+          - "python3 ./configure.py \\
+              --disable-cc-tests \\
+              --prefix=/app \\
+              --without-documentation"
+          - make -j${FLATPAK_BUILDER_N_JOBS}
+        sources:
+          - type: git
+            url: https://github.com/randombit/botan.git
+            tag: 3.13.0
+
+      - name: keyutils
+        buildsystem: simple
+        build-commands:
+          - make PREFIX='/app' SBINDIR='/app/bin' BINDIR='/app/bin' LIBDIR='/app/lib' USRLIBDIR='/app/lib'
+                  SHAREDIR='/app/share/keyutils' MANDIR='/app/share/man' INCLUDEDIR='/app/include'
+                  install
+        sources:
+          - type: git
+            tag: v1.6.3
+            url: https://git.kernel.org/pub/scm/linux/kernel/git/dhowells/keyutils.git
+"""
+
+
+def test_keepassxcs_own_manifest_on_flathub_is_read(db):
+    read = channels._read_manifest(KEEPASSXC_MANIFEST)
+    assert read["finish-args"] == ["--share=ipc", "--socket=x11", "--filesystem=xdg-run/gvfs"] and len(read["modules"]) == 1
+    botan = read["modules"][0]["modules"][1]
+    assert botan["build-commands"] == ["python3 ./configure.py --disable-cc-tests --prefix=/app --without-documentation", "make -j${FLATPAK_BUILDER_N_JOBS}"]
+    c = channels.check_flatpak(db, _flathub("org.keepassxc.KeePassXC", KEEPASSXC_MANIFEST, True), KEEPASSXC, "org.keepassxc.KeePassXC", "c1")
+    assert (c["state"], c["detail"], c["tag"], c["built_from"]) == ("matches", "", "2.8.0", "2.8.0")
+    # the same file as the manifest of a Flatpak another project links: its build is KeePassXC's
+    c = channels.check_flatpak(db, _flathub("org.keepassxc.KeePassXC", KEEPASSXC_MANIFEST, False), VICTIM, "org.keepassxc.KeePassXC", "c1")
+    assert (c["state"], c["detail"]) == ("mismatch", "its build comes from github.com/keepassxreboot/keepassxc")
+
+
+FOLDED = {
+    # a quoted scalar over lines → the one line it is read as (None: not read)
+    'k: "a \\\n    b"\n': ['k: "a b"'],                                     # an escaped break: gone, the white space before it kept
+    'k: "a  \n    b"   # c\n': ['k: "a b"'],                                   # a break: one space, the white space around it gone
+    'k: "a\\\\\n    b"\n': ['k: "a\\\\ b"'],                               # a backslash that is itself escaped escapes no break
+    "- 'a\n   b ''c''\n   d'\n- e\n": ["- 'a b ''c'' d'", "- e"],
+    'k: ["a\n   b", c]\nd: e\n': ['k: ["a b", c]', "d: e"],
+    'k: "a\n  b\n  c"\n': ['k: "a b c"'],
+    'k: "a\nb"\n': None,                                                       # a further line no deeper than the one the scalar opens on
+    '  k: "a\n  b"\n': None,
+    'k: "a\n\n  b"\n': None,                                                  # an empty line in it
+    'k: "a\n  b\n': None,                                                      # never closed
+    'k: "a\n  b" c: [\n': None,
+}
+
+
+@pytest.mark.parametrize("text", list(FOLDED))
+def test_a_quoted_scalar_that_runs_over_deeper_lines_is_one_line_folded_as_yaml_folds_it(text):
+    assert channels._yaml_lines(text) == FOLDED[text]
 
 
 ITS_OWN_SOURCE = ("gedit", ("git", GEDIT + ".git", "46.2"))
@@ -1041,6 +1170,8 @@ SPECS = {
     "another forge project":
         ("URL: https://wiki.gnome.org/Apps/Gedit\nSource0: https://github.com/someone/fork/archive/v46/fork-46.tar.gz\n",
          ("mismatch", "its packaging points to github.com/someone/fork")),
+    "another project, by its own project's address with the way out of it":
+        ("URL: https://gitlab.gnome.org/GNOME/gedit/../../someone/fork\n", ("mismatch", "its packaging points to gitlab.gnome.org/someone/fork")),
 }
 
 

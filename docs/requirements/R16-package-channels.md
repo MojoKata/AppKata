@@ -54,7 +54,8 @@ Only another project on a forge fails a check: the sources of the app's own modu
 packaging's addresses, name a project on a forge (a public one such as github.com, gitlab.com or
 codeberg.org, or the app's own host), and none of them is the app's own project or a file under
 it. An address that names no forge project, such as a release tarball on a download host or a home
-page, counts for nothing: a channel with only such addresses is **Unchecked**. For a Flatpak, the
+page, counts for nothing: a channel with only such addresses is **Unchecked**. An address is judged
+as what is fetched: `github.com/owner/app/../../someone/fork` names `someone/fork`. For a Flatpak, the
 ID and the verified flag come first: one whose ID is the one in the project's own metainfo, and
 which Flathub says is verified, **Matches the project** whatever its manifest's sources name. The
 ID alone makes an Unchecked Flatpak match and takes no warning away, and neither does the verified

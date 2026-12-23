@@ -181,13 +181,26 @@ def _forge(host: str) -> bool:
 
 
 def _address(u: str) -> tuple[str, list[str]]:
-    """(host, the path's parts) of a download or repository address, or ("", [])."""
+    """(host, the path's parts) of a download or repository address, or ("", []).
+
+    The parts are those of what is fetched: curl, and git through it, take the dot segments out of
+    an address before they ask for it (RFC 3986, 5.2.4). They were kept as parts, so
+    `<the project>/../../someone/fork` was "a file under the project" and a Flatpak built from the
+    fork matched it. A `%2e` counts as the dot some read it as, and an address with an encoded or
+    a backward slash, which hosts read differently, or with white space in it, is none."""
     u = (u or "").strip().strip("'\"")
     m = re.match(r"^(?:https?|git)://(?:[^/@?#]*@)?([^/?#]+)/([^?#]+)", u) or \
         re.match(r"^(?:[\w.-]+@)?([\w.-]+):([^/?#][^?#]*)", u)
-    if not m:
+    if not m or re.search(r"%2f|%5c|\\|\s", m.group(2), re.I):
         return "", []
-    return m.group(1).lower(), [part for part in m.group(2).split("/") if part]
+    parts: list[str] = []
+    for part in m.group(2).split("/"):
+        dots = re.sub("%2e", ".", part, flags=re.I)
+        if dots == "..":
+            del parts[-1:]
+        elif dots not in ("", "."):
+            parts.append(part)
+    return m.group(1).lower(), parts
 
 
 def project_of(u: str, own_host: str = "") -> str:
@@ -231,9 +244,10 @@ def _judge(url: str, addresses: list[str]) -> tuple[int | None, list[str]]:
     return hit, others
 
 
-def _yaml_line(line: str) -> str | None:
+def _yaml_scan(line: str) -> tuple[str | None, str]:
     """One line of YAML without its comment, or None when it is more than this reader reads: a
     quoted scalar or a flow collection still open at the line's end, a tag, an anchor, a `? ` key.
+    With it, the quote of a quoted scalar that is still open at the line's end, or "".
     A quote or a bracket opens one only where a scalar starts, as YAML has it: after a list item's
     dash, after a key's colon, and anywhere after `[ { , :` inside a flow collection. A `#` starts
     a comment only after a space."""
@@ -255,7 +269,7 @@ def _yaml_line(line: str) -> str | None:
         elif ch == "-" and lead and after in ("", " ", "\t"):
             pass                                              # a list item's dash: its scalar starts after it
         elif start and (ch in "!&" or (ch == "?" and after in ("", " ", "\t"))):
-            return None
+            return None, ""
         elif ch in "'\"" and start:
             quote, lead = ch, False
         elif ch in "[{" and (start or depth):
@@ -266,13 +280,47 @@ def _yaml_line(line: str) -> str | None:
             start = (ch == ":" and (depth > 0 or after in ("", " ", "\t"))) or (ch == "," and depth > 0)
             lead = False
         i += 1
-    return None if quote or depth else line.rstrip()
+    return (None if quote or depth else line.rstrip()), quote
+
+
+def _yaml_line(line: str) -> str | None:
+    return _yaml_scan(line)[0]
+
+
+def _yaml_folded(raws: list[str], k: int) -> tuple[str | None, int]:
+    """The line `raws[k]`, in which a quoted scalar opens and doesn't close, with the lines the
+    scalar runs over folded into it as YAML folds them: a line break is one space, with the white
+    space around it gone, and in a double-quoted scalar a `\\` before the break takes the break
+    away. Returns that one line, without its comment, and the index of the line after the scalar;
+    (None, k) when this reader doesn't read it.
+
+    It reads only a scalar whose further lines are all indented deeper than the line it opens on,
+    and none of them empty. A line that only looks like the start of a quoted scalar is the second
+    line of a plain one (`key: it` and, under it and deeper, `'is`): YAML reads on as text until a
+    line that isn't deeper than the key, and a reader that took the quote at its word would read
+    on to the next quote, wherever that is, and lose the modules between. Lines deeper than the
+    one with the quote are text either way, so folding them hides nothing YAML reads. KeePassXC's
+    own manifest on Flathub has such a scalar, a build command of a dependency, and was refused
+    whole for it (CR1.6-14's follow-up)."""
+    line = raws[k]
+    indent = len(line) - len(line.lstrip(" "))
+    quote = _yaml_scan(line)[1]
+    while quote:
+        k += 1
+        if k >= len(raws) or not raws[k].strip() or len(raws[k]) - len(raws[k].lstrip(" ")) <= indent:
+            return None, k
+        escaped = quote == '"' and (len(line) - len(line.rstrip("\\"))) % 2 == 1
+        line = (line[:-1] if escaped else line.rstrip(" \t") + " ") + raws[k].lstrip(" \t")
+        done, quote = _yaml_scan(line)
+        if done is not None:
+            return done, k + 1
+    return None, k
 
 
 def _yaml_lines(text: str) -> list[str] | None:
     """A YAML document's lines as `appstream._yaml_block` reads them: the first document alone,
     without comments and without the text of a block scalar (`|`, `>`). None when the document
-    holds what that reader would take line by line and YAML doesn't (`_yaml_line`): this is no
+    holds what that reader would take line by line and YAML doesn't (`_yaml_scan`): this is no
     YAML parser, and what it can't read it doesn't judge. A manifest is its packager's own, and a
     line that only looks like a source, inside a quoted scalar that runs over lines, would have
     been read as one (CR1.6-14)."""
@@ -280,7 +328,10 @@ def _yaml_lines(text: str) -> list[str] | None:
         return None                                           # line ends that are YAML's and not ours, or ours and not YAML's
     out: list[str] = []
     block = None
-    for raw in re.split(r"\r\n|\r|\n", text):
+    raws = re.split(r"\r\n|\r|\n", text)
+    k = 0
+    while k < len(raws):
+        raw, k = raws[k], k + 1
         if block is not None:
             if not raw.strip() or len(raw) - len(raw.lstrip(" ")) > block:
                 continue                                      # the block scalar's own text
@@ -291,7 +342,9 @@ def _yaml_lines(text: str) -> list[str] | None:
             continue
         if raw.startswith("%") and not out:
             continue                                          # a directive before the document
-        line = _yaml_line(raw)
+        line, quote = _yaml_scan(raw)
+        if line is None and quote:
+            line, k = _yaml_folded(raws, k - 1)                # a quoted scalar that runs over lines
         if line is None:
             return None
         if not line.strip():
@@ -305,6 +358,14 @@ def _yaml_lines(text: str) -> list[str] | None:
                 return None
             block = len(m.group(1)) + len(m.group(2)) if m.group(3) else len(m.group(1)) - 1
             line = line[:m.start(4)] + '""'
+        # A plain `url` that goes on in lines indented deeper than its key is one scalar to YAML,
+        # the lines joined by a space, and what is fetched is the whole of it. Its first line
+        # alone was read: the project's address, with the way out of it (`/../../someone/fork`)
+        # on the next line, was the project's.
+        m = re.match(r"^(\s*(?:-\s+)*)url\s*:\s+[^\s'\"\[{|>*]", out[-1]) if out else None
+        if m and len(line) - len(line.lstrip(" ")) > len(m.group(1)):
+            out[-1] += " " + line.strip()
+            continue
         out.append(re.sub(r"""^(\s*(?:-\s+)*)(["'])([\w.-]+)\2(?=\s*:(?:\s|$))""", r"\1\3", line))        # "url": is url:
     return out
 
