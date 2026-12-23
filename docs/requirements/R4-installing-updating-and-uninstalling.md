@@ -74,8 +74,8 @@ The install folder is a setting (R11.1.4); by default it is:
   default), `C:\Programs` for **Everyone**. An app for Just me needs no administrator rights.
   For Everyone, Windows asks for them (a UAC prompt, R15.2) when `C:\Programs` is made, at the
   first install for everyone on a computer, or has to be set right (R15.4.3), and for the app's
-  shortcut in the all-users Start menu, when it is added and when it is deleted (R15.4.2,
-  R15.5).
+  shortcut in the all-users Start menu: when it is added, when it is deleted, and when a
+  version whose program has another file name has it made again (R15.4.2, R15.5).
 
 The install folder and the command links folder (R4.3.1.3) are read the same way: a leading `~`
 is the user's home folder, and environment variables are filled in (`$HOME/bin`; on Windows

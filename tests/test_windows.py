@@ -2753,6 +2753,11 @@ def test_a_second_accounts_install_for_everyone_of_an_app_another_account_has_sa
 # needed", while R15.4.2 and the code had the all-users shortcut behind UAC, and since #343 the
 # Everyone folder too. The class is one fact of the code said in two requirements: here R4.3.1's
 # sentence is read beside R15.4.2's cells, and both beside what the road asks Windows to elevate.
+# The same class again (#780's last round): #799 left one update that asks, for a version whose
+# program has another file name, and said so in R15.5, while the cell went on saying "UAC at
+# install and uninstall only" and R4.3.1 "when it is added and when it is deleted": the test of
+# #799 asked for the cell's old words beside the update that contradicts them. The road here was
+# asked an install and an uninstall and never an update: it is asked one of each kind now.
 def test_r4_says_when_a_portable_app_takes_administrator_rights_as_r15_does_and_as_the_road_asks_for_them(folders, env, server, tmp_path):
     import re
     import reqdocs
@@ -2760,12 +2765,16 @@ def test_r4_says_when_a_portable_app_takes_administrator_rights_as_r15_does_and_
     r4, r15 = (re.sub(r"\s+", " ", reqdocs.item(item)) for item in ("R4.3.1", "R15.4.2"))
     assert ("An app for Just me needs no administrator rights. For Everyone, Windows asks for them (a UAC prompt, R15.2) when `C:\\Programs` is "
             "made, at the first install for everyone on a computer, or has to be set right (R15.4.3), and for the app's shortcut in the "
-            "all-users Start menu, when it is added and when it is deleted (R15.4.2, R15.5).") in r4
+            "all-users Start menu: when it is added, when it is deleted, and when a version whose program has another file name has it made "
+            "again (R15.4.2, R15.5).") in r4
     assert "Neither needs administrator rights" not in r4 and "No elevation is needed" not in r4 and "On Linux no elevation is needed." in r4
-    assert "UAC when `C:\\Programs` is made or set right" in r15 and "The all-users Start menu; UAC at install and uninstall only" in r15
+    assert "UAC when `C:\\Programs` is made or set right" in r15 and "install and uninstall only" not in r15
+    assert "| The all-users Start menu; UAC at install and uninstall, and when a version's program has another file name (R15.5) |" in r15
+    assert "Only a version whose program has another file name has the shortcut made again, with a prompt." in re.sub(r"\s+", " ", reqdocs.item("R15.5"))
     root, base = server
     a1 = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
     a2 = Asset(_plain_zip(root, "2.0"), f"{base}/tool-2.0-win-x64.zip")
+    a3 = Asset(_plain_zip(root, "3.0", "tool3.exe"), f"{base}/tool-3.0-win-x64.zip")
     tool, other = {**APP, "name": "Tool"}, {**APP, "name": "Other Tool", "url": APP["url"] + "-other", "repo": "demo/other"}
 
     def asked(action):
@@ -2777,10 +2786,14 @@ def test_r4_says_when_a_portable_app_takes_administrator_rights_as_r15_does_and_
     me = install.Portable(folder=str(tmp_path / "apps"), scope="me", app_menu=True, command_dir="")
     assert asked(lambda: install.install(env, {**tool, "installVersion": "1.0"}, a1, "zip", [a1], portable=me)) == []
     assert asked(lambda: install.install(env, {**tool, "installVersion": "2.0"}, a2, "zip", [a2], portable=me)) == []
+    assert asked(lambda: install.install(env, {**tool, "installVersion": "3.0"}, a3, "zip", [a3], portable=me)) == []
     assert asked(lambda: install.uninstall(env, tool["url"])) == []
     p = install.Portable(folder_everyone=str(tmp_path / "Programs"), scope="everyone", app_menu=True, command_dir="")
     assert asked(lambda: install.install(env, {**tool, "installVersion": "1.0"}, a1, "zip", [a1], portable=p)) == ["folder", "shortcut"]
     assert asked(lambda: install.install(env, {**other, "installVersion": "1.0"}, a1, "zip", [a1], portable=p)) == ["shortcut"]
+    # an update asks for nothing, but for the one whose program has another file name: its shortcut is made again
+    assert asked(lambda: install.install(env, {**tool, "installVersion": "2.0"}, a2, "zip", [a2], portable=p)) == []
+    assert asked(lambda: install.install(env, {**tool, "installVersion": "3.0"}, a3, "zip", [a3], portable=p)) == ["shortcut"]
     assert asked(lambda: install.uninstall(env, other["url"])) == ["shortcut"]
     assert asked(lambda: install.uninstall(env, tool["url"])) == ["shortcut"]
     assert os.listdir(tmp_path / "Programs") == [] and os.listdir(w.start_menu("everyone")) == []
@@ -3447,7 +3460,8 @@ def test_an_update_leaves_the_all_users_shortcut_as_it_is_and_asks_for_no_admini
             "name has the shortcut made again, with a prompt.") in said
     assert ("It is made at install. The all-users shortcut doesn't change on updates (below). The user's own is written again, which takes "
             "no rights, when an update changes the program's path") in said
-    assert "The all-users Start menu; UAC at install and uninstall only" in re.sub(r"\s+", " ", reqdocs.item("R15.4.2"))
+    assert ("The all-users Start menu; UAC at install and uninstall, and when a version's program has another file name (R15.5)"
+            ) in re.sub(r"\s+", " ", reqdocs.item("R15.4.2"))
     assert "and on Windows the link the shortcut of an app for Everyone starts it through, R15.5" in re.sub(r"\s+", " ", reqdocs.item("R4.3.1"))
     root, base = server
     programs = tmp_path / "Programs"

@@ -1257,10 +1257,11 @@ def _start_link(rec: dict, target: str) -> str:
     changes with the version whenever the archive's own folder is named after it
     (`current\\tool-1.0\\tool.exe`, then `current\\tool-2.0\\tool.exe`) and at every update
     with the stable name off, which has no `current`: each such update made the shortcut again,
-    with a UAC prompt, where R15.4.2 says "UAC at install and uninstall only" (CR1, #799). The
+    with a UAC prompt, where R15.4.2 said "UAC at install and uninstall only" (CR1, #799). The
     junction is the user's to point anew, as `current` is, in a folder only the user and
     administrators can change (R15.4.3); it is one of the record's links, and goes and comes
-    with them. What is left to change the shortcut is the program's own file name."""
+    with them. What is left to change the shortcut is the program's own file name, and R15.4.2
+    names it."""
     from . import windows
     program = os.path.join(target, rec["current"]["exec"])
     link = os.path.join(target, "run")          # no version's folder has that name (_KEPT_NAMES)

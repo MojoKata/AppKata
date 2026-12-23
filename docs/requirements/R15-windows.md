@@ -32,7 +32,7 @@ R15.4.2. What each means:
 | | Just me | Everyone |
 |---|---|---|
 | Portable apps | `%LOCALAPPDATA%\Programs\<app>\` | `C:\Programs\<app>\` (R15.4.3); UAC when `C:\Programs` is made or set right |
-| Start-menu shortcut | The user's Start menu | The all-users Start menu; UAC at install and uninstall only |
+| Start-menu shortcut | The user's Start menu | The all-users Start menu; UAC at install and uninstall, and when a version's program has another file name (R15.5) |
 | Installers | The per-user arguments (R15.7.2) | The per-machine arguments, elevated |
 | `.msix` | Always | Not offered |
 | Command links (R15.6) | The user's | Still only the installing user's; others use the Start menu |
