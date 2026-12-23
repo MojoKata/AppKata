@@ -482,6 +482,24 @@ def _name_roads(name, os_name="linux"):
             "checksums_for": lambda: assets.checksums_for(one[0], one)}
 
 
+def test_tied_names_are_told_apart_at_once_however_long_they_are():
+    # Decision 9's road (e79e182): three files that rank the same beside a saved answer were told apart
+    # by difflib.SequenceMatcher over the whole names, which is quadratic in their length: 7.1 s at
+    # 8,000 characters. The class is "nothing run on a file's name takes longer as the name grows past
+    # what any forge gives" (P3-1 of #781's pass 3): the likeness is judged on the names' first 255.
+    import time
+    long = "x" * 8000
+    rel = A(f"Tool-1.0-win64-{long}-a.zip", f"Tool-1.0-win64-{long}-b.zip", f"Tool-1.0-win64-{long}-c.zip")
+    start = time.perf_counter()
+    c = assets.choose(rel, "windows", "x86_64", picked=f"Tool-0.9-win64-{long}-b.zip")
+    took = time.perf_counter() - start
+    assert c.asset is not None
+    assert took < 0.5, f"telling three tied names of 8,000 characters apart took {took:.2f} s"
+    # and the likeness still picks the file most like the saved one (R4.9.3)
+    short = A("Tool-2.0-win64-legacy.zip", "Tool-2.0-win64.zip")
+    assert assets.choose(short, "windows", "x86_64", picked="Tool-1.0-win64-legacy.zip").asset.name == "Tool-2.0-win64-legacy.zip"
+
+
 def test_every_pattern_run_on_a_files_name_ends_at_once_on_a_name_of_64_000_characters():
     import time
 

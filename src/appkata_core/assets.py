@@ -456,7 +456,10 @@ def _of_card(cands: list, picked: str) -> list:
     tied = [c for c in same if c[0] == same[0][0]]
     if len(tied) > 1:
         # max() gives the first of those that are as much like it, which is the first by rank
-        like = max(tied, key=lambda c: difflib.SequenceMatcher(None, picked.lower(), c[2].name.lower(), autojunk=False).ratio())
+        # judged on the names' first 255 characters, as long as a file's name is anywhere it is kept:
+        # SequenceMatcher is quadratic in its strings' length (7 s at 8,000 characters)
+        like = max(tied, key=lambda c: difflib.SequenceMatcher(None, picked.lower()[:255], c[2].name.lower()[:255],
+                                                               autojunk=False).ratio())
         same = [like] + [c for c in same if c is not like]
     return same
 
