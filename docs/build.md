@@ -146,8 +146,9 @@ Hub keeps no history of a tag. Without dated tags (`linuxmintd`'s), a tag that m
 ago keeps its pinned digest.
 
 - **Checked by** [`scripts/pins-newest.py`](../scripts/pins-newest.py): for every pin, its age, the
-  newest release old enough to move to, and the newest of all. It exits 1 on a pin younger than 14
-  days. Preparing a release runs it ([`RELEASE_AGENT.md`](RELEASE_AGENT.md), 1, `pins`), and
+  newest release old enough to move to, and the newest of all. For a download pinned by its GitHub
+  release, only a release that carries the pinned file counts (an Obsidian release is sometimes
+  without its AppImage). It exits 1 on a pin younger than 14 days. Preparing a release runs it ([`RELEASE_AGENT.md`](RELEASE_AGENT.md), 1, `pins`), and
   `tests/test_pins_newest.py` holds its list of pins to the files above, so a pin added later is
   checked too.
 - **An exception** is the owner's: a security fix that can't wait 14 days, or a release a few days

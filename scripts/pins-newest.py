@@ -16,6 +16,10 @@ no publish date, only the day the image was built, which its builder sets. Hub k
 tag either, so an image's older digests come from the dated tags HISTORY names (ubuntu:24.04's
 noble-YYYYMMDD); an image without them can move only to what its tag holds now.
 
+A download pinned by its GitHub release (a *_URL in packaging/versions.env) can move only to a release
+that carries the pinned file: not every release of a project does (Obsidian's are sometimes an update
+to the app's own files alone, with no AppImage).
+
 Uses the network, about 30 requests; GITHUB_TOKEN raises GitHub's limit of 60 an hour.
 """
 
@@ -63,10 +67,10 @@ def inventory():
     """Every pin, as dicts {kind, name, pinned, where}: kind is pypi, python, docker, release or action."""
     pins, seen = [], set()
 
-    def add(kind, name, pinned, where):
+    def add(kind, name, pinned, where, **more):
         if (kind, name, pinned) not in seen:
             seen.add((kind, name, pinned))
-            pins.append({"kind": kind, "name": name, "pinned": pinned, "where": where})
+            pins.append({"kind": kind, "name": name, "pinned": pinned, "where": where, **more})
 
     env = _read("packaging/versions.env")
     for path in FILES:
@@ -84,7 +88,7 @@ def inventory():
     for var, url in re.findall(r"^(\w+_URL)=(\S+)", env, re.M):
         m = re.match(r"https://github\.com/([^/]+/[^/]+)/releases/download/([^/]+)/", url)
         if m:
-            add("release", m.group(1), m.group(2), f"packaging/versions.env {var}")
+            add("release", m.group(1), m.group(2), f"packaging/versions.env {var}", asset=url.rsplit("/", 1)[1])
     for path in sorted(glob.glob(os.path.join(ROOT, ".github/workflows/*.yml"))):
         for repo, sha, tag in re.findall(r"uses:\s*([\w.-]+/[\w.-]+)@([0-9a-f]{40})\s*#\s*(\S+)", open(path).read()):
             add("action", repo, tag, os.path.relpath(path, ROOT))
@@ -138,15 +142,24 @@ def pypi_releases(name):
 
 
 def github_releases(repo, match=None):
-    """(tag, published) of repo's releases that aren't drafts or prereleases; match filters by an asset."""
+    """(tag, published) of repo's releases that aren't drafts or prereleases; match(tag, its files'
+    names) leaves out a release it is false for."""
     out = []
     for r in _github(f"repos/{repo}/releases?per_page=100"):
         if r["draft"] or r["prerelease"]:
             continue
-        if match and not any(match(a["name"]) for a in r["assets"]):
+        if match and not match(r["tag_name"], [a["name"] for a in r["assets"]]):
             continue
         out.append((r["tag_name"], _time(r["published_at"])))
     return out
+
+
+def carries(asset, pinned):
+    """A match for github_releases: the release has the pinned file, under its own version where the
+    file's name holds the pinned one (v1.15.1's Obsidian-1.15.1.AppImage is v1.16.2's
+    Obsidian-1.16.2.AppImage; nvim-linux-x86_64.appimage is the same in every release)."""
+    version = pinned.removeprefix("v")
+    return lambda tag, names: asset.replace(version, tag.removeprefix("v")) in names
 
 
 def action_releases(repo):
@@ -218,7 +231,9 @@ def check(pin, now, min_age):
                     rel.append((f"{m.group(1)}+{m.group(2)}", _time(r["published_at"])))
         note = f"Python {series}; tobix/pywine:{series} must carry the same Python (build-windows.sh checks)"
     elif k == "release":
-        rel = [(t, p) for t, p in github_releases(name) if t not in ("continuous", "latest")]
+        match = carries(pin["asset"], pinned) if pin.get("asset") else None
+        rel = [(t, p) for t, p in github_releases(name, match) if t not in ("continuous", "latest")]
+        note = f"releases with {pin['asset'].replace(pinned.removeprefix('v'), 'VERSION')}" if match else ""
     elif k == "action":
         rel = action_releases(name)
     elif k == "docker":

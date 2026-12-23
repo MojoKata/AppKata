@@ -184,3 +184,45 @@ def test_every_pinned_image_with_dated_tags_names_them():
     for name, _ in _pins("docker"):
         if name.split(":")[0] in ("ubuntu", "debian"):
             assert name in pn.HISTORY, name
+
+
+# Downloads pinned by a GitHub release (Neovim's and Obsidian's AppImages joined appimagetool and the
+# AppImage runtime on 2026-12-23). How the class got in: a pin's "newest eligible" was the project's
+# newest release old enough, whatever files it had, and not every release carries the pinned one: an
+# Obsidian release is sometimes an update to the app's own files alone, with no AppImage to move to.
+def _release(tag, days, names, **more):
+    return {"tag_name": tag, "published_at": d(days).isoformat(), "draft": False, "prerelease": False,
+            "assets": [{"name": n} for n in names], **more}
+
+
+def test_a_download_moves_only_to_a_release_that_carries_its_file(monkeypatch):
+    pin = {"kind": "release", "name": "obsidianmd/obsidian-releases", "pinned": "v1.15.1", "where": "f", "asset": "Obsidian-1.15.1.AppImage"}
+    monkeypatch.setattr(pn, "_github", lambda path: [
+        _release("v1.16.2", 1, ["Obsidian-1.16.2.AppImage", "obsidian-1.16.2.asar.gz"]),
+        _release("v1.15.2", 20, ["obsidian-1.15.2.asar.gz"]),                 # old enough, and no AppImage
+        _release("v1.15.1", 41, ["Obsidian-1.15.1.AppImage", "Obsidian-1.15.1-arm64.AppImage"]),
+        _release("v1.14.5", 62, ["Obsidian-1.14.5.AppImage"])])
+    r = pn.check(pin, T, 14)
+    assert (r["age"], r["young"]) == (41, False)
+    assert r["eligible"] == "v1.15.1 (41 d)" and r["latest"] == "v1.16.2 (1 d)"
+    assert "Obsidian-VERSION.AppImage" in r["note"]
+    # a file named the same in every release, among a project's moving tags and prereleases
+    pin = {"kind": "release", "name": "neovim/neovim", "pinned": "v0.12.7", "where": "f", "asset": "nvim-linux-x86_64.appimage"}
+    monkeypatch.setattr(pn, "_github", lambda path: [
+        _release("nightly", 0, ["nvim-linux-x86_64.appimage"], prerelease=True),
+        _release("v0.13.0", 15, ["nvim-linux-x86_64.appimage", "nvim-win64.zip"]),
+        _release("stable", 15, ["nvim-linux-x86_64.appimage"]),
+        _release("v0.12.8", 16, ["nvim-win64.zip"]),
+        _release("v0.12.7", 22, ["nvim-linux-x86_64.appimage"])])
+    r = pn.check(pin, T, 14)
+    assert (r["age"], r["eligible"], r["latest"]) == (22, "v0.13.0 (15 d)", "v0.13.0 (15 d)")
+    assert pn.check(pin, T, 16)["eligible"] == "v0.12.7 (22 d)"               # not v0.12.8, which has no AppImage
+
+
+def test_every_download_pin_names_the_file_a_release_must_carry():
+    env = open(os.path.join(ROOT, "packaging", "versions.env")).read()
+    urls = re.findall(r"^\w+_URL=(https://github\.com/\S+)", env, re.M)
+    pins = [p for p in pn.inventory() if p["kind"] == "release"]
+    assert sorted(p["asset"] for p in pins) == sorted(u.rsplit("/", 1)[1] for u in urls)
+    assert {"nvim-linux-x86_64.appimage", "appimagetool-x86_64.AppImage"} <= {p["asset"] for p in pins}
+    assert any(re.fullmatch(r"Obsidian-[\d.]+\.AppImage", p["asset"]) for p in pins)
