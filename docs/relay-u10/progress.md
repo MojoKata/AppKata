@@ -650,3 +650,212 @@ Nothing: it names only the files of `docs/relay-u10/`.
 
 Checked at `1bb8fd2`: the transcript ran on Fable 5.2 throughout; the guard names only the relay folders; `tests/test_windows.py` and the four document checks pass (188 passed, 7 skipped). U06's pushed head merged in. Pushed; CI runs tier 1.
 The three new faults are filed as #799, #800 and #801 and make batch 5: they are in this unit's own files and on its subject. Take #800 first (it holds the path before #799's work touches the same script). #800 is independent of #793's open question (whether an existing folder is ever set right): hold the path to a local fixed drive either way, and leave #793 as built. Doubt 3 (the folder above an app's folder must be one for everyone's apps) stands and goes under Needs your eye with doubts 5 and 7 (uninstall now stops on the step's failure; the second app's all-users name `Notes _notes-2_`; R4.3.1's prompts). Doubts 1, 2, 4 and 6 wait for the Windows VM run at the unit's end.
+
+## Batch 5
+
+Fable 5.2, 2026-12-22. Nothing was taken over: the worktree was clean at 41ef6a7. #793's question
+was left alone: the script still sets right a folder that is there, as #343's decision has it.
+
+**Files touched:** `src/appkata_core/windows.py`, `src/appkata_core/install.py`, `tests/test_windows.py`,
+`docs/requirements/R15-windows.md`, `docs/requirements/R4-installing-updating-and-uninstalling.md`, and
+this file.
+
+**Counts:** fixed 3 (#800, #799, #801), no defect 0, remedy changed 0, set aside 0, still left 0,
+new 5 (three of them fixed in their finding's commit).
+
+After the last commit: `tests/test_windows.py` 199 passed, 7 skipped (the 7 that need Windows, as
+before); the four document tests 26 passed (`tests/test_docs_facts.py` too, 7, after #799's change to
+R4); the guard names only `docs/relay-u10/`. Every commit is signed.
+
+### The findings
+
+The three had no record in the schedule: their files and proof are the issues'. "Before" is the
+commit before the fix, exported with `git archive` to this batch's scratch folder, with the new
+`tests/test_windows.py` and the requirements' new words copied over it, and that file run there.
+
+| Finding | Outcome | Commit | Tests | Failing before |
+|---|---|---|---|---|
+| #800 | fixed | 29b6d2f, and 50e3d87 (R15.4.3's sentence made exact, and a docstring; no code) | `test_a_folder_for_everyone_is_on_a_disk_fixed_in_this_computer_by_its_drives_letter` (21 rows), `test_an_everyone_folder_on_no_fixed_disk_is_refused_before_anything_of_it_is_read_made_or_asked_of_windows` (6), `test_each_script_with_administrator_rights_holds_every_path_it_is_told_to_a_fixed_disk_before_it_does_anything_with_one` (with a Windows half), and steps added to two tests of the scripts' text | on 41ef6a7: 31 failed, 159 passed. The 21 rows for want of `drive_problem`; the class test and the 3 of the two changed tests on the scripts' text (no hold in either); the 6 through the install on what happened: the script was asked, where a refusal before it is expected. With the stand-in following the script as it was (a scratch copy only), those 6 are "DID NOT RAISE InstallError": the app was installed on the drive |
+| #799 | fixed | 80545ce, and 5714e60 (tests only) | `test_an_update_leaves_the_all_users_shortcut_as_it_is_and_asks_for_no_administrator_rights` (the 3 causes), `test_an_app_that_updates_itself_has_its_command_link_and_its_shortcut_removed_when_its_update_turns_them_off`; on Windows, new lines in `test_portable_zip_for_everyone` and one in `test_portable_zip_for_me`; and five tests that named the shortcut's path changed with it | on 29b6d2f: 13 failed, 180 passed, each on the shortcut's path (`…/1.0/tool-1.0/tool.exe` where `…/run/tool.exe` is expected). The behaviour itself, in a scratch test on 29b6d2f: three installs of one app for everyone asked for `[folder, shortcut], [shortcut], [shortcut]` in each of the three cases, and `[folder, shortcut], [], []` with the fix. 5714e60's test on 29b6d2f: 1 failed (the command link is still there) |
+| #801 | fixed | a6550e7 | `test_a_scan_for_foreign_installs_goes_on_without_the_stores_apps_when_windows_doesnt_list_them` (5 rows) | on 5714e60: 5 failed, 194 passed. The finding's row raises `subprocess.TimeoutExpired` out of `inventory()`; "no list of packages" raises `AttributeError`; the other three fail on the App log's line, which wasn't written |
+
+What each one is now:
+
+- **#800.** The finding's remedy. `windows.drive_problem(path)` (`windows.py:1054`) is the first
+    thing `secure_folder` asks (`:1251`), of the Everyone folder and of the app's folder: the path
+    starts at a drive's letter (`drive_root`, from the text alone: nothing is opened), and Windows
+    says that drive is a fixed disk (`drive_type`: GetDriveTypeW through ctypes). Every path that
+    starts with two separators is refused whole, `\\?\C:\…` and `\\.\…` with `\\server\share` and
+    `\\?\UNC\…`, and so is a path that isn't whole. The scripts hold a path themselves by one
+    function, `Fixed` (`_FIXED`, `:1032`: the same text test, then `[IO.DriveInfo]`'s DriveType): the
+    Everyone folder's before it opens anything (`:1089`), exit code 1.
+- **#799.** The finding's remedy, by its second way. For Everyone the shortcut starts the program
+    through `run`, a second junction in the app's folder, to the folder the current version's
+    program is in (`install._start_link`, `install.py:1245`): `C:\Programs\<app>\run\<Program>.exe`.
+    It is one of the record's links, so every activation points it anew (an install, an update,
+    `switch_to`, a failed update taken back), and the shortcut's recorded path no longer changes
+    with the version. An app that updates itself carries its record's `shortcuts` and `shims`
+    through an update (`:1671`). Just me is as it was. The first way ("the `current` link's own
+    program path") is what the code already did: the path through `current` is the one that
+    changes, and with the stable name off there is no `current`.
+- **#801.** The finding's remedy. The timeout is caught (`windows.py:1461`), the scan goes on, and
+    the App log says "the Microsoft Store's apps aren't counted: Windows didn't list them in 60
+    seconds". The two errors that were caught are logged the same way: they were dropped silently.
+
+### New
+
+1. **Fixed in 29b6d2f, in the file #800 changes.** `src/appkata_core/windows.py:694` (`_ALL_USERS`): the
+    shortcut's script is told two paths out of the same data, the program and the app's folder,
+    and did with them as told: it opened the folder above the app's (`$top.Exists`, its owner and
+    permissions) and saved a shortcut to the program, wherever they were. It holds both by `Fixed`
+    (`:701`, `:709`): no shortcut is made to a program anywhere else (exit code 1), and a shortcut at
+    the name whose app's folder is anywhere else is left (`NOT_OURS`), as one in no folder for
+    everyone's apps already was.
+2. **Fixed in 80545ce, test in 5714e60.** `src/appkata_core/install.py:1637` (as it was): the fresh
+    record of an app that updates itself named no `shortcuts` and no `shims`, so a Start-menu
+    shortcut or a command link whose option had been turned off since stayed on the disk at its
+    update, and no record named it afterwards. Case: installed with a command link, updated with
+    the option off: `<bin>\tool.cmd` is still there. Both scopes.
+3. **Fixed in a6550e7, in the lines #801 changes.** `src/appkata_core/windows.py:1453` (as it was): an
+    answer from Get-AppxPackage that is JSON and no list of packages (`["Vendor.App"]`) raised
+    `AttributeError` out of `inventory()`, uncaught as the timeout was.
+4. **Not fixed.** `src/appkata_core/windows.py:1093` and `:1105` (`_EVERYONE_FOLDER`): what is left of
+    #800. The script's hold is on the path's text, and it asks only the folder itself whether it
+    is a link; the folders above it were asked by AppKata (`link_problem`), before the prompt.
+    Case: the Everyone folder is `D:\apps\Programs`, `D:\apps` is the user's own (which #340's
+    rule allows), and Windows lets that account make symbolic links (Developer Mode, or the
+    privilege); a program of the user's replaces `D:\apps` with a symbolic link to
+    `\\server\share` while the UAC prompt waits, and the script, as the account that answers,
+    opens `\\server\share\Programs`. A junction can't lead to a server, so without that right
+    there is no case. A remedy: the script asks each folder above that is there, from the
+    drive's root down, for the same attribute (0x400) before it opens the folder. Read only.
+5. **Not fixed; not in this unit's files.** `src/appkata/backend.py:1362-1367` and `:1518-1523`: the
+    worker threads started after a Source or a Trust is added call `sync.sync_app` and
+    `foreign.scan` with nothing around them. Any error from either ends the thread before
+    `_refresh.emit()` and `_added.emit()`: the list isn't refreshed, the added app isn't offered
+    for install, and nothing is said. #801's timeout was one way in; an `OSError` from the scan's
+    own folders (`os.listdir` of Scoop's or Chocolatey's) is another. The sync's worker (`:710`)
+    has a handler and reports "Sync failed: …". Read only.
+
+### Needs your eye
+
+- 29b6d2f, 50e3d87 (#800): R15.4.3's item 3 has a new first bullet, and the links' bullet says "asked
+    before either is read or set" where it said "asked first". New errors, each after "`<folder>`
+    isn't safe for apps for everyone:": "its path starts at no drive's letter (it names a server, or
+    starts with \\), and apps for everyone go on a disk that is fixed in this computer", and
+    "`Z:\` is a network drive, and …" (also "a removable drive", "a CD or DVD drive", "a RAM disk",
+    "no drive that is there", "a drive Windows can tell nothing of").
+- 29b6d2f (#800): **what counts as fixed is Windows' word** (DRIVE_FIXED): a USB disk that reports
+    itself as fixed passes; a RAM disk and anything removable don't. And an Everyone folder typed
+    as `\\?\C:\Programs` is refused, though it is the computer's own disk: the rule refuses every
+    path that starts with `\\`. An install for everyone on a network or removable drive worked
+    before, where the folder's permissions could be set, and is refused now.
+- 29b6d2f (#800): R15.5 gains "The program's path and the app's folder are each held to a disk
+    fixed in this computer by the script too (R15.4.3, item 3) …".
+- 80545ce (#799): **a new name in the folder of every app for everyone with a shortcut: `run`**, a
+    junction beside `current`, also with the stable name option off and for an app that updates
+    itself (R4.10.2 says such an app has no `current`; it now has `run` when it is for everyone).
+    R15.5's last bullet has four new sentences, R4.3.1 names the second use of `run`. The name is
+    the sandboxed launcher's on Linux: it was already one no version's folder takes, and Windows
+    has no such launcher.
+- 80545ce (#799): **one update still asks**: a version whose program has another file name
+    (`tool.exe`, then `tool4.exe`) has the shortcut made again, with a prompt. R15.5 says so;
+    R15.4.2's cell still reads "UAC at install and uninstall only".
+- 80545ce (#799): R15.5 said of every shortcut "It is made at install and doesn't change on
+    updates". **For Just me that wasn't so and still isn't**: the user's own shortcut is written
+    again, with no prompt, when the program's path changes. The bullet now says that. I left
+    Just me alone: there the stable name option decides whether a link is made, and nothing asks
+    for rights. `run` for both would be one line less in `_activate_windows`, and a taskbar pin
+    made from the user's shortcut would then outlast such an update.
+- 80545ce (#799): the shortcut's working folder and icon are the program's through `run`, so a
+    program reads its own path as `…\<app>\run\<Program>.exe`, where it read
+    `…\current\<folder>\<Program>.exe`.
+- a6550e7 (#801): R15.12 gains "When Windows doesn't list them within a minute, or can't be asked,
+    the scan goes on without them and says so in the App log." A new line can appear in the App
+    log on every scan of a computer where Get-AppxPackage fails ("the Microsoft Store's apps
+    aren't counted: …"): it was silent.
+
+### Needs a run
+
+Nothing of this batch has run on Windows, and **`Fixed` is now in the way of every step with
+administrator rights for the Everyone folder and the all-users shortcut**: if its PowerShell is
+wrong, every install for everyone fails at the folder ("couldn't make or set right …") or at the
+shortcut. The Windows VM:
+
+    sh scripts/test-windows-vm.sh --tests
+
+What to look at, all in `tests/test_windows.py`:
+
+- Every test that runs the two scripts, unchanged, now passes through `Fixed` on a real path:
+    `test_the_everyone_folder_is_made_and_set_right_by_a_script_with_administrator_rights`,
+    `test_the_all_users_shortcut_is_made_by_the_step_with_administrator_rights_from_values_and_no_file`,
+    `test_portable_zip_for_everyone`.
+- `test_each_script_with_administrator_rights_holds_every_path_it_is_told_to_a_fixed_disk_before_it_does_anything_with_one`,
+    its Windows half: `drive_type` on the temp folder's drive (3) and on a letter that isn't there
+    (1); the Everyone folder's script and `secure_folder` on the computer's own disk named
+    through its share (`\\localhost\C$\…`, `\\127.0.0.1\C$\…`, `\\?\UNC\localhost\C$\…`), as a
+    device (`\\?\C:\…`, `\\.\C:\…`) and on the missing drive: exit code 1 and nothing made; the
+    shortcut's script with PING.EXE named through the share and as a device: exit code 1, and
+    no `AppKata test <pid> fixed.lnk` in the real all-users Start menu.
+- `test_portable_zip_for_everyone`, its new lines after the first install (**#799**): the shortcut's
+    program is `<app>\run\tool.exe`, `run` is a junction, the program starts by that path; an
+    update to `2.0.0.1` (the archive's folder is `tool-2.0.0.1`) starts nothing with
+    administrator rights, leaves the `.lnk`'s bytes and time as they were, and `run` leads to the
+    new version. The later lines of that test now start from version `2.0.0.1`.
+- `test_portable_zip_for_me`: one new line after its update: the user's shortcut was written again
+    to the new path, and there is no `run`.
+- `test_a_scan_for_foreign_installs_…` (5): Windows is a stand-in on Windows too; it should pass as here.
+
+What the VM can't show: a network, removable or RAM drive (the stand-in's `drives`, and the table
+with GetDriveTypeW stood in for); a second account answering the prompt.
+
+### Guard
+
+Nothing: it names only the files of `docs/relay-u10/`.
+
+### Doubts
+
+1. **The PowerShell is unrun.** What I would check first on the VM:
+    - `_FIXED` (`windows.py:1032`): `[regex]::IsMatch($p, '^[A-Za-z]:\\')` on a path as
+        `os.path.abspath` writes it; `[IO.DriveInfo]::new('C:\').DriveType -eq [IO.DriveType]::Fixed`,
+        and the same on a letter that is no drive (I expect `NoRootDirectory`, no exception);
+        `if (-not (Fixed $target) -and $target)` read as `(-not (Fixed $target)) -and $target`.
+    - `drive_type()` (`:1045`): `GetDriveTypeW` through ctypes with `c_wchar_p`.
+    - A drive made with `subst` reports its real drive's kind (fixed); `link_problem` already
+        refuses one, since batch 2.
+2. **#799's way is mine.** The issue offers "the `current` link's own program path, or a stable
+    launcher"; the first is what changes, so I built the second, as a junction: it needs no
+    program of AppKata's, and the shortcut keeps the program's own icon and folder. A `.cmd`
+    launcher would have neither and would flash a console. If the owner would rather not have
+    `run` appear with the stable name off, the alternative I see is to accept the prompt there.
+3. **A shortcut put in the place of an app's is noticed less often.** `_shortcut_path` reads a
+    shortcut only when it has one to write. For Everyone the path no longer changes at an update,
+    so an update no longer finds that another's shortcut is at the recorded name (it found it
+    only when the path changed). The uninstall still does, and leaves it. #320's test of two
+    taken names now updates to a program of another name to get there.
+4. **#347's test of a prompt declined at an update got its prompt from #799's fault.** It now
+    updates to a program of another file name, the one update that still asks.
+5. **`make_shortcut(elevate=True)` asks Windows before the script refuses** a program on no fixed
+    disk: with an edited record the user answers a prompt for a step that then fails ("couldn't
+    add the shortcut to the all-users Start menu"). An install never gets that far, since
+    `secure_folder` refuses the app's folder first; `switch_to` and an options change don't call
+    `secure_folder`.
+6. **AppKata itself still asks, as the user, whether the app's folder is there** before
+    `secure_folder` runs (`check_not_running`, `_was_there` in `install()`), also when the record
+    names one on a server. That is the user's own account reading a path its own programs chose;
+    R15.4.3's sentence (50e3d87) says "before it is checked or made, and before a script with
+    administrator rights is told its path", which is what holds.
+7. **50e3d87 is a second commit for #800** (the requirement's sentence and a docstring), and
+    **5714e60 a second for #799** (tests only): no amends.
+8. **How #800's install tests fail before**: by the stand-ins' own hold, since a stand-in for a
+    script refuses what the script refuses. The scratch run in the table is the behaviour itself.
+9. The tests' stand-in for a drive (`everyone_road`): off Windows the test's folders have no drive,
+    so each counts as on `C:\`, and `drives` gives a drive's kind. On Windows `drive_root` and
+    `drive_type` are Windows' own unless a test gives a kind.
+10. #801's callers were read, not run: what a sync and an added Source did with the timeout is in
+    the commit's message from `appkata/backend.py`'s text.
+11. No test was added or renamed that is skipped off Windows (the Windows parts are inside tests
+    that run everywhere, or lines in the two `test_portable_zip_…`), so the skip lists need no
+    line. `_plain_zip` takes the program's file name now. As before, the mutation baseline of
+    `windows.py` and `install.py` is stale by these changes.
+12. The scratch folder `u10-batch-5` is removed. Nothing of mine is left running.
