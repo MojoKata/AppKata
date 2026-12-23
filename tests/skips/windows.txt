@@ -5,8 +5,10 @@ tests/test_audit_log_explore.py::test_autostart_and_links  # Linux desktop files
 tests/test_audit_log_explore.py::test_the_data_and_log_folders_and_the_database_are_the_users_alone  # POSIX file modes; on Windows %LOCALAPPDATA% is the user's own
 tests/test_backend.py::*  # could not import 'PySide6': No module named 'PySide6'
 tests/test_booted.py::test_this_system_boots_what_testing_md_says  # only where the tier boots the environment's own kernel (the VMs); a container has the test machine's
+tests/test_channel_ui.py::test_only_the_tours_backend_takes_the_made_up_channel_facts  # could not import 'PySide6': No module named 'PySide6'
 tests/test_channel_ui.py::test_same_digest_and_source_settings  # could not import 'PySide6': No module named 'PySide6'
 tests/test_channels.py::test_system_bus  # no system bus
+tests/test_channels.py::test_the_end_to_end_run_fails_where_its_flatpak_half_was_asked_for_and_flatpak_isnt_there  # the channels containers are Linux's
 tests/test_coverage_site.py::test_gh_passes_ci_s_token_and_says_none_when_it_fails  # the stand-in for gh is a POSIX shell script
 tests/test_demo_remake.py::test_the_committed_snapshot_covers_what_the_build_lists  # needs gpg
 tests/test_dialog_contract.py::*  # could not import 'PySide6': No module named 'PySide6'
@@ -25,10 +27,20 @@ tests/test_install_review.py::test_a_failed_sandbox_change_puts_back_the_links_i
 tests/test_install_review.py::test_a_failed_sandbox_change_removes_the_command_link_it_made  # the Linux install layout
 tests/test_install_review.py::test_a_file_left_beside_an_apps_files_that_cant_be_removed_is_logged_with_why  # the Linux install layout
 tests/test_install_review.py::test_a_file_of_the_users_at_the_command_links_place_stops_the_install_whatever_the_path  # the Linux install layout
+tests/test_install_review.py::test_a_flathub_that_cant_be_added_for_a_bundle_is_an_install_error_and_nothing_is_installed  # the Linux install layout
+tests/test_install_review.py::test_a_flatpak_bundle_is_recorded_under_its_apps_id_whatever_comes_with_it  # the Linux install layout
+tests/test_install_review.py::test_a_flatpak_bundle_is_refused_as_before_where_adding_flathub_isnt_what_it_takes  # the Linux install layout
+tests/test_install_review.py::test_a_flatpak_bundle_isnt_installed_where_flatpak_cant_list_the_remotes  # the Linux install layout
+tests/test_install_review.py::test_a_flatpak_bundle_leaves_no_remote_behind_but_its_apps_own  # the Linux install layout
+tests/test_install_review.py::test_a_flatpak_bundle_that_brings_the_real_flathub_asks_to_add_it_and_is_installed_again_once  # the Linux install layout
+tests/test_install_review.py::test_a_flatpak_bundle_that_flatpak_refuses_fails_with_flatpaks_own_last_line  # the Linux install layout
+tests/test_install_review.py::test_a_flatpak_bundle_whose_app_flatpak_doesnt_name_or_have_is_not_recorded  # the Linux install layout
 tests/test_install_review.py::test_a_folder_typed_in_settings_is_read_one_way_for_the_apps_and_for_their_command_links  # the Linux install layout
 tests/test_install_review.py::test_a_menu_file_whose_write_fails_is_left_as_it_was  # the Linux install layout
 tests/test_install_review.py::test_a_move_back_to_the_fixed_name_that_fails_leaves_the_app_in_its_version_folders  # the Linux install layout
 tests/test_install_review.py::test_a_package_swapped_after_its_check_is_refused_on_the_administrators_side  # the Linux install layout
+tests/test_install_review.py::test_a_package_this_computer_has_no_tools_for_is_refused_before_it_is_downloaded  # the Linux install layout
+tests/test_install_review.py::test_a_package_whose_name_cant_be_read_is_never_handed_to_the_package_manager  # the Linux install layout
 tests/test_install_review.py::test_a_package_whose_plan_needs_the_users_ok_is_copied_nowhere_before_it_is_given  # the Linux install layout
 tests/test_install_review.py::test_a_program_started_from_its_menu_entry_is_started_by_its_own_path  # the Linux install layout
 tests/test_install_review.py::test_a_projects_name_and_summary_cannot_add_a_line_to_the_menu_entry  # the Linux install layout
@@ -49,6 +61,7 @@ tests/test_install_review.py::test_a_self_updating_app_that_runs_sandboxed_moves
 tests/test_install_review.py::test_a_tarballs_kind_comes_from_its_program_and_a_tool_gets_no_menu_entry[libs0-cli]  # the Linux install layout
 tests/test_install_review.py::test_a_tarballs_kind_comes_from_its_program_and_a_tool_gets_no_menu_entry[libs1-gui]  # the Linux install layout
 tests/test_install_review.py::test_a_version_installed_again_at_another_place_is_not_also_kept_as_a_previous_one  # the Linux install layout
+tests/test_install_review.py::test_add_flathub_is_asked_only_where_flatpak_installed_a_bundle_appkata_had_not_installed_before  # the Linux install layout
 tests/test_install_review.py::test_an_app_named_after_a_command_is_installed_without_a_command_link  # the Linux install layout
 tests/test_install_review.py::test_an_apps_own_command_link_is_replaced_and_one_that_becomes_a_command_goes_at_the_next_update  # the Linux install layout
 tests/test_install_review.py::test_an_app_starts_from_its_menu_entry_whatever_appkatas_own_folder_holds_or_how_it_is_mounted  # the Linux install layout
@@ -61,6 +74,8 @@ tests/test_install_review.py::test_an_uninstall_removes_what_a_stopped_change_le
 tests/test_install_review.py::test_an_update_from_a_releases_package_file_upgrades_the_apps_own_package_without_asking  # the Linux install layout
 tests/test_install_review.py::test_an_update_that_fails_part_way_leaves_the_previous_version_running_and_no_download  # the Linux install layout
 tests/test_install_review.py::test_an_update_that_shows_the_app_to_be_a_command_line_tool_takes_its_menu_entry_away  # the Linux install layout
+tests/test_install_review.py::test_an_update_through_a_bundle_that_brings_flathub_is_kept_as_any_other_and_asks_nothing  # the Linux install layout
+tests/test_install_review.py::test_an_update_through_a_flatpak_bundle_that_brings_a_remote_is_kept_and_recorded_and_says_so  # the Linux install layout
 tests/test_install_review.py::test_appimage_with_forge_digest  # the Linux install layout
 tests/test_install_review.py::test_appkatas_start_makes_a_command_link_once_its_name_is_free_and_removes_one_whose_name_became_a_command  # the Linux install layout
 tests/test_install_review.py::test_command_link_never_replaces_a_real_file  # the Linux install layout
