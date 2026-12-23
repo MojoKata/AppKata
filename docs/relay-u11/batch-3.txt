@@ -1,0 +1,8 @@
+# Batch 3 of the relay for CR1's unit U11
+# From docs/remediation/CR1-schedule.json at upstream/master 0711b0d, the unit U11: picking a release's file: win inside darwin, a CPU after an underscore, side-file words, and a .rpm on a Debian-family computer.
+# One line a finding, in the order to take them: its issue, its size in the schedule, its title.
+
+#301  small  CR1.3-3 On Windows, AppKata picks a release's macOS file over its Windows file, because `win` matches inside `darwin`, and the install then fails.
+#302  small  CR1.3-4 A release file named for another CPU after an underscore, as in foo_1.0_i386.deb, is offered to an x86_64 computer.
+#303  small  CR1.3-5 An app whose own name holds source, debug, symbols or checksum never gets a download, as those side-file words match anywhere.
+#333  small  CR1.3-34 With a download filter set, a .rpm can be chosen on a Debian-family computer, and its install fails with a raw error.

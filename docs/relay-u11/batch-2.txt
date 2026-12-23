@@ -1,0 +1,7 @@
+# Batch 2 of the relay for CR1's unit U11
+# From docs/remediation/CR1-schedule.json at upstream/master 0711b0d, the unit U11: an invalid filter saved for a new Source, and R2's and R4's words for the filter.
+# One line a finding, in the order to take them: its issue, its size in the schedule, its title.
+
+#479  medium  CR1.8-21 An invalid download filter can be saved for a new Source, after which every reload fails and AppKata no longer starts.
+#145  small  CR1.11-30 R4.2's order for choosing a download leaves out a Trust's recommended download filter.
+#182  small  CR1.11-67 The download filter is defined under the name Asset filter, while the dialog and the Trust file call it Download filter.
