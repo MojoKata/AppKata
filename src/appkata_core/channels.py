@@ -448,17 +448,32 @@ class _Spent(Exception):
 class _Forge:
     """The app's own forge, asked what the names in one build's sources are (R16.1.4, R16.1.5):
     whether the project has a branch or a tag of a name, and whether one of its branches or tags
-    holds a commit. Each question is one request to the forge's API, asked once: an answer is
-    kept for the sync. After `_ASKS` requests nothing more is asked and nothing more counts
-    (`_Spent`). An outage is the caller's (SourceError): the question stays open.
+    holds a commit. Each question is one request to the forge's API, asked once. After `_ASKS`
+    requests about one build nothing more is asked and nothing more counts (`_Spent`). An outage is
+    the caller's (SourceError): the question stays open.
 
     The forge's type is the one the app's Source has, else the one found when the app was last
-    fetched, else the host's own (`forges.KNOWN`). A forge of no known type can't be asked."""
+    fetched, else the host's own (`forges.KNOWN`). A forge of no known type can't be asked.
 
-    def __init__(self, db: DB, http: Http, url: str):
+    What is asked is as little as the forge has already said (the owner's decision 12, its
+    follow-up): the link check uses the same 60 requests an hour a sync has on GitHub without a
+    token (R2.4.1), and it asked about every name again at each new build, which on Flathub is
+    every rebuild of the same sources, and from the start after every outage.
+
+    - A tag of a release the last fetch kept (`apps.releases`) is the project's, and nothing is
+      asked: the forge gave it with the release.
+    - An answer that can't become wrong is kept for good (`forge_answers`): that the project has
+      a tag of a name, and that one of its branches or tags holds a commit. A later build that
+      names the same tag or commit asks nothing.
+    - Any other answer is kept for the build it was asked about, until that build is judged
+      (:meth:`judged`): a sync after an outage asks only what wasn't answered yet, and the `_ASKS`
+      requests are the build's across those syncs. It is the next build's to ask again: a tag can
+      be made later, a commit merged, a branch removed."""
+
+    def __init__(self, db: DB, http: Http, url: str, build: str = ""):
         from urllib.parse import quote
         from .forges import KNOWN
-        self.http, self.app = http, urls.parse(url)
+        self.db, self.http, self.url, self.build, self.app = db, http, url, build, urls.parse(url)
         host, path = self.app.host, self.app.path
         kept = {table: db.one(f"SELECT * FROM {table} WHERE url=?", (url,)) or {} for table in ("sources", "apps")}
         self.kind = kept["sources"].get("forge") or kept["apps"].get("forge") or KNOWN.get(host) or ""
@@ -466,40 +481,70 @@ class _Forge:
         self.api = {"github": f"{github}/repos/{path}", "ghe": f"{github}/repos/{path}",
                     "gitlab": f"https://{host}/api/v4/projects/{quote(path, safe='')}/repository",
                     "forgejo": f"https://{host}/api/v1/repos/{path}", "gitea": f"https://{host}/api/v1/repos/{path}"}.get(self.kind, "")
-        # the tags of the project's newest releases, as the last fetch kept them: where a build pinned to a commit most often is
+        # the tags of the project's releases, as the last fetch kept them, the newest first: each is
+        # the project's own, and the newest are where a build pinned to a commit most often is
         try:
             releases = json.loads(kept["apps"].get("releases") or "[]")
         except ValueError:
             releases = []
-        self.tags = [r["tag"] for r in releases if isinstance(r, dict) and isinstance(r.get("tag"), str) and _a_refs_name(r["tag"])][:3]
-        self.left, self.said = _ASKS, {}
+        released = [r["tag"] for r in releases if isinstance(r, dict) and isinstance(r.get("tag"), str) and _a_refs_name(r["tag"])]
+        self.released, self.tags = set(released), released[:3]
+        # What the forge said before: for good, or about this build while it wasn't judged yet. An
+        # answer about another build that was never judged goes, unless it is one for good.
+        db.x("DELETE FROM forge_answers WHERE url=? AND kept=0 AND build IS NOT ?", (url, build))
+        db.x("UPDATE forge_answers SET build=NULL WHERE url=? AND build IS NOT ?", (url, build))
+        rows = db.all("SELECT asked, answer, build FROM forge_answers WHERE url=?", (url,))
+        self.said = {r["asked"]: json.loads(r["answer"]) for r in rows}
+        self.left = _ASKS - sum(r["build"] is not None for r in rows)       # each answer still kept for this build was a request about it
 
-    def _ask(self, path: str):
-        """The forge's answer to one question, or None where it says there is no such thing (404,
-        or that it can't read what it was asked: 400, 422)."""
-        if path not in self.said:
+    def _keep(self, asked: str, answer, for_good: bool, requested: bool = True) -> None:
+        self.said[asked] = answer
+        self.db.x("INSERT OR REPLACE INTO forge_answers(url, asked, answer, build, kept, asked_at) VALUES(?,?,?,?,?,?)",
+                  (self.url, asked, json.dumps(answer), self.build if requested else None, int(for_good), now()))
+
+    def judged(self) -> None:
+        """The build is judged: the answers kept for it alone go, and those for good stay."""
+        self.db.x("DELETE FROM forge_answers WHERE url=? AND kept=0", (self.url,))
+        self.db.x("UPDATE forge_answers SET build=NULL WHERE url=?", (self.url,))
+
+    def _ask(self, asked: str, path: str, read, for_good=lambda answer: False):
+        """The answer to one question, `asked`, as `read` gives it from what the forge's API
+        answers at `path`: from what is kept, else by a request, and then kept. `read` is given
+        None where the forge says there is no such thing (404, or that it can't read what it was
+        asked: 400, 422)."""
+        if asked not in self.said:
             if self.left <= 0:
                 raise _Spent()
             self.left -= 1
             accept = {"accept": "application/vnd.github+json"} if self.kind in ("github", "ghe") else {}
             try:
-                self.said[path] = self.http.json(self.api + path, token_host=self.app.host, forge=self.kind, **accept)
+                d = self.http.json(self.api + path, token_host=self.app.host, forge=self.kind, **accept)
             except NotFound:
-                self.said[path] = None
+                d = None
             except SourceError as e:
                 if e.extra.get("status") not in (400, 422):
                     raise
-                self.said[path] = None
-        return self.said[path]
+                d = None
+            answer = read(d)
+            self._keep(asked, answer, bool(for_good(answer)))
+        return self.said[asked]
+
+    def known(self, kind: str, name: str) -> bool:
+        """Whether the project is known to have this tag with nothing asked now: a release the
+        last fetch kept has it, or the forge said so before."""
+        return kind == "tags" and (name in self.released or self.said.get(f"tags {name}") is True)
 
     def has(self, kind: str, name: str) -> bool:
         """Whether the forge says the project has a branch (`heads`) or a tag (`tags`) of exactly this name."""
         from urllib.parse import quote
+        if self.known(kind, name):
+            return True
+        tag = lambda answer: kind == "tags" and answer is True          # noqa: E731 — that the project has a tag is kept for good
         if self.kind in ("github", "ghe"):
-            d = self._ask(f"/git/ref/{kind}/{quote(name, safe='/')}")
-            return isinstance(d, dict) and d.get("ref") == f"refs/{kind}/{name}"
-        d = self._ask(f"/{'branches' if kind == 'heads' else 'tags'}/{quote(name, safe='' if self.kind == 'gitlab' else '/')}")
-        return isinstance(d, dict) and d.get("name") == name
+            return self._ask(f"{kind} {name}", f"/git/ref/{kind}/{quote(name, safe='/')}",
+                             lambda d: isinstance(d, dict) and d.get("ref") == f"refs/{kind}/{name}", tag)
+        return self._ask(f"{kind} {name}", f"/{'branches' if kind == 'heads' else 'tags'}/{quote(name, safe='' if self.kind == 'gitlab' else '/')}",
+                         lambda d: isinstance(d, dict) and d.get("name") == name, tag)
 
     def _holds(self, base: str, commit: str) -> bool | None:
         """Whether `base`, a branch or a tag of the project (or `HEAD`, its default branch), holds
@@ -508,13 +553,15 @@ class _Forge:
         commits the base lacks, which are none."""
         from urllib.parse import quote
         github = self.kind in ("github", "ghe")
+
+        def read(d) -> bool | None:
+            if not isinstance(d, dict):
+                return None
+            if github:
+                return d.get("status") in ("behind", "identical")
+            return type(d.get("total_commits")) is int and d["total_commits"] == 0 and d.get("commits") == []
         # GitHub: a page after the first, so no list of files comes with the answer
-        d = self._ask(f"/compare/{quote(base, safe='/')}...{commit}" + ("?per_page=1&page=2" if github else ""))
-        if not isinstance(d, dict):
-            return None
-        if github:
-            return d.get("status") in ("behind", "identical")
-        return type(d.get("total_commits")) is int and d["total_commits"] == 0 and d.get("commits") == []
+        return self._ask(f"holds {base} {commit}", f"/compare/{quote(base, safe='/')}...{commit}" + ("?per_page=1&page=2" if github else ""), read)
 
     def holds(self, commit: str) -> bool:
         """Whether the forge says one of the project's own branches or tags holds `commit`, which
@@ -522,20 +569,30 @@ class _Forge:
         Forgejo and Gitea have no such question, so they are asked to compare: with the default
         branch, then with the tags of the project's newest releases, then with each of its
         branches, as far as `_ASKS` goes. A forge that doesn't know the commit at all is asked no
-        more."""
+        more. That a commit is held is kept for good: it is asked about once, whatever build
+        names it later."""
+        if self.said.get(f"commit {commit}") is True:
+            return True
+        held = self._held(commit)
+        if held:
+            self._keep(f"commit {commit}", True, True, requested=False)
+        return held
+
+    def _held(self, commit: str) -> bool:
         if self.kind == "gitlab":
-            d = self._ask(f"/commits/{commit}/refs?type=all&per_page=1")
-            return isinstance(d, list) and bool(d)
+            return self._ask(f"refs {commit}", f"/commits/{commit}/refs?type=all&per_page=1", lambda d: isinstance(d, list) and bool(d))
         github = self.kind in ("github", "ghe")
         on_default = self._holds("HEAD", commit)
         if on_default is not False:
             return bool(on_default)
         if any(self._holds(tag, commit) for tag in self.tags):
             return True
-        d = self._ask("/branches?per_page=100" if github else "/branches?limit=50")
-        tips = {b["name"]: b["commit"].get("sha" if github else "id") if isinstance(b.get("commit"), dict) else None
-                for b in (d if isinstance(d, list) else []) if isinstance(b, dict) and isinstance(b.get("name"), str) and b["name"]}
-        return commit in tips.values() or any(self._holds(branch, commit) for branch in tips)
+
+        def tips(d) -> dict:
+            return {b["name"]: b["commit"].get("sha" if github else "id") if isinstance(b.get("commit"), dict) else None
+                    for b in (d if isinstance(d, list) else []) if isinstance(b, dict) and isinstance(b.get("name"), str) and b["name"]}
+        branches = self._ask("branches", "/branches?per_page=100" if github else "/branches?limit=50", tips)
+        return commit in branches.values() or any(self._holds(branch, commit) for branch in branches)
 
     def made(self, src: dict, rest: list[str]) -> bool:
         """Whether a source of the app's own project, `rest` its path after the project's, builds
@@ -547,7 +604,10 @@ class _Forge:
             return False                            # a forge this can't ask
 
         def is_the_projects(name: str, kinds: tuple[str, ...]) -> bool:
-            return any(self.has(kind, name) for kind in kinds) if kinds else self.holds(name)
+            if not kinds:
+                return self.holds(name)
+            # what is known with nothing asked comes first, whichever kind the name is asked as first
+            return any(self.known(kind, name) for kind in kinds) or any(self.has(kind, name) for kind in kinds)
 
         try:
             return all(any(is_the_projects(*reading) for reading in of_one) for of_one in names)
@@ -809,13 +869,15 @@ def check_flatpak(db: DB, http: Http, url: str, app_id: str, remote_commit: str 
             forge: list[_Forge] = []         # the app's own, once a source of the project is there to ask about
 
             def counts(i: int, rest: list[str]) -> bool:
-                forge[:] = forge or [_Forge(db, http, url)]
+                forge[:] = forge or [_Forge(db, http, url, remote_commit)]
                 made = forge[0].made(srcs[i], rest)
                 if not made:
                     not_made.append(i)
                 return made
 
             hit, others, doubt = _judge(url, [s["url"] for s in srcs], counts)
+            for asked in forge:
+                asked.judged()             # every question was answered: what the forge said of this build alone has served
             others = [p for p in others if not p.startswith("https://github.com/flathub/")]
             # A newly read manifest is judged from nothing. What the build before it gave was kept
             # wherever this one didn't say otherwise: a manifest with no source to judge left

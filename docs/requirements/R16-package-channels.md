@@ -93,7 +93,8 @@ a file (`archive/<name>.tar.gz`, `raw/<name>/...`; what follows the name there i
 it, and is not read), with its percent escapes read as the forge reads them.
 
 - **A tag or a branch** counts when the forge says the project has one of that name, written by
-  its name or as `refs/heads/...` or `refs/tags/...`, so a tag `2024` is a tag.
+  its name or as `refs/heads/...` or `refs/tags/...`, so a tag `2024` is a tag. The tag of a
+  release is one the forge has said already, when the release was fetched (R16.1.5).
 - **A commit** given whole (40 or 64 hex digits) counts when the forge says one of the project's
   own branches or tags holds it. GitLab is asked which of them do. GitHub, Forgejo and Gitea are
   asked to compare it with the default branch, then with the tags of the project's three newest
@@ -135,6 +136,13 @@ R16.1.5. **When the checks run.** Each check runs when its answer can change:
   the same. What a source of the project names (R16.1.4) is asked of the app's forge with it,
   through the forge's API: a request or two for a tag or a branch and more for a commit, ten at
   most for one build, each asked once, and none for a build whose sources name nothing to ask about.
+  Nor is the forge asked what it has already said. A tag of a release the last fetch kept (R2.4)
+  is the project's with nothing asked: the forge gave it with the release. That the project has a
+  tag, and that one of its branches or tags holds a commit, is kept for good, so a new build of
+  the same sources asks nothing. Any other answer is asked for again at the next build, since it
+  can change (a tag is made later, a commit merged, a branch removed), and is kept meanwhile for
+  the build it was asked about: a sync after an outage asks only what the forge hadn't answered
+  about that build, and the ten requests are the build's across those syncs.
 - **The AppStream URLs:** every sync, from the distribution's AppStream data on this computer, which
   costs no request. A match they no longer give goes at the next sync, and the packaging metadata
   is judged in its place.
