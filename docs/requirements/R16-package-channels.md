@@ -67,6 +67,17 @@ forge's host under another name or port (`gist.github.com`, `github.com:8443`), 
 fetched may be a project's. Where a Flatpak's sources name no project and one of them is such an
 address, the link is **Unchecked** and the ID alone doesn't make it match.
 
+A source of the app's own project counts by what it names to build, because a forge serves under a
+project's address what was never the project's: a commit of one of its forks, or a pull request
+the project never took. It counts when it names one of the project's own branches or tags (by its
+name, or as `refs/heads/...` or `refs/tags/...`) or a release's file. One that names a commit
+counts when the commit is given whole and the forge says it is on the project's default branch
+(GitHub) or on one of its branches or tags (GitLab). Anything else doesn't count: a pull request's
+ref (`refs/pull/7/head`), a branch or tag whose name is all hex digits or has a `/` in it and
+isn't written under `heads/` or `tags/`, a commit given by its first digits, a commit on a forge
+AppKata can't ask. With no other source of the project the link is **Unchecked**, with no "Built
+by" line.
+
 The manifest is read as YAML or JSON, not searched as text. Only the sources of its last module
 are the app's: flatpak-builder builds that module last, on top of the others. What another module
 builds from (a dependency), what a comment says and where an update checker looks
@@ -88,7 +99,8 @@ R16.1.5. **When the checks run.** Each check runs when its answer can change:
   read as a raw file (`raw.githubusercontent.com`), not through GitHub's API, so it doesn't use up
   the API's rate limit (R2.4.1). A new build's manifest is judged afresh: the match, the warning
   and the "Built by Flathub from <tag>" of the build before it go unless the new manifest says
-  the same.
+  the same. Whose a commit is (R16.1.4) is asked of the app's forge with it: one request to the
+  forge's API for a build whose source of the project names a commit, and none for any other.
 - **The AppStream URLs:** every sync, from the distribution's AppStream data on this computer, which
   costs no request. A match they no longer give goes at the next sync, and the packaging metadata
   is judged in its place.
@@ -98,7 +110,7 @@ R16.1.5. **When the checks run.** Each check runs when its answer can change:
 A file that isn't there is an answer too: a Flatpak with no manifest in `github.com/flathub/<id>`,
 or a package with no such metadata, is **Unchecked**, and the file isn't asked for again until the
 commit or the version changes. Only a host that couldn't be reached, or that said to come back
-later (R9.2.1), is asked again at the next sync.
+later (R9.2.1), is asked again at the next sync: the manifest's, or the forge asked about a commit.
 
 R16.2. **Finding apps.**
 

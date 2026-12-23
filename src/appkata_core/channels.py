@@ -260,7 +260,7 @@ def project_of(u: str, own_host: str = "") -> str:
     return urls.try_normalize(f"https://{host}/{'/'.join(parts).removesuffix('.git')}") or ""
 
 
-def _judge(url: str, addresses: list[str]) -> tuple[int | None, list[str], bool]:
+def _judge(url: str, addresses: list[str], counts=None) -> tuple[int | None, list[str], bool]:
     """What a build's sources, or a packaging's addresses, say of the app at `url` (R16.1.4):
     (which of them is the first of the app's own project, or None; the other forge projects they
     name; whether one of them is an address this reader can't place). The app's own is its
@@ -268,7 +268,11 @@ def _judge(url: str, addresses: list[str]) -> tuple[int | None, list[str], bool]
     host, whatever that host is, and in whatever case: a forge's paths are the same project in
     any. An address that names no forge project is neither. One that can't be placed is one that
     can't be read (`_address`), or one on a forge's host under another name or port
-    (`_beside_a_forge`): it may name a project, so it doesn't count for nothing."""
+    (`_beside_a_forge`): it may name a project, so it doesn't count for nothing.
+
+    `counts(i, rest)`, where given, says whether address `i` of the app's own project, with
+    `rest` the parts of its path after the project's, is one that counts (`check_flatpak`): one
+    that doesn't is neither the app's own nor another project's."""
     try:
         app = urls.parse(url)
     except ValueError:
@@ -282,12 +286,81 @@ def _judge(url: str, addresses: list[str]) -> tuple[int | None, list[str], bool]
         if under:
             under[-1] = under[-1].removesuffix(".git")
         if own_host and host == own_host and under == own_path:
-            hit = i if hit is None else hit
+            if hit is None and (counts is None or counts(i, parts[len(own_path):])):
+                hit = i
         elif project_of(a, own_host):
             others.append(project_of(a, own_host))
         elif not host or (not _forge(host) and host != own_host and _beside_a_forge(host, own_host)):
             doubt = True
     return hit, others, doubt
+
+
+_HEX = re.compile(r"[0-9a-f]+", re.I)
+_PACKED = re.compile(r"\.(?:tar(?:\.\w+)?|tgz|tbz2?|txz|zip|patch|diff)$", re.I)
+
+
+def _names(src: dict, rest: list[str]) -> str | None:
+    """What a source of the app's own project names to build (R16.1.4): "" for one of the
+    project's own branches or tags, or a release's file; a commit's digits for a commit; None for
+    anything else. `rest` is the address's path after the project's.
+
+    A git source names its `branch`, else its `tag`, else its `commit`, else the default branch,
+    as flatpak-builder takes them (`get_branch`). It looks the name up among the refs the remote
+    lists as it is, then under `refs/`, `refs/tags/` and `refs/heads/`, and a name that is none of
+    them it takes for the start of any ref's commit. So `pull/7/head` is `refs/pull/7/head`, and
+    a name that is all hex digits may be a commit. Only a name with no `/` in it, or one written
+    under `heads/` or `tags/`, is surely the project's own: nobody else can make such a ref.
+
+    An archive or a file names what its path does. A forge serves `archive/<commit>` for a
+    commit that is on none of the project's branches (GitHub: any commit of a fork), and
+    `archive/pull/7/head` and `archive/refs/pull/7/head` for a pull request's."""
+    name, commit = src.get("branch") or src.get("tag") or "", src.get("commit") or ""
+    if not name or _HEX.fullmatch(name):
+        by_keys = commit or name
+    else:
+        short = name.removeprefix("refs/")
+        by_keys = "" if "/" not in short or short.startswith(("heads/", "tags/")) else None
+    rest = rest[1:] if rest[:1] == ["-"] else rest               # GitLab's `/-/archive/...`
+    stems = [_PACKED.sub("", part) for part in rest]
+    if not rest or rest[0] == "releases":
+        by_path = ""
+    elif rest[1:2] == ["refs"]:
+        by_path = "" if rest[2:3] in (["heads"], ["tags"]) else None
+    elif any(stem.lower() in ("pull", "pulls", "merge_requests", "merge-requests") for stem in stems):
+        by_path = None
+    else:
+        by_path = next((stem for stem in stems if _HEX.fullmatch(stem)), "")
+    # both are asked of every source, whatever type it says it is: neither may be got round by the other
+    if by_keys is None or by_path is None or (by_keys and by_path and by_keys.lower() != by_path.lower()):
+        return None
+    return by_keys or by_path
+
+
+def _commit_is_the_projects(db: DB, http: Http, url: str, commit: str) -> bool:
+    """Whether the app's forge says `commit` is on the project's own branches: GitHub, that it
+    is on the default branch or is its tip (`compare/HEAD...<commit>` is `behind` or
+    `identical`); GitLab, that a branch or a tag holds it. False where it says otherwise, where
+    the commit isn't given whole (a forge reads a short one its own way), and for a forge this
+    doesn't know how to ask. An outage is the caller's (SourceError): the question stays open."""
+    from urllib.parse import quote
+    from .forges import KNOWN
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit, re.I):
+        return False
+    app = urls.parse(url)
+    kind = ((db.one("SELECT forge FROM sources WHERE url=?", (url,)) or {}).get("forge") or KNOWN.get(app.host) or "")
+    try:
+        if kind in ("github", "ghe"):
+            api = "https://api.github.com" if app.host == "github.com" else f"https://{app.host}/api/v3"
+            d = http.json(f"{api}/repos/{app.path}/compare/HEAD...{commit}?per_page=1&page=2", token_host=app.host,
+                          accept="application/vnd.github+json")      # a page after the first: no list of files with it
+            return isinstance(d, dict) and d.get("status") in ("behind", "identical")
+        if kind == "gitlab":
+            d = http.json(f"https://{app.host}/api/v4/projects/{quote(app.path, safe='')}/repository/commits/{commit}/refs"
+                          "?type=all&per_page=1", token_host=app.host)
+            return isinstance(d, list) and bool(d)
+    except NotFound:
+        pass
+    return False
 
 
 def _yaml_scan(line: str) -> tuple[str | None, str]:
@@ -438,7 +511,7 @@ def _read_manifest(text: str):
 
 def parse_manifest(text: str) -> list[dict]:
     """The sources of the app's own module in a flatpak-builder manifest (YAML or JSON), as
-    [{"type", "url", "tag", "commit"}]: the app's own module is the last one, which flatpak-builder
+    [{"type", "url", "tag", "commit", "branch"}]: the app's own module is the last one, which flatpak-builder
     builds last, on top of the others. Nothing else in the file is a source of the app: not a
     module before it or inside it (a dependency), not `x-checker-data` (where an update checker
     looks), not a comment (R16.1.4; CR1.6-14, as the owner decided it). The file was read with
@@ -453,7 +526,7 @@ def parse_manifest(text: str) -> list[dict]:
     for src in sources if isinstance(sources, list) else []:
         if isinstance(src, dict) and isinstance(src.get("url"), str) and src["url"].strip():
             out.append({"type": str(src.get("type") or ""), "url": src["url"].strip(),
-                        "tag": str(src.get("tag") or ""), "commit": str(src.get("commit") or "")})
+                        **{key: str(src.get(key) or "").strip() for key in ("tag", "commit", "branch")}})
     return out
 
 
@@ -526,7 +599,17 @@ def check_flatpak(db: DB, http: Http, url: str, app_id: str, remote_commit: str 
             except NotFound:
                 text = ""                                     # no manifest: nothing to judge
             srcs = parse_manifest(text)
-            hit, others, doubt = _judge(url, [s["url"] for s in srcs])
+            # A source of the app's own project counts by what it names to build: one of the
+            # project's own branches or tags, a release's file, or a commit the forge says is on
+            # its branches. It counted by its address alone, and a forge serves under a project's
+            # address what was never the project's: a pull request's commit to a git source
+            # pinned to it, or to its ref, and a fork's commit as an archive (pr-review of #779,
+            # P1-6 and C1-2). The forge is asked here, once for each build, as the manifest is.
+            def counts(i: int, rest: list[str]) -> bool:
+                named = _names(srcs[i], rest)
+                return named == "" or (named is not None and _commit_is_the_projects(db, http, url, named))
+
+            hit, others, doubt = _judge(url, [s["url"] for s in srcs], counts)
             others = [p for p in others if not p.startswith("https://github.com/flathub/")]
             # A newly read manifest is judged from nothing. What the build before it gave was kept
             # wherever this one didn't say otherwise: a manifest with no source to judge left
@@ -535,8 +618,8 @@ def check_flatpak(db: DB, http: Http, url: str, app_id: str, remote_commit: str 
             c["state"], c["detail"], c["tag"], c["built_from"] = UNCHECKED, "", "", ""
             if hit is not None:
                 c["state"] = MATCHES
-                c["tag"] = srcs[hit].get("tag") or ""
-                c["built_from"] = srcs[hit].get("tag") or (srcs[hit].get("commit") or "")[:10]
+                c["tag"] = "" if srcs[hit].get("branch") else srcs[hit].get("tag") or ""        # a branch is built before a tag
+                c["built_from"] = c["tag"] or (srcs[hit].get("commit") or "")[:10]
             elif others:
                 c["state"], c["detail"] = MISMATCH, f"its build comes from {others[-1].split('://', 1)[1]}"
             elif doubt:

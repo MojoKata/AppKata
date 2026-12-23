@@ -617,12 +617,13 @@ def _manifest_of(app_id: str, *modules) -> str:
     return "\n".join(out) + "\n"
 
 
-def _flathub(app_id: str, manifest: str, verified, asked=None):
+def _flathub(app_id: str, manifest: str, verified, asked=None, also=None):
     """Flathub and its GitHub repository for one app: the verified flag (None: no such app there)
-    and the manifest."""
+    and the manifest. `also`: what else answers, a forge's API."""
     flag = (404, "", {}) if verified is None else (200, json.dumps({"verified": verified}), {})
     return fake_http({f"https://flathub.org/api/v2/verification/{app_id}/status": flag,
-                      f"https://raw.githubusercontent.com/flathub/{app_id}/HEAD/{app_id}.yml": manifest}, [] if asked is None else asked)
+                      f"https://raw.githubusercontent.com/flathub/{app_id}/HEAD/{app_id}.yml": manifest, **(also or {})},
+                     [] if asked is None else asked)
 
 
 GEDIT = "https://gitlab.gnome.org/GNOME/gedit"
@@ -705,6 +706,11 @@ def test_a_flatpak_that_loses_what_came_before_its_manifest_is_judged_by_its_man
 
 
 VICTIM, FORK = "https://github.com/victim/app", "https://github.com/someone/fork"
+ON_ITS_BRANCH, A_PULL_REQUESTS = "0123456789abcdef0123456789abcdef01234567", "86b8c80beb0123456789abcdef0123456789abcd"
+COMPARE = "https://api.github.com/repos/victim/app/compare/HEAD..."
+# GitHub on the victim's commits: one on its default branch, and the head of a pull request it never took
+VICTIMS_COMMITS = {COMPARE + ON_ITS_BRANCH: '{"status": "behind", "ahead_by": 0, "behind_by": 7}',
+                   COMPARE + A_PULL_REQUESTS: '{"status": "diverged", "ahead_by": 1, "behind_by": 7}'}
 YAML_HEAD = "app-id: org.evil.App\nruntime: org.freedesktop.Platform\nmodules:\n"
 ITS_SOURCE = f"  - name: app\n    sources:\n      - type: git\n        url: {FORK}.git\n        tag: v2\n"
 AN_UNUSED_MODULE = f"  - name: unused\n    sources:\n      - type: git\n        url: {VICTIM}\n"
@@ -748,7 +754,7 @@ ITS_OWN = {
     "YAML, by a tag": (YAML_HEAD + f"  - name: dep\n    sources:\n      - type: git\n        url: {FORK}\n" + ITS_SOURCE.replace(FORK, VICTIM), "v2"),
     "YAML, by a commit, its keys quoted and its list at the key's own depth":
         (f"app-id: org.evil.App\nmodules:\n- name: app\n  \"sources\":\n  - \"type\": git\n    'url': \"{VICTIM}\"   # the app\n"
-         "    commit: 0123456789abcdef0123\n  - cargo-sources.json\n", "0123456789"),
+         f"    commit: {ON_ITS_BRANCH}\n  - cargo-sources.json\n", "0123456789"),
     "YAML, by a release's file": (YAML_HEAD + ITS_SOURCE.replace(f"{FORK}.git", f"{VICTIM}/releases/download/v2/app.tar.gz")
                                   .replace("type: git", "type: archive").replace("        tag: v2\n", ""), ""),
     "YAML, by a tag, its address a quoted scalar that runs over lines":
@@ -803,7 +809,7 @@ def test_a_flatpaks_manifest_matches_only_by_a_source_of_the_apps_own_module(db,
     import reqdocs
     app_id = "org.evil.App"
     manifest = NAMED_ELSEWHERE.get(case) or NOTHING_TO_JUDGE.get(case) or (ITS_OWN[case][0] if case in ITS_OWN else "")
-    c = channels.check_flatpak(db, _flathub(app_id, manifest, False), VICTIM, app_id, "c1")
+    c = channels.check_flatpak(db, _flathub(app_id, manifest, False, also=VICTIMS_COMMITS), VICTIM, app_id, "c1")
     got = (c["state"], c["detail"], c["tag"], c["built_from"])
     if case in NAMED_ELSEWHERE:
         assert got == ("mismatch", "its build comes from github.com/someone/fork", "", "")
@@ -926,6 +932,127 @@ def test_the_apps_own_host_is_the_one_that_is_reached_too(db):
     assert check(("git", "https://code.example.org:8443/other/thing.git", "v2"), "c2") == ("mismatch", "its build comes from code.example.org:8443/other/thing")
     assert check(("git", "https://code.example.org/other/thing.git", "v2"), "c3") == ("unchecked", NOT_PLACED)
     assert check(("git", "https://mirror.code.example.org:8443/other/thing.git", "v2"), "c4") == ("unchecked", NOT_PLACED)
+
+
+def _its(kind: str, address: str = VICTIM + ".git", **keys) -> str:
+    """A manifest whose app's own module has the one source, of the victim's own address."""
+    return json.dumps({"modules": [{"name": "app", "sources": [{"type": kind, "url": address, **keys}]}]})
+
+
+# a source of the project's own address, by what it names to build: the check's state, its "Built
+# by Flathub from", and whether GitHub was asked about a commit
+WHAT_A_SOURCE_NAMES = {
+    # the project's own, and nothing to ask
+    "git, a tag": (_its("git", tag="v2"), "matches", "v2", False),
+    "git, a tag and its commit, which flatpak-builder holds the tag to": (_its("git", tag="v2", commit=A_PULL_REQUESTS), "matches", "v2", False),
+    "git, a branch": (_its("git", branch="main"), "matches", "", False),
+    "git, a branch written whole, with a slash in its name": (_its("git", branch="refs/heads/release/2.x"), "matches", "", False),
+    "git, a tag written under tags/": (_its("git", tag="tags/release/2.0"), "matches", "tags/release/2.0", False),
+    "git, a branch and a tag: the branch is what is built": (_its("git", branch="main", tag="v2"), "matches", "", False),
+    "git, nothing named: the default branch": (_its("git"), "matches", "", False),
+    "an archive of a tag": (_its("archive", VICTIM + "/archive/refs/tags/v2.tar.gz"), "matches", "", False),
+    "an archive of a tag, by its name alone": (_its("archive", VICTIM + "/archive/v2.tar.gz"), "matches", "", False),
+    "an archive of a branch with a slash in its name": (_its("archive", VICTIM + "/archive/refs/heads/release/2.x.zip"), "matches", "", False),
+    "a release's file": (_its("archive", VICTIM + "/releases/download/2024/app-0123abc.tar.gz"), "matches", "", False),
+    # a commit: the forge is asked whose it is
+    "git, a commit on the project's default branch": (_its("git", commit=ON_ITS_BRANCH), "matches", ON_ITS_BRANCH[:10], True),
+    "git, a pull request's commit, as the finding has it": (_its("git", commit=A_PULL_REQUESTS), "unchecked", "", True),
+    "git, a tag that is all hex digits, with a pull request's commit": (_its("git", tag="2024", commit=A_PULL_REQUESTS), "unchecked", "", True),
+    "git, a commit GitHub doesn't know": (_its("git", commit="f" * 40), "unchecked", "", True),
+    "an archive of a commit on the project's default branch": (_its("archive", f"{VICTIM}/archive/{ON_ITS_BRANCH}.tar.gz"), "matches", "", True),
+    "an archive of a fork's commit, as the finding has it": (_its("archive", f"{VICTIM}/archive/{A_PULL_REQUESTS}.tar.gz"), "unchecked", "", True),
+    "an archive of a fork's commit, from GitHub's host for archives":
+        (_its("archive", f"https://codeload.github.com/victim/app/tar.gz/{A_PULL_REQUESTS}"), "unchecked", "", True),
+    "a file at a fork's commit, in a folder named like a branch's ref":
+        (_its("file", f"{VICTIM}/raw/{A_PULL_REQUESTS}/refs/heads/app.tar.gz"), "unchecked", "", True),
+    "an archive of a fork's commit that says it is a git source of a tag":
+        (_its("archive", f"{VICTIM}/archive/{A_PULL_REQUESTS}.tar.gz", tag="v2"), "unchecked", "", True),
+    # a commit not given whole, which a forge reads its own way: nothing to ask
+    "git, a commit's first digits": (_its("git", commit=A_PULL_REQUESTS[:20]), "unchecked", "", False),
+    "git, a tag that is the first digits of a pull request's commit": (_its("git", tag=A_PULL_REQUESTS[:10]), "unchecked", "", False),
+    "an archive of a commit's first digits": (_its("archive", f"{VICTIM}/archive/{A_PULL_REQUESTS[:7]}.tar.gz"), "unchecked", "", False),
+    # another ref: a pull request's
+    "git, a pull request's ref as its branch, as the finding has it": (_its("git", branch="refs/pull/15416/head"), "unchecked", "", False),
+    "git, a pull request's ref as its branch, before a tag": (_its("git", branch="refs/pull/15416/head", tag="v2"), "unchecked", "", False),
+    "git, a pull request's ref as its tag, without refs/": (_its("git", tag="pull/15416/head"), "unchecked", "", False),
+    "git, a merge request's ref": (_its("git", branch="refs/merge-requests/7/head"), "unchecked", "", False),
+    "git, a name with a slash that says no more": (_its("git", branch="keep-around/" + A_PULL_REQUESTS), "unchecked", "", False),
+    "an archive of a pull request's ref": (_its("archive", VICTIM + "/archive/refs/pull/15416/head.tar.gz"), "unchecked", "", False),
+    "an archive of a pull request's ref, without refs/": (_its("archive", VICTIM + "/archive/pull/15416/head.tar.gz"), "unchecked", "", False),
+    "a pull request as a patch": (_its("file", VICTIM + "/pull/15416.patch"), "unchecked", "", False),
+}
+
+
+@pytest.mark.parametrize("case", list(WHAT_A_SOURCE_NAMES))
+def test_a_source_of_the_apps_own_project_counts_by_what_it_names_to_build(db, case):
+    """R16.1.4 (pr-review of #779, P1-6 and C1-2): a source matched by its address alone. A
+    forge serves under a project's address what was never the project's. GitHub gives any commit
+    of a project's forks as `archive/<commit>`, and lists every pull request's head among the
+    refs, where flatpak-builder finds a git source's `commit`, or its `branch` or `tag` when that
+    is `refs/pull/<n>/head`. Each was "Matches the project", the git one with "Built by Flathub
+    from" the pull request's commit. The same at the merge base. How it slipped past: the tests'
+    sources of the project all named a tag or a release's file, but for one commit that nothing
+    was asked about."""
+    import reqdocs
+    app_id, asked = "org.evil.App", []
+    manifest, state, built_from, asks = WHAT_A_SOURCE_NAMES[case]
+    for sync in range(2):                                     # the second: the same build, and nothing is asked again
+        asked.clear()
+        c = channels.check_flatpak(db, _flathub(app_id, manifest, False, asked, VICTIMS_COMMITS), VICTIM, app_id, "c1")
+        assert (c["state"], c["detail"], c["built_from"]) == (state, "", built_from), sync
+        assert [u.split("?")[0] for u, _ in asked if u.startswith(COMPARE)] == ([asked[-1][0].split("?")[0]] if asks and sync == 0 else []), sync
+    said = " ".join(reqdocs.item("R16.1.4").split())
+    assert "counts by what it names to build" in said and "a pull request's ref (`refs/pull/7/head`)" in said
+    assert "the forge says it is on the project's default branch (GitHub) or on one of its branches or tags (GitLab)" in said
+
+
+def test_whose_a_commit_is_is_asked_of_the_apps_own_forge_and_an_outage_leaves_it_for_the_next_sync(db, no_waiting):
+    """R16.1.4, R16.1.5: GitLab says which branches and tags hold a commit; a forge AppKata can't
+    ask leaves the link Unchecked; and a forge that couldn't be reached leaves the whole question,
+    the manifest with it, for the next sync, as an outage of the manifest's host does."""
+    app_id, asked = "org.gnome.gedit", []
+    refs_at = "https://gitlab.gnome.org/api/v4/projects/GNOME%2Fgedit/repository/commits/"
+    manifest = json.dumps({"modules": [{"name": "gedit", "sources": [{"type": "git", "url": GEDIT + ".git", "commit": ON_ITS_BRANCH}]}]})
+
+    def check(url, forge, commit, text=manifest):
+        asked.clear()
+        routes = {FLAG_AT: '{"verified": false}', MANIFEST_AT[0]: text, **forge}
+        c = channels.check_flatpak(db, _asks(routes, asked), url, app_id, commit)
+        return c["state"], c["built_from"], c["commit_seen"], [u for u, _ in asked if "/api/" in u and "flathub.org" not in u]
+
+    asks = [refs_at + ON_ITS_BRANCH + "/refs?type=all&per_page=1"]
+    assert check(GEDIT, {refs_at: '[{"type": "branch", "name": "main"}]'}, "c1") == ("matches", ON_ITS_BRANCH[:10], "c1", asks)
+    assert check(GEDIT, {refs_at: "[]"}, "c2") == ("unchecked", "", "c2", asks)              # no branch or tag of the project holds it
+    assert check(GEDIT, {}, "c3") == ("unchecked", "", "c3", asks)                           # GitLab doesn't know the commit
+    assert check(GEDIT, {refs_at: (503, "", {})}, "c4")[:3] == ("unchecked", "", "c3")       # an outage: nothing is kept of this build
+    assert check(GEDIT, {refs_at: (429, "", {"Retry-After": "600"})}, "c4")[:3] == ("unchecked", "", "c3")
+    assert check(GEDIT, {refs_at: '[{"type": "tag", "name": "46.2"}]'}, "c4") == ("matches", ON_ITS_BRANCH[:10], "c4", asks)
+    # a forge of the app's own, of a type its Source names: asked in that type's way
+    own = "https://code.example.org/owner/app"
+    mine = manifest.replace(GEDIT, own)
+    assert check(own, {}, "c1", mine) == ("unchecked", "", "c1", [])                         # nothing says which forge it is: not asked
+    db.x("INSERT INTO sources(url, forge) VALUES(?,?)", (own, "ghe"))
+    compare = f"https://code.example.org/api/v3/repos/owner/app/compare/HEAD...{ON_ITS_BRANCH}"
+    assert check(own, {compare: '{"status": "identical"}'}, "c2", mine) == ("matches", ON_ITS_BRANCH[:10], "c2", [compare + "?per_page=1&page=2"])
+    assert check(own, {compare: '{"status": "ahead"}'}, "c3", mine) == ("unchecked", "", "c3", [compare + "?per_page=1&page=2"])
+
+
+def test_a_commit_nobody_vouched_for_leaves_what_the_id_says(db):
+    """R16.1.4: a source that doesn't count leaves the link Unchecked, and an Unchecked Flatpak
+    under the ID the project's own metainfo names still matches by it, as the owner decided it
+    (CR1.6-7); it shows no "Built by" line. Another project named beside it is still the warning."""
+    app_id = "org.victim.App"
+    by_a_pull_request = {"type": "git", "url": VICTIM + ".git", "commit": A_PULL_REQUESTS}
+
+    def check(sources, metainfo_id, commit):
+        manifest = json.dumps({"modules": [{"name": "app", "sources": sources}]})
+        c = channels.check_flatpak(db, _flathub(app_id, manifest, False, also=VICTIMS_COMMITS), VICTIM, app_id, commit, metainfo_id)
+        return c["state"], c["detail"], c["built_from"]
+
+    assert check([by_a_pull_request], app_id, "c1") == ("matches", BY_ITS_ID, "")
+    assert check([by_a_pull_request], "", "c2") == ("unchecked", "", "")
+    assert check([by_a_pull_request, {"type": "git", "url": FORK, "tag": "v2"}], app_id, "c3") == ("mismatch", FROM_A_FORK, "")
+    assert check([by_a_pull_request, {"type": "git", "url": VICTIM, "tag": "v2"}], "", "c4") == ("matches", "", "v2")    # the first that counts
 
 
 # CR1.6-14's follow-up: the reader refused KeePassXC's own manifest on Flathub, so its link was
