@@ -87,6 +87,64 @@ def test_choose_native_and_filters():
     assert assets.choose(mac, "macos", "arm64").asset.name == "App-1.0-universal.dmg"
 
 
+# ---------------------------------------------------------------- a release with every platform's files (R4.2, R15.3; CR1 #301)
+# How it slipped past: every test of a choice gave it one platform's files, or files that say their
+# platform by their extension (.exe, .dmg). None chose for Windows from a release with a macOS
+# file beside the Windows one, so none saw `win` found inside darwin. The class: a platform's word
+# read inside another word. The first two tests hold each word to being a word of the name, the
+# third each platform to its own file of a release that carries all three, as releases name them.
+OS_NAMES = [(o, w) for o, words in (("linux", ("linux", "Linux")),
+                                    ("windows", ("win", "Win", "WIN", "windows", "Windows", "win32", "Win64", "winx64")),
+                                    ("macos", ("mac", "Mac", "macos", "macOS", "MacOSX", "darwin", "Darwin", "osx", "OSX"))) for w in words]
+
+
+def _platforms(name):
+    return {o for o, rx in assets.OS_WORDS.items() if rx.search(name)}
+
+
+@pytest.mark.parametrize("os_name,word", OS_NAMES)
+def test_a_platforms_word_names_it_wherever_it_is_a_word_of_the_file_name(os_name, word):
+    names = [f"tool-{word}-x64.tar.gz", f"tool_{word}_amd64.tar.gz", f"tool.{word}.tar.gz", f"{word}-tool.tar.gz", f"tool-1.0-{word}.zip"]
+    if word[0].isupper():
+        names += [f"Tool{word}.tar.gz", f"tool{word}X64.zip"]         # a capital after a small letter starts a word
+    assert {n: _platforms(n) for n in names} == {n: {os_name} for n in names}
+
+
+@pytest.mark.parametrize("name,names_only", [
+    ("tool_darwin_amd64.zip", {"macos"}), ("tool-Darwin-x64.tar.gz", {"macos"}), ("DARWIN.zip", {"macos"}),       # `win` in darwin
+    ("twin-1.0.zip", set()), ("Twinkle-1.0-x64.zip", set()), ("rewind-1.0.zip", set()), ("winetricks-1.0.tar.gz", set()),
+    ("wine-9.0-x86_64.tar.gz", set()), ("WINE-9.0.zip", set()),
+    ("emacs-29.4-x86_64.tar.gz", set()), ("machine-1.0.zip", set()), ("Machine-1.0-x64.zip", set()), ("MACHINE.zip", set()),
+    ("macro-recorder-2.0.zip", set()), ("stomach-1.0.zip", set()),
+    ("emacs-29.4-win64.zip", {"windows"}), ("macro-1.0-linux.tar.gz", {"linux"})])
+def test_a_platforms_word_inside_another_word_names_no_platform(name, names_only):
+    assert _platforms(name) == names_only
+
+
+@pytest.mark.parametrize("linux,windows,macos", [
+    ("tool_linux_amd64.tar.gz", "tool_windows_amd64.zip", "tool_darwin_amd64.zip"),             # the finding's two
+    ("tool-linux-x64.tar.gz", "tool-windows-x64-setup.exe", "tool-darwin-x64.zip"),
+    ("tool_1.0_Linux_x86_64.tar.gz", "tool_1.0_Windows_x86_64.zip", "tool_1.0_Darwin_x86_64.zip"),
+    ("tool-1.0-linux-amd64.tar.gz", "tool-1.0-win64.zip", "tool-1.0-macos-amd64.zip"),
+    ("tool-linux.tar.gz", "tool-win.zip", "tool-mac.zip"),
+    ("Tool-x86_64.AppImage", "Tool-Setup.exe", "Tool.dmg"),
+    ("ToolLinux-x64.tar.gz", "ToolWin-x64.zip", "ToolMac-x64.zip")])
+def test_each_platform_gets_its_own_file_of_a_release_that_has_all_three(linux, windows, macos):
+    for rel in (A(linux, windows, macos), A(macos, windows, linux)):            # whatever the release's order
+        assert assets.choose(rel, "linux", "x86_64", "debian").asset.name == linux
+        assert assets.choose(rel, "windows", "x86_64").asset.name == windows
+        assert assets.choose(rel, "macos", "x86_64").asset.name == macos
+        assert [c.asset.name for c in assets.candidates(rel, "windows", "x86_64")] == [windows]
+
+
+@pytest.mark.parametrize("name", ["emacs-29.4-x86_64.tar.gz", "machine-1.0-amd64.tar.gz", "macro-recorder-2.0-x64.tar.gz"])
+def test_a_file_with_mac_inside_a_word_of_its_name_is_still_chosen(name):
+    assert assets.choose(A(name), "linux", "x86_64").asset.name == name
+    zipped = name.replace(".tar.gz", ".zip")
+    assert assets.choose(A(zipped), "windows", "x86_64").asset.name == zipped
+    assert assets.choose(A(zipped, name.replace("-x", "-macos-x").replace("-amd", "-macos-amd")), "windows", "x86_64").asset.name == zipped
+
+
 # ---------------------------------------------------------------- download filters run on RE2 (R2.6.4, R10.3.1; CR1 #249)
 # How it slipped past: every test of a filter asked what it matches, none what it costs, and a
 # Trust's filter was checked as a setting (does it compile?) where it is a program from outside

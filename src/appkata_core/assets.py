@@ -16,10 +16,17 @@ OTHER_ARCH = r"\b(i[3-6]86|x86(?![_-]?64)|win32|armhf|armv7l?|armel|ppc64le|s390
 SKIP = re.compile(r"(\.(sha\d+|sha256sum|md5|asc|sig|minisig|sbom|spdx|json|txt|blockmap|yml|yaml|zsync|sym|pdb|dsym)$)|"
                   r"(^sha\d+sums?|checksums?|^source|[-_.](src|sources?)[-_.]|debug|dbgsym|symbols)", re.I)
 UNIVERSAL = re.compile(r"universal|all[-_.]?arch|noarch", re.I)
+# A word of a file's name starts with no letter before it and ends with none after, and a capital
+# after a small letter starts one too ("ToolWin64", "macOS"). `win` and `mac` are in other words:
+# read anywhere, `win` was found in darwin, so on Windows a release's macOS file was a Windows file,
+# and chosen before the Windows file beside it; and `mac` in emacs, machine and macro, whose Linux
+# and Windows files were passed over as macOS ones (CR1 #301).
+_START = r"(?:(?<![a-z])|(?-i:(?<=[a-z])(?=[A-Z])))"
+_END = r"(?:(?![a-z])|(?-i:(?<=[a-z])(?=[A-Z])))"
 OS_WORDS = {
     "linux": re.compile(r"linux|appimage|\.deb$|\.rpm$|flatpak", re.I),
-    "windows": re.compile(r"win(dows)?|\.exe$|\.msi$|\.msix$", re.I),
-    "macos": re.compile(r"mac|darwin|osx|\.dmg$|\.pkg$", re.I),
+    "windows": re.compile(rf"{_START}win(?:dows|x)?{_END}|\.exe$|\.msi$|\.msix$", re.I),      # winx64, as win64
+    "macos": re.compile(rf"{_START}mac(?:osx?)?{_END}|darwin|osx|\.dmg$|\.pkg$", re.I),
 }
 OTHER_OS = re.compile(r"android|\.apk$|\.aab$|\bios\b|\.ipa$|freebsd|openbsd|netbsd|haiku", re.I)
 
