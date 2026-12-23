@@ -14,28 +14,16 @@ from appkata_core.db import DB
 log = logging.getLogger("appkata.channels")
 
 
-# ---------------------------------------------------------------- DEV ONLY: demo channel facts
-# This computer may have no flatpak, apt or AppStream catalog, yet the screenshot tour and the demo
-# data need channel cards and Explore results. With APPKATA_DEMO_CHANNELS set (to a JSON file, or to
-# 1 for <data folder>/demo-channels.json, written by scripts/demo_data.py), the facts below come from
-# that file instead of this computer. Never set in normal use.
-def demo(data_dir: str) -> dict | None:
-    v = os.environ.get("APPKATA_DEMO_CHANNELS", "")
-    if not v:
-        return None
-    path = os.path.join(data_dir, "demo-channels.json") if v == "1" else v
-    try:
-        with open(path, encoding="utf-8") as f:
-            d = json.load(f)
-        log.warning("DEV: channel facts come from %s (APPKATA_DEMO_CHANNELS)", path)
-        return d
-    except (OSError, ValueError):
-        log.exception("DEV: couldn't read %s", path)
-        return None
-
-
+# ---------------------------------------------------------------- the screenshot tour's channel facts
+# The machine that takes the screenshots may have no flatpak, apt or AppStream catalog, yet the tour's
+# channel screens need channel cards and Explore results. The tour alone gets made-up facts for them,
+# from <data folder>/demo-channels.json (written by scripts/demo_data.py): its backend puts them in
+# `Channels.fake` (Backend.demoChannels), and a test does the same. Nothing in a normal run does. An
+# environment variable, APPKATA_DEMO_CHANNELS, once turned them on in any run: the install dialog then
+# showed links, link checks and a Recommended card nobody had made, on cards whose Install was real
+# (CR1.6-19, the owner's decision).
 def load_demo_file(data_dir: str) -> dict | None:
-    """DEV ONLY: the tour turns the demo facts on for its channel screens (backend.demoChannels)."""
+    """The tour's made-up channel facts, for Backend.demoChannels and for tests."""
     try:
         with open(os.path.join(data_dir, "demo-channels.json"), encoding="utf-8") as f:
             return json.load(f)
@@ -44,12 +32,12 @@ def load_demo_file(data_dir: str) -> dict | None:
 
 
 class Channels:
-    """What the screens need about channels on this computer (or from the demo file)."""
+    """What the screens need about channels on this computer (in the tour, from its made-up facts)."""
 
     def __init__(self, db: DB, data_dir: str):
         self.db = db
         self.data_dir = data_dir
-        self.fake = demo(data_dir)
+        self.fake: dict | None = None        # the tour's made-up facts: never set by a normal run
 
     @property
     def enabled(self) -> bool:

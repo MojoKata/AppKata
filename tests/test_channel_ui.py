@@ -116,27 +116,113 @@ def test_same_digest_and_source_settings():
     assert _clean_source_settings({"flatpak": " flathub  org.x.Y ", "package": ""}) == {"flatpak": "flathub org.x.Y"}
 
 
+APPIMAGE = {"kind": "appimage", "category": "portable", "label": "AppImage"}
+
+
+# ---------------------------------------------------------------- the tour's made-up channel facts (CR1.6-19)
+MADE_UP = {"manager": "apt", "distro": "Ubuntu",
+           "links": {KEEPASSXC: {"flatpak": {"value": "org.keepassxc.KeePassXC"}, "package": {"value": "keepassxc", "manager": "apt"},
+                                 "channel": ["package", "Mara"]}},
+           "facts": {KEEPASSXC: {"package": {"version": "2.7.6+dfsg.1-1build1"}}}}
+
+
 def test_demo_channels_recommend(db, tmp_path):
-    from appkata.channelui import Channels
-    (tmp_path / "demo-channels.json").write_text(json.dumps({
-        "manager": "apt", "distro": "Ubuntu",
-        "links": {KEEPASSXC: {"flatpak": {"value": "org.keepassxc.KeePassXC"}, "package": {"value": "keepassxc", "manager": "apt"},
-                              "channel": ["package", "Mara"]}},
-        "facts": {KEEPASSXC: {"package": {"version": "2.7.6+dfsg.1-1build1"}}}}))
-    os.environ["APPKATA_DEMO_CHANNELS"] = "1"
-    try:
-        ch = Channels(db, str(tmp_path))
-    finally:
-        del os.environ["APPKATA_DEMO_CHANNELS"]
+    # the made-up facts are put in as the tour's backend puts them in (Backend.demoChannels)
+    from appkata.channelui import Channels, load_demo_file
+    (tmp_path / "demo-channels.json").write_text(json.dumps(MADE_UP))
+    ch = Channels(db, str(tmp_path))
+    ch.fake = load_demo_file(ch.data_dir)
     cards = ch.cards(KEEPASSXC, [{"kind": "appimage", "category": "portable", "label": "AppImage"}], RELEASES)
     assert [c["channel"] for c in cards] == ["package", "release", "flatpak"]
     assert cards[0]["recommended"] and cards[0]["recommendedBy"] == "Mara" and cards[0]["behind"] == 3
     assert cards[0]["label"] == "Ubuntu package"
 
 
+def _this_computer_has_channels_and_no_link(monkeypatch):
+    monkeypatch.setattr(channels, "enabled", lambda: True)
+    monkeypatch.setattr(channels, "manager", lambda: "apt")
+    monkeypatch.setattr(channels, "distro_name", lambda: "Ubuntu")
+    monkeypatch.setattr(appstream, "load_cached", lambda root="/": None)
+    monkeypatch.setattr(flatpak, "available", lambda: False)
+
+
+@pytest.mark.parametrize("switch", ["1", "the file", None], ids=["the switch set to 1", "the switch set to the file", "the file alone"])
+def test_a_normal_channels_shows_no_made_up_facts_whatever_the_environment_or_the_data_folder_holds(db, tmp_path, monkeypatch, switch):
+    # CR1.6-19, the owner's decision: "Only the tour can load the demo channel facts; the
+    # environment switch APPKATA_DEMO_CHANNELS goes ... and a normal run can't show them." With the
+    # switch set, the install dialog's links, link checks, verified flag and Recommended card came
+    # from a JSON file, on cards whose Install installs that Flatpak or package for real.
+    # How it slipped past: the one test of the switch was a test that it works.
+    import re
+    from appkata.channelui import Channels
+    file = tmp_path / "demo-channels.json"
+    file.write_text(json.dumps(MADE_UP))
+    if switch:
+        monkeypatch.setenv("APPKATA_DEMO_CHANNELS", "1" if switch == "1" else str(file))
+    _this_computer_has_channels_and_no_link(monkeypatch)
+    ch = Channels(db, str(tmp_path))
+    assert ch.fake is None
+    assert ch.links(KEEPASSXC) == {} and ch.summary(KEEPASSXC) == [] and ch.checks(KEEPASSXC, {}) == {}
+    assert ch.cards(KEEPASSXC, [APPIMAGE], RELEASES) == [{"channel": "release", **APPIMAGE}]
+    # and in the code that is shipped: nothing reads the switch, and the made-up facts are put in at
+    # one place, the tour's slot
+    src = os.path.join(HERE, "..", "src")
+    puts, reads = [], []
+    for folder, _, names in os.walk(src):
+        for n in names:
+            if n.endswith((".py", ".qml")):
+                where = os.path.relpath(os.path.join(folder, n), src).replace(os.sep, "/")
+                for line in open(os.path.join(folder, n), encoding="utf-8"):
+                    code = line.split("#")[0] if n.endswith(".py") else line.split("//")[0]
+                    reads += [where] * ("APPKATA_DEMO_CHANNELS" in code)
+                    puts += [where] * bool(re.search(r"\.fake(?:\s*:[^=\n]*)?\s*=(?!=)", code)) + [where] * ("load_demo_file(" in code)
+    assert reads == []
+    # Channels starts with none and load_demo_file is defined, in channelui.py; the slot calls it and sets them
+    assert sorted(puts) == ["appkata/backend.py"] * 2 + ["appkata/channelui.py"] * 2, puts
+
+
+def _backend(tmp_path, monkeypatch, tour):
+    """A real Backend on a database of its own, as app.py makes one: for the tour (`--tour`), or not."""
+    pytest.importorskip("PySide6")
+    import threading
+    from appkata_core import foreign, sandbox
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    for v in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):
+        monkeypatch.delenv(v, raising=False)
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    monkeypatch.setattr(sandbox, "have_tools", lambda: False)
+    monkeypatch.setattr(foreign, "scan", lambda db: None)
+    from appkata.backend import Backend
+    monkeypatch.setattr(Backend, "_heal_launchers_at_startup", lambda self: None)      # this machine's launchers aren't the test's
+    before = set(threading.enumerate())
+    b = Backend(db_path=str(tmp_path / "appkata.db"), heal=not tour)                 # app.py: Backend(heal=not a.tour)
+    b._timer.stop()
+    for t in set(threading.enumerate()) - before:
+        t.join(timeout=10)
+    return b
+
+
+@pytest.mark.parametrize("tour", [False, True], ids=["a normal run", "the tour"])
+def test_only_the_tours_backend_takes_the_made_up_channel_facts(db, tmp_path, monkeypatch, tour):
+    # CR1.6-19: the second switch was the tour's own slot, backend.demoChannels, which any backend
+    # obeyed where its data folder held a demo-channels.json. It does nothing outside the tour.
+    (tmp_path / "demo-channels.json").write_text(json.dumps(MADE_UP))
+    monkeypatch.delenv("APPKATA_DEMO_CHANNELS", raising=False)
+    _this_computer_has_channels_and_no_link(monkeypatch)
+    be = _backend(tmp_path, monkeypatch, tour)
+    assert be.ch.fake is None and be.ch.data_dir == str(tmp_path)
+    be.demoChannels(True)
+    assert (be.ch.fake == MADE_UP) is tour and (be.ch.fake is None) is not tour
+    assert [c["channel"] for c in be.ch.cards(KEEPASSXC, [APPIMAGE], RELEASES)] == (["package", "release", "flatpak"] if tour else ["release"])
+    be.demoChannels(False)
+    assert be.ch.fake is None
+
+
 # ---------------------------------------------------------------- a remote other than Flathub (R16.3.4; CR1.3-38)
 VENDOR_APP = "org.keepassxc.KeePassXC"
-APPIMAGE = {"kind": "appimage", "category": "portable", "label": "AppImage"}
 
 
 @pytest.fixture

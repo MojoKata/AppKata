@@ -155,7 +155,11 @@ order above decides. When it is the only card, no card is Recommended.
 
 R16.3.3. **When the dialog asks.** As in R4.9.1, when there is more than one card. The answer (the
 channel, or the kind of file) is saved with the app (R4.9.3) and used for updates. Apps with only a
-channel and no release files still open the dialog to show what will happen.
+channel and no release files still open the dialog to show what will happen. A channel is saved
+before its install starts, so it can be saved for an app that isn't installed: the install failed
+or was cancelled, "Add Flathub?" was dismissed, or the app was uninstalled since. **Install** then
+goes through that channel again without asking; where the channel is no longer offered, the
+install is decided as a first one.
 
 R16.3.4. **Installing a Flatpak.** Per user, with no elevation, from the remote its link names
 (R16.1.3), which is Flathub where the link names none:
