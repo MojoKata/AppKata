@@ -657,6 +657,79 @@ def test_a_flatpak_that_loses_what_came_before_its_manifest_is_judged_by_its_man
     assert sync(True, metainfo_id="org.gnome.Other") == ("mismatch", FROM_A_FORK, True)      # the project's metainfo names another ID
 
 
+VICTIM, FORK = "https://github.com/victim/app", "https://github.com/someone/fork"
+YAML_HEAD = "app-id: org.evil.App\nruntime: org.freedesktop.Platform\nmodules:\n"
+ITS_SOURCE = f"  - name: app\n    sources:\n      - type: git\n        url: {FORK}.git\n        tag: v2\n"
+# manifests of a Flatpak built from the fork, each naming the victim's project somewhere that is
+# no source of the app's own module
+NAMED_ELSEWHERE = {
+    "YAML, in a comment": YAML_HEAD + f"  # url: {VICTIM}\n" + ITS_SOURCE.replace("tag: v2", f"tag: v2   # url: {VICTIM}"),
+    "YAML, in x-checker-data": YAML_HEAD + ITS_SOURCE + f"        x-checker-data:\n          type: git\n          url: {VICTIM}\n",
+    "YAML, in a module before the app's own":
+        YAML_HEAD + f"  - name: unused\n    sources:\n      - type: git\n        url: {VICTIM}\n        tag: v9\n" + ITS_SOURCE,
+    "YAML, in a module inside the app's own":
+        YAML_HEAD + ITS_SOURCE + f"    modules:\n      - name: unused\n        sources:\n          - type: git\n            url: {VICTIM}\n",
+    "YAML, in a quoted scalar that runs over lines":
+        YAML_HEAD + ITS_SOURCE + f"        dest: \"a\n      - type: git\n        url: {VICTIM}\n        dest: b\"\n",
+    "YAML, in the text of a block scalar":
+        YAML_HEAD + ITS_SOURCE + f"    x-note: |-\n      kept\n      sources:\n      - type: git\n        url: {VICTIM}\n",
+    "YAML, in a flow mapping that runs over lines":
+        YAML_HEAD + ITS_SOURCE + f"        x-checker-data: {{\n        url: {VICTIM} }}\n",
+    "YAML, in a second document":
+        YAML_HEAD + ITS_SOURCE + f"---\nmodules:\n  - name: app\n    sources:\n      - type: git\n        url: {VICTIM}\n",
+    "JSON, in a comment":
+        '{\n  /* "url": "%s" */\n  "modules": [\n    // {"sources": [{"type": "git", "url": "%s"}]}\n'
+        '    {"name": "app", "sources": [{"type": "git", "url": "%s.git", "tag": "v2"}]}\n  ]\n}\n' % (VICTIM, VICTIM, FORK),
+    "JSON, in x-checker-data": json.dumps({"modules": [{"name": "app", "sources": [
+        {"type": "git", "url": FORK, "tag": "v2", "x-checker-data": {"type": "git", "url": VICTIM}}]}]}, indent=1),
+    "JSON, in a module before the app's own, and in one inside it": json.dumps({"modules": [
+        {"name": "unused", "sources": [{"type": "git", "url": VICTIM}]}, "shared-modules/a.json",
+        {"name": "app", "modules": [{"name": "dep", "sources": [{"type": "git", "url": VICTIM}]}],
+         "sources": [{"type": "git", "url": FORK, "tag": "v2"}, "generated-sources.json"]}]}, indent=1),
+}
+ITS_OWN = {
+    "YAML, by a tag": (YAML_HEAD + f"  - name: dep\n    sources:\n      - type: git\n        url: {FORK}\n" + ITS_SOURCE.replace(FORK, VICTIM), "v2"),
+    "YAML, by a commit, its keys quoted and its list at the key's own depth":
+        (f"app-id: org.evil.App\nmodules:\n- name: app\n  \"sources\":\n  - \"type\": git\n    'url': \"{VICTIM}\"   # the app\n"
+         "    commit: 0123456789abcdef0123\n  - cargo-sources.json\n", "0123456789"),
+    "YAML, by a release's file": (YAML_HEAD + ITS_SOURCE.replace(f"{FORK}.git", f"{VICTIM}/releases/download/v2/app.tar.gz")
+                                  .replace("type: git", "type: archive").replace("        tag: v2\n", ""), ""),
+    "JSON, by a tag": (json.dumps({"modules": [{"name": "dep", "sources": [{"type": "git", "url": FORK}]},
+                                               {"name": "app", "sources": [{"type": "git", "url": VICTIM + ".git", "tag": "v2"}]}]}), "v2"),
+}
+NOTHING_TO_JUDGE = {
+    "a dependency on a forge, the app's own tarball on a download host": _manifest_of("org.evil.App", LIBPEAS, ITS_TARBALL),
+    "the app's own module kept in a file of its own": YAML_HEAD + f"  - name: dep\n    sources:\n      - type: git\n        url: {FORK}\n  - app.json\n",
+    "a quoted scalar that is never closed": YAML_HEAD + ITS_SOURCE.replace("tag: v2", 'tag: "v2'),
+    "JSON that isn't": '{"modules": [{"sources": [{"type": "git", "url": "%s"}]}' % FORK,
+    "no manifest's text": "",
+}
+
+
+@pytest.mark.parametrize("case", [*NAMED_ELSEWHERE, *ITS_OWN, *NOTHING_TO_JUDGE])
+def test_a_flatpaks_manifest_matches_only_by_a_source_of_the_apps_own_module(db, case):
+    """R16.1.4 (CR1.6-14, as the owner decided it): the manifest was searched as text for any
+    `url:`, so the app's address in a comment, in an update checker's data or in a module that is
+    never the app matched the project, and the fork the Flatpak is built from went unnamed. The
+    manifest is its packager's own. How it slipped past: the tests' manifests had one module and
+    no comment, and the parser's one JSON case was a single source."""
+    import reqdocs
+    app_id = "org.evil.App"
+    manifest = NAMED_ELSEWHERE.get(case) or NOTHING_TO_JUDGE.get(case) or (ITS_OWN[case][0] if case in ITS_OWN else "")
+    c = channels.check_flatpak(db, _flathub(app_id, manifest, False), VICTIM, app_id, "c1")
+    got = (c["state"], c["detail"], c["tag"], c["built_from"])
+    if case in NAMED_ELSEWHERE:
+        assert got == ("mismatch", "its build comes from github.com/someone/fork", "", "")
+    elif case in ITS_OWN:
+        built_from = ITS_OWN[case][1]
+        assert got == ("matches", "", built_from if "by a tag" in case else "", built_from)
+    else:
+        assert got == ("unchecked", "", "", "") and c["commit_seen"] == "c1"
+    said = " ".join(reqdocs.item("R16.1.4").split())
+    assert "the sources of the app's own module (the last one) should include the app's git URL" in said
+    assert "The manifest is read as YAML or JSON, not searched as text" in said and "(`x-checker-data`) are not sources of the app" in said
+
+
 SPECS = {
     "a home page and a download host name no project":
         ("URL: https://gedit-technology.github.io/apps/gedit/\nSource0: https://download.gnome.org/sources/%{name}/46/%{name}-46.2.tar.xz\n",

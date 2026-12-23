@@ -229,18 +229,113 @@ def _judge(url: str, addresses: list[str]) -> tuple[int | None, list[str]]:
     return hit, others
 
 
-def parse_manifest(text: str) -> list[dict]:
-    """The sources in a flatpak-builder manifest (YAML or JSON): [{"type", "url", "tag", "commit"}]."""
-    out, cur = [], None
-    for m in re.finditer(r'(?m)(?:^|[\s{,\-])"?(type|url|tag|commit|branch)"?\s*:\s*"?([^"\s,}\]#]+)', text):
-        k, v = m.group(1), m.group(2).strip()
-        if k == "type" or cur is None or (k == "url" and cur.get("url")):
-            cur = {"type": v if k == "type" else "", "url": "", "tag": "", "commit": ""}
-            out.append(cur)
-            if k == "type":
+def _yaml_line(line: str, quote: str, depth: int) -> tuple[str, str, int]:
+    """One line of YAML without its comment, and whether it ends inside a quoted scalar (`quote`)
+    or a flow collection (`depth`), given how the line before it ended. A quote or a bracket
+    opens one only where a scalar starts; a `#` starts a comment only after a space."""
+    start, lead, i = True, not quote and not depth, 0
+    while i < len(line):
+        ch, after = line[i], line[i + 1:i + 2]
+        if quote:
+            if quote == '"' and ch == "\\":
+                i += 1
+            elif ch == quote and quote == "'" and after == "'":
+                i += 1
+            elif ch == quote:
+                quote, start = "", False
+        elif ch == "#" and (i == 0 or line[i - 1] in " \t"):
+            return line[:i].rstrip(), quote, depth
+        elif ch in " \t":
+            pass
+        elif ch == "-" and lead and after in ("", " "):
+            pass                                              # a list item's dash: its scalar starts after it
+        elif ch in "'\"" and start:
+            quote, lead = ch, False
+        elif ch in "[{" and (start or depth):
+            depth, lead = depth + 1, False
+        elif ch in "]}" and depth:
+            depth, start = depth - 1, False
+        else:
+            start = (ch == ":" and after in ("", " ", "\t")) or (ch == "," and depth > 0)
+            lead = False
+        i += 1
+    return line.rstrip(), quote, depth
+
+
+def _yaml_lines(text: str) -> list[str] | None:
+    """A YAML document's lines as `appstream._yaml_block` reads them: the first document alone,
+    no comments, the text of a block scalar (`|`, `>`) left out, and a quoted scalar or a flow
+    collection that runs over several lines joined into one. None when one is never closed.
+    What is left out or joined is text the build never reads as the manifest's own keys, and a
+    reader that took it line by line would (CR1.6-14)."""
+    out: list[str] = []
+    held, quote, depth, block = None, "", 0, None
+    for raw in text.splitlines():
+        if held is None:
+            if block is not None:
+                if not raw.strip() or len(raw) - len(raw.lstrip(" ")) > block:
+                    continue                                  # the block scalar's own text
+                block = None
+            if raw.rstrip() in ("---", "...") or raw.startswith("--- "):
+                if out:
+                    break                                     # the next document
                 continue
-        cur[k] = v
-    return [s for s in out if s.get("url")]
+        line, quote, depth = _yaml_line(raw, quote, depth)
+        held = line if held is None else f"{held} {line.strip()}"
+        if quote or depth:
+            continue
+        line, held = held, None
+        if not line.strip():
+            continue
+        # a block scalar: `key: |`, `- |`, with its chomping and indentation marks. Its text is every
+        # line after it that is indented deeper than the key, or than the dash of a bare item.
+        m = re.match(r"^((?:\s*-(?=\s))*)(\s*)(?:(\S.*?):\s+)?([|>][0-9+-]{0,2})$", line)
+        if m:
+            block = len(m.group(1)) + len(m.group(2)) if m.group(3) else max(len(m.group(1)) - 1, 0)
+            line = line[:m.start(4)] + '""'
+        out.append(re.sub(r"""^(\s*(?:-\s+)*)(["'])([\w.-]+)\2(?=\s*:(?:\s|$))""", r"\1\3", line))        # "url": is url:
+    return None if held is not None else out
+
+
+def _json(text: str):
+    """A manifest in JSON, with the comments json-glib lets flatpak-builder's have."""
+    bare = re.sub(r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*', lambda m: m.group(0) if m.group(0).startswith('"') else " ", text, flags=re.S)
+    return json.loads(bare)
+
+
+def _read_manifest(text: str):
+    """A flatpak-builder manifest, YAML or JSON, as the build reads it; None when it can't be read."""
+    from . import appstream
+    try:
+        if text.lstrip().startswith(("{", "/*", "//")):
+            return _json(text)
+        lines = _yaml_lines(text)
+        if not lines:
+            return None
+        return appstream._yaml_block(lines, 0, len(lines[0]) - len(lines[0].lstrip(" ")))[0]
+    except (ValueError, RecursionError):
+        return None
+
+
+def parse_manifest(text: str) -> list[dict]:
+    """The sources of the app's own module in a flatpak-builder manifest (YAML or JSON), as
+    [{"type", "url", "tag", "commit"}]: the app's own module is the last one, which flatpak-builder
+    builds last, on top of the others. Nothing else in the file is a source of the app: not a
+    module before it or inside it (a dependency), not `x-checker-data` (where an update checker
+    looks), not a comment (R16.1.4; CR1.6-14, as the owner decided it). The file was read with
+    one pattern over its whole text, and any `url:` anywhere was a source: a Flatpak built from a
+    fork matched the project by a comment that named it, and the fork went unnamed. The manifest
+    is its packager's own, the party the check is about."""
+    data = _read_manifest(text)
+    modules = data.get("modules") if isinstance(data, dict) else None
+    own = modules[-1] if isinstance(modules, list) and modules else None
+    sources = own.get("sources") if isinstance(own, dict) else None
+    out = []
+    for src in sources if isinstance(sources, list) else []:
+        if isinstance(src, dict) and isinstance(src.get("url"), str) and src["url"].strip():
+            out.append({"type": str(src.get("type") or ""), "url": src["url"].strip(),
+                        "tag": str(src.get("tag") or ""), "commit": str(src.get("commit") or "")})
+    return out
 
 
 def _verified_flag(http: Http, app_id: str, etag: str) -> tuple[bool | None, str]:
