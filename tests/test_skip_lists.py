@@ -14,19 +14,25 @@ LISTS = sorted(os.path.basename(p)[:-4] for p in glob.glob(os.path.join(ROOT, "t
 
 def test_a_skip_the_list_doesnt_name_fails_and_so_does_a_listed_test_that_ran(monkeypatch, tmp_path):
     (tmp_path / "t.txt").write_text("# a tier\ntests/test_a.py::test_listed  # needs Windows\ntests/test_b.py  # no PySide6\n")
-    monkeypatch.setattr(conftest, "SKIPS", str(tmp_path))
-    conftest.listed.cache_clear()
-    try:
-        assert conftest.verdict("t", "tests/test_a.py::test_listed", True, "needs Windows", False) is None
-        assert conftest.verdict("t", "tests/test_a.py::test_other", False, "", True) is None
-        assert conftest.verdict("t", "tests/test_b.py", True, "no PySide6", False) is None
-        assert conftest.verdict("t", "tests/test_a.py::test_other", True, "no network", False) == \
-            "skipped, and tests/skips/t.txt doesn't list it:\ntests/test_a.py::test_other  # no network"
-        assert conftest.verdict("t", "tests/test_a.py::test_listed", False, "", True) == \
-            "tests/skips/t.txt lists it as a skip, and it ran: take it off the list"
-        assert conftest.verdict("none", "tests/test_a.py::test_listed", True, "x", False).startswith("skipped")
-    finally:
+    # The list is patched for the verdicts alone, inside the test: the report of this test is judged
+    # by conftest's hook after its body, against the real list, and a list read while SKIPS still
+    # named tmp_path stayed in listed's cache, empty, for every test after it in the process
+    # (tier 1 in 4 parts: two listed Windows-only skips of the same part failed as unlisted).
+    with monkeypatch.context() as m:
+        m.setattr(conftest, "SKIPS", str(tmp_path))
         conftest.listed.cache_clear()
+        try:
+            assert conftest.verdict("t", "tests/test_a.py::test_listed", True, "needs Windows", False) is None
+            assert conftest.verdict("t", "tests/test_a.py::test_other", False, "", True) is None
+            assert conftest.verdict("t", "tests/test_b.py", True, "no PySide6", False) is None
+            assert conftest.verdict("t", "tests/test_a.py::test_other", True, "no network", False) == \
+                "skipped, and tests/skips/t.txt doesn't list it:\ntests/test_a.py::test_other  # no network"
+            assert conftest.verdict("t", "tests/test_a.py::test_listed", False, "", True) == \
+                "tests/skips/t.txt lists it as a skip, and it ran: take it off the list"
+            assert conftest.verdict("none", "tests/test_a.py::test_listed", True, "x", False).startswith("skipped")
+        finally:
+            conftest.listed.cache_clear()
+    conftest.listed.cache_clear()
 
 
 def test_every_tier_runs_against_a_list():
