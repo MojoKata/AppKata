@@ -266,6 +266,26 @@ def test_the_card_of_a_flatpak_whose_remote_the_user_doesnt_have_is_shown_last_a
     assert not vendor.ran("remote-add") and not vendor.ran("install")
 
 
+def test_the_card_of_a_flathub_flatpak_says_so_where_the_users_flathub_remote_isnt_flathub(db, tmp_path, vendor):
+    """R16.3.4, R16.1.2 (pr-review of #779, B1-1): the card could be chosen, and the install then
+    came from whatever repository had taken Flathub's name."""
+    from appkata.channelui import Channels
+    db.x("UPDATE sources SET settings=? WHERE url=?", (json.dumps({"flatpak": VENDOR_APP}), KEEPASSXC))
+    vendor.remotes = {False: ["flathub"], True: []}
+    vendor.urls["flathub"] = "https://elsewhere.example/repo/"
+    cards = Channels(db, str(tmp_path)).cards(KEEPASSXC, [APPIMAGE], RELEASES)
+    fl = next(c for c in cards if c["channel"] == "flatpak")
+    assert fl["unavailable"] == "Your flathub Flatpak remote isn't Flathub: it fetches from https://elsewhere.example/repo/"
+    assert "version" not in fl and "commit" not in fl                # nothing on the card is read from that remote
+    assert [c["channel"] for c in cards] == ["release", "flatpak"]
+    assert [c["recommended"] for c in cards] == [True, False] and "recommendedBy" not in fl
+    vendor.urls["flathub"] = "https://dl.flathub.org/repo/"          # and with Flathub itself under the name, the card is as ever
+    cards = Channels(db, str(tmp_path)).cards(KEEPASSXC, [APPIMAGE], RELEASES)
+    fl = next(c for c in cards if c["channel"] == "flatpak")
+    assert "unavailable" not in fl and fl["version"] == "2.7.10" and fl["recommendedBy"] == "Mara"
+    assert not vendor.ran("remote-add") and not vendor.ran("install")
+
+
 def test_the_card_of_the_flatpak_that_is_installed_can_be_chosen_whoever_has_its_remote(db, tmp_path, vendor):
     """Install options… on a copy adopted from the system's installation (R16.4.2): its card is
     where who updates it is chosen (R16.5.3), and nothing is installed from the remote."""

@@ -166,6 +166,15 @@ ID of the bundle's app as flatpak reports it, never that of a runtime flatpak in
 only once `flatpak info --user` has it: where flatpak names no app, or doesn't have the one it
 named, the install fails and nothing is recorded.
 
+A bundle can name a repository to get its runtime from, and flatpak sets that up as a remote of
+the user's without asking. AppKata adds no remote but Flathub (R16.1.2), and a bundle adds none
+either: a remote that is there after the install and wasn't before it is taken out again, with
+everything installed from it, and the install fails with "This Flatpak bundle set up a remote of
+its own on this computer, <remote> (<address>). AppKata took it out again, with what was installed
+from it, and didn't install the app". The one remote that stays is the one flatpak keeps the
+bundle's own app under. A bundle that names a repository the user already has adds nothing, and
+installs.
+
 R4.3.3. **System packages** (`.deb`, `.rpm`, `.msi`, `.exe` installers, `.msix`).
 These need elevation (R1.3). Installers run silently when the installer type is recognized:
 

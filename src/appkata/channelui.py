@@ -102,8 +102,9 @@ class Channels:
 
     def refusal(self, url: str, found: dict) -> str:
         """Why the app's Flatpak can't be installed here, or "" (R16.3.4): its remote isn't Flathub
-        and the user doesn't have it (install.remote_refusal). Never for the copy that is installed
-        already: its card is only where who updates it is chosen (R16.5.3)."""
+        and the user doesn't have it, or the user's `flathub` remote isn't Flathub
+        (install.remote_refusal). Never for the copy that is installed already: its card is only
+        where who updates it is chosen (R16.5.3)."""
         fl = found.get("flatpak")
         if self.fake or not fl or not flatpak.available():
             return ""

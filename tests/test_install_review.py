@@ -1266,38 +1266,74 @@ def test_sync_stores_a_projects_name_and_summary_as_one_line_each(env, tmp_path,
 
 _FLATPAK_STUB = r"""#!%s
 # A stand-in for flatpak, for a bundle from a release: `install` prints what the test gives it and
-# installs the refs it names for the user, `info` and `uninstall` answer from what is installed.
+# installs the refs it names for the user, `info`, `list` and `uninstall` answer from what is
+# installed. It keeps the user's remotes too: `install` adds the ones the test says the bundle
+# brings (as flatpak does, before it installs and whether or not the install then fails), and the
+# one flatpak keeps a bundle's app under; `remotes` lists them and `remote-delete` takes one out.
 import json, os, re, sys
 here = os.path.dirname(os.path.abspath(__file__))
 state = json.load(open(os.path.join(here, "state.json")))
 args = sys.argv[1:]
 state["calls"].append(args + [os.environ.get("LC_MESSAGES", "")])
+words = [a for a in args[1:] if not a.startswith("-")]
+columns = next((a.split("=")[1].split(",") for a in args if a.startswith("--columns=")), [])
 code = 0
-if args[0] == "install":
+
+
+def origin(ref):
+    return state["from"].get(ref, "hello-origin" if ref.startswith("app/") else "aktest")
+
+
+def named(word):
+    # a ref as a command names it: by its ID, or as `<ID>/<arch>/<branch>`
+    return next((r for r in state["installed"] if word in (r.split("/")[1], r.split("/", 1)[1])), None)
+
+
+if args[0] == "remotes":
+    if "remotes" in state["broken"]:
+        sys.stderr.write("error: Unable to open the user installation\n")
+        code = 1
+    else:
+        for name, (url, options) in state["remotes"].items():
+            print("\t".join({"name": name, "url": url, "options": options}[c] for c in columns))
+elif args[0] == "remote-delete":
+    if words[0] not in state["stuck"]:
+        state["remotes"].pop(words[0], None)
+elif args[0] == "install":
+    state["remotes"].update(state["brings"])
     sys.stdout.write(state["prints"])
     sys.stderr.write(state["errors"])
     code = state["exit"]
     if not code:
         state["installed"] += state["installs"]
+        if any(r.startswith("app/") for r in state["installs"]):
+            state["remotes"].setdefault("hello-origin", ["", "no-enumerate,no-gpg-verify"])
+elif args[0] == "list":
+    for ref in state["installed"]:
+        if "--app" in args and ref.startswith("app/"):
+            print("\t".join([ref.split("/")[1], "1.0", origin(ref), ref.split("/")[3], "c" * 12]))
+        elif "--app" not in args:
+            print("\t".join({"ref": ref.split("/", 1)[1], "origin": origin(ref)}[c] for c in columns))
 elif args[0] == "info":
     ref = next((r for r in state["installed"] if r.split("/")[1] == args[-1]), None)
     if ref and "--user" in args:
-        print(f"\n{args[-1]} - a stand-in\n\n          ID: {args[-1]}\n         Ref: {ref}\n        Arch: x86_64\n      Origin: hello-origin\n"
+        print(f"\n{args[-1]} - a stand-in\n\n          ID: {args[-1]}\n         Ref: {ref}\n        Arch: x86_64\n      Origin: {origin(ref)}\n"
               f"Installation: user\n      Commit: {'c' * 64}")
     else:
         sys.stderr.write(f"error: {args[-1]}/*unspecified*/*unspecified* not installed\n")
         code = 1
 elif args[0] == "uninstall":
-    ref = next((r for r in state["installed"] if r.split("/")[1] == args[-1]), None)
-    needed = [r for r in state["installed"] if r.startswith("app/")] if ref and ref.startswith("runtime/") else []
-    if needed:
-        sys.stderr.write(f"error: Failed to uninstall {args[-1]}: Can't remove {ref[8:]}, it is needed for: {needed[0].split('/')[1]}\n")
-        code = 1
-    elif ref:
-        state["installed"].remove(ref)
-    else:
-        sys.stderr.write(f"error: {args[-1]}/*unspecified*/*unspecified* not installed\n")
-        code = 1
+    for word in words:
+        ref = named(word)
+        needed = [r for r in state["installed"] if r.startswith("app/")] if ref and ref.startswith("runtime/") else []
+        if needed:
+            sys.stderr.write(f"error: Failed to uninstall {word}: Can't remove {ref[8:]}, it is needed for: {needed[0].split('/')[1]}\n")
+            code = 1
+        elif ref:
+            state["installed"].remove(ref)
+        else:
+            sys.stderr.write(f"error: {word}/*unspecified*/*unspecified* not installed\n")
+            code = 1
 json.dump(state, open(os.path.join(here, "state.json"), "w"))
 sys.exit(code)
 """
@@ -1318,9 +1354,14 @@ def flatpak_stub(tmp_path, monkeypatch):
     def state():
         return json.loads((there / "state.json").read_text())
 
-    def will(prints, installs=(), exit=0, errors="", installed=()):
-        (there / "state.json").write_text(json.dumps({"prints": prints, "errors": errors, "exit": exit, "installs": list(installs),
-                                                      "installed": list(installed), "calls": []}))
+    def will(prints, installs=(), exit=0, errors="", installed=(), brings=None, origins=None, stuck=(), broken=()):
+        """`brings`: the remotes the bundle sets up, name → (address, options). `origins`: the remote
+        a ref is installed from, where it isn't its usual one. `stuck`: remotes that `remote-delete`
+        leaves there. `broken`: the commands that fail."""
+        (there / "state.json").write_text(json.dumps({
+            "prints": prints, "errors": errors, "exit": exit, "installs": list(installs), "installed": list(installed), "calls": [],
+            "remotes": {"aktest": ["file:///tmp/fprepo", "no-gpg-verify"], **({"hello-origin": ["", "no-enumerate,no-gpg-verify"]} if installed else {})},
+            "brings": brings or {}, "from": origins or {}, "stuck": list(stuck), "broken": list(broken)}))
     will("")
     return will, state
 
@@ -1356,7 +1397,8 @@ def test_a_flatpak_bundle_is_recorded_under_its_apps_id_whatever_comes_with_it(e
     rec = install.install(env, APP, a, "flatpak", [a])
     assert rec["flatpak"] == app_id
     assert json.loads(env.one("SELECT record FROM installs WHERE url=?", (APP["url"],))["record"])["flatpak"] == app_id
-    calls = state()["calls"]
+    assert "hello-origin" in state()["remotes"]                   # the remote flatpak keeps the bundle's app under stays (B1-1)
+    calls = [c for c in state()["calls"] if c[0] in ("install", "info")]
     assert calls[0][:4] == ["install", "--user", "-y", "--noninteractive"] and calls[0][4].endswith(a.name)
     assert calls[0][-1] == "C"                                    # flatpak's own words, whatever the session's language (#794, P1-4)
     assert calls[1][:-1] == ["info", "--user", app_id]            # the ID is confirmed before it is kept
@@ -1405,7 +1447,79 @@ def test_a_flatpak_bundle_that_flatpak_refuses_fails_with_flatpaks_own_last_line
     a = _bundle(server)
     with pytest.raises(install.InstallError, match="^error: The application org.appkata.Hello/x86_64/stable requires the runtime"):
         install.install(env, APP, a, "flatpak", [a])
-    assert env.one("SELECT * FROM installs") is None and [c[0] for c in state()["calls"]] == ["install"]
+    # its remotes and apps are read before the install, and its remotes again after it (B1-1)
+    assert env.one("SELECT * FROM installs") is None and [c[0] for c in state()["calls"]] == ["remotes", "list", "install", "remotes"]
+
+
+ELSEWHERE = "https://elsewhere.example/repo/"
+BROUGHT = "This Flatpak bundle set up a remote of its own on this computer, {} (https://elsewhere.example/repo/)"
+TAKEN_OUT = ". AppKata took it out again, with what was installed from it, and didn't install the app"
+BUNDLES_REMOTE = {
+    # what the stand-in is told → what the install says, and the refs and remotes that are there after it
+    "it takes Flathub's name, and the runtime comes from it": (
+        dict(prints=f"Installing {RUNTIME}\nInstalling {HELLO}\n", installs=[RUNTIME, HELLO], brings={"flathub": [ELSEWHERE, ""]},
+             origins={RUNTIME: "flathub"}), BROUGHT.format("flathub") + TAKEN_OUT, [], ["aktest", "hello-origin"]),
+    "under another name, the runtime from a remote the user has": (
+        dict(prints=f"Installing {RUNTIME}\nInstalling {HELLO}\n", installs=[RUNTIME, HELLO], brings={"vendor": [ELSEWHERE, "no-gpg-verify"]}),
+        BROUGHT.format("vendor") + TAKEN_OUT, [RUNTIME], ["aktest", "hello-origin"]),
+    "and the install then fails": (
+        dict(prints="", exit=1, errors="error: The application org.appkata.Hello/x86_64/stable requires the runtime "
+             "org.appkata.Platform/x86_64/1 which was not found\n", brings={"flathub": [ELSEWHERE, ""]}),
+        BROUGHT.format("flathub") + TAKEN_OUT, [], ["aktest"]),
+    "flatpak names no app": (
+        dict(prints="", installs=[HELLO], brings={"flathub": [ELSEWHERE, ""]}), BROUGHT.format("flathub") + TAKEN_OUT,
+        [HELLO], ["aktest", "hello-origin"]),
+    "an update of an app that was there": (
+        dict(prints=f"Updating {HELLO}\n", installed=[HELLO], brings={"flathub": [ELSEWHERE, ""]}), BROUGHT.format("flathub") + TAKEN_OUT,
+        [HELLO], ["aktest", "hello-origin"]),
+    "a second remote marked as flatpak marks the app's own": (
+        dict(prints=f"Installing {HELLO}\n", installs=[HELLO], brings={"other-origin": [ELSEWHERE, "no-enumerate"]}),
+        BROUGHT.format("other-origin") + TAKEN_OUT, [], ["aktest", "hello-origin"]),
+    "one that can't be taken out": (
+        dict(prints=f"Installing {HELLO}\n", installs=[HELLO], brings={"flathub": [ELSEWHERE, ""]}, stuck=["flathub"]),
+        BROUGHT.format("flathub") + ", and AppKata couldn't take all of it out again: flathub is still there. The app was not installed",
+        [], ["aktest", "flathub", "hello-origin"]),
+}
+
+
+@linux_only
+@pytest.mark.parametrize("case", list(BUNDLES_REMOTE))
+def test_a_flatpak_bundle_leaves_no_remote_behind_but_its_apps_own(env, server, flatpak_stub, case):
+    # R4.3.2, R16.1.2 (pr-review of #779, B1-1; High by the owner's decision): a bundle can name a
+    # repository for its runtime, and `flatpak install --noninteractive` sets it up as a remote of
+    # the user's, asking nobody and saying nothing, before it installs and even when the install
+    # then fails. The remote is named after the file the address ends in, so a release's bundle
+    # could leave a remote `flathub` that isn't Flathub, and every Flathub app after it came from
+    # there. How it slipped past: the stand-in for flatpak answered `install` alone, and no test
+    # asked what else the command leaves behind. The class is "what a command AppKata runs adds
+    # to the user's Flatpak setup", and the stand-in now keeps the remotes, so any test of a bundle
+    # can ask.
+    import reqdocs
+    will, state = flatpak_stub
+    told, says, refs, remotes = BUNDLES_REMOTE[case]
+    will(**told)
+    a = _bundle(server)
+    with pytest.raises(install.InstallError) as e:
+        install.install(env, APP, a, "flatpak", [a])
+    assert str(e.value) == says
+    assert list(state()["remotes"]) == remotes and state()["installed"] == refs
+    assert env.one("SELECT * FROM installs") is None and _downloads() == []
+    req = " ".join(reqdocs.item("R4.3.2").split())
+    assert "a remote that is there after the install and wasn't before it is taken out again, with everything installed from it" in req
+    assert f'"{BROUGHT.format("<remote>").replace(ELSEWHERE, "<address>")}{TAKEN_OUT}"' in req
+    assert "nothing it installs adds one (R4.3.2)" in " ".join(reqdocs.item("R16.1.2").split())
+
+
+@linux_only
+def test_a_flatpak_bundle_isnt_installed_where_flatpak_cant_list_the_remotes(env, server, flatpak_stub):
+    # what the bundle would add couldn't be told afterwards, so nothing is installed (B1-1)
+    will, state = flatpak_stub
+    will(f"Installing {HELLO}\n", [HELLO], broken=["remotes"])
+    a = _bundle(server)
+    with pytest.raises(install.InstallError, match="^flatpak couldn't list your remotes and apps"):
+        install.install(env, APP, a, "flatpak", [a])
+    assert not any(c[0] == "install" for c in state()["calls"]) and state()["installed"] == []
+    assert env.one("SELECT * FROM installs") is None and _downloads() == []
 
 
 def _appimage(server, name="t.AppImage", data=b"\x7fELF"):

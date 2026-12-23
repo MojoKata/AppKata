@@ -1373,6 +1373,7 @@ def test_a_flatpak_updated_outside_appkata_is_the_same_file_as_the_commit_a_revi
     monkeypatch.setattr(flatpak, "updates", lambda system=False: {})
     monkeypatch.setattr(flatpak, "history", lambda since="": [])
     monkeypatch.setattr(flatpak, "remote_options", lambda system=False: {"flathub": set()})
+    monkeypatch.setattr(flatpak, "remote_urls", lambda system=False: {"flathub": flatpak.FLATHUB_URL})      # Flathub by its address (B1-1)
     sync.track_channel_installs(be.db)
     be.reload()
     assert [r["action"] for r in be.db.all("SELECT action FROM audit WHERE actor='system'")] == ["was updated outside AppKata"]

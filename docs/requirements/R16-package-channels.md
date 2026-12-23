@@ -22,7 +22,11 @@ An app may have all three. Channels exist on Linux only.
 
 R16.1.2. A channel that comes from a repository AppKata didn't add (a PPA, a vendor's apt
 repository, a Flatpak remote other than Flathub) is shown with that repository's name. AppKata
-never adds repositories itself, except Flathub (R16.3.4).
+never adds repositories itself, except Flathub (R16.3.4), and nothing it installs adds one
+(R4.3.2). Flathub is the remote named `flathub` that fetches from Flathub's own repository,
+`https://dl.flathub.org/repo/`. A remote of that name with any other address is not Flathub:
+nothing is read or installed from it as Flathub's (R16.3.4), and nothing is shown as signed by
+Flathub for it (R16.3.6).
 
 R16.1.3. **Linking a channel to an app.** The first that applies:
 
@@ -198,6 +202,12 @@ for you". Like a channel that failed its link check, the card comes last and is 
 **Recommended** (R16.3.2). Should the remote go while the dialog is open, the install fails with
 the same words and installs nothing.
 
+A remote of the user's named `flathub` that isn't Flathub (R16.1.2) is treated the same way: the
+card of a Flatpak on Flathub is dimmed and says "Your flathub Flatpak remote isn't Flathub: it
+fetches from <address>", "Add Flathub?" isn't asked, since the name is taken, and nothing is
+installed. What a card shows and the commit the link check goes by (step 1) are never read from
+such a remote, the user's or the system's.
+
 R16.3.5. **Installing a package.** Through the package backend (R16.8):
 
 1. A dry run first gives the plan. A plan that only adds the package and its new dependencies
@@ -219,7 +229,9 @@ remote's or the repository's own name, as R16.1.2 shows it; "Signed by its repos
 gives none):
 
 - A Flatpak, when signature checking is on for the remote it came from. A remote added with
-  `--no-gpg-verify`, and the one a bundle installed from a file leaves behind, have it off.
+  `--no-gpg-verify`, and the one a bundle installed from a file leaves behind, have it off. A
+  remote named `flathub` that isn't Flathub (R16.1.2) counts as having it off: whose key it checks
+  against, nobody can say.
 - A package, when a repository whose key the package manager checks offers the installed version.
   A version no repository offers (one installed from a file, or one its repository has since
   replaced) was checked against nothing AppKata can tell. Nor was a package of a repository that

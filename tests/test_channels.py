@@ -1497,7 +1497,8 @@ def test_dependency_package_cant_be_uninstalled(db, fake_pkgs):
 
 
 def test_flatpak_install_needs_flathub(db, monkeypatch):
-    monkeypatch.setattr(flatpak, "has_remote", lambda name="flathub": False)
+    monkeypatch.setattr(flatpak, "has_remote", lambda name="flathub", system=False: False)
+    monkeypatch.setattr(flatpak, "not_flathub", lambda system=False: None)
     with pytest.raises(install.NeedsFlathub):
         install.install_channel(db, {"url": "https://github.com/a/b", "name": "B"}, {"channel": "flatpak", "value": "org.a.B"})
 
@@ -1916,16 +1917,20 @@ def test_an_rpm_is_signed_only_from_a_repository_and_with_a_signature(monkeypatc
 
 
 REMOTES = {False: "aktest\tno-gpg-verify\nflathub\nvendor\tno-enumerate\norg.a.B-origin\tno-enumerate,no-gpg-verify\n", True: "flathub\n"}
+REMOTE_URLS = {"flathub": "https://dl.flathub.org/repo/", "org.a.B-origin": ""}      # every other one: its own address
 
 
 @pytest.fixture
 def remotes(monkeypatch):
-    """flatpak with the user's and the system's remotes, as `flatpak remotes --columns=name,options` lists them."""
+    """flatpak with the user's and the system's remotes, as `flatpak remotes --columns=name,options`
+    lists them, and with each one's address between the two for `--columns=name,url,options`."""
     import subprocess
 
     def run(args, **kw):
-        assert args[0] == "remotes" and args[2] == "--columns=name,options", args
-        return subprocess.CompletedProcess(args, 0, REMOTES[args[1] == "--system"], "")
+        assert args[0] == "remotes" and args[2] in ("--columns=name,options", "--columns=name,url,options"), args
+        rows = [(line.split("\t") + [""])[:2] for line in REMOTES[args[1] == "--system"].splitlines()]
+        url = (lambda name: [REMOTE_URLS.get(name, f"https://{name}.example/repo/")]) if "url" in args[2] else (lambda name: [])
+        return subprocess.CompletedProcess(args, 0, "".join("\t".join([name, *url(name), options]) + "\n" for name, options in rows), "")
     monkeypatch.setattr(flatpak, "run", run)
 
 
@@ -1938,7 +1943,7 @@ def test_flatpak_checks_a_remote_against_its_key_unless_told_not_to(remotes, rem
 
 @pytest.mark.parametrize("remote, verdict", [("flathub", ("signed", "Flathub")), ("vendor", ("signed", "vendor")), ("aktest", ("unverified", ""))])
 def test_a_flatpak_install_records_whether_its_remotes_key_checked_it(db, monkeypatch, remotes, remote, verdict):
-    monkeypatch.setattr(flatpak, "has_remote", lambda name="flathub": True)
+    monkeypatch.setattr(flatpak, "has_remote", lambda name="flathub", system=False: True)
     monkeypatch.setattr(flatpak, "metadata", lambda *a, **k: "")
     monkeypatch.setattr(flatpak, "install", lambda app_id, remote, progress=None, cancel=None: flatpak.Installed(app_id, "1.0", remote, "user", "c1"))
     url = "https://github.com/a/b"
@@ -2110,6 +2115,7 @@ def test_a_flatpak_changed_outside_appkata_is_recorded_as_what_checked_the_copy_
 # remote that only one installation has: Flathub as Linux Mint ships it, set up for all users alone.
 # The class is "a command told of the wrong installation", and its harness is the stub below, which
 # keeps the two apart as flatpak does and refuses a command that names the other one.
+FLATHUBS = "https://dl.flathub.org/repo/"        # Flathub's own repository, as `flatpak remotes --columns=url` shows it
 BUILT_LONG_AGO = ("2026-09-24 10:00:00 +0000", "2026-09-24T10:00:00+00:00")      # a commit's date as flatpak prints it, and as AppKata keeps it
 
 
@@ -2119,6 +2125,8 @@ class TwoInstallations:
 
     def __init__(self, user=(), system=()):
         self.remotes = {False: list(user), True: list(system)}
+        self.urls: dict = {}                             # a remote's name → the address it fetches from, where it isn't `address`'s
+        self.options: dict = {}                          # a remote's name → its options, as `flatpak remotes` words them
         self.apps: dict = {False: {}, True: {}}          # installation → app ID → what is installed
         self.offers: dict = {}                           # app ID → the newest build on every remote, of its branch `stable`
         self.others: dict = {}                           # app ID → its other branches on every remote → the newest build of each
@@ -2149,6 +2157,10 @@ class TwoInstallations:
     def ran(self, verb):
         return [c for c in self.calls if c[0] == verb]
 
+    def address(self, remote):
+        """What the remote fetches from: Flathub's own repository for `flathub`, unless `urls` says otherwise."""
+        return self.urls.get(remote, FLATHUBS if remote == "flathub" else f"https://{remote}.example/repo/")
+
     def __call__(self, args, **kw):
         import subprocess
         self.calls.append(list(args))
@@ -2176,8 +2188,10 @@ class TwoInstallations:
                 return None, answer(err=f"error: {app}/*unspecified*/*unspecified* not installed")
             return self.apps[system][app], None
 
-        if verb == "remotes":
-            return answer("".join(f"{r}\n" for r in self.remotes[system]))
+        if verb == "remotes":                                # the columns asked for, a tab between them, as flatpak prints them to a pipe
+            columns = next(a for a in args if a.startswith("--columns=")).split("=")[1].split(",")
+            cell = {"name": lambda r: r, "url": self.address, "options": lambda r: self.options.get(r, "")}
+            return answer("".join("\t".join(cell[c](r) for c in columns) + "\n" for r in self.remotes[system]))
         if verb == "remote-add":
             if words[0] not in self.remotes[system]:
                 self.remotes[system].append(words[0])
@@ -2283,6 +2297,88 @@ def test_with_flathub_set_up_for_all_users_alone_add_flathub_is_asked_and_the_in
     assert (rec["installation"], rec["remote"], rec["commit"], rec["perms"]) == ("user", "flathub", "b" * 64, ["Network"])
     assert list(fp.apps[False]) == ["org.a.B"] and not fp.apps[True]
     assert fp.remotes == {False: ["flathub"], True: ["flathub"]}
+
+
+# ---------------------------------------------------------------- Flathub by its address (R16.1.2)
+# pr-review of #779, B1-1 (High, by the owner's decision): Flathub was the remote named `flathub`,
+# and a name is anyone's to take. flatpak names the remote a bundle brings after the file its
+# address ends in, so a release's bundle left `flathub` at an address of its own choosing where
+# the user had no Flathub of their own, and AppKata then installed every Flathub app from there,
+# with Flathub's link check and "Signed by Flathub". How it slipped past: every stand-in listed a
+# remote by its name alone, as the code asked for it, so no test could meet a `flathub` that isn't
+# Flathub. The class is "a remote taken for another by its name", and its harness is the stub's
+# address for each remote (`TwoInstallations.urls`): any test can now put another repository
+# under a name, and the bundle's own test (tests/test_install_review.py) is the road it came by.
+ELSEWHERE = "https://elsewhere.example/repo/"
+NOT_FLATHUB = "Your flathub Flatpak remote isn't Flathub: it fetches from "
+
+
+@pytest.mark.parametrize("url, is_it", [
+    (FLATHUBS, True), ("https://dl.flathub.org/repo", True), (ELSEWHERE, False), ("http://dl.flathub.org/repo/", False),
+    ("https://dl.flathub.org/beta-repo/", False), ("https://dl.flathub.org/repo/../elsewhere/", False),
+    ("https://dl.flathub.org.elsewhere.example/repo/", False), ("https://elsewhere.example/dl.flathub.org/repo/", False),
+    ("file:///tmp/dl.flathub.org/repo/", False), ("-", False)])
+def test_flathub_is_the_remote_named_flathub_that_fetches_from_flathubs_own_repository(two_installations, url, is_it):
+    import reqdocs
+    fp = two_installations
+    fp.remotes = {False: ["flathub"], True: ["flathub"]}
+    fp.urls["flathub"] = url
+    shown = "" if url == "-" else url                    # `-`: flatpak's word for a remote with no address
+    assert flatpak.remote_urls() == {"flathub": shown} == flatpak.remote_urls(True)
+    assert flatpak.has_remote("flathub") is is_it and flatpak.has_remote("flathub", True) is is_it
+    assert flatpak.remote_scope("flathub") == (False if is_it else None)          # nothing is read from it as Flathub's
+    assert flatpak.not_flathub() == (None if is_it else shown)
+    assert flatpak.checks_signatures("flathub") is is_it and flatpak.checks_signatures("flathub", True) is is_it
+    rec = {"channel": "flatpak", "flatpak": "org.a.B", "remote": "flathub", "installation": "user"}
+    assert install.channel_verdict(rec) == ({"verified": "signed", "signer": "Flathub"} if is_it else {"verified": "unverified", "signer": ""})
+    assert install.remote_refusal("flathub") == ("" if is_it else NOT_FLATHUB + (shown or "nowhere"))
+    text = " ".join(reqdocs.item("R16.1.2").split())
+    assert f"Flathub is the remote named `flathub` that fetches from Flathub's own repository, `{flatpak.FLATHUB_URL}`" in text
+    assert "A remote of that name with any other address is not Flathub" in text
+    assert f'"{NOT_FLATHUB}<address>"' in " ".join(reqdocs.item("R16.3.4").split())
+    assert "A remote named `flathub` that isn't Flathub (R16.1.2) counts as having it off" in " ".join(reqdocs.item("R16.3.6").split())
+
+
+def test_a_remote_of_another_name_is_no_flathub_at_flathubs_address_either(two_installations):
+    """`flathub` is what a link names and what `flatpak install` is told: a remote the user calls
+    something else is that other remote (R16.1.2), wherever it fetches from."""
+    fp = two_installations
+    fp.remotes = {False: ["mine"], True: []}
+    fp.urls["mine"] = FLATHUBS
+    assert not flatpak.has_remote("flathub") and flatpak.not_flathub() is None and flatpak.has_remote("mine")
+    assert install.remote_refusal("flathub") == ""       # "Add Flathub?" is asked, as with no remote at all
+
+
+@pytest.mark.parametrize("add_flathub", [False, True], ids=["asked first", "after Add Flathub"])
+@pytest.mark.parametrize("who", ["the user", "the user and all users", "all users only"])
+def test_nothing_is_installed_or_read_from_a_remote_that_has_flathubs_name_and_isnt_flathub(db, monkeypatch, tmp_path, two_installations, who, add_flathub):
+    """The takeover itself: with `flathub` at another address, the install ran `flatpak install
+    --user flathub <ID>` against it and recorded "signed" by "Flathub"."""
+    from appkata.channelui import Channels
+    fp = two_installations
+    fp.remotes = {False: ["flathub"] * ("the user" in who), True: ["flathub"] * ("all users" in who)}
+    fp.urls["flathub"] = ELSEWHERE
+    app, option = {"url": KEEPASSXC, "name": "KeePassXC"}, {"channel": "flatpak", "value": "org.a.B"}
+    link = channels.Link("flatpak", "org.a.B", "flathub", source="you")
+    # what the card shows, and the commit the link check goes by, are not this remote's
+    assert Channels(db, str(tmp_path)).facts(KEEPASSXC, {"flatpak": link}) == {}
+    seen = []
+    monkeypatch.setattr(channels, "manager", lambda: "")
+    monkeypatch.setattr(appstream, "load_cached", lambda root="/": None)
+    monkeypatch.setattr(channels, "check_flatpak", lambda db, http, url, app_id, commit="", metainfo="": seen.append((app_id, commit)))
+    db.x("INSERT INTO sources(url, settings) VALUES(?,?)", (KEEPASSXC, json.dumps({"flatpak": "org.a.B"})))
+    sync.check_links(db, None)
+    assert seen == [("org.a.B", "")] and not fp.ran("remote-info")
+    if who == "all users only":
+        # the user has no remote of that name, so Flathub can be added for them (R16.3.4)
+        with pytest.raises(install.NeedsFlathub):
+            install.install_channel(db, app, option)
+        assert not fp.ran("install") and not fp.ran("remote-add")
+        return
+    with pytest.raises(install.InstallError) as e:
+        install.install_channel(db, app, option, add_flathub=add_flathub)
+    assert not isinstance(e.value, install.NeedsFlathub) and str(e.value) == NOT_FLATHUB + ELSEWHERE
+    assert not fp.ran("install") and not fp.ran("remote-add") and not db.one("SELECT 1 FROM installs") and not fp.apps[False]
 
 
 def test_a_card_and_the_link_check_read_a_remote_only_the_system_has(db, monkeypatch, tmp_path, two_installations):
