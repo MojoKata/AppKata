@@ -155,3 +155,152 @@ scratchpad from before the note, all this batch's and none needed again: `old`, 
 
 Checked at `88bead6`: the transcript ran on Fable 5.2 throughout; the touched test files and the four document checks pass in batch 1's re2 environment (202). The guard's three files (`packaging/licenses/re2.txt`, `scripts/demo_data.py`, `src/appkata_core/__init__.py`) are added to U11's files on U06's branch, where every schedule change now goes. U10's branch merged in (`3a6a7dd`, clean); pushed; CI runs tier 1 and both builds.
 The new fault is filed as #786 and goes to U21, after this unit. Doubts 1–2 (`import re2` inside `name_filter`; `demo_data.py`'s restart) stand until #786. Doubt 4 (the 1 MiB limit, in R2.6.4) and the needs-your-eye sentences go under Needs your eye. Doubt 5: the 14-day pin stands; the rule is "at least 14 days". Doubt 7: batches 2 and 3 run their tests in `/tmp/claude-1000/s/813355550206/scratchpad/u11-batch-1/venv` (it has google-re2), never by installing into the project's `.venv`. Doubt 8 is batch 2's (#479). Doubt 9 (`SourceSettingsDialog.qml`'s "a regular expression") is right as it stands: RE2's are regular expressions. The Windows bundle (doubt 6) is proven by CI's windows build and the Windows VM run at the unit's end.
+
+## Batch 2
+
+Three findings, each fixed in its own commit: #479 `b4fd4b4`, #145 `086b635`, #182 `f041428`.
+Nothing uncommitted was found in the worktree at the start.
+
+**Files touched** (10): `src/appkata/backend.py`, `src/appkata_core/assets.py`,
+`src/appkata_core/transfer.py`, `src/appkata_core/trustfile.py`, R2, R4 and R11 (see **guard**),
+`tests/test_backend.py`, `tests/test_core.py`, `tests/test_audit_log_explore.py`.
+
+**Counts**: fixed 3, no defect 0, remedy changed 0, set aside 0, still left 0, new 2.
+
+### #479: fixed, `b4fd4b4`
+
+The remedy's two halves, as the finding states them.
+
+- **Nothing that keeps a filter keeps one that isn't valid.** The preview looks at the filter
+  before it looks for release files, so Save is off for one whether or not there is a file to try it
+  on (the finding's main route). `setSourceSettings` and `addSourceWith` check what they were sent
+  (Save follows a preview made 250 ms after the last key): nothing is saved, or no Source is added,
+  with a toast. `transfer.apply` adds the Source without each filter that isn't valid, for any
+  platform, and gives each as a problem (Import's toast counts them, the App log has them).
+- **One that is in the database all the same stops nothing.** `assets.choose` gives no file and the
+  reason "the download filter isn't valid RE2 syntax", for that one app. Yours leaves the app with
+  no file; a Trust's recommended one is passed over (`catalog.choose_with`, unchanged).
+- `assets.filter_fault` is the one check all of them make, a Trust's file too (`trustfile.py`'s own
+  copy of it is gone). Its answer is one line of 200 characters at most.
+
+How it slipped past: a filter that isn't valid was only ever shown to the preview, of a Source that
+has release files. No test saved one, typed one for a Source with no release, imported one, or
+built the catalog on one.
+
+**Tests, and how each was shown failing**: the tree at `a7511d6` exported with `git archive`, the
+three test files as `b4fd4b4` has them put over it, run there: 24 failed, 155 passed.
+
+| Test | File | On the code before |
+|---|---|---|
+| `test_the_preview_says_a_filter_isnt_valid_when_there_is_no_release_file_to_try_it_on` (a Source, and before it is added) | `tests/test_backend.py` | "No release files to try it on yet.", no `bad` |
+| `test_source_settings_dont_save_a_filter_that_isnt_valid` (with and without release files) | `tests/test_backend.py` | no toast and the filter stored; with release files `reload()` raised `FilterError` |
+| `test_add_source_adds_no_source_with_a_filter_that_isnt_valid` (with and without release files) | `tests/test_backend.py` | the same |
+| `test_an_import_adds_a_source_without_its_filter_that_isnt_valid_and_says_so` (Import…, the sync, the reload, the next start) | `tests/test_backend.py` | the reload after the import never ended: the filter was stored |
+| `test_a_filter_in_the_database_that_isnt_valid_leaves_its_one_app_with_no_file_and_stops_nothing` (unclosed, a back-reference, a number) | `tests/test_backend.py` | `reload()` raised `FilterError`, or `TypeError` for the number |
+| `test_choosing_a_file_with_a_filter_that_isnt_valid_chooses_none_and_raises_nothing` (10 cases) | `tests/test_core.py` | `assets.choose` raised |
+| `test_an_import_leaves_out_each_download_filter_that_isnt_valid_and_says_which` | `tests/test_audit_log_explore.py` | no problem given, every filter stored |
+| `test_every_download_filter_is_compiled_and_run_on_re2` (changed: `choose` no longer raises; `filter_fault`'s answer is short and one line), `test_a_filter_with_nested_repetition_...` (the message's new name) | `tests/test_core.py` | failed on the message's old name |
+
+### #145: fixed, `086b635`
+
+R4.2's step 1, with the name it had at this commit: "The Source's asset filter (R2.6.4), if set. If
+not, the filter a Trust recommends for the app (R10.3.1), unless it matches no file here." No code
+changes. `test_r4_2s_first_step_is_the_filters_the_choice_takes_in_their_order`
+(`tests/test_core.py`) holds the step to what `catalog.effective_source` and `catalog.choose_with`
+do. Shown failing: the tree at `b4fd4b4` with `tests/test_core.py` as `086b635` has it, 1 failed
+(the step names no R10.3.1), 58 passed.
+
+### #182: fixed, `f041428`
+
+The remedy's first wording, one name: R2.6.4's heading is "Download filter", and R4.2's step 1 says
+"The Source's download filter (R2.6.4)". No id changes. `test_the_download_filter_has_one_name_wherever_it_is_read`
+(`tests/test_core.py`): R2.6.4's heading, no "asset filter" in any requirement, the dialog's field,
+an `AppKata.md`'s line and `choose`'s reason. Shown failing: the tree at `086b635` with
+`tests/test_core.py` as `f041428` has it, 1 failed (R2.6.4 starts "**Asset filter.**"), 59 passed.
+
+**The runs**, all in batch 1's environment (`scratchpad/u11-batch-1/venv`, left in place), nothing
+installed anywhere: the three touched test files at `f041428`, 181 passed. The four document checks
+and `tests/test_docs_facts.py` (the records' proof for #145 and #182) on the project's `.venv`:
+33 passed. The guard passes (exit 0). This batch's scratch folder, `scratchpad/u11-batch-2`, is removed.
+
+### new
+
+- **The install plan lists and picks its files without the Source's download filter**:
+  `src/appkata/backend.py:788` (`_plan` calls `assets.candidates`, which takes no filter), while the
+  catalog and the install itself use it (`backend.py:1120`, `catalog.choose_with`). Case, run in a
+  scratch test: a Source with the filter `\.tar\.gz$` and a release with an AppImage and a
+  `.tar.gz`. The catalog's file is the `.tar.gz`; the plan's candidates are both, the AppImage
+  chosen, nothing asked; the install then takes the `.tar.gz`. With a filter that matches nothing
+  the catalog has no file and the plan still offers both with no error; the install ends in "no
+  download for this computer". The install half is read from the code, not run.
+- **An import file whose Source has settings of another shape still stops every reload**:
+  `src/appkata_core/transfer.py:92` keeps a Source's `settings` that isn't an object (`[1]`, `"x"`,
+  `5`) as the file gives it, and `catalog.build` raises `AttributeError` on it
+  (`src/appkata_core/catalog.py:201` on, run in a scratch test): #479's end, by the next route. #321
+  (U28) validates the import file's types entry by entry, and its list doesn't name `settings`. The
+  filter keys are covered here: `asset_filters` that isn't an object is left out with a problem.
+
+### needs your eye
+
+`b4fd4b4` changes what the user sees and what two requirements say:
+
+- **R2.6.4**, added: "A filter that isn't valid is never kept: the dialog doesn't save one
+  (R2.6.7), and an import leaves it out (R11.2)."
+- **R11.2**, added: "A Source's download filter that isn't valid (R2.6.4) is left out, and the App
+  log (R14) says which."
+- **The dialog**: for a Source with no release files yet, a filter that isn't valid now shows "Not
+  valid RE2 syntax: ..." and Save is off, as R2.6.7 reads (it showed "No release files to try it on
+  yet." with Save on).
+- **Two toasts**, small interface: "Not saved: the download filter isn't valid RE2 syntax (missing
+  ): ()." from Source settings, and "Not added: ..." from Add source, where no Source is added.
+- **Import**: the Source is added without the filter. The toast is the one problems already have
+  ("Imported 1 sources and 0 trusts; 1 problems (see the app log)"), and the App log's line is
+  `import: https://github.com/example/demo: the download filter (linux-x86_64) “(” isn't valid RE2
+  syntax (missing ): (); it's left out`. A filter over 80 characters is shown cut.
+- **The preview's line under the field** says "the download filter matches nothing" (it said "the
+  asset filter matches nothing").
+- **RE2's reason is cut at 200 characters and kept to one line**, in the dialog, the toasts, the log
+  and batch 1's parse warning of a Trust's file: RE2 quotes the part of the pattern it stopped at.
+
+`086b635` changes what R4.2 says: step 1 as quoted above. `f041428` changes two names: R2.6.4's
+heading and R4.2's step 1.
+
+### needs a run
+
+- CI on the push: tier 1 (the whole suite, `tests/test_backend.py` among it) and both builds.
+- `scripts/test-windows-vm.sh --tests`: `tests/test_core.py` and `tests/test_audit_log_explore.py`
+  on Windows (`tests/test_backend.py` is skipped there).
+- The dialog on screen, which no test here drives: Source settings of a Source with no release
+  yet, a filter typed that isn't valid, Save off; and Add source with one, which closes and toasts.
+
+### guard
+
+- `docs/requirements/R11-settings.md` (a shared file): add it to U11's files.
+
+### doubts
+
+1. **The import adds the Source and leaves its filter out; it doesn't skip the Source.** The remedy
+   says "refuse an invalid filter", the record "skips and reports one": read as the filter. It is
+   what a Trust's file does with one (R10.3.1), and a filter for another platform would otherwise
+   cost the Source. Skipping the Source is one line's change in `transfer.apply`.
+2. **`choose`'s reason is "the download filter isn't valid RE2 syntax"**, where the record's proof
+   quotes "the asset filter is not a valid regular expression": written before #249 made it RE2 and
+   #182 made it one name. The catalog drops the reason: such an app only shows no download.
+3. **The other reason was renamed in #479's commit** ("the download filter matches nothing"), which
+   #182's record leaves outside its remedy: it is the line the dialog shows under a field named
+   Download filter, in the function #479 changes. `docs/hardening/mutation/survivors/install.json`
+   still quotes the old line (a baseline older than this unit, as batch 1's doubt 11).
+4. **R11.2 gains a sentence**, in a shared file that U28's findings (#321, #448, #472, #646, #647)
+   rewrite later.
+5. **`trustfile.py` changes with no change in what it does** but the cut reason: its `_filter_fault`
+   became `assets.filter_fault`.
+6. **`assets.name_filter` gives `FilterError("not text")`** for a filter that isn't a string (a
+   number in a hand-edited database or an import file): RE2's binding raised `TypeError` there.
+7. **Add source closes when the Source isn't added**: `AddSourceDialog.qml` closes on Add whatever
+   the backend answers, and the toast is all that says it. The file isn't the unit's.
+8. **"asset filter" is still in two comments**: `src/appkata_core/catalog.py:422` (a docstring) and
+   `scripts/windows_e2e.py:34`. Neither is the unit's file, and no user reads them.
+9. **#126 (U15) rewords the same step of R4.2**: its "only the user's own filter can leave an app
+   with no file" meets this batch's "unless it matches no file here".
+10. **A valid filter and a Source that has no settings** are told apart nowhere new: an import file's
+    empty `asset_filters` is dropped without a problem, as `_clean_source_settings` drops it.
