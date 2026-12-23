@@ -150,3 +150,8 @@ scratchpad from before the note, all this batch's and none needed again: `old`, 
 10. **`packaging/licenses/msvc-runtime.txt`** is unchanged and names `msvcp140.dll` in general; the
     RE2 section of the Windows notices points to it for the wheel's renamed copy.
 11. **The mutation baseline** of `assets.py` and `trustfile.py` is older than this change.
+
+### The coordinator, after batch 1
+
+Checked at `88bead6`: the transcript ran on Fable 5.2 throughout; the touched test files and the four document checks pass in batch 1's re2 environment (202). The guard's three files (`packaging/licenses/re2.txt`, `scripts/demo_data.py`, `src/appkata_core/__init__.py`) are added to U11's files on U06's branch, where every schedule change now goes. U10's branch merged in (`3a6a7dd`, clean); pushed; CI runs tier 1 and both builds.
+The new fault is filed as #786 and goes to U21, after this unit. Doubts 1–2 (`import re2` inside `name_filter`; `demo_data.py`'s restart) stand until #786. Doubt 4 (the 1 MiB limit, in R2.6.4) and the needs-your-eye sentences go under Needs your eye. Doubt 5: the 14-day pin stands; the rule is "at least 14 days". Doubt 7: batches 2 and 3 run their tests in `/tmp/claude-1000/s/813355550206/scratchpad/u11-batch-1/venv` (it has google-re2), never by installing into the project's `.venv`. Doubt 8 is batch 2's (#479). Doubt 9 (`SourceSettingsDialog.qml`'s "a regular expression") is right as it stands: RE2's are regular expressions. The Windows bundle (doubt 6) is proven by CI's windows build and the Windows VM run at the unit's end.
