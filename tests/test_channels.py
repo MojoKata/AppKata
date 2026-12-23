@@ -3047,15 +3047,21 @@ def test_minimum_age_doesnt_hold_a_packages_update_nor_one_the_system_makes(db, 
     assert _apps_row(db) == ("system", "", "")
 
 
-# what the user's session may say of its language, and the languages flatpak then fetches `.Locale` extensions in
+# what the user's session may say of its language; the LANGUAGE flatpak is then given, where the
+# session set none (None: none is given); and the languages flatpak fetches `.Locale` extensions in
 A_USERS_LANGUAGE = {
-    "LANG alone": ({"LANG": "de_DE.UTF-8"}, ["de"]),
-    "LANG, and LANGUAGE as Ubuntu's session sets it": ({"LANG": "de_DE.UTF-8", "LANGUAGE": "de_DE:en"}, ["de", "en"]),
-    "LANG, and messages in another language": ({"LANG": "de_DE.UTF-8", "LC_MESSAGES": "fr_FR.UTF-8"}, ["de"]),
-    "LANG, and another category in another language": ({"LANG": "en_US.UTF-8", "LC_TIME": "sv_SE.UTF-8"}, ["en", "sv"]),
-    "LC_ALL alone": ({"LC_ALL": "pt_BR.UTF-8"}, ["pt"]),
-    "LC_ALL over LANG and a category": ({"LC_ALL": "pt_BR.UTF-8", "LANG": "de_DE.UTF-8", "LC_TIME": "sv_SE.UTF-8"}, ["pt"]),
-    "no locale at all": ({}, []),
+    "LANG alone": ({"LANG": "de_DE.UTF-8"}, "de_DE", ["de"]),
+    "LANG, and LANGUAGE as Ubuntu's session sets it": ({"LANG": "de_DE.UTF-8", "LANGUAGE": "de_DE:en"}, "de_DE:en", ["de", "en"]),
+    "LANG, and messages in another language": ({"LANG": "de_DE.UTF-8", "LC_MESSAGES": "fr_FR.UTF-8"}, "fr_FR:de_DE", ["de", "fr"]),
+    "LANG in English, and messages in German": ({"LANG": "en_US.UTF-8", "LC_MESSAGES": "de_DE.UTF-8"}, "de_DE:en_US", ["de", "en"]),
+    "LANG that is no language, and messages in German": ({"LANG": "C.UTF-8", "LC_MESSAGES": "de_DE.UTF-8"}, "de_DE", ["de"]),
+    "messages in German, and nothing else": ({"LC_MESSAGES": "de_DE.UTF-8"}, "de_DE", ["de"]),
+    "LANG, and another category in another language": ({"LANG": "en_US.UTF-8", "LC_TIME": "sv_SE.UTF-8"}, "en_US:sv_SE", ["en", "sv"]),
+    "a locale with a modifier": ({"LANG": "ca_ES.UTF-8@valencia", "LC_MONETARY": "de_DE@euro"}, "ca_ES:de_DE", ["ca", "de"]),
+    "LC_ALL alone": ({"LC_ALL": "pt_BR.UTF-8"}, "pt_BR", ["pt"]),
+    "LC_ALL over LANG and a category": ({"LC_ALL": "pt_BR.UTF-8", "LANG": "de_DE.UTF-8", "LC_TIME": "sv_SE.UTF-8"}, "pt_BR", ["pt"]),
+    "an empty LANGUAGE, which GLib reads as none": ({"LANG": "de_DE.UTF-8", "LANGUAGE": ""}, "de_DE", ["de"]),
+    "no locale at all": ({}, None, []),
 }
 
 
@@ -3073,13 +3079,21 @@ def test_flatpak_is_asked_in_its_own_untranslated_words_and_fetches_the_users_la
     its messages are asked for in C. Every category was (`LC_ALL=C.UTF-8`), and flatpak takes
     from the others which languages of a `.Locale` extension to fetch for the user's installation:
     with none, every language (pr-review of #779, P1-4). How it slipped past: the test of the
-    environment read `LC_ALL` alone, and no test asked what else flatpak reads there."""
+    environment read `LC_ALL` alone, and no test asked what else flatpak reads there.
+
+    And `LC_MESSAGES` is one of those categories (P2-6): with it set to C, the language of the
+    user's messages went unfetched wherever `LANG` didn't name it too, and where it was the only
+    one, every language was fetched again. The user's languages now go in `LANGUAGE`. How that
+    slipped past: this test's case of messages in another language expected the list without it.
+    The class is "flatpak here fetches other languages than the user's own flatpak would", so each
+    case is now held to what GLib gives the session's own environment."""
     import subprocess
-    theirs, languages = A_USERS_LANGUAGE[case]
+    theirs, language, languages = A_USERS_LANGUAGE[case]
+    session = {**{n: v for n, v in os.environ.items() if n not in ("LANG", "LANGUAGE") and not n.startswith("LC_")}, **theirs}
     env = _flatpaks_env(monkeypatch, theirs)
     assert "LC_ALL" not in env and env["LC_MESSAGES"] == "C"                 # LC_ALL would override LC_MESSAGES, and every other category
-    assert env.get("LANGUAGE") == theirs.get("LANGUAGE") and env.get("LANG") == theirs.get("LC_ALL", theirs.get("LANG"))
-    assert (env.get("LC_CTYPE") == "C.UTF-8") is (not theirs)
+    assert env.get("LANGUAGE") == language and env.get("LANG") == theirs.get("LC_ALL", theirs.get("LANG"))
+    assert (env.get("LC_CTYPE") == "C.UTF-8") is (not (theirs.get("LC_ALL") or theirs.get("LANG") or theirs.get("LC_CTYPE")))
     # every command gets it: the short ones, and the long ones with their progress read
     seen = []
 
@@ -3117,9 +3131,12 @@ def test_flatpak_is_asked_in_its_own_untranslated_words_and_fetches_the_users_la
     if sys.platform.startswith("linux") and ctypes.util.find_library("glib-2.0"):
         def fetched(e):
             return subprocess.run([sys.executable, "-c", probe], env=e, capture_output=True, text=True, check=True).stdout.split()
-        assert fetched(env) == languages
-        if theirs and "LANGUAGE" not in theirs:
-            assert fetched({**env, "LC_ALL": "C.UTF-8"}) == []           # as it was: no language, which flatpak reads as every language
+        assert fetched(env) == languages == fetched(session)             # the languages the user's own flatpak fetches
+        if theirs and not theirs.get("LANGUAGE"):
+            before = {name: value for name, value in env.items() if name != "LANGUAGE"}
+            assert fetched({**before, "LC_ALL": "C.UTF-8"}) == []        # as it was: no language, which flatpak reads as every language
+            if theirs.get("LC_MESSAGES"):                                # and then (P2-6): without the messages' own
+                assert fetched(before) == [l for l in languages if l != theirs["LC_MESSAGES"][:2]]
 
 
 def test_flatpaks_dates_are_read_from_its_own_words():

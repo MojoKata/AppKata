@@ -27,6 +27,12 @@ def available() -> bool:
     return shutil.which("flatpak") is not None
 
 
+# where a session says its languages, as flatpak asks GLib for them (`flatpak_get_current_locale_langs`),
+# the messages' own first
+_LANGUAGES_FROM = ("LC_MESSAGES", "LANG", "LC_ADDRESS", "LC_COLLATE", "LC_CTYPE", "LC_IDENTIFICATION", "LC_MONETARY",
+                   "LC_MEASUREMENT", "LC_NAME", "LC_NUMERIC", "LC_PAPER", "LC_TELEPHONE", "LC_TIME")
+
+
 def _env() -> dict:
     """flatpak's own words, untranslated, in the user's own languages otherwise.
 
@@ -41,12 +47,24 @@ def _env() -> dict:
     fetches are the languages of the environment's categories and of `LANGUAGE`, and with none it
     fetches every language. So an install or an update made here took them all, where the user's
     own `flatpak` takes one (pr-review of #779, P1-4). `LC_ALL` overrides every category,
-    `LC_MESSAGES` too: the user's own becomes `LANG`, which says the same of the others."""
+    `LC_MESSAGES` too: the user's own becomes `LANG`, which says the same of the others.
+
+    `LC_MESSAGES` is a category flatpak reads languages from as well, and the one an app's own
+    words are shown in: with it set to C, a session whose messages are in another language than
+    `LANG` got the app without that language, and one with no other language got them all again
+    (P2-6). So the user's languages go to flatpak in `LANGUAGE`, the messages' first: GLib reads
+    it before any category, for every one of them, and gettext ignores it while `LC_MESSAGES` is
+    C, so flatpak's own words stay untranslated. A `LANGUAGE` the user set is theirs, and stays."""
     env = dict(os.environ)
     everything = env.pop("LC_ALL", "")
     if everything:
         env = {name: value for name, value in env.items() if not name.startswith("LC_")}
         env["LANG"] = everything
+    if not env.get("LANGUAGE"):
+        theirs = [re.split("[.@]", env.get(name, ""))[0] for name in _LANGUAGES_FROM]      # `de_DE.UTF-8@euro`: `de_DE`
+        theirs = list(dict.fromkeys(locale for locale in theirs if locale not in ("", "C", "POSIX")))
+        if theirs:
+            env["LANGUAGE"] = ":".join(theirs)
     env["LC_MESSAGES"] = "C"
     if not (env.get("LANG") or env.get("LC_CTYPE")):
         env["LC_CTYPE"] = "C.UTF-8"       # no locale at all: names and versions still come as UTF-8, and "C" is no language
