@@ -570,6 +570,50 @@ def run_elevated(file: str, sha256: str, args: str = "", msi: bool = False, time
                     pass
 
 
+# ---------------------------------------------------------------- installers that ask for administrator rights themselves (R15.7.5)
+# An installer AppKata doesn't elevate is started from the downloads folder, by its path, and one
+# whose manifest asks for administrator rights gets Windows' own prompt for that file. The folder
+# is the user's, so a program of the user's could put another file at that path while the prompt
+# waited: after the prompt had shown the first file's publisher, and after every check AppKata had
+# made of it (#780's pass 1, B1-2). So AppKata holds the download open from its check until the
+# installer exits, shared for reading alone. While it is held Windows lets no one open the file to
+# write to it or to delete it, replace it or rename it, and no one rename or delete a folder above
+# it. Starting a program only reads its file, so the installer starts as it did.
+FILE_SHARE_READ = 0x1           # CreateFileW's share mode: others may read, and neither write nor delete
+
+
+def open_held(file: str):
+    """Open a file to read and hold it as it is until it is closed (R15.7.5): Windows shares it for
+    reading alone, so no other program writes to it, deletes it, renames it or puts another in its
+    place, or renames a folder above it, in that time. An OSError when it can't be opened so: it
+    is gone, a folder is at its path, or another program has it open to write to or to delete.
+    Off Windows, where no open keeps others out, it is only opened."""
+    if not IS_WINDOWS:
+        return open(file, "rb")
+    import _winapi
+    import msvcrt
+    handle = _winapi.CreateFile(long_path(file), _winapi.GENERIC_READ, FILE_SHARE_READ, _winapi.NULL, _winapi.OPEN_EXISTING, 0, _winapi.NULL)
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY)          # open() below reads it as bytes, as it does any file
+    except OSError:
+        _winapi.CloseHandle(handle)
+        raise
+    return open(fd, "rb")
+
+
+def run_held(file: str, sha256: str, program: str, args: str = "", timeout: float = 3600) -> int:
+    """Start an installer without asking for administrator rights, from the downloads folder, with
+    its download `file` held open until it exits (R15.7.5): `program` is the file itself, or
+    msiexec with the file among `args`. The file is read once more as it is held, and one that
+    is no longer the file AppKata checked (`sha256`) is not started: CHANGED. Returns the
+    installer's exit code, 1223 when Windows' own prompt for the installer was declined; an OSError
+    when the download can't be held (open_held) or started."""
+    with open_held(file) as f:
+        if checked_length(f, sha256) is None:
+            return CHANGED
+        return shell_execute(program, args, cwd=os.path.dirname(file), timeout=timeout)
+
+
 def run_hidden(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True, text=True, creationflags=CREATE_NO_WINDOW if IS_WINDOWS else 0, **kw)
 

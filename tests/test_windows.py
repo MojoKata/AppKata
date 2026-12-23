@@ -821,6 +821,192 @@ def test_an_installer_that_isnt_the_file_that_was_checked_is_not_started(install
     assert len(installer_road["started"]) == 1 and not env.one("SELECT 1 FROM installs")
 
 
+# How it slipped past (#780's pass 1, B1-2): #327's tests ask which file Windows is handed with
+# administrator rights where AppKata asks for them itself, and hold every other installer to "as
+# before": the download's own path, its words, and nothing of the file between AppKata's check and
+# the installer's last moment. R15.7.5 said so too ("started from the downloads folder"). But an
+# installer whose manifest asks for administrator rights gets them all the same, by Windows' own
+# prompt for the path, in a folder any program of the user's can change. The class is a file that
+# is checked and then handed on by its path, and the tests of it asked only the road that says
+# "elevated": this one asks every start of a downloaded installer what is held at that moment.
+OPEN_HELD = getattr(w, "open_held", None)
+
+
+@pytest.fixture
+def held_road(installer_road, monkeypatch):
+    """The installers' road, with what AppKata held open (open_held) and when: `held` is each file
+    by its path, and `at_start` says of each start which of them were open then, and how far
+    each had been read."""
+    held, at_start = [], []
+
+    def open_held(file):
+        f = OPEN_HELD(file)
+        held.append((file, f))
+        return f
+
+    start = w.shell_execute
+
+    def shell_execute(program, args="", **how):
+        at_start.append([(file, f.closed or f.tell()) for file, f in held])
+        return start(program, args, **how)
+    monkeypatch.setattr(w, "open_held", open_held, raising=False)
+    monkeypatch.setattr(w, "shell_execute", shell_execute)
+    installer_road.update(held=held, at_start=at_start)
+    return installer_road
+
+
+@pytest.mark.parametrize("kind, exe_kind, scope", [
+    ("exe", "nsis", "everyone"), ("exe", "wix", "everyone"), ("exe", "installshield", "me"), ("exe", "installer", "me"),     # they decide for themselves
+    ("exe", "inno", "me"), ("exe", "electron", "me"), ("exe", "squirrel", "me"), ("msi", "", "me"),                           # asked for Just me
+])
+def test_an_installer_appkata_doesnt_elevate_is_started_with_its_download_held_open_until_it_exits(held_road, env, server, tmp_path, kind, exe_kind, scope):
+    import hashlib
+    from appkata_core import install
+    root, base = server
+    name, data = f"setup.{kind}", b"MZ, an installer as its release published it"
+    (root / name).write_bytes(data)
+    a = Asset(name, f"{base}/{name}", len(data))
+    rec = install.install(env, {**APP, "installVersion": "1.0", "exeKind": exe_kind}, a, kind, [a],
+                          portable=install.Portable(folder_everyone=str(tmp_path / "Programs"), scope=scope))
+    file = os.path.join(install.downloads_dir(), rec["id"], name)
+    (started,) = held_road["started"]
+    assert not started["elevate"] and file in (started["program"], started["args"].split('"')[1] if kind == "msi" else "")
+    # as Windows was asked to start it, the download was open, read to its end for the check, and nothing else was held
+    assert held_road["at_start"] == [[(file, len(data))]]
+    assert [(path, f.closed) for path, f in held_road["held"]] == [(file, True)]          # and let go once the installer had exited
+    assert rec["sha256"] == {"1.0": hashlib.sha256(data).hexdigest()} and not os.path.exists(file)
+
+
+def _removed(path):
+    os.remove(path)
+
+
+def _a_folder(path):
+    os.remove(path)
+    os.mkdir(path)
+
+
+@pytest.mark.parametrize("kind, exe_kind", [("exe", "nsis"), ("exe", "installer"), ("exe", "inno"), ("msi", "")])
+@pytest.mark.parametrize("swap, error", [
+    (_replaced, "the downloaded file changed after AppKata checked it; nothing was installed"),
+    (_removed, "couldn't run the installer: "), (_a_folder, "couldn't run the installer: "),
+], ids=["other bytes", "gone", "a folder"])
+def test_an_installer_appkata_doesnt_elevate_isnt_started_when_its_download_is_no_longer_the_file_that_was_checked(held_road, env, server, tmp_path, monkeypatch,
+                                                                                                             kind, exe_kind, swap, error):
+    """Between AppKata's checks of the download (its checksum, then its signature) and the start, a
+    program of the user's puts another file at its path, or takes it away: nothing is started,
+    and the install fails with what R15.7.5 says, R4.4's message for a file that changed."""
+    import re
+    import reqdocs
+    from appkata_core import install
+    r4, r15 = (re.sub(r"\s+", " ", reqdocs.item(rid)) for rid in ("R4.4", "R15.7.5"))
+    last = r15[r15.index("An installer that AppKata starts without administrator rights"):]
+    assert ("is started from the downloads folder: the UAC prompt is then Windows' own for that file, and names its publisher. AppKata can't tell "
+            "which installer will ask, so every installer it starts without administrator rights is started with its download held open: AppKata "
+            "opens the file shared for reading alone, reads it once more for its SHA-256, and keeps it open until the installer exits.") in last
+    assert "A download that changed after AppKata's check is not started, and the install fails with R4.4's message." in last
+    assert ("One that can't be opened so (it is gone, a folder is at its path, or another program has it open to write to it or to delete it) is not "
+            'started either, and the install fails with "couldn\'t run the installer" and Windows\' reason.') in last
+    if swap is _replaced:
+        assert error == re.search(r"A file that changed after AppKata's check is not installed: \"([^\"]+)\"", r4).group(1) == _refusal(w.CHANGED)
+    root, base = server
+    name = f"setup.{kind}"
+    (root / name).write_bytes(b"MZ, an installer as its release published it")
+    a = Asset(name, f"{base}/{name}", 44)
+    monkeypatch.setattr(w, "authenticode", lambda path: (swap(path), ("NotSigned", ""))[1])        # after the last check AppKata makes of it
+    with pytest.raises(install.InstallError) as e:
+        install.install(env, {**APP, "installVersion": "1.0", "exeKind": exe_kind}, a, kind, [a],
+                        portable=install.Portable(folder_everyone=str(tmp_path / "Programs"), scope="me"))
+    assert str(e.value) == error if swap is _replaced else str(e.value).startswith(error)
+    assert held_road["started"] == [] and not env.one("SELECT 1 FROM installs")
+    assert all(f.closed for _, f in held_road["held"])
+
+
+def test_a_download_is_held_shared_for_reading_alone_and_nobody_writes_to_it_deletes_it_or_renames_it_meanwhile(tmp_path, monkeypatch):
+    """open_held() and run_held() themselves. Off Windows, what Windows would be asked, by stand-ins
+    for Python's own two modules for it: the file to read, shared for reading alone, and only one
+    that is there. On Windows itself (the test VM) it is held for real: a copy of cmd.exe is the
+    installer, and while it is held, and as it is started, every way of changing the file or its
+    path fails, and it starts all the same."""
+    import hashlib
+    import shutil
+    import sys
+    import types
+    folder = tmp_path / "downloads" / "demo-tool"
+    folder.mkdir(parents=True)
+    setup, other = folder / "setup one.exe", folder / "other.exe"
+    other.write_bytes(b"MZ, another installer")
+    assert w.FILE_SHARE_READ == 1                                # and neither FILE_SHARE_WRITE (2) nor FILE_SHARE_DELETE (4)
+    if os.name != "nt":
+        setup.write_bytes(b"MZ, an installer as its release published it")
+        sha = hashlib.sha256(setup.read_bytes()).hexdigest()
+        asked, closed, refuse = [], [], []
+
+        def create_file(*args):
+            asked.append(args)
+            return os.open(args[0], os.O_RDONLY)                 # an OSError for a file that is gone, as CreateFileW's is
+
+        def open_osfhandle(handle, flags):
+            if refuse:
+                raise OSError(9, "no file for it")
+            return handle
+        winapi = types.SimpleNamespace(CreateFile=create_file, CloseHandle=lambda h: (closed.append(h), os.close(h)), GENERIC_READ=0x80000000,
+                                       OPEN_EXISTING=3, NULL=0)
+        with monkeypatch.context() as m:
+            m.setattr(w, "IS_WINDOWS", True)
+            m.setitem(sys.modules, "_winapi", winapi)
+            m.setitem(sys.modules, "msvcrt", types.SimpleNamespace(open_osfhandle=open_osfhandle))
+            with w.open_held(str(setup)) as f:
+                assert f.mode == "rb" and w.checked_length(f, sha) == 44
+            assert asked == [(str(setup), 0x80000000, 1, 0, 3, 0, 0)] and f.closed and not closed
+            with pytest.raises(OSError):
+                w.open_held(str(folder / "gone.exe"))
+            refuse.append(True)                                 # a handle Python can't make a file of is closed, not left held
+            with pytest.raises(OSError):
+                w.open_held(str(setup))
+            assert len(closed) == 1
+    else:
+        shutil.copy(os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32", "cmd.exe"), setup)
+        sha = hashlib.sha256(setup.read_bytes()).hexdigest()
+    changes = {"written to": lambda: open(setup, "r+b").close(), "added to": lambda: open(setup, "ab").close(), "deleted": lambda: os.remove(setup),
+               "renamed": lambda: os.rename(setup, folder / "away.exe"), "replaced": lambda: os.replace(other, setup),
+               "its folder renamed": lambda: os.rename(folder, folder.parent / "away"),
+               "the folder above renamed": lambda: os.rename(folder.parent, tmp_path / "away")}
+    starts = []
+
+    def start(program, args="", **how):
+        """As Windows is asked to start it, and so until it exits: nothing of it can be changed. Then Windows itself starts it."""
+        starts.append((program, args, how.get("cwd")))
+        if os.name != "nt":
+            return 3010
+        for what, change in changes.items():
+            with pytest.raises(OSError):
+                change()
+                pytest.fail(f"while it was held, the download was {what}")
+        assert setup.read_bytes()[:2] == b"MZ"                   # reading it is all that anyone may
+        return SHELL_EXECUTE(program, args, **{**how, "show": 0})
+    monkeypatch.setattr(w, "shell_execute", start)
+    assert w.run_held(str(setup), sha, str(setup), "/d /c exit 3010") == 3010
+    assert starts == [(str(setup), "/d /c exit 3010", str(folder))]
+    assert w.run_held(str(setup), sha.upper(), str(setup), "/d /c exit 7") == (7 if os.name == "nt" else 3010)
+    assert w.run_held(str(setup), "ab" * 32, str(setup), "/d /c exit 7") == w.CHANGED and len(starts) == 2      # not the file that was checked: not started
+    for gone in (folder / "gone.exe", folder):
+        with pytest.raises(OSError):
+            w.run_held(str(gone), sha, str(gone), "")
+    assert len(starts) == 2 and hashlib.sha256(setup.read_bytes()).hexdigest() == sha and other.exists()
+    if os.name != "nt":
+        return
+    with open(setup, "ab"):                                     # a program that has it open to write to: it can't be held, so it isn't started
+        with pytest.raises(OSError):
+            w.run_held(str(setup), sha, str(setup), "/d /c exit 7")
+    assert len(starts) == 2
+    for what, change in changes.items():                        # and once the installer has exited, it is the user's file again
+        if what in ("written to", "added to"):
+            change()
+    os.replace(other, setup)
+    os.rename(folder.parent, tmp_path / "away")
+
+
 def test_the_visual_cpp_runtime_is_started_by_the_same_script_held_to_the_file_whose_signature_was_read(installer_road, env, monkeypatch):
     import hashlib
     from appkata_core import install

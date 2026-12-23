@@ -1339,7 +1339,8 @@ def _secure_target(portable: "Portable", target: str, prev: dict) -> None:
 def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, portable: "Portable", prev: dict, tmpdir: str) -> dict:
     """Run a Windows installer for the app's scope, and find the Uninstall entry it made (R15.7, R15.8).
     `sha256` is the downloaded file's, as AppKata checked it: an installer started with administrator
-    rights is started from a copy that is held to it (R15.7.5)."""
+    rights is started from a copy that is held to it, and any other from the download itself, held
+    open and read against it once more, until the installer exits (R15.7.5)."""
     from . import windows
     scope = portable.scope if portable.scope in windows.scopes(kind, exe_kind) else "me"
     msi_log = os.path.join(tmpdir, "msi.log") if kind == "msi" else ""
@@ -1356,7 +1357,7 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
                     log.warning("couldn't remove an earlier msiexec log %s: %s", msi_log, e)
             code = windows.run_elevated(file, sha256, windows.msi_arguments(scope) if kind == "msi" else args, msi=kind == "msi", log_file=msi_log)
         else:
-            code = windows.shell_execute(prog, args, cwd=os.path.dirname(file))
+            code = windows.run_held(file, sha256, prog, args)
     except (OSError, TimeoutError) as e:
         raise InstallError(f"couldn't run the installer: {e}") from None
     _elevated_refusal(code)
@@ -1384,7 +1385,7 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
     return rec
 
 def _elevated_refusal(code: int) -> None:
-    """Raise for what windows.run_elevated() says of a file it didn't start (R15.7.5)."""
+    """Raise for what windows.run_elevated() and run_held() say of a file they didn't start (R15.7.5)."""
     from . import windows
     if code == windows.CHANGED:
         raise InstallError("the downloaded file changed after AppKata checked it; nothing was installed")

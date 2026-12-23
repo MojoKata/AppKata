@@ -228,7 +228,16 @@ folder Windows itself names, never in a folder the environment names. The script
 
 An installer that AppKata starts without administrator rights and that asks Windows for them
 itself (R15.2; "The installer decides" in R15.7.2) is started from the downloads folder: the UAC
-prompt is then Windows' own for that file, and names its publisher.
+prompt is then Windows' own for that file, and names its publisher. AppKata can't tell which
+installer will ask, so every installer it starts without administrator rights is started with
+its download held open: AppKata opens the file shared for reading alone, reads it once more for
+its SHA-256, and keeps it open until the installer exits. While it is held, Windows lets no
+other program write to the file, delete it, rename it or replace it, or rename or delete a folder
+above it: not while Windows' prompt waits, and not while the installer runs. A download that
+changed after AppKata's check is not started, and the install fails with R4.4's message. One
+that can't be opened so (it is gone, a folder is at its path, or another program has it open to
+write to it or to delete it) is not started either, and the install fails with "couldn't run the
+installer" and Windows' reason.
 
 R15.8. **Uninstalling installer apps** (R4.9.6).
 
