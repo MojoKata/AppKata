@@ -58,9 +58,12 @@ permissions:
    - A first install makes the app's folder itself. An app folder that is already there, with
      no app AppKata installed in it, is refused and never adopted. A first install that fails
      or is cancelled removes the app folder it made.
-   - Then both folders' owner and permissions are checked. A folder owned by the user or by
-     Administrators whose permissions were loosened is set right again. A folder owned by
-     another account is refused.
+   - Then both folders' owner and permissions are checked. A folder owned by another account
+     is refused. `C:\Programs` owned by the user or by Administrators whose permissions were
+     loosened is set right again. An app folder is given its permissions once, when it is made:
+     one whose permissions were loosened is refused, whoever owns it, because setting it right
+     would keep whatever another account put in it meanwhile. The error says to uninstall the
+     app and install it again, which removes the folder and makes a new one.
 
 R15.4.4. Another user's AppKata sees an app installed for everyone as **Installed outside
 AppKata** (R4.5), through its all-users Start-menu shortcut.

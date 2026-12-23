@@ -795,6 +795,10 @@ def protect(path: str, me: str, root: bool) -> None:
             raise OSError(p.returncode, f"couldn't set the permissions of {path}: {(p.stdout + p.stderr).strip()}")
 
 
+# what the refusal of a loosened app folder goes on to say (R15.4.3)
+NOT_SET_RIGHT = "setting it right would keep whatever was put in it meanwhile, so uninstall the app and install it again"
+
+
 def link_problem(path: str) -> str:
     """Why a folder for everyone's apps is no folder of its own, or "" (R15.4.3): it is a junction
     or another kind of link (any reparse point), or its path leads through one. Whoever made the
@@ -831,7 +835,11 @@ def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
     one already there is refused, never adopted (#338).
 
     The Programs folder that the user or Administrators own is (re)protected; anyone else's is
-    refused."""
+    refused. An app's folder is protected once, when it is made here, and only checked after
+    that: one found loosened is refused, whoever owns it, and never set right. Setting it right
+    reset the folder's own permissions and nothing in it, so a file another account had put
+    beside the program while the folder was loose stayed there, that account's, in a folder
+    reported safe (CR1, #339). Uninstalling removes the folder, and installing again makes one."""
     def refuse(why: str):
         return PermissionError(f"{path} isn't safe for apps for everyone: {why}")
 
@@ -852,10 +860,12 @@ def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
         raise refuse(why)
     acl, me = read_acl(path)
     problem = acl_problem(acl, me, root)
-    if problem and (created or acl.get("owner") in (me, ADMINS)):
+    if problem and (created or (root and acl.get("owner") in (me, ADMINS))):
         protect(path, me, root)
         acl, me = read_acl(path)
         problem = acl_problem(acl, me, root)
+    elif problem and acl.get("owner") in (me, ADMINS):
+        problem += f"; {NOT_SET_RIGHT}"
     if problem:
         raise refuse(problem)
 

@@ -289,13 +289,18 @@ def test_portable_zip_for_everyone(winenv, server, tmp_path):
         assert w.acl_problem(acl, me, is_root) == "", folder
     lnk = os.path.join(w.start_menu("everyone"), "Tool.lnk")
     assert os.path.exists(lnk) and rec["shortcuts"][0]["elevated"]
-    # someone loosens the app folder: an update refuses it… unless it's ours, which AppKata repairs
+    # someone loosens the app folder (CR1, #339): its update is refused with nothing placed, and the folder is left as
+    # loose as it was, never set right: what another account put in it meanwhile would stay. Uninstalling removes it.
     w.run_hidden(["icacls", rec["target"], "/grant", f"*{w.AUTH_USERS}:(OI)(CI)M"])
     acl, me = w.read_acl(rec["target"])
-    assert w.acl_problem(acl, me, False)
-    w.secure_folder(rec["target"], root=False)
-    acl, me = w.read_acl(rec["target"])
-    assert w.acl_problem(acl, me, False) == ""
+    assert w.acl_problem(acl, me, False) == f"another account ({w.AUTH_USERS}) can change it"
+    n = _tool_zip(root, "2.0.1")
+    a = Asset(n, f"{base}/{n}")
+    with pytest.raises(install.InstallError) as refused:
+        install.install(winenv, {**APP, "name": "Tool", "installVersion": "2.0.1"}, a, "zip", [a], portable=p)
+    assert str(refused.value) == f"{rec['target']} isn't safe for apps for everyone: another account ({w.AUTH_USERS}) can change it; {w.NOT_SET_RIGHT}"
+    assert w.read_acl(rec["target"])[0] == acl and not os.path.exists(os.path.join(rec["target"], "2.0.1")) and os.path.exists(lnk)
+    assert winenv.one("SELECT version FROM installs")["version"] == "2.0"
     install.uninstall(winenv, APP["url"])
     assert not os.path.exists(lnk) and not os.path.exists(rec["target"])
     # another account's junction where the app's folder goes, to a folder of the user's (CR1, #338): the install is
@@ -1528,3 +1533,81 @@ def test_a_first_install_for_everyone_that_fails_or_is_cancelled_removes_the_fol
     stop[0], folders["code"] = False, 0
     rec = install.install(env, app, a, "zip", [a], portable=p)
     assert rec["target"] == str(target) and os.path.isdir(target / "1.0") and os.path.exists(rec["shortcuts"][0]["path"])
+
+
+# How it slipped past (CR1, #339): the one test of a loosened folder, on Windows, loosened it, had it
+# set right and asked acl_problem() of the folder again, which reads the folder's own owner and
+# permissions: the question the repair had just answered. What was in the folder was never looked
+# at. The class is a check that reads one object and vouches for what is under it; the owner's
+# decision takes the vouching away: an app's folder is protected when it is made, and one found
+# loose later is refused.
+def _loosened(acl: dict, how: str) -> dict:
+    if how == "it inherits its permissions again":
+        return {**acl, "protected": False}
+    if how == "Administrators own it, and another account may change it":
+        acl = {**acl, "owner": w.ADMINS}
+    return {**acl, "rules": acl["rules"] + [rule(w.AUTH_USERS, 0x1301BF)]}         # Modify
+
+
+LOOSENED = ["another account may change it", "it inherits its permissions again", "Administrators own it, and another account may change it"]
+
+
+@pytest.mark.parametrize("how", LOOSENED)
+def test_a_loosened_app_folder_is_refused_and_never_set_right_and_the_everyone_folder_still_is(folders, tmp_path, how):
+    said = _r15_4_3()
+    assert "`C:\\Programs` owned by the user or by Administrators whose permissions were loosened is set right again." in said
+    assert ("An app folder is given its permissions once, when it is made: one whose permissions were loosened is refused, whoever owns it, "
+            "because setting it right would keep whatever another account put in it meanwhile. The error says to uninstall the app and "
+            "install it again, which removes the folder and makes a new one.") in said
+    programs, tool = str(tmp_path / "Programs"), str(tmp_path / "Programs" / "tool")
+    w.secure_folder(programs, root=True)
+    w.secure_folder(tool, root=False)                           # made now: protected
+    assert folders["acl"] == {programs: _as_protected(True), tool: _as_protected(False)}
+    w.secure_folder(tool, root=False, recorded=True)            # and found so at its update
+    assert [what for what, path in folders["asked"] if path == tool] == ["read", "set", "read", "read"]
+    loose = folders["acl"][tool] = _loosened(_as_protected(False), how)
+    folders["acl"][programs] = _loosened(_as_protected(True), how)
+    del folders["asked"][:]
+    w.secure_folder(programs, root=True)
+    assert folders["asked"] == [("read", programs), ("set", programs), ("read", programs)] and folders["acl"][programs] == _as_protected(True)
+    with pytest.raises(PermissionError) as refused:
+        w.secure_folder(tool, root=False, recorded=True)
+    problem = "it inherits permissions that let other accounts change it" if "inherits" in how else f"another account ({w.AUTH_USERS}) can change it"
+    assert str(refused.value) == f"{tool} isn't safe for apps for everyone: {problem}; {w.NOT_SET_RIGHT}"
+    assert folders["asked"][3:] == [("read", tool)] and folders["acl"][tool] is loose           # read once, and set by nothing
+
+
+@pytest.mark.parametrize("how", LOOSENED)
+def test_an_update_stops_at_an_app_folder_that_was_loosened_and_uninstalling_removes_what_was_put_in_it(folders, env, server, tmp_path, how):
+    """#339's case through the install: while the folder is loose another account puts a file
+    beside the program. The update is refused with the folder's name, places nothing and changes
+    nothing, the file included; uninstalling and installing again is a new folder without it."""
+    import json
+    from appkata_core import install
+    root, base = server
+    programs = tmp_path / "Programs"
+    p = install.Portable(folder_everyone=str(programs), scope="everyone", app_menu=True, command_dir="")
+    app = {**APP, "name": "Tool"}
+    a1 = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    a2 = Asset(_plain_zip(root, "2.0"), f"{base}/tool-2.0-win-x64.zip")
+    rec = install.install(env, {**app, "installVersion": "1.0"}, a1, "zip", [a1], portable=p)
+    target, lnk = rec["target"], rec["shortcuts"][0]["path"]
+    loose = folders["acl"][target] = _loosened(folders["acl"][target], how)
+    theirs = os.path.join(os.path.dirname(rec["exec"]), "version.dll")
+    with open(theirs, "w") as f:
+        f.write("theirs")
+
+    def left():
+        return _tree(programs), _tree(os.path.dirname(lnk)), [dict(r) for r in env.all("SELECT * FROM installs")]
+    before, asked, elevated = left(), len(folders["asked"]), len(folders["elevated"])
+    with pytest.raises(install.InstallError) as refused:
+        install.install(env, {**app, "installVersion": "2.0"}, a2, "zip", [a2], portable=p)
+    assert str(refused.value).startswith(f"{target} isn't safe for apps for everyone: ") and str(refused.value).endswith(f"; {w.NOT_SET_RIGHT}")
+    assert left() == before and os.path.exists(theirs) and folders["acl"][target] is loose
+    assert folders["asked"][asked:] == [("read", str(programs)), ("read", target)] and len(folders["elevated"]) == elevated
+    assert json.loads(env.one("SELECT record FROM installs")["record"])["current"]["version"] == "1.0"
+    install.uninstall(env, APP["url"])
+    assert os.listdir(programs) == []
+    rec = install.install(env, {**app, "installVersion": "2.0"}, a2, "zip", [a2], portable=p)
+    assert rec["target"] == target and folders["acl"][target] == _as_protected(False) and not os.path.exists(theirs)
+    assert "version.dll" not in " ".join(_tree(programs))
