@@ -7,3 +7,4 @@
 #556  medium  CR1.10-44 The channels end-to-end test skips its whole Flatpak half without a word when `flatpak` isn't on `PATH`, and still prints "all passed".
 #423  medium  CR1.6-19 The released program has a demo switch that fills the install dialog's channel cards from a JSON file, and their Install is real.
 #737  small  CR1.8-38 A review written of a Flatpak or package install says "Channel: <forge> release" and has no Commit line
+#785  small  CR1.8-41 A channel saved as an app's choice isn't used by a later first install, which takes the release's file with no dialog

@@ -204,3 +204,8 @@ At 01758fe the four touched test files pass whole (397), and the four document c
     of #430 and #167.
 7. `channelui.py` now imports `appkata_core.install` (for `remote_refusal`), and `channels.py`
     imports `FLATHUB` from `flatpak.py`. Neither made a cycle here; the Windows test run is CI's.
+
+### The coordinator, after batch 2
+
+Checked at `7acfd57`: the transcript ran on Fable 5.2 throughout; the guard names only `docs/relay/`; the four touched test files and the four document checks pass (423). Pushed; CI runs tier 1.
+The new fault is filed as #785 and joins batch 5. #412's remedy change (no `remote` column; `get_check` takes the link's remote) stands. Doubts 1–3 (the "set up for all users only" words and the card's place, the installed card without the refusal, #412's sentences in R16) stand as written and go under Needs your eye. Doubt 4's by-hand step joins the Mint desktop VM run at the unit's end. Doubt 5: batch 5's #662 takes the real-flatpak case for a remote other than Flathub where it fits. Every agent now has a scratch folder of its own (the brief says which).
