@@ -529,11 +529,16 @@ def track_channel_installs(db: DB, http: Http | None = None) -> None:
     # kind and wrote an Audit line for each, which can't be taken back (R13). A copy that
     # couldn't be asked about is left as it is until a Sync that can ask.
     has_fp = flatpak.available()
+    # Each installation's copies apart, the user's and the system's (index 0 and 1): a record is
+    # held against the copy in its own installation. The two were merged by app ID, the user's copy
+    # first, so with an app in both, a record adopted from the system's installation was compared
+    # with the user's copy: "updated outside AppKata" for an update of the other copy, its version,
+    # commit and remote taken over, its own removal unseen while the other was there, and the
+    # other's pending update shown as its own (CR1.6-39).
     listings = [flatpak.listed(system) if has_fp else None for system in (False, True)]
-    fps = {**(listings[True] or {}), **(listings[False] or {})}        # the user's copy first
     if None in listings and any(json.loads(r["record"]).get("channel") == "flatpak" for r in rows):
         log.warning("channels: flatpak couldn't list what is installed; its installs are kept as they were")
-    fp_updates = {**flatpak.updates(True), **flatpak.updates(False)} if fps else {}
+    fp_updates = [flatpak.updates(system) if listings[system] else {} for system in (False, True)]
     fp_history = None
     mgr = channels.manager()
     pkgs = [json.loads(r["record"])["package"] for r in rows if json.loads(r["record"]).get("channel") == "package"]
@@ -546,9 +551,10 @@ def track_channel_installs(db: DB, http: Http | None = None) -> None:
         rec = json.loads(r["record"])
         url, name = r["url"], r["name"]
         if rec["channel"] == "flatpak":
-            i = fps.get(rec["flatpak"])
-            if i is None and None in listings:
-                continue                   # it may be in the installation that couldn't be listed
+            system = rec.get("installation") == "system"
+            if listings[system] is None:
+                continue                   # its installation couldn't be listed
+            i = listings[system].get(rec["flatpak"])
             if i is None:
                 db.x("DELETE FROM installs WHERE url=?", (url,))
                 audit.record(db, "system", "app", "was removed outside AppKata", name, url, {"flatpak": rec["flatpak"]})
@@ -557,7 +563,10 @@ def track_channel_installs(db: DB, http: Http | None = None) -> None:
             if cur and known and not (known.startswith(cur) or cur.startswith(known)):
                 if fp_history is None:
                     fp_history = flatpak.history()
-                ch = next((c for c in reversed(fp_history) if c.app_id == rec["flatpak"] and "update" in c.change), None)
+                # `flatpak history` names each change's installation, "user" or "system": the other
+                # copy's updater isn't this one's
+                ch = next((c for c in reversed(fp_history) if c.app_id == rec["flatpak"] and "update" in c.change
+                           and not (c.installation == "user" if system else c.installation.startswith("system"))), None)
                 who = flatpak.tool_name(ch.tool) if ch else ""
                 _changed_elsewhere(db, r, rec, i.version, channels.project_version("flatpak", i.version), who,
                                    ch.time if ch else "", det, "flatpak")
@@ -565,15 +574,15 @@ def track_channel_installs(db: DB, http: Http | None = None) -> None:
                 # shows its first 12 digits, and those were kept: a reviewer's commit (R10.3.4) is
                 # compared whole, so after an update made elsewhere App Detail could never say
                 # "Same file as … reviewed" (CR1.6-31).
-                whole = flatpak.info(rec["flatpak"], i.installation == "system").get("commit", "")
+                whole = flatpak.info(rec["flatpak"], system).get("commit", "")
                 rec["commit"] = whole if whole.startswith(i.commit) else i.commit
                 rec["remote"] = i.origin
                 rec.update(install.channel_verdict(rec))
-            up = fp_updates.get(rec["flatpak"])
+            up = fp_updates[system].get(rec["flatpak"])
             if up:
                 # asked of the copy's own installation: the user's doesn't have the remote of a copy
                 # installed for all users, so "Asks for more" could never show for one (CR1.6-11)
-                remote, system = rec.get("remote") or flatpak.FLATHUB, rec.get("installation") == "system"
+                remote = rec.get("remote") or flatpak.FLATHUB
                 new_perms = flatpak.permissions(flatpak.metadata(rec["flatpak"], remote, system=system))
                 # When the pending build was made: minimum age counts from it (R16.5.7), and
                 # `remote-ls --updates` doesn't say. No date was ever read, so a build published

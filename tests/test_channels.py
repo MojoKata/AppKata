@@ -1696,6 +1696,7 @@ class TwoInstallations:
         self.admin = True                                # polkit lets this user change the system's installation unasked
         self.says: dict = {}                             # a command → the error it ends with, whatever it was told
         self.broken: set = set()                         # (a command, the system's installation?) that fails before it reads anything
+        self.changes: list = []                          # `flatpak history`'s lines: (the system's installation?, the tool), oldest first
         self.calls: list = []
 
     def offer(self, app, version, commit, more="", date=BUILT_LONG_AGO[0]):
@@ -1763,7 +1764,8 @@ class TwoInstallations:
             return answer("".join(f"{a}\t{self.offers[a]['version']}\t{self.offers[a]['commit'][:12]}\n" for a, i in self.apps[system].items()
                                   if i["commit"] != self.offers[a]["commit"]))
         if verb == "history":
-            return answer()
+            return answer("".join(f"Oct {n + 1} 10:01:02\tupdate\tapp/org.a.B/x86_64/stable\tabc\t{'system' if of_system else 'user'}\t{tool}\n"
+                                  for n, (of_system, tool) in enumerate(self.changes)))
         i, no = installed(words[0])
         if verb == "info":
             return no or answer(i["meta"] if "--show-metadata" in flags else
@@ -2362,6 +2364,49 @@ def test_the_commit_kept_after_an_update_made_outside_appkata_is_the_whole_commi
     fp.apps[system]["org.a.B"].update(fp.offers["org.a.B"])
     fp.broken = {("info", system)}
     assert after_a_sync() == ("d" * 12, ["was updated outside AppKata"] * 2)
+
+
+# R16.4.1 (CR1.6-39): a record is held against the copy in its own installation. How it slipped
+# past: the stub that keeps the two installations apart (CR1.6-11) was only ever given an app in
+# one of them. The class is still "told of the wrong installation", read this time and not run:
+# with the app in both, each step below changes one copy, and only that copy's record may move.
+@pytest.mark.parametrize("system", [True, False], ids=["adopted from the system's installation", "the user's own"])
+def test_with_an_app_in_both_installations_sync_holds_a_record_against_its_own_copy(db, monkeypatch, two_installations, system):
+    fp, other = two_installations, not system
+    fp.remotes[False].append("flathub")
+    fp.put("org.a.B", system)
+    fp.put("org.a.B", other)
+    monkeypatch.setattr(channels, "manager", lambda: "")
+    db.x("INSERT INTO installs(url, name, version, kind, record) VALUES(?,?,?,?,?)", (KEEPASSXC, "KeePassXC", "2.0", "flatpak", json.dumps(
+        {"channel": "flatpak", "flatpak": "org.a.B", "remote": "flathub", "installation": "system" if system else "user", "commit": "b" * 64,
+         "perms": ["Network"], "adopted": system})))
+
+    def after_a_sync():
+        sync.track_channel_installs(db)
+        row = db.one("SELECT version, record FROM installs WHERE url=?", (KEEPASSXC,))
+        rec = json.loads(row["record"]) if row else {}
+        return (row and row["version"], rec.get("commit"), (rec.get("pending") or {}).get("version"), rec.get("updatedBy"),
+                [r["action"] for r in db.all("SELECT action FROM audit WHERE actor='system'")])
+    # the other copy is updated, with `flatpak update`: this one is as it was, and a build behind
+    fp.offer("org.a.B", "2.1", "c" * 64)
+    fp.apps[other]["org.a.B"].update(fp.offers["org.a.B"])
+    fp.changes.append((other, "flatpak"))
+    assert after_a_sync() == ("2.0", "b" * 64, "2.1", None, [])
+    # this copy is updated, by GNOME Software, and the other once more since, by hand
+    fp.apps[system]["org.a.B"].update(fp.offers["org.a.B"])
+    fp.changes[:0] = [(system, "gnome-software")]
+    assert after_a_sync() == ("2.1", "c" * 64, None, "GNOME Software", ["was updated outside AppKata"])
+    # AppKata updates this copy to the next build: the other copy's pending update isn't this one's
+    fp.offer("org.a.B", "2.2", "d" * 64)
+    install.update_channel(db, KEEPASSXC)
+    assert fp.ran("update")[-1][:2] == ["update", "--system" if system else "--user"]
+    assert after_a_sync() == ("2.2", "d" * 64, None, "GNOME Software", ["was updated outside AppKata"])
+    # this copy is uninstalled outside AppKata, and the other is still there
+    del fp.apps[system]["org.a.B"]
+    assert after_a_sync() == (None, None, None, None, ["was updated outside AppKata", "was removed outside AppKata"])
+    assert "org.a.B" in fp.apps[other]
+    import reqdocs
+    assert "what happens to the other copy (an update, a removal, a newer build waiting) changes nothing" in " ".join(reqdocs.item("R16.4.1").split())
 
 
 @pytest.mark.skipif(not os.path.exists(dbus.SYSTEM_BUS), reason="no system bus")

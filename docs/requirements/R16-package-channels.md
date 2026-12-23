@@ -216,7 +216,10 @@ R16.4.1. **Still installed?** Each sync checks every channel install (`flatpak l
 `rpm -q`). One removed outside AppKata leaves the Apps view, and the Audit records "Removed outside
 AppKata" (R13; actor **System**). A check that couldn't be made removes nothing: when flatpak or the
 package manager isn't there to ask, its command fails, or the package is in the middle of a change,
-the install stays as it is until a sync that can ask.
+the install stays as it is until a sync that can ask. A Flatpak is checked in the installation
+AppKata installed or adopted it in (R16.4.2): where the same Flatpak is installed both for the user
+and for all users, what happens to the other copy (an update, a removal, a newer build waiting)
+changes nothing of the one AppKata tracks.
 
 R16.4.2. **Adopting.** A foreign install (R4.5) that a channel link (R16.1.3) matches exactly (the
 Flatpak app ID, or the package name) is adoptable: the disabled **Installed outside AppKata**
