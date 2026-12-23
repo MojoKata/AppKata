@@ -1263,6 +1263,8 @@ def everyone_road(winenv, monkeypatch):
     permissions on the `folders` road below. Any other is left, and the answer is NOT_OURS. The
     script for the Everyone folder (R15.4.3) is answered by `folder_step`, which `folders` below
     fills in. `code` is one exit code for every step, or one for each: {"folder": 5, "shortcut": 0}.
+    `waiting` is called while a script's UAC prompt waits, before the script does anything: what
+    a program of the user's does meanwhile is a test's to give.
 
     Each script holds a path it is told to a disk fixed in the computer before anything else
     (`Fixed`; CR1, #800), and so do the stand-ins (`fixed`), by what Windows says of the drive:
@@ -1270,7 +1272,7 @@ def everyone_road(winenv, monkeypatch):
     and any other drive is Windows' own answer, off Windows a fixed disk. Off Windows the test's
     folders have no drive: each counts as on `C:\\`, and a path Windows writes is read as it is."""
     from appkata_core import install
-    road = {"elevated": [], "started": [], "powershell": [], "code": 0, "folder_step": lambda v: 0, "drives": {},
+    road = {"elevated": [], "started": [], "powershell": [], "code": 0, "folder_step": lambda v: 0, "drives": {}, "waiting": lambda: None,
             "for_everyone": lambda top: os.path.isdir(top) and not os.path.islink(top) and not w.is_junction(top)}
 
     def drive_root(path):
@@ -1300,6 +1302,7 @@ def everyone_road(winenv, monkeypatch):
         if "-EncodedCommand " not in args:
             return road["code"]
         v = _said(args)
+        road["waiting"]()
         code = road["code"].get("folder" if "folder" in v else "shortcut", 0) if isinstance(road["code"], dict) else road["code"]
         if code:
             return code
@@ -2129,12 +2132,17 @@ def folders(everyone_road, monkeypatch):
     folder, and the script with administrator rights is answered by doing what it does: the
     Everyone folder made, with the folders above it that aren't there, or one that is `me`'s or
     Administrators' made Administrators' with item 1's permissions, and no other folder touched.
+    It goes as the script goes (CR1, #807; #780's review, B1-C1): from the drive's root down, each
+    folder above by its own name, a link among them stopping it, and a folder that isn't there
+    made by a call that fails when anything is at its name. `racing` is called with such a folder
+    between the script's look at it and its making it: what a program of the user's puts there
+    in that moment is a test's to give.
     `asked` is every folder whose owner and permissions were read ("read"), set by AppKata
     ("set") or handed to that script ("elevated"), in order; the reads of the folders above the
     Everyone folder are kept apart, in `above`. `me` is the account AppKata runs as. The folders
     themselves are real, and so are the links among them (_link)."""
     road = everyone_road
-    road.update(acl={}, asked=[], above=[], me=ME, root="")
+    road.update(acl={}, asked=[], above=[], me=ME, root="", racing=lambda folder: None)
 
     def known(path):
         for gone in [p for p in road["acl"] if not os.path.isdir(p)]:
@@ -2158,16 +2166,30 @@ def folders(everyone_road, monkeypatch):
     def folder_step(v):
         path = v["folder"]
         road["asked"].append(("elevated", path))
+
+        def made(folder):
+            road["racing"](folder)
+            try:
+                os.mkdir(folder)                                # a new folder, or none: whatever is at the name by now stops the script
+            except FileExistsError:
+                return False
+            return True
+        for above in _above(path)[-2::-1]:                      # each folder above, from the drive's root down, by its own name
+            if os.path.islink(above) or w.is_junction(above):
+                return 1                                        # a link is opened as what it is and never followed: it stops the script
+            if not os.path.lexists(above):
+                if not made(above):
+                    return 1
+                road["acl"][above] = _as_made_above()
+            elif not os.path.isdir(above):
+                return 1
         if os.path.lexists(path):
             if os.path.islink(path) or w.is_junction(path) or not os.path.isdir(path):
                 return 1
             if (known(path) or _as_made(road["me"]))["owner"] not in (w.ADMINS, v["me"] or w.ADMINS):
                 return 1
-        else:
-            above = os.path.dirname(path)
-            while not os.path.isdir(above):
-                road["acl"][above], above = _as_made_above(), os.path.dirname(above)
-            os.makedirs(path)
+        elif not made(path):
+            return 1
         road["acl"][path] = _as_protected(True)
         return 0
 
@@ -2714,13 +2736,18 @@ def test_the_everyone_folder_is_made_and_set_right_by_a_script_with_administrato
     assert _grants(_as_protected(True)) == _granted(True, ME) and w.acl_problem(_as_protected(True), OTHER, True) == ""
     steps = [script.index(step) for step in (
         "if (-not (Fixed $folder)) { throw 'no fixed drive' }",     # on a disk fixed in the computer, before anything is opened (#800)
-        f"$own.SetSecurityDescriptorSddlForm('{w.EVERYONE_SDDL}', $parts)", "$at = [IO.DirectoryInfo]::new($folder)", "if ($at.Exists) {",
+        "$names = $folder.Substring(3).Split('\\')", "{ throw 'no name' }",
+        f"$own.SetSecurityDescriptorSddlForm('{w.EVERYONE_SDDL}', $parts)", f"$above.SetSecurityDescriptorSddlForm('{w.ABOVE_SDDL}', $parts)",
+        # the way to it (#807; #780's review, B1-C1): the drive's root, then each folder above by its own name inside the one before,
+        # opened as what it is, and one that isn't there made there, for Administrators and SYSTEM to change and Users to read
+        "$in = Opened ([IntPtr]::Zero) ('\\??\\' + $folder.Substring(0, 3)) 7 $null", "$next = Opened ($in.DangerousGetHandle()) ($names[$i]) 3 $null",
+        "if (-not $next) { $next = Opened ($in.DangerousGetHandle()) ($names[$i]) 3 $above }", "$in = $next",
+        "$at = [IO.DirectoryInfo]::new($folder)", "if ($at.Exists) {",
         # one that is there: no link, and the user's or Administrators' already, or it is left as it is
         "if (([int]$at.Attributes -band 0x400) -ne 0) { throw 'a link' }", ".GetOwner([Security.Principal.SecurityIdentifier]).Value",
         f"if ($whose -ne '{w.ADMINS}' -and (-not $me -or $whose -ne $me)) {{ throw 'owner' }}", "$at.SetAccessControl($own)", "} else {",
-        # one that isn't: the folders above it that aren't there either, then the folder, each with its owner and permissions as it is made
-        "if ([IO.File]::Exists($folder)) { throw 'a file' }", f"$above.SetSecurityDescriptorSddlForm('{w.ABOVE_SDDL}', $parts)",
-        "foreach ($d in $missing) { [void][IO.Directory]::CreateDirectory($d, $above) }", "[void][IO.Directory]::CreateDirectory($folder, $own)",
+        # one that isn't: made inside the folder above it, which is held open, with its owner and permissions as it is made
+        "[void](Opened ($in.DangerousGetHandle()) ($names[-1]) 3 $own)",
         "$code = 0", "} catch { }", "exit $code")]
     assert steps == sorted(steps) and script.count("SetAccessControl") == 1 and script.count("$code = ") == 2
     for code, error in ((1223, w.Declined), (1, OSError)):      # declined at the prompt, and a script that couldn't
@@ -2761,7 +2788,104 @@ def test_the_everyone_folder_is_made_and_set_right_by_a_script_with_administrato
         with pytest.raises(OSError):
             w.make_everyone_folder(path, me)
     assert w.read_acl(str(theirs))[0] == before and w.is_junction(link) and file.read_text() == "a file"
+    # a junction where a folder above goes, as one put there while the prompt waited (#807), and a file there: nothing is opened,
+    # made or set right through either, whether the folders beyond are there or not (#780's review, B1-C1)
+    for path in (os.path.join(link, "Programs"), os.path.join(link, "deeper", "Programs"), os.path.join(str(file), "Programs")):
+        with pytest.raises(OSError):
+            w.make_everyone_folder(path, me)
+    assert os.listdir(theirs) == [] and w.read_acl(str(theirs))[0] == before and file.read_text() == "a file"
+    os.mkdir(theirs / "Programs")                               # one that is there beyond the junction, the user's own: not set right
+    inside = w.read_acl(str(theirs / "Programs"))[0]
+    with pytest.raises(OSError):
+        w.make_everyone_folder(os.path.join(link, "Programs"), me)
+    assert w.read_acl(str(theirs / "Programs"))[0] == inside and os.listdir(theirs) == ["Programs"]
     w.remove_link(link)
+
+
+# ---------------------------------------------------------------- the script's own way to the Everyone folder (R15.4.3; CR1, #807; #780's review, B1-C1)
+# How it slipped past: every refusal of a link was AppKata's own, asked before the prompt
+# (link_problem), and the tests of the script gave it a link only where the folder itself goes.
+# Nothing asked what the script meets on the way when the way has changed since AppKata looked:
+# while the prompt waits (#807, found by reading), or between two of the script's own statements
+# (B1-C1, found by reading in #780's review). The class is a script with administrator rights
+# that does something at a path which it, or AppKata, looked at earlier: what was looked at has
+# to be what is used. So the stand-in is given what a program of the user's does in each of
+# those two moments (`waiting`, `racing`), the script's text is held to going by open folders
+# alone (each use of the path it is told is listed, and no call that takes a path opens or
+# makes a folder), and on Windows the script itself is run against a junction on the way
+# (test_the_everyone_folder_is_made_and_set_right_by_a_script_with_administrator_rights).
+def test_the_everyone_folders_script_follows_no_link_on_its_way_and_makes_a_folder_only_inside_one_it_holds_open(folders, tmp_path):
+    """What the script is, by its text, and what comes of a link on its way, with the stand-in
+    going as the script goes: a folder above swapped for a link while the prompt waits, whether
+    the Everyone folder is there or not, and a link put where a folder is about to be made."""
+    import shutil
+    assert ("The script of item 1 runs after the UAC prompt, so it asks again itself, as it goes: from the drive's root down it opens each "
+            "folder above `C:\\Programs` by that folder's own name, inside the folder before it, which it keeps open, and it follows no "
+            "link: a folder above that is one stops it. A folder that isn't there it makes inside the folder it holds open, as a new "
+            "folder or not at all: one that is at the name by then, a link too, stops it, and nothing is made through it.") in _r15_4_3()
+    script = w.everyone_folder_script("C:\\Apps\\For everyone\\Programs", ME)
+    body = script[script.index("\n$code = "):]
+    # every use of the path it is told: the hold, the folders' names, the drive's root, and the folder itself once the way to it is held open
+    assert [line.strip() for line in body.splitlines() if "$folder" in line] == [
+        "if (-not (Fixed $folder)) { throw 'no fixed drive' }", "$names = $folder.Substring(3).Split('\\')",
+        "$in = Opened ([IntPtr]::Zero) ('\\??\\' + $folder.Substring(0, 3)) 7 $null", "$at = [IO.DirectoryInfo]::new($folder)"]
+    # nothing else takes a path: no folder is opened, asked for or made by one, and what is made is made by the call below alone
+    assert "CreateDirectory" not in script and "[IO.Directory]::" not in script and "[IO.File]::" not in script and script.count("[IO.Path]::") == 1
+    # a name is one folder's own: not empty, `.` or `..`, not one Windows would cut the end of, with no separator and no stream's colon in it
+    assert "if ((-not $n) -or ($n.TrimEnd('. ') -cne $n) -or ($n.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0)) { throw 'no name' }" in script
+    # Opened: inside the folder it is handed (RootDirectory), what is there (FILE_OPEN, 1) or, to make, only what isn't (FILE_CREATE, 2),
+    # a directory (1) as what it is (FILE_OPEN_REPARSE_POINT, 0x200000); the link's mark is read from the open folder; and all are kept open
+    assert script.count("NtCreateFile(") == 1 and "$mem::WriteIntPtr($oa, $word, $in)" in script
+    assert "$st = $k::NtCreateFile([ref]$got, 0x1000A1, $oa, $io, [IntPtr]::Zero, 0x80, $share, $new, 0x204021, [IntPtr]::Zero, 0)" in script
+    assert 0x204021 & 0x200000 and 0x204021 & 1 and "$new = 1 " in script and "if ($make) { $new = 2 }" in script and "$new = 3" not in script
+    assert "if (-not $k::GetFileInformationByHandle($h, $info)) { throw 'not read' }" in script
+    assert "if (($mem::ReadInt32($info) -band 0x400) -ne 0) { throw 'a link' }" in script and "$held.Add($h)" in script
+    # and it is still Windows' own PowerShell calling .NET alone, with no cmdlet and nothing of the environment (_held)
+    _held({"program": w.system_powershell(), "args": "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand "
+           + _encoded(script), "elevate": True, "show": 0}, folder=True)
+
+    def refused(path):
+        """The install's check stops at the script, which did nothing: no folder it was to make is there."""
+        del folders["asked"][:], folders["elevated"][:]
+        with pytest.raises(OSError, match="couldn't make or set right .*, the folder for everyone's apps, with administrator rights"):
+            w.secure_folder(str(path), root=True)
+        assert len(folders["elevated"]) == 1 and ("elevated", str(path)) in folders["asked"] and folders["asked"][-1] == ("elevated", str(path))
+
+    def swapped(folder, target):
+        """What a program of the user's does to a folder of the user's own: another one, by a link, in its place."""
+        def swap():
+            shutil.rmtree(folder)
+            _link(target, folder)
+        return swap
+    # while the prompt waits, a folder above becomes a link (#807): the Everyone folder isn't there yet, and nothing is made beyond the link
+    theirs, shared = tmp_path / "theirs", tmp_path / "shared"
+    theirs.mkdir(), shared.mkdir()
+    folders["waiting"] = swapped(shared, theirs)
+    refused(shared / "Programs")
+    assert os.listdir(theirs) == [] and os.path.realpath(shared) == os.path.realpath(theirs)
+    # ... and with the Everyone folder there, the user's own, to be set right: the folder of that name beyond the link is left as it is
+    others, mine = tmp_path / "others", tmp_path / "mine"
+    (others / "Programs").mkdir(parents=True), (mine / "Programs").mkdir(parents=True)
+    folders["acl"][str(others / "Programs")] = was = _as_made(OTHER)
+    folders["waiting"] = swapped(mine, others)
+    refused(mine / "Programs")
+    assert folders["acl"] == {str(others / "Programs"): was} and _tree(others) == {"Programs": "a folder"}
+    folders["waiting"] = lambda: None
+    # between the script's look at a folder that isn't there and its making it, a link is put at the name (B1-C1): a folder above ...
+    apps = tmp_path / "apps"
+    apps.mkdir()
+    folders["racing"] = lambda folder: _link(theirs, folder) if folder == str(apps / "x") else None
+    refused(apps / "x" / "Programs")
+    assert os.listdir(theirs) == [] and _tree(apps) == {"x": "-> " + str(theirs)}
+    # ... and the Everyone folder itself
+    folders["racing"] = lambda folder: _link(theirs, folder) if folder == str(apps / "y" / "Programs") else None
+    refused(apps / "y" / "Programs")
+    assert os.listdir(theirs) == [] and _tree(apps / "y") == {"Programs": "-> " + str(theirs)}
+    assert folders["acl"] == {str(others / "Programs"): was, str(apps / "y"): _as_made_above()}       # `y` was made, Administrators', and nothing else
+    # with nothing in its way the same script makes them all
+    folders["racing"] = lambda folder: None
+    w.secure_folder(str(apps / "z" / "deeper" / "Programs"), root=True)
+    assert folders["acl"][str(apps / "z" / "deeper" / "Programs")] == _as_protected(True) and folders["acl"][str(apps / "z")] == _as_made_above()
 
 
 # ---------------------------------------------------------------- the folders above the Everyone folder (R15.4.3; CR1, #340)

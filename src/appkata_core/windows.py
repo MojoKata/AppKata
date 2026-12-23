@@ -1076,8 +1076,29 @@ def drive_problem(path: str) -> str:
 # above), which the script asks before it opens anything; one that is there is no link, and is
 # the user's or Administrators' already; anyone else's is left as it is, and AppKata then refuses it. The
 # folders above it that aren't there are made first, for Administrators and SYSTEM to change and
-# Users to read: `[IO.Directory]::CreateDirectory` would give each of them the folder's own
-# permissions, "create folders" for every account among them.
+# Users to read: made with the folder's own permissions, each would let every account make
+# folders in it.
+#
+# It goes to the folder as it asks, and never by the path: from the drive's root down it opens
+# each folder above by that folder's own name, inside the folder before it, which it keeps open
+# (`Opened`: NtCreateFile with the folder before as its RootDirectory, declared in memory as
+# R15.7.5's script declares what it calls). A name is opened as what it is, so a link is never
+# followed: it is read from the open folder itself and stops the script. AppKata asks that of
+# every folder above before the prompt (link_problem), and the script asked only the folder
+# itself: a folder above that a program of the user's swapped for a symbolic link while the prompt
+# waited led it, as the account that answered, to a server of the link's choosing (CR1, #807). A
+# folder that is held open can't be renamed or deleted, so none on the way is another by the time
+# the next is opened inside it.
+#
+# A folder that isn't there is made the same way, inside the folder that is held open, by a call
+# that makes a new folder or fails: one that is at the name by then, a link too, stops the
+# script. It looked for the missing folders by their paths and then made each by its path, in
+# statements of their own, and `CreateDirectory` makes nothing for a path that is there and goes
+# on through it: a folder above made a junction between the two had the Everyone folder made in
+# the junction's target, with "create folders" for every account (#780's review, B1-C1).
+#
+# The folder itself, when it is there, is read and set by its path as before, now under folders
+# that are held open; whether that step stays is the owner's question (#793).
 EVERYONE_SDDL = "O:BAG:BAD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICIIO;FA;;;CO)(A;OICI;0x1200a9;;;BU)(A;;0x4;;;BU)"     # R15.4.3's item 1
 ABOVE_SDDL = "O:BAG:BAD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;BU)"
 _EVERYONE_FOLDER = r"""$ErrorActionPreference = 'Stop'
@@ -1087,9 +1108,71 @@ $folder = V '@FOLDER@'; $me = V '@ME@'
 $code = 1
 try {
     if (-not (Fixed $folder)) { throw 'no fixed drive' }
+    $names = $folder.Substring(3).Split('\')
+    foreach ($n in $names) {
+        if ((-not $n) -or ($n.TrimEnd('. ') -cne $n) -or ($n.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0)) { throw 'no name' }
+    }
     $parts = [Security.AccessControl.AccessControlSections]'Access, Owner, Group'
     $own = [Security.AccessControl.DirectorySecurity]::new()
     $own.SetSecurityDescriptorSddlForm('@SDDL@', $parts)
+    $above = [Security.AccessControl.DirectorySecurity]::new()
+    $above.SetSecurityDescriptorSddlForm('@ABOVE@', $parts)
+    $k = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly([Reflection.AssemblyName]::new('AppKataFolder'), [Reflection.Emit.AssemblyBuilderAccess]::Run).DefineDynamicModule('AppKataFolder').DefineType('AppKataFolder', [Reflection.TypeAttributes]'Public, Class')
+    $how = [Reflection.MethodAttributes]'Public, Static, PinvokeImpl'
+    $file = [Microsoft.Win32.SafeHandles.SafeFileHandle]
+    $m = $k.DefinePInvokeMethod('NtCreateFile', 'ntdll.dll', $how, [Reflection.CallingConventions]::Standard, [int], [Type[]]@([IntPtr].MakeByRefType(), [int], [IntPtr], [IntPtr], [IntPtr], [int], [int], [int], [int], [IntPtr], [int]), [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
+    $m.SetImplementationFlags($m.GetMethodImplementationFlags() -bor [Reflection.MethodImplAttributes]::PreserveSig)
+    $m = $k.DefinePInvokeMethod('GetFileInformationByHandle', 'kernel32.dll', $how, [Reflection.CallingConventions]::Standard, [bool], [Type[]]@($file, [IntPtr]), [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
+    $m.SetImplementationFlags($m.GetMethodImplementationFlags() -bor [Reflection.MethodImplAttributes]::PreserveSig)
+    $k = $k.CreateType()
+    $mem = [Runtime.InteropServices.Marshal]
+    $word = [IntPtr]::Size
+    $held = [Collections.Generic.List[object]]::new()
+    function Opened([IntPtr]$in, [string]$name, [int]$share, [Security.AccessControl.DirectorySecurity]$make) {
+        # One folder, by its own name inside the folder that is held open ($in; the drive's root by its NT name, inside none),
+        # as what it is: a link is opened itself and never followed. With $make it is made, as a new folder with that owner
+        # and those permissions, or not at all. Hands back the open folder, kept open, or nothing for one that isn't there.
+        $us = $mem::AllocHGlobal(2 * $word)                                     # UNICODE_STRING: Length, MaximumLength, Buffer
+        $mem::WriteInt16($us, 0, [int16](2 * $name.Length))
+        $mem::WriteInt16($us, 2, [int16](2 * $name.Length + 2))
+        $mem::WriteIntPtr($us, $word, $mem::StringToHGlobalUni($name))
+        $sd = [IntPtr]::Zero
+        if ($make) {
+            $bytes = $make.GetSecurityDescriptorBinaryForm()
+            $sd = $mem::AllocHGlobal($bytes.Length)
+            $mem::Copy($bytes, 0, $sd, $bytes.Length)
+        }
+        $oa = $mem::AllocHGlobal(6 * $word)                                     # OBJECT_ATTRIBUTES: Length, RootDirectory, ObjectName,
+        $mem::WriteInt32($oa, 0, 6 * $word)                                     # Attributes, SecurityDescriptor, SecurityQualityOfService
+        $mem::WriteIntPtr($oa, $word, $in)
+        $mem::WriteIntPtr($oa, 2 * $word, $us)
+        $mem::WriteInt32($oa, 3 * $word, 0x40)                                  # OBJ_CASE_INSENSITIVE
+        $mem::WriteIntPtr($oa, 4 * $word, $sd)
+        $mem::WriteIntPtr($oa, 5 * $word, [IntPtr]::Zero)
+        $io = $mem::AllocHGlobal(2 * $word)                                     # IO_STATUS_BLOCK
+        $new = 1                                                                # FILE_OPEN: only what is there
+        if ($make) { $new = 2 }                                                 # FILE_CREATE: only what isn't
+        $got = [IntPtr]::Zero
+        # list, traverse, read attributes, synchronize; a directory, synchronous, as what it is (FILE_OPEN_REPARSE_POINT)
+        $st = $k::NtCreateFile([ref]$got, 0x1000A1, $oa, $io, [IntPtr]::Zero, 0x80, $share, $new, 0x204021, [IntPtr]::Zero, 0)
+        if (($st -eq -1073741772) -and (-not $make)) { return $null }           # STATUS_OBJECT_NAME_NOT_FOUND
+        if ($st -ne 0) { throw 'not opened' }
+        $h = $file::new($got, $true)
+        $held.Add($h)
+        if (-not $make) {
+            $info = $mem::AllocHGlobal(64)                                      # BY_HANDLE_FILE_INFORMATION: its attributes come first
+            if (-not $k::GetFileInformationByHandle($h, $info)) { throw 'not read' }
+            if (($mem::ReadInt32($info) -band 0x400) -ne 0) { throw 'a link' }
+        }
+        $h
+    }
+    $in = Opened ([IntPtr]::Zero) ('\??\' + $folder.Substring(0, 3)) 7 $null
+    if (-not $in) { throw 'no drive' }
+    for ($i = 0; $i -lt $names.Length - 1; $i++) {
+        $next = Opened ($in.DangerousGetHandle()) ($names[$i]) 3 $null
+        if (-not $next) { $next = Opened ($in.DangerousGetHandle()) ($names[$i]) 3 $above }
+        $in = $next
+    }
     $at = [IO.DirectoryInfo]::new($folder)
     if ($at.Exists) {
         if (([int]$at.Attributes -band 0x400) -ne 0) { throw 'a link' }
@@ -1097,14 +1180,7 @@ try {
         if ($whose -ne '@ADMINS@' -and (-not $me -or $whose -ne $me)) { throw 'owner' }
         $at.SetAccessControl($own)
     } else {
-        if ([IO.File]::Exists($folder)) { throw 'a file' }
-        $above = [Security.AccessControl.DirectorySecurity]::new()
-        $above.SetSecurityDescriptorSddlForm('@ABOVE@', $parts)
-        $missing = [Collections.Generic.Stack[string]]::new()
-        $d = [IO.Path]::GetDirectoryName($folder)
-        while ($d -and -not [IO.Directory]::Exists($d)) { $missing.Push($d); $d = [IO.Path]::GetDirectoryName($d) }
-        foreach ($d in $missing) { [void][IO.Directory]::CreateDirectory($d, $above) }
-        [void][IO.Directory]::CreateDirectory($folder, $own)
+        [void](Opened ($in.DangerousGetHandle()) ($names[-1]) 3 $own)
     }
     $code = 0
 } catch { }

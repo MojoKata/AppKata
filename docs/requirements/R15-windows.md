@@ -71,7 +71,13 @@ everyone, by any account, find the folder as it should be and have no prompt for
    - Neither folder may be a junction or another kind of link, or have a path that leads through
      one. Whoever made a link can point it at another folder, and Windows reads and sets the
      owner and the permissions of the folder it leads to, never the link's own. So this is
-     asked before either is read or set, and such a folder is refused.
+     asked before either is read or set, and such a folder is refused. The script of item 1
+     runs after the UAC prompt, so it asks again itself, as it goes: from the drive's root down
+     it opens each folder above `C:\Programs` by that folder's own name, inside the folder
+     before it, which it keeps open, and it follows no link: a folder above that is one stops
+     it. A folder that isn't there it makes inside the folder it holds open, as a new folder or
+     not at all: one that is at the name by then, a link too, stops it, and nothing is made
+     through it.
    - `C:\Programs` is a setting, so it can be anywhere. Every folder above it, up to the root of
      its drive, is checked at each install for everyone: one that belongs to another account, or
      that another account may rename, delete, delete from, or set the permissions of, is refused,
