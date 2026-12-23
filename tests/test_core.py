@@ -443,6 +443,89 @@ def test_r4_2_says_which_files_are_side_files():
     assert "File-Checksum-Tool-1.0-x86_64.AppImage" in ticked and not assets.SKIP.search("File-Checksum-Tool-1.0-x86_64.AppImage")
 
 
+# ---------------------------------------------------------------- what reading a file's name costs (R4.2; PR #781's review, P3-1)
+# How it slipped past: round 2 timed what a filter costs on a long input, on RE2, and not the
+# pattern of AppKata's own that the same round wrote beside it, which runs on Python's `re`; and
+# B2-4's tests take each checksum word through each kind of file once, in names of 40 characters.
+# The class: a pattern of the code's own with a scan inside a try that is made again at every word,
+# run on a name a forge gives, which has no length AppKata bounds. So every pattern assets.py runs
+# on a name is timed on names of 64,000 characters, each of them one word over and over: the words
+# the patterns read, a part of one, and the marks a word ends at. The second test holds the first
+# to the code: a pattern the module keeps is found by looking, and a function that runs one is a
+# function the first test calls. Of them all only the checksum words were slow.
+LONG_NAME = 64000
+NAME_UNITS = ["-checksum", ".checksums", "_sha256sum", "-sha", ".sha256", "-debug", "_src", ".tar.", ".", "-v1.2.3",
+              ".symbols", "-code", "1.", "-", "_", ".zip", "-linux", "-win", "Win", "-macos", "Mac", "-android", "-ios", ".exe",
+              "-x86", "-x86_64", "-arm", "-arm64", "-386", ".386.", "-mips64r6el", "-universal", "-setup", "-portable", "-no-install",
+              "sha256sums.txt", "aB", "a", "9", "\n"]
+ARCHIVE_UNITS = NAME_UNITS[:10]             # what the side files' pattern reads to its end, which asks of an archive what it asks of no other file
+RUN_ON_RE2 = {"_compiled", "name_filter", "found"}          # a Download filter's, timed where RE2 is (CR1 #249)
+
+
+def _name_patterns():
+    """Every pattern assets.py keeps in the module, by its name there: a compiled one, and a text,
+    which is a pattern (OTHER_ARCH, ARCH_WORDS) or a part of one (SIDE_WORD) and is read as one."""
+    found = {}
+    for name, value in vars(assets).items():
+        if not name.startswith("__"):
+            for key, one in value.items() if isinstance(value, dict) else [("", value)]:
+                if isinstance(one, (str, re.Pattern)):
+                    found[f"{name}[{key!r}]" if key else name] = one if isinstance(one, re.Pattern) else re.compile(one, re.I)
+    return found
+
+
+def _name_roads(name, os_name="linux"):
+    """Each function of assets.py that runs a pattern of its own on a file's name, as a call on this name."""
+    one = A(name)
+    return {"_scored": lambda: assets.choose(one, os_name, "x86_64", "debian"),
+            "exe_hint": lambda: assets.exe_hint(name), "exe_type": lambda: assets.exe_type(name, b"", [name]),
+            "checksums_for": lambda: assets.checksums_for(one[0], one)}
+
+
+def test_every_pattern_run_on_a_files_name_ends_at_once_on_a_name_of_64_000_characters():
+    import time
+
+    def timed(what, call, name):
+        start = time.perf_counter()
+        call()
+        taken = time.perf_counter() - start
+        # 25 ms at most, measured (the choice of a file); the finding's names took 2.5 s
+        assert taken < 0.5, f"{what} took {taken:.2f} s on a name of {len(name)} characters, {name[:40]!r}… to …{name[-12:]!r}"
+
+    patterns = _name_patterns()
+    for unit in NAME_UNITS:
+        # each as a file a platform installs: an archive is a download on Windows (.zip) and on Linux (.tar.gz)
+        for end, os_name in ((".AppImage", "linux"), (".zip", "windows"), (".tar.gz", "linux")) if unit in ARCHIVE_UNITS else ((".AppImage", "linux"),):
+            name = ("Tool" + unit * (LONG_NAME // len(unit) + 1))[:LONG_NAME] + end
+            for what, call in _name_roads(name, os_name).items():
+                timed(what, call, name)
+            for what, pattern in patterns.items() if end == ".AppImage" else [("SKIP", assets.SKIP)]:
+                timed(what, lambda: pattern.search(name), name)
+    # the finding's own name is the app's download, as its short one is, and the archive of that name is passed over
+    name = "Tool" + "-checksum" * 7111 + "-x86_64.AppImage"
+    assert len(name) > LONG_NAME and assets.choose(A(name), "linux", "x86_64").asset.name == name
+    assert assets.choose(A(name[:-9] + ".tar.gz", "Tool-x86_64.AppImage"), "linux", "x86_64").asset.name == "Tool-x86_64.AppImage"
+    # a line break in a name is a character like any other: the ending asked about is the name's, whatever is before it
+    assert assets.SKIP.search("tool-checksums-\n1.0.zip") and not assets.SKIP.search("tool-checksums-\n1.0.AppImage")
+
+
+def test_the_patterns_timed_are_all_that_assets_py_runs_on_a_name():
+    with open(assets.__file__, encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    runs = ("compile", "search", "match", "fullmatch", "sub", "subn", "split", "findall", "finditer")
+    by_function = {fn.name for fn in ast.walk(tree) if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+                   for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in runs}
+    assert by_function - RUN_ON_RE2 == set(_name_roads("x")), "a function of assets.py that runs a pattern on a name: time it in _name_roads"
+    kept = set(_name_patterns())
+    assert {"SKIP", "UNIVERSAL", "OTHER_OS", "OTHER_ARCH", "OS_WORDS['linux']", "OS_WORDS['windows']", "OS_WORDS['macos']",
+            "ARCH_WORDS['x86_64']", "ARCH_WORDS['arm64']"} <= kept, kept
+    # a pattern compiled where the module is read is one of those, whatever it is named
+    compiled = {t.id for n in tree.body if isinstance(n, ast.Assign) for c in ast.walk(n.value)
+                if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr == "compile"
+                for t in n.targets if isinstance(t, ast.Name)}
+    assert compiled and all(any(k == name or k.startswith(name + "[") for k in kept) for name in compiled), compiled - kept
+
+
 # ---------------------------------------------------------------- a filter and another family's package (R4.2, R2.6.4; CR1 #333)
 # How it slipped past: the one test of a filter that picks a native package of another family asked
 # that it be chosen, on a computer of no family, and no test installed what such a choice gives. So

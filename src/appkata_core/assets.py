@@ -46,13 +46,21 @@ OTHER_ARCH = (r"(?<![a-z0-9])(i[3-6]86|(?<!\d\.)386(?!\.\d)|x86(?![_-]?64)|win32
 # though: debug symbols come as an AppImage or a package and checksums don't, so
 # File-Checksum-Tool-1.0-x86_64.AppImage, an app, had no download (B2-4). They are read in an
 # archive only.
+#
+# Whether the name is an archive's is asked once, from the name's start, and then the word is
+# looked for. It was asked after each checksum word the name has, by a lookahead that ran to the
+# name's end, on Python's `re`: a name of many such words that is no archive cost the square of
+# its length, 2.5 s for one of 64,000 characters, each time the catalog was built, in the
+# window's own thread. A forge gives a file any name: on GitLab a file linked from a release's
+# notes is named by the notes' own text (PR #781's review, P3-1). `.` is any character here, a
+# line break too, so a name is read the same whatever it holds.
 SIDE_WORD = r"debug|debuginfo|debugsource|dbgsym|symbols|src|sources?"
 SUMS_WORD = r"checksums?|sha\d+sums?"
 _ARCHIVE = r"\.(?:zip|tgz|tar\.[a-z0-9]+)$"
 SKIP = re.compile(r"\.(sha\d+|sha256sum|md5|asc|sig|minisig|sbom|spdx|json|txt|blockmap|yml|yaml|zsync|sym|pdb|dsym)$"
                   rf"|[-_.]({SIDE_WORD})([-_.]|$)"
-                  rf"|[-_.]({SUMS_WORD})(?=(?:[-_.].*)?{_ARCHIVE})"
-                  rf"|^({SIDE_WORD}|{SUMS_WORD})([-_.]code)?([-_.]v?\d[\d.]*)?{_ARCHIVE}", re.I)
+                  rf"|^(?=.*{_ARCHIVE}).*?[-_.]({SUMS_WORD})[-_.]"
+                  rf"|^({SIDE_WORD}|{SUMS_WORD})([-_.]code)?([-_.]v?\d[\d.]*)?{_ARCHIVE}", re.I | re.S)
 UNIVERSAL = re.compile(r"universal|all[-_.]?arch|noarch", re.I)
 # A word of a file's name starts with no letter before it and ends with none after, and a capital
 # after a small letter starts one too ("ToolWin64", "macOS"). `win` and `mac` are in other words:
