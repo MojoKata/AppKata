@@ -289,7 +289,8 @@ default, in **Install options…** (R4.9.5) on Windows. Trusts don't recommend i
 R15.12. **Foreign installs** (R4.5) on Windows are found in:
 
 - The Uninstall registry (HKCU, and HKLM 64-bit and 32-bit), which also covers winget installs.
-- Store and `.msix` apps (`Get-AppxPackage`).
+- Store and `.msix` apps (`Get-AppxPackage`). When Windows doesn't list them within a minute, or
+  can't be asked, the scan goes on without them and says so in the App log.
 - Scoop (`~\scoop\apps`) and Chocolatey (`%ProgramData%\chocolatey\lib`).
 - Start-menu shortcuts, the user's and all users'. A shortcut whose program is no longer on the
   disk isn't counted.

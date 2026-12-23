@@ -1445,15 +1445,23 @@ def inventory() -> dict[str, tuple[str, str]]:
         if program and not program.startswith("\\\\") and not os.path.exists(program):
             continue
         found.setdefault(_norm(os.path.basename(lnk)[:-4]), (lnk, ""))
+    # The Store's apps are asked for with a limit of a minute, and Windows not answering in it is no end of the scan:
+    # the timeout was neither of the errors caught here, so a slow Get-AppxPackage took the whole inventory with it,
+    # the entries, package managers and shortcuts already read, and whatever had asked for it (a sync reported as
+    # failed; a Source added, and its app never offered). The scan goes on without them, and says so (CR1, #801).
     try:
         out = powershell("Get-AppxPackage | ? { -not $_.IsFramework -and $_.SignatureKind -ne 'System' } | Select Name, Version"
                          " | ConvertTo-Json -Compress", timeout=60)
         pkgs = json.loads(out or "[]")
         for p in pkgs if isinstance(pkgs, list) else [pkgs]:
+            if not isinstance(p, dict):         # an answer that is no list of packages
+                raise ValueError("not a list of packages")
             n = (p.get("Name") or "").rsplit(".", 1)[-1]
             found.setdefault(_norm(n), (f"Microsoft Store ({p.get('Name')})", p.get("Version") or ""))
-    except (OSError, ValueError):
-        pass
+    except subprocess.TimeoutExpired as e:
+        log.warning("the Microsoft Store's apps aren't counted: Windows didn't list them in %g seconds", e.timeout)
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        log.warning("the Microsoft Store's apps aren't counted: %s", e)
     return found
 
 

@@ -3284,3 +3284,61 @@ def test_an_app_that_updates_itself_has_its_command_link_and_its_shortcut_remove
     rec = install.install(env, {**app, "installVersion": "2.0"}, a2, "zip", [a2], portable=off)
     assert rec["shims"] == [] and rec["shortcuts"] == [] and not os.path.exists(shim) and not os.path.exists(lnk)
     assert install.uninstall(env, APP["url"]) == [] and not os.path.lexists(rec["target"])
+
+
+# ---------------------------------------------------------------- the Store's apps, when Windows is slow (R15.12; CR1, #801)
+# How it slipped past (found by reading, in this unit's batch 4): the one test that runs inventory()
+# off Windows answers the Store's question with an OSError, one of the two errors that were caught,
+# and on Windows the answer comes in time. The call has a time limit, and what a time limit raises
+# was no case. The class is a call to another program whose every way of not answering (it can't
+# be started, it fails, it takes too long, it answers something else) should end the same way for
+# its caller: each is a row here, and the rest of the scan is asked for after each.
+def _unanswered(how: str):
+    import subprocess
+    return {"Windows takes too long": subprocess.TimeoutExpired(["powershell.exe"], 60), "PowerShell can't be started": FileNotFoundError(2, "No such file"),
+            "PowerShell fails": OSError(1, "Get-AppxPackage : The service cannot be started"), "the answer is no JSON": "Name Version",
+            "the answer is no list of packages": '["Vendor.App"]'}[how]
+
+
+@pytest.mark.parametrize("how, said", [
+    ("Windows takes too long", "the Microsoft Store's apps aren't counted: Windows didn't list them in 60 seconds"),
+    ("PowerShell can't be started", "the Microsoft Store's apps aren't counted: [Errno 2] No such file"),
+    ("PowerShell fails", "the Microsoft Store's apps aren't counted: [Errno 1] Get-AppxPackage : The service cannot be started"),
+    ("the answer is no JSON", "the Microsoft Store's apps aren't counted: Expecting value"),
+    ("the answer is no list of packages", "the Microsoft Store's apps aren't counted: not a list of packages"),
+])
+def test_a_scan_for_foreign_installs_goes_on_without_the_stores_apps_when_windows_doesnt_list_them(winenv, tmp_path, monkeypatch, caplog, how, said):
+    """R15.12: the Uninstall entries and the Start menus' shortcuts are in the inventory whatever
+    becomes of the question for the Store's apps, which is asked with a limit of 60 seconds;
+    and when it is answered, they are in it too. Windows is a stand-in here, on Windows as well."""
+    import json
+    import logging
+    import re
+    import reqdocs
+    caplog.set_level(logging.WARNING, logger="appkata.windows")
+    assert ("Store and `.msix` apps (`Get-AppxPackage`). When Windows doesn't list them within a minute, or can't be asked, the scan goes on "
+            "without them and says so in the App log.") in re.sub(r"\s+", " ", reqdocs.item("R15.12"))
+    asked, answer = [], [_unanswered(how)]
+
+    def powershell(script, env=None, timeout=120):
+        if "AK_WHERE" in (env or {}):                           # which program each shortcut starts
+            return _programs_of(env)
+        asked.append((script.split(" ")[0], timeout))
+        if isinstance(answer[0], Exception):
+            raise answer[0]
+        return answer[0]
+    monkeypatch.setattr(w, "powershell", powershell)
+    monkeypatch.setattr(w, "uninstall_entries", lambda: {"HKLM\\Paint": {"key": "Paint", "DisplayName": "Paint Tool 2.0", "DisplayVersion": "2.0"}})
+    lnk = os.path.join(w.start_menu("me"), "AppKata Test Editor.lnk")
+    os.makedirs(os.path.dirname(lnk))
+    with open(lnk, "w", encoding="utf-8") as f:
+        f.write("")                                             # a shortcut that names no file: counted
+    found = w.inventory()
+    assert asked == [("Get-AppxPackage", 60)] and said in caplog.text
+    assert found["painttool"] == ("Windows apps (Paint Tool 2.0)", "2.0") and found["appkatatesteditor"] == (lnk, "")
+    assert not [where for where, _ in found.values() if where.startswith("Microsoft Store")]
+    caplog.clear()
+    answer[0] = json.dumps([{"Name": "Vendor.Sketcher", "Version": "3.1"}])     # and answered: counted with the rest, and nothing said
+    found = w.inventory()
+    assert found["sketcher"] == ("Microsoft Store (Vendor.Sketcher)", "3.1") and found["painttool"][1] == "2.0" and "appkatatesteditor" in found
+    assert "the Microsoft Store" not in caplog.text
