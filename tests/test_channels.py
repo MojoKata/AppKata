@@ -984,6 +984,52 @@ def test_a_packages_metadata_that_couldnt_be_asked_for_is_asked_for_at_the_next_
         assert (at in [u for u, _ in asked]) == (sync == 0) and (c["state"], c["version_seen"]) == ("matches", "46.2-2"), sync
 
 
+# R16.1.5 (CR1.6-40): the AppStream URLs' match lasts while AppStream gives it. How it slipped past:
+# CR1.6-13 made every kept answer last only as long as what it was judged from, for the answers
+# that are fetched; the one that is read from this computer was left with the version it was seen
+# at, and the only test of it made the check once. The class is CR1.6-13's, "an answer kept after
+# what gave it is gone", and the cases are every answer the metadata can give in its place.
+def _appstream(*urls_of_gedit):
+    """The distribution's AppStream data: gedit with these URLs, and another app."""
+    return appstream.Catalog([appstream.Component("org.gnome.gedit", "desktop-application", package="gedit", urls=dict(urls_of_gedit)),
+                              appstream.Component("org.gnome.Calculator", "desktop-application", package="gnome-calculator")])
+
+
+IN_ITS_PLACE = {
+    # what the packaging's metadata says once AppStream no longer names the project → the check, and whether it is asked for again
+    "its metadata names the project": (f"Repository: {GEDIT}.git\n", ("matches", ""), False),
+    "its metadata names another forge project": ("Repository: https://github.com/someone/fork\n", ("mismatch", "its packaging points to github.com/someone/fork"), False),
+    "it has no metadata": ((404, "", {}), ("unchecked", ""), False),
+    "its metadata can't be reached": (OSError("down"), ("unchecked", ""), True),
+}
+
+
+@pytest.mark.parametrize("case", list(IN_ITS_PLACE))
+@pytest.mark.parametrize("now_says", [(), (("homepage", "https://github.com/someone/fork"),)], ids=["no URL", "another project's URL"])
+def test_a_package_matched_by_appstream_matches_only_while_appstream_names_the_project(db, monkeypatch, no_waiting, case, now_says):
+    import reqdocs
+    metadata, verdict, again = IN_ITS_PLACE[case]
+    monkeypatch.setattr(channels, "_deb_source", lambda pkg: pkg)
+    asked = []
+
+    def sync(catalog, version="46.2-2"):
+        asked.clear()
+        c = channels.check_package(db, _asks({DEBIAN_API: DEBIAN_VERSIONS, DEBIAN_FILE: metadata}, asked), GEDIT, "gedit", version, catalog, "apt")
+        return (c["state"], c["detail"]), DEBIAN_FILE in [u for u, _ in asked]
+    names_it = _appstream(("vcs-browser", GEDIT))
+    assert sync(names_it) == (("matches", "AppStream"), False)
+    assert sync(names_it) == (("matches", "AppStream"), False)
+    # AppStream data that isn't there to ask takes nothing away: none could be loaded, or it holds none of the distribution's
+    assert sync(None) == (("matches", "AppStream"), False)
+    assert sync(appstream.Catalog([])) == (("matches", "AppStream"), False)
+    # the distribution's data stops naming the project, at the same version of the package: the metadata is judged
+    assert sync(_appstream(*now_says)) == (verdict, True)
+    assert sync(_appstream(*now_says)) == (verdict, again)                  # and kept, as any answer of the metadata's is (R16.1.5)
+    assert sync(names_it) == (("matches", "AppStream"), False)              # AppStream names it again
+    said = " ".join(reqdocs.item("R16.1.5").split())
+    assert "**The AppStream URLs:** every sync" in said and "A match they no longer give goes at the next sync" in said
+
+
 SPECS = {
     "a home page and a download host name no project":
         ("URL: https://gedit-technology.github.io/apps/gedit/\nSource0: https://download.gnome.org/sources/%{name}/46/%{name}-46.2.tar.xz\n",

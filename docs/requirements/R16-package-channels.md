@@ -82,6 +82,9 @@ R16.1.5. **When the checks run.** Each check runs when its answer can change:
   the API's rate limit (R2.4.1). A new build's manifest is judged afresh: the match, the warning
   and the "Built by Flathub from <tag>" of the build before it go unless the new manifest says
   the same.
+- **The AppStream URLs:** every sync, from the distribution's AppStream data on this computer, which
+  costs no request. A match they no longer give goes at the next sync, and the packaging metadata
+  is judged in its place.
 - **Distribution packaging metadata:** when the package's version in the repositories changes,
   and judged afresh like a new build's manifest.
 

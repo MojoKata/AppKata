@@ -173,6 +173,7 @@ _FORGES = ("github.com", "gitlab.com", "codeberg.org", "gitlab.gnome.org", "inve
            "git.sr.ht", "salsa.debian.org", "bitbucket.org")
 SAME_ID = "same ID as the project's metainfo"
 NO_COMMIT = "unknown"       # a check's commit_seen for a manifest read where the remote gave no commit
+BY_APPSTREAM = "AppStream"  # a package check's detail where the match is the AppStream URLs' and not the packaging metadata's
 
 
 def _forge(host: str) -> bool:
@@ -483,15 +484,24 @@ def spec_urls(spec: str) -> list[str]:
 
 def check_package(db: DB, http: Http, url: str, name: str, version: str, catalog=None, mgr: str | None = None) -> dict:
     """R16.1.4 for a package: the AppStream URLs, then the packaging's own metadata
-    (Debian's debian/upstream/metadata, Fedora's spec), read again only when the version changes."""
+    (Debian's debian/upstream/metadata, Fedora's spec), read again only when the version changes.
+
+    The AppStream URLs are this computer's own data, asked at every sync (R16.1.5), and a match
+    they gave lasts only while they give it. It was kept with the version it was seen at, like the
+    metadata's answer, so after the distribution's AppStream data stopped naming the project the
+    package still read "Matches the project" until its next version (CR1.6-40). When they no
+    longer give it the metadata is judged, as for a package AppStream never named. AppStream data
+    that isn't there to ask (none loaded, or none of the distribution's in it) takes nothing away."""
     mgr = manager() if mgr is None else mgr
     c = get_check(db, url, "package", name)
     if catalog is not None:
         for comp in catalog.by_package(name):
             if url in comp.project_urls():
-                c["state"], c["detail"] = MATCHES, "AppStream"
+                c["state"], c["detail"] = MATCHES, BY_APPSTREAM
                 c["version_seen"] = version
                 return _save_check(db, c)
+        if c["state"] == MATCHES and c["detail"] == BY_APPSTREAM and catalog.available:
+            c["state"], c["detail"], c["version_seen"] = UNCHECKED, "", ""
     if c.get("version_seen") == version and c.get("checked_at"):
         return c
     try:
