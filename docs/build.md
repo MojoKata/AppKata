@@ -129,7 +129,10 @@ always has a commit behind it (the owner, 2026-12-23;
 [`github-workflows.md`](github-workflows.md#what-the-builds-take-from-outside)). The local desktop
 tiers take the same digests from the same place: `scripts/test-appimage.sh` each distribution's
 image, and `scripts/test-desktop-vm.sh` the Ubuntu 24.04 its QEMU and disk tools run on (the
-distributions it tests are their ISOs, each checked against its SHA-256).
+distributions it tests are their ISOs, each checked against its SHA-256). The two apps the sandboxing
+experiment's local runs put in a sandbox (`scripts/test-sandbox.sh` `probe`, `gui` and `session`:
+Neovim's and Obsidian's AppImages) are pinned there as well, by release and SHA-256, and checked
+against it each time they are used.
 
 **The cooldown: a pin moves only to a release at least 14 days old** on the day it is pinned (the
 owner, 2026-11-07). A bad release (yanked, broken or malicious) is mostly found and pulled within

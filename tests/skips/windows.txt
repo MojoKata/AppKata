@@ -97,6 +97,7 @@ tests/test_launch.py::test_open_starts_a_packages_own_menu_entry_whatever_its_pr
 tests/test_launch.py::test_open_takes_only_an_entry_the_desktops_menu_shows  # system packages are Linux's (R16)
 tests/test_launcher_golden.py::*  # the sandbox and its launchers are Linux-only (R17.1)
 tests/test_layout.py::*  # could not import 'PySide6': No module named 'PySide6'
+tests/test_pinned_inputs.py::test_a_pinned_download_is_checked_each_time_and_a_file_that_isnt_the_pin_stops_the_run  # runs the scripts' POSIX shell steps
 tests/test_platform_matrix.py::test_the_launcher_passes_no_variable_its_shell_made_up  # the launcher is a Linux /bin/sh script (R17.1)
 tests/test_public_text.py::test_no_private_name_in_any_tracked_file  # not a git work tree (the Windows VM's copy of the sources)
 tests/test_public_text.py::test_the_repository_address_is_appkata_core_s  # not a git work tree (the Windows VM's copy of the sources)

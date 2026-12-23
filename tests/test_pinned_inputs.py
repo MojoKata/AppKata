@@ -8,12 +8,15 @@ builds made by hand and checked by running them. Nothing read the scripts for wh
 The class: an input named by something that moves. This test reads every file the builds and CI
 run and flags a URL through `latest` or `continuous`, a Docker image without a digest, a pip install
 that leaves a version or a dependency open, a GitHub Action without a commit SHA, a download pin
-without its SHA-256, and appimagetool without the runtime file it would otherwise fetch."""
+without its SHA-256 or downloaded without a check against it, and appimagetool without the runtime
+file it would otherwise fetch."""
 
 import glob
 import os
 import re
 import shlex
+import shutil
+import subprocess
 
 import pytest
 
@@ -37,12 +40,6 @@ FILES = ["packaging/versions.env", "scripts/build-appimage.sh", "scripts/build-w
 # what the test found when it was written, each to be pinned (item 7); the test fails on anything
 # new, and on a listed item that is gone, so the list only shrinks
 STILL_UNPINNED = {
-    # the app-sandboxing experiment's probe and gui runs (local only, docs/architecture/A1-app-sandboxing/),
-    # read here since test-sandbox.sh joined FILES on 2026-12-23: the newest Neovim and Obsidian AppImages
-    "scripts/test-sandbox.sh": [
-        "moving URL https://github.com/neovim/neovim/releases/latest/download/nvim-linux-x86_64.appimage",
-        "moving URL https://github.com/obsidianmd/obsidian-releases/releases/latest",
-    ],
 }
 
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}(?![0-9a-z])")
@@ -127,6 +124,9 @@ def unpinned(text):
     for m in re.finditer(r"^\s*(\w+)_URL=(\S+)", text, re.M):
         if not SHA.match(_assigned(text, f"{m.group(1)}_SHA256") or ""):
             found.append(f"no SHA-256 for {m.group(1)}_URL")
+    for var in dict.fromkeys(re.findall(r"\$\{?([A-Z]\w*)_URL\b", text)):
+        if not re.search(rf"\$\{{?{var}_SHA256\b", text):       # a pin's SHA-256 that nothing checks pins nothing
+            found.append(f"${var}_URL downloaded without a check against ${var}_SHA256")
     for m in re.finditer(r"\bpip install\b(.*)", joined):
         words, specs, opts = iter(_tokens(m.group(1))), [], set()
         for w in words:
@@ -187,6 +187,10 @@ def test_the_check_finds_each_way_an_input_moves():
         "printf 'FROM ubuntu:22.04\\nRUN apt-get update'": "image ubuntu:22.04",
         "JAMMY_IMAGE=ubuntu:22.04": "image ubuntu:22.04",
         "TOOL_URL=https://example.org/tool-1.0": "no SHA-256 for TOOL_URL",
+        '[ -f "$OUT/nvim.appimage" ] || curl -sSL -o "$OUT/nvim.appimage" "$NVIM_URL"': "$NVIM_URL downloaded without a check",
+        # the newest release's tag, read from where `latest` goes (test-sandbox.sh's Obsidian, as it was)
+        "tag=$(curl -sSI https://github.com/obsidianmd/obsidian-releases/releases/latest | sed -n 's#^location: .*/tag/v##p')":
+            "moving URL",
         '"$PY" -m pip install -q --cache-dir "$C" "PySide6-Essentials==$PYSIDE"': "leaves its dependencies open",
         '"$PY" -m pip install -q --no-deps pytest >&2': "pip install pytest without a version",
         'ARCH=x86_64 "$CACHE/appimagetool" --appimage-extract-and-run --no-appstream "$APPDIR" "$OUT"':
@@ -220,6 +224,7 @@ def test_the_check_finds_each_way_an_input_moves():
         f'MINGW_IMAGE=debian:12{d}\n_df="FROM $MINGW_IMAGE"',
         'IMG=appkata-build:1\ndocker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp "$IMG" sh',
         f"TOOL_URL=https://example.org/tool-1.0\nTOOL_SHA256={'a' * 64}",
+        'pinned "$NVIM_URL" "$NVIM_SHA256" "$OUT/nvim.appimage"\npinned "${APPIMAGETOOL_URL}" "${APPIMAGETOOL_SHA256}"',
         '"$PY" -m pip install -q --no-deps "PySide6-Essentials==$PYSIDE" "shiboken6==$PYSIDE" >/dev/null',
         'DEPS="altgraph==0.17.4 pefile==2024.8.26"\nwine python -m pip install -q --no-deps pyinstaller==6.16.0 $DEPS >/dev/null 2>&1',
         'ARCH=x86_64 "$APPIMAGETOOL" --appimage-extract-and-run --runtime-file "$R" --no-appstream "$APPDIR" "$OUT"',
@@ -235,6 +240,59 @@ def test_the_check_finds_each_way_an_input_moves():
     ]
     for text in good:
         assert unpinned(text) == [], (text, unpinned(text))
+
+
+# The downloads test-sandbox.sh makes for its probe, gui and session runs (the owner, 2026-12-23, walk
+# thru item 1). How they got in: the script fetched the newest Neovim and Obsidian AppImages of the
+# day (releases/latest), kept whatever it got for good, and took any answer for the file (curl without
+# -f saves an error page under the AppImage's name). They were on STILL_UNPINNED from the day this
+# test first read the script. The class: a download used without being held to a pin. The test above
+# holds the script to naming a pin and its SHA-256; this one runs the function that fetches them.
+PINNED = ['pinned "$NVIM_URL" "$NVIM_SHA256" "$OUT/nvim.appimage"', 'pinned "$OBSIDIAN_URL" "$OBSIDIAN_SHA256" "$OUT/obsidian.AppImage"']
+
+
+@pytest.mark.skipif(not (shutil.which("sh") and shutil.which("bash")), reason="runs the scripts' POSIX shell steps")
+def test_a_pinned_download_is_checked_each_time_and_a_file_that_isnt_the_pin_stops_the_run(tmp_path):
+    import hashlib
+    script = _read("scripts/test-sandbox.sh")
+    for call in PINNED:                         # both downloads go through it, and nothing else fetches them
+        assert call in script, call
+    assert not re.search(r"curl[^\n]*(nvim|[Oo]bsidian)", script)
+    env = _read("packaging/versions.env")
+    for var, name in (("NVIM", r"v[\d.]+/nvim-linux-x86_64\.appimage"), ("OBSIDIAN", r"v([\d.]+)/Obsidian-\1\.AppImage")):
+        assert re.fullmatch(rf"https://github\.com/[\w-]+/[\w-]+/releases/download/{name}", _assigned(env, f"{var}_URL")), var
+    function = re.search(r"^pinned\(\) \{\n.*?^\}\n", script, re.M | re.S).group(0)
+    # a stand-in for curl: it writes what $SERVES holds to the -o file, or fails as curl -f does on a 404
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "curl").write_text('#!/bin/sh\necho "$*" >> "$CALLS"\n[ -n "$SERVES" ] || exit 22\n'
+                               'while [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done\nprintf %s "$SERVES" > "$out"\n')
+    (bin_ / "curl").chmod(0o755)
+    calls, file = tmp_path / "calls", tmp_path / "out" / "app.AppImage"
+    file.parent.mkdir()
+    sha = hashlib.sha256(b"the pinned release").hexdigest()
+
+    def run(serves):
+        calls.write_text("")
+        r = subprocess.run(["sh", "-c", f"set -eu\n{function}pinned \"$@\"\necho used", "sh", "https://example.org/dl/app.AppImage", sha, str(file)],
+                           env={**os.environ, "PATH": f"{bin_}{os.pathsep}{os.environ['PATH']}", "CALLS": str(calls), "SERVES": serves},
+                           capture_output=True, text=True)
+        return r, calls.read_text().splitlines()
+
+    r, asked = run("the pinned release")        # nothing there yet: fetched, checked, in place
+    assert r.returncode == 0 and r.stdout == "used\n" and file.read_bytes() == b"the pinned release", r
+    assert asked == [f"-fsSL -o {file}.part https://example.org/dl/app.AppImage"] and not os.path.exists(f"{file}.part")
+    r, asked = run("")                          # the pinned file is there: no download
+    assert r.returncode == 0 and asked == [] and r.stdout == "used\n", r
+    file.write_bytes(b"the newest of some earlier day")     # a file kept from before the pin: fetched again
+    r, asked = run("the pinned release")
+    assert r.returncode == 0 and len(asked) == 1 and file.read_bytes() == b"the pinned release", r
+    file.unlink()
+    r, asked = run("another release, or an error page")     # not the pinned file: the run stops, nothing in place
+    assert r.returncode == 1 and "used" not in r.stdout and not file.exists(), r
+    assert "app.AppImage isn't the file packaging/versions.env pins" in r.stderr
+    r, asked = run("")                          # the download fails: the run stops
+    assert r.returncode != 0 and "used" not in r.stdout and not file.exists(), r
 
 
 def test_one_python_for_the_appimage_the_installer_and_the_tests():

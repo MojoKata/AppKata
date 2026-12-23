@@ -38,7 +38,8 @@
 # Which of these run when, and on what: docs/testing.md.
 # Containers need seccomp, AppArmor and the masked /proc paths opened so bwrap can nest; apparmor
 # needs /dev/kvm. Output goes to build/sandbox-test/. Every image is pinned by its digest in
-# packaging/versions.env (MINT_IMAGE, LMDE_IMAGE, NOBLE_IMAGE), here and in CI alike.
+# packaging/versions.env (MINT_IMAGE, LMDE_IMAGE, NOBLE_IMAGE), here and in CI alike; Neovim's and
+# Obsidian's AppImages are fixed releases, each checked against its SHA-256 (NVIM_URL, OBSIDIAN_URL).
 # Usage: scripts/test-sandbox.sh [launcher|launcher-lmde7|launcher-vm|launcher-vm26|wayland|kwin|kwin-lmde7|inputmethod|filedialogs|filedialogs-lmde7|consumers|probe|gui|session|apparmor]   (default: probe then gui)
 set -eu
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -199,8 +200,17 @@ fi
 OUT=$HERE/build/sandbox-test
 mkdir -p "$OUT/gui"
 cp "$HERE"/scripts/sandbox/*.sh "$HERE"/scripts/sandbox/*.lua "$HERE"/scripts/sandbox/*.py "$OUT/" 2>/dev/null || true
-[ -f "$OUT/nvim.appimage" ] || curl -sSL -o "$OUT/nvim.appimage" \
-    https://github.com/neovim/neovim/releases/latest/download/nvim-linux-x86_64.appimage
+# pinned URL SHA256 FILE: the download packaging/versions.env pins, at FILE. FILE is checked against
+# the SHA-256 each time it is used, so one kept from an earlier run that isn't the pinned release (the
+# newest of its day, as these were fetched) is fetched again. A download lands in FILE.part and is
+# renamed only when it is the pinned file; when it isn't, the run stops.
+pinned() {
+    echo "$2  $3" | sha256sum -c --quiet >/dev/null 2>&1 && return 0
+    curl -fsSL -o "$3.part" "$1"
+    echo "$2  $3.part" | sha256sum -c --quiet || { echo "${1##*/} isn't the file packaging/versions.env pins" >&2; exit 1; }
+    mv "$3.part" "$3"
+}
+pinned "$NVIM_URL" "$NVIM_SHA256" "$OUT/nvim.appimage"
 chmod +x "$OUT/nvim.appimage"
 
 fetch_appimages() {       # AppKata's own build and Obsidian, into $OUT, for the gui/session modes
@@ -208,11 +218,8 @@ fetch_appimages() {       # AppKata's own build and Obsidian, into $OUT, for the
     IMG="$HERE/releases/AppKata-$VERSION-x86_64.AppImage"
     [ -f "$IMG" ] || { echo "build it first: scripts/build-appimage.sh" >&2; exit 1; }
     cp "$IMG" "$OUT/AppKata.AppImage"
-    if [ ! -f "$OUT/obsidian.AppImage" ]; then
-        tag=$(curl -sSI https://github.com/obsidianmd/obsidian-releases/releases/latest | sed -n 's#^location: .*/tag/v\(.*\)\r$#\1#ip')
-        curl -sSL -o "$OUT/obsidian.AppImage" "https://github.com/obsidianmd/obsidian-releases/releases/download/v$tag/Obsidian-$tag.AppImage"
-        chmod +x "$OUT/obsidian.AppImage"
-    fi
+    pinned "$OBSIDIAN_URL" "$OBSIDIAN_SHA256" "$OUT/obsidian.AppImage"
+    chmod +x "$OUT/obsidian.AppImage"
 }
 
 if [ "${1:-probe}" = probe ]; then

@@ -367,11 +367,14 @@ commit that moves its pin, so a run that goes red always has a commit behind it.
 runs' scripts among them, and the local desktop tiers' (`test-appimage.sh`, `test-desktop-vm.sh`, which
 take the same digests), and fails on an input named by something that moves: a URL through `latest` or
 `continuous`, an image without its digest, a pip install that leaves a version or a dependency open,
-a download pin without its SHA-256, appimagetool without `--runtime-file` (without it, it downloads
-the newest runtime into the AppImage), an action without its SHA. When it was written it found twelve, all since pinned. Reading the
-container runs' scripts too (2026-12-23), it found two more, which it lists as still to pin: the
-newest Neovim and Obsidian AppImages that `test-sandbox.sh`'s `probe` and `gui` runs (local, the
-sandboxing experiment's) download.
+a download pin without its SHA-256 or fetched without a check against it, appimagetool without
+`--runtime-file` (without it, it downloads the newest runtime into the AppImage), an action without
+its SHA. When it was written it found twelve, all since pinned. Reading the container runs' scripts
+too (2026-12-23), it found two more, pinned the same day: the Neovim and Obsidian AppImages that
+`test-sandbox.sh`'s `probe`, `gui` and `session` runs (local, the sandboxing experiment's) download
+were the newest of the day, and are a fixed release each (`NVIM_URL`, `OBSIDIAN_URL`), checked against
+its SHA-256 when it is downloaded and each time it is used; a file that isn't the pinned one stops
+the run. Its list of what is still to pin is empty.
 
 To move a pin: a release's asset SHA-256 is in GitHub's API (`gh api
 repos/OWNER/NAME/releases/tags/TAG --jq '.assets[] | .name + " " + .digest'`); an image's digest is
