@@ -7,10 +7,11 @@ import json
 import os
 import re
 import urllib.error
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from appkata_core import appstream, autoupdate, channels, dbus, flatpak, foreign, install, pkgbackend, sync
+from appkata_core import appstream, autoupdate, catalog, channels, dbus, flatpak, foreign, install, pkgbackend, sync
 from appkata_core.db import DB
 from appkata_core.http import Http
 
@@ -706,6 +707,8 @@ def test_a_flatpak_that_loses_what_came_before_its_manifest_is_judged_by_its_man
 VICTIM, FORK = "https://github.com/victim/app", "https://github.com/someone/fork"
 YAML_HEAD = "app-id: org.evil.App\nruntime: org.freedesktop.Platform\nmodules:\n"
 ITS_SOURCE = f"  - name: app\n    sources:\n      - type: git\n        url: {FORK}.git\n        tag: v2\n"
+AN_UNUSED_MODULE = f"  - name: unused\n    sources:\n      - type: git\n        url: {VICTIM}\n"
+THE_APP_AFTER = f"  - name: app\n    sources:\n      - type: git\n        url: {FORK}\n"
 # manifests of a Flatpak built from the fork, each naming the victim's project somewhere that is
 # no source of the app's own module
 NAMED_ELSEWHERE = {
@@ -719,6 +722,18 @@ NAMED_ELSEWHERE = {
         YAML_HEAD + ITS_SOURCE + f"    x-note: |-\n      kept\n      sources:\n      - type: git\n        url: {VICTIM}\n",
     "YAML, in a second document":
         YAML_HEAD + ITS_SOURCE + f"---\nmodules:\n  - name: app\n    sources:\n      - type: git\n        url: {VICTIM}\n",
+    # a quoted scalar that runs over lines indented deeper than the one it opens on is read, as YAML reads it: text
+    "YAML, in a quoted scalar that runs over deeper lines":
+        YAML_HEAD + ITS_SOURCE + f'        x-note: "kept \\\n          sources:\n          - type: git\n            url: {VICTIM}"   # the app\n',
+    "YAML, in a single-quoted scalar that runs over deeper lines, as a list's item":
+        YAML_HEAD + ITS_SOURCE + f"    x-notes:\n      - 'it''s\n          - type: git\n          url: {VICTIM}\n          '\n",
+    "YAML, in a module before the app's own, after a plain scalar whose quote closes a line deeper":
+        YAML_HEAD + AN_UNUSED_MODULE + "    x-note: it\n      'is\n        more'\n" + THE_APP_AFTER + "    x-more: isn't\n",
+    # an address is what is fetched (curl and git take the dot segments out before they ask)
+    "YAML, the project's address with the way out of it to the fork": YAML_HEAD + ITS_SOURCE.replace(f"{FORK}.git", f"{VICTIM}/../../someone/fork.git"),
+    "YAML, the project's address with the way out of it written %2e": YAML_HEAD + ITS_SOURCE.replace(f"{FORK}.git", f"{VICTIM}/%2E%2e/./%2e%2E/someone/fork"),
+    "JSON, the project's address with the way out of it to the fork": json.dumps({"modules": [{"name": "app", "sources": [
+        {"type": "archive", "url": f"{VICTIM}/releases/../../../someone/fork/archive/v2.tar.gz"}]}]}),
     "JSON, in a comment":
         '{\n  /* "url": "%s" */\n  "modules": [\n    // {"sources": [{"type": "git", "url": "%s"}]}\n'
         '    {"name": "app", "sources": [{"type": "git", "url": "%s.git", "tag": "v2"}]}\n  ]\n}\n' % (VICTIM, VICTIM, FORK),
@@ -736,12 +751,14 @@ ITS_OWN = {
          "    commit: 0123456789abcdef0123\n  - cargo-sources.json\n", "0123456789"),
     "YAML, by a release's file": (YAML_HEAD + ITS_SOURCE.replace(f"{FORK}.git", f"{VICTIM}/releases/download/v2/app.tar.gz")
                                   .replace("type: git", "type: archive").replace("        tag: v2\n", ""), ""),
+    "YAML, by a tag, its address a quoted scalar that runs over lines":
+        (YAML_HEAD + ITS_SOURCE.replace(f"{FORK}.git", '"https://github.com/victim/\\\n            app.git"   # as YAML folds it'), "v2"),
+    "YAML, by a tag, its address going up and back down into the project":
+        (YAML_HEAD + ITS_SOURCE.replace(f"{FORK}.git", "https://github.com/someone/../victim/x/../app.git"), "v2"),
     "JSON, by a tag": (json.dumps({"modules": [{"name": "dep", "sources": [{"type": "git", "url": FORK}]},
                                                {"name": "app", "sources": [{"type": "git", "url": VICTIM + ".git", "tag": "v2"}]}]}), "v2"),
 }
 A_SOURCE_TO_YAML_ALONE = f"      - type: git\n        url: {VICTIM}\n"         # lines that are text to YAML, and a source to one who reads line by line
-AN_UNUSED_MODULE = f"  - name: unused\n    sources:\n      - type: git\n        url: {VICTIM}\n"
-THE_APP_AFTER = f"  - name: app\n    sources:\n      - type: git\n        url: {FORK}\n"
 NOTHING_TO_JUDGE = {
     "a dependency on a forge, the app's own tarball on a download host": _manifest_of("org.evil.App", LIBPEAS, ITS_TARBALL),
     "the app's own module kept in a file of its own": YAML_HEAD + f"  - name: dep\n    sources:\n      - type: git\n        url: {FORK}\n  - app.json\n",
@@ -755,6 +772,15 @@ NOTHING_TO_JUDGE = {
     "YAML with a quoted scalar that runs over lines, as a list item after a tab": YAML_HEAD + ITS_SOURCE + '      -\t"a\n' + A_SOURCE_TO_YAML_ALONE + '        b"\n',
     "YAML with a quoted scalar that runs over lines, inside a flow collection that seems closed":
         YAML_HEAD + ITS_SOURCE + '        dest: ["a":"]\n' + A_SOURCE_TO_YAML_ALONE + '        b"]\n',
+    "YAML with a quoted scalar that runs over lines, one of them empty": YAML_HEAD + ITS_SOURCE + f'        dest: "a\n\n          url: {VICTIM}"\n',
+    "YAML with a quoted scalar that runs over lines and never ends": YAML_HEAD + ITS_SOURCE + f'        dest: "a\n          url: {VICTIM}\n',
+    "YAML with a quoted scalar that runs over lines, inside a flow sequence that doesn't end with it":
+        YAML_HEAD + ITS_SOURCE + f'        dest: ["a\n          b",\n          url: {VICTIM} ]\n',
+    # an address that is none: what it fetches, if anything, isn't for this reader to say
+    "YAML, the project's address on one line and the way out of it on the next":
+        YAML_HEAD + ITS_SOURCE.replace(f"{FORK}.git", f"{VICTIM}\n          /../../someone/fork"),
+    "YAML, the project's address with an encoded slash in the way out of it": YAML_HEAD + ITS_SOURCE.replace(f"{FORK}.git", f"{VICTIM}/..%2F..%2fsomeone/fork"),
+    "YAML, the project's address with a backward slash in the way out of it": YAML_HEAD + ITS_SOURCE.replace(f"{FORK}.git", f"{VICTIM}\\..\\..\\someone\\fork"),
     "YAML with a flow mapping that runs over lines": YAML_HEAD + ITS_SOURCE + f"        x-checker-data: {{\n        url: {VICTIM} }}\n",
     "YAML whose comment ends at a form feed": YAML_HEAD + ITS_SOURCE + f"        # the project is\x0c        url: {VICTIM}\n",
     # the other way round: lines YAML reads, the app's own module, hidden from a reader that takes
@@ -789,6 +815,110 @@ def test_a_flatpaks_manifest_matches_only_by_a_source_of_the_apps_own_module(db,
     said = " ".join(reqdocs.item("R16.1.4").split())
     assert "the sources of the app's own module (the last one) should include the app's git URL" in said
     assert "The manifest is read as YAML or JSON, not searched as text" in said and "(`x-checker-data`) are not sources of the app" in said
+    assert "An address is judged as what is fetched" in said
+
+
+# CR1.6-14's follow-up: the reader refused KeePassXC's own manifest on Flathub, so its link was
+# Unchecked. Not for the comments indented deeper than the items of `finish-args`, which it always
+# skipped: for one build command of a dependency, a double-quoted scalar that runs over six lines.
+# How it slipped past: every manifest the reader had read was one a test wrote. This one is cut
+# from the real file (github.com/flathub/org.keepassxc.KeePassXC, at 2.8.0), each kind of line kept.
+KEEPASSXC_MANIFEST = """id: org.keepassxc.KeePassXC
+runtime: org.kde.Platform
+runtime-version: '6.11'
+command: keepassxc-wrapper
+finish-args:
+    # X11 + XShm access
+  - --share=ipc
+  - --socket=x11
+    # Required for native messaging (Tor browser)
+    # TODO uncomment when host access is no longer required.
+    # - --filesystem=xdg-data
+  - --filesystem=xdg-run/gvfs
+cleanup:
+  - '*.a'
+  - /share/man
+modules:
+  - name: keepassxc
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+    sources:
+      - type: git
+        url: https://github.com/keepassxreboot/keepassxc.git
+        tag: 2.8.0
+        commit: 1c2f23ef5914c0f442a00533def1689857afb5a7
+    post-install:
+      - install -Dm755 ./utils/keepassxc-flatpak-wrapper.sh /app/bin/keepassxc-wrapper
+      - |
+        for f in COPYING LICENSE*; do
+          install -Dm644 $f /app/share/licenses/org.keepassxc.KeePassXC/$f
+        done
+
+    modules:
+      - name: minizip
+        sources:
+          - type: git
+            url: 'https://github.com/madler/zlib'
+            tag: 'v1.3.2'
+
+      - name: botan
+        buildsystem: simple
+        build-commands:
+          - "python3 ./configure.py \\
+              --disable-cc-tests \\
+              --prefix=/app \\
+              --without-documentation"
+          - make -j${FLATPAK_BUILDER_N_JOBS}
+        sources:
+          - type: git
+            url: https://github.com/randombit/botan.git
+            tag: 3.13.0
+
+      - name: keyutils
+        buildsystem: simple
+        build-commands:
+          - make PREFIX='/app' SBINDIR='/app/bin' BINDIR='/app/bin' LIBDIR='/app/lib' USRLIBDIR='/app/lib'
+                  SHAREDIR='/app/share/keyutils' MANDIR='/app/share/man' INCLUDEDIR='/app/include'
+                  install
+        sources:
+          - type: git
+            tag: v1.6.3
+            url: https://git.kernel.org/pub/scm/linux/kernel/git/dhowells/keyutils.git
+"""
+
+
+def test_keepassxcs_own_manifest_on_flathub_is_read(db):
+    read = channels._read_manifest(KEEPASSXC_MANIFEST)
+    assert read["finish-args"] == ["--share=ipc", "--socket=x11", "--filesystem=xdg-run/gvfs"] and len(read["modules"]) == 1
+    botan = read["modules"][0]["modules"][1]
+    assert botan["build-commands"] == ["python3 ./configure.py --disable-cc-tests --prefix=/app --without-documentation", "make -j${FLATPAK_BUILDER_N_JOBS}"]
+    c = channels.check_flatpak(db, _flathub("org.keepassxc.KeePassXC", KEEPASSXC_MANIFEST, True), KEEPASSXC, "org.keepassxc.KeePassXC", "c1")
+    assert (c["state"], c["detail"], c["tag"], c["built_from"]) == ("matches", "", "2.8.0", "2.8.0")
+    # the same file as the manifest of a Flatpak another project links: its build is KeePassXC's
+    c = channels.check_flatpak(db, _flathub("org.keepassxc.KeePassXC", KEEPASSXC_MANIFEST, False), VICTIM, "org.keepassxc.KeePassXC", "c1")
+    assert (c["state"], c["detail"]) == ("mismatch", "its build comes from github.com/keepassxreboot/keepassxc")
+
+
+FOLDED = {
+    # a quoted scalar over lines → the one line it is read as (None: not read)
+    'k: "a \\\n    b"\n': ['k: "a b"'],                                     # an escaped break: gone, the white space before it kept
+    'k: "a  \n    b"   # c\n': ['k: "a b"'],                                   # a break: one space, the white space around it gone
+    'k: "a\\\\\n    b"\n': ['k: "a\\\\ b"'],                               # a backslash that is itself escaped escapes no break
+    "- 'a\n   b ''c''\n   d'\n- e\n": ["- 'a b ''c'' d'", "- e"],
+    'k: ["a\n   b", c]\nd: e\n': ['k: ["a b", c]', "d: e"],
+    'k: "a\n  b\n  c"\n': ['k: "a b c"'],
+    'k: "a\nb"\n': None,                                                       # a further line no deeper than the one the scalar opens on
+    '  k: "a\n  b"\n': None,
+    'k: "a\n\n  b"\n': None,                                                  # an empty line in it
+    'k: "a\n  b\n': None,                                                      # never closed
+    'k: "a\n  b" c: [\n': None,
+}
+
+
+@pytest.mark.parametrize("text", list(FOLDED))
+def test_a_quoted_scalar_that_runs_over_deeper_lines_is_one_line_folded_as_yaml_folds_it(text):
+    assert channels._yaml_lines(text) == FOLDED[text]
 
 
 ITS_OWN_SOURCE = ("gedit", ("git", GEDIT + ".git", "46.2"))
@@ -983,6 +1113,52 @@ def test_a_packages_metadata_that_couldnt_be_asked_for_is_asked_for_at_the_next_
         assert (at in [u for u, _ in asked]) == (sync == 0) and (c["state"], c["version_seen"]) == ("matches", "46.2-2"), sync
 
 
+# R16.1.5 (CR1.6-40): the AppStream URLs' match lasts while AppStream gives it. How it slipped past:
+# CR1.6-13 made every kept answer last only as long as what it was judged from, for the answers
+# that are fetched; the one that is read from this computer was left with the version it was seen
+# at, and the only test of it made the check once. The class is CR1.6-13's, "an answer kept after
+# what gave it is gone", and the cases are every answer the metadata can give in its place.
+def _appstream(*urls_of_gedit):
+    """The distribution's AppStream data: gedit with these URLs, and another app."""
+    return appstream.Catalog([appstream.Component("org.gnome.gedit", "desktop-application", package="gedit", urls=dict(urls_of_gedit)),
+                              appstream.Component("org.gnome.Calculator", "desktop-application", package="gnome-calculator")])
+
+
+IN_ITS_PLACE = {
+    # what the packaging's metadata says once AppStream no longer names the project → the check, and whether it is asked for again
+    "its metadata names the project": (f"Repository: {GEDIT}.git\n", ("matches", ""), False),
+    "its metadata names another forge project": ("Repository: https://github.com/someone/fork\n", ("mismatch", "its packaging points to github.com/someone/fork"), False),
+    "it has no metadata": ((404, "", {}), ("unchecked", ""), False),
+    "its metadata can't be reached": (OSError("down"), ("unchecked", ""), True),
+}
+
+
+@pytest.mark.parametrize("case", list(IN_ITS_PLACE))
+@pytest.mark.parametrize("now_says", [(), (("homepage", "https://github.com/someone/fork"),)], ids=["no URL", "another project's URL"])
+def test_a_package_matched_by_appstream_matches_only_while_appstream_names_the_project(db, monkeypatch, no_waiting, case, now_says):
+    import reqdocs
+    metadata, verdict, again = IN_ITS_PLACE[case]
+    monkeypatch.setattr(channels, "_deb_source", lambda pkg: pkg)
+    asked = []
+
+    def sync(catalog, version="46.2-2"):
+        asked.clear()
+        c = channels.check_package(db, _asks({DEBIAN_API: DEBIAN_VERSIONS, DEBIAN_FILE: metadata}, asked), GEDIT, "gedit", version, catalog, "apt")
+        return (c["state"], c["detail"]), DEBIAN_FILE in [u for u, _ in asked]
+    names_it = _appstream(("vcs-browser", GEDIT))
+    assert sync(names_it) == (("matches", "AppStream"), False)
+    assert sync(names_it) == (("matches", "AppStream"), False)
+    # AppStream data that isn't there to ask takes nothing away: none could be loaded, or it holds none of the distribution's
+    assert sync(None) == (("matches", "AppStream"), False)
+    assert sync(appstream.Catalog([])) == (("matches", "AppStream"), False)
+    # the distribution's data stops naming the project, at the same version of the package: the metadata is judged
+    assert sync(_appstream(*now_says)) == (verdict, True)
+    assert sync(_appstream(*now_says)) == (verdict, again)                  # and kept, as any answer of the metadata's is (R16.1.5)
+    assert sync(names_it) == (("matches", "AppStream"), False)              # AppStream names it again
+    said = " ".join(reqdocs.item("R16.1.5").split())
+    assert "**The AppStream URLs:** every sync" in said and "A match they no longer give goes at the next sync" in said
+
+
 SPECS = {
     "a home page and a download host name no project":
         ("URL: https://gedit-technology.github.io/apps/gedit/\nSource0: https://download.gnome.org/sources/%{name}/46/%{name}-46.2.tar.xz\n",
@@ -994,6 +1170,8 @@ SPECS = {
     "another forge project":
         ("URL: https://wiki.gnome.org/Apps/Gedit\nSource0: https://github.com/someone/fork/archive/v46/fork-46.tar.gz\n",
          ("mismatch", "its packaging points to github.com/someone/fork")),
+    "another project, by its own project's address with the way out of it":
+        ("URL: https://gitlab.gnome.org/GNOME/gedit/../../someone/fork\n", ("mismatch", "its packaging points to gitlab.gnome.org/someone/fork")),
 }
 
 
@@ -1037,6 +1215,7 @@ def fake_pkgs(monkeypatch):
     be = FakeBackend()
     monkeypatch.setattr(pkgbackend, "backend", lambda: be)
     monkeypatch.setattr(pkgbackend, "installed_version", lambda name, manager=None: be.installed.get(name, ""))
+    monkeypatch.setattr(pkgbackend, "query_installed", lambda name, manager=None: be.installed.get(name, ""))      # Sync's reader (R16.4.1)
     monkeypatch.setattr(channels, "distro_name", lambda: "Ubuntu")
     monkeypatch.setattr(pkgbackend, "_text", lambda cmd: "")          # this machine's apt is never asked
     return be
@@ -1567,9 +1746,11 @@ def test_tracking(db, monkeypatch, fake_pkgs, remotes):
     """Removed and updated outside AppKata, and pending updates (R16.4.1, R16.5.4, R16.5.5)."""
     monkeypatch.setattr(channels, "manager", lambda: "apt")
     monkeypatch.setattr(flatpak, "available", lambda: True)
-    monkeypatch.setattr(flatpak, "installed", lambda: {"org.a.A": flatpak.Installed("org.a.A", "2.0", "flathub", "user", "bbbbbbbbbbbb")})
+    monkeypatch.setattr(flatpak, "listed", lambda system=False: {} if system else {"org.a.A": flatpak.Installed("org.a.A", "2.0", "flathub", "user", "bbbbbbbbbbbb")})
     monkeypatch.setattr(flatpak, "updates", lambda system=False: {} if system else {"org.a.A": {"version": "2.1", "commit": "ccc"}})
     monkeypatch.setattr(flatpak, "metadata", lambda *a, **k: "[Context]\nshared=network;\nfilesystems=home;\n")
+    monkeypatch.setattr(flatpak, "remote_info", lambda *a, **k: {"commit": "c" * 64, "date": "2026-09-24 10:00:00 +0000"})
+    monkeypatch.setattr(flatpak, "info", lambda app_id, system=False: {"commit": "b" * 64})
     monkeypatch.setattr(flatpak, "history", lambda since="": [flatpak.Change("Oct 3", "update", "org.a.A", tool="gnome-software")])
     monkeypatch.setattr(pkgbackend, "pending_updates", lambda names, manager=None: {})
     monkeypatch.setattr(autoupdate, "_out", lambda cmd: "")
@@ -1582,8 +1763,8 @@ def test_tracking(db, monkeypatch, fake_pkgs, remotes):
     sync.track_channel_installs(db)
     a = db.one("SELECT * FROM installs WHERE url='https://github.com/a/a'")
     rec = json.loads(a["record"])
-    assert a["version"] == "2.0" and rec["updatedBy"] == "GNOME Software"
-    assert rec["pending"] == {"version": "2.1", "commit": "ccc", "addedPerms": ["Home folder"]}
+    assert a["version"] == "2.0" and rec["updatedBy"] == "GNOME Software" and rec["commit"] == "b" * 64
+    assert rec["pending"] == {"version": "2.1", "commit": "ccc", "date": "2026-09-24T10:00:00+00:00", "addedPerms": ["Home folder"]}
     assert not db.one("SELECT 1 FROM installs WHERE url='https://github.com/b/b'")
     acts = [r["action"] for r in db.all("SELECT action, actor FROM audit WHERE actor='system'")]
     assert acts == ["was updated outside AppKata", "was removed outside AppKata"]
@@ -1661,9 +1842,10 @@ def test_a_flatpak_changed_outside_appkata_is_recorded_as_what_checked_the_copy_
     was, (origin, commit), verdict = CHANGED_FLATPAKS[case]
     after = _tracked(db, monkeypatch, {"channel": "flatpak", "flatpak": "org.a.B", "installation": "user", "commit": "a" * 64, "perms": [], **was})
     monkeypatch.setattr(flatpak, "available", lambda: True)
-    monkeypatch.setattr(flatpak, "installed", lambda: {"org.a.B": flatpak.Installed("org.a.B", "2.0", origin, "user", commit)})
+    monkeypatch.setattr(flatpak, "listed", lambda system=False: {} if system else {"org.a.B": flatpak.Installed("org.a.B", "2.0", origin, "user", commit)})
+    monkeypatch.setattr(flatpak, "info", lambda app_id, system=False: {"commit": commit[0] * 64})
     rec = after()
-    assert (rec["remote"], rec["verified"], rec["signer"]) == verdict
+    assert (rec["remote"], rec["verified"], rec["signer"]) == verdict and rec["commit"] == commit[0] * 64
     said = [r["action"] for r in db.all("SELECT action FROM audit WHERE actor='system'")]
     assert said == ([] if commit.startswith("a") else ["was updated outside AppKata"])
     assert after() == rec
@@ -1676,6 +1858,9 @@ def test_a_flatpak_changed_outside_appkata_is_recorded_as_what_checked_the_copy_
 # remote that only one installation has: Flathub as Linux Mint ships it, set up for all users alone.
 # The class is "a command told of the wrong installation", and its harness is the stub below, which
 # keeps the two apart as flatpak does and refuses a command that names the other one.
+BUILT_LONG_AGO = ("2026-09-24 10:00:00 +0000", "2026-09-24T10:00:00+00:00")      # a commit's date as flatpak prints it, and as AppKata keeps it
+
+
 class TwoInstallations:
     """A stand-in for `flatpak.run` that holds the user's and the system's remotes and apps apart."""
     META = "[Application]\nname={app}\n\n[Context]\nshared=network;\n{more}"
@@ -1687,10 +1872,12 @@ class TwoInstallations:
         self.masked: dict = {False: set(), True: set()}
         self.admin = True                                # polkit lets this user change the system's installation unasked
         self.says: dict = {}                             # a command → the error it ends with, whatever it was told
+        self.broken: set = set()                         # (a command, the system's installation?) that fails before it reads anything
+        self.changes: list = []                          # `flatpak history`'s lines: (the system's installation?, the tool), oldest first
         self.calls: list = []
 
-    def offer(self, app, version, commit, more=""):
-        self.offers[app] = {"version": version, "commit": commit, "meta": self.META.format(app=app, more=more)}
+    def offer(self, app, version, commit, more="", date=BUILT_LONG_AGO[0]):
+        self.offers[app] = {"version": version, "commit": commit, "date": date, "meta": self.META.format(app=app, more=more)}
 
     def put(self, app, system, remote="flathub"):
         """Installed from the remote's newest build, outside AppKata."""
@@ -1710,6 +1897,9 @@ class TwoInstallations:
 
         def answer(out="", err="", rc=0):
             return subprocess.CompletedProcess(args, rc if not err else 1, out, err)
+
+        if (verb, system) in self.broken:
+            return answer(err=f"error: Unable to open the {where} installation")
 
         def offered(remote, app):
             if remote not in self.remotes[system]:
@@ -1737,7 +1927,8 @@ class TwoInstallations:
                 return answer(o["meta"])
             if "--log" in flags:
                 return answer(f"        Commit: {o['commit']}\n       Subject: Update to {o['version']}\n          Date: 2026-09-24 10:00:00 +0000\n")
-            return answer(f"        ID: {words[1]}\n   Version: {o['version']}\n    Commit: {o['commit']}\n  Download: 2.0 MB\n")
+            return answer(f"        ID: {words[1]}\n   Version: {o['version']}\n  Download: 2.0 MB\n\n    Commit: {o['commit']}\n"
+                          f"   Subject: Update to {o['version']}\n" + (f"      Date: {o['date']}\n" if o["date"] else ""))
         if verb == "install":
             o, no = offered(*words)
             if no:
@@ -1750,7 +1941,8 @@ class TwoInstallations:
             return answer("".join(f"{a}\t{self.offers[a]['version']}\t{self.offers[a]['commit'][:12]}\n" for a, i in self.apps[system].items()
                                   if i["commit"] != self.offers[a]["commit"]))
         if verb == "history":
-            return answer()
+            return answer("".join(f"Oct {n + 1} 10:01:02\tupdate\tapp/org.a.B/x86_64/stable\tabc\t{'system' if of_system else 'user'}\t{tool}\n"
+                                  for n, (of_system, tool) in enumerate(self.changes)))
         i, no = installed(words[0])
         if verb == "info":
             return no or answer(i["meta"] if "--show-metadata" in flags else
@@ -1842,8 +2034,9 @@ def test_an_update_of_a_flatpak_installed_for_all_users_says_what_more_it_asks_f
     fp.offer("org.a.B", "2.1", "c" * 64, "filesystems=home;\n")
     sync.track_channel_installs(db)
     rec = json.loads(db.one("SELECT record FROM installs WHERE url=?", (KEEPASSXC,))["record"])
-    assert rec["pending"] == {"version": "2.1", "commit": "c" * 12, "addedPerms": ["Home folder"]}
-    assert fp.ran("remote-info") == [["remote-info", "--system", "--show-metadata", "flathub", "org.a.B"]]
+    assert rec["pending"] == {"version": "2.1", "commit": "c" * 12, "date": BUILT_LONG_AGO[1], "addedPerms": ["Home folder"]}
+    assert fp.ran("remote-info") == [["remote-info", "--system", "--show-metadata", "flathub", "org.a.B"],
+                                     ["remote-info", "--system", "flathub", "org.a.B"]]      # its date (R16.5.7), asked of the same installation
 
 
 # R16.4.3, R16.5.5, R16.5.6 (CR1.11-53): a Flatpak installed for all users can be adopted (R16.4.2),
@@ -2109,6 +2302,326 @@ def test_a_flatpak_link_on_another_remote_is_never_checked_against_flathub_nor_s
     said = " ".join(reqdocs.item("R16.1.4").split())
     assert "made only for a link on Flathub" in said and "it is **Unchecked**" in said
     assert "a community Flatpak or one on a remote other than Flathub" in " ".join(reqdocs.item("R16.3.2").split())
+
+
+# ---------------------------------------------------------------- what Sync does with the records (R16.4.1, R16.5)
+# R16.4.1 (CR1.2-10): "it isn't installed" is the answer of a question that was answered. How it
+# slipped past: test_tracking's flatpak and package manager always answered, so the only empty
+# answer a test gave was a real removal. The class is "couldn't ask, read as no": the cases below
+# are every way the two readers can fail to ask, each beside the answers that do mean "removed".
+FLATPAK_URL = "https://github.com/a/b"
+DPKG_HAS_IT, RPM_HAS_IT = (0, "install ok installed\t2.7.6-1", ""), (0, "2.7.6-1.fc41", "")
+COULDNT_ASK = {
+    # → where the Flatpak is installed, what of flatpak doesn't work, the package manager, and its
+    # tool's exit code, output and errors (None: the tool isn't on the PATH)
+    "`flatpak list` fails for the user's installation": (False, {("list", False)}, "apt", DPKG_HAS_IT),
+    "`flatpak list` fails for the system's installation": (True, {("list", True)}, "apt", DPKG_HAS_IT),
+    "`flatpak list` fails for both": (False, {("list", False), ("list", True)}, "dnf", RPM_HAS_IT),
+    "flatpak isn't on the PATH": (False, "missing", "apt", DPKG_HAS_IT),
+    "dpkg-query fails": (False, set(), "apt", (2, "", "dpkg-query: error: parsing file '/var/lib/dpkg/status' near line 4\n")),
+    "dpkg-query isn't on the PATH": (False, set(), "apt", None),
+    "the package is in the middle of an upgrade": (False, set(), "apt", (0, "install ok unpacked\t2.7.6-1", "")),
+    "rpm can't open its database": (False, set(), "dnf", (1, "package keepassxc is not installed\n", "error: cannot open Packages database in /var/lib/rpm\n")),
+    "rpm isn't on the PATH": (False, set(), "dnf", None),
+}
+REMOVED = {
+    # → the same, for an answer that was given: what Sync then takes out of the Apps view
+    "a Flatpak neither installation lists": (None, set(), "apt", DPKG_HAS_IT, FLATPAK_URL),
+    "a package dpkg-query doesn't know": (False, set(), "apt", (1, "", "dpkg-query: no packages found matching keepassxc\n"), KEEPASSXC),
+    "a package dpkg-query says isn't installed": (False, set(), "apt", (0, "unknown ok not-installed\t", ""), KEEPASSXC),
+    "a package removed, its settings kept": (False, set(), "apt", (0, "deinstall ok config-files\t2.7.6-1", ""), KEEPASSXC),
+    "a package rpm says is not installed": (False, set(), "dnf", (1, "package keepassxc is not installed\n", ""), KEEPASSXC),
+}
+
+
+@pytest.mark.parametrize("case", [*COULDNT_ASK, *REMOVED])
+def test_sync_removes_an_install_only_when_it_was_told_the_copy_is_gone(db, monkeypatch, two_installations, case):
+    import subprocess
+
+    import reqdocs
+    where, broken, manager, tool, *gone = COULDNT_ASK.get(case) or REMOVED[case]
+    fp = two_installations
+    fp.remotes[False].append("flathub")
+    if where is not None:
+        fp.put("org.a.B", system=where)
+    if broken == "missing":
+        monkeypatch.setattr(flatpak, "available", lambda: False)
+        fp.broken = {(verb, system) for verb in ("list", "remote-ls", "remote-info", "info") for system in (False, True)}
+    else:
+        fp.broken = broken
+    asked = []
+
+    def run(cmd, **kw):
+        assert cmd[0] == ("dpkg-query" if manager == "apt" else "rpm") and cmd[-1] == "keepassxc", cmd
+        asked.append(kw.get("env", os.environ).get("LC_ALL"))
+        return subprocess.CompletedProcess(cmd, *tool)
+    monkeypatch.setattr(pkgbackend.shutil, "which", lambda name, *a, **kw: None if tool is None else f"/usr/bin/{name}")
+    monkeypatch.setattr(pkgbackend.subprocess, "run", run)
+    monkeypatch.setattr(channels, "manager", lambda: manager)
+    monkeypatch.setattr(pkgbackend, "pending_updates", lambda names, manager=None: {})
+    monkeypatch.setattr(autoupdate, "_out", lambda cmd: "")
+    monkeypatch.setattr(autoupdate, "last_change", lambda manager, package, version: ("", ""))
+    version = tool[1].split("\t")[-1] if tool and not tool[0] else "2.7.6-1"
+    records = {
+        FLATPAK_URL: {"channel": "flatpak", "flatpak": "org.a.B", "remote": "flathub", "installation": "system" if where else "user",
+                      "commit": "b" * 64, "perms": ["Network"], "updates": "appkata", "pending": {"version": "2.1", "commit": "c" * 12, "addedPerms": []}},
+        KEEPASSXC: {"channel": "package", "package": "keepassxc", "manager": manager, "pkgVersion": version, "held": False},
+    }
+    for url, rec in records.items():
+        db.x("INSERT INTO installs(url, name, version, kind, record) VALUES(?,?,?,?,?)", (url, url.rsplit("/", 1)[-1], "2.0", rec["channel"], json.dumps(rec)))
+    if case in REMOVED or broken != "missing" and ("list", bool(where)) not in broken:
+        records[FLATPAK_URL].pop("pending")              # flatpak was asked, and offers nothing newer
+
+    def tracked():
+        return {r["url"]: json.loads(r["record"]) for r in db.all("SELECT url, record FROM installs")}
+
+    sync.track_channel_installs(db)
+    said = [(r["action"], r["url"]) for r in db.all("SELECT action, url FROM audit")]
+    if case in COULDNT_ASK:
+        assert tracked() == records and said == []       # every record as it was, the Updates choice and all, and no Audit line
+    else:
+        records.pop(gone[0])
+        assert tracked() == records and said == [("was removed outside AppKata", gone[0])]
+    assert set(asked) <= {"C"}                           # the package manager's words are read, so they are asked for untranslated
+    text = " ".join(reqdocs.item("R16.4.1").split())
+    assert "`flatpak list`" in text and "A check that couldn't be made removes nothing" in text
+
+
+# R16.5.7 (CR1.7-31): minimum age (R9.5.2) holds a Flatpak's update, counted from the date of the
+# pending build's commit. How it slipped past: minimum age was applied where a release is chosen,
+# and a channel install never goes there; no test had a channel install and a minimum age together.
+# The class is "a safeguard one road has and another road to the same thing doesn't": the cases
+# hold every channel's pending update to what R16.5.7 says of minimum age, the package's "doesn't
+# apply" too.
+class Later(datetime):
+    """The clock of the Apps view, moved on."""
+    by = timedelta(0)
+
+    @classmethod
+    def now(cls, tz=None):
+        return datetime.now(tz) + cls.by
+
+
+def _printed(age: timedelta) -> str:
+    return (datetime.now(timezone.utc) - age).strftime("%Y-%m-%d %H:%M:%S +0000")           # as `flatpak remote-info` prints a commit's date
+
+
+def _apps_row(db, url=KEEPASSXC) -> tuple:
+    row = next(a for a in catalog.build(db, "linux") if a["url"] == url)
+    return row["state"], row["held"], row["updateTo"]
+
+
+def _a_flatpak_with_a_newer_build(db, monkeypatch, fp, min_age, date):
+    """A Flatpak AppKata installed and updates, at 2.0, whose remote has 2.1, made at `date`."""
+    monkeypatch.setattr(channels, "manager", lambda: "")
+    monkeypatch.setattr(catalog, "datetime", Later)
+    monkeypatch.setattr(Later, "by", timedelta(0))
+    fp.remotes[False].append("flathub")
+    fp.put("org.a.B", system=False)
+    fp.offer("org.a.B", "2.1", "c" * 64, date=date)
+    db.put("min_age_default", min_age)
+    db.x("INSERT INTO sources(url, settings) VALUES(?,?)", (KEEPASSXC, "{}"))
+    db.x("INSERT INTO installs(url, name, version, kind, record) VALUES(?,?,?,?,?)", (KEEPASSXC, "KeePassXC", "2.0", "flatpak", json.dumps(
+        {"channel": "flatpak", "flatpak": "org.a.B", "remote": "flathub", "installation": "user", "commit": "b" * 64, "perms": ["Network"],
+         "updates": "appkata"})))
+
+
+PENDING_BUILDS = {
+    # the minimum age, and how old the pending build is (None: flatpak gives no date) → the Apps row's state and note
+    "made just now": (7, timedelta(0), ("held", "Held · 7 days left", "")),
+    "five days and an hour old": (7, timedelta(days=5, hours=1), ("held", "Held · 2 days left", "")),
+    "an hour short of old enough": (7, timedelta(days=6, hours=23), ("held", "Held · 1 day left", "")),
+    "old enough by a minute": (7, timedelta(days=7, minutes=1), ("update", "", "2.1")),
+    "of no date flatpak gives": (7, None, ("held", "Held · 7 days left", "")),
+    "made just now, with no minimum age": (0, timedelta(0), ("update", "", "2.1")),
+    "of no date flatpak gives, with no minimum age": (0, None, ("update", "", "2.1")),
+}
+
+
+@pytest.mark.parametrize("case", list(PENDING_BUILDS))
+def test_a_flatpaks_update_is_held_until_its_build_is_the_minimum_age_old(db, monkeypatch, two_installations, case):
+    import reqdocs
+    min_age, age, shown = PENDING_BUILDS[case]
+    _a_flatpak_with_a_newer_build(db, monkeypatch, two_installations, min_age, _printed(age) if age is not None else "")
+    sync.track_channel_installs(db)
+    assert _apps_row(db) == shown
+    assert "minimum age (R9.5.2) uses the commit's date" in " ".join(reqdocs.item("R16.5.7").split())
+    assert '"Held · 3 days left" note instead of an Update button' in " ".join(reqdocs.item("R6.3").split())
+
+
+def test_a_held_flatpak_update_is_offered_once_old_enough_and_its_date_is_asked_for_once_a_build(db, monkeypatch, two_installations):
+    fp = two_installations
+    _a_flatpak_with_a_newer_build(db, monkeypatch, fp, 7, _printed(timedelta(hours=2)))
+    dates = lambda: [c for c in fp.ran("remote-info") if "--show-metadata" not in c]
+
+    def pending():
+        return json.loads(db.one("SELECT record FROM installs WHERE url=?", (KEEPASSXC,))["record"]).get("pending")
+    sync.track_channel_installs(db)
+    assert _apps_row(db) == ("held", "Held · 7 days left", "") and dates() == [["remote-info", "--user", "flathub", "org.a.B"]]
+    made = pending()["date"]
+    assert datetime.fromisoformat(made).utcoffset() == timedelta(0) and pending()["commit"] == "c" * 12
+    # the days go by with no Sync at all: the note counts down, and the update is offered when the build is old enough
+    monkeypatch.setattr(Later, "by", timedelta(days=3))
+    assert _apps_row(db) == ("held", "Held · 4 days left", "")
+    monkeypatch.setattr(Later, "by", timedelta(days=6, hours=23))
+    assert _apps_row(db) == ("update", "", "2.1")
+    # a Sync that finds the same build pending asks nothing more about it
+    sync.track_channel_installs(db)
+    assert pending()["date"] == made and len(dates()) == 1 and _apps_row(db) == ("update", "", "2.1")
+    # the next build is another commit: its date is asked for, and the hold starts over
+    fp.offer("org.a.B", "2.2", "d" * 64, date=_printed(timedelta(days=-6, hours=-22)))       # made an hour ago by the moved clock
+    sync.track_channel_installs(db)
+    assert len(dates()) == 2 and pending()["commit"] == "d" * 12 and pending()["date"] != made
+    assert _apps_row(db) == ("held", "Held · 7 days left", "")
+    # a date flatpak couldn't give is asked for again at the next Sync
+    fp.offer("org.a.B", "2.3", "e" * 64, date="")
+    sync.track_channel_installs(db)
+    assert pending()["date"] == "" and len(dates()) == 3 and _apps_row(db) == ("held", "Held · 7 days left", "")
+    fp.offer("org.a.B", "2.3", "e" * 64, date=_printed(timedelta(days=9)))
+    sync.track_channel_installs(db)
+    assert len(dates()) == 4 and _apps_row(db) == ("update", "", "2.3")
+
+
+def test_minimum_age_doesnt_hold_a_packages_update_nor_one_the_system_makes(db, monkeypatch, fake_pkgs, two_installations):
+    """R16.5.7: "For a package … minimum age doesn't apply", and R16.5.1: an app the system updates
+    is the system's to update, when it does."""
+    fp = two_installations
+    _a_flatpak_with_a_newer_build(db, monkeypatch, fp, 7, _printed(timedelta(0)))
+    rec = json.loads(db.one("SELECT record FROM installs WHERE url=?", (KEEPASSXC,))["record"])
+    rec.pop("updates")                                   # nobody chose who updates it: the system does, GNOME Software here
+    db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(rec), KEEPASSXC))
+    db.put("autoupdate", {"flatpak": ["GNOME Software"]})
+    monkeypatch.setattr(channels, "manager", lambda: "apt")
+    monkeypatch.setattr(pkgbackend, "pending_updates", lambda names, manager=None: {"gedit": "47.0-1"})
+    monkeypatch.setattr(autoupdate, "_out", lambda cmd: "")
+    fake_pkgs.installed["gedit"] = "46.2-1"
+    db.x("INSERT INTO sources(url, settings) VALUES(?,?)", (GEDIT, "{}"))
+    db.x("INSERT INTO installs(url, name, version, kind, record) VALUES(?,?,?,?,?)", (GEDIT, "gedit", "46.2", "apt", json.dumps(
+        {"channel": "package", "package": "gedit", "manager": "apt", "pkgVersion": "46.2-1", "updates": "appkata"})))
+    sync.track_channel_installs(db)
+    assert _apps_row(db, GEDIT) == ("update", "", "47.0")
+    assert _apps_row(db) == ("system", "", "")
+
+
+def test_flatpak_is_asked_in_its_own_untranslated_words(monkeypatch):
+    """What `parse_info` reads are flatpak's labels, which it translates: "Datum:" is no date."""
+    import subprocess
+    seen = []
+    monkeypatch.setattr(flatpak.applog, "run", lambda cmd, **kw: seen.append(kw["env"]["LC_ALL"]) or subprocess.CompletedProcess(cmd, 0, "", ""))
+    flatpak.remote_info("org.a.B")
+    assert seen == ["C.UTF-8"]
+    assert flatpak.build_date(flatpak.parse_info("    Commit: abc\n   Subject: Update (Date: none)\n      Date: 2026-09-24 10:00:00 +0000\n")) == BUILT_LONG_AGO[1]
+    assert [flatpak.build_date(i) for i in ({}, {"date": "?"}, {"date": "24 Sep 2026"})] == ["", "", ""]
+
+
+# R10.3.4 (CR1.6-31): a Flatpak's record holds the whole commit, whoever updated it. How it slipped
+# past: every test of an update made elsewhere gave Sync a commit of 12 digits and read only what
+# became of the verdict; none read the commit kept. tests/test_backend.py has the App Detail side.
+@pytest.mark.parametrize("system", [False, True], ids=["the user's own", "installed for all users"])
+def test_the_commit_kept_after_an_update_made_outside_appkata_is_the_whole_commit(db, monkeypatch, two_installations, system):
+    fp = two_installations
+    fp.remotes[False].append("flathub")
+    fp.put("org.a.B", system)
+    monkeypatch.setattr(channels, "manager", lambda: "")
+    db.x("INSERT INTO installs(url, name, version, kind, record) VALUES(?,?,?,?,?)", (KEEPASSXC, "KeePassXC", "2.0", "flatpak", json.dumps(
+        {"channel": "flatpak", "flatpak": "org.a.B", "remote": "flathub", "installation": "system" if system else "user", "commit": "b" * 64, "perms": []})))
+
+    def after_a_sync():
+        sync.track_channel_installs(db)
+        return (json.loads(db.one("SELECT record FROM installs WHERE url=?", (KEEPASSXC,))["record"])["commit"],
+                [r["action"] for r in db.all("SELECT action FROM audit")])
+    assert after_a_sync() == ("b" * 64, [])
+    fp.offer("org.a.B", "2.1", "c" * 64)
+    fp.apps[system]["org.a.B"].update(fp.offers["org.a.B"])                 # GNOME Software updates it
+    assert after_a_sync() == ("c" * 64, ["was updated outside AppKata"])
+    assert fp.ran("info")[-1] == ["info", "--system" if system else "--user", "org.a.B"]
+    assert after_a_sync() == ("c" * 64, ["was updated outside AppKata"])    # the next Sync knows the copy by it
+    # where `flatpak info` can't say, what `flatpak list` showed is still kept
+    fp.offer("org.a.B", "2.2", "d" * 64)
+    fp.apps[system]["org.a.B"].update(fp.offers["org.a.B"])
+    fp.broken = {("info", system)}
+    assert after_a_sync() == ("d" * 12, ["was updated outside AppKata"] * 2)
+
+
+# R16.4.1 (CR1.6-39): a record is held against the copy in its own installation. How it slipped
+# past: the stub that keeps the two installations apart (CR1.6-11) was only ever given an app in
+# one of them. The class is still "told of the wrong installation", read this time and not run:
+# with the app in both, each step below changes one copy, and only that copy's record may move.
+@pytest.mark.parametrize("system", [True, False], ids=["adopted from the system's installation", "the user's own"])
+def test_with_an_app_in_both_installations_sync_holds_a_record_against_its_own_copy(db, monkeypatch, two_installations, system):
+    fp, other = two_installations, not system
+    fp.remotes[False].append("flathub")
+    fp.put("org.a.B", system)
+    fp.put("org.a.B", other)
+    monkeypatch.setattr(channels, "manager", lambda: "")
+    db.x("INSERT INTO installs(url, name, version, kind, record) VALUES(?,?,?,?,?)", (KEEPASSXC, "KeePassXC", "2.0", "flatpak", json.dumps(
+        {"channel": "flatpak", "flatpak": "org.a.B", "remote": "flathub", "installation": "system" if system else "user", "commit": "b" * 64,
+         "perms": ["Network"], "adopted": system})))
+
+    def after_a_sync():
+        sync.track_channel_installs(db)
+        row = db.one("SELECT version, record FROM installs WHERE url=?", (KEEPASSXC,))
+        rec = json.loads(row["record"]) if row else {}
+        return (row and row["version"], rec.get("commit"), (rec.get("pending") or {}).get("version"), rec.get("updatedBy"),
+                [r["action"] for r in db.all("SELECT action FROM audit WHERE actor='system'")])
+    # the other copy is updated, with `flatpak update`: this one is as it was, and a build behind
+    fp.offer("org.a.B", "2.1", "c" * 64)
+    fp.apps[other]["org.a.B"].update(fp.offers["org.a.B"])
+    fp.changes.append((other, "flatpak"))
+    assert after_a_sync() == ("2.0", "b" * 64, "2.1", None, [])
+    # this copy is updated, by GNOME Software, and the other once more since, by hand
+    fp.apps[system]["org.a.B"].update(fp.offers["org.a.B"])
+    fp.changes[:0] = [(system, "gnome-software")]
+    assert after_a_sync() == ("2.1", "c" * 64, None, "GNOME Software", ["was updated outside AppKata"])
+    # AppKata updates this copy to the next build: the other copy's pending update isn't this one's
+    fp.offer("org.a.B", "2.2", "d" * 64)
+    install.update_channel(db, KEEPASSXC)
+    assert fp.ran("update")[-1][:2] == ["update", "--system" if system else "--user"]
+    assert after_a_sync() == ("2.2", "d" * 64, None, "GNOME Software", ["was updated outside AppKata"])
+    # this copy is uninstalled outside AppKata, and the other is still there
+    del fp.apps[system]["org.a.B"]
+    assert after_a_sync() == (None, None, None, None, ["was updated outside AppKata", "was removed outside AppKata"])
+    assert "org.a.B" in fp.apps[other]
+    import reqdocs
+    assert "what happens to the other copy (an update, a removal, a newer build waiting) changes nothing" in " ".join(reqdocs.item("R16.4.1").split())
+
+
+# ---------------------------------------------------------------- the end-to-end script's own verdict (CR1.10-44)
+
+@pytest.mark.skipif(os.name == "nt", reason="the channels containers are Linux's")
+@pytest.mark.parametrize("args, has_flatpak, ran, verdict", [
+    ([], True, ["packages", "flatpaks", "detection"], (0, "all passed")),
+    ([], False, ["packages", "detection"], (1, "FAILED: flatpak is here")),
+    (["--no-flatpak"], False, ["packages", "detection"], (0, "all passed")),
+    (["--no-flatpak"], True, ["packages", "detection"], (0, "all passed")),
+], ids=["with flatpak", "flatpak missing", "left out where it is missing", "left out where it is there"])
+def test_the_end_to_end_run_fails_where_its_flatpak_half_was_asked_for_and_flatpak_isnt_there(monkeypatch, tmp_path, capsys, args,
+                                                                                            has_flatpak, ran, verdict):
+    # scripts/channels_e2e.py, run by scripts/test-channels.sh in a container, is what shows R16.3.4,
+    # R16.5.6, R16.5.7 and R16.6.3 against a real flatpak (docs/testing.md, "Environments"). Its
+    # Flatpak half ran only "if not a.no_flatpak and flatpak.available()": without `flatpak` on the
+    # PATH the half was skipped without a word and the run still ended "all passed", exit 0. Only
+    # --no-flatpak leaves the half out; asked for and missing, it is a failed check.
+    # How it slipped past: no test read the script, and its verdict is its own.
+    import importlib.util
+    import sys
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))                 # the script sets one by default, for the whole process
+    monkeypatch.setattr(sys, "path", list(sys.path))                  # and puts the container's /src/src first
+    monkeypatch.setattr(sys, "argv", ["channels_e2e.py", "--manager", "dnf", *args])
+    spec = importlib.util.spec_from_file_location("channels_e2e_under_test", os.path.join(os.path.dirname(__file__), "..", "scripts",
+                                                                                        "channels_e2e.py"))
+    e2e = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(e2e)
+    halves = []
+    monkeypatch.setattr(channels, "enabled", lambda: True)
+    monkeypatch.setattr(channels, "manager", lambda: "dnf")
+    monkeypatch.setattr(flatpak, "available", lambda: has_flatpak)
+    for half in ("packages", "flatpaks", "detection"):
+        monkeypatch.setattr(e2e, half, lambda *a, half=half: halves.append(half))
+    code = e2e.main()
+    last = capsys.readouterr().out.strip().splitlines()[-1]
+    assert (halves, code, last) == (ran, verdict[0], "== " + verdict[1])
+    assert ("flatpak is here" in e2e.FAIL) is (not has_flatpak and not args)
 
 
 @pytest.mark.skipif(not os.path.exists(dbus.SYSTEM_BUS), reason="no system bus")

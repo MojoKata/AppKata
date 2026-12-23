@@ -1,8 +1,0 @@
-# Batch 4 of the relay for CR1's unit U10
-# From docs/remediation/CR1-schedule.json at upstream/master 0711b0d, the unit U10: the UAC prompt declined, two apps sharing a shortcut, and R4's word on a portable app for Everyone.
-# One line a finding, in the order to take them: its issue, its size in the schedule, its title.
-
-#347  medium  CR1.4-14 Declining the UAC prompt for an all-users shortcut doesn't cancel: install reports a failure, and uninstall leaves a dead shortcut.
-#320  medium  CR1.3-22 Two Windows apps with the same name share one Start-menu shortcut, which either one's install overwrites and uninstall removes.
-#225  small  CR1.11-107 A portable app for Everyone is said to need no elevation, yet the Windows rules and the code put its all-users shortcut behind UAC.
-#784 follow-up  small  what is left of #784: a record naming another app's .lnk directly in the all-users Start menu still has Uninstall delete it as administrator (see the coordinator's notes after batch 3)

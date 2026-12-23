@@ -49,12 +49,13 @@ A Linux package wrapped in a `.zip` isn't looked inside: [G#56](https://github.c
 On Windows, portable first (R15.3): a portable `.zip`, a portable `.exe`, `.msi`, a `.exe`
 installer, `.msix`. Only x64 files are chosen.
 
-R4.2.1. **Portable or system package.** AppKata decides from the file, without asking:
+R4.2.1. **Portable, per-user package or system package.** AppKata decides from the file, without asking:
 
 | File | Install |
 |---|---|
 | AppImage, `.tar.*` with a program inside, Windows `.zip` with a `.exe` inside | Portable (R4.3.1) |
-| `.deb`, `.rpm`, Flatpak bundle, `.msi`, `.msix` | System package (R4.3.2, R4.3.3) |
+| Flatpak bundle | Per-user package (R4.3.2): installed for you only, with no admin password |
+| `.deb`, `.rpm`, `.msi`, `.msix` | System package (R4.3.3) |
 | Windows `.exe` | Probed: AppKata reads the file's first megabyte (a ranged download) for Inno Setup, NSIS, WiX and InstallShield markers, which also give the silent-install arguments (R4.3.3). Otherwise its name decides (`portable`, `standalone` → portable; `setup`, `installer` → installer). If neither does, it's **unknown** and the install dialog asks (R4.9). |
 
 R4.3. **Install types.**
@@ -68,8 +69,9 @@ A version is written in these names with `_` for each run of characters other th
 digits, `.`, `_`, `+` and `-`, and with `_` before one that starts with a dot (`_..`), so no
 version's folder is the app's folder itself, the install folder above it, or hidden. A version that
 is a name AppKata keeps in the app's folder itself, in any case (`current`, the link of R4.3.1.2;
-`run`, a sandboxed app's launcher, 17.4), gets `_` before it too (`_current/`), and one that ends
-as the folders AppKata makes while it places a version do (`.new`, `.old`) gets `_` after it
+`run`, a sandboxed app's launcher, 17.4, and on Windows the link the shortcut of an app for
+Everyone starts it through, R15.5), gets `_` before it too (`_current/`), and one that ends as
+the folders AppKata makes while it places a version do (`.new`, `.old`) gets `_` after it
 (`2.0.old_/`). Two versions whose names come out the same this way (`1.0 beta` and `1.0_beta`)
 each keep a place of their own: the one installed later gets `_2` after its name
 (`1.0_beta_2/`, `Tool-1.0_beta_2.AppImage`), a third `_3`.
@@ -86,17 +88,21 @@ The install folder is a setting (R11.1.4); by default it is:
 - `~/bin/apps` on Linux, with command links (R4.3.1.3) directly in `~/bin`. Ubuntu, Debian and
   Mint put `~/bin` on the PATH at login when it exists.
 - On Windows, by who the app is for (R15.4): `%LOCALAPPDATA%\Programs` for **Just me** (the
-  default), `C:\Programs` for **Everyone**. Neither needs administrator rights.
+  default), `C:\Programs` for **Everyone**. An app for Just me needs no administrator rights.
+  For Everyone, Windows asks for them (a UAC prompt, R15.2) when `C:\Programs` is made, at the
+  first install for everyone on a computer, or has to be set right (R15.4.3), and for the app's
+  shortcut in the all-users Start menu, when it is added and when it is deleted (R15.4.2,
+  R15.5).
 
 The install folder and the command links folder (R4.3.1.3) are read the same way: a leading `~`
 is the user's home folder, and environment variables are filled in (`$HOME/bin`; on Windows
 `%LOCALAPPDATA%\Programs` too).
 
-No elevation is needed. Changing the install folder applies to new installs: an app already
-installed stays in the folder it is in through its updates, and is uninstalled from there. It goes
-to the new folder only when it is uninstalled and installed again. Install options (R4.9.5) shows
-that folder as the one it installs to; on Windows, a move to the other of Just me and Everyone
-(R15.4.1) is a new install, which goes to that one's install folder in Settings.
+On Linux no elevation is needed. Changing the install folder applies to new installs: an app
+already installed stays in the folder it is in through its updates, and is uninstalled from there.
+It goes to the new folder only when it is uninstalled and installed again. Install options
+(R4.9.5) shows that folder as the one it installs to; on Windows, a move to the other of Just me
+and Everyone (R15.4.1) is a new install, which goes to that one's install folder in Settings.
 
 R4.3.1.1. **App menu.** When on (the default), AppKata adds a launcher: a `.desktop` entry on
 Linux, a Start-menu shortcut on Windows (R15.5). On Linux, an app its download shows to be a
@@ -153,7 +159,10 @@ change apps already installed. An app's options can be changed from **Install op
 For a new install the starting values are, in order: the app's own saved options, the options a
 Trust recommends for it (R10.3.1, yours first), then Settings.
 
-R4.3.2. **Flatpak bundle.** Installed with `flatpak install --user`.
+R4.3.2. **Flatpak bundle.** Installed with `flatpak install --user`. The record (R4.1) keeps the
+ID of the bundle's app as flatpak reports it, never that of a runtime flatpak installs with it, and
+only once `flatpak info --user` has it: where flatpak names no app, or doesn't have the one it
+named, the install fails and nothing is recorded.
 
 R4.3.3. **System packages** (`.deb`, `.rpm`, `.msi`, `.exe` installers, `.msix`).
 These need elevation (R1.3). Installers run silently when the installer type is recognized:
@@ -293,18 +302,21 @@ R4.9. **Install options on the first install.** The first time an app is install
 probes the release's files for this computer (R4.2, R4.2.1) and shows a dialog only when a choice
 is needed to get the app's settings right:
 
-R4.9.1. **When it asks:** the app also has a package channel on Linux (R16.3.3), or the release has both a portable file and a system package (for
-example an AppImage and an `.rpm`), or a Windows `.exe` it couldn't classify. Otherwise it
-installs straight away with the preferred file.
+R4.9.1. **When it asks:** the app also has a package channel on Linux (R16.3.3), or the release
+has files of more than one of R4.2.1's three kinds, a portable file, a per-user package (a Flatpak
+bundle) and a system package (for example an AppImage and an `.rpm`, or a Flatpak bundle and a
+`.deb`), or a Windows `.exe` it couldn't classify. Otherwise it installs straight away with the
+preferred file.
 
 R4.9.2. **The dialog**, titled "Install <App> <version>":
 
 - One card per kind of file, in order of preference, the first marked **Recommended**; on Windows
   a portable `.exe` and an installer `.exe` are two kinds (R15.3). On Linux,
   one card per package channel too (R16.3.1). Each
-  shows the kind (AppImage, `.rpm` package…), a **Portable** or **System package** chip, what it
-  means ("Runs from your install folder; no admin password. Updates replace the file." or
-  "Installed for all users with dnf; needs your admin password."), the file name and its size.
+  shows the kind (AppImage, `.rpm` package…), a **Portable**, **Per-user package** or **System
+  package** chip, what it means ("Runs from your install folder; no admin password. Updates replace
+  the file.", "Installed for you only with Flatpak; no admin password." or "Installed for all users
+  with dnf; needs your admin password."), the file name and its size.
   **Install** takes the file of the card that is chosen.
 - For an unclassified `.exe`: "This file is **A portable program** / **An installer**"; Install
   stays disabled until one is picked.
@@ -337,9 +349,10 @@ R4.9.4. Apps installed before a choice was saved keep to the kind of file they w
 from.
 
 R4.9.5. The App Detail panel shows how the app is, or would be, installed: a chip such as
-"AppImage · portable" or ".rpm · system package". For installed apps, the ⋯ menu has **Install
-options…**, which opens the same dialog with **Save** instead of Install; changes apply from the
-next update, except the Sandbox card's, which applies at once (R17.13).
+"AppImage · portable", "flatpak · per-user package" or ".rpm · system package". For installed
+apps, the ⋯ menu has **Install options…**, which opens the same dialog with **Save** instead of
+Install; changes apply from the next update, except the Sandbox card's, which applies at once
+(R17.13).
 
 R4.9.6. On Windows, AppKata uninstalls apps installed by their own installer with the uninstall
 command it recorded at install (R15.8).

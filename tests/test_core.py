@@ -1070,6 +1070,27 @@ def test_portable_or_system(tmp_path):
     assert assets.choose(rel, "linux", "x86_64", "fedora", prefer="flatpak").kind == "appimage"     # not offered: the default
 
 
+def test_a_flatpak_bundle_is_a_per_user_package_and_no_system_package():
+    # CR1.3-26, the owner's decision: a Flatpak bundle from a release was filed under "system", the
+    # category whose card says "Installed for all users" and asks for the admin password, though it
+    # is installed with `flatpak install --user` (R4.3.2). It has a category of its own (R4.2.1),
+    # so nothing that asks for a system package takes the bundle.
+    # How it slipped past: test_portable_or_system asked category() about every kind but this one.
+    assert assets.category("flatpak") == "peruser" and "flatpak" not in assets.SYSTEM
+    for kind in ("appimage", "tarball", "zip", "dmg", "flatpak", "deb", "rpm", "pkg", "msi", "msix"):     # each kind is in one set
+        assert [kind in s for s in (assets.PORTABLE, assets.PER_USER, assets.SYSTEM)].count(True) == 1, kind
+    rel = A("demo-1.0-x86_64.AppImage", "demo-1.0-x86_64.flatpak", "demo_1.0_amd64.deb")
+    assert [x.kind for x in assets.candidates(rel, "linux", "x86_64", "debian")] == ["appimage", "flatpak", "deb"]
+    assert assets.choose(rel, "linux", "x86_64", "debian", prefer="system").kind == "deb"
+    assert assets.choose(rel, "linux", "x86_64", "debian", prefer="peruser").kind == "flatpak"
+    assert assets.choose(rel, "linux", "x86_64", "debian", prefer="portable").kind == "appimage"
+    # with no system package in the release, asking for one gets the preferred file, never the bundle
+    rel = A("demo-1.0-x86_64.flatpak", "demo-1.0-linux-x86_64.tar.gz")
+    assert [x.kind for x in assets.candidates(rel, "linux", "x86_64", "debian")] == ["flatpak", "tarball"]
+    assert assets.choose(rel[1:] + A("demo-1.0-x86_64.AppImage", "demo-1.0-x86_64.flatpak"), "linux", "x86_64", "debian",
+                         prefer="system").kind == "appimage"
+
+
 def test_saved_install_choice_is_used(tmp_path):
     import json
     from appkata_core import catalog

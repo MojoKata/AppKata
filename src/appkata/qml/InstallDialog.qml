@@ -85,7 +85,7 @@ Dialog {
               ? (root.plan.name || "It") + " can be installed " + (words[root.cands.length] || root.cands.length) + " ways on "
                 + (root.plan.os || "this computer") + ". Choose one; AppKata keeps to it for updates."
               : (root.plan.reasons || []).indexOf("both") >= 0
-              ? "This release can be installed two ways on " + (root.plan.os || "this computer") + ". Choose one; AppKata keeps to it for updates."
+              ? "This release can be installed " + (words[root.cands.length] || root.cands.length) + " ways on " + (root.plan.os || "this computer") + ". Choose one; AppKata keeps to it for updates."
               : "AppKata couldn't tell whether this download is a portable program or an installer."
     }
     Column {
@@ -120,9 +120,12 @@ Dialog {
                         spacing: 8; opacity: card.dim
                         Text { text: card.c.label || ""; color: Theme.text; font.bold: true; font.pixelSize: 14 }
                         Pill { visible: !card.isCh
-                               text: card.c.category === "portable" ? "Portable" : card.c.category === "system" ? "System package" : "Not sure"
-                               color: card.c.category === "portable" ? Theme.okSoft : card.c.category === "system" ? Theme.track : Theme.warnSoft
-                               fg: card.c.category === "portable" ? Theme.ok : card.c.category === "system" ? Theme.muted : Theme.warn
+                               // a Flatpak bundle is a package for this user alone (R4.2.1, CR1.3-26)
+                               readonly property bool pkg: card.c.category === "system" || card.c.category === "peruser"
+                               text: card.c.category === "portable" ? "Portable" : card.c.category === "peruser" ? "Per-user package"
+                                     : card.c.category === "system" ? "System package" : "Not sure"
+                               color: card.c.category === "portable" ? Theme.okSoft : pkg ? Theme.track : Theme.warnSoft
+                               fg: card.c.category === "portable" ? Theme.ok : pkg ? Theme.muted : Theme.warn
                                u: 0.82; anchors.verticalCenter: parent.verticalCenter }
                         Pill { visible: card.c.channel === "flatpak"; text: "Flatpak"; color: Theme.track; fg: Theme.muted; u: 0.82; anchors.verticalCenter: parent.verticalCenter }
                         Pill { visible: card.c.channel === "flatpak" && card.c.verified !== undefined && card.c.verified !== null
@@ -143,6 +146,7 @@ Dialog {
                               ? "Installed for all users with " + (card.c.managerName || "apt") + "; needs your admin password."
                                 + (card.c.updater ? " " + (card.c.distro || "The system") + "'s updates keep it current." : " Not updated automatically.")
                               : card.c.category === "portable" ? "Runs from your install folder; no admin password. Updates replace the file."
+                              : card.c.category === "peruser" ? "Installed for you only with " + card.c.manager + "; no admin password."
                               : card.c.category === "system" && root.win ? "Installed by its own installer, which Windows lists in Settings → Apps."
                               : card.c.category === "system" ? "Installed for all users with " + card.c.manager + (card.c.admin ? "; needs your admin password." : ".")
                               : "A Windows program: either portable or an installer."
@@ -430,7 +434,7 @@ Dialog {
                 }
                 // `file`: the card's own file, which the install takes (R4.9.2). Its kind alone names
                 // the first of a release's two .exe cards, the portable one's (CR1 #792)
-                backend.installWith(root.plan.url, { kind: c.kind, file: c.name, label: c.label, category: root.portableChoice ? "portable" : "system",
+                backend.installWith(root.plan.url, { kind: c.kind, file: c.name, label: c.label, category: root.portableChoice ? "portable" : c.category === "peruser" ? "peruser" : "system",
                                                      exeKind: c.kind === "exe" ? (c.category === "unknown" ? root.exeAs : c.exeKind) : "",
                                                      appMenu: root.appMenu, commandLink: root.commandLink, stableName: root.stableName,
                                                      autoUpdate: root.autoUpdate,

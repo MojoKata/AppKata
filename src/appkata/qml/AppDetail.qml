@@ -81,7 +81,8 @@ Rectangle {
                             : root.d.pinned ? "Updates resume" : root.ch ? "Also stops the system's updates" : "No updates until unpinned" },
                     { key: "opts", icon: "gear", text: "Install options…",
                       note: root.ch ? root.ch.label + " · " + (root.ch.updates === "system" ? "updated by the system" : "AppKata updates it")
-                            : root.d.asset ? root.d.assetLabel + " · " + (root.d.asset.category === "portable" ? "portable" : "system package") : "" },
+                            : root.d.asset ? root.d.assetLabel + " · " + (root.d.asset.category === "portable" ? "portable"
+                                                                          : root.d.asset.category === "peruser" ? "per-user package" : "system package") : "" },
                     { key: "page", icon: "open", text: "Open project page" }]
                 onTriggered: key => {
                     if (key === "pin") backend.setPinned(root.url, !root.d.pinned)
@@ -268,7 +269,9 @@ Rectangle {
                     visible: !root.ch && (!!root.d.asset || !!root.d.installKind)
                     readonly property string k: root.d.installKind || (root.d.asset ? root.d.asset.kind : "")
                     readonly property bool port: ["appimage", "tarball", "zip", "dmg"].indexOf(k) >= 0 || (!!root.d.asset && root.d.asset.exeKind === "portable")
-                    text: k.replace("appimage", "AppImage").replace("tarball", "tar.gz") + " · " + (port ? "portable" : "system package")
+                    objectName: "howInstalled"
+                    text: k.replace("appimage", "AppImage").replace("tarball", "tar.gz") + " · "
+                          + (port ? "portable" : k === "flatpak" ? "per-user package" : "system package")      // a Flatpak bundle: R4.2.1
                     color: Theme.track; fg: Theme.muted; u: 0.92 }
                 Pill { visible: root.installed && (root.d.scope === "everyone" || (!!root.ch && root.ch.system)); text: "For everyone"; color: Theme.track; fg: Theme.muted; u: 0.92 }   // R15.4
                 Pill {      // the Visual C++ run-time (R15.18.2)

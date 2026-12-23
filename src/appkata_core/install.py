@@ -757,7 +757,8 @@ def _safe(v: str) -> str:
 
 
 # What AppKata keeps in an app's folder beside its versions' folders: the link to the current
-# version (R4.3.1.2; a junction on Windows, R15.5) and a sandboxed app's launcher (R17.4).
+# version (R4.3.1.2; a junction on Windows, R15.5) and a sandboxed app's launcher (R17.4), whose
+# name on Windows is the junction an app for everyone's shortcut starts it through (R15.5).
 _KEPT_NAMES = ("current", "run")
 # How the folders AppKata makes beside a version's own end, while it places one (:func:`_place`):
 # the version being unpacked, and the one whose place it takes, set aside (:func:`_aside`).
@@ -1192,7 +1193,10 @@ def launcher_is_current(rec: dict, app: dict, portable: "Portable") -> bool:
 
 def _activate_windows(rec: dict, app: dict, portable: "Portable", target: str) -> None:
     """Windows (R15.5, R15.6): `current` is a directory junction, the app menu entry a
-    Start-menu shortcut made once (for everyone, with administrator rights), the command link a .cmd."""
+    Start-menu shortcut made once (for everyone, with administrator rights), the command link a .cmd.
+
+    The all-users shortcut starts the program through `run`, a junction of its own
+    (:func:`_start_link`), so no update has to make it again: only an administrator can."""
     from . import windows
     cur, app_id = rec["current"], app_id_of(rec, app)
     for l in rec.get("links", []):
@@ -1209,21 +1213,21 @@ def _activate_windows(rec: dict, app: dict, portable: "Portable", target: str) -
         rec["files"].insert(0, target)
     want = []
     if portable.app_menu:
-        try:        # the all-users Start menu is where Windows says it is, never where the environment does (CR1, #784)
-            lnk = os.path.join(windows.start_menu(portable.scope), windows.shortcut_name(app["name"], portable.scope) + ".lnk")
-        except OSError as e:
-            raise InstallError(f"couldn't add the Start-menu shortcut: {e}") from None
         elevated = portable.scope == "everyone"
+        start = _start_link(rec, target) if elevated else run
+        lnk = _shortcut_path(rec, app["name"], app_id, portable.scope, target, start)
         old = next((x for x in rec.get("shortcuts", []) if x["path"] == lnk), None)
-        if not old or old.get("target") != run or not os.path.exists(lnk):
+        if not old or old.get("target") != start or not os.path.exists(lnk):
             try:
-                windows.make_shortcut(lnk, run, elevate=elevated, description=app.get("summary", ""))
+                windows.make_shortcut(lnk, start, elevate=elevated, description=app.get("summary", ""), folder=target)
+            except windows.Declined:        # the prompt for the all-users Start menu, declined: a cancel, and no
+                raise Cancelled() from None     # failure (R15.2; CR1, #347); what was placed is taken back (_undo_portable)
             except OSError as e:
                 raise InstallError(f"couldn't add the Start-menu shortcut: {e}") from None
-        want.append({"path": lnk, "elevated": elevated, "target": run})
+        want.append({"path": lnk, "elevated": elevated, "target": start})
     for x in rec.get("shortcuts", []):
         if x["path"] not in [w["path"] for w in want]:
-            windows.remove_shortcut(x["path"], x.get("elevated", False))
+            _remove_shortcut(x, target)
     rec["shortcuts"] = want
     shims = []
     if portable.command_dir:
@@ -1236,6 +1240,77 @@ def _activate_windows(rec: dict, app: dict, portable: "Portable", target: str) -
             windows.remove_shim(old)
     rec["shims"] = shims
     rec["options"] = {"appMenu": portable.app_menu, "commandLink": bool(portable.command_dir), "stableName": portable.stable_name}
+
+
+def _start_link(rec: dict, target: str) -> str:
+    """The path an app for everyone's Start-menu shortcut starts its program by (R15.5): through
+    `run`, a junction in the app's folder that leads to the folder the current version's program
+    is in, made or pointed there now. Returns `<app's folder>\\run\\<Program>.exe`.
+
+    The all-users shortcut is made and changed with administrator rights only, so the path it
+    holds must outlast every update. It held the program's path as it was at the install, which
+    changes with the version whenever the archive's own folder is named after it
+    (`current\\tool-1.0\\tool.exe`, then `current\\tool-2.0\\tool.exe`) and at every update
+    with the stable name off, which has no `current`: each such update made the shortcut again,
+    with a UAC prompt, where R15.4.2 says "UAC at install and uninstall only" (CR1, #799). The
+    junction is the user's to point anew, as `current` is, in a folder only the user and
+    administrators can change (R15.4.3); it is one of the record's links, and goes and comes
+    with them. What is left to change the shortcut is the program's own file name."""
+    from . import windows
+    program = os.path.join(target, rec["current"]["exec"])
+    link = os.path.join(target, "run")          # no version's folder has that name (_KEPT_NAMES)
+    try:
+        windows.make_junction(os.path.dirname(program), link)
+    except OSError as e:
+        raise InstallError(f"couldn't add the Start-menu shortcut: {e}") from None
+    rec["links"].append(link)
+    return os.path.join(link, os.path.basename(program))
+
+
+def _shortcut_path(rec: dict, name: str, app_id: str, scope: str, target: str, run: str) -> str:
+    """Where an app's Start-menu shortcut goes (R15.5): `<Name>.lnk`, or `<Name> (<id>).lnk` when
+    the first is a shortcut that isn't this app's, each as Windows takes the name for that Start
+    menu (windows.shortcut_name). `target` is the app's folder, `run` the program the shortcut
+    is to start.
+
+    Everything else of an install is kept by its id, and the shortcut by the app's name, which
+    two Sources' apps can share and the user's own shortcut can have: the second app's install
+    wrote over the first one's shortcut, and each one's uninstall removed the one the other still
+    recorded (CR1, #320). A shortcut is this app's when it starts a program in the app's own
+    folder (windows.shortcut_is_for), and AppKata writes only where nothing is or such a one is.
+    The place its record names comes first, so an app keeps the name it was given, also once the
+    other app of that name is gone: one that is there and starts `run`, as the record says, is
+    not written again, and so not read."""
+    from . import windows
+    try:        # the all-users Start menu is where Windows says it is, never where the environment does (CR1, #784)
+        menu = windows.start_menu(scope)
+    except OSError as e:
+        raise InstallError(f"couldn't add the Start-menu shortcut: {e}") from None
+    places = [os.path.join(menu, windows.shortcut_name(n, scope) + ".lnk") for n in (name, f"{name} ({app_id})")]
+    had = {x["path"]: x for x in rec.get("shortcuts", [])}
+    for lnk in [p for p in places if p in had] + places:
+        if not os.path.lexists(lnk) or (lnk in had and had[lnk].get("target") == run) or windows.shortcut_is_for(lnk, target):
+            return lnk
+    raise InstallError(f"couldn't add the Start-menu shortcut: {places[0]} and {places[1]} are there and aren't this app's; not replacing them")
+
+
+def _remove_shortcut(x: dict, target: str) -> None:
+    """Remove a Start-menu shortcut a record names (R15.5), or stop: an app for everyone has its
+    shortcut deleted with administrator rights, and declining that prompt cancels what asked for
+    it (R15.2), as a shortcut that couldn't be deleted fails it. The answer was dropped: an
+    uninstall whose prompt was declined went on to remove the app and its record, and the
+    shortcut stayed in every account's Start menu, for an administrator to delete (CR1, #347).
+    `target` is the app's folder: a shortcut that starts no program in it is another's by now,
+    and stays (CR1, #320)."""
+    from . import windows
+    try:
+        code = windows.remove_shortcut(x["path"], x.get("elevated", False), folder=target)
+    except (OSError, TimeoutError) as e:
+        raise InstallError(f"couldn't remove the Start-menu shortcut {x['path']}: {e}") from None
+    if code == 1223:
+        raise Cancelled()
+    if code:
+        raise InstallError(f"couldn't remove the Start-menu shortcut {x['path']} with administrator rights")
 
 
 def _secure_target(portable: "Portable", target: str, prev: dict) -> None:
@@ -1446,7 +1521,7 @@ def _undo_portable(db: DB, app: dict, rec: dict, prev: dict, portable: "Portable
                 from . import windows
                 for x in rec.get("shortcuts", []):
                     if x not in prev.get("shortcuts", []):
-                        windows.remove_shortcut(x["path"], x.get("elevated", False))
+                        windows.remove_shortcut(x["path"], x.get("elevated", False), folder=target)
                 for x in rec.get("shims", []):
                     if x not in prev.get("shims", []):
                         windows.remove_shim(x)
@@ -1597,6 +1672,10 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             undo = partial(_undo_portable, db, app, rec, prev, portable, target, was)
             _secure_target(portable, target, prev)
             rec.update(target=target, files=prev.get("files", []), links=prev.get("links", []), kept=[], selfUpdating=True)
+            if OS == "windows":         # its Start-menu shortcut and its command link are the ones it has: the fresh record
+                # named neither, so each update AppKata ran made the shortcut again, for everyone with a UAC prompt, and
+                # one whose option had been turned off since was never removed (CR1, #799)
+                rec.update(shortcuts=prev.get("shortcuts", []), shims=prev.get("shims", []))
             rec["current"] = _place(kind, file, app, target, rel_version, name, fixed=True)
             was["aside"] = _set_aside(rec["current"])
             # the versions it had go once this one is installed, not before it is placed (R4.6)
@@ -1651,11 +1730,10 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
         elif kind in ("exe", "msi"):
             raise InstallError("installers run only on Windows")
         elif kind == "flatpak":
-            p = applog.run(["flatpak", "install", "--user", "-y", "--noninteractive", file])
+            p = flatpak.run(["install", "--user", "-y", "--noninteractive", file])
             if p.returncode:
                 raise InstallError(p.stderr.strip().splitlines()[-1] if p.stderr.strip() else "flatpak install failed")
-            m = re.search(r"Installing\s+\d+/\d+…?\s+(\S+)|(\w+(?:\.\w+){2,})", p.stdout + p.stderr)
-            rec["flatpak"] = m.group(1) or m.group(2) if m else ""
+            rec["flatpak"] = _bundle_app(p.stdout + "\n" + p.stderr)
         elif kind in ("deb", "rpm"):
             # Through the package manager's command line, dry run first (R16.3.5), and never
             # PackageKit: the command that runs as root installs its own copy of this file, and
@@ -1708,6 +1786,32 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             pass
         elif os.path.exists(file):
             _drop(file)                         # complete but bad (checksum, install): don't resume it
+
+
+def _bundle_refs(printed: str) -> list[str]:
+    """The IDs of the apps `flatpak install` says it installed or updated, in the order it printed
+    them: each `app/<ID>/<arch>/<branch>` ref. flatpak prints one line a ref, "Installing
+    runtime/org.kde.Platform/x86_64/6.9" then "Installing app/org.example.App/x86_64/stable", and
+    words the line by the language while the ref stays as it is. A runtime's ref is no app's."""
+    return re.findall(r"(?<![\w./-])app/([A-Za-z_][\w-]*(?:\.[\w-]+)+)/[^/\s]*/[^/\s]+", printed)
+
+
+def _bundle_app(printed: str) -> str:
+    """The ID of the app a Flatpak bundle held (R4.3.2), which the record keeps for Uninstall and
+    Open (R4.1, R4.7): from flatpak's own `app/` ref, then asked of flatpak, which must have that
+    app installed for the user. The ID was guessed as the first word with two dots in what flatpak
+    printed, and a bundle that pulls in its runtime prints the runtime first: the record held
+    the runtime's ID, so Uninstall failed ("it is needed for" the app) and Open ran the runtime;
+    and output that matched nothing left an empty ID, whose record Uninstall deleted with the
+    Flatpak still installed (CR1.3-44). No ID that flatpak doesn't confirm reaches a record."""
+    refs = _bundle_refs(printed)
+    if not refs:
+        raise InstallError("flatpak didn't say which app it installed, so AppKata can't keep track of it")
+    app_id = refs[-1]              # what a bundle needs is installed before the bundle's own app
+    inf = flatpak.info(app_id)
+    if not inf or not inf.get("ref", f"app/{app_id}/").startswith(f"app/{app_id}/"):
+        raise InstallError(f"flatpak said it installed {app_id}, but {app_id} isn't installed for you")
+    return app_id
 
 
 def kept_versions(db: DB, url: str) -> list[str]:
@@ -2156,11 +2260,14 @@ def _drop(file: str) -> None:
 
 
 def _remove_portable_windows(rec: dict, name: str) -> None:
-    """A portable app's shortcut, command link, junction and folder (R4.3.1.4, R15.5, R15.6)."""
+    """A portable app's shortcut, command link, junction and folder (R4.3.1.4, R15.5, R15.6). The
+    shortcut goes first: for an app for everyone Windows asks for administrator rights, and when
+    that prompt is declined, or the shortcut can't be deleted, nothing has been removed yet and
+    the app is as it was (:func:`_remove_shortcut`)."""
     from . import windows
     check_not_running(rec.get("target", ""), name)
     for x in rec.get("shortcuts", []):
-        windows.remove_shortcut(x["path"], x.get("elevated", False))
+        _remove_shortcut(x, rec.get("target", ""))
     for x in rec.get("shims", []):
         windows.remove_shim(x)
     for l in rec.get("links", []):

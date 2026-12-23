@@ -210,18 +210,22 @@ def tools_missing(kind: str) -> list[str]:
     return [tool for tool in PACKAGE_TOOLS.get(kind, ()) if not shutil.which(tool)]
 
 
-# Which install methods are portable (R4.2.1). "exe" depends on the file.
+# Which install methods are portable, and which a package for this user alone (R4.2.1). "exe"
+# depends on the file. A Flatpak bundle is installed with `flatpak install --user` (R4.3.2): for
+# the user only, with no elevation, so it is no system package (CR1.3-26).
 PORTABLE = {"appimage", "tarball", "dmg", "zip"}
-SYSTEM = {"deb", "rpm", "flatpak", "pkg", "msi", "msix"}
+PER_USER = {"flatpak"}
+SYSTEM = {"deb", "rpm", "pkg", "msi", "msix"}
 
 
 def category(kind: str, exe_kind: str = "") -> str:
-    """"portable", "system" or "unknown" (a Windows .exe AppKata couldn't classify)."""
+    """"portable", "peruser" (a Flatpak bundle), "system" or "unknown" (a Windows .exe AppKata
+    couldn't classify)."""
     if kind == "exe":
         if exe_kind == "portable":
             return "portable"
         return "system" if exe_kind and exe_kind != "unknown" else "unknown"
-    return "portable" if kind in PORTABLE else "system"
+    return "portable" if kind in PORTABLE else "peruser" if kind in PER_USER else "system"
 
 
 def exe_hint(name: str) -> str:
@@ -291,8 +295,8 @@ def best(cands: list, why: str = "", prefer: str = "", picked: str = "") -> Choi
     """The file to download, of those :func:`offered`. picked: the name of the file whose card was
     picked in the install dialog, or of the file that was installed (R4.9.2, R4.9.3). It is that
     file when it is one of them; else, in another release, the best file of its card
-    (:func:`same_card`); else the preferred one. prefer: "portable", "system" or a kind ("deb"),
-    used when no file is named and one of them is such a file.
+    (:func:`same_card`); else the preferred one. prefer: "portable", "peruser", "system" or a kind
+    ("deb"), used when no file is named and one of them is such a file.
 
     The install took a kind for the card that was picked, and of a release's portable .exe and its
     installer .exe, two cards of one kind, the kind is the first: picking the installer's card

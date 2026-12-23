@@ -54,7 +54,8 @@ Only another project on a forge fails a check: the sources of the app's own modu
 packaging's addresses, name a project on a forge (a public one such as github.com, gitlab.com or
 codeberg.org, or the app's own host), and none of them is the app's own project or a file under
 it. An address that names no forge project, such as a release tarball on a download host or a home
-page, counts for nothing: a channel with only such addresses is **Unchecked**. For a Flatpak, the
+page, counts for nothing: a channel with only such addresses is **Unchecked**. An address is judged
+as what is fetched: `github.com/owner/app/../../someone/fork` names `someone/fork`. For a Flatpak, the
 ID and the verified flag come first: one whose ID is the one in the project's own metainfo, and
 which Flathub says is verified, **Matches the project** whatever its manifest's sources name. The
 ID alone makes an Unchecked Flatpak match and takes no warning away, and neither does the verified
@@ -82,6 +83,9 @@ R16.1.5. **When the checks run.** Each check runs when its answer can change:
   the API's rate limit (R2.4.1). A new build's manifest is judged afresh: the match, the warning
   and the "Built by Flathub from <tag>" of the build before it go unless the new manifest says
   the same.
+- **The AppStream URLs:** every sync, from the distribution's AppStream data on this computer, which
+  costs no request. A match they no longer give goes at the next sync, and the packaging metadata
+  is judged in its place.
 - **Distribution packaging metadata:** when the package's version in the repositories changes,
   and judged afresh like a new build's manifest.
 
@@ -151,7 +155,11 @@ order above decides. When it is the only card, no card is Recommended.
 
 R16.3.3. **When the dialog asks.** As in R4.9.1, when there is more than one card. The answer (the
 channel, or the kind of file) is saved with the app (R4.9.3) and used for updates. Apps with only a
-channel and no release files still open the dialog to show what will happen.
+channel and no release files still open the dialog to show what will happen. A channel is saved
+before its install starts, so it can be saved for an app that isn't installed: the install failed
+or was cancelled, "Add Flathub?" was dismissed, or the app was uninstalled since. **Install** then
+goes through that channel again without asking; where the channel is no longer offered, the
+install is decided as a first one.
 
 R16.3.4. **Installing a Flatpak.** Per user, with no elevation, from the remote its link names
 (R16.1.3), which is Flathub where the link names none:
@@ -212,9 +220,14 @@ is their answer, kept in the install record (R4.1). A copy that hasn't changed k
 
 R16.4. **Tracking.**
 
-R16.4.1. **Still installed?** Each sync checks every channel install (`flatpak info`, `dpkg-query`,
+R16.4.1. **Still installed?** Each sync checks every channel install (`flatpak list`, `dpkg-query`,
 `rpm -q`). One removed outside AppKata leaves the Apps view, and the Audit records "Removed outside
-AppKata" (R13; actor **System**).
+AppKata" (R13; actor **System**). A check that couldn't be made removes nothing: when flatpak or the
+package manager isn't there to ask, its command fails, or the package is in the middle of a change,
+the install stays as it is until a sync that can ask. A Flatpak is checked in the installation
+AppKata installed or adopted it in (R16.4.2): where the same Flatpak is installed both for the user
+and for all users, what happens to the other copy (an update, a removal, a newer build waiting)
+changes nothing of the one AppKata tracks.
 
 R16.4.2. **Adopting.** A foreign install (R4.5) that a channel link (R16.1.3) matches exactly (the
 Flatpak app ID, or the package name) is adoptable: the disabled **Installed outside AppKata**

@@ -58,10 +58,20 @@ everyone, by any account, find the folder as it should be and have no prompt for
 3. Before installing or updating an app for everyone, AppKata checks both folders and every
    folder above them, and a folder it refuses stops the install with an error naming the folder,
    and installs nothing:
+   - Both folders are on a disk that Windows reports as fixed in this computer, named by its
+     drive's letter (`C:\Programs`). `C:\Programs` is a setting, and the script of item 1 runs as
+     the account that answers the UAC prompt, which can be another one: it would open the folder
+     wherever the setting says it is, and sign in to a server the setting names. So a folder on
+     a server (`\\server\share\Programs`, or a network drive by its letter), on a removable
+     drive, a CD or a RAM disk, or whose path starts with `\\` in any other form
+     (`\\?\C:\Programs`), is refused before anything else is asked of it: before it is checked
+     or made, and before a script with administrator rights is told its path. The scripts that
+     run with administrator rights (item 1's, and the shortcut's of R15.5) ask the same
+     themselves of every path they are told, before they do anything with one.
    - Neither folder may be a junction or another kind of link, or have a path that leads through
      one. Whoever made a link can point it at another folder, and Windows reads and sets the
      owner and the permissions of the folder it leads to, never the link's own. So this is
-     asked first, before either is read or set, and such a folder is refused.
+     asked before either is read or set, and such a folder is refused.
    - `C:\Programs` is a setting, so it can be anywhere. Every folder above it, up to the root of
      its drive, is checked at each install for everyone: one that belongs to another account, or
      that another account may rename, delete, delete from, or set the permissions of, is refused,
@@ -91,23 +101,53 @@ R15.5. **Shortcuts and the stable name** (R4.3.1.1, R4.3.1.2).
   Windows has a `current`.
 - The Start-menu shortcut is a `.lnk` directly in the Start menu's `Programs` folder (Windows
   11 shows only one level of folders), named after the app. It points at the program inside
-  `current`, with the program's own icon and its folder as the working directory. It is made at
-  install and doesn't change on updates. It sets no AppUserModelID: one the app doesn't use
-  itself would break pinning and grouping on the taskbar.
-- An app that updates itself (R4.10.2) has an `app` folder and no junction; its shortcut points
-  into that folder.
+  `current` (the all-users one through `run`, below), with the program's own icon and its
+  folder as the working directory. It is made at install. The all-users shortcut doesn't
+  change on updates (below). The user's own is written again, which takes no rights, when an
+  update changes the program's path: an archive whose own folder is named after its version,
+  or the stable name turned off. It sets no AppUserModelID: one the app doesn't use itself
+  would break pinning and grouping on the taskbar.
+- A shortcut is an app's own when it starts a program in that app's folder. When a shortcut of
+  the app's name is already there and isn't the app's own (another app of the same name has it,
+  or the user made it), this app's is named `<Name> (<app>)`, with its folder's name (R4.3.1):
+  `Notes (notes-2)`, which in the all-users Start menu is `Notes _notes-2_`, by the rule below.
+  It keeps that name, also once the other shortcut is gone. AppKata replaces and removes only
+  an app's own shortcut: uninstalling one of two apps of a name leaves the other's, and a
+  shortcut that was put in the place of the app's is left where it is.
+- An app that updates itself (R4.10.2) has an `app` folder and no `current`; its shortcut
+  points into that folder (for Everyone through `run`, below).
 - For Everyone (R15.4.2) the shortcut is in the all-users Start menu, which only administrators
   can change. AppKata asks Windows to elevate Windows PowerShell (the one of R15.7.5) with a
   script that adds the shortcut at install and deletes it at uninstall, so the UAC prompt names
-  Windows PowerShell. The script makes the shortcut itself, from the program's path and the
+  Windows PowerShell. The all-users shortcut starts the program through `run`, a second
+  junction in the app's folder, which leads to the folder the program is in
+  (`C:\Programs\<app>\run\<Program>.exe`), whatever the stable name option says. At an update,
+  and when a kept version is made current again, AppKata points `run` at that version's
+  program, which takes no rights, so the shortcut stays as it was made and no update asks for
+  administrator rights for it (R15.4.2): not when the archive's own folder is named after its
+  version, not with the stable name off, and not for an app that updates itself. Only a
+  version whose program has another file name has the shortcut made again, with a prompt.
+  The script makes the shortcut itself, from the program's path and the
   description: it is handed no file from a folder the user's other programs can change. The
   app's name is never part of a command line, and the shortcut's file name keeps the name's
   letters, digits and spaces, `.`, `-` and `_`, with `_` for each other character ("Notepad++"
-  is "Notepad__" there). The script is told that file name and no folder: it asks Windows
-  itself where the all-users Start menu is, as AppKata does, and refuses a name with a path in
-  it. So it makes or deletes a shortcut in that folder and nowhere else, whatever an install's
-  record says, and AppKata asks it to delete only a shortcut that is directly in that folder
-  under a name AppKata gives one.
+  is "Notepad__" there). The script is told that file name and no folder to make or delete it
+  in: it asks Windows itself where the all-users Start menu is, as AppKata does, and refuses a
+  name with a path in it. So it makes or deletes a shortcut in that folder and nowhere else,
+  whatever an install's record says, and AppKata asks it to delete only a shortcut that is
+  directly in that folder under a name AppKata gives one. A shortcut that is already at the
+  name is another program's unless it is the app's own, and the script asks that itself before
+  it replaces or deletes one: it is told the app's folder, and leaves a shortcut that starts no
+  program in it. It leaves it too when that folder isn't in a folder for everyone's apps, by
+  what the script reads of the folder: Administrators or Windows own it, it has permissions of
+  its own, and Users may make folders in it (R15.4.3, item 1). So no other program's shortcut
+  is replaced or deleted with administrator rights, whatever the record names as the app's
+  shortcut or its folder. The program's path and the app's folder are each held to a disk
+  fixed in this computer by the script too (R15.4.3, item 3): it makes no shortcut to a program
+  anywhere else, and leaves one whose app's folder is anywhere else. Declining the prompt at
+  install cancels the install, and what it had placed is removed. At uninstall the shortcut is
+  deleted before anything else, so declining that prompt, or a shortcut Windows wouldn't
+  delete, leaves the app installed as it was.
 
 R15.6. **Command links** (R4.3.1.3) are `<app>.cmd` files: a first line `@rem made by AppKata`, then
 `@"<install folder>\<app>\current\<Program>.exe" %*`. The default command links folder is
@@ -249,9 +289,11 @@ default, in **Install options…** (R4.9.5) on Windows. Trusts don't recommend i
 R15.12. **Foreign installs** (R4.5) on Windows are found in:
 
 - The Uninstall registry (HKCU, and HKLM 64-bit and 32-bit), which also covers winget installs.
-- Store and `.msix` apps (`Get-AppxPackage`).
+- Store and `.msix` apps (`Get-AppxPackage`). When Windows doesn't list them within a minute, or
+  can't be asked, the scan goes on without them and says so in the App log.
 - Scoop (`~\scoop\apps`) and Chocolatey (`%ProgramData%\chocolatey\lib`).
-- Start-menu shortcuts, the user's and all users'.
+- Start-menu shortcuts, the user's and all users'. A shortcut whose program is no longer on the
+  disk isn't counted.
 
 Entries AppKata recorded itself (R15.8.1) aren't foreign.
 
