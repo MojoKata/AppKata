@@ -447,7 +447,46 @@ def flatpaks(db: DB) -> None:
         ok("adopted from the remote it came from, and not Verified", (rec["remote"], rec["verified"]) == ("aktest", "unverified"), rec)
         install.uninstall(db, a["url"])
         ok("adopted and uninstalled", "org.appkata.Hello" not in flatpak.installed())
+    flathub_for_all_users_alone(db, repo)
     sh("flatpak uninstall --user -y --noninteractive --all >/dev/null 2>&1", check=False)
+
+
+def flathub_for_all_users_alone(db: DB, repo: str) -> None:
+    """Flathub as Linux Mint ships it (R16.3.4, CR1.6-11): set up in the system's installation and
+    not in the user's. The remote here is the local repository under Flathub's name."""
+    sh(f"flatpak remote-add --system --no-gpg-verify --if-not-exists flathub {repo}")
+    ok("a remote the system alone has isn't the user's",
+       not flatpak.has_remote() and flatpak.has_remote(system=True) and flatpak.remote_scope() is True,
+       (flatpak.remotes(), flatpak.remotes(True)))
+    ok("its facts are read from the installation that has it (R16.3.1)",
+       not flatpak.remote_info("org.appkata.Hello") and bool(flatpak.remote_info("org.appkata.Hello", system=True).get("commit"))
+       and "Network" in flatpak.permissions(flatpak.metadata("org.appkata.Hello", system=True)),
+       flatpak.remote_info("org.appkata.Hello", system=True))
+    a = app(db, "HelloForAll", {"flatpak": "org.appkata.Hello"})
+    option = {"channel": "flatpak", "value": "org.appkata.Hello"}
+    try:
+        install.install_channel(db, a, option)
+        ok('"Add Flathub?" is asked when only the system has Flathub', False, "it installed")
+    except install.NeedsFlathub:
+        ok('"Add Flathub?" is asked when only the system has Flathub', "org.appkata.Hello" not in flatpak.installed())
+    except install.InstallError as e:
+        ok('"Add Flathub?" is asked when only the system has Flathub', False, e)
+    # the user's Yes. The real Flathub doesn't have this app, so the answer adds the local repository
+    # for the user in its place; everything after it is AppKata's own.
+    add_flathub = flatpak.add_flathub
+    flatpak.add_flathub = lambda: sh(f"flatpak remote-add --user --no-gpg-verify --if-not-exists flathub {repo}")
+    try:
+        rec = install.install_channel(db, a, option, add_flathub=True)
+        ok("and after it the install is the user's, from the user's remote",
+           (rec["installation"], rec["remote"]) == ("user", "flathub") and getattr(flatpak.installed().get("org.appkata.Hello"), "installation", "") == "user"
+           and "flathub" in flatpak.remotes(), rec)
+        install.uninstall(db, a["url"])
+    except install.InstallError as e:
+        ok("and after it the install is the user's, from the user's remote", False, e)
+    finally:
+        flatpak.add_flathub = add_flathub
+        sh("flatpak remote-delete --user --force flathub >/dev/null 2>&1", check=False)
+        sh("flatpak remote-delete --system --force flathub >/dev/null 2>&1", check=False)
 
 
 def detection(mgr: str) -> None:

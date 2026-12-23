@@ -1221,6 +1221,165 @@ def test_a_flatpak_changed_outside_appkata_is_recorded_as_what_checked_the_copy_
     assert after() == rec
 
 
+# ---------------------------------------------------------------- the user's installation and the system's (R16.3.4, R16.4.2)
+# R16.3.4 (CR1.6-11): each installation has its own remotes, and a command that names one sees only
+# that one's. How it slipped past: every test that got as far as a remote replaced `has_remote`
+# with a lambda, and the channels container adds its remote with --user, so no test ever met a
+# remote that only one installation has: Flathub as Linux Mint ships it, set up for all users alone.
+# The class is "a command told of the wrong installation", and its harness is the stub below, which
+# keeps the two apart as flatpak does and refuses a command that names the other one.
+class TwoInstallations:
+    """A stand-in for `flatpak.run` that holds the user's and the system's remotes and apps apart."""
+    META = "[Application]\nname={app}\n\n[Context]\nshared=network;\n{more}"
+
+    def __init__(self, user=(), system=()):
+        self.remotes = {False: list(user), True: list(system)}
+        self.apps: dict = {False: {}, True: {}}          # installation → app ID → what is installed
+        self.offers: dict = {}                           # app ID → the newest build on every remote
+        self.masked: dict = {False: set(), True: set()}
+        self.calls: list = []
+
+    def offer(self, app, version, commit, more=""):
+        self.offers[app] = {"version": version, "commit": commit, "meta": self.META.format(app=app, more=more)}
+
+    def put(self, app, system, remote="flathub"):
+        """Installed from the remote's newest build, outside AppKata."""
+        self.apps[system][app] = {**self.offers[app], "origin": remote}
+
+    def ran(self, verb):
+        return [c for c in self.calls if c[0] == verb]
+
+    def __call__(self, args, **kw):
+        import subprocess
+        self.calls.append(list(args))
+        verb, system = args[0], "--system" in args
+        assert verb == "history" or ("--user" in args) != system, f"names no installation, or both: {args}"
+        flags = {a.split("=")[0] for a in args[1:] if a.startswith("-")}
+        words = [a for a in args[1:] if not a.startswith("-")]
+        where = "system" if system else "user"
+
+        def answer(out="", err="", rc=0):
+            return subprocess.CompletedProcess(args, rc if not err else 1, out, err)
+
+        def offered(remote, app):
+            if remote not in self.remotes[system]:
+                return None, answer(err=f'error: Remote "{remote}" not found in the {where} installation')
+            if app not in self.offers:
+                return None, answer(err=f"error: Nothing matches {app} in remote {remote}")
+            return self.offers[app], None
+
+        def installed(app):
+            if app not in self.apps[system]:
+                return None, answer(err=f"error: {app}/*unspecified*/*unspecified* not installed")
+            return self.apps[system][app], None
+
+        if verb == "remotes":
+            return answer("".join(f"{r}\n" for r in self.remotes[system]))
+        if verb == "remote-add":
+            if words[0] not in self.remotes[system]:
+                self.remotes[system].append(words[0])
+            return answer()
+        if verb == "remote-info":
+            o, no = offered(*words)
+            if no:
+                return no
+            if "--show-metadata" in flags:
+                return answer(o["meta"])
+            if "--log" in flags:
+                return answer(f"        Commit: {o['commit']}\n       Subject: Update to {o['version']}\n          Date: 2026-09-24 10:00:00 +0000\n")
+            return answer(f"        ID: {words[1]}\n   Version: {o['version']}\n    Commit: {o['commit']}\n  Download: 2.0 MB\n")
+        if verb == "install":
+            o, no = offered(*words)
+            if no:
+                return no
+            self.apps[system][words[1]] = {**o, "origin": words[0]}
+            return answer()
+        if verb == "list":
+            return answer("".join(f"{a}\t{i['version']}\t{i['origin']}\tstable\t{i['commit'][:12]}\n" for a, i in self.apps[system].items()))
+        if verb == "remote-ls":
+            return answer("".join(f"{a}\t{self.offers[a]['version']}\t{self.offers[a]['commit'][:12]}\n" for a, i in self.apps[system].items()
+                                  if i["commit"] != self.offers[a]["commit"]))
+        if verb == "history":
+            return answer()
+        i, no = installed(words[0])
+        if verb == "info":
+            return no or answer(i["meta"] if "--show-metadata" in flags else
+                                f"         Ref: app/{words[0]}/x86_64/stable\n      Branch: stable\n     Version: {i['version']}\n"
+                                f"      Origin: {i['origin']}\nInstallation: {where}\n      Commit: {i['commit']}\n")
+        raise AssertionError(f"a command the stub doesn't know: {args}")
+
+
+@pytest.fixture
+def two_installations(monkeypatch):
+    """flatpak as Linux Mint ships it: Flathub set up for all users, and no remote of the user's."""
+    fp = TwoInstallations(system=["flathub"])
+    fp.offer("org.a.B", "2.0", "b" * 64)
+    monkeypatch.setattr(flatpak, "run", fp)
+    monkeypatch.setattr(flatpak, "available", lambda: True)
+    return fp
+
+
+def test_a_remote_is_one_installations_and_its_facts_are_asked_of_the_installation_that_has_it(two_installations):
+    fp = two_installations
+    assert not flatpak.has_remote("flathub") and flatpak.has_remote("flathub", True)
+    assert flatpak.remote_scope("flathub") is True and flatpak.remote_scope("vendor") is None
+    assert flatpak.remote_info("org.a.B", "flathub") == {} and flatpak.metadata("org.a.B", "flathub") == ""
+    assert flatpak.history_log("org.a.B", "flathub") == []
+    assert flatpak.remote_info("org.a.B", "flathub", True)["commit"] == "b" * 64
+    assert flatpak.permissions(flatpak.metadata("org.a.B", "flathub", system=True)) == ["Network"]
+    assert flatpak.metadata("org.a.B", "flathub", "b" * 64, True) and fp.calls[-1][1:3] == ["--system", "--show-metadata"]
+    assert [c["subject"] for c in flatpak.history_log("org.a.B", "flathub", True)] == ["Update to 2.0"]
+    fp.remotes[False].append("flathub")                  # the user's own comes first, once it is there
+    assert flatpak.has_remote("flathub") and flatpak.remote_scope("flathub") is False
+
+
+def test_with_flathub_set_up_for_all_users_alone_add_flathub_is_asked_and_the_install_is_the_users(db, two_installations):
+    """"Add Flathub?" was never asked, and `flatpak install --user` then failed on every app: the
+    user's installation has no such remote."""
+    fp = two_installations
+    app, option = {"url": "https://github.com/a/b", "name": "B"}, {"channel": "flatpak", "value": "org.a.B"}
+    with pytest.raises(install.NeedsFlathub):
+        install.install_channel(db, app, option)
+    assert not fp.ran("install") and not fp.ran("remote-add") and not db.one("SELECT 1 FROM installs")
+    rec = install.install_channel(db, app, option, add_flathub=True)
+    assert fp.ran("remote-add") == [["remote-add", "--user", "--if-not-exists", "flathub", flatpak.FLATHUB_REPO]]
+    assert fp.ran("install") == [["install", "--user", "--noninteractive", "-y", "flathub", "org.a.B"]]
+    assert (rec["installation"], rec["remote"], rec["commit"], rec["perms"]) == ("user", "flathub", "b" * 64, ["Network"])
+    assert list(fp.apps[False]) == ["org.a.B"] and not fp.apps[True]
+    assert fp.remotes == {False: ["flathub"], True: ["flathub"]}
+
+
+def test_a_card_and_the_link_check_read_a_remote_only_the_system_has(db, monkeypatch, tmp_path, two_installations):
+    """The card had no version and no size, and the link check never got the remote's commit."""
+    from appkata.channelui import Channels
+    link = channels.Link("flatpak", "org.a.B", "flathub", source="you")
+    assert Channels(db, str(tmp_path)).facts(KEEPASSXC, {"flatpak": link}) == {
+        "flatpak": {"version": "2.0", "sizeText": "2.0 MB", "commit": "b" * 64}}
+    assert Channels(db, str(tmp_path)).facts(KEEPASSXC, {"flatpak": channels.Link("flatpak", "org.a.B", "vendor")}) == {}
+    seen = []
+    monkeypatch.setattr(channels, "manager", lambda: "")
+    monkeypatch.setattr(appstream, "load_cached", lambda root="/": None)
+    monkeypatch.setattr(channels, "check_flatpak", lambda db, http, url, app_id, commit="", metainfo="": seen.append((app_id, commit)))
+    db.x("INSERT INTO sources(url, settings) VALUES(?,?)", (KEEPASSXC, json.dumps({"flatpak": "org.a.B"})))
+    sync.check_links(db, None)
+    assert seen == [("org.a.B", "b" * 64)]
+
+
+def test_an_update_of_a_flatpak_installed_for_all_users_says_what_more_it_asks_for(db, monkeypatch, two_installations):
+    """Its new permissions were asked of the user's installation, which has no such remote, so
+    "Asks for more" (R16.6.3) never showed and Update all didn't skip it."""
+    fp = two_installations
+    fp.put("org.a.B", system=True)
+    monkeypatch.setattr(channels, "manager", lambda: "")
+    db.x("INSERT INTO installs(url, name, version, kind, record) VALUES(?,?,?,?,?)", (KEEPASSXC, "KeePassXC", "2.0", "flatpak", json.dumps(
+        {"channel": "flatpak", "flatpak": "org.a.B", "remote": "flathub", "installation": "system", "commit": "b" * 64, "perms": ["Network"]})))
+    fp.offer("org.a.B", "2.1", "c" * 64, "filesystems=home;\n")
+    sync.track_channel_installs(db)
+    rec = json.loads(db.one("SELECT record FROM installs WHERE url=?", (KEEPASSXC,))["record"])
+    assert rec["pending"] == {"version": "2.1", "commit": "c" * 12, "addedPerms": ["Home folder"]}
+    assert fp.ran("remote-info") == [["remote-info", "--system", "--show-metadata", "flathub", "org.a.B"]]
+
+
 @pytest.mark.skipif(not os.path.exists(dbus.SYSTEM_BUS), reason="no system bus")
 def test_system_bus():
     with dbus.Connection() as c:

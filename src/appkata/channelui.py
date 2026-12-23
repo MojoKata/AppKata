@@ -92,8 +92,11 @@ class Channels:
         out = {}
         fl, pk = found.get("flatpak"), found.get("package")
         try:
-            if fl and flatpak.available() and flatpak.has_remote(fl.remote):
-                i = flatpak.remote_info(fl.value, fl.remote)
+            # the remote's facts come from the installation that has it: the system's alone, where
+            # Flathub is set up for all users only (CR1.6-11)
+            where = flatpak.remote_scope(fl.remote) if fl and flatpak.available() else None
+            if where is not None:
+                i = flatpak.remote_info(fl.value, fl.remote, where)
                 out["flatpak"] = {"version": i.get("version", ""), "sizeText": i.get("download", ""), "commit": i.get("commit", "")}
             if pk and self.manager:
                 v = pkgbackend.package_version_available(pk.value, self.manager)

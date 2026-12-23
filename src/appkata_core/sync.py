@@ -555,7 +555,10 @@ def track_channel_installs(db: DB, http: Http | None = None) -> None:
                 rec.update(install.channel_verdict(rec))
             up = fp_updates.get(rec["flatpak"])
             if up:
-                new_perms = flatpak.permissions(flatpak.metadata(rec["flatpak"], rec.get("remote") or flatpak.FLATHUB))
+                # asked of the copy's own installation: the user's doesn't have the remote of a copy
+                # installed for all users, so "Asks for more" could never show for one (CR1.6-11)
+                new_perms = flatpak.permissions(flatpak.metadata(rec["flatpak"], rec.get("remote") or flatpak.FLATHUB,
+                                                                 system=rec.get("installation") == "system"))
                 rec["pending"] = {"version": up.get("version", ""), "commit": up.get("commit", ""),
                                   "addedPerms": flatpak.added_permissions(rec.get("perms") or [], new_perms) if new_perms else []}
             else:
@@ -610,7 +613,8 @@ def check_links(db: DB, http: Http, progress: Progress | None = None) -> None:
         meta = db.one("SELECT appstream_id FROM app_meta WHERE url=?", (url,)) or {}
         fl, pk = found.get("flatpak"), found.get("package")
         if fl:
-            commit = flatpak.remote_info(fl.value, fl.remote).get("commit", "") if has_fp and flatpak.has_remote(fl.remote) else ""
+            where = flatpak.remote_scope(fl.remote) if has_fp else None     # the installation that has the remote
+            commit = flatpak.remote_info(fl.value, fl.remote, where).get("commit", "") if where is not None else ""
             try:
                 channels.check_flatpak(db, http, url, fl.value, commit, meta.get("appstream_id", ""))
             except Exception:

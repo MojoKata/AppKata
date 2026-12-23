@@ -43,8 +43,20 @@ def remotes(system: bool = False) -> list[str]:
     return [l.strip() for l in p.stdout.splitlines() if l.strip()] if p.returncode == 0 else []
 
 
-def has_remote(name: str = FLATHUB) -> bool:
-    return name in remotes(False) or name in remotes(True)
+def has_remote(name: str = FLATHUB, system: bool = False) -> bool:
+    """Whether this installation has the remote: the user's, where AppKata installs (R16.3.4),
+    unless `system`. Each installation has its own remotes, and a command that names one sees only
+    that one's. This answered for both at once, so with Flathub set up for all users alone, as
+    Linux Mint ships it, "Add Flathub?" was never asked and every `--user` command that followed
+    found no such remote (CR1.6-11)."""
+    return name in remotes(system)
+
+
+def remote_scope(name: str = FLATHUB) -> bool | None:
+    """Where to read a remote's facts when nothing is installed from it yet: False for the user's
+    installation when it has the remote, True for the system's when only that one has it, None when
+    neither does. The answer is the `system` of remote_info, metadata and history_log."""
+    return False if has_remote(name) else True if has_remote(name, True) else None
 
 
 def remote_options(system: bool = False) -> dict[str, set[str]]:
@@ -117,7 +129,8 @@ def info(app_id: str, system: bool = False) -> dict:
 
 # ---------------------------------------------------------------- remote facts
 def remote_info(app_id: str, remote: str = FLATHUB, system: bool = False) -> dict:
-    """The newest build on the remote: version, commit, date (R16.1.5, R16.5.5)."""
+    """The newest build on the remote: version, commit, date (R16.1.5, R16.5.5), asked of the
+    installation that has the remote (remote_scope)."""
     p = run(["remote-info", _scope(system), remote, app_id])
     return parse_info(p.stdout) if p.returncode == 0 else {}
 
@@ -138,14 +151,15 @@ def parse_log(text: str) -> list[dict]:
     return out
 
 
-def history_log(app_id: str, remote: str = FLATHUB) -> list[dict]:
-    p = run(["remote-info", "--user", "--log", remote, app_id])
+def history_log(app_id: str, remote: str = FLATHUB, system: bool = False) -> list[dict]:
+    p = run(["remote-info", _scope(system), "--log", remote, app_id])
     return parse_log(p.stdout) if p.returncode == 0 else []
 
 
-def metadata(app_id: str, remote: str = FLATHUB, commit: str = "") -> str:
-    """The app's metadata keyfile (its permissions, extra data) from the remote (R16.6)."""
-    args = ["remote-info", "--user", "--show-metadata", remote, app_id]
+def metadata(app_id: str, remote: str = FLATHUB, commit: str = "", system: bool = False) -> str:
+    """The app's metadata keyfile (its permissions, extra data) from the remote (R16.6), as the
+    installation that has the remote sees it: an installed app's own, or remote_scope's."""
+    args = ["remote-info", _scope(system), "--show-metadata", remote, app_id]
     if commit:
         args[3:3] = [f"--commit={commit}"]
     p = run(args)

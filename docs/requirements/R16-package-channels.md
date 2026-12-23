@@ -124,6 +124,9 @@ R16.3.4. **Installing a Flatpak.** Per user, with no elevation:
 
 1. When the Flathub remote isn't configured for the user, AppKata asks once, "Add Flathub?", and
    runs `flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`.
+   A Flathub set up for all users only, as Linux Mint ships it, isn't the user's: the question is
+   asked there too. Until it is answered, what the card shows of the Flatpak (R16.3.1) and the
+   commit the link check goes by (R16.1.5) are read from the remote the system has.
 2. `flatpak install --user --noninteractive flathub <app ID>`, with its progress shown as in R4.8.
 3. The record (R4.1) holds the remote, the ref and the commit.
 
