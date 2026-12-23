@@ -120,14 +120,15 @@ R16.3.3. **When the dialog asks.** As in R4.9.1, when there is more than one car
 channel, or the kind of file) is saved with the app (R4.9.3) and used for updates. Apps with only a
 channel and no release files still open the dialog to show what will happen.
 
-R16.3.4. **Installing a Flatpak.** Per user, with no elevation:
+R16.3.4. **Installing a Flatpak.** Per user, with no elevation, from the remote its link names
+(R16.1.3), which is Flathub where the link names none:
 
-1. When the Flathub remote isn't configured for the user, AppKata asks once, "Add Flathub?", and
-   runs `flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`.
+1. For a Flatpak on Flathub: when the Flathub remote isn't configured for the user, AppKata asks
+   once, "Add Flathub?", and runs `flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`.
    A Flathub set up for all users only, as Linux Mint ships it, isn't the user's: the question is
    asked there too. Until it is answered, what the card shows of the Flatpak (R16.3.1) and the
    commit the link check goes by (R16.1.5) are read from the remote the system has.
-2. `flatpak install --user --noninteractive flathub <app ID>`, with its progress shown as in R4.8.
+2. `flatpak install --user --noninteractive <remote> <app ID>`, with its progress shown as in R4.8.
 3. The record (R4.1) holds the remote, the ref and the commit.
 
 A remote other than Flathub is never added (R16.1.2), and "Add Flathub?" isn't asked for it. When the

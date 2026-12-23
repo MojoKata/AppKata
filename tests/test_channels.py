@@ -1581,6 +1581,28 @@ def test_a_flatpak_on_another_remote_is_refused_by_the_remotes_name_where_the_us
     assert not fp.ran("remote-add") and fp.remotes == before         # no remote is added, Flathub neither (R16.1.2)
 
 
+@pytest.mark.parametrize("line, remote", [("org.a.B", "flathub"), ("flathub org.a.B", "flathub"), ("vendor org.a.B", "vendor")])
+def test_a_flatpak_is_installed_from_its_links_remote_by_the_command_the_requirement_gives(db, two_installations, line, remote):
+    """R16.3.4's step gave the command for Flathub alone (CR1.11-52): what a link on another remote
+    installs from was the code's to say. The link's own remote, and Flathub where it names none."""
+    import reqdocs
+    fp = two_installations
+    fp.remotes[False] = [remote]                         # the user has the remote: nothing is asked
+    db.x("INSERT INTO sources(url, settings) VALUES(?,?)", (KEEPASSXC, json.dumps({"flatpak": line})))
+    link = channels.links(db, KEEPASSXC, None, "")["flatpak"]
+    assert (link.remote, link.value) == (remote, "org.a.B")
+    (card,) = channels.options(db, KEEPASSXC, [], {"flatpak": link})
+    rec = install.install_channel(db, {"url": KEEPASSXC, "name": "KeePassXC"}, card)
+    assert (rec["remote"], rec["flatpak"], rec["installation"]) == (remote, "org.a.B", "user")
+    text = " ".join(reqdocs.item("R16.3.4").split())
+    command = "flatpak install --user --noninteractive <remote> <app ID>"
+    assert f"`{command}`" in text and "from the remote its link names" in text and "Flathub where the link names none" in text
+    given = command.replace("<remote>", remote).replace("<app ID>", "org.a.B").split()[1:]
+    (ran,) = fp.ran("install")
+    assert set(given) <= set(ran) and ran[-2:] == given[-2:] and "--system" not in ran, (given, ran)
+    assert not fp.ran("remote-add") and fp.apps[False]["org.a.B"]["origin"] == remote
+
+
 @pytest.mark.skipif(not os.path.exists(dbus.SYSTEM_BUS), reason="no system bus")
 def test_system_bus():
     with dbus.Connection() as c:
