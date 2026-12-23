@@ -718,3 +718,7 @@ line: the two U38 lines, and `.github/workflows/ci.yml`, `agents`, `docs/github-
 14. The scratch folder `fu-batch-4` is removed. The run of `tests/test_install_review.py` left a `gpg-agent`
     (`pytest-32950`, started 4:38 AM) with its `scdaemon`, which I stopped by its PID; the older one (`pytest-32426`)
     is not this batch's and was left alone. Nothing of this batch is running.
+
+### The coordinator, after batch 4
+
+Checked at `1cdf189`: the transcript ran on Fable 5.2 throughout; the main touched files and the four document checks pass together. The two new items are filed: #822 (no card Recommended without a channel beside it; U22) and #823 (two unstated ranks in `_scored`; U52, to be decided with #813's corpus). Doubts 1–6 and 9 go under Needs your eye, above all doubt 5: OBS on a Debian-family computer now asks on first install, KeePassXC and OBS on Windows show a second zip card, and the tour's screens change and need viewing. The relay is done.

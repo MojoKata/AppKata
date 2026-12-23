@@ -1110,7 +1110,8 @@
     361,
     375,
     377,
-    649
+    649,
+    822
    ],
    "files": [
     "docs/requirements/R15-windows.md",
@@ -1125,7 +1126,9 @@
     "src/appkata/qml/InstallDialog.qml",
     "src/appkata_core/install.py",
     "src/appkata_core/windows.py",
-    "tests/test_windows.py"
+    "tests/test_windows.py",
+    "src/appkata/channelui.py",
+    "tests/test_backend.py"
    ]
   },
   {
@@ -2085,14 +2088,16 @@
    "id": "U52",
    "name": "A labelled corpus of real releases, the gate for file-name rules",
    "findings": [
-    813
+    813,
+    823
    ],
    "files": [
     "tests/test_core.py",
     "src/appkata_core/assets.py",
     "tests/data/release-corpus.json",
     "scripts/release_corpus.py",
-    "scripts/areas.py"
+    "scripts/areas.py",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md"
    ]
   }
  ],
@@ -12989,6 +12994,30 @@
    "size": "small",
    "proof": "tests/test_windows.py: a file at the path is refused with no elevation asked.",
    "note": "Filed by the follow-ups' relay batch 3b (#815); in U51's own files, so batch 4 takes it."
+  },
+  {
+   "finding": 822,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/channelui.py",
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "its issue's test.",
+   "note": "Filed by the follow-ups' relay batch 4 (#815)."
+  },
+  {
+   "finding": 823,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/assets.py",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md",
+    "tests/test_core.py"
+   ],
+   "size": "small",
+   "proof": "its issue's test.",
+   "note": "Filed by the follow-ups' relay batch 4 (#815); decided with #813's corpus (the owner's walk thru of 2026-12-23, item 9)."
   }
  ],
  "shared_files": [
