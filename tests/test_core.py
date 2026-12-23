@@ -489,7 +489,7 @@ def test_every_pattern_run_on_a_files_name_ends_at_once_on_a_name_of_64_000_char
         start = time.perf_counter()
         call()
         taken = time.perf_counter() - start
-        # 25 ms at most, measured (the choice of a file); the finding's names took 2.5 s
+        # 35 ms at most, measured (the choice of a file, for a name of dots; 25 ms for the next); the finding's names took 2.5 s
         assert taken < 0.5, f"{what} took {taken:.2f} s on a name of {len(name)} characters, {name[:40]!r}… to …{name[-12:]!r}"
 
     patterns = _name_patterns()
