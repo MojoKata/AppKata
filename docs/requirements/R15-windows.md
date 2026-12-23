@@ -9,8 +9,8 @@ uninstaller through the shell (`ShellExecuteEx`), as Explorer does, and waits fo
 an installer whose manifest needs administrator rights then gets the UAC prompt, and with the
 Mark of the Web (R15.11.1) SmartScreen checks it. When AppKata itself asks for administrator rights
 (R15.4, R15.7, R15.8), it uses the `runas` verb; for a downloaded installer, on the script of
-R15.7.5 and not on the download, and for the all-users shortcut on the script of R15.5. Declining
-the prompt cancels the action.
+R15.7.5 and not on the download, for the all-users shortcut on the script of R15.5, and for
+`C:\Programs` on the script of R15.4.3. Declining the prompt cancels the action.
 AppKata never starts a per-machine installer through `CreateProcess`, where it would fail (error
 740), or for a silent `.msi`, fail without asking.
 
@@ -31,7 +31,7 @@ R15.4.2. What each means:
 
 | | Just me | Everyone |
 |---|---|---|
-| Portable apps | `%LOCALAPPDATA%\Programs\<app>\` | `C:\Programs\<app>\` (R15.4.3) |
+| Portable apps | `%LOCALAPPDATA%\Programs\<app>\` | `C:\Programs\<app>\` (R15.4.3); UAC when `C:\Programs` is made or set right |
 | Start-menu shortcut | The user's Start menu | The all-users Start menu; UAC at install and uninstall only |
 | Installers | The per-user arguments (R15.7.2) | The per-machine arguments, elevated |
 | `.msix` | Always | Not offered |
@@ -41,14 +41,20 @@ Both folders are settings (R11.1.4).
 
 R15.4.3. **Protecting `C:\Programs`.** By default every user may change what is created at the
 root of the system drive, so another account could replace a program that others then run.
-AppKata prevents this without a UAC prompt, because the owner of a folder may set its
-permissions:
+Every account of the computer may install for everyone, so `C:\Programs` is no one account's:
+the owner of a folder may set its permissions, and a folder that one user owns is one no other
+account can rely on. Administrators own it, and it is made with administrator rights: AppKata
+asks Windows to elevate Windows PowerShell (the one of R15.7.5) with a script, so the UAC prompt
+names Windows PowerShell. That is one prompt, at the first install for everyone on a computer,
+before anything is placed, also for an app without a Start-menu shortcut. Later installs for
+everyone, by any account, find the folder as it should be and have no prompt for it.
 
-1. When AppKata creates `C:\Programs`, it turns off inherited permissions and grants:
-   Administrators and SYSTEM full control; Users read, run, and create folders (this folder
-   only); CREATOR OWNER full control of subfolders.
-2. Each app folder grants the installing user, Administrators and SYSTEM full control, and
-   Users read and run.
+1. The script makes `C:\Programs` owned by Administrators, turns off inherited permissions and
+   grants: Administrators and SYSTEM full control; Users read, run, and create folders (this
+   folder only); CREATOR OWNER full control of subfolders. Folders above it that aren't there are
+   made too, for Administrators and SYSTEM to change and Users to read and run.
+2. AppKata makes each app folder itself, without administrator rights. It grants the installing
+   user, Administrators and SYSTEM full control, and Users read and run.
 3. Before installing or updating an app for everyone, AppKata checks both folders, and a folder
    it refuses stops the install with an error naming the folder, and installs nothing:
    - Neither folder may be a junction or another kind of link, or have a path that leads through
@@ -59,8 +65,10 @@ permissions:
      no app AppKata installed in it, is refused and never adopted. A first install that fails
      or is cancelled removes the app folder it made.
    - Then both folders' owner and permissions are checked. A folder owned by another account
-     is refused. `C:\Programs` owned by the user or by Administrators whose permissions were
-     loosened is set right again. An app folder is given its permissions once, when it is made:
+     is refused. `C:\Programs` that the user owns, or that Administrators own with permissions
+     that were loosened, is set right by the script of item 1, which makes it Administrators'
+     with item 1's permissions; the script changes no folder that is a link or that anyone else
+     owns. An app folder is given its permissions once, when it is made:
      one whose permissions were loosened is refused, whoever owns it, because setting it right
      would keep whatever another account put in it meanwhile. The error says to uninstall the
      app and install it again, which removes the folder and makes a new one.

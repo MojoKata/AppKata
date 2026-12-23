@@ -741,16 +741,26 @@ APPEND_DATA = 0x4           # "create folders" on a folder
 
 def acl_problem(acl: dict, me: str, root: bool) -> str:
     """Why a folder isn't protected, or "" (R15.4.3). `acl` is what read_acl() returns:
-    {owner, protected, rules: [{sid, rights, type, inh, prop}]}. Only you, Administrators, SYSTEM
-    and (for subfolders) CREATOR OWNER may change it; on the Programs folder itself, Users may only
-    create folders."""
-    owners = {me, ADMINS, SYSTEM, TRUSTED_INSTALLER}
-    if acl.get("owner") not in owners:
+    {owner, protected, rules: [{sid, rights, type, inh, prop}]}.
+
+    An app's folder is its installing user's: only you, Administrators and SYSTEM may change it.
+    The Programs folder itself (`root`) is every account's to install into, so it is no account's
+    own: Administrators (or Windows itself) own it, only they may change it, Users may only create
+    folders in it, and CREATOR OWNER has what it is given for subfolders. One that you own is not
+    protected either: its owner may set its permissions, so no other account could trust it, and
+    each of them was refused there for good (CR1, #343)."""
+    trusted = {ADMINS, SYSTEM, TRUSTED_INSTALLER}
+    owner = acl.get("owner")
+    if root and owner == me and me not in trusted:
+        return "it belongs to your account and not to Administrators"
+    if owner not in trusted and (root or owner != me):
         return "it belongs to another account"
+    if not root:
+        trusted = trusted | {me}
     if not acl.get("protected"):
         return "it inherits permissions that let other accounts change it"
     for r in acl.get("rules", []):
-        if r.get("type") != "Allow" or r.get("sid") in owners:
+        if r.get("type") != "Allow" or r.get("sid") in trusted:
             continue
         rights = int(r.get("rights") or 0)
         if r.get("sid") == CREATOR_OWNER and root and r.get("prop", 0) & 2:      # inherit-only: subfolders' creators
@@ -758,7 +768,7 @@ def acl_problem(acl: dict, me: str, root: bool) -> str:
         if root and r.get("sid") == USERS and not r.get("inh") and rights & WRITE_BITS == APPEND_DATA:
             continue
         if rights & WRITE_BITS:
-            return f"another account ({r.get('sid')}) can change it"
+            return f"another account ({r.get('sid')}) can change it" if r.get("sid") != me else "your account can change it"
     return ""
 
 
@@ -776,13 +786,10 @@ def read_acl(path: str) -> tuple[dict, str]:
     return d, d.get("me", "")
 
 
-def protect(path: str, me: str, root: bool) -> None:
-    """Set the permissions of R15.4.3 on the Programs folder (root) or an app's folder."""
-    if root:
-        grants = [f"*{ADMINS}:(OI)(CI)F", f"*{SYSTEM}:(OI)(CI)F", f"*{CREATOR_OWNER}:(OI)(CI)(IO)F",
-                  f"*{USERS}:(OI)(CI)RX", f"*{USERS}:(AD)"]
-    else:
-        grants = [f"*{me}:(OI)(CI)F", f"*{ADMINS}:(OI)(CI)F", f"*{SYSTEM}:(OI)(CI)F", f"*{USERS}:(OI)(CI)RX"]
+def protect(path: str, me: str) -> None:
+    """Set the permissions of R15.4.3's item 2 on an app's folder, which the user owns. (The
+    Programs folder is Administrators', and is made and set right by everyone_folder_script.)"""
+    grants = [f"*{me}:(OI)(CI)F", f"*{ADMINS}:(OI)(CI)F", f"*{SYSTEM}:(OI)(CI)F", f"*{USERS}:(OI)(CI)RX"]
     p = run_hidden(["icacls", path, "/inheritance:r", "/grant:r", *grants])
     if p.returncode:
         raise OSError(p.returncode, f"couldn't set the permissions of {path}: {(p.stdout + p.stderr).strip()}")
@@ -793,6 +800,74 @@ def protect(path: str, me: str, root: bool) -> None:
         p = run_hidden(["icacls", path, "/remove", *[f"*{sid}" for sid in others]])
         if p.returncode:
             raise OSError(p.returncode, f"couldn't set the permissions of {path}: {(p.stdout + p.stderr).strip()}")
+
+
+# The Programs folder for everyone's apps is made, and set right, with administrator rights
+# (R15.4.3; CR1, #343). AppKata made it itself, without them, so it belonged to the account that
+# happened to install for everyone first: a folder whose owner may set its permissions, which every
+# other account's AppKata rightly refused, so only that one account could ever install for
+# everyone. Now it is Administrators', by a script run as R15.7.5's and R15.5's are
+# (run_script_elevated: Windows' own PowerShell by its full path, .NET alone, its values as
+# base64), and the same folder passes the check for every account.
+#
+# The script is handed a path of the user's choosing (the folder is a setting), so it holds the
+# folder to what AppKata found before it asked: one that is there is no link, and is the user's
+# or Administrators' already; anyone else's is left as it is, and AppKata then refuses it. The
+# folders above it that aren't there are made first, for Administrators and SYSTEM to change and
+# Users to read: `[IO.Directory]::CreateDirectory` would give each of them the folder's own
+# permissions, "create folders" for every account among them.
+EVERYONE_SDDL = "O:BAG:BAD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICIIO;FA;;;CO)(A;OICI;0x1200a9;;;BU)(A;;0x4;;;BU)"     # R15.4.3's item 1
+ABOVE_SDDL = "O:BAG:BAD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;BU)"
+_EVERYONE_FOLDER = r"""$ErrorActionPreference = 'Stop'
+function V([string]$b) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) }
+$folder = V '@FOLDER@'; $me = V '@ME@'
+$code = 1
+try {
+    $parts = [Security.AccessControl.AccessControlSections]'Access, Owner, Group'
+    $own = [Security.AccessControl.DirectorySecurity]::new()
+    $own.SetSecurityDescriptorSddlForm('@SDDL@', $parts)
+    $at = [IO.DirectoryInfo]::new($folder)
+    if ($at.Exists) {
+        if (([int]$at.Attributes -band 0x400) -ne 0) { throw 'a link' }
+        $whose = $at.GetAccessControl([Security.AccessControl.AccessControlSections]::Owner).GetOwner([Security.Principal.SecurityIdentifier]).Value
+        if ($whose -ne '@ADMINS@' -and (-not $me -or $whose -ne $me)) { throw 'owner' }
+        $at.SetAccessControl($own)
+    } else {
+        if ([IO.File]::Exists($folder)) { throw 'a file' }
+        $above = [Security.AccessControl.DirectorySecurity]::new()
+        $above.SetSecurityDescriptorSddlForm('@ABOVE@', $parts)
+        $missing = [Collections.Generic.Stack[string]]::new()
+        $d = [IO.Path]::GetDirectoryName($folder)
+        while ($d -and -not [IO.Directory]::Exists($d)) { $missing.Push($d); $d = [IO.Path]::GetDirectoryName($d) }
+        foreach ($d in $missing) { [void][IO.Directory]::CreateDirectory($d, $above) }
+        [void][IO.Directory]::CreateDirectory($folder, $own)
+    }
+    $code = 0
+} catch { }
+exit $code
+"""
+
+
+class Declined(Exception):
+    """The user declined Windows' prompt for administrator rights (R15.2): the action is cancelled."""
+
+
+def everyone_folder_script(path: str, me: str = "") -> str:
+    """The script that runs with administrator rights for the Programs folder for everyone's apps
+    (R15.4.3): it makes `path`, or gives one that is `me`'s or Administrators' to Administrators,
+    with item 1's permissions. Exits with 0 when done."""
+    values = {"FOLDER": _b64(os.path.abspath(path)), "ME": _b64(me), "SDDL": EVERYONE_SDDL, "ABOVE": ABOVE_SDDL, "ADMINS": ADMINS}
+    return re.sub(r"@([A-Z_]+)@", lambda m: values[m.group(1)], _EVERYONE_FOLDER)
+
+
+def make_everyone_folder(path: str, me: str = "") -> None:
+    """Have Windows (UAC) make the Programs folder for everyone's apps, or set right one that is
+    `me`'s or Administrators'. Declined when the prompt is; an OSError when the script couldn't."""
+    code = run_script_elevated(everyone_folder_script(path, me))
+    if code == 1223:
+        raise Declined()
+    if code:
+        raise OSError(f"couldn't make or set right {path}, the folder for everyone's apps, with administrator rights")
 
 
 # what the refusal of a loosened app folder goes on to say (R15.4.3)
@@ -834,8 +909,12 @@ def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
     already at its path, so the folder a first install goes into is one AppKata made a moment ago:
     one already there is refused, never adopted (#338).
 
-    The Programs folder that the user or Administrators own is (re)protected; anyone else's is
-    refused. An app's folder is protected once, when it is made here, and only checked after
+    The Programs folder is Administrators' (acl_problem): one that isn't there is made, and one
+    that the user owns, or that Administrators own with permissions that were loosened, is set
+    right, by the script that runs with administrator rights (make_everyone_folder), never from
+    here. Anyone else's is refused. Declined when the user declines that script's prompt.
+
+    An app's folder is protected once, when it is made here, and only checked after
     that: one found loosened is refused, whoever owns it, and never set right. Setting it right
     reset the folder's own permissions and nothing in it, so a file another account had put
     beside the program while the folder was loose stayed there, that account's, in a folder
@@ -846,24 +925,32 @@ def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
     if why := link_problem(path):
         raise refuse(why)
     if root:
-        created = not os.path.isdir(path)
-        os.makedirs(path, exist_ok=True)
-    else:
-        try:
-            os.mkdir(path)
-            created = True
-        except FileExistsError:
-            if not recorded:
-                raise refuse("it is already there, and no app AppKata installed is in it") from None
-            created = False
+        acl, me = read_acl(path) if os.path.isdir(path) else (None, "")
+        problem = acl_problem(acl, me, True) if acl else ""
+        if acl is None or (problem and acl.get("owner") in (me, ADMINS)):
+            make_everyone_folder(path, me)
+            if why := link_problem(path):   # once it is there: where its path ends
+                raise refuse(why)
+            acl, me = read_acl(path)
+            problem = acl_problem(acl, me, True)
+        if problem:
+            raise refuse(problem)
+        return
+    try:
+        os.mkdir(path)
+        created = True
+    except FileExistsError:
+        if not recorded:
+            raise refuse("it is already there, and no app AppKata installed is in it") from None
+        created = False
     if why := link_problem(path):       # once it is there: where its path ends
         raise refuse(why)
     acl, me = read_acl(path)
-    problem = acl_problem(acl, me, root)
-    if problem and (created or (root and acl.get("owner") in (me, ADMINS))):
-        protect(path, me, root)
+    problem = acl_problem(acl, me, False)
+    if problem and created:
+        protect(path, me)
         acl, me = read_acl(path)
-        problem = acl_problem(acl, me, root)
+        problem = acl_problem(acl, me, False)
     elif problem and acl.get("owner") in (me, ADMINS):
         problem += f"; {NOT_SET_RIGHT}"
     if problem:

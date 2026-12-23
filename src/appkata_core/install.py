@@ -1241,13 +1241,19 @@ def _secure_target(portable: "Portable", target: str, prev: dict) -> None:
     app is in. With none this is a first install, which makes the folder: one already there is
     refused, and so is either folder as a link (CR1, #338). The folder a first install made goes
     again when the install fails or is cancelled (:func:`_undo_portable`), so the next try isn't
-    refused for the last one's folder."""
+    refused for the last one's folder.
+
+    The Programs folder itself is Administrators', so that every account may install into it: it
+    is made, or set right, with administrator rights, before anything is placed (CR1, #343).
+    Declining that prompt cancels the install (R15.2)."""
     if OS != "windows" or portable.scope != "everyone":
         return
     from . import windows
     try:
         windows.secure_folder(portable.root, root=True)
         windows.secure_folder(target, root=False, recorded=bool(prev.get("current")))
+    except windows.Declined:
+        raise Cancelled() from None
     except (PermissionError, OSError) as e:
         raise InstallError(str(e)) from None
 

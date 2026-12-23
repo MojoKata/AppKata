@@ -167,6 +167,15 @@ def test_folder_permissions():
     assert w.acl_problem(default, ME, root=True) != ""
     # creating folders is fine on the Programs folder itself, not on an app's folder
     assert w.acl_problem({**app, "rules": app["rules"] + [rule(w.USERS, w.APPEND_DATA, inh=0)]}, ME, root=False) != ""
+    # the Programs folder is every account's to install into (CR1, #343): Administrators' is fine for each of them, and one
+    # account's own is nobody's to rely on, its owner's included, as is one that grants one account more than the others
+    other = "S-1-5-21-9-9-9-1002"
+    assert w.acl_problem(root, other, root=True) == "" and w.acl_problem({**root, "owner": w.SYSTEM}, other, root=True) == ""
+    assert w.acl_problem({**root, "owner": ME}, ME, root=True) == "it belongs to your account and not to Administrators"
+    assert w.acl_problem({**root, "owner": ME}, other, root=True) == "it belongs to another account"
+    assert w.acl_problem({**root, "rules": root["rules"] + [rule(ME, FULL)]}, ME, root=True) == "your account can change it"
+    assert w.acl_problem({**root, "rules": root["rules"] + [rule(ME, FULL)]}, other, root=True) == f"another account ({ME}) can change it"
+    assert w.acl_problem(app, ME, root=False) == "" and w.acl_problem(app, other, root=False) == "it belongs to another account"
 
 
 def test_mark_of_the_web_text():
@@ -287,6 +296,7 @@ def test_portable_zip_for_everyone(winenv, server, tmp_path):
     for folder, is_root in ((str(tmp_path / "Programs"), True), (rec["target"], False)):
         acl, me = w.read_acl(folder)
         assert w.acl_problem(acl, me, is_root) == "", folder
+        assert not is_root or acl["owner"] == w.ADMINS          # the Everyone folder is Administrators', made by the script (CR1, #343)
         # and it grants what R15.4.3's items 1 and 2 say, to those accounts and no other (CR1, #367): with nobody able
         # to change it, a folder that other accounts can't read or run from would have passed the line above
         assert acl["protected"] is True and _grants(acl) == _granted(is_root, me), folder
@@ -1035,9 +1045,11 @@ def everyone_road(winenv, monkeypatch):
     Windows' part is a stand-in: `powershell` (the user's own, which makes the user's own .lnk) writes
     a file where it is told to, the folders' permissions are taken as right, and what is started with
     administrator rights is kept in `elevated` and answered with `code` after doing what its
-    script's values say: a shortcut made in the all-users Start menu, or deleted from it."""
+    script's values say: a shortcut made in the all-users Start menu, or deleted from it. The
+    script for the Everyone folder (R15.4.3) is answered by `folder_step`, which `folders` below
+    fills in. `code` is one exit code for every step, or one for each: {"folder": 5, "shortcut": 0}."""
     from appkata_core import install
-    road = {"elevated": [], "started": [], "powershell": [], "code": 0}
+    road = {"elevated": [], "started": [], "powershell": [], "code": 0, "folder_step": lambda v: 0}
 
     def powershell(script, env=None, timeout=120):
         road["powershell"].append({"script": script, "env": dict(env or {})})
@@ -1052,9 +1064,14 @@ def everyone_road(winenv, monkeypatch):
         if not elevate:
             return 0
         road["elevated"].append(step)
-        if road["code"] or "-EncodedCommand " not in args:
+        if "-EncodedCommand " not in args:
             return road["code"]
         v = _said(args)
+        code = road["code"].get("folder" if "folder" in v else "shortcut", 0) if isinstance(road["code"], dict) else road["code"]
+        if code:
+            return code
+        if "folder" in v:
+            return road["folder_step"](v)
         if v.get("target"):
             os.makedirs(os.path.dirname(v["dest"]), exist_ok=True)
             with open(v["dest"], "w", encoding="utf-8") as f:
@@ -1078,10 +1095,11 @@ def everyone_road(winenv, monkeypatch):
     return road
 
 
-def _held(step: dict) -> dict:
-    """A program started with administrator rights for the all-users Start menu is Windows' own
-    PowerShell by its full path, and its command line is the same few words and one base64 text
-    whatever the app is named: no cmd.exe, and no character of a name. Returns what its script holds."""
+def _held(step: dict, folder: bool = False) -> dict:
+    """A program started with administrator rights for the all-users Start menu, or with `folder`
+    for the Everyone folder (R15.4.3), is Windows' own PowerShell by its full path, and its command
+    line is the same few words and one base64 text whatever the app or the folder is named: no
+    cmd.exe, and no character of a name. Returns what its script holds."""
     import ntpath
     import re
     assert step["elevate"] and step["show"] == 0
@@ -1089,7 +1107,8 @@ def _held(step: dict) -> dict:
     assert ntpath.basename(step["program"]).lower() == "powershell.exe" and "cmd" not in step["program"].lower()
     assert re.fullmatch(r"-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand [A-Za-z0-9+/=]+", step["args"])
     v = _said(step["args"])
-    assert v["text"] == w.all_users_script("")                      # the script's text is one text: only its base64 values differ
+    # the script's text is one text: only its base64 values differ
+    assert v["text"] == re.sub(r"V '[A-Za-z0-9+/=]*'", "V ''", w.everyone_folder_script("x") if folder else w.all_users_script(""))
     assert "cmd" not in v["text"].lower() and "%" not in v["text"] and "$env:" not in v["text"]
     assert not re.search(r"\b[A-Z][a-z]+-[A-Z][A-Za-z]+\b", v["text"])            # no cmdlet: .NET alone, as R15.7.5's script
     return v
@@ -1337,19 +1356,25 @@ def _encoded(script: str) -> str:
 SECURE_FOLDER = w.secure_folder
 
 
-def _as_protected(root: bool) -> dict:
-    """A folder's owner and permissions as protect() leaves them (R15.4.3's items 1 and 2), as read_acl() returns them."""
+def _as_protected(root: bool, me: str = ME) -> dict:
+    """A folder's owner and permissions as R15.4.3's items 1 and 2 have them, as read_acl() returns them: the Everyone
+    folder as the script with administrator rights leaves it, Administrators', and an app's as protect() leaves it, `me`'s."""
     if root:
-        return {"owner": ME, "protected": True, "rules": [rule(w.ADMINS, FULL), rule(w.SYSTEM, FULL), rule(w.CREATOR_OWNER, FULL, prop=2),
-                                                         rule(w.USERS, RX), rule(w.USERS, w.APPEND_DATA, inh=0)]}
-    return {"owner": ME, "protected": True, "rules": [rule(ME, FULL), rule(w.ADMINS, FULL), rule(w.SYSTEM, FULL), rule(w.USERS, RX)]}
+        return {"owner": w.ADMINS, "protected": True, "rules": [rule(w.ADMINS, FULL), rule(w.SYSTEM, FULL), rule(w.CREATOR_OWNER, FULL, prop=2),
+                                                               rule(w.USERS, RX), rule(w.USERS, w.APPEND_DATA, inh=0)]}
+    return {"owner": me, "protected": True, "rules": [rule(me, FULL), rule(w.ADMINS, FULL), rule(w.SYSTEM, FULL), rule(w.USERS, RX)]}
 
 
-def _as_made() -> dict:
+def _as_made(me: str = ME) -> dict:
     """A folder as Windows makes one at the root of the system drive: its maker's, inheriting
     permissions that let every account change what is in it."""
-    return {"owner": ME, "protected": False, "rules": [rule(w.ADMINS, FULL), rule(w.SYSTEM, FULL), rule(w.USERS, RX),
+    return {"owner": me, "protected": False, "rules": [rule(w.ADMINS, FULL), rule(w.SYSTEM, FULL), rule(w.USERS, RX),
                                                       rule(w.AUTH_USERS, 0x1301BF, prop=2)]}
+
+
+def _as_made_above() -> dict:
+    """A folder above the Everyone folder as the script with administrator rights makes one that wasn't there (R15.4.3's item 1)."""
+    return {"owner": w.ADMINS, "protected": True, "rules": [rule(w.ADMINS, FULL), rule(w.SYSTEM, FULL), rule(w.USERS, RX)]}
 
 
 @pytest.fixture
@@ -1357,11 +1382,15 @@ def folders(everyone_road, monkeypatch):
     """R15.4.3 on any OS: on the road of an app for everyone, secure_folder() is the code's own
     again, and Windows' part of it is a stand-in. `acl` keeps each folder's owner and permissions
     by its path, as read_acl() returns them: a folder it has nothing for is as Windows made it
-    (_as_made), and one that is gone is forgotten. protect() sets what R15.4.3 says. `asked` is
-    every folder whose owner and permissions were read or set, in order. The folders themselves
-    are real, and so are the links among them (_link)."""
+    (_as_made), and one that is gone is forgotten. protect() sets what R15.4.3 says of an app's
+    folder, and the script with administrator rights is answered by doing what it does: the
+    Everyone folder made, with the folders above it that aren't there, or one that is `me`'s or
+    Administrators' made Administrators' with item 1's permissions, and no other folder touched.
+    `asked` is every folder whose owner and permissions were read ("read"), set by AppKata
+    ("set") or handed to that script ("elevated"), in order. `me` is the account AppKata runs
+    as. The folders themselves are real, and so are the links among them (_link)."""
     road = everyone_road
-    road.update(acl={}, asked=[])
+    road.update(acl={}, asked=[], me=ME)
 
     def known(path):
         for gone in [p for p in road["acl"] if not os.path.isdir(p)]:
@@ -1370,13 +1399,30 @@ def folders(everyone_road, monkeypatch):
 
     def read_acl(path):
         road["asked"].append(("read", path))
-        return known(path) or _as_made(), ME
+        return known(path) or _as_made(road["me"]), road["me"]
 
-    def protect(path, me, root):
-        assert me == ME
+    def protect(path, me, root=False):
+        assert me == road["me"]
         road["asked"].append(("set", path))
-        road["acl"][path] = {**_as_protected(root), "owner": (known(path) or _as_made())["owner"]}
+        road["acl"][path] = {**_as_protected(root, me), "owner": (known(path) or _as_made(me))["owner"]}
 
+    def folder_step(v):
+        path = v["folder"]
+        road["asked"].append(("elevated", path))
+        if os.path.lexists(path):
+            if os.path.islink(path) or w.is_junction(path) or not os.path.isdir(path):
+                return 1
+            if (known(path) or _as_made(road["me"]))["owner"] not in (w.ADMINS, v["me"] or w.ADMINS):
+                return 1
+        else:
+            above = os.path.dirname(path)
+            while not os.path.isdir(above):
+                road["acl"][above], above = _as_made_above(), os.path.dirname(above)
+            os.makedirs(path)
+        road["acl"][path] = _as_protected(True)
+        return 0
+
+    road["folder_step"] = folder_step
     monkeypatch.setattr(w, "read_acl", read_acl)
     monkeypatch.setattr(w, "protect", protect)
     monkeypatch.setattr(w, "secure_folder", SECURE_FOLDER)
@@ -1430,7 +1476,7 @@ def test_a_folder_for_everyone_that_is_a_link_or_reached_through_one_is_refused_
         path, link, root = tmp_path / "shared" / "Programs", tmp_path / "shared", True
     else:
         w.secure_folder(str(programs), root=True)
-        assert folders["asked"] == [("read", str(programs)), ("set", str(programs)), ("read", str(programs))]
+        assert folders["asked"] == [("elevated", str(programs)), ("read", str(programs))]
         path, link, root = programs / "tool", programs / "tool", False
     _link(theirs, link)
     if which.endswith("leading nowhere"):
@@ -1445,7 +1491,7 @@ def test_a_folder_for_everyone_that_is_a_link_or_reached_through_one_is_refused_
     else:                                                       # and says where it leads, as Windows spells that folder
         said, leads = why.split(": its path leads through a link, to ")
         assert said == f"{path} isn't safe for apps for everyone" and os.path.normcase(leads) == os.path.normcase(theirs / "Programs")
-    assert folders["asked"] == []                               # no folder's owner or permissions were read or set
+    assert folders["asked"] == []                               # no folder's owner or permissions were read or set, by anyone
     assert (os.path.islink(link) or w.is_junction(link)) and (not theirs.exists() or os.listdir(theirs) == [])      # and nothing was made
 
 
@@ -1518,6 +1564,8 @@ def test_a_first_install_for_everyone_that_fails_or_is_cancelled_removes_the_fol
     root, base = server
     programs = tmp_path / "Programs"
     target, real, stop = programs / "tool", install._place, [ending == "it is cancelled"]
+    w.secure_folder(str(programs), root=True)                   # the Everyone folder is there, from an earlier install
+    del folders["asked"][:], folders["elevated"][:]
 
     def place(*args, **kw):
         if stop[0]:
@@ -1558,7 +1606,8 @@ LOOSENED = ["another account may change it", "it inherits its permissions again"
 @pytest.mark.parametrize("how", LOOSENED)
 def test_a_loosened_app_folder_is_refused_and_never_set_right_and_the_everyone_folder_still_is(folders, tmp_path, how):
     said = _r15_4_3()
-    assert "`C:\\Programs` owned by the user or by Administrators whose permissions were loosened is set right again." in said
+    assert ("`C:\\Programs` that the user owns, or that Administrators own with permissions that were loosened, is set right by the script of "
+            "item 1, which makes it Administrators' with item 1's permissions") in said
     assert ("An app folder is given its permissions once, when it is made: one whose permissions were loosened is refused, whoever owns it, "
             "because setting it right would keep whatever another account put in it meanwhile. The error says to uninstall the app and "
             "install it again, which removes the folder and makes a new one.") in said
@@ -1572,8 +1621,8 @@ def test_a_loosened_app_folder_is_refused_and_never_set_right_and_the_everyone_f
     folders["acl"][programs] = _loosened(_as_protected(True), how)
     del folders["asked"][:]
     w.secure_folder(programs, root=True)
-    assert folders["asked"] == [("read", programs), ("set", programs), ("read", programs)]
-    assert folders["acl"][programs] == {**_as_protected(True), "owner": loose["owner"]}
+    assert folders["asked"] == [("read", programs), ("elevated", programs), ("read", programs)]       # by the script, never by AppKata itself
+    assert folders["acl"][programs] == _as_protected(True)
     with pytest.raises(PermissionError) as refused:
         w.secure_folder(tool, root=False, recorded=True)
     problem = "it inherits permissions that let other accounts change it" if "inherits" in how else f"another account ({w.AUTH_USERS}) can change it"
@@ -1632,9 +1681,10 @@ LOOSE = f"another account ({w.AUTH_USERS}) can change it"
 
 
 @pytest.mark.parametrize("root, found, owner, loose, outcome", [
-    # the Everyone folder: made when it isn't there; the user's or Administrators' is set right; anyone else's is refused
+    # the Everyone folder is Administrators' (#343): made when it isn't there, and the user's own, or Administrators' loosened,
+    # is set right, each by the script with administrator rights and never by AppKata; anyone else's is refused
     (True, "missing", ME, False, "set right"),
-    (True, "there", ME, False, "used"),
+    (True, "there", ME, False, "set right"),
     (True, "there", ME, True, "set right"),
     (True, "there", w.ADMINS, False, "used"),
     (True, "there", w.ADMINS, True, "set right"),
@@ -1668,13 +1718,19 @@ def test_which_folder_for_everyone_is_used_which_is_set_right_and_which_is_refus
         os.mkdir(path)
         acl = {**_as_protected(root), "owner": owner}
         folders["acl"][path] = was = _loosened(acl, "another account may change it") if loose else acl
-    del folders["asked"][:]
+    del folders["asked"][:], folders["elevated"][:]
 
     def secure():
         w.secure_folder(path, root=root, recorded=found.startswith("in a record"))
     if outcome == "used":
         secure()
         assert folders["asked"] == [("read", path)] and folders["acl"][path] is was
+    elif outcome == "set right" and root:
+        secure()
+        assert folders["asked"] == [("read", path)] * (found != "missing") + [("elevated", path), ("read", path)] and os.path.isdir(path)
+        assert folders["acl"][path] == _as_protected(True) and w.acl_problem(folders["acl"][path], ME, True) == ""
+        v = _held(folders["elevated"][-1], folder=True)       # what the script was handed: the folder, and whose it may be besides Administrators'
+        assert (v["folder"], v["me"]) == (path, ME if found != "missing" else "") and len(folders["elevated"]) == 1
     elif outcome == "set right":
         secure()
         assert folders["asked"] == [("read", path), ("set", path), ("read", path)] and os.path.isdir(path)
@@ -1685,9 +1741,10 @@ def test_which_folder_for_everyone_is_used_which_is_set_right_and_which_is_refus
         assert str(refused.value) == f"{path} isn't safe for apps for everyone: {outcome}"         # the error names the folder
         assert folders["asked"] == ([] if outcome == ALREADY_THERE else [("read", path)])          # and nothing set it
         assert folders["acl"][path] is was and os.listdir(path) == []
+    assert len(folders["elevated"]) == (root and outcome == "set right")        # no prompt for a folder that is used as it is, or refused
 
 
-@pytest.mark.parametrize("refused", ["the Everyone folder is another account's", "Administrators' Everyone folder, loosened, that icacls can't set right",
+@pytest.mark.parametrize("refused", ["the Everyone folder is another account's", "Administrators' Everyone folder, loosened, that the script can't set right",
                                      "Administrators' Everyone folder, loosened, that is no different afterwards",
                                      "the app's folder has become another account's"])
 def test_an_install_for_everyone_that_is_refused_at_a_folder_names_it_and_places_nothing(folders, env, server, tmp_path, monkeypatch, refused):
@@ -1710,17 +1767,13 @@ def test_an_install_for_everyone_that_is_refused_at_a_folder_names_it_and_places
         programs.mkdir()
         folder = str(programs)
         if refused.startswith("Administrators'"):
-            folders["acl"][folder] = _loosened({**_as_protected(True), "owner": w.ADMINS}, "another account may change it")
-
-            def protect(path, me, root):
-                folders["asked"].append(("set", path))
-                if refused.endswith("icacls can't set right"):
-                    raise OSError(5, f"couldn't set the permissions of {path}: Access is denied.")
-            monkeypatch.setattr(w, "protect", protect)
-            why = f"{folder} isn't safe for apps for everyone: {LOOSE}"
-            read = [("read", folder), ("set", folder)] + [("read", folder)] * refused.endswith("afterwards")
-            if refused.endswith("icacls can't set right"):
-                why = f"[Errno 5] couldn't set the permissions of {folder}: Access is denied."
+            folders["acl"][folder] = _loosened(_as_protected(True), "another account may change it")
+            why, read = f"{folder} isn't safe for apps for everyone: {LOOSE}", [("read", folder), ("elevated", folder), ("read", folder)]
+            if refused.endswith("can't set right"):             # the script ends with an error of its own
+                folders["code"] = {"folder": 1}
+                why, read = f"couldn't make or set right {folder}, the folder for everyone's apps, with administrator rights", [("read", folder)]
+            else:
+                folders["folder_step"] = lambda v: folders["asked"].append(("elevated", v["folder"])) or 0
         else:
             folders["acl"][folder] = {**_as_protected(True), "owner": OTHER}
             why, read = f"{folder} isn't safe for apps for everyone: {ANOTHERS}", [("read", folder)]
@@ -1734,7 +1787,175 @@ def test_an_install_for_everyone_that_is_refused_at_a_folder_names_it_and_places
         install.install(env, {**app, "installVersion": "2.0"}, a2, "zip", [a2], portable=p)
     assert str(error.value) == why and folder in why
     assert left() == before and folders["acl"][folder] is was
-    assert folders["asked"][asked:] == read and len(folders["started"]) == started
+    assert folders["asked"][asked:] == read and len(folders["started"]) == started + refused.startswith("Administrators'")
+
+
+# ---------------------------------------------------------------- whose the Everyone folder is (R15.4.3; CR1, #343)
+# How it slipped past: every test handed acl_problem() an Everyone folder that Administrators own,
+# and the folder AppKata made was never that: made without administrator rights, it was its
+# maker's. And every test ran as one account, the one that made the folder. So nothing asked what
+# the second account of a computer finds: a folder that is "another account's", refused for good.
+# The class is a stand-in that is kinder than what the code leaves behind: in `folders` a folder's
+# owner and permissions are what the step that made it gave it, and the account is one of the
+# road's values, so the same folders can be come back to as another account.
+def test_every_account_installs_for_everyone_into_a_folder_that_administrators_own(folders, env, server, tmp_path, monkeypatch):
+    """#343's case, through the install: the first install for everyone on a computer has the
+    Everyone folder made with administrator rights, before anything is placed, also with no
+    Start-menu shortcut asked for. Another account then installs an app of its own into the same
+    folder, with no prompt, and each account's update finds both folders as they should be."""
+    from appkata_core import install
+    said = _r15_4_3()
+    assert "Every account of the computer may install for everyone, so `C:\\Programs` is no one account's" in said
+    assert "Administrators own it, and it is made with administrator rights" in said and "without a UAC prompt" not in said
+    assert ("That is one prompt, at the first install for everyone on a computer, before anything is placed, also for an app without a "
+            "Start-menu shortcut. Later installs for everyone, by any account, find the folder as it should be and have no prompt for it.") in said
+    root, base = server
+    programs = tmp_path / "Programs"
+    p = install.Portable(folder_everyone=str(programs), scope="everyone", app_menu=False, command_dir="")
+    mine, theirs = {**APP, "name": "Tool"}, {**APP, "name": "Other Tool", "url": APP["url"] + "-other", "repo": "demo/other"}
+    a1 = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    a2 = Asset(_plain_zip(root, "2.0"), f"{base}/tool-2.0-win-x64.zip")
+    real, before_placing = install._place, []
+
+    def place(*args, **kw):
+        before_placing.append(list(folders["asked"]))
+        return real(*args, **kw)
+    monkeypatch.setattr(install, "_place", place)
+    rec = install.install(env, {**mine, "installVersion": "1.0"}, a1, "zip", [a1], portable=p)
+    tool = rec["target"]
+    made = [("elevated", str(programs)), ("read", str(programs)), ("read", tool), ("set", tool), ("read", tool)]
+    assert folders["asked"] == made == before_placing[0] and rec["shortcuts"] == []
+    (step,) = folders["started"]                                # the one program started, and with administrator rights
+    v = _held(step, folder=True)
+    assert (v["folder"], v["me"]) == (str(programs), "")
+    assert folders["acl"] == {str(programs): _as_protected(True), tool: _as_protected(False)}
+
+    folders["me"] = OTHER                                       # another account of the computer, and its own app
+    rec = install.install(env, {**theirs, "installVersion": "1.0"}, a1, "zip", [a1], portable=p)
+    other = rec["target"]
+    assert os.path.dirname(other) == str(programs) and other != tool and os.path.isdir(os.path.join(other, "1.0"))
+    assert folders["asked"][5:] == [("read", str(programs)), ("read", other), ("set", other), ("read", other)]
+    assert folders["acl"][other] == _as_protected(False, OTHER) and len(folders["started"]) == 1          # no prompt
+    rec = install.install(env, {**theirs, "installVersion": "2.0"}, a2, "zip", [a2], portable=p)        # its update
+    assert os.path.isdir(os.path.join(other, "2.0")) and folders["asked"][9:] == [("read", str(programs)), ("read", other)]
+    # the first account's app is the first account's alone to update: to the second, its folder is another account's
+    with pytest.raises(install.InstallError) as refused:
+        install.install(env, {**mine, "installVersion": "2.0"}, a2, "zip", [a2], portable=p)
+    assert str(refused.value) == f"{tool} isn't safe for apps for everyone: {ANOTHERS}"
+    folders["me"] = ME
+    install.install(env, {**mine, "installVersion": "2.0"}, a2, "zip", [a2], portable=p)
+    assert os.path.isdir(os.path.join(tool, "2.0")) and len(folders["started"]) == 1 and folders["acl"][str(programs)] == _as_protected(True)
+
+
+@pytest.mark.parametrize("ending, error", [("declined", "cancelled"), ("failed", "couldn't make or set right {folder}, the folder for everyone's apps, "
+                                                                                  "with administrator rights")])
+@pytest.mark.parametrize("found", ["missing", "the user's own"])
+def test_an_everyone_folder_that_isnt_made_administrators_stops_the_install_before_anything_is_placed(folders, env, server, tmp_path, found, ending, error):
+    """R15.2: declining the prompt cancels the action. And a script that couldn't do it is an
+    error naming the folder. Either way nothing is placed and nothing is made, and a folder of
+    the user's own is left as it was: AppKata itself sets nothing on the Everyone folder."""
+    from appkata_core import install
+    root, base = server
+    programs = tmp_path / "Programs"
+    if found != "missing":
+        programs.mkdir()
+    was = folders["acl"].get(str(programs))
+    folders["code"] = {"folder": 1223 if ending == "declined" else 1}
+    p = install.Portable(folder_everyone=str(programs), scope="everyone", app_menu=True, command_dir="")
+    a = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    with pytest.raises(install.Cancelled if ending == "declined" else install.InstallError) as stopped:
+        install.install(env, {**APP, "name": "Tool", "installVersion": "1.0"}, a, "zip", [a], portable=p)
+    assert str(stopped.value) == error.format(folder=programs) and type(stopped.value) in (install.Cancelled, install.InstallError)
+    (step,) = folders["started"]
+    assert (_held(step, folder=True)["folder"], _held(step, folder=True)["me"]) == (str(programs), "" if found == "missing" else ME)
+    assert folders["asked"] == [("read", str(programs))] * (found != "missing") and folders["acl"].get(str(programs)) is was
+    assert (os.listdir(programs) == [] if found != "missing" else not programs.exists()) and env.all("SELECT url FROM installs") == []
+    assert not os.path.exists(w.start_menu("everyone"))
+
+
+def _asked_of_the_script(sddl: str) -> tuple:
+    """A folder as the script with administrator rights makes it (its security descriptor, in
+    Windows' own notation), in the words of _granted(): its owner, whether inherited permissions
+    are off, and what it grants."""
+    import re
+    owner, flags, aces = re.fullmatch(r"O:(\w\w)G:\w\wD:(\w*)((?:\([^()]*\))+)", sddl).groups()
+    who = {"BA": w.ADMINS, "SY": w.SYSTEM, "CO": w.CREATOR_OWNER, "BU": w.USERS}
+    grants = []
+    for kind, inherited, rights, _, _, sid in (ace.split(";") for ace in re.findall(r"\(([^()]*)\)", aces)):
+        assert kind == "A"
+        grants.append((who[sid], {"FA": "full control", "0x1200a9": "read and run", "0x4": "create folders"}[rights],
+                       {"": ITSELF, "OICI": ALL, "OICIIO": BELOW}[inherited]))
+    return who[owner], "P" in flags, sorted(grants)
+
+
+def test_the_everyone_folder_is_made_and_set_right_by_a_script_with_administrator_rights(everyone_road, tmp_path, monkeypatch):
+    """On any system: what the step is handed, and what its script's text does with it. On
+    Windows itself (the test VM's session has administrator rights, so UAC doesn't ask) the
+    script is run, and the folders it made or changed are read back."""
+    said = _r15_4_3()
+    assert ("The script makes `C:\\Programs` owned by Administrators, turns off inherited permissions and grants: Administrators and SYSTEM full "
+            "control; Users read, run, and create folders (this folder only); CREATOR OWNER full control of subfolders. Folders above it that "
+            "aren't there are made too, for Administrators and SYSTEM to change and Users to read and run.") in said
+    assert "the script changes no folder that is a link or that anyone else owns" in said
+    programs = str(tmp_path / "shared" / "Programs")
+    w.make_everyone_folder(programs, ME)
+    (step,) = everyone_road["elevated"]
+    v = _held(step, folder=True)
+    assert {k: v[k] for k in v if k not in ("script", "text")} == {"folder": programs, "me": ME}
+    script = v["script"]
+    # what it sets is R15.4.3's item 1 and Administrators as the owner; a folder above is theirs to change and Users' to read
+    assert _asked_of_the_script(w.EVERYONE_SDDL) == (w.ADMINS, True, _granted(True, ME))
+    assert _asked_of_the_script(w.ABOVE_SDDL) == (w.ADMINS, True, _grants(_as_made_above()))
+    assert _grants(_as_protected(True)) == _granted(True, ME) and w.acl_problem(_as_protected(True), OTHER, True) == ""
+    steps = [script.index(step) for step in (
+        f"$own.SetSecurityDescriptorSddlForm('{w.EVERYONE_SDDL}', $parts)", "if ($at.Exists) {",
+        # one that is there: no link, and the user's or Administrators' already, or it is left as it is
+        "if (([int]$at.Attributes -band 0x400) -ne 0) { throw 'a link' }", ".GetOwner([Security.Principal.SecurityIdentifier]).Value",
+        f"if ($whose -ne '{w.ADMINS}' -and (-not $me -or $whose -ne $me)) {{ throw 'owner' }}", "$at.SetAccessControl($own)", "} else {",
+        # one that isn't: the folders above it that aren't there either, then the folder, each with its owner and permissions as it is made
+        "if ([IO.File]::Exists($folder)) { throw 'a file' }", f"$above.SetSecurityDescriptorSddlForm('{w.ABOVE_SDDL}', $parts)",
+        "foreach ($d in $missing) { [void][IO.Directory]::CreateDirectory($d, $above) }", "[void][IO.Directory]::CreateDirectory($folder, $own)",
+        "$code = 0", "} catch { }", "exit $code")]
+    assert steps == sorted(steps) and script.count("SetAccessControl") == 1 and script.count("$code = ") == 2
+    for code, error in ((1223, w.Declined), (1, OSError)):      # declined at the prompt, and a script that couldn't
+        everyone_road["code"] = code
+        with pytest.raises(error) as e:
+            w.make_everyone_folder(programs, ME)
+        assert code == 1223 or str(e.value) == f"couldn't make or set right {programs}, the folder for everyone's apps, with administrator rights"
+    if os.name != "nt":
+        return
+    monkeypatch.setattr(w, "shell_execute", SHELL_EXECUTE)       # Windows itself, from here
+    monkeypatch.setattr(w, "powershell", POWERSHELL)
+    monkeypatch.setattr(w, "secure_folder", SECURE_FOLDER)
+    me = w.read_acl(str(tmp_path))[1]
+    above = [(w.ADMINS, "full control", ALL), (w.SYSTEM, "full control", ALL), (w.USERS, "read and run", ALL)]
+    w.make_everyone_folder(programs, me)                        # neither it nor the folder above it is there
+    for folder, grants, is_root in ((programs, _granted(True, me), True), (os.path.dirname(programs), above, False)):
+        acl, _ = w.read_acl(folder)
+        assert (acl["owner"], acl["protected"], _grants(acl)) == (w.ADMINS, True, grants), folder
+        assert not is_root or w.acl_problem(acl, me, True) == ""
+    plain = str(tmp_path / "plain")                             # a folder as Windows makes one, inheriting what is above it
+    os.mkdir(plain)
+    assert w.acl_problem(w.read_acl(plain)[0], me, True) != ""
+    w.secure_folder(plain, root=True)
+    acl, _ = w.read_acl(plain)
+    assert (acl["owner"], acl["protected"], _grants(acl)) == (w.ADMINS, True, _granted(True, me))
+    w.run_hidden(["icacls", plain, "/grant", f"*{w.AUTH_USERS}:(OI)(CI)M"])                    # Administrators', and loosened
+    assert w.acl_problem(w.read_acl(plain)[0], me, True) == f"another account ({w.AUTH_USERS}) can change it"
+    w.secure_folder(plain, root=True)
+    assert w.read_acl(plain)[0] == acl
+    w.secure_folder(plain, root=True)                           # and as it should be: used
+    # a link, and a file, at the path: the script changes nothing and says it couldn't
+    theirs, link, file = tmp_path / "theirs", str(tmp_path / "link"), tmp_path / "file"
+    theirs.mkdir()
+    file.write_text("a file")
+    before = w.read_acl(str(theirs))[0]
+    w.make_junction(str(theirs), link)
+    for path in (link, str(file)):
+        with pytest.raises(OSError):
+            w.make_everyone_folder(path, me)
+    assert w.read_acl(str(theirs))[0] == before and w.is_junction(link) and file.read_text() == "a file"
+    w.remove_link(link)
 
 
 # ---------------------------------------------------------------- what the folders grant (R15.4.3's items 1 and 2; CR1, #367)
@@ -1742,10 +1963,11 @@ def test_an_install_for_everyone_that_is_refused_at_a_folder_names_it_and_places
 # else can change a folder and nothing of what the folder must grant: one that Users can't read,
 # or that lost Administrators' full control, passes it. The class is a rule with two halves (who
 # may not, who must) tested by the half the code checks itself. _granted() is the other half in
-# R15.4.3's words, and three things are held to it: what protect() asks of icacls, on any system;
-# the stand-in the tests above use; and on Windows what read_acl() finds on both folders after an
-# install (test_portable_zip_for_everyone), which is also what settles whether icacls keeps both
-# of the grants protect() names for Users on the Everyone folder in one call.
+# R15.4.3's words, and three things are held to it: what protect() asks of icacls for an app's
+# folder, and what the script with administrator rights sets on the Everyone folder (since #343:
+# test_the_everyone_folder_is_made_and_set_right_by_a_script_with_administrator_rights), on any
+# system; the stand-in the tests above use; and on Windows what read_acl() finds on both folders
+# after an install (test_portable_zip_for_everyone).
 ALL, BELOW, ITSELF = "this folder, subfolders and files", "subfolders and files only", "this folder only"
 
 
@@ -1779,32 +2001,33 @@ def _asked_of_icacls(grant: str) -> tuple:
             {(): ITSELF, ("OI", "CI"): ALL, ("OI", "CI", "IO"): BELOW}[tuple(flags)])
 
 
-@pytest.mark.parametrize("root", [True, False], ids=["the Everyone folder", "an app's folder"])
-def test_a_folder_for_everyone_is_given_the_grants_r15_4_3_names_and_no_other(monkeypatch, root):
+def test_an_apps_folder_for_everyone_is_given_the_grants_r15_4_3_names_and_no_other(monkeypatch):
     import subprocess
     said = _r15_4_3()
-    assert ("it turns off inherited permissions and grants: Administrators and SYSTEM full control; Users read, run, and create folders "
+    assert ("turns off inherited permissions and grants: Administrators and SYSTEM full control; Users read, run, and create folders "
             "(this folder only); CREATOR OWNER full control of subfolders.") in said
-    assert "Each app folder grants the installing user, Administrators and SYSTEM full control, and Users read and run." in said
-    ran, path = [], "C:\\Programs" if root else "C:\\Programs\\tool"
-    found = {**_as_protected(root), "rules": _as_protected(root)["rules"] + [rule(w.AUTH_USERS, 0x1301BF), rule(OTHER, FULL), rule(OTHER, RX, inh=0)]}
+    assert "It grants the installing user, Administrators and SYSTEM full control, and Users read and run." in said
+    ran, path = [], "C:\\Programs\\tool"
+    found = {**_as_protected(False), "rules": _as_protected(False)["rules"] + [rule(w.AUTH_USERS, 0x1301BF), rule(OTHER, FULL), rule(OTHER, RX, inh=0)]}
 
     def run_hidden(cmd, **kw):
         ran.append(cmd)
         return subprocess.CompletedProcess(cmd, 0, "", "")
     monkeypatch.setattr(w, "run_hidden", run_hidden)
     monkeypatch.setattr(w, "read_acl", lambda folder: (found, ME))
-    w.protect(path, ME, root)
+    w.protect(path, ME)
     (program, folder, inheritance, replace, *grants), remove = ran
     assert [program, folder, inheritance, replace] == ["icacls", path, "/inheritance:r", "/grant:r"]         # inherited permissions off
-    assert sorted(_asked_of_icacls(g) for g in grants) == _granted(root, ME) and len(grants) == (5 if root else 4)
+    assert sorted(_asked_of_icacls(g) for g in grants) == _granted(False, ME) and len(grants) == 4
     assert remove == ["icacls", path, "/remove", f"*{w.AUTH_USERS}", f"*{OTHER}"]         # whoever else had a rule of its own there
-    # the stand-in of the tests above is held to the same, and nobody else can change a folder that grants just this
-    assert _grants(_as_protected(root)) == _granted(root, ME) and w.acl_problem(_as_protected(root), ME, root) == ""
-    assert _grants(found) != _granted(root, ME)
-    as_windows_keeps_it = {**_as_protected(root), "rules": [{**r, "rights": {FULL: 0x10000000 if r["prop"] else FULL}.get(r["rights"], r["rights"] | 0x100000)}
-                                                            for r in _as_protected(root)["rules"]]}
-    assert _grants(as_windows_keeps_it) == _granted(root, ME)
-    for lost in range(len(_as_protected(root)["rules"])):       # and a folder that lost any one grant isn't taken for it
-        rules = [r for i, r in enumerate(_as_protected(root)["rules"]) if i != lost]
-        assert _grants({"rules": rules}) != _granted(root, ME)
+    for root in (True, False):
+        # the stand-in of the tests above is held to the same, and nobody else can change a folder that grants just this
+        assert _grants(_as_protected(root)) == _granted(root, ME) and w.acl_problem(_as_protected(root), ME, root) == ""
+        loose = {**_as_protected(root), "rules": _as_protected(root)["rules"] + [rule(w.AUTH_USERS, 0x1301BF)]}
+        assert _grants(loose) != _granted(root, ME)
+        as_windows_keeps_it = {**_as_protected(root), "rules": [{**r, "rights": {FULL: 0x10000000 if r["prop"] else FULL}.get(r["rights"], r["rights"] | 0x100000)}
+                                                                for r in _as_protected(root)["rules"]]}
+        assert _grants(as_windows_keeps_it) == _granted(root, ME)
+        for lost in range(len(_as_protected(root)["rules"])):   # and a folder that lost any one grant isn't taken for it
+            rules = [r for i, r in enumerate(_as_protected(root)["rules"]) if i != lost]
+            assert _grants({"rules": rules}) != _granted(root, ME)
