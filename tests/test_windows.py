@@ -1372,8 +1372,7 @@ def folders(everyone_road, monkeypatch):
     def protect(path, me, root):
         assert me == ME
         road["asked"].append(("set", path))
-        known(path)
-        road["acl"][path] = _as_protected(root)
+        road["acl"][path] = {**_as_protected(root), "owner": (known(path) or _as_made())["owner"]}
 
     monkeypatch.setattr(w, "read_acl", read_acl)
     monkeypatch.setattr(w, "protect", protect)
@@ -1569,7 +1568,8 @@ def test_a_loosened_app_folder_is_refused_and_never_set_right_and_the_everyone_f
     folders["acl"][programs] = _loosened(_as_protected(True), how)
     del folders["asked"][:]
     w.secure_folder(programs, root=True)
-    assert folders["asked"] == [("read", programs), ("set", programs), ("read", programs)] and folders["acl"][programs] == _as_protected(True)
+    assert folders["asked"] == [("read", programs), ("set", programs), ("read", programs)]
+    assert folders["acl"][programs] == {**_as_protected(True), "owner": loose["owner"]}
     with pytest.raises(PermissionError) as refused:
         w.secure_folder(tool, root=False, recorded=True)
     problem = "it inherits permissions that let other accounts change it" if "inherits" in how else f"another account ({w.AUTH_USERS}) can change it"
@@ -1611,3 +1611,123 @@ def test_an_update_stops_at_an_app_folder_that_was_loosened_and_uninstalling_rem
     rec = install.install(env, {**app, "installVersion": "2.0"}, a2, "zip", [a2], portable=p)
     assert rec["target"] == target and folders["acl"][target] == _as_protected(False) and not os.path.exists(theirs)
     assert "version.dll" not in " ".join(_tree(programs))
+
+
+# ---------------------------------------------------------------- which folder is used, set right or refused (R15.4.3; CR1, #373)
+# The gap: refusing a folder that is another account's is all R15.4.3 has against a folder planted
+# where everyone's apps go, and no test held it, nor the line that decides between setting a
+# folder right and refusing it, nor that a refusal reaches the install before anything is placed.
+# acl_problem() was tested as a function of what it is handed, and secure_folder() ran only on
+# Windows, on folders AppKata had made. The class is a decision whose every answer but "fine" had
+# no test: the table below is the whole decision, each answer with what was read and set for it,
+# and the test after it is each refusal through an install.
+OTHER = "S-1-5-21-9-9-9-1002"                # another account of this computer
+ALREADY_THERE = "it is already there, and no app AppKata installed is in it"
+ANOTHERS = "it belongs to another account"
+LOOSE = f"another account ({w.AUTH_USERS}) can change it"
+
+
+@pytest.mark.parametrize("root, found, owner, loose, outcome", [
+    # the Everyone folder: made when it isn't there; the user's or Administrators' is set right; anyone else's is refused
+    (True, "missing", ME, False, "set right"),
+    (True, "there", ME, False, "used"),
+    (True, "there", ME, True, "set right"),
+    (True, "there", w.ADMINS, False, "used"),
+    (True, "there", w.ADMINS, True, "set right"),
+    (True, "there", w.SYSTEM, False, "used"),
+    (True, "there", w.SYSTEM, True, LOOSE),
+    (True, "there", w.TRUSTED_INSTALLER, False, "used"),
+    (True, "there", w.TRUSTED_INSTALLER, True, LOOSE),
+    (True, "there", OTHER, False, ANOTHERS),
+    (True, "there", OTHER, True, ANOTHERS),
+    # an app's folder: made by its first install, and from then on used as it is found or refused
+    (False, "missing", ME, False, "set right"),
+    (False, "there", ME, False, ALREADY_THERE),
+    (False, "there", OTHER, True, ALREADY_THERE),
+    (False, "in a record, and missing", ME, False, "set right"),
+    (False, "in a record", ME, False, "used"),
+    (False, "in a record", w.ADMINS, False, "used"),
+    (False, "in a record", w.SYSTEM, False, "used"),
+    (False, "in a record", ME, True, f"{LOOSE}; {w.NOT_SET_RIGHT}"),
+    (False, "in a record", w.ADMINS, True, f"{LOOSE}; {w.NOT_SET_RIGHT}"),
+    (False, "in a record", w.SYSTEM, True, LOOSE),
+    (False, "in a record", OTHER, False, ANOTHERS),
+    (False, "in a record", OTHER, True, ANOTHERS),
+])
+def test_which_folder_for_everyone_is_used_which_is_set_right_and_which_is_refused(folders, tmp_path, root, found, owner, loose, outcome):
+    assert "A folder owned by another account is refused." in _r15_4_3()
+    programs = tmp_path / "Programs"
+    path = str(programs if root else programs / "tool")
+    if not root:
+        w.secure_folder(str(programs), root=True)
+    if not found.endswith("missing"):
+        os.mkdir(path)
+        acl = {**_as_protected(root), "owner": owner}
+        folders["acl"][path] = was = _loosened(acl, "another account may change it") if loose else acl
+    del folders["asked"][:]
+
+    def secure():
+        w.secure_folder(path, root=root, recorded=found.startswith("in a record"))
+    if outcome == "used":
+        secure()
+        assert folders["asked"] == [("read", path)] and folders["acl"][path] is was
+    elif outcome == "set right":
+        secure()
+        assert folders["asked"] == [("read", path), ("set", path), ("read", path)] and os.path.isdir(path)
+        assert folders["acl"][path] == {**_as_protected(root), "owner": owner} and w.acl_problem(folders["acl"][path], ME, root) == ""
+    else:
+        with pytest.raises(PermissionError) as refused:
+            secure()
+        assert str(refused.value) == f"{path} isn't safe for apps for everyone: {outcome}"         # the error names the folder
+        assert folders["asked"] == ([] if outcome == ALREADY_THERE else [("read", path)])          # and nothing set it
+        assert folders["acl"][path] is was and os.listdir(path) == []
+
+
+@pytest.mark.parametrize("refused", ["the Everyone folder is another account's", "Administrators' Everyone folder, loosened, that icacls can't set right",
+                                     "Administrators' Everyone folder, loosened, that is no different afterwards",
+                                     "the app's folder has become another account's"])
+def test_an_install_for_everyone_that_is_refused_at_a_folder_names_it_and_places_nothing(folders, env, server, tmp_path, monkeypatch, refused):
+    """R15.4.3: "a folder it refuses stops the install with an error naming the folder, and installs
+    nothing", through install.install: the error is the install's own, and afterwards the folders,
+    the all-users Start menu and the installs are as they were."""
+    from appkata_core import install
+    root, base = server
+    programs = tmp_path / "Programs"
+    p = install.Portable(folder_everyone=str(programs), scope="everyone", app_menu=True, command_dir="")
+    app = {**APP, "name": "Tool"}
+    a1 = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    a2 = Asset(_plain_zip(root, "2.0"), f"{base}/tool-2.0-win-x64.zip")
+    if refused.startswith("the app's folder"):
+        rec = install.install(env, {**app, "installVersion": "1.0"}, a1, "zip", [a1], portable=p)
+        folder = rec["target"]
+        folders["acl"][folder] = {**folders["acl"][folder], "owner": OTHER}
+        why, read = f"{folder} isn't safe for apps for everyone: {ANOTHERS}", [("read", str(programs)), ("read", folder)]
+    else:
+        programs.mkdir()
+        folder = str(programs)
+        if refused.startswith("Administrators'"):
+            folders["acl"][folder] = _loosened({**_as_protected(True), "owner": w.ADMINS}, "another account may change it")
+
+            def protect(path, me, root):
+                folders["asked"].append(("set", path))
+                if refused.endswith("icacls can't set right"):
+                    raise OSError(5, f"couldn't set the permissions of {path}: Access is denied.")
+            monkeypatch.setattr(w, "protect", protect)
+            why = f"{folder} isn't safe for apps for everyone: {LOOSE}"
+            read = [("read", folder), ("set", folder)] + [("read", folder)] * refused.endswith("afterwards")
+            if refused.endswith("icacls can't set right"):
+                why = f"[Errno 5] couldn't set the permissions of {folder}: Access is denied."
+        else:
+            folders["acl"][folder] = {**_as_protected(True), "owner": OTHER}
+            why, read = f"{folder} isn't safe for apps for everyone: {ANOTHERS}", [("read", folder)]
+    was = folders["acl"][folder]
+
+    def left():
+        return _tree(programs), os.path.exists(w.start_menu("everyone")) and _tree(w.start_menu("everyone")), \
+            [dict(r) for r in env.all("SELECT * FROM installs")], [n for _, _, names in os.walk(install.downloads_dir()) for n in names]
+    before, asked, started = left(), len(folders["asked"]), len(folders["started"])
+    with pytest.raises(install.InstallError) as error:
+        install.install(env, {**app, "installVersion": "2.0"}, a2, "zip", [a2], portable=p)
+    assert str(error.value) == why and folder in why
+    assert left() == before and folders["acl"][folder] is was
+    assert folders["asked"][asked:] == read and len(folders["started"]) == started
