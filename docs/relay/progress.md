@@ -209,3 +209,131 @@ At 01758fe the four touched test files pass whole (397), and the four document c
 
 Checked at `7acfd57`: the transcript ran on Fable 5.2 throughout; the guard names only `docs/relay/`; the four touched test files and the four document checks pass (423). Pushed; CI runs tier 1.
 The new fault is filed as #785 and joins batch 5. #412's remedy change (no `remote` column; `get_check` takes the link's remote) stands. Doubts 1–3 (the "set up for all users only" words and the card's place, the installed card without the refusal, #412's sentences in R16) stand as written and go under Needs your eye. Doubt 4's by-hand step joins the Mint desktop VM run at the unit's end. Doubt 5: batch 5's #662 takes the real-flatpak case for a remote other than Flathub where it fits. Every agent now has a scratch folder of its own (the brief says which).
+
+## Batch 3
+
+Done 2026-12-22 by one agent (Fable 5.2). No uncommitted work was found, so nothing was taken over.
+The coordinator's f30a3bc (the schedule) was on the branch before #411's commit.
+
+**Files touched:** `src/appkata_core/channels.py`, `docs/requirements/R16-package-channels.md`,
+`tests/test_channels.py`, `docs/relay/progress.md`. Nothing else: `sync.check_links` calls the two
+checks as before, and `appstream.py`'s YAML reader is used as it is.
+
+**Counts:** fixed 5, no defect 0, remedy changed 0, set aside 0, still left 0, new 1.
+Six commits for five findings: #418 has two (see Doubts 1).
+
+| Finding | Outcome | Commit | Test (`tests/test_channels.py`) | Shown failing |
+|---|---|---|---|---|
+| #411 | fixed, by the owner's decision | bb452e5 | `test_a_flatpaks_link_check_warns_only_of_another_forge_project_and_the_id_and_the_verified_flag_come_first` (12 cases), `test_a_flatpak_that_loses_what_came_before_its_manifest_is_judged_by_its_manifest_again`, `test_a_packages_link_check_warns_only_of_another_forge_project` (4) | f30a3bc exported with `git archive`, the new test file put over it: 15 failed, 235 passed. With this commit's R16 put over it too, 11: 8 of the 12 on the verdict (the four that passed are the four warnings that must stay), the one on losing verification, and 2 of the package's |
+| #418 | fixed, by the owner's decision | 047c484, 475b4f8 | `test_a_flatpaks_manifest_matches_only_by_a_source_of_the_apps_own_module` (26 cases at 475b4f8: 9 where the project is named elsewhere, 4 where it is the app's own, 13 with nothing to judge) | bb452e5 exported the same way, at 047c484's 20 cases: 20 failed, 250 passed; with R16 put over it, 16 on the verdict. For 475b4f8: fd55ae9 exported the same way, 9 failed, 304 passed, 7 of them "matches" for a Flatpak built from the fork |
+| #417 | fixed | 0547dbb | `test_a_new_builds_manifest_is_judged_from_nothing_of_the_build_before_it` (6), `test_a_flatpak_flathub_no_longer_has_is_not_verified_and_an_outage_keeps_the_flag` (6), `test_a_new_versions_packaging_is_judged_from_nothing_of_the_version_before_it` | 047c484 exported the same way: 13 failed, 270 passed. 6 on the code (four next builds, the 404, the package), 7 on R16.1.5's sentences alone |
+| #416 | fixed | e4d2ad0 | `test_a_flatpak_with_no_manifest_isnt_asked_about_again_until_its_next_build` (2), `test_a_manifest_that_couldnt_be_asked_for_is_asked_for_at_the_next_sync` (6), `test_a_package_with_no_metadata_file_isnt_asked_about_again_until_its_next_version` (4), `test_a_packages_metadata_that_couldnt_be_asked_for_is_asked_for_at_the_next_sync` (6) | 0547dbb exported the same way: 9 failed, 292 passed. The Flatpak with a commit and the four packages on the requests counted; the three outages where no commit is known on the manifest never asked for again; the Flatpak with no commit on `commit_seen` alone (that road already asked once) |
+| #179 | fixed (the requirement's text; the code was right) | fd55ae9 | `test_a_channel_that_failed_its_link_check_is_never_recommended_whoever_recommends_it` (5), `test_of_two_trusts_channel_lines_the_one_first_by_name_recommends_where_their_scores_are_the_same` | e4d2ad0 exported the same way: 6 failed, 301 passed, each on R16.3.2's text |
+
+At 475b4f8 `tests/test_channels.py` passes whole (313), and the four document checks (26).
+
+What the tests share, for later batches: `_manifest_of` (a YAML manifest from modules and sources),
+`_flathub` (the verified flag and a manifest for one app), and `_asks`, an `Http` for one sync whose
+routes can be an `OSError` and whose failing answers keep their headers (`fake_http`'s don't).
+
+**Needs your eye**
+
+- bb452e5 (#411): R16.1.4 has a new paragraph, "Only another project on a forge fails a check…".
+    A source on a host that is no forge (a tarball on a download host, a home page) no longer
+    warns; with only such sources the link is Unchecked.
+- bb452e5 (#411), my reading of "the ID and the verified flag come first": it takes **both**. A
+    Flatpak whose ID the project's metainfo names and which Flathub says is verified shows
+    "Matches the project" whatever its manifest builds from. The verified flag alone, or the ID
+    alone, takes no warning away (Doubts 2).
+- bb452e5 (#411), mine and in no finding: the app's own project is its address or anything under
+    it, in any case of letters. A release file or a tag's archive on a forge of the project's own,
+    and a project in a GitLab subgroup, were warnings and now match.
+- bb452e5 (#411), mine and in no finding: a package's check goes by the same rule. A spec whose
+    `URL` is a home page and whose `Source0` is on a download host was "its packaging points to
+    <the home page>" and is Unchecked.
+- 047c484 (#418): R16.1.4's table says "the sources of the app's own module (the last one)", and a
+    new paragraph says the manifest is read as YAML or JSON, what is no source of the app, and
+    that a manifest AppKata can't read, or whose last module is a file of its own, is Unchecked.
+- 475b4f8 (#418): YAML with a quoted scalar or a flow collection that runs over lines, a tag or an
+    anchor is "can't read": Unchecked, where 047c484 gave two of those a warning.
+- 0547dbb (#417): R16.1.5 says an app Flathub no longer has is not verified, and that a new
+    build's manifest, and a new version's packaging, are judged afresh. On a card that means the
+    "Built by Flathub from <tag>" line and the match can go at a new build.
+- 0547dbb (#417): a 404 from Flathub's verification status sets the flag to 0, as the record's
+    proof has it, so a link whose ID Flathub never had now shows the **Community** chip where it
+    showed none (Doubts 4).
+- e4d2ad0 (#416): R16.1.5 has a closing paragraph, "A file that isn't there is an answer too…".
+- fd55ae9 (#179): R16.3.2 reads "your own first, then Score, then name", and "comes last and is
+    never Recommended, whoever recommends it: a `Channel` line that names it recommends nothing,
+    and the order above decides. When it is the only card, no card is Recommended."
+
+**Needs a run**
+
+- CI's tier 1 on the push. Here only `tests/test_channels.py` and the four document checks ran.
+    `tests/test_docs_facts.py` (in #179's proof), `tests/test_requirements_trace.py`,
+    `tests/test_channel_ui.py`, `tests/test_backend.py` and `tests/test_forges.py` (which stands in
+    for `check_package`) are among what did not.
+- The manifest reader against real Flathub manifests: every manifest it has read is one a test
+    wrote. From this worktree's root, eight requests to `raw.githubusercontent.com`:
+    ```
+    /home/dev/kata/AppKata/.venv/bin/python -B -c "
+    import sys; sys.path.insert(0, 'src')
+    from appkata_core import channels
+    from appkata_core.http import Http
+    for a in ('org.gnome.gedit', 'org.localsend.localsend_app', 'org.keepassxc.KeePassXC', 'org.kde.kate',
+              'com.github.tchx84.Flatseal', 'org.gimp.GIMP', 'org.inkscape.Inkscape', 'io.mpv.Mpv'):
+        try:
+            text = channels._manifest(Http(), a)
+            print(a, len(text), channels._read_manifest(text) is not None, channels.parse_manifest(text))
+        except Exception as e:
+            print(a, type(e).__name__, e)
+    "
+    ```
+    Each line should say `True` and name the app's own source. `False` is a manifest the reader
+    refuses (Doubts 3), and an empty list with `True` one whose last module has no address.
+- Not needed: `scripts/test-channels.sh`, a VM. No flatpak or package command changed.
+
+**Guard:** nothing but the files of `docs/relay/`.
+
+**New**
+
+- `src/appkata_core/channels.py:495` (`check_package`): a package matched by AppStream keeps
+    "Matches the project" after the distribution's AppStream data stops naming the project. Case:
+    a sync where `catalog.by_package(name)` no longer has the project's URL and the package's
+    version is the one seen: `version_seen == version` returns the kept check, `matches` with
+    the detail "AppStream", until the version changes. #417's class, for the one answer that
+    isn't the metadata's. Read only, not run.
+
+**Doubts**
+
+1. #418 has two commits. Reading 047c484's YAML reader again after #179, I found manifests it
+    read differently from YAML, seven of them to "Matches the project" for a Flatpak built from a
+    fork (475b4f8's message lists the seven, and says "six": its count is wrong). With no amending allowed, the correction is a commit of
+    its own. The reader now refuses what it knows it can't read, but it is no YAML parser, and I
+    can't show there is no seventh. Two things I know it doesn't settle: a key written twice
+    (the reader takes the last; whether flatpak-builder does was not checked), and a real,
+    unused source in the app's own module, which matches by the requirement's own wording, as
+    the finding says.
+2. #411's "the ID and the verified flag come first" could also be read as either one being
+    enough. I took both, for two cases: a Trust that links a verified Flatpak of another project
+    (the flag alone would take R16.1.4's own example warning away), and an unverified build
+    published under the project's ID. One case goes the other way under any reading: a fork that
+    keeps upstream's metainfo ID, added as a Source, now shows upstream's verified Flatpak as
+    "Matches the project" where it warned "its build comes from <upstream>".
+3. The reader refuses some YAML that is valid: a quoted scalar or a flow collection over several
+    lines, a tag, an anchor. Such a Flatpak is Unchecked, where the pattern before #418 would
+    have matched it. How many of Flathub's manifests that is, only the run above says.
+4. #417's 404 → "not verified" is 0, not "unknown". A mistyped ID, or one on Flathub's API
+    under another name, gets "· community" in App Detail and the Community chip. `None` would
+    show no chip and rank the same; the record's proof says 0.
+5. The match that is the ID's is kept in the manifest's place (`state`, with the detail "same ID
+    as the project's metainfo"), since a column for the manifest's own answer would be a new
+    schema version. So when the verified flag goes, or the metainfo's ID changes, the manifest is
+    read again though the build is the same: one request more, at that sync only. If that read
+    meets an outage, the link shows the ID's match for that one sync.
+6. Where the remote gives no commit, `commit_seen` is now the word "unknown" once the manifest
+    was read (#416's commit says why). Nothing but `check_flatpak` reads the column.
+7. `_debian_metadata` still builds only a `main` path, as the finding notes: a package in
+    `contrib` or `non-free` gets a 404, is Unchecked, and is now asked about once a version.
+8. Each new test's cases that only R16's text fails are counted apart in the table; the rest
+    fail on the code.
