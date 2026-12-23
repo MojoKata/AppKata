@@ -752,3 +752,7 @@ installed anywhere. At `6d236e4`: `tests/test_core.py`, `tests/test_backend.py` 
    no dialog to ask, as before.
 10. **The mutation baseline** of `assets.py`, `catalog.py` and `backend.py` is older than these
     changes, as batch 1's doubt 11.
+
+### The coordinator, after batch 4
+
+Checked at `73f173a`: the transcript ran on Fable 5.2 throughout; `tests/test_backend.py`, `tests/test_dialog_contract.py` and the four document checks pass in batch 1's venv (199), with `tests/test_core.py` passed by the batch. The guard's two shared files (`src/appkata/qml/InstallDialog.qml`, `tests/test_dialog_contract.py`) join U11's files on U06's branch. New 1 is filed as #797 (U19, Windows installers); new 2 as #798 with `refine`, the owner's choice whether a filter overrides the CPU and platform rule, kept for the walk thru; this branch keeps the rule as it is. Doubts 1–7 go under Needs your eye where they change what the user sees or a requirement says; doubt 5's figure is put right in the description. The relay is done.
