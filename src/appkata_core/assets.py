@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -134,6 +135,19 @@ def order_key(kind: str, name: str) -> str:
     return "exe-portable" if kind == "exe" and exe_hint(name) == "portable" else kind
 
 
+# What installing a native package runs (install.install): the command that reads the package's
+# name from the file, and the package manager that installs it.
+PACKAGE_TOOLS = {"deb": ("dpkg-deb", "apt-get"), "rpm": ("rpm", "dnf")}
+
+
+def tools_missing(kind: str) -> list[str]:
+    """The commands installing a file of this kind needs that this computer doesn't have; none for
+    a kind that needs none. A computer has its own family's. Another family's package is one it
+    can install only where both of that family's are there too, which is what a download filter
+    may choose such a file by (:func:`choose`) and what the install asks before it downloads one."""
+    return [tool for tool in PACKAGE_TOOLS.get(kind, ()) if not shutil.which(tool)]
+
+
 # Which install methods are portable (R4.2.1). "exe" depends on the file.
 PORTABLE = {"appimage", "tarball", "dmg", "zip"}
 SYSTEM = {"deb", "rpm", "flatpak", "pkg", "msi", "msix"}
@@ -206,8 +220,13 @@ def choose(assets: list[Asset], os_name: str, arch: str, family: str = "", overr
         if not assets:
             return Choice(None, "", "the download filter matches nothing")
     order = preference(os_name, family)
-    if override:     # the user picked the file: any format this OS can install will do
-        order = order + [k for k in preference(os_name, "debian") + preference(os_name, "fedora") if k not in order]
+    if override:
+        # The user picked the file: any format this computer can install will do. A native package
+        # of another family is one only where that family's tools are (:func:`tools_missing`). On
+        # a Debian-family computer the filter `\.rpm$` chose the .rpm whether or not they were: it
+        # was downloaded, and the install ended in a FileNotFoundError for `rpm` (CR1 #333).
+        order = order + [k for k in preference(os_name, "debian") + preference(os_name, "fedora")
+                         if k not in order and not tools_missing(k)]
     cands = _scored(assets, os_name, arch, order)
     if prefer and cands:
         want = [c for c in cands if c[3] == prefer or category(c[3], exe_type(c[2].name)) == prefer]

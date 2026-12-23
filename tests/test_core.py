@@ -75,11 +75,21 @@ def test_choose_linux_appimage_first():
     assert c.asset.name == "LocalSend-1.17.0-linux-arm-64.AppImage" or "arm" in c.asset.name.lower()
 
 
-def test_choose_native_and_filters():
+@pytest.fixture
+def tools(monkeypatch):
+    """The commands this computer has, as the test says: a filter chooses another family's package
+    only where that family's tools are (CR1 #333), and the computer the tests run on has its own."""
+    def have(*names):
+        monkeypatch.setattr(assets.shutil, "which", lambda tool, *a, **k: f"/usr/bin/{tool}" if tool in names else None)
+    return have
+
+
+def test_choose_native_and_filters(tools):
     rel = A("app_2.0_amd64.deb", "app-2.0.x86_64.rpm", "app-2.0-src.tar.gz", "app-2.0.tar.gz.asc")
     assert assets.choose(rel, "linux", "x86_64", "fedora").asset.name == "app-2.0.x86_64.rpm"
     assert assets.choose(rel, "linux", "x86_64", "debian").asset.name == "app_2.0_amd64.deb"
     assert assets.choose(rel, "linux", "x86_64", "").asset is None          # no native format, source tarball skipped
+    tools("rpm", "dnf")
     assert assets.choose(rel, "linux", "x86_64", "", override=r"\.rpm$").asset.name == "app-2.0.x86_64.rpm"
     win = A("Setup-1.0-x64.exe", "app-1.0-win32.zip", "app-1.0-x64.msi")
     assert assets.choose(win, "windows", "x86_64").asset.name == "app-1.0-x64.msi"
@@ -265,6 +275,43 @@ def test_r4_2_says_which_files_are_side_files():
         assert side in ticked and assets.SKIP.search(side)
     for name in ("sourcegit", "Debugtron", "symbols-viewer"):
         assert name in ticked and not assets.SKIP.search(name + "-1.0-x86_64.AppImage")
+
+
+# ---------------------------------------------------------------- a filter and another family's package (R4.2, R2.6.4; CR1 #333)
+# How it slipped past: the one test of a filter that picks a native package of another family asked
+# that it be chosen, on a computer of no family, and no test installed what such a choice gives. So
+# none saw that the choice never asked whether the computer can install the file.
+@pytest.mark.parametrize("family,native,other,needs", [("debian", "deb", "rpm", ("rpm", "dnf")), ("fedora", "rpm", "deb", ("dpkg-deb", "apt-get")),
+                                                       ("", "", "rpm", ("rpm", "dnf")), ("", "", "deb", ("dpkg-deb", "apt-get"))])
+def test_a_filter_chooses_another_familys_package_only_where_its_tools_are(tools, family, native, other, needs):
+    files = {"deb": "a_1.0_amd64.deb", "rpm": "a-1.0-1.x86_64.rpm"}
+    rel, picks = A(*files.values()), rf"\.{other}$"
+    its_own = ("rpm", "dnf") if other == "deb" else ("dpkg-deb", "apt-get")
+    for have in ((), needs[:1], needs[1:], its_own):        # none of the tools, one of the two, or only the computer's own
+        tools(*have)
+        for given in (rel, A(files[other])):
+            got = assets.choose(given, "linux", "x86_64", family, override=picks)
+            assert (got.asset, got.kind, got.reason) == (None, "", "no download for Linux x86_64"), have
+    tools(*needs)
+    got = assets.choose(rel, "linux", "x86_64", family, override=picks)
+    assert (got.asset.name, got.kind) == (files[other], other)
+    # with no filter the other family's package is never the download, whatever is installed
+    tools("rpm", "dnf", "dpkg-deb", "apt-get")
+    assert assets.choose(A(files[other]), "linux", "x86_64", family).asset is None
+    # and the computer's own needs no look: it is chosen with a filter and without one
+    if native:
+        tools()
+        assert assets.choose(rel, "linux", "x86_64", family).asset.name == files[native]
+        assert assets.choose(rel, "linux", "x86_64", family, override=rf"\.{native}$").asset.name == files[native]
+
+
+def test_a_native_package_needs_its_reader_and_its_package_manager(tools):
+    tools()
+    assert assets.tools_missing("deb") == ["dpkg-deb", "apt-get"] and assets.tools_missing("rpm") == ["rpm", "dnf"]
+    tools("rpm", "apt-get")
+    assert assets.tools_missing("deb") == ["dpkg-deb"] and assets.tools_missing("rpm") == ["dnf"]
+    for kind in ("appimage", "tarball", "flatpak", "zip", "exe", "msi", ""):         # what a release's other files need is theirs to ask
+        assert assets.tools_missing(kind) == []
 
 
 # ---------------------------------------------------------------- download filters run on RE2 (R2.6.4, R10.3.1; CR1 #249)
@@ -754,7 +801,7 @@ def test_the_download_filter_has_one_name_wherever_it_is_read():
     assert assets.choose(A("Tool-1.0-x86_64.AppImage"), "linux", "x86_64", override="nomatch").reason == "the download filter matches nothing"
 
 
-def test_r4_2s_first_step_is_the_filters_the_choice_takes_in_their_order():
+def test_r4_2s_first_step_is_the_filters_the_choice_takes_in_their_order(tools):
     """R4.2's order for choosing a file gave the Source's own filter alone (CR1.11-30). A Trust's
     recommended filter, which the choice takes next, was in R10.3.1 only, and nothing gave its place
     before the manifest and the matching of file names."""
@@ -764,6 +811,7 @@ def test_r4_2s_first_step_is_the_filters_the_choice_takes_in_their_order():
     first = order[order.index(" 1. "):order.index(" 2. Otherwise")]
     assert first.index("(R2.6.4)") < first.index("(R10.3.1)") and first.endswith("unless it matches no file here.")
     rel = A("Tool-1.0-x86_64.AppImage", "Tool-1.0-x86_64.tar.gz", "Tool-1.0-x86_64.deb")
+    tools("dpkg-deb", "apt-get")                # a computer of no family that a .deb can be installed on
 
     def chosen(yours, recommended):
         ss = {"asset_filters": {"linux-x86_64": yours}} if yours else {}

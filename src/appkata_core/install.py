@@ -28,7 +28,7 @@ import threading
 
 from . import applog, appkind, flatpak, pkgbackend, sandbox
 from .pkgbackend import NeedsConfirmation, PackageError, Refused
-from .assets import checksums_for
+from .assets import checksums_for, shown, tools_missing
 from .db import DB, now
 from .forges import Asset
 from .http import UA
@@ -1485,6 +1485,13 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
     portable = portable or Portable()
     if app.get("foreign"):
         raise InstallError("installed outside AppKata; uninstall that copy first")   # R4.5.3
+    if kind in ("deb", "rpm") and tools_missing(kind):
+        # Asked before the download. The file can be another family's package, chosen by a download
+        # filter or kept as the install's kind from a computer that had the tools: `rpm` or
+        # `dpkg-deb` was run without a look, and the user got Python's FileNotFoundError in a toast,
+        # after the download (CR1 #333).
+        raise InstallError(f"a .{kind} package can't be installed on this computer: it has no "
+                           f"{' and no '.join(tools_missing(kind))}; nothing was installed")
     # The file's name on this computer (R4.8.2): the release's own, as one file name, for the
     # download, the place it is installed to and what is deleted when it fails. `asset.name`, the
     # release's, is what the record keeps: it is what the release's checksums and the next sync name.
@@ -1639,10 +1646,16 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             # Through the package manager's command line, dry run first (R16.3.5), and never
             # PackageKit: the command that runs as root installs its own copy of this file, and
             # only when the copy is the file whose SHA-256 was just taken (R4.4, R16.8.5).
-            if kind == "deb":
-                pkg = subprocess.run(["dpkg-deb", "-f", file, "Package"], capture_output=True, text=True).stdout.strip()
-            else:
-                pkg = subprocess.run(["rpm", "-qp", "--qf", "%{NAME}", file], capture_output=True, text=True).stdout.strip()
+            read = ["dpkg-deb", "-f", file, "Package"] if kind == "deb" else ["rpm", "-qp", "--qf", "%{NAME}", file]
+            named = subprocess.run(read, capture_output=True, text=True)
+            pkg = named.stdout.strip()
+            if named.returncode or not pkg:
+                # A file that isn't a package, or one the tool can't read: the name was taken as
+                # "", the package manager was run on the file all the same, and the record kept no
+                # package, so Uninstall removed nothing and dropped the record (CR1 #333).
+                why = shown((named.stderr.strip().splitlines() or [""])[-1], 200)
+                raise InstallError(f"{read[0]} couldn't read the package's name from {name}"
+                                   f"{': ' + why if why else ''}; nothing was installed")
             be = pkgbackend.Cli("apt" if kind == "deb" else "dnf")
             try:
                 be.install_file(file, got, app.get("confirmed", False), progress, cancel, app.get("onWait"), package=pkg)
