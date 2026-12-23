@@ -939,7 +939,8 @@
     451,
     758,
     805,
-    806
+    806,
+    834
    ],
    "files": [
     "DEVELOP.md",
@@ -959,7 +960,8 @@
     "tests/test_channels.py",
     "tests/test_install_review.py",
     "tests/test_platform_matrix.py",
-    "tests/test_core.py"
+    "tests/test_core.py",
+    "tests/skips/windows.txt"
    ]
   },
   {
@@ -13152,6 +13154,17 @@
    "size": "small",
    "proof": "tests/test_windows.py: a stand-in NtOpenFile giving a success status above 0 has its handle closed and the folder allowed.",
    "note": "Filed from the one read of #815's last round, under the owner's stopping rule."
+  },
+  {
+   "finding": 834,
+   "readiness": "ready",
+   "files": [
+    "tests/test_channels.py",
+    "tests/skips/windows.txt"
+   ],
+   "size": "small",
+   "proof": "tests/test_channels.py: the verdict test runs on the Windows VM (test-windows-vm.sh --tests), and APPKATA_NO_PACKAGEKIT is unset after it.",
+   "note": "Filed from the one read of #815's Windows round, under the owner's stopping rule."
   }
  ],
  "shared_files": [
