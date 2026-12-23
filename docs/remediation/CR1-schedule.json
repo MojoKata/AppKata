@@ -595,7 +595,19 @@
     "docs/requirements/R11-settings.md",
     "src/appkata_core/forges.py",
     "tests/test_forges.py",
-    "src/appkata/qml/ConfirmDialog.qml"
+    "src/appkata/qml/ConfirmDialog.qml",
+    "tests/durations/channels.json",
+    "tests/durations/docs.json",
+    "tests/durations/install.json",
+    "tests/durations/qml.json",
+    "tests/durations/sandbox.json",
+    "tests/durations/scripts.json",
+    "tests/durations/sources.json",
+    "tests/durations/store.json",
+    "tests/durations/tooling.json",
+    "tests/durations/trust.json",
+    "tests/durations/ui-backend.json",
+    "tests/durations/windows.json"
    ]
   },
   {
