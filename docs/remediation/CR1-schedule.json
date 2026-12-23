@@ -270,7 +270,8 @@
     667,
     737,
     738,
-    782
+    782,
+    785
    ],
    "files": [
     "docs/requirements/R16-package-channels.md",
@@ -295,7 +296,8 @@
     "tests/test_dialog_contract.py",
     "tests/test_install_review.py",
     "tests/test_backend.py"
-   ]
+   ],
+   "oversize": "21 findings, one over unit_size: 19 from the review, and two its own batches found in its own files (#782 in flatpak.py and sync.py, #785 in backend.py's first install), which are cheapest fixed while the unit is in them."
   },
   {
    "id": "U07",
@@ -509,7 +511,10 @@
     "tests/test_install_review.py",
     "tests/test_pinned_inputs.py",
     "tests/test_pins_newest.py",
-    "tests/test_third_party_notices.py"
+    "tests/test_third_party_notices.py",
+    "packaging/licenses/re2.txt",
+    "scripts/demo_data.py",
+    "src/appkata_core/__init__.py"
    ],
    "depends_on": [
     "U01"
@@ -954,7 +959,8 @@
     601,
     614,
     724,
-    726
+    726,
+    786
    ],
    "files": [
     ".coworker/deps.json",
@@ -990,7 +996,12 @@
     "tests/test_sandbox_run.py",
     "tests/test_skip_lists.py",
     "tests/test_imports_on_windows.py",
-    "tests/test_own_home.py"
+    "tests/test_own_home.py",
+    "scripts/tour-data.sh",
+    "scripts/test-windows-vm.sh",
+    "scripts/test-channels.sh",
+    "scripts/test-sandbox.sh",
+    "src/appkata_core/assets.py"
    ]
   },
   {
@@ -12362,6 +12373,41 @@
    "size": "small",
    "proof": "tests/test_channels.py: the same app in both installations, the record adopted from the system's; Sync reads the system copy.",
    "note": "Filed by U06's relay batch 1 (#779); in U06's own files, so U06 takes it, in batch 4 beside #270 and #738, which change the same loop."
+  },
+  {
+   "finding": 785,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py",
+    "tests/test_channel_ui.py"
+   ],
+   "related": [
+    430,
+    415
+   ],
+   "size": "small",
+   "proof": "tests/test_backend.py: a saved channel choice, the first install ended each way (failed, cancelled, Add Flathub? dismissed, uninstalled), then Install goes through the channel.",
+   "note": "Filed by U06's relay batch 2 (#779); in U06's own files, so U06 takes it, in batch 5."
+  },
+  {
+   "finding": 786,
+   "readiness": "ready",
+   "files": [
+    "scripts/tour-data.sh",
+    "scripts/test-layout.sh",
+    "scripts/test-windows-vm.sh",
+    "scripts/test-channels.sh",
+    "scripts/test-sandbox.sh",
+    "scripts/demo_data.py",
+    "src/appkata_core/assets.py"
+   ],
+   "depends_on": [
+    249
+   ],
+   "size": "medium",
+   "proof": "CI's tour, channels and launcher jobs pass with `import re2` at the top of assets.py and demo_data.py's restart removed; the Windows VM run.",
+   "note": "Filed by U11's relay batch 1 (#781). After U11 (#249): its fix is what moves the import back to the top."
   },
   {
    "finding": 784,

@@ -8,7 +8,7 @@ then `docs/relay/progress.md`, then your batch file. Nothing else from earlier a
 AppKata is the owner's own project, and CR1 is its own code review. The review's findings are GitHub
 issues, and the owner approved a schedule of work units, one pull request each
 (`docs/remediation/CR1-schedule.json`). This relay is the unit **U06, "Flatpak channels and the link checks"**:
-20 findings (19, and one batch 1 found), fixed in five batches by one agent at a time on the branch `cr1-u06-flatpak-channels`. You fix your batch's findings in the owner's own code and prove
+21 findings (19, and two its batches found), fixed in five batches by one agent at a time on the branch `cr1-u06-flatpak-channels`. You fix your batch's findings in the owner's own code and prove
 each fix. You push nothing and write nothing on GitHub.
 
 | Batch | Findings | What |
@@ -17,7 +17,7 @@ each fix. You push nothing and write nothing on GitHub.
 | 2 | #430, #167, #412 | a Flatpak from a remote other than Flathub: setting it up, and what is shown of it |
 | 3 | #411, #418, #417, #416, #179 | the link checks: what they match, what they keep, and what Recommended takes from them |
 | 4 | #270, #622, #738, #782 | what Sync does with Flatpak and package records |
-| 5 | #324, #662, #556, #423, #737 | Flatpak bundles from a release, the channels end-to-end test, the demo switch, a review's text |
+| 5 | #324, #662, #556, #423, #737, #785 | Flatpak bundles from a release, the channels end-to-end test, the demo switch, a review's text |
 
 Your batch is one file, `docs/relay/batch-N.txt`. Its first lines say where its items came from. The
 code at the head of `cr1-u06-flatpak-channels` is the code you work on: earlier batches' commits are
@@ -85,6 +85,9 @@ would land in another unit's branch.
     another file of `docs/relay/`.
 - The repository is public: no private project, account or domain name in code, comments or commit
     messages.
+- **Your own scratch folder:** `/tmp/claude-1000/s/813355550206/scratchpad/u06-batch-N/` (N your batch),
+    and nothing else under the scratchpad: other units' agents work in it at the same time. Remove it
+    when you finish.
 - Scratch files stay out of the repository. Use `python3 -B` for anything that imports from
     `agents/skills`, so no cache folder is left there.
 

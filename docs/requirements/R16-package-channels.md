@@ -41,7 +41,7 @@ R16.1.4. **Checking a link.** AppKata checks every link it uses against what it 
 
 | Channel | Checked against |
 |---|---|
-| Flatpak (Flathub) | The ID in the project's own metainfo; Flathub's **verified** flag (the project proved it owns the ID); the build manifest in `github.com/flathub/<id>`, whose sources should include the app's git URL |
+| Flatpak (Flathub) | The ID in the project's own metainfo; Flathub's **verified** flag (the project proved it owns the ID); the build manifest in `github.com/flathub/<id>`, where the sources of the app's own module (the last one) should include the app's git URL |
 | Debian package | The AppStream URLs; `Repository` in the package's `debian/upstream/metadata` |
 | Fedora package | The AppStream URLs; `URL` and `Source0` in the package's spec on `src.fedoraproject.org` |
 
@@ -50,6 +50,23 @@ to check against), or, in the warning colour, "<Trust> links org.example.App, bu
 from github.com/someone/fork". A channel that fails its check is never **Recommended**; it can
 still be installed.
 
+Only another project on a forge fails a check: the sources of the app's own module, or the
+packaging's addresses, name a project on a forge (a public one such as github.com, gitlab.com or
+codeberg.org, or the app's own host), and none of them is the app's own project or a file under
+it. An address that names no forge project, such as a release tarball on a download host or a home
+page, counts for nothing: a channel with only such addresses is **Unchecked**. For a Flatpak, the
+ID and the verified flag come first: one whose ID is the one in the project's own metainfo, and
+which Flathub says is verified, **Matches the project** whatever its manifest's sources name. The
+ID alone makes an Unchecked Flatpak match and takes no warning away, and neither does the verified
+flag alone.
+
+The manifest is read as YAML or JSON, not searched as text. Only the sources of its last module
+are the app's: flatpak-builder builds that module last, on top of the others. What another module
+builds from (a dependency), what a comment says and where an update checker looks
+(`x-checker-data`) are not sources of the app, and the app's git URL there is no match. A manifest
+AppKata can't read, or whose last module is kept in a file of its own, leaves the link
+**Unchecked**.
+
 The Flatpak checks are Flathub's own, so they are made only for a link on Flathub. A Flatpak link
 on any other remote (R16.1.2) has nothing to check against: it is **Unchecked**, AppKata asks
 Flathub nothing about it, and what Flathub says of the same app ID is never shown for it.
@@ -57,12 +74,21 @@ Flathub nothing about it, and what Flathub says of the same app ID is never show
 R16.1.5. **When the checks run.** Each check runs when its answer can change:
 
 - **Flathub's verified flag:** every sync (R9.2), as a conditional request (`If-None-Match`), so an
-  unchanged answer costs almost nothing. Losing verification shows at the next sync.
+  unchanged answer costs almost nothing. Losing verification shows at the next sync, and an app
+  Flathub no longer has is not verified.
 - **The build manifest:** only when the Flatpak's newest commit on the remote changes, that is,
   when Flathub publishes a new build; between builds the manifest that made it can't change. It is
   read as a raw file (`raw.githubusercontent.com`), not through GitHub's API, so it doesn't use up
-  the API's rate limit (R2.4.1).
-- **Distribution packaging metadata:** when the package's version in the repositories changes.
+  the API's rate limit (R2.4.1). A new build's manifest is judged afresh: the match, the warning
+  and the "Built by Flathub from <tag>" of the build before it go unless the new manifest says
+  the same.
+- **Distribution packaging metadata:** when the package's version in the repositories changes,
+  and judged afresh like a new build's manifest.
+
+A file that isn't there is an answer too: a Flatpak with no manifest in `github.com/flathub/<id>`,
+or a package with no such metadata, is **Unchecked**, and the file isn't asked for again until the
+commit or the version changes. Only a host that couldn't be reached, or that said to come back
+later (R9.2.1), is asked again at the next sync.
 
 R16.2. **Finding apps.**
 
@@ -117,9 +143,11 @@ the release files (R4.2.1), then each linked channel. A channel card shows:
   automatically", and the result of the link check (R16.1.4).
 
 R16.3.2. **Which card is Recommended.** A Trust's `Channel` line (R10.3.1; your own first, then
-Score), "Recommended by <Trust>". Otherwise, in this order: a verified Flatpak, the release files
-in the order of R4.2, a community Flatpak or one on a remote other than Flathub, the distribution's
-package. A channel that failed its link check (R16.1.4) comes last.
+Score, then name), "Recommended by <Trust>". Otherwise, in this order: a verified Flatpak, the
+release files in the order of R4.2, a community Flatpak or one on a remote other than Flathub, the
+distribution's package. A channel that failed its link check (R16.1.4) comes last and is never
+Recommended, whoever recommends it: a `Channel` line that names it recommends nothing, and the
+order above decides. When it is the only card, no card is Recommended.
 
 R16.3.3. **When the dialog asks.** As in R4.9.1, when there is more than one card. The answer (the
 channel, or the kind of file) is saved with the app (R4.9.3) and used for updates. Apps with only a
