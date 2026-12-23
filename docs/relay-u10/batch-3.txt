@@ -1,0 +1,7 @@
+# Batch 3 of the relay for CR1's unit U10
+# From docs/remediation/CR1-schedule.json at upstream/master 0711b0d, the unit U10: who owns the Everyone folder and what is above it: the second account, the folders above, and links above the download.
+# One line a finding, in the order to take them: its issue, its size in the schedule, its title.
+
+#343  medium  CR1.4-10 A second account can never install for Everyone, because the C:\Programs folder is owned by the first account and refused.
+#340  medium  CR1.4-7 The folders above the Everyone folder and an app's folder are never checked, so a custom Everyone folder can be unprotected.
+#768  medium  CR1.4-54 The administrators' side of an install for everyone follows links in the folders above the download

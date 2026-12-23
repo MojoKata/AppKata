@@ -1,0 +1,8 @@
+# Batch 2 of the relay for CR1's unit U10
+# From docs/remediation/CR1-schedule.json at upstream/master 0711b0d, the unit U10: checking and repairing the protected folders through a junction: the High finding, the repair that leaves what is inside, and the tests R15.4.3 lacks.
+# One line a finding, in the order to take them: its issue, its size in the schedule, its title.
+
+#338  medium  CR1.4-5 The Everyone folder and app folders are checked and repaired through a junction, so another account can point them elsewhere.
+#339  medium  CR1.4-6 Repairing a loosened app folder resets only the folder itself, so what another account put inside stays and it's reported safe.
+#373  small  CR1.4-40 No test covers refusing a folder owned by another account, the only guard R15.4.3 has against a planted folder.
+#367  medium  CR1.4-34 The VM test of the protected folders checks only that no one else can write, never that the grants R15.4.3 requires are there.
