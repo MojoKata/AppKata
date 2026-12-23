@@ -246,7 +246,8 @@ AppKata looks for `gpg` on the PATH, then in Git for Windows' `usr\bin` (found f
 R15.16. **Files and processes.**
 
 - App folder and file names avoid the names Windows reserves (`CON`, `PRN`, `AUX`, `NUL`,
-  `COM1`–`COM9`, `LPT1`–`LPT9`, with any extension), and trailing dots and spaces, by adding `_`.
+  `CONIN$`, `CONOUT$`, `COM1`–`COM9`, `LPT1`–`LPT9`, and `COM` and `LPT` with `¹`, `²` or `³`;
+  each with any extension, and with spaces before it), and trailing dots and spaces, by adding `_`.
 - Names are compared without case, so two apps can't get the same folder.
 - Paths longer than 260 characters use the `\\?\` prefix, so deep archives and Trust clones work
   without Windows' long-path setting.

@@ -57,7 +57,10 @@ def start_menu(scope: str) -> str:
 
 
 # ---------------------------------------------------------------- names and paths (R15.16)
-RESERVED = re.compile(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$", re.I)
+# A device's name, as Windows reads one in a file's name: the part before the first dot, less the
+# spaces that end it ("con .txt" is the console as "con.txt" is), and the words are these, COM and
+# LPT with a superscript digit among them (CR1, #365).
+RESERVED = re.compile(r"^(con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³]) *(\..*)?$", re.I | re.S)
 
 
 def safe_name(name: str) -> str:

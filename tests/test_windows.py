@@ -19,6 +19,30 @@ def test_safe_names():
     assert w.safe_name('a<b>:c"d|e?f*') == "a_b_c_d_e_f_"
 
 
+# How it slipped past (CR1, #365): the test above asks for the forms the rule was written from, a
+# reserved word alone or straight before a dot. Windows' own rule is wider: the part before the
+# first dot, less the spaces that end it, and the words include the console's two other names and
+# COM and LPT with a superscript digit. The class is a rule of Windows' restated from memory, so
+# this one is held to another statement of it, Python's own (ntpath.isreserved).
+def test_safe_names_follow_windows_own_rule_for_a_devices_name():
+    import ntpath
+    import reqdocs
+    said = reqdocs.item("R15.16")
+    for word in ("`CON`", "`PRN`", "`AUX`", "`NUL`", "`CONIN$`", "`CONOUT$`", "`COM1`–`COM9`", "`LPT1`–`LPT9`", "`¹`, `²` or `³`"):
+        assert word in said, word
+    for name, safe in [("con .txt", "_con .txt"), ("NUL  .tar.gz", "_NUL  .tar.gz"), ("aux ", "_aux_"), ("CONIN$", "_CONIN$"),
+                       ("conout$.log", "_conout$.log"), ("COM¹", "_COM¹"), ("lpt².txt", "_lpt².txt"), ("Com³ .x", "_Com³ .x"), ("prn . ", "_prn_")]:
+        assert w.safe_name(name) == safe and w.RESERVED.match(name) and not w.RESERVED.match(safe), name
+    for name in ("console", "con1", "com0", "com10", "lpt", "con-.txt", "a con.txt", "con x.txt", "CONIN", "CONIN$$", "COM⁴", "nul_.txt", ".con", "x.con"):
+        assert w.safe_name(name) == name and not w.RESERVED.match(name), name
+    words = ["con", "PRN", "Aux", "nul", "CONIN$", "conout$", "com", "LPT"] + [f"{port}{n}" for port in ("COM", "lpt") for n in "0123456789¹²³⁴"]
+    names = [word + end for word in words for end in ("", ".txt", " ", "  ", " .txt", "  .a.b", ".", " .", "x", "-", " x.txt", "$", "..lnk")]
+    assert len(names) == 468 and sum(w.safe_name(n) != n for n in names) > 200
+    for name in names:
+        assert (w.safe_name(name) == name) is (not ntpath.isreserved(name)), name      # only what Windows reserves is renamed
+        assert not ntpath.isreserved(w.safe_name(name)), name                          # and what it is renamed to is no device
+
+
 def test_installer_arguments_by_scope():
     prog, args, elev = w.installer_command("msi", "", r"C:\d\x.msi", "me", r"C:\d\msi.log")
     assert prog == "msiexec.exe" and "/qn" in args and "MSIINSTALLPERUSER=1" in args and '/l*v "C:\\d\\msi.log"' in args and not elev
