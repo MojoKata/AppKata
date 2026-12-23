@@ -1211,7 +1211,7 @@ def test_the_all_users_shortcut_is_made_by_the_step_with_administrator_rights_fr
     lnk = str(menu / "Demo Tool.lnk")
     read = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:AK_LNK); @{t=$s.TargetPath; w=$s.WorkingDirectory; d=$s.Description;"
             " a=$s.Arguments; i=$s.IconLocation} | ConvertTo-Json -Compress")
-    for description in (about, ""):                              # the second time over the first one's shortcut
+    for description in ("It's a tool & more: 100% $(x) `y` " + "z" * 300, ""):      # the second time over the first one's shortcut
         w.make_shortcut(lnk, program, elevate=True, description=description)
         d = json.loads(w.powershell(read, {"AK_LNK": lnk}))
         assert d["t"].lower() == program.lower() and d["w"].lower() == os.path.dirname(program).lower() and d["a"] == ""
