@@ -3264,3 +3264,23 @@ def test_an_update_leaves_the_all_users_shortcut_as_it_is_and_asks_for_no_admini
     me = install.Portable(folder=str(tmp_path / "apps"), scope="me", app_menu=True, command_dir="", stable_name=p.stable_name)
     steps, rec = asked(lambda: put("1.0", portable=me))
     assert steps == [] and [x["target"] for x in rec["shortcuts"]] == [rec["exec"]] and not os.path.lexists(os.path.join(rec["target"], "run"))
+
+
+def test_an_app_that_updates_itself_has_its_command_link_and_its_shortcut_removed_when_its_update_turns_them_off(windows_road, env, server, tmp_path):
+    """What the same lines of #799 held: an app that updates itself (R4.10.2) started each update
+    AppKata ran from a record that named no shortcut and no command link, so one whose option
+    had been turned off since (R4.3.1.6) stayed where it was, and no record named it any more.
+    The record's own are carried now, and what the update no longer wants is removed."""
+    from appkata_core import install
+    root, base = server
+    app = {**APP, "name": "Tool", "autoUpdate": True}
+    on = install.Portable(folder=str(tmp_path / "apps"), app_menu=True, command_dir=str(tmp_path / "bin"))
+    off = install.Portable(folder=str(tmp_path / "apps"), app_menu=False, command_dir="")
+    a1 = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    rec = install.install(env, {**app, "installVersion": "1.0"}, a1, "zip", [a1], portable=on)
+    (shim,), (lnk,) = rec["shims"], [x["path"] for x in rec["shortcuts"]]
+    assert rec["selfUpdating"] and os.path.exists(shim) and os.path.exists(lnk) and windows_road["made"] == [lnk]
+    a2 = Asset(_plain_zip(root, "2.0"), f"{base}/tool-2.0-win-x64.zip")
+    rec = install.install(env, {**app, "installVersion": "2.0"}, a2, "zip", [a2], portable=off)
+    assert rec["shims"] == [] and rec["shortcuts"] == [] and not os.path.exists(shim) and not os.path.exists(lnk)
+    assert install.uninstall(env, APP["url"]) == [] and not os.path.lexists(rec["target"])
