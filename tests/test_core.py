@@ -196,6 +196,77 @@ def test_a_cpus_name_inside_another_word_passes_no_file_over():
         assert assets.choose(A(name), "windows", "x86_64").asset is None, name
 
 
+# ---------------------------------------------------------------- a release's side files (R4.2; CR1 #303)
+# How it slipped past: the tests of side files gave side files (a -src tarball, a .asc) and asked
+# that they be passed over; none gave an app whose own name holds one of the words. The class: a
+# word that marks a side file, searched for anywhere in a name. The first test takes every word
+# through the names an app can have and the names a side file has; the rest are the finding's own.
+SIDE_WORDS = ["debug", "debuginfo", "debugsource", "dbgsym", "symbols", "src", "source", "sources"]
+
+
+@pytest.mark.parametrize("word", SIDE_WORDS + ["checksum", "checksums", "sha256sums"])      # the last three marked one too
+def test_an_app_whose_own_name_holds_a_side_files_word_gets_its_download(word):
+    for name in (f"{word}git-8.30.linux-amd64.AppImage", f"{word}git_8.30-1_amd64.deb", f"{word.capitalize()}tron-0.5.0-x86_64.AppImage",
+                 f"Pixel{word.capitalize()}-2.1-linux-x86_64.AppImage", f"{word}-viewer-1.0-x86_64.AppImage",
+                 f"{word.capitalize()}-Tool-1.0-x86_64.AppImage", f"{word}-tool-linux-x86_64.tar.gz"):
+        assert assets.choose(A(name), "linux", "x86_64", "debian").asset.name == name
+    for name in (f"{word}git-8.30-win64.zip", f"{word.capitalize()}-Tool-1.0-x64-setup.exe", f"{word}-tool-1.0.zip"):
+        assert assets.choose(A(name), "windows", "x86_64").asset.name == name
+
+
+@pytest.mark.parametrize("word", SIDE_WORDS)
+def test_a_side_file_is_never_the_download_by_a_word_of_its_name_after_the_first(word):
+    app, win = "name-1.0-x86_64.AppImage", "name-1.0-win64.zip"
+    for sep in "-_.":
+        for side in (f"name{sep}{word}.AppImage", f"name-1.0-x86_64{sep}{word}.AppImage", f"name{sep}{word}{sep}1.0-x86_64.AppImage",
+                     f"name{sep}{word.capitalize()}{sep}linux-x86_64.tar.gz", f"name{sep}{word}_1.0_amd64.deb"):
+            assert assets.choose(A(side), "linux", "x86_64", "debian").reason == "no download for Linux x86_64", side
+            assert assets.choose(A(side, app), "linux", "x86_64", "debian").asset.name == app
+            assert [c.asset.name for c in assets.candidates(A(side, app), "linux", "x86_64", "debian")] == [app]
+            # your own filter chooses among the downloads: it brings no side file back (R2.6.4)
+            assert assets.choose(A(side), "linux", "x86_64", "debian", override=word).asset is None
+        for side in (f"name-1.0-win64{sep}{word}.zip", f"name{sep}{word.upper()}.zip"):
+            assert assets.choose(A(side), "windows", "x86_64").asset is None, side
+            assert assets.choose(A(side, win), "windows", "x86_64").asset.name == win
+
+
+@pytest.mark.parametrize("side", ["source.zip", "Source.zip", "sources.zip", "src.zip", "source-code.zip", "source_code_v1.2.3.zip",
+                                  "sources-1.2.zip", "symbols.zip", "symbols-1.2.zip", "debug.zip", "src.tar.gz", "Source.tgz"])
+def test_an_archive_named_for_nothing_but_the_source_or_the_symbols_is_a_side_file(side):
+    # a .zip comes first on Windows (R15.3): read as a download, source.zip was chosen before the installer
+    assert assets.choose(A(side, "Name-Setup-1.0.exe"), "windows", "x86_64").asset.name == "Name-Setup-1.0.exe"
+    assert assets.choose(A(side), "windows", "x86_64").asset is None and assets.choose(A(side), "linux", "x86_64").asset is None
+
+
+def test_the_findings_own_apps_get_their_downloads_and_real_side_files_stay_passed_over():
+    for name in ("sourcegit-8.30.linux-amd64.AppImage", "sourcegit_8.30-1_amd64.deb", "Debugtron-0.5.0-x86_64.AppImage",
+                 "Debugger-1.0-x86_64.AppImage", "PixelDebug-2.1-linux-x86_64.AppImage", "symbols-viewer-1.0-x86_64.AppImage",
+                 "SymbolsPicker-1.0-x86_64.AppImage", "Checksum-Tool-1.0-x86_64.AppImage", "checksum-tool-x86_64.AppImage"):
+        assert assets.choose(A(name), "linux", "x86_64", "debian").asset.name == name
+    sides = ["name-debug.AppImage", "name-dbgsym_1.0_amd64.deb", "name-src.tar.gz", "name-1.0-linux-x86_64-src.tar.gz",
+             "name-debuginfo-1.0-1.x86_64.rpm", "name-debugsource-1.0-1.x86_64.rpm", "OBS-Studio-32.2.2-Sources.tar.gz",
+             "name-x86_64.AppImage.sha256", "name-x86_64.AppImage.sha256sum", "name-x86_64.AppImage.sha512", "name-x86_64.AppImage.md5",
+             "name-x86_64.AppImage.asc", "name-x86_64.AppImage.sig", "name-x86_64.AppImage.minisig", "name-x86_64.AppImage.zsync",
+             "SHA256SUMS", "sha256sums.txt", "checksums.txt", "latest-linux.yml", "name.spdx.json", "name-x86_64.pdb", "name.sym"]
+    for family in ("debian", "fedora"):
+        for side in sides:
+            assert assets.choose(A(side), "linux", "x86_64", family).asset is None, side
+        assert assets.choose(A(*sides, "name-x86_64.AppImage"), "linux", "x86_64", family).asset.name == "name-x86_64.AppImage"
+
+
+def test_r4_2_says_which_files_are_side_files():
+    with open(os.path.join(ROOT, "docs", "requirements", "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
+        said = re.search(r"A release's side files are never the download.*?is chosen like any other\.", f.read(), re.S).group(0)
+    ticked = re.findall(r"`([^`]+)`", said)
+    assert [w for w in ticked if w in SIDE_WORDS] == SIDE_WORDS                 # the words, as the code has them
+    for ext in (w for w in ticked if w.startswith(".") and w != "."):           # each extension it gives is one
+        assert assets.SKIP.search("name-x86_64.AppImage" + ext), ext
+    for side in ("name-debug.AppImage", "name-1.0-src.zip", "source.zip", "symbols-1.2.tar.gz"):       # its examples
+        assert side in ticked and assets.SKIP.search(side)
+    for name in ("sourcegit", "Debugtron", "symbols-viewer"):
+        assert name in ticked and not assets.SKIP.search(name + "-1.0-x86_64.AppImage")
+
+
 # ---------------------------------------------------------------- download filters run on RE2 (R2.6.4, R10.3.1; CR1 #249)
 # How it slipped past: every test of a filter asked what it matches, none what it costs, and a
 # Trust's filter was checked as a setting (does it compile?) where it is a program from outside

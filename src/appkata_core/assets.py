@@ -20,8 +20,14 @@ ARCH_WORDS = {
 # mips64el, mips64le), and ppc64le its Debian spelling, ppc64el.
 OTHER_ARCH = (r"(?<![a-z0-9])(i[3-6]86|x86(?![_-]?64)|win32|armhf|armv7l?|armel|ppc64(?:le|el)|s390x|riscv64|loong64"
               r"|mips(?:64)?(?:r6)?(?:el|le)?)(?![a-z0-9])")
-SKIP = re.compile(r"(\.(sha\d+|sha256sum|md5|asc|sig|minisig|sbom|spdx|json|txt|blockmap|yml|yaml|zsync|sym|pdb|dsym)$)|"
-                  r"(^sha\d+sums?|checksums?|^source|[-_.](src|sources?)[-_.]|debug|dbgsym|symbols)", re.I)
+# A release's side files (R4.2), which are never the download, by what they are: a checksum, a
+# signature or a list, by its extension; debug symbols or the source code, by a word of the name
+# after its first, or as all an archive is named for (source.zip, symbols-1.2.tar.gz). The words
+# were searched for anywhere in the name, so an app whose own name holds one had no download:
+# sourcegit, Debugtron, PixelDebug, symbols-viewer, Checksum-Tool (CR1 #303).
+SKIP = re.compile(r"\.(sha\d+|sha256sum|md5|asc|sig|minisig|sbom|spdx|json|txt|blockmap|yml|yaml|zsync|sym|pdb|dsym)$"
+                  r"|[-_.](debug|debuginfo|debugsource|dbgsym|symbols|src|sources?)([-_.]|$)"
+                  r"|^(debug|symbols|src|sources?)([-_.]code)?([-_.]v?\d[\d.]*)?\.(zip|tgz|tar\.[a-z0-9]+)$", re.I)
 UNIVERSAL = re.compile(r"universal|all[-_.]?arch|noarch", re.I)
 # A word of a file's name starts with no letter before it and ends with none after, and a capital
 # after a small letter starts one too ("ToolWin64", "macOS"). `win` and `mac` are in other words:
