@@ -999,7 +999,8 @@
     299,
     419,
     708,
-    690
+    690,
+    830
    ],
    "files": [
     "docs/requirements/R2-apps-and-sources.md",
@@ -13095,6 +13096,17 @@
    "size": "small",
    "proof": "the desktop VM run of mint22.3 passes the suite whole.",
    "note": "Filed from #815's Mint desktop VM run."
+  },
+  {
+   "finding": 830,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/forges.py",
+    "tests/test_forges.py"
+   ],
+   "size": "small",
+   "proof": "a timed test on release notes of 260,000 characters.",
+   "note": "Filed from #781's pr-review pass 3 (P3-2, latent)."
   }
  ],
  "shared_files": [
