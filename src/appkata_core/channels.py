@@ -568,9 +568,8 @@ class _Forge:
         is given whole (R16.1.4). GitLab is asked for the branches and tags that hold it. GitHub,
         Forgejo and Gitea have no such question, so they are asked to compare: with the default
         branch, then with the tags of the project's newest releases, then with each of its
-        branches, as far as `_ASKS` goes. A forge that doesn't know the commit at all is asked no
-        more. That a commit is held is kept for good: it is asked about once, whatever build
-        names it later."""
+        branches, as far as `_ASKS` goes. That a commit is held is kept for good: it is asked
+        about once, whatever build names it later."""
         if self.said.get(f"commit {commit}") is True:
             return True
         held = self._held(commit)
@@ -582,10 +581,11 @@ class _Forge:
         if self.kind == "gitlab":
             return self._ask(f"refs {commit}", f"/commits/{commit}/refs?type=all&per_page=1", lambda d: isinstance(d, list) and bool(d))
         github = self.kind in ("github", "ghe")
-        on_default = self._holds("HEAD", commit)
-        if on_default is not False:
-            return bool(on_default)
-        if any(self._holds(tag, commit) for tag in self.tags):
+        # A comparison the forge has no answer for (None) says nothing of the next one, so each is
+        # asked: GitHub answers 404 for a commit it doesn't have and for one that has no history
+        # in common with the base, as a commit on a branch the project keeps apart from its
+        # default branch has, and nothing but the answer's words tells the two apart (#815's P1-2).
+        if self._holds("HEAD", commit) or any(self._holds(tag, commit) for tag in self.tags):
             return True
 
         def tips(d) -> dict:

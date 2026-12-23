@@ -98,7 +98,10 @@ it, and is not read), with its percent escapes read as the forge reads them.
 - **A commit** given whole (40 or 64 hex digits) counts when the forge says one of the project's
   own branches or tags holds it. GitLab is asked which of them do. GitHub, Forgejo and Gitea are
   asked to compare it with the default branch, then with the tags of the project's three newest
-  releases, then with each of its branches.
+  releases, then with each of its branches. A comparison the forge has no answer for is passed
+  over, and the next is asked: a commit on a branch that has no history in common with the default
+  branch (one the project keeps apart, for its packaging or its pages) gets no answer there, as a
+  commit the forge doesn't have gets none, and counts when that branch or a tag holds it.
 - **Anything else doesn't count:** a pull request's ref (`refs/pull/7/head`), a name the forge
   says is no tag and no branch of the project (a commit given by its first digits is one), a name
   git lets no tag or branch have, which a git revision is (`<commit>~0`, `<commit>^0`, `main@{0}`)

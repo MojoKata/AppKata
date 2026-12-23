@@ -1084,7 +1084,8 @@ WHAT_A_SOURCE_NAMES = {
     "git, the tip of a branch": (_its("git", commit=A_BRANCHS_TIP), "matches", A_BRANCHS_TIP[:10], _held(A_BRANCHS_TIP, "HEAD", "v2", "branches")),
     "git, a pull request's commit, as the finding has it": (_its("git", commit=A_PULL_REQUESTS), "unchecked", "", _held(A_PULL_REQUESTS, *EVERY_NAME)),
     "git, a pull request's commit as its tag": (_its("git", tag=A_PULL_REQUESTS), "unchecked", "", _held(A_PULL_REQUESTS, *EVERY_NAME)),
-    "git, a commit GitHub doesn't know": (_its("git", commit="f" * 40), "unchecked", "", _held("f" * 40, "HEAD")),
+    # no comparison has an answer, and each is asked: one on a branch apart from the default gets none there either (#815's P1-2)
+    "git, a commit GitHub doesn't know": (_its("git", commit="f" * 40), "unchecked", "", _held("f" * 40, *EVERY_NAME)),
     "an archive of a commit on the project's default branch":
         (_its("archive", f"{VICTIM}/archive/{ON_ITS_BRANCH}.tar.gz"), "matches", "", _held(ON_ITS_BRANCH, "HEAD")),
     "an archive of a fork's commit, as the finding has it":
@@ -1184,6 +1185,60 @@ def test_the_forge_is_asked_each_question_once_and_ten_at_most_about_one_build(d
     assert check(pulls, "c4", THE_VICTIMS) == ("unchecked", NOT_MADE, once)
     assert "At most ten requests are made to the forge for one build" in " ".join(reqdocs.item("R16.1.4").split())
     assert "ten at most for one build, each asked once" in " ".join(reqdocs.item("R16.1.5").split())
+
+
+DEEP_IN_IT, ITS_TIP, AT_ITS_TAG, REACHED_LATE, NOBODYS = "9d" * 20, "4e" * 20, "c7" * 20, "8d" * 20, "f" * 40
+
+
+@pytest.mark.parametrize("forge", ["github", "forgejo"])
+def test_a_commit_with_no_history_in_common_with_the_default_branch_is_compared_with_the_tags_and_the_branches_too(db, forge):
+    """R16.1.4 (pr-review of #815, P1-2): the comparison with the default branch that the forge
+    had no answer for ended the asking, as "a forge that doesn't know the commit at all". GitHub
+    answers the same 404 for a commit that has no history in common with the default branch ("No
+    common ancestor between HEAD and ..."), as one on a branch the project keeps apart has: its
+    packaging's, its pages'. So no tag and no branch was asked about, the project's own commit was
+    "a source the project didn't make", and since P2-2 the ID no longer spoke for the build: an
+    unverified Flatpak built from it went from "Matches the project" to Unchecked. How it slipped
+    past: every commit the tests' forge knew had an answer at the default branch, and the one
+    commit with none was one the forge had nowhere.
+
+    Here the project's `packaging` branch is such a branch, and its release `v2` is tagged on it:
+    the forge compares a commit of that line only with those two."""
+    import reqdocs
+    app_id, asked = "org.victim.App", []
+    url, api, standin = (VICTIM, VICTIMS_API, _github) if forge == "github" else (CODEBERGS, FORGEJO_API, _forgejo)
+    branches = {"main": "3a" * 20, "packaging": ITS_TIP, "stable": "5c" * 20}
+    everything = _held("x", "HEAD", "v2", "branches", *branches)
+
+    def says(branches=branches):
+        answers = standin(api, tags=["v2"], branches=branches, held={DEEP_IN_IT: ["packaging"], ITS_TIP: ["packaging"], AT_ITS_TAG: ["v2", "packaging"], REACHED_LATE: ["packaging"]})
+        on_its_line = [f"{api}/compare/{base}..." for base in ("v2", "packaging")]
+        return {address: answer for address, answer in answers.items() if "/compare/" not in address or address.startswith(tuple(on_its_line))}
+
+    db.x("INSERT INTO apps(url, forge, releases) VALUES(?,?,?)", (url, forge, json.dumps([{"tag": "v2", "version": "2"}])))
+    n = iter(range(99))
+
+    def check(commit, metainfo_id="", forge_says=None, build=None):
+        asked.clear()
+        manifest = json.dumps({"modules": [{"name": "app", "sources": [{"type": "git", "url": url + ".git", "commit": commit}]}]})
+        http = _answering({**_flathubs(app_id, manifest), **(forge_says or says())}, asked)
+        c = channels.check_flatpak(db, http, url, app_id, build or f"c{next(n)}", metainfo_id)
+        return c["state"], c["detail"], [u.split("?")[0].removeprefix(api).replace(commit, "x") for u in asked if u.startswith(api)]
+
+    # the default branch has no answer, and the asking goes on: the release's tag, the branches' tips, each branch
+    assert check(DEEP_IN_IT) == ("matches", "", everything[:5])
+    assert check(DEEP_IN_IT, app_id) == ("matches", "", [])                # the finding's case, with the project's ID; held for good, nothing asked
+    assert check(ITS_TIP, app_id) == ("matches", "", everything[:3])       # at the branch's tip: the list of the branches says so
+    assert check(AT_ITS_TAG, app_id) == ("matches", "", everything[:2])    # at the release's tag
+    # a commit the forge doesn't have gets no answer anywhere: everything is asked, once, and it doesn't count
+    assert check(NOBODYS, app_id, build="b1") == ("unchecked", NOT_MADE, everything)
+    assert check(NOBODYS, app_id, build="b1") == ("unchecked", NOT_MADE, [])
+    # as far as the ten requests go: a branch apart that comes after them is not reached, and the commit doesn't count
+    many = {**{f"b{k:02}": f"{k:02}" * 20 for k in range(12)}, "packaging": "4f" * 20}
+    assert check(REACHED_LATE, app_id, says(many)) == ("unchecked", NOT_MADE, _held("x", "HEAD", "v2", "branches", *list(many)[:7]))
+    said = " ".join(reqdocs.item("R16.1.4").split())
+    assert "A comparison the forge has no answer for is passed over, and the next is asked" in said
+    assert "gets no answer there, as a commit the forge doesn't have gets none, and counts when that branch or a tag holds it" in said
 
 
 THE_COMMIT, CODELOADS = A_PULL_REQUESTS, "https://codeload.github.com/victim/app"
@@ -1369,7 +1424,8 @@ def test_forgejo_and_gitea_are_asked_about_a_name_and_to_compare_a_commit(db, fo
     assert check(type="git", commit=ON_ANOTHER_BRANCH) == ("matches", "", compared(ON_ANOTHER_BRANCH, "HEAD", "v2", "v1", "v0.9", "branches", "main", "release/2.x"))
     assert check(type="git", commit=A_BRANCHS_TIP) == ("matches", "", compared(A_BRANCHS_TIP, "HEAD", "v2", "v1", "v0.9", "branches"))
     assert check(type="git", commit=A_PULL_REQUESTS) == ("unchecked", NOT_MADE, compared(A_PULL_REQUESTS, "HEAD", "v2", "v1", "v0.9", "branches", "main", "release/2.x"))
-    assert check(type="git", commit="f" * 40) == ("unchecked", NOT_MADE, compared("f" * 40, "HEAD"))                    # Forgejo has no such commit
+    # Forgejo has no such commit: no comparison has an answer, and each is asked (#815's P1-2)
+    assert check(type="git", commit="f" * 40) == ("unchecked", NOT_MADE, compared("f" * 40, "HEAD", "v2", "v1", "v0.9", "branches", "main", "release/2.x"))
     # an answer that isn't a comparison's says nothing for the commit
     says[f"{api}/compare/HEAD...{'e' * 40}"] = json.dumps({"total_commits": False, "commits": []})
     assert check(type="git", commit="e" * 40)[:2] == ("unchecked", NOT_MADE)
@@ -1802,8 +1858,9 @@ def test_only_a_tag_the_last_fetch_kept_counts_unasked_and_only_on_a_forge_that_
     assert check(_git(branch="refs/heads/v2"), "c4") == ("unchecked", NOT_MADE, _branch("v2"))       # a branch written whole is no tag
     assert check(_git(tag="bad~0"), "c5") == ("unchecked", NOT_MADE, [])                             # a name git lets no tag have, whatever a release says
     assert check(_git(tag="7"), "c6")[:2] == ("unchecked", NOT_MADE)
-    # a commit is still asked about: with the default branch, then the three newest releases' tags
-    assert check(_git(commit=A_PULL_REQUESTS), "c7") == ("unchecked", NOT_MADE, _held(A_PULL_REQUESTS, "HEAD"))
+    # a commit is still asked about: with the default branch, then the three newest releases' tags, then the
+    # branches (this GitHub has no answer for it anywhere, and each is asked all the same: #815's P1-2)
+    assert check(_git(commit=A_PULL_REQUESTS), "c7") == ("unchecked", NOT_MADE, _held(A_PULL_REQUESTS, "HEAD", "v2", "v1.9", "v1.8", "branches", "main"))
     # a forge of no known type can't be asked, and a release's tag there says nothing: the releases
     # of such a Source aren't a forge's to vouch for
     own, app_id = "https://code.example.org/owner/app", "org.owner.App"
