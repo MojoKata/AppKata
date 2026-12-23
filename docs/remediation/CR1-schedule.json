@@ -535,6 +535,66 @@
    ]
   },
   {
+   "id": "U51",
+   "name": "Follow-ups to U06, U10 and U11: the owner's walk-thru answers and the stack's open review findings",
+   "findings": [
+    793,
+    798
+   ],
+   "files": [
+    "docs/requirements/R16-package-channels.md",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md",
+    "scripts/channels_e2e.py",
+    "scripts/demo_data.py",
+    "src/appkata/backend.py",
+    "src/appkata/channelui.py",
+    "src/appkata/qml/AppDetail.qml",
+    "src/appkata/qml/InstallDialog.qml",
+    "src/appkata_core/assets.py",
+    "src/appkata_core/catalog.py",
+    "src/appkata_core/channels.py",
+    "src/appkata_core/db.py",
+    "src/appkata_core/flatpak.py",
+    "src/appkata_core/install.py",
+    "src/appkata_core/pkgbackend.py",
+    "src/appkata_core/sync.py",
+    "tests/test_channel_ui.py",
+    "tests/test_channels.py",
+    "tests/test_core.py",
+    "tests/test_dialog_contract.py",
+    "tests/test_install_review.py",
+    "tests/test_backend.py",
+    "docs/requirements/R15-windows.md",
+    "src/appkata_core/windows.py",
+    "tests/test_windows.py",
+    "DEVELOP.md",
+    "docs/build.md",
+    "docs/requirements/R1-platform-and-architecture.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file.md",
+    "docs/requirements/R2-apps-and-sources.md",
+    "packaging/licenses/SOURCES",
+    "packaging/versions.env",
+    "packaging/windows/appkata.spec",
+    "pyproject.toml",
+    "scripts/build-appimage.sh",
+    "scripts/build-windows.sh",
+    "scripts/lib-tier1.sh",
+    "scripts/pins-newest.py",
+    "scripts/python-standalone.sh",
+    "scripts/test-windows-vm.sh",
+    "scripts/third_party_notices.py",
+    "src/appkata_core/transfer.py",
+    "src/appkata_core/trustfile.py",
+    "tests/test_audit_log_explore.py",
+    "tests/test_pinned_inputs.py",
+    "tests/test_pins_newest.py",
+    "tests/test_third_party_notices.py",
+    "packaging/licenses/re2.txt",
+    "src/appkata_core/__init__.py",
+    "docs/requirements/R11-settings.md"
+   ]
+  },
+  {
    "id": "U12",
    "name": "Windows Setup, AppKata's own update, and quitting",
    "findings": [
@@ -2010,6 +2070,20 @@
     "src/appkata_core/windows.py",
     "tests/test_core.py",
     "tests/test_sandbox_exposure.py"
+   ]
+  },
+  {
+   "id": "U52",
+   "name": "A labelled corpus of real releases, the gate for file-name rules",
+   "findings": [
+    813
+   ],
+   "files": [
+    "tests/test_core.py",
+    "src/appkata_core/assets.py",
+    "tests/data/release-corpus.json",
+    "scripts/release_corpus.py",
+    "scripts/areas.py"
    ]
   }
  ],
@@ -12809,6 +12883,43 @@
    "related": [
     347
    ]
+  },
+  {
+   "finding": 793,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "tests/test_windows.py",
+    "docs/requirements/R15-windows.md"
+   ],
+   "size": "medium",
+   "proof": "tests/test_windows.py: an Everyone folder already there and not right is refused, a missing one made; the Windows VM run.",
+   "note": "Decided by the owner, walk thru of 2026-12-23 (A): only make the folder. Fixed in U51."
+  },
+  {
+   "finding": 798,
+   "readiness": "ready",
+   "files": [
+    "docs/requirements/R2-apps-and-sources.md",
+    "tests/test_core.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_core.py: a filter naming another CPU's or platform's file gives no download.",
+   "note": "Decided by the owner, walk thru of 2026-12-23 (A): R2.6.4 reworded. Fixed in U51."
+  },
+  {
+   "finding": 813,
+   "readiness": "ready",
+   "files": [
+    "tests/test_core.py",
+    "src/appkata_core/assets.py",
+    "tests/data/release-corpus.json",
+    "scripts/release_corpus.py",
+    "scripts/areas.py"
+   ],
+   "size": "large",
+   "proof": "the corpus test reports the accuracy; the refresh script's dry run.",
+   "note": "Filed from the owner's walk thru of 2026-12-23 (item 9): the gate for any later file-name rule."
   }
  ],
  "shared_files": [
@@ -12915,14 +13026,5 @@
   "tests/skips/tier1.txt",
   "tests/skips/windows.txt"
  ],
- "set_aside": [
-  {
-   "finding": 793,
-   "why": "refine: the owner's choice (does the elevated step ever change a folder that is already there?), kept for the walk thru when U06, U10 and U11's pull requests are ready; found in U10's batch 3 (#780), in U10's files."
-  },
-  {
-   "finding": 798,
-   "why": "refine: the owner's choice (does a download filter override the CPU and platform rule?), kept for the walk thru when U06, U10 and U11's pull requests are ready; found in U11's batch 4 (#781), in U11's files."
-  }
- ]
+ "set_aside": []
 }
