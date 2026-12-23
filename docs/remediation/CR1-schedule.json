@@ -610,7 +610,8 @@
     "tests/durations/windows.json",
     ".github/workflows/ci.yml",
     "docs/github-workflows.md",
-    "docs/testing.md"
+    "docs/testing.md",
+    "tests/test_skip_lists.py"
    ]
   },
   {
