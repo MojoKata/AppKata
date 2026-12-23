@@ -15,10 +15,14 @@ R4.2. **Choosing an asset.** For the current OS and architecture:
 3. Otherwise the asset file names are matched to the platform's formats in order of
    preference, then to the architecture. A name with `x86_64`, `x86-64`, `amd64`, `x64`, `win64` or
    `64bit` is this computer's. A file named for another architecture is passed over, unless its
-   name also gives this computer's: `aarch64`, `arm64` or `armv8` anywhere in the name; `i386` to
-   `i686`, a 32-bit `x86` or `win32`, `armhf`, `armv7`, `armel`, `ppc64le` or `ppc64el`, `s390x`,
-   `riscv64`, `loong64`, and `mips` with its longer names (`mips64el`), each as a word of the
-   name, with no letter or digit beside it (`foo_1.0_i386.deb`). A file
+   name also gives this computer's: `aarch64`, `arm64`, `arm-64` or `armv8` anywhere in the name;
+   `i386` to `i686`, a 32-bit `x86` or `win32`, `armhf`, `armv5` to `armv7`, `armel`, `ppc64`,
+   `ppc64le` or `ppc64el`, `s390x`, `riscv64`, `loong64`, and `mips` with its longer names
+   (`mips64el`), each as a word of the name, with no letter or digit beside it
+   (`foo_1.0_i386.deb`). Go's names for two of them are words of the name too: `386`, unless it is
+   a part of a version, with a digit and a dot beside it (`Tool-1.386.0.AppImage`), and `arm`
+   alone, after the name's first word (`tool_1.0_linux_arm.tar.gz`), since the first word is the
+   app's own name (`arm-tool-1.0.AppImage`). A file
    named for this computer's architecture comes before one marked `universal`, `all-arch` or
    `noarch`, which comes before one that names none.
    A filter is applied only if it narrows the list without emptying it.

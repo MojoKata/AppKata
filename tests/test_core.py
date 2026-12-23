@@ -162,7 +162,14 @@ def test_a_file_with_mac_inside_a_word_of_its_name_is_still_chosen(name):
 # The class: a word of a file's name looked for with `\b`, which `_` is no end of. The first test
 # takes every CPU R4.2 lists through every separator, and holds the list to R4.2's.
 OTHER_CPUS = ["i386", "i486", "i586", "i686", "x86", "win32", "armhf", "armv7", "armv7l", "armel", "ppc64le", "ppc64el", "s390x",
-              "riscv64", "loong64", "mips", "mipsel", "mipsle", "mips64", "mips64el", "mips64le", "mips64r6el"]
+              "riscv64", "loong64", "mips", "mipsel", "mipsle", "mips64", "mips64el", "mips64le", "mips64r6el",
+              "386", "arm", "armv5", "armv6", "armv6l", "ppc64"]                    # Go's names (CR1 #791)
+
+
+def _its_own(cpu, name):
+    """The two names that hold one of Go's words and are not named for that CPU (CR1 #791): `386`
+    as a part of a version, and `arm` as the first word of the name, which is the app's."""
+    return (cpu == "386" and re.search(r"\d\.386|386\.\d", name)) or (cpu == "arm" and name.lower().startswith("arm"))
 
 
 @pytest.mark.parametrize("sep", ["_", "-", "."])
@@ -172,7 +179,11 @@ def test_a_file_named_for_another_cpu_is_passed_over_whatever_separates_its_name
              f"tool{sep}{cpu}{sep}linux.tar.gz", f"{cpu}{sep}foo.AppImage", f"foo{sep}{cpu.upper()}.AppImage"]
     windows = [f"foo{sep}1.0{sep}{cpu}.zip", f"foo{sep}setup{sep}{cpu}.exe", f"foo{sep}{cpu}.msi"]
     for os_name, family, names, mine in (("linux", "debian", linux, f"foo{sep}1.0{sep}amd64.deb"), ("windows", "", windows, f"foo{sep}1.0{sep}x64.msi")):
+        assert sum(1 for name in names if _its_own(cpu, name)) <= (3 if sep == "." else 1)
         for name in names:
+            if _its_own(cpu, name):                 # `foo.1.0.386.deb` is version 1.0.386, and `arm_foo` an app
+                assert assets.choose(A(name), os_name, "x86_64", family).asset.name == name
+                continue
             assert assets.choose(A(name), os_name, "x86_64", family).reason == f"no download for {assets.pretty(os_name)} x86_64", name
             assert assets.candidates(A(name), os_name, "x86_64", family) == [], name
             assert assets.choose(A(name, mine), os_name, "x86_64", family).asset.name == mine       # this computer's, beside it
@@ -183,9 +194,9 @@ def test_a_file_named_for_another_cpu_is_passed_over_whatever_separates_its_name
 def test_the_other_cpus_are_the_ones_r4_2_lists():
     with open(os.path.join(ROOT, "docs", "requirements", "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
         said = re.search(r"A file named for another architecture is passed over.*?\(`foo_1\.0_i386\.deb`\)\.", f.read(), re.S).group(0)
-    listed = set(re.findall(r"`([^`]+)`", said)) - {"aarch64", "arm64", "armv8", "foo_1.0_i386.deb"}      # those three are arm64's own words
-    assert listed == {"i386", "i686", "x86", "win32", "armhf", "armv7", "armel", "ppc64le", "ppc64el", "s390x", "riscv64", "loong64",
-                      "mips", "mips64el"}
+    listed = set(re.findall(r"`([^`]+)`", said)) - {"aarch64", "arm64", "arm-64", "armv8", "foo_1.0_i386.deb"}    # those four are arm64's own words
+    assert listed == {"i386", "i686", "x86", "win32", "armhf", "armv5", "armv7", "armel", "ppc64", "ppc64le", "ppc64el", "s390x",
+                      "riscv64", "loong64", "mips", "mips64el"}
     assert listed <= set(OTHER_CPUS)                # each one R4.2 gives is tried above, in every form
 
 
@@ -204,6 +215,78 @@ def test_a_cpus_name_inside_another_word_passes_no_file_over():
     # iOS is a word of the name too, after an underscore as after a hyphen: this was `\bios\b`
     for name in ("tool_ios.zip", "tool-ios.zip", "tool_iOS_1.0.zip"):
         assert assets.choose(A(name), "windows", "x86_64").asset is None, name
+
+
+# ---------------------------------------------------------------- Go's names for another CPU (R4.2; CR1 #791)
+# How it slipped past: #302's list of other CPUs was R4.2's, which is the names Debian, uname and
+# Windows give them; the names Go's tools write into a file's name (GOARCH, and GOARM after `arm`)
+# were in neither, and such a file is a tarball or a zip that says its platform, so with no amd64
+# file beside it nothing else passed it over. The class is #302's, a list of names that is short of
+# a naming scheme: the names are in OTHER_CPUS above and go through every form there. These are
+# the finding's own, each with and without this computer's file, and the names that must stay.
+GO_CPUS = ["386", "arm", "armv5", "armv6", "armv7", "ppc64"]
+
+
+@pytest.mark.parametrize("cpu", GO_CPUS)
+def test_a_file_with_gos_name_for_another_cpu_is_no_download_for_an_x86_64_computer(cpu):
+    for os_name, theirs, mine in (("linux", f"tool_1.0_linux_{cpu}.tar.gz", "tool_1.0_linux_amd64.tar.gz"),
+                                  ("linux", f"tool-linux-{cpu}.tar.gz", "tool-linux-x86_64.tar.gz"),
+                                  ("linux", f"tool_linux_{cpu}.AppImage", "tool_linux_amd64.AppImage"),
+                                  ("windows", f"tool_1.0_windows_{cpu}.zip", "tool_1.0_windows_amd64.zip"),
+                                  ("windows", f"tool-windows-{cpu}.exe", "tool-windows-amd64.exe")):
+        alone = assets.choose(A(theirs), os_name, "x86_64", "debian")               # with no amd64 file: the finding
+        assert (alone.asset, alone.reason) == (None, f"no download for {assets.pretty(os_name)} x86_64"), theirs
+        assert assets.candidates(A(theirs), os_name, "x86_64", "debian") == []
+        for rel in (A(theirs, mine), A(mine, theirs)):                              # and with one, that one, as before
+            assert assets.choose(rel, os_name, "x86_64", "debian").asset.name == mine
+            assert [c.asset.name for c in assets.candidates(rel, os_name, "x86_64", "debian")] == [mine]
+
+
+def test_the_findings_own_files_are_no_download_for_an_x86_64_linux_computer():
+    for name in ("tool_1.0_linux_386.tar.gz", "tool_1.0_linux_arm.tar.gz", "tool_linux_armv6.tar.gz", "go1.22.0.linux-386.tar.gz",
+                 "go1.22.0.linux-armv6l.tar.gz", "tool_1.0_Linux_armv5.tar.gz", "tool_1.0_linux_ppc64.tar.gz"):
+        assert assets.choose(A(name), "linux", "x86_64", "debian").asset is None, name
+    # a 32-bit arm file is none for a 64-bit arm computer either, as armhf and armv7 are none
+    assert assets.choose(A("tool_1.0_linux_arm.tar.gz", "tool_1.0_linux_armv6.tar.gz"), "linux", "arm64").asset is None
+    assert assets.choose(A("tool_1.0_linux_arm.tar.gz", "tool_1.0_linux_arm64.tar.gz"), "linux", "arm64").asset.name == "tool_1.0_linux_arm64.tar.gz"
+
+
+@pytest.mark.parametrize("theirs,mine", [("Tool-1.0-linux-arm-64.AppImage", "Tool-1.0-linux-x86-64.AppImage"),
+                                         ("tool_1.0_linux_arm_64.tar.gz", "tool_1.0_linux_x86_64.tar.gz")])
+def test_arm_64_written_with_a_separator_is_arm64_and_no_bare_arm(theirs, mine):
+    """`arm-64` beside `x86-64` (LocalSend's files). It was no CPU's name at all: chosen for an
+    x86_64 computer when alone, and for an arm64 one as a file that names no CPU. The bare `arm`
+    of #791 would have passed it over for the arm64 computer it is made for."""
+    assert assets.choose(A(theirs), "linux", "x86_64").asset is None
+    assert assets.choose(A(theirs, mine), "linux", "x86_64").asset.name == mine
+    no_cpu = theirs.replace("-arm-64", "").replace("_arm_64", "")              # the same kind of file, named for no CPU
+    for rel in (A(theirs), A(theirs, mine), A(mine, theirs), A(no_cpu, theirs)):
+        assert assets.choose(rel, "linux", "arm64").asset.name == theirs
+    assert assets.choose(A(mine), "linux", "arm64").asset is None
+    for name in ("alarm-64.AppImage", "charm_64.AppImage"):         # inside a word it is no CPU's name
+        assert assets.choose(A(name), "linux", "x86_64").asset.name == name
+
+
+@pytest.mark.parametrize("name,os_name", [
+    ("Tool-1.386.0.AppImage", "linux"), ("tool_2.0.386_amd64.deb", "linux"), ("tool-120.0.6099.386-linux.tar.gz", "linux"),
+    ("Tool-386.2.AppImage", "linux"), ("tool-120.0.6099.386.exe", "windows"), ("tool-1.386.zip", "windows"),         # a version
+    ("i386emu-1.0-x86_64.AppImage", "linux"), ("tool-1386.AppImage", "linux"), ("tool-3860.AppImage", "linux"),      # no word
+    ("arm-none-eabi-gdb-13.2-linux.tar.gz", "linux"), ("Arm-Tool-1.0.AppImage", "linux"), ("arm_tool_1.0.zip", "windows"),   # an app
+    ("charm-1.0-linux.tar.gz", "linux"), ("armory-1.0.AppImage", "linux"), ("alarm-clock-1.0.AppImage", "linux"),
+    ("swarm_1.0_linux.tar.gz", "linux"), ("tool-armada-1.0.AppImage", "linux"), ("ppc64emu-1.0.AppImage", "linux"),
+    ("tool_1.0_linux_arm64.tar.gz", "linux")])
+def test_gos_words_inside_a_version_or_an_apps_own_name_pass_no_file_over(name, os_name):
+    arch = "arm64" if "arm64" in name else "x86_64"
+    assert assets.choose(A(name), os_name, arch, "debian").asset.name == name
+
+
+def test_r4_2_gives_gos_names_and_when_they_name_no_cpu():
+    with open(os.path.join(ROOT, "docs", "requirements", "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
+        r4 = " ".join(f.read().split())
+    said = re.search(r"Go's names for two of them are words of the name too:.*?\(`arm-tool-1\.0\.AppImage`\)\.", r4).group(0)
+    assert set(re.findall(r"`([^`]+)`", said)) == {"386", "arm", "Tool-1.386.0.AppImage", "tool_1.0_linux_arm.tar.gz", "arm-tool-1.0.AppImage"}
+    assert assets.choose(A("Tool-1.386.0.AppImage"), "linux", "x86_64").asset and assets.choose(A("arm-tool-1.0.AppImage"), "linux", "x86_64").asset
+    assert assets.choose(A("tool_1.0_linux_arm.tar.gz"), "linux", "x86_64").asset is None
 
 
 # ---------------------------------------------------------------- a release's side files (R4.2; CR1 #303)

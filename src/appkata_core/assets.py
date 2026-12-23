@@ -11,7 +11,7 @@ from .forges import Asset
 
 ARCH_WORDS = {
     "x86_64": r"x86[_-]?64|amd64|x64|win64|64bit",
-    "arm64": r"aarch64|arm64|armv8",
+    "arm64": r"aarch64|arm64|(?<![a-z])arm[_-]64|armv8",          # arm-64, as x86-64 is written beside it
 }
 # Another CPU's name (R4.2) as a word of a file's name: no letter or digit before it and none after,
 # so `_` ends a word as `-` and `.` do. `\b` sees no edge between `_` and a letter, and `_` is how
@@ -19,8 +19,15 @@ ARCH_WORDS = {
 # foo_1.0_i386.deb, foo_1.0_armhf.deb and tool_1.0_linux_armv7.tar.gz were offered to an x86_64
 # computer, and foo_1.0_win32.zip to Windows (CR1 #302). `mips` takes its longer names (mipsel,
 # mips64el, mips64le), and ppc64le its Debian spelling, ppc64el.
-OTHER_ARCH = (r"(?<![a-z0-9])(i[3-6]86|x86(?![_-]?64)|win32|armhf|armv7l?|armel|ppc64(?:le|el)|s390x|riscv64|loong64"
-              r"|mips(?:64)?(?:r6)?(?:el|le)?)(?![a-z0-9])")
+# Go's tools write their own names into a file's name (GOARCH, and GOARM after `arm`): 386, arm,
+# armv5 to armv7 and ppc64. None was here, so tool_1.0_linux_386.tar.gz, tool_1.0_linux_arm.tar.gz
+# and tool_linux_armv6.tar.gz were each the download for an x86_64 computer when the release had no
+# amd64 file (CR1 #791). Two of them are words of other things too. `386` is a part of a version
+# where a digit and a dot are beside it (Tool-1.386.0.AppImage, tool-120.0.6099.386.exe). And
+# `arm` alone is no CPU as the first word of the name, which is the app's (arm-none-eabi-gdb).
+# Nor is it one in `arm-64`, which is arm64 (ARCH_WORDS) in the names that write x86-64.
+OTHER_ARCH = (r"(?<![a-z0-9])(i[3-6]86|(?<!\d\.)386(?!\.\d)|x86(?![_-]?64)|win32|(?<!^)arm|armhf|armv[5-7]l?|armel"
+              r"|ppc64(?:le|el)?|s390x|riscv64|loong64|mips(?:64)?(?:r6)?(?:el|le)?)(?![a-z0-9])")
 # A release's side files (R4.2), which are never the download, by what they are: a checksum, a
 # signature or a list, by its extension; debug symbols or the source code, by a word of the name
 # after its first, or as all an archive is named for (source.zip, symbols-1.2.tar.gz). The words
