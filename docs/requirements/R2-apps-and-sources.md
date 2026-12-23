@@ -98,7 +98,7 @@ R2.6.3. **Generic HTML source.** For a page that isn't a forge:
 When no version string can be found, the version is a pseudo-version: the asset's ETag, or a
 hash of its link.
 
-R2.6.4. **Asset filter.** A regex for each OS and architecture that overrides automatic asset
+R2.6.4. **Download filter.** A regex for each OS and architecture that overrides automatic asset
 selection (R4.2). The dialog edits the filter for the current platform and keeps the others.
 A filter is [RE2 syntax](https://github.com/google/re2/wiki/Syntax), and every filter runs on RE2,
 yours and one a Trust recommends (R10.3.1) alike: the time it takes grows only with the length of

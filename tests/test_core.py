@@ -559,6 +559,21 @@ def test_recommended_source_settings_apply_unless_set():
     assert catalog.choose_with({**eff, "by": {"assetFilter": "you"}}, a, "linux", "x86_64", "").asset is None
 
 
+def test_the_download_filter_has_one_name_wherever_it_is_read():
+    """It was defined as "Asset filter" (R2.6.4) and chosen as "the Source's asset filter" (R4.2),
+    while the dialog, R10.3.1 and every AppKata.md call it Download filter (CR1.11-67): a reader of
+    R10 who followed "(R2.6.4)" found the definition under a name nothing else there uses."""
+    import reqdocs
+    assert reqdocs.item("R2.6.4").startswith("**Download filter.** ")
+    requirements = " ".join(reqdocs.text().lower().split())
+    assert "asset filter" not in requirements and requirements.count("download filter") > 10
+    # the name where AppKata shows it: the dialog's field, an AppKata.md's line, and why no file was chosen
+    with open(os.path.join(ROOT, "src", "appkata", "qml", "SourceSettingsDialog.qml"), encoding="utf-8") as f:
+        assert 'text: "Download filter for "' in f.read()
+    assert trustfile.format_settings("Zettlr", {"assetFilter": "nomatch"}).splitlines()[-1] == "- Download filter: `nomatch`"
+    assert assets.choose(A("Tool-1.0-x86_64.AppImage"), "linux", "x86_64", override="nomatch").reason == "the download filter matches nothing"
+
+
 def test_r4_2s_first_step_is_the_filters_the_choice_takes_in_their_order():
     """R4.2's order for choosing a file gave the Source's own filter alone (CR1.11-30). A Trust's
     recommended filter, which the choice takes next, was in R10.3.1 only, and nothing gave its place
