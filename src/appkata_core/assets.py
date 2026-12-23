@@ -114,9 +114,22 @@ OTHER_OS = re.compile(r"android|\.apk$|\.aab$|(?<![a-z0-9])ios(?![a-z0-9])|\.ipa
 # name has 255 at most, and no example filter of the requirements or the demo data is a quarter
 # as long. What that leaves: a megabyte of such filters in an import's file still takes 40 s to
 # check, on the import's own thread, 10 ms at a time.
+#
+# A filter RE2 has no memory to read isn't valid either (NO_MEMORY), and that is an answer kept
+# like any other, until AppKata is started again. It was not kept, so that the filter would be
+# read again once there was memory. But RE2 doesn't live through many such readings: after 27 to
+# 37 that failed in a process (measured, under a limit on its memory), whatever the filter, the
+# next ends the process in `std::terminate`, with no traceback and nothing said. As the review
+# read it in the binding, RE2 writes an error of its own as a failed reading unwinds ("Stack not
+# empty", which `log_errors` doesn't silence), and ends where there is no memory for that
+# either. A catalog build asked again for each app that has the filter, and the next build
+# again, so a computer short of memory got there within one build (PR #781's review, B3-4). Each
+# filter has one try now. What that leaves: as many filters as that, no two alike and none read
+# before, each failing its one try.
 FILTER_MEMORY = 1 << 16
 FILTER_LENGTH = 256
 FILTERS_KEPT = 4096
+NO_MEMORY = "not enough memory to read it"
 
 
 class FilterError(ValueError):
@@ -127,8 +140,9 @@ class FilterError(ValueError):
 @functools.lru_cache(maxsize=FILTERS_KEPT)
 def _compiled(pattern: str, memory: int) -> tuple:
     """A filter compiled on RE2 with this much memory, as (it, ""), or (None, why it isn't valid, in
-    RE2's words). Kept: the same filter is asked for by the check that keeps it, by the message
-    about it, and for every app that has it each time the catalog is built."""
+    RE2's words, or NO_MEMORY where RE2 had none to read it). Kept, whichever it is: the same
+    filter is asked for by the check that keeps it, by the message about it, and for every app
+    that has it each time the catalog is built."""
     # imported here, where it is used: the core's modules load on the standard library alone, which
     # the scripts run on a system's own python3 count on (scripts/sandbox/, scripts/channels_e2e.py)
     import re2
@@ -148,6 +162,8 @@ def _compiled(pattern: str, memory: int) -> tuple:
         return None, said.decode("utf-8", "replace") if isinstance(said, bytes) else str(said)
     except UnicodeEncodeError:          # half of a surrogate pair, as JSON can carry one
         return None, "a character that isn't valid Unicode"
+    except MemoryError:                 # RE2's own: it is not asked to read this filter again (B3-4)
+        return None, NO_MEMORY
 
 
 class _Asked:
@@ -225,23 +241,22 @@ def name_filter(pattern: str) -> Callable[[str], bool]:
     if len(pattern) > FILTER_LENGTH:    # before anything is done with its text, or kept of it
         raise FilterError(f"longer than the {FILTER_LENGTH} characters a filter may have")
     memory = FILTER_MEMORY
-
-    def built() -> tuple:
-        # A filter RE2 has no memory to read isn't valid for now, and that is not kept: asked again,
-        # it is read again. The error went past everything that checks a filter, each of which
-        # expects a FilterError, and ended the import's thread with nothing said (B2-2).
-        try:
-            return _built(pattern, memory)
-        except MemoryError:
-            raise FilterError("not enough memory to read it") from None
-
-    why = _asked.kept((memory, pattern), lambda: built()[1])
+    # A filter RE2 had no memory to read isn't valid, as one it refuses isn't: a `MemoryError` went
+    # past everything that checks a filter, each of which expects a FilterError, and ended the
+    # import's thread with nothing said (B2-2).
+    why = _asked.kept((memory, pattern), lambda: _built(pattern, memory)[1])
     if why:
         raise FilterError(why)
 
     def found(name: str) -> bool:
+        rx, why = _built(pattern, memory)
+        if rx is None:
+            # The cache of compiled filters let this one go, and RE2 had no memory to read it
+            # again: it isn't valid from here on, for whoever asks.
+            _asked.now[memory, pattern] = why
+            raise FilterError(why)
         # the name as bytes: a name with half a surrogate pair is still a name to choose among
-        return built()[0].search(name.encode("utf-8", "replace")) is not None
+        return rx.search(name.encode("utf-8", "replace")) is not None
     return lambda name: _asked.kept((memory, pattern, name), lambda: found(name))
 
 

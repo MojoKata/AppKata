@@ -114,7 +114,9 @@ yours and one a Trust recommends (R10.3.1) alike: the time it takes to search a 
 only with the name's length, whatever the filter is. A filter RE2 doesn't take isn't valid: one
 with a back-reference or a lookaround, which RE2 leaves out to keep that promise, and one too
 large for the 64 KiB of memory a filter may use. Nor is one longer than 256 characters, which
-AppKata never gives to RE2. A filter that isn't valid is never kept: the
+AppKata never gives to RE2. A filter RE2 had no memory to read isn't valid either, until AppKata
+is started again: AppKata doesn't have RE2 read it a second time, since RE2 ends the program
+after some 30 readings that failed for memory. A filter that isn't valid is never kept: the
 dialog doesn't save one (R2.6.7), and an import leaves it out (R11.2). How long the search of one
 name takes is still the filter's to set, up to a few milliseconds for the longest name within
 that memory. So AppKata keeps what a filter answered for a name: each time it puts the list of

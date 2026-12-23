@@ -898,23 +898,28 @@ def test_an_import_adds_a_source_without_its_filter_that_isnt_valid_and_says_so(
     assert file_chosen({a["url"]: a for a in be._apps}) == APPIMAGE and file_chosen(next_start(be)) == APPIMAGE
 
 
-# A filter has a length, and one RE2 has no memory to read is not valid for now (R2.6.4; PR #781's
-# review, B2-2). tests/test_core.py has how it slipped past and the bound itself; this takes each
-# road of the application to it: the dialog's preview, Save, Add source, Import… on its thread, and
-# a start on a database that has such a filter all the same. A filter of 128 KiB took RE2 6.5 s and
-# 1.4 GB to call too large, with every other thread waiting, and a `MemoryError` ended the import's
-# thread: no toast, and no sync after it.
+# A filter has a length, and one RE2 has no memory to read is not valid (R2.6.4; PR #781's review,
+# B2-2). tests/test_core.py has how it slipped past and the bound itself; this takes each road of
+# the application to it: the dialog's preview, Save, Add source, Import… on its thread, and a start
+# on a database that has such a filter all the same. A filter of 128 KiB took RE2 6.5 s and 1.4 GB
+# to call too large, with every other thread waiting, and a `MemoryError` ended the import's
+# thread: no toast, and no sync after it. And RE2 is given a filter it had no memory for once, by
+# all of those roads together, until AppKata is started again: each of them read it again, and
+# RE2 ends the program after some 30 such readings (B3-4).
 @pytest.mark.parametrize("case", ["too-long", "no-memory"])
 def test_a_filter_too_long_or_one_re2_has_no_memory_to_read_is_refused_by_every_road_and_ends_no_thread(be, monkeypatch, tmp_path, caplog, case):
+    import uuid
     import re2
-    given, real = [], re2.compile
+    given, tried, real = [], [], re2.compile
     if case == "too-long":
         typed, why = r"\PL" * 43690, "longer than the 256 characters a filter may have"
         monkeypatch.setattr(re2, "compile", lambda pattern, options=None: (given.append(pattern), real(pattern, options))[1])
     else:
-        typed, why = r"(no-memory-for-this-one-)?x86_64\.AppImage$", "not enough memory to read it"
+        # a text no other filter of this process has: what is kept of it is this test's own
+        typed, why = rf"(no-memory-{uuid.uuid4().hex[:12]}-)?x86_64\.AppImage$", "not enough memory to read it"
 
         def no_memory(pattern, options=None):
+            tried.append(pattern)
             raise MemoryError()
         monkeypatch.setattr(re2, "compile", no_memory)
     said = f"the download filter isn't valid RE2 syntax ({why})"
@@ -946,10 +951,12 @@ def test_a_filter_too_long_or_one_re2_has_no_memory_to_read_is_refused_by_every_
     if case == "too-long":
         assert time.monotonic() - started < 3           # 0.2 s, measured, the import's thread and two starts in it
     else:
-        monkeypatch.setattr(re2, "compile", real)       # with memory again the filter is the valid one it is: nothing was kept
+        assert tried == [typed]                         # one try, for the preview, Add source, the import, Save and the two starts
+        monkeypatch.setattr(re2, "compile", real)       # with memory again it is still not valid, and RE2 is not given it
         be.reload()
-        assert file_chosen({a["url"]: a for a in be._apps}) == APPIMAGE
-        assert be.previewAssetFilter(URL, typed) == {"file": APPIMAGE, "note": "", "kind": "appimage"}
+        assert file_chosen({a["url"]: a for a in be._apps}) == "" and file_chosen(next_start(be)) == ""
+        assert be.previewAssetFilter(URL, typed) == {"file": "", "note": f"Not valid RE2 syntax: {why}", "bad": True}
+        assert tried == [typed]
 
 
 @pytest.mark.parametrize("stored", [BAD, r"(\w+)-\1\.AppImage$", 5], ids=["unclosed", "back-reference", "a-number"])

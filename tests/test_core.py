@@ -1139,28 +1139,78 @@ def test_a_filter_longer_than_256_characters_is_not_valid_by_any_road_and_is_nev
     assert "one longer than a filter may be" in said and "takes none of them" in said
 
 
-def test_a_filter_re2_has_no_memory_to_read_is_not_valid_for_now_and_raises_nothing(monkeypatch, fresh, tmp_path):
+# How it slipped past (PR #781's review, B3-4): B2-2's fix took a `MemoryError` for a state of the
+# computer that passes, so it kept nothing and read the filter again at the next ask, and its test
+# asked that it be so; what RE2 itself does after a failed reading was never run, under a limit on
+# memory or otherwise: about the 30th in a process ends the process. The class: a failure of a
+# library taken as one that can be tried again at no cost, at a place that is asked for every app
+# of every build. The stand-in counts what RE2 is given: one try for a filter, by whatever road
+# and however often, with the cache of compiled filters or without it.
+def test_a_filter_re2_has_no_memory_to_read_is_not_valid_until_appkata_starts_again_and_is_tried_once(monkeypatch, fresh, tmp_path):
+    import functools
     import re2
-    pattern, real = fresh + r"|x86_64\.AppImage$", re2.compile
+    from appkata_core import catalog
+    why, real, tried = "not enough memory to read it", re2.compile, []
 
     def no_memory(pattern, options=None):
+        tried.append(pattern)
         raise MemoryError()
+
+    def a_process_that_kept_nothing():
+        monkeypatch.setattr(assets, "_asked", assets._Asked())
+        monkeypatch.setattr(assets, "_compiled", functools.lru_cache(maxsize=assets.FILTERS_KEPT)(assets._compiled.__wrapped__))
+
+    def builds(pattern):
+        """Three builds of a catalog with 40 apps that have this filter: the file each app is left with."""
+        rel, chosen = A("Tool-1.0-linux-x86_64.AppImage", "Tool-1.0-linux-x86_64.tar.gz"), set()
+        for _ in range(3):
+            with assets.catalog_build():
+                chosen |= {catalog.choose_with({"assetFilter": pattern, "by": {"assetFilter": "foss-picks"}}, rel, "linux", "x86_64", "").asset.name
+                           for _ in range(40)}
+        return chosen
+
+    pattern, ours = fresh + r"|x86_64\.tar\.gz$", {"Tool-1.0-linux-x86_64.AppImage"}       # a Trust's filter that isn't valid chooses nothing: AppKata's own choice
     monkeypatch.setattr(re2, "compile", no_memory)
-    assert assets.filter_fault(pattern) == "not enough memory to read it" and not _read_as_valid(pattern, tmp_path)
-    with pytest.raises(assets.FilterError, match="not enough memory to read it"):
+    # every road a filter comes in by, the check twice, and three builds for 40 apps: not valid, and RE2 was given it once
+    assert assets.filter_fault(pattern) == why and not _read_as_valid(pattern, tmp_path) and assets.filter_fault(pattern) == why
+    with pytest.raises(assets.FilterError, match=why):
         assets.name_filter(pattern)
-    # that is not kept: once there is memory, the filter is as valid as it is
+    assert builds(pattern) == ours and tried == [pattern]
+    # with memory again it is still not valid, and RE2 is not given it: that is kept while AppKata runs
     monkeypatch.setattr(re2, "compile", real)
-    assert _read_as_valid(pattern, tmp_path)
-    # nor is a search that has to read the filter again (the cache of compiled filters let it go)
+    assert assets.filter_fault(pattern) == why and not _read_as_valid(pattern, tmp_path) and builds(pattern) == ours
+    assert tried == [pattern]
+    # AppKata started again has kept nothing, and the filter is the valid one it is
+    a_process_that_kept_nothing()
+    assert _read_as_valid(pattern, tmp_path) and builds(pattern) == {"Tool-1.0-linux-x86_64.tar.gz"}
+    # A filter that was read, and that the cache of compiled filters has let go: a search has RE2
+    # read it again, and with no memory for that the filter isn't valid from then on, for whoever
+    # asks. One try again.
     matches = assets.name_filter(pattern)
-    assets._compiled.cache_clear()
+    assert matches("Tool-1.0-x86_64.tar.gz") is True
+    monkeypatch.setattr(assets, "_compiled", functools.lru_cache(maxsize=assets.FILTERS_KEPT)(assets._compiled.__wrapped__))
     monkeypatch.setattr(re2, "compile", no_memory)
-    with pytest.raises(assets.FilterError, match="not enough memory to read it"):
-        matches("Another-1.0-x86_64.AppImage")
+    del tried[:]
+    with pytest.raises(assets.FilterError, match=why):
+        matches("Another-1.0-x86_64.tar.gz")
     assert assets.choose(A("Other-1.0-x86_64.AppImage"), "linux", "x86_64", override=pattern).reason == "the download filter isn't valid RE2 syntax"
+    assert assets.filter_fault(pattern) == why and builds(pattern) == ours
     monkeypatch.setattr(re2, "compile", real)
-    assert matches("Another-1.0-x86_64.AppImage") is True
+    with pytest.raises(assets.FilterError, match=why):
+        matches("Another-1.0-x86_64.tar.gz")
+    assert assets.filter_fault(pattern) == why and tried == [pattern]
+    # And where the cache of compiled filters keeps nothing, as it has none of a catalog with more
+    # filters than it has places: the answer is one of those every build finds from the build before.
+    other = fresh + r"-other|x86_64\.tar\.gz$"
+    monkeypatch.setattr(assets, "_compiled", functools.lru_cache(maxsize=0)(assets._compiled.__wrapped__))
+    monkeypatch.setattr(re2, "compile", no_memory)
+    assert builds(other) == ours
+    monkeypatch.setattr(re2, "compile", real)
+    assert builds(other) == ours and tried == [pattern, other]
+    with open(os.path.join(ROOT, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        said = " ".join(f.read().split()).split("R2.6.4.")[1].split("R2.6.5.")[0]
+    assert "A filter RE2 had no memory to read isn't valid either, until AppKata is started again" in said
+    assert "doesn't have RE2 read it a second time" in said
 
 
 # ---------------------------------------------------------------- what a catalog build asks of the filters (R2.6.4; PR #781's review, P2-1 and B2-1)
