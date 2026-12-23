@@ -88,7 +88,10 @@ everyone, by any account, find the folder as it should be and have no prompt for
    - A first install makes the app's folder itself. An app folder that is already there, with
      no app AppKata installed in it, is refused and never adopted. When another account owns
      it, the error says so: that account may have installed an app of the same name for
-     everyone. A first install that fails or is cancelled removes the app folder it made.
+     everyone. Otherwise the error says to remove the folder. A folder that an uninstall left
+     behind, because something in it couldn't be removed, is refused the same way, and the
+     error says that removing it then needs administrator rights. A first install that fails
+     or is cancelled removes the app folder it made.
    - Then both folders' owner and permissions are checked. A folder owned by another account
      is refused. The script of item 1 only makes `C:\Programs`: it changes no folder that is
      already there, and with anything at that name it makes nothing. So a `C:\Programs` that is

@@ -2565,8 +2565,7 @@ def test_an_app_for_everyone_is_never_installed_into_a_folder_that_was_there_bef
     with pytest.raises(install.InstallError) as refused:
         install.install(env, {**app, "installVersion": "1.0"}, a, "zip", [a], portable=p)
     assert str(refused.value) == f"{target} isn't safe for apps for everyone: " + (
-        "it is a junction or another kind of link, which whoever made it can point at another folder" if link
-        else "it is already there, and no app AppKata installed is in it")
+        "it is a junction or another kind of link, which whoever made it can point at another folder" if link else ALREADY_THERE)
     assert (_tree(tmp_path / "Programs"), mine.exists() and _tree(mine)) == before          # nothing placed, nothing removed
     # the Everyone folder's, and of what is at the app's place only whose it is, unless it is a link: nothing was set there
     assert folders["asked"] == [("read", str(programs))] + [("read", str(target))] * (not link)
@@ -2704,6 +2703,90 @@ def test_an_update_stops_at_an_app_folder_that_was_loosened_and_uninstalling_rem
     assert "version.dll" not in " ".join(_tree(programs))
 
 
+# How it slipped past (the owner's decision of 2026-12-23 on a doubt of #338's fix; no finding):
+# #339's refusal sends the user to "uninstall the app and install it again", and the test above
+# has that uninstall remove what another account put in the folder. The user's own rights remove
+# only what that account left for them to delete. A folder the uninstall couldn't remove whole
+# then met #338's refusal, written for a folder someone planted: "no app AppKata installed is in
+# it", and nothing of what to do. Each refusal had its test, and no test followed one refusal's
+# advice into the next. The class is an error whose advice ends at another error: here the advice
+# is walked to its end, with an uninstall that meets what it can't delete.
+def _cant_delete(monkeypatch, kept: str):
+    """What an uninstall meets at a file that isn't the user's to delete, another account's in a
+    folder of that account's making: shutil.rmtree(ignore_errors=True) removes the rest of the
+    tree, and the file stays with the folders it is in. Windows' refusal is the stand-in here.
+    Returns shutil's own rmtree, to remove the tree as an account that may."""
+    import shutil
+    real = shutil.rmtree
+
+    def rmtree(path, ignore_errors=False, **kw):
+        top = str(path)[4:] if str(path).startswith("\\\\?\\") else str(path)       # install's long path, on Windows
+        if not os.path.normcase(kept).startswith(os.path.normcase(top) + os.sep):
+            return real(path, ignore_errors=ignore_errors, **kw)
+        assert ignore_errors
+        for d, dirs, names in os.walk(top, topdown=False):
+            for n in names + dirs:
+                p = os.path.join(d, n)
+                if os.path.islink(p) or w.is_junction(p) or not os.path.isdir(p):
+                    if os.path.normcase(p) != os.path.normcase(kept):
+                        os.remove(p)
+                elif not os.listdir(p):
+                    os.rmdir(p)
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+    return real
+
+
+def test_an_app_folder_an_uninstall_couldnt_remove_is_still_refused_and_the_error_says_what_removing_it_takes(folders, env, server, tmp_path, monkeypatch):
+    """#339's advice, followed to its end: the app's folder was loose, another account put a file
+    of its own in it, and the update was refused with "uninstall the app and install it again".
+    The uninstall removes the app and can't remove that file, so the folder stays. Installing
+    again is refused, as R15.4.3 has it of a folder that is already there: the error names the
+    folder, says to remove it, and says that this needs administrator rights. Nothing of the
+    folder is read but whose it is, nothing is set or placed, and no prompt is shown. Once the
+    folder is gone the app installs."""
+    from appkata_core import install
+    said = _r15_4_3()
+    assert ("An app folder that is already there, with no app AppKata installed in it, is refused and never adopted. When another account "
+            "owns it, the error says so: that account may have installed an app of the same name for everyone. Otherwise the error says to "
+            "remove the folder. A folder that an uninstall left behind, because something in it couldn't be removed, is refused the same "
+            "way, and the error says that removing it then needs administrator rights.") in said
+    root, base = server
+    programs = tmp_path / "Programs"
+    p = install.Portable(folder_everyone=str(programs), scope="everyone", app_menu=True, command_dir="")
+    app = {**APP, "name": "Tool"}
+    a1 = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    a2 = Asset(_plain_zip(root, "2.0"), f"{base}/tool-2.0-win-x64.zip")
+    rec = install.install(env, {**app, "installVersion": "1.0"}, a1, "zip", [a1], portable=p)
+    target, lnk = rec["target"], rec["shortcuts"][0]["path"]
+    folders["acl"][target] = _loosened(folders["acl"][target], "another account may change it")
+    theirs = os.path.join(target, "1.0", "plugins", "theirs.dll")
+    os.makedirs(os.path.dirname(theirs))
+    with open(theirs, "w") as f:
+        f.write("theirs")
+    with pytest.raises(install.InstallError) as refused:
+        install.install(env, {**app, "installVersion": "2.0"}, a2, "zip", [a2], portable=p)
+    assert str(refused.value).endswith("; setting it right would keep whatever was put in it meanwhile, so uninstall the app and install it again")
+    as_administrator = _cant_delete(monkeypatch, theirs)
+    left = install.uninstall(env, APP["url"])
+    # the app is gone, its shortcut and its record with it; the folder is still there, with that file alone, and the uninstall says so
+    assert env.all("SELECT url FROM installs") == [] and not os.path.exists(lnk) and left == [target]
+    assert _tree(target) == {"1.0": "a folder", os.path.join("1.0", "plugins"): "a folder", os.path.join("1.0", "plugins", "theirs.dll"): b"theirs"}
+    before, started = _tree(programs), len(folders["started"])
+    del folders["asked"][:]
+    for version, a in (("2.0", a2), ("1.0", a1)):               # ... and install it again: refused, each time
+        with pytest.raises(install.InstallError) as refused:
+            install.install(env, {**app, "installVersion": version}, a, "zip", [a], portable=p)
+        assert str(refused.value) == (f"{target} isn't safe for apps for everyone: it is already there, and no app AppKata installed is in it; "
+                                      "remove it to install the app here, which needs administrator rights where an uninstall couldn't remove it")
+    assert w.ALREADY_THERE == ALREADY_THERE and str(refused.value) == f"{target} isn't safe for apps for everyone: {ALREADY_THERE}"
+    assert folders["asked"] == [("read", str(programs)), ("read", target)] * 2 and len(folders["started"]) == started        # no prompt
+    assert _tree(programs) == before and env.all("SELECT url FROM installs") == [] and not os.path.exists(lnk)
+    as_administrator(target)                                    # removed, as the error says: the next install is a first one again
+    rec = install.install(env, {**app, "installVersion": "2.0"}, a2, "zip", [a2], portable=p)
+    assert rec["target"] == target and folders["acl"][target] == _as_protected(False) and len(folders["started"]) == started + 1
+    assert "theirs.dll" not in " ".join(_tree(programs)) and os.path.exists(lnk)
+
+
 # ---------------------------------------------------------------- which folder is used, made or refused (R15.4.3; CR1, #373)
 # The gap: refusing a folder that is another account's is all R15.4.3 has against a folder planted
 # where everyone's apps go, and no test held it, nor the line that decides between setting a
@@ -2714,7 +2797,8 @@ def test_an_update_stops_at_an_app_folder_that_was_loosened_and_uninstalling_rem
 # no test: the table below is the whole decision, each answer with what was read and set for it,
 # and the test after it is each refusal through an install.
 OTHER = "S-1-5-21-9-9-9-1002"                # another account of this computer
-ALREADY_THERE = "it is already there, and no app AppKata installed is in it"
+ALREADY_THERE = ("it is already there, and no app AppKata installed is in it; remove it to install the app here, "
+                 "which needs administrator rights where an uninstall couldn't remove it")
 ANOTHERS_THERE = "it is already there and belongs to another account, which may have installed an app in it"
 ANOTHERS = "it belongs to another account"
 MINE = "it belongs to your account and not to Administrators"

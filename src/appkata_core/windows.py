@@ -1337,8 +1337,16 @@ def above_refusal(path: str) -> str:
     return ""
 
 
-# what the refusal of an app's folder that was there before the app's first install says (R15.4.3)
-ALREADY_THERE = "it is already there, and no app AppKata installed is in it"
+# What the refusal of an app's folder that was there before the app's first install says (R15.4.3).
+# Such a folder is also what an uninstall leaves when something in it couldn't be removed: what
+# another account put in a folder that was loose (#339, whose refusal says to uninstall the app
+# and install it again). The refusal stays (the owner's decision, 2026-12-23): its error names
+# the folder, as every refusal here does, and says what the user is to do and what that takes.
+# It said only that the folder was there, which left the user who had followed #339's advice at
+# a second refusal with no way on. Another account's folder has no such advice: it may be that
+# account's app.
+ALREADY_THERE = ("it is already there, and no app AppKata installed is in it; remove it to install the app here, "
+                 "which needs administrator rights where an uninstall couldn't remove it")
 ANOTHERS_THERE = "it is already there and belongs to another account, which may have installed an app in it"
 
 
@@ -1377,7 +1385,8 @@ def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
     An app's folder that no record names is made here, by a call that fails when anything is
     already at its path, so the folder a first install goes into is one AppKata made a moment ago:
     one already there is refused, never adopted (#338), in the words for whose it is
-    (:func:`already_there`).
+    (:func:`already_there`): what an uninstall couldn't remove whole is such a folder too, and the
+    error says that it is to be removed and what that takes.
 
     No folder above the Programs folder is one that another account can rename or put another
     in the place of (:func:`above_refusal`): asked with the Programs folder, before it is read
