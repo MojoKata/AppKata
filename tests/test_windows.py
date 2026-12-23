@@ -298,6 +298,21 @@ def test_portable_zip_for_everyone(winenv, server, tmp_path):
     assert w.acl_problem(acl, me, False) == ""
     install.uninstall(winenv, APP["url"])
     assert not os.path.exists(lnk) and not os.path.exists(rec["target"])
+    # another account's junction where the app's folder goes, to a folder of the user's (CR1, #338): the install is
+    # refused, that folder's owner and permissions are as they were, and nothing is unpacked into it
+    target, mine = rec["target"], tmp_path / "Documents"
+    mine.mkdir()
+    (mine / "letter.txt").write_text("mine")
+    before = w.read_acl(str(mine))[0]
+    w.make_junction(str(mine), target)
+    n = _tool_zip(root, "2.2")
+    a = Asset(n, f"{base}/{n}")
+    with pytest.raises(install.InstallError, match="isn't safe for apps for everyone: it is a junction or another kind of link") as refused:
+        install.install(winenv, {**APP, "name": "Tool", "installVersion": "2.2"}, a, "zip", [a], portable=p)
+    assert str(refused.value).startswith(target + " ") and w.is_junction(target) and os.listdir(mine) == ["letter.txt"]
+    assert w.read_acl(str(mine))[0] == before and not os.path.exists(lnk) and winenv.all("SELECT url FROM installs") == []
+    w.remove_link(target)
+    assert not os.path.lexists(target) and os.listdir(mine) == ["letter.txt"]
     # an app its project named as cmd.exe would read more than a name (CR1, #337): its shortcut is added and
     # deleted all the same, under a name of shortcut_name()'s few characters, and no command of the name's ran
     crafted = "x&mkdir %PUBLIC%_appkata_marker&%CMDCMDLINE%"
@@ -1047,7 +1062,7 @@ def everyone_road(winenv, monkeypatch):
 
     monkeypatch.setattr(w, "powershell", powershell)
     monkeypatch.setattr(w, "shell_execute", shell_execute)
-    monkeypatch.setattr(w, "secure_folder", lambda path, root: None)
+    monkeypatch.setattr(w, "secure_folder", lambda path, root, recorded=False: None)
     monkeypatch.setattr(w, "processes_in", lambda folder: [])
     if os.name != "nt":
         monkeypatch.setattr(install, "OS", "windows")
@@ -1300,3 +1315,216 @@ def test_an_msi_for_everyone_logs_in_the_administrators_folder_and_its_log_is_ha
 def _encoded(script: str) -> str:
     import base64
     return base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+
+
+# ---------------------------------------------------------------- the protected folders (R15.4.3; CR1, #338)
+# How it slipped past: nothing ran secure_folder() off Windows (the roads above put a stand-in in its
+# place), and the one test on Windows gave it folders AppKata had just made. So nothing asked what
+# is at the folder's path when it is someone else's doing: a junction, whose owner and permissions
+# Windows reads and sets at the folder it leads to, or a folder that was simply there first. The
+# class is a path in a folder other accounts may make things in, taken for the folder AppKata
+# means: `folders` runs the code's own secure_folder() on any system over real folders and links,
+# with only Windows' reading and setting of permissions stood in for, and keeps which folders
+# those were asked of.
+SECURE_FOLDER = w.secure_folder
+
+
+def _as_protected(root: bool) -> dict:
+    """A folder's owner and permissions as protect() leaves them (R15.4.3's items 1 and 2), as read_acl() returns them."""
+    if root:
+        return {"owner": ME, "protected": True, "rules": [rule(w.ADMINS, FULL), rule(w.SYSTEM, FULL), rule(w.CREATOR_OWNER, FULL, prop=2),
+                                                         rule(w.USERS, RX), rule(w.USERS, w.APPEND_DATA, inh=0)]}
+    return {"owner": ME, "protected": True, "rules": [rule(ME, FULL), rule(w.ADMINS, FULL), rule(w.SYSTEM, FULL), rule(w.USERS, RX)]}
+
+
+def _as_made() -> dict:
+    """A folder as Windows makes one at the root of the system drive: its maker's, inheriting
+    permissions that let every account change what is in it."""
+    return {"owner": ME, "protected": False, "rules": [rule(w.ADMINS, FULL), rule(w.SYSTEM, FULL), rule(w.USERS, RX),
+                                                      rule(w.AUTH_USERS, 0x1301BF, prop=2)]}
+
+
+@pytest.fixture
+def folders(everyone_road, monkeypatch):
+    """R15.4.3 on any OS: on the road of an app for everyone, secure_folder() is the code's own
+    again, and Windows' part of it is a stand-in. `acl` keeps each folder's owner and permissions
+    by its path, as read_acl() returns them: a folder it has nothing for is as Windows made it
+    (_as_made), and one that is gone is forgotten. protect() sets what R15.4.3 says. `asked` is
+    every folder whose owner and permissions were read or set, in order. The folders themselves
+    are real, and so are the links among them (_link)."""
+    road = everyone_road
+    road.update(acl={}, asked=[])
+
+    def known(path):
+        for gone in [p for p in road["acl"] if not os.path.isdir(p)]:
+            del road["acl"][gone]
+        return road["acl"].get(path)
+
+    def read_acl(path):
+        road["asked"].append(("read", path))
+        return known(path) or _as_made(), ME
+
+    def protect(path, me, root):
+        assert me == ME
+        road["asked"].append(("set", path))
+        known(path)
+        road["acl"][path] = _as_protected(root)
+
+    monkeypatch.setattr(w, "read_acl", read_acl)
+    monkeypatch.setattr(w, "protect", protect)
+    monkeypatch.setattr(w, "secure_folder", SECURE_FOLDER)
+    return road
+
+
+def _link(target, link) -> None:
+    """What an account can make in a folder it may make folders in, and point where it likes: a
+    junction on Windows, a symbolic link elsewhere."""
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        os.symlink(target, link, target_is_directory=True)
+
+
+def _tree(top) -> dict:
+    """Every folder, file and link under `top`: a file with what it holds, a link with where it leads."""
+    out = {}
+    for d, dirs, names in os.walk(top):
+        for n in dirs + names:
+            p = os.path.join(d, n)
+            if os.path.islink(p) or w.is_junction(p):
+                out[os.path.relpath(p, top)] = "-> " + os.readlink(p)
+            elif os.path.isdir(p):
+                out[os.path.relpath(p, top)] = "a folder"
+            else:
+                with open(p, "rb") as f:
+                    out[os.path.relpath(p, top)] = f.read()
+    return out
+
+
+def _r15_4_3() -> str:
+    import re
+    import reqdocs
+    return re.sub(r"\s+", " ", reqdocs.item("R15.4.3"))
+
+
+@pytest.mark.parametrize("which", ["the Everyone folder", "the Everyone folder, leading nowhere", "a folder above the Everyone folder",
+                                   "the app's folder", "the app's folder, leading nowhere", "the folder of an app that is installed"])
+def test_a_folder_for_everyone_that_is_a_link_or_reached_through_one_is_refused_before_anything_is_read_set_or_made(folders, tmp_path, which):
+    said = _r15_4_3()
+    assert "Neither folder may be a junction or another kind of link, or have a path that leads through one." in said
+    assert "So this is asked first, before either is read or set, and such a folder is refused." in said
+    assert "a folder it refuses stops the install with an error naming the folder, and installs nothing" in said
+    theirs, programs = tmp_path / "theirs", tmp_path / "Programs"
+    theirs.mkdir()
+    if which.startswith("the Everyone folder"):
+        path, link, root = programs, programs, True
+    elif which == "a folder above the Everyone folder":
+        path, link, root = tmp_path / "shared" / "Programs", tmp_path / "shared", True
+    else:
+        w.secure_folder(str(programs), root=True)
+        assert folders["asked"] == [("read", str(programs)), ("set", str(programs)), ("read", str(programs))]
+        path, link, root = programs / "tool", programs / "tool", False
+    _link(theirs, link)
+    if which.endswith("leading nowhere"):
+        os.rmdir(theirs)
+    del folders["asked"][:]
+    with pytest.raises(PermissionError) as refused:
+        w.secure_folder(str(path), root=root, **({"recorded": True} if which == "the folder of an app that is installed" else {}))
+    why = str(refused.value)
+    assert why.startswith(f"{path} isn't safe for apps for everyone: ")
+    if path == link:
+        assert why.endswith(": it is a junction or another kind of link, which whoever made it can point at another folder")
+    else:
+        assert why.endswith(f": its path leads through a link, to {theirs / 'Programs'}")
+    assert folders["asked"] == []                               # no folder's owner or permissions were read or set
+    assert (os.path.islink(link) or w.is_junction(link)) and (not theirs.exists() or os.listdir(theirs) == [])      # and nothing was made
+
+
+@pytest.mark.parametrize("planted", ["a folder", "a folder with a program in it", "a file", "a junction to a folder of the user's", "a junction to nothing"])
+def test_an_app_for_everyone_is_never_installed_into_a_folder_that_was_there_before_its_first_install(folders, env, server, tmp_path, planted):
+    """`C:\\Programs` lets every account make folders in it, and an app's folder has the name anyone
+    can work out. Whatever another account put there first stops the install, with the folder's
+    name: nothing of it is read, set, adopted or unpacked into. Once it is gone the app installs
+    into a folder AppKata makes, and its update goes into that one."""
+    from appkata_core import install
+    assert ("A first install makes the app's folder itself. An app folder that is already there, with no app AppKata installed in it, is "
+            "refused and never adopted.") in _r15_4_3()
+    root, base = server
+    programs, mine = tmp_path / "Programs", tmp_path / "Documents"
+    target = programs / "tool"
+    for folder in (programs, mine):
+        folder.mkdir()
+    (mine / "letter.txt").write_text("mine")
+    folders["acl"][str(programs)] = _as_protected(True)         # as AppKata left it when it made it
+    if planted.startswith("a folder"):
+        target.mkdir()
+        if planted.endswith("a program in it"):
+            (target / "current" / "tool-1.0").mkdir(parents=True)
+            (target / "current" / "tool-1.0" / "tool.exe").write_text("theirs")
+    elif planted == "a file":
+        target.write_text("theirs")
+    else:
+        _link(mine, target)
+    link = planted.startswith("a junction")
+    if planted.endswith("to nothing"):
+        os.remove(mine / "letter.txt")
+        os.rmdir(mine)
+    before = _tree(tmp_path / "Programs"), mine.exists() and _tree(mine)
+    p = install.Portable(folder_everyone=str(programs), scope="everyone", app_menu=True, command_dir="")
+    app = {**APP, "name": "Tool"}
+    a = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    with pytest.raises(install.InstallError) as refused:
+        install.install(env, {**app, "installVersion": "1.0"}, a, "zip", [a], portable=p)
+    assert str(refused.value) == f"{target} isn't safe for apps for everyone: " + (
+        "it is a junction or another kind of link, which whoever made it can point at another folder" if link
+        else "it is already there, and no app AppKata installed is in it")
+    assert (_tree(tmp_path / "Programs"), mine.exists() and _tree(mine)) == before          # nothing placed, nothing removed
+    assert folders["asked"] == [("read", str(programs))]        # the Everyone folder's alone: nothing was read or set at the app's
+    assert env.all("SELECT url FROM installs") == [] and folders["started"] == [] and not os.path.exists(w.start_menu("everyone"))
+
+    if link or planted == "a file":
+        w.remove_link(str(target))
+    else:
+        import shutil
+        shutil.rmtree(target)
+    rec = install.install(env, {**app, "installVersion": "1.0"}, a, "zip", [a], portable=p)
+    assert rec["target"] == str(target) and os.path.isdir(target) and not os.path.islink(target)
+    assert folders["asked"][1:] == [("read", str(programs)), ("read", str(target)), ("set", str(target)), ("read", str(target))]
+    with open(rec["exec"]) as f:
+        assert f.read() == "MZ, and not a program"
+    a2 = Asset(_plain_zip(root, "2.0"), f"{base}/tool-2.0-win-x64.zip")
+    rec = install.install(env, {**app, "installVersion": "2.0"}, a2, "zip", [a2], portable=p)        # its update: the folder its record names
+    assert rec["target"] == str(target) and os.path.isdir(target / "2.0") and folders["asked"][5:] == [("read", str(programs)), ("read", str(target))]
+    install.uninstall(env, APP["url"])
+    assert os.listdir(programs) == []
+
+
+@pytest.mark.parametrize("ending", ["the shortcut can't be added", "the UAC prompt is declined", "it is cancelled"])
+def test_a_first_install_for_everyone_that_fails_or_is_cancelled_removes_the_folder_it_made(folders, env, server, tmp_path, monkeypatch, ending):
+    """The other half of refusing a folder that is already there (CR1, #338): what a first install
+    leaves when it doesn't finish is no folder, so the next try is a first install again and
+    isn't refused for the last one's folder."""
+    from appkata_core import install
+    assert "A first install that fails or is cancelled removes the app folder it made." in _r15_4_3()
+    root, base = server
+    programs = tmp_path / "Programs"
+    target, real, stop = programs / "tool", install._place, [ending == "it is cancelled"]
+
+    def place(*args, **kw):
+        if stop[0]:
+            assert os.path.isdir(target)                        # the folder is made by now
+            raise install.Cancelled()
+        return real(*args, **kw)
+    monkeypatch.setattr(install, "_place", place)
+    folders["code"] = {"the shortcut can't be added": 5, "the UAC prompt is declined": 1223}.get(ending, 0)
+    p = install.Portable(folder_everyone=str(programs), scope="everyone", app_menu=True, command_dir="")
+    app = {**APP, "name": "Tool", "installVersion": "1.0"}
+    a = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    with pytest.raises(install.Cancelled if stop[0] else install.InstallError):
+        install.install(env, app, a, "zip", [a], portable=p)
+    assert ("set", str(target)) in folders["asked"] and len(folders["elevated"]) == (not stop[0])
+    assert os.listdir(programs) == [] and env.all("SELECT url FROM installs") == []
+    stop[0], folders["code"] = False, 0
+    rec = install.install(env, app, a, "zip", [a], portable=p)
+    assert rec["target"] == str(target) and os.path.isdir(target / "1.0") and os.path.exists(rec["shortcuts"][0]["path"])

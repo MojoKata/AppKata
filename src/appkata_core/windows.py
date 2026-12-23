@@ -795,11 +795,61 @@ def protect(path: str, me: str, root: bool) -> None:
             raise OSError(p.returncode, f"couldn't set the permissions of {path}: {(p.stdout + p.stderr).strip()}")
 
 
-def secure_folder(path: str, root: bool) -> None:
-    """Create a folder for everyone's apps, or check one, so no other account can change what's in it.
-    A folder AppKata's user owns is (re)protected; anyone else's is refused (R15.4.3)."""
-    created = not os.path.isdir(path)
-    os.makedirs(path, exist_ok=True)
+def link_problem(path: str) -> str:
+    """Why a folder for everyone's apps is no folder of its own, or "" (R15.4.3): it is a junction
+    or another kind of link (any reparse point), or its path leads through one. Whoever made the
+    link can point it elsewhere, whatever the folder it leads to allows. Nothing here follows a
+    link to find out: the folder's own entry is read (`lstat`), then where its path ends, which
+    is asked of a folder that isn't there yet too, so none is made through a link above it."""
+    import stat
+    try:
+        st = os.lstat(path)
+    except OSError:
+        st = None               # nothing there yet
+    if st and (stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        return "it is a junction or another kind of link, which whoever made it can point at another folder"
+    real = os.path.realpath(path)
+    if os.path.normcase(real) != os.path.normcase(os.path.abspath(path)):
+        return f"its path leads through a link, to {real}"
+    return ""
+
+
+def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
+    """Create a folder for everyone's apps, or check one, so no other account can change what's in
+    it (R15.4.3). `root` is the Programs folder itself; of an app's folder, `recorded` says an
+    install's record names it: the app is installed there, and this is its update.
+
+    Neither folder is a link or reached through one (:func:`link_problem`), which is asked before
+    its owner or its permissions are read or set, and before anything is made at it. Windows reads
+    and sets those of the folder a junction leads to, never the junction's own: another account's
+    junction where an app's folder goes, to a folder of the user's, was found to be the user's, "set
+    right" there (every account given read and run of the user's own files) and installed into,
+    and was still that account's to point at a program of its own (CR1, #338).
+
+    An app's folder that no record names is made here, by a call that fails when anything is
+    already at its path, so the folder a first install goes into is one AppKata made a moment ago:
+    one already there is refused, never adopted (#338).
+
+    The Programs folder that the user or Administrators own is (re)protected; anyone else's is
+    refused."""
+    def refuse(why: str):
+        return PermissionError(f"{path} isn't safe for apps for everyone: {why}")
+
+    if why := link_problem(path):
+        raise refuse(why)
+    if root:
+        created = not os.path.isdir(path)
+        os.makedirs(path, exist_ok=True)
+    else:
+        try:
+            os.mkdir(path)
+            created = True
+        except FileExistsError:
+            if not recorded:
+                raise refuse("it is already there, and no app AppKata installed is in it") from None
+            created = False
+    if why := link_problem(path):       # once it is there: where its path ends
+        raise refuse(why)
     acl, me = read_acl(path)
     problem = acl_problem(acl, me, root)
     if problem and (created or acl.get("owner") in (me, ADMINS)):
@@ -807,7 +857,7 @@ def secure_folder(path: str, root: bool) -> None:
         acl, me = read_acl(path)
         problem = acl_problem(acl, me, root)
     if problem:
-        raise PermissionError(f"{path} isn't safe for apps for everyone: {problem}")
+        raise refuse(problem)
 
 
 # ---------------------------------------------------------------- Authenticode, Mark of the Web (R15.11)

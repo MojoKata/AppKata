@@ -49,10 +49,18 @@ permissions:
    only); CREATOR OWNER full control of subfolders.
 2. Each app folder grants the installing user, Administrators and SYSTEM full control, and
    Users read and run.
-3. Before installing or updating an app for everyone, AppKata checks both folders' owner and
-   permissions. A folder owned by the user or by Administrators whose permissions were loosened
-   is set right again. A folder owned by another account is refused: the install stops with an
-   error naming the folder, and installs nothing.
+3. Before installing or updating an app for everyone, AppKata checks both folders, and a folder
+   it refuses stops the install with an error naming the folder, and installs nothing:
+   - Neither folder may be a junction or another kind of link, or have a path that leads through
+     one. Whoever made a link can point it at another folder, and Windows reads and sets the
+     owner and the permissions of the folder it leads to, never the link's own. So this is
+     asked first, before either is read or set, and such a folder is refused.
+   - A first install makes the app's folder itself. An app folder that is already there, with
+     no app AppKata installed in it, is refused and never adopted. A first install that fails
+     or is cancelled removes the app folder it made.
+   - Then both folders' owner and permissions are checked. A folder owned by the user or by
+     Administrators whose permissions were loosened is set right again. A folder owned by
+     another account is refused.
 
 R15.4.4. Another user's AppKata sees an app installed for everyone as **Installed outside
 AppKata** (R4.5), through its all-users Start-menu shortcut.
