@@ -287,6 +287,9 @@ def test_portable_zip_for_everyone(winenv, server, tmp_path):
     for folder, is_root in ((str(tmp_path / "Programs"), True), (rec["target"], False)):
         acl, me = w.read_acl(folder)
         assert w.acl_problem(acl, me, is_root) == "", folder
+        # and it grants what R15.4.3's items 1 and 2 say, to those accounts and no other (CR1, #367): with nobody able
+        # to change it, a folder that other accounts can't read or run from would have passed the line above
+        assert acl["protected"] is True and _grants(acl) == _granted(is_root, me), folder
     lnk = os.path.join(w.start_menu("everyone"), "Tool.lnk")
     assert os.path.exists(lnk) and rec["shortcuts"][0]["elevated"]
     # someone loosens the app folder (CR1, #339): its update is refused with nothing placed, and the folder is left as
@@ -1439,8 +1442,9 @@ def test_a_folder_for_everyone_that_is_a_link_or_reached_through_one_is_refused_
     assert why.startswith(f"{path} isn't safe for apps for everyone: ")
     if path == link:
         assert why.endswith(": it is a junction or another kind of link, which whoever made it can point at another folder")
-    else:
-        assert why.endswith(f": its path leads through a link, to {theirs / 'Programs'}")
+    else:                                                       # and says where it leads, as Windows spells that folder
+        said, leads = why.split(": its path leads through a link, to ")
+        assert said == f"{path} isn't safe for apps for everyone" and os.path.normcase(leads) == os.path.normcase(theirs / "Programs")
     assert folders["asked"] == []                               # no folder's owner or permissions were read or set
     assert (os.path.islink(link) or w.is_junction(link)) and (not theirs.exists() or os.listdir(theirs) == [])      # and nothing was made
 
@@ -1731,3 +1735,76 @@ def test_an_install_for_everyone_that_is_refused_at_a_folder_names_it_and_places
     assert str(error.value) == why and folder in why
     assert left() == before and folders["acl"][folder] is was
     assert folders["asked"][asked:] == read and len(folders["started"]) == started
+
+
+# ---------------------------------------------------------------- what the folders grant (R15.4.3's items 1 and 2; CR1, #367)
+# How it slipped past: the test on Windows asked acl_problem() of the two folders, which says who
+# else can change a folder and nothing of what the folder must grant: one that Users can't read,
+# or that lost Administrators' full control, passes it. The class is a rule with two halves (who
+# may not, who must) tested by the half the code checks itself. _granted() is the other half in
+# R15.4.3's words, and three things are held to it: what protect() asks of icacls, on any system;
+# the stand-in the tests above use; and on Windows what read_acl() finds on both folders after an
+# install (test_portable_zip_for_everyone), which is also what settles whether icacls keeps both
+# of the grants protect() names for Users on the Everyone folder in one call.
+ALL, BELOW, ITSELF = "this folder, subfolders and files", "subfolders and files only", "this folder only"
+
+
+def _granted(root: bool, me: str) -> list:
+    """What R15.4.3 says a folder for everyone grants: item 1 for the Everyone folder, item 2 for an app's."""
+    if root:
+        return sorted([(w.ADMINS, "full control", ALL), (w.SYSTEM, "full control", ALL), (w.USERS, "read and run", ALL),
+                       (w.USERS, "create folders", ITSELF), (w.CREATOR_OWNER, "full control", BELOW)])
+    return sorted([(me, "full control", ALL), (w.ADMINS, "full control", ALL), (w.SYSTEM, "full control", ALL), (w.USERS, "read and run", ALL)])
+
+
+def _grants(acl: dict) -> list:
+    """A folder's rules, as read_acl() returns them, in the same words: who, what, and on what.
+    Synchronize comes with every grant and isn't counted; full control of what is made later can
+    be kept as the generic right (0x10000000) and is the same grant."""
+    out = []
+    for r in acl["rules"]:
+        rights = int(r["rights"]) & 0xFFFFFFFF & ~0x100000
+        what = {0x0F01FF: "full control", 0x10000000: "full control", 0x0200A9: "read and run", w.APPEND_DATA: "create folders"}.get(rights, hex(rights))
+        on = {(3, 0): ALL, (3, 2): BELOW, (0, 0): ITSELF}.get((r["inh"], r["prop"]), f"inherited as {r['inh']}, {r['prop']}")
+        out.append((r["sid"], what if r["type"] == "Allow" else f"{r['type']}: {what}", on))
+    return sorted(out)
+
+
+def _asked_of_icacls(grant: str) -> tuple:
+    """One of icacls' `/grant` words, `*<SID>:(OI)(CI)(IO)F`, in the same words."""
+    import re
+    sid, words = re.fullmatch(r"\*(S-[0-9-]+):((?:\([A-Z]+\))*[A-Z]*)", grant).groups()
+    *flags, right = re.findall(r"[A-Z]+", words)
+    return (sid, {"F": "full control", "RX": "read and run", "AD": "create folders"}[right],
+            {(): ITSELF, ("OI", "CI"): ALL, ("OI", "CI", "IO"): BELOW}[tuple(flags)])
+
+
+@pytest.mark.parametrize("root", [True, False], ids=["the Everyone folder", "an app's folder"])
+def test_a_folder_for_everyone_is_given_the_grants_r15_4_3_names_and_no_other(monkeypatch, root):
+    import subprocess
+    said = _r15_4_3()
+    assert ("it turns off inherited permissions and grants: Administrators and SYSTEM full control; Users read, run, and create folders "
+            "(this folder only); CREATOR OWNER full control of subfolders.") in said
+    assert "Each app folder grants the installing user, Administrators and SYSTEM full control, and Users read and run." in said
+    ran, path = [], "C:\\Programs" if root else "C:\\Programs\\tool"
+    found = {**_as_protected(root), "rules": _as_protected(root)["rules"] + [rule(w.AUTH_USERS, 0x1301BF), rule(OTHER, FULL), rule(OTHER, RX, inh=0)]}
+
+    def run_hidden(cmd, **kw):
+        ran.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr(w, "run_hidden", run_hidden)
+    monkeypatch.setattr(w, "read_acl", lambda folder: (found, ME))
+    w.protect(path, ME, root)
+    (program, folder, inheritance, replace, *grants), remove = ran
+    assert [program, folder, inheritance, replace] == ["icacls", path, "/inheritance:r", "/grant:r"]         # inherited permissions off
+    assert sorted(_asked_of_icacls(g) for g in grants) == _granted(root, ME) and len(grants) == (5 if root else 4)
+    assert remove == ["icacls", path, "/remove", f"*{w.AUTH_USERS}", f"*{OTHER}"]         # whoever else had a rule of its own there
+    # the stand-in of the tests above is held to the same, and nobody else can change a folder that grants just this
+    assert _grants(_as_protected(root)) == _granted(root, ME) and w.acl_problem(_as_protected(root), ME, root) == ""
+    assert _grants(found) != _granted(root, ME)
+    as_windows_keeps_it = {**_as_protected(root), "rules": [{**r, "rights": {FULL: 0x10000000 if r["prop"] else FULL}.get(r["rights"], r["rights"] | 0x100000)}
+                                                            for r in _as_protected(root)["rules"]]}
+    assert _grants(as_windows_keeps_it) == _granted(root, ME)
+    for lost in range(len(_as_protected(root)["rules"])):       # and a folder that lost any one grant isn't taken for it
+        rules = [r for i, r in enumerate(_as_protected(root)["rules"]) if i != lost]
+        assert _grants({"rules": rules}) != _granted(root, ME)
