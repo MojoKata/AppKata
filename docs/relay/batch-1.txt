@@ -1,0 +1,7 @@
+# Batch 1 of the relay for CR1's unit U06
+# From docs/remediation/CR1-schedule.json at upstream/master 0711b0d, the unit U06. A system-wide Flathub and a system-wide Flatpak: the High-impact install failure on Linux Mint first, then the per-user-only commands for uninstalling, updating and pinning, and the uninstall that needs a password prompt. They change flatpak.py's install scope and R16's commands.
+# One line a finding, in the order to take them: its issue, its size in the schedule, its title.
+
+#415  medium  CR1.6-11 With Flathub set up system-wide, as Linux Mint ships it, every Flatpak channel install fails because AppKata installs with --user.
+#168  small  CR1.11-53 The Flatpak commands for uninstalling, updating and pinning are written only for per-user installs, though a system-wide Flatpak can be adopted.
+#667  medium  CR1.6-29 Uninstalling an adopted system-wide Flatpak fails at once for a user outside the admin group, with no password prompt.

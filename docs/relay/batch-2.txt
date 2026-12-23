@@ -1,0 +1,7 @@
+# Batch 2 of the relay for CR1's unit U06
+# From docs/remediation/CR1-schedule.json at upstream/master 0711b0d, the unit U06. A Flatpak from a remote other than Flathub: the repeated "Add Flathub?" ask, the install step R16 writes for Flathub only, and the Flathub verified flag shown for another remote's build.
+# One line a finding, in the order to take them: its issue, its size in the schedule, its title.
+
+#430  medium  CR1.3-38 Installing a Flatpak from a remote other than Flathub that isn't set up asks "Add Flathub?" again and again, and never says the remote is missing.
+#167  small  CR1.11-52 Installing a Flatpak channel from a remote other than Flathub is not specified: the install step names Flathub only.
+#412  medium  CR1.6-8 A Flatpak link on a remote other than Flathub is shown with Flathub's verified flag and manifest check, as if it were Flathub's build.

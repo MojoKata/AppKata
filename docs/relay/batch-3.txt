@@ -1,0 +1,9 @@
+# Batch 3 of the relay for CR1's unit U06
+# From docs/remediation/CR1-schedule.json at upstream/master 0711b0d, the unit U06. The link checks in channels.py: a release tarball on a download host, a manifest match anywhere in the file, old matches kept, a missing file taken as an outage, and the ordering rule that lets a failed check be Recommended.
+# One line a finding, in the order to take them: its issue, its size in the schedule, its title.
+
+#411  small  CR1.6-7 A Flatpak built from the project's own release tarball on a download host is shown as built elsewhere and is never Recommended.
+#418  medium  CR1.6-14 The Flathub manifest check passes when the app's URL appears anywhere in the manifest, a comment or an unused module included.
+#417  small  CR1.6-13 A Flatpak's link check keeps an old match, an old build tag and an old verified flag that no longer hold.
+#416  small  CR1.6-12 A missing Flathub manifest or Debian metadata file is treated as an outage, so the link checks ask for it again at every sync for good.
+#179  small  CR1.11-64 The install dialog's ordering rule lets a channel that failed its link check be Recommended, and its tie-break leaves out the name.
