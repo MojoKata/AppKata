@@ -460,3 +460,188 @@ Nothing: it names only the files of `docs/relay-u10/`.
 
 Checked at `519070c`: the transcript ran on Fable 5.2 throughout; the guard names only the relay folders; `tests/test_windows.py` and the four document checks pass (179 passed, 7 skipped). U06's checked commits merged in (`633e268`; the schedule taken from U06's branch, which now holds every placement). Pushed; CI runs tier 1.
 New 1 is the owner's choice: filed as #793 with `refine`, kept out of this unit's commits (the branch keeps #343's decision as built) and taken to the owner's walk thru when the pull requests are ready. New 2 is #784's own remainder, so batch 4 takes it as #784's follow-up: before it deletes, the elevated script checks that the shortcut is AppKata's (its target is under the Everyone folder), and refuses one that isn't; a test with another app's shortcut named in a record. Doubts 1, 2 and 4 wait for the Windows VM run at the unit's end, which runs the VM tests' real all-users Start menu and the folder at the drive's root. Doubt 3 (#343's extra UAC prompts) and doubt 4's rule for the folders above go under Needs your eye. Doubt 6's three points are batch 4's.
+
+## Batch 4
+
+Fable 5.2, 2026-12-22. Nothing was taken over: the worktree was clean at 3d66a63. #793's question
+was left alone: the branch keeps #343's decision as built.
+
+**Files touched:** `src/appkata_core/windows.py`, `src/appkata_core/install.py`, `tests/test_windows.py`,
+`docs/requirements/R15-windows.md`, `docs/requirements/R4-installing-updating-and-uninstalling.md`, and
+this file.
+
+**Counts:** fixed 4 (#347, #320, #225 and #784's follow-up), no defect 0, remedy changed 0, set aside
+0, still left 0, new 3.
+
+After the last commit: `tests/test_windows.py` 162 passed, 7 skipped (the 7 that need Windows, as
+before); the four document tests 26 passed (`tests/test_docs_facts.py` too, 7); the guard names only
+`docs/relay-u10/`.
+
+### The findings
+
+"Before" is the commit before the fix, exported with `git archive` to this batch's scratch folder,
+with the new `tests/test_windows.py` and the requirements' new words copied over it, and that file
+run there.
+
+| Finding | Outcome | Commit | Tests | Failing before |
+|---|---|---|---|---|
+| #347 | fixed | 99ac6f2 | `test_the_all_users_shortcuts_prompt_declined_cancels_and_its_step_failing_is_an_error_with_the_app_as_it_was` (declined, failed), `test_remove_shortcut_hands_back_the_answer_of_the_step_with_administrator_rights`, `test_a_start_menu_shortcut_whose_program_is_gone_is_no_install` (with a Windows half), and two tests that held the fault: `…leaves_nothing_in_the_temporary_folder[declined]`, `…fails_or_is_cancelled_removes_the_folder_it_made[the UAC prompt is declined]` | on 3d66a63: 6 failed, 151 passed. Declined at a first install: `InstallError("couldn't add the Start-menu shortcut: [Errno 1223] cancelled")` where Cancelled is expected; the failed case reaches the uninstall, which "DID NOT RAISE"; `remove_shortcut` returned None. The inventory test fails for want of `shortcut_targets`; with those lines taken out (a scratch copy only) it fails on the behaviour: `'appkatatestdead' not in found` |
+| #320 | fixed | 16b58e3 | `test_two_apps_of_one_name_have_a_shortcut_each_and_one_that_isnt_the_apps_own_is_neither_replaced_nor_removed` (me, everyone); on Windows, new lines at the end of `test_portable_zip_for_me` | on 99ac6f2: 2 failed, 157 passed: both records name the one `Notes.lnk` |
+| #225 | fixed | 9409462 | `test_r4_says_when_a_portable_app_takes_administrator_rights_as_r15_does_and_as_the_road_asks_for_them` | on 16b58e3: 1 failed (R4.3.1 has no such sentence), 159 passed |
+| #784's follow-up | fixed | d0d2bf3, and fbf4d66 (the refusal's wording, two comments) | `test_another_programs_shortcut_in_the_all_users_start_menu_is_neither_deleted_nor_replaced_with_administrator_rights` (2), the Windows half of `test_the_all_users_shortcut_is_made_by_the_step_with_administrator_rights_from_values_and_no_file`, and the everyone road's stand-in, which follows the script | on 9409462: 32 failed, 130 passed, on the script's new value (`in`) and answer (`NOT_OURS`). The behaviour itself, in a scratch test on 9409462's own test file and stand-in: with the record's shortcut path and app folder both edited, `Firefox.lnk` was deleted by the step; with the path alone it was not (#320's check, a commit earlier) |
+
+What each one is now:
+
+- **#347.** The finding's remedy, all three parts. `make_shortcut` raises `windows.Declined` for 1223,
+    and `_activate_windows` turns it into `Cancelled`; `_undo_portable` takes back what was placed, as
+    for any install that stops. `remove_shortcut` returns the step's exit code (0 when nothing is left
+    to remove), and `install._remove_shortcut` (`install.py:1267`) reads it: 1223 is `Cancelled`,
+    another code an `InstallError`. The shortcut goes before anything else of the app, at uninstall,
+    at a move to Just me and where an install drops a shortcut. `windows.inventory()` reads which
+    program each shortcut starts (`shortcut_targets`, `windows.py:835`: one PowerShell, as the user,
+    for both menus) and leaves out one whose program is not on the disk.
+- **#320.** The finding's remedy. A shortcut is an app's own when it starts a program in that app's
+    folder (`windows.shortcut_is_for`, `:850`). `install._shortcut_path` (`install.py:1240`) picks
+    `<Name>.lnk`, or `<Name> (<id>).lnk` when the first is there and isn't the app's own; the place the
+    record names comes first. `remove_shortcut` is told the app's folder and leaves, with a line in
+    the log, a shortcut that starts no program in it.
+- **#225.** R4.3.1's text alone, made to agree with R15.4.2 as it is on this branch: the record's
+    note still has "the two folders need no administrator rights", which #343 made untrue for
+    Everyone, so the sentence names the folder's prompt and the shortcut's.
+- **#784's follow-up.** As the coordinator's note says, with one thing added. The script
+    (`_ALL_USERS`, `windows.py:691`) is told the app's folder, and deletes a shortcut already at the
+    name, to make it again or for good, only when that one starts a program in the folder. The
+    folder it is told comes from the same record as the name, so it also holds the folder to what
+    it reads itself: the folder above it is one for everyone's apps (Administrators', SYSTEM's or
+    TrustedInstaller's, permissions of its own, and an Allow for Users of "create folders" on that
+    folder alone, which is item 1's grant). Else it exits with `NOT_OURS` and changes nothing.
+
+### New
+
+1. **Not fixed.** `src/appkata_core/install.py:1215` (`_activate_windows`) and `:1637` (`install`): an
+    update makes the all-users shortcut again, with a UAC prompt, whenever the program's path
+    changes: the archive's inner folder carries the version (`tool-1.0/tool.exe`, then
+    `tool-2.0/tool.exe`: the path through `current` changes with it), the stable name is off, or
+    the app updates itself, whose fresh record carries no `shortcuts` (`:1637`), so the shortcut is
+    made at every update AppKata runs. R15.4.2 says "UAC at install and uninstall only", and R15.5
+    "It is made at install and doesn't change on updates". A scratch run: three installs of one app
+    for everyone, three prompts, in each of the three cases (the third cause by reading). Since
+    #347 a decline there cancels the update; before, it failed it.
+2. **Not fixed; read only.** `src/appkata_core/windows.py:1033` (`_EVERYONE_FOLDER`): the script opens,
+    with administrator rights, the folder the **Install apps for everyone in** setting names
+    (`[IO.DirectoryInfo]::new($folder)`, `.Exists`, the folders above it). The setting is in
+    AppKata's own data, as #793's is. Case: it is changed to `\\server\share\Programs`; AppKata's own
+    checks read that path as the user, and the script then reads it as the account that answered
+    the UAC prompt, which is #768's harm when that account is another one. A remedy: the script
+    holds the path to a local, fixed drive before it opens anything.
+3. **Not fixed; read only.** `src/appkata_core/windows.py:1383` (`inventory`): the Store's apps are
+    asked for with a 60 second limit, and `subprocess.TimeoutExpired` is neither of the two
+    errors caught there (`OSError`, `ValueError`), so a slow `Get-AppxPackage` ends the whole scan
+    with that error. Not traced to what its callers do with it. (The new read of the shortcuts,
+    a few lines above, catches it.)
+
+### Needs your eye
+
+- 99ac6f2 (#347): declining the all-users shortcut's prompt now says "<app>: cancelled." where an
+    install said "couldn't add the Start-menu shortcut: [Errno 1223] cancelled", and at uninstall
+    **the app stays installed**, where it was uninstalled with its shortcut left behind. A step
+    that failed stops the uninstall too: "couldn't remove the Start-menu shortcut `<path>` with
+    administrator rights". R15.5 gains two sentences ("Declining the prompt at install cancels the
+    install …").
+- 99ac6f2 (#347): R15.12 gains "A shortcut whose program is no longer on the disk isn't counted."
+    A shortcut that names no file, or a program on a server, counts as before. Each scan for
+    foreign installs on Windows starts one more PowerShell.
+- 16b58e3 (#320): R15.5 has a new bullet. The second app of a name is `Notes (notes-2)` in the
+    user's Start menu and **`Notes _notes-2_` in the all-users one**, by #337's rule for that menu
+    (the remedy's form, passed through it; `Notes - notes-2` would be one line). "It keeps that
+    name, also once the other shortcut is gone" is mine. A user's own shortcut under the app's name
+    is left, and so is one put in the place of the app's: an uninstall leaves it, says nothing and
+    logs "not removing …". With both names taken: "couldn't add the Start-menu shortcut: `<a>` and
+    `<b>` are there and aren't this app's; not replacing them".
+- 9409462 (#225): R4.3.1: "An app for Just me needs no administrator rights. For Everyone, Windows
+    asks for them (a UAC prompt, R15.2) when `C:\Programs` is made, at the first install for
+    everyone on a computer, or has to be set right (R15.4.3), and for the app's shortcut in the
+    all-users Start menu, when it is added and when it is deleted (R15.4.2, R15.5)." and "On Linux
+    no elevation is needed." The remedy's "(and installers)" is left out: they are no portable
+    install (R4.3.3, R15.7).
+- d0d2bf3 (#784's follow-up): R15.5 gains four sentences ("A shortcut that is already at the name is
+    another program's unless it is the app's own …"). **What makes a folder one for everyone's apps
+    to the script is mine**: its owner, permissions of its own, and the grant that lets Users make
+    folders in it. An app for everyone in a folder an administrator set up another way keeps its
+    all-users shortcut at uninstall, with a line in the log and nothing said to the user.
+
+### Needs a run
+
+Nothing of this batch has run on Windows: one script changed (`_ALL_USERS`) and one new, run as the
+user (`_TARGETS`). The Windows VM:
+
+    sh scripts/test-windows-vm.sh --tests
+
+What to look at, all in `tests/test_windows.py`:
+
+- `test_the_all_users_shortcut_is_made_by_the_step_with_administrator_rights_from_values_and_no_file`,
+    its Windows half, rewritten: a real folder for everyone's apps (`make_everyone_folder`) with an
+    app's folder and program in it; the app's shortcut made twice over (the second replaces the
+    first, which is the script's check passing); another program's shortcut (to Windows' own
+    `PING.EXE`) and one to a program in a plain folder, each refused with `NOT_OURS` for every folder
+    the script is told (the app's, the Everyone folder, System32, `C:\Windows`, the drive's root,
+    none), to delete and to replace. It makes three shortcuts in the real all-users Start menu
+    (`AppKata test <pid>`, `… other`, `… third`), removed in a `finally`.
+- `test_portable_zip_for_everyone`: every uninstall in it now passes the script's check (the
+    shortcut starts a program in the app's folder, in the Everyone folder the other script made),
+    also under the folder at the drive's root.
+- `test_portable_zip_for_me`: its new last part (#320), two apps named Notes with real shortcuts,
+    and the user's own shortcut at the name; and every uninstall before it, which now reads the
+    shortcut first (`shortcut_is_for`).
+- `test_a_start_menu_shortcut_whose_program_is_gone_is_no_install`, its Windows half: real
+    shortcuts in the test's own Start menus, read by `_TARGETS`, and `inventory()` before and after
+    their programs are deleted.
+
+What the VM can't show: a declined prompt (#59), so #347's two cancels rest on the stand-in.
+
+### Guard
+
+Nothing: it names only the files of `docs/relay-u10/`.
+
+### Doubts
+
+1. **The PowerShell is unrun.** What I would check first on the VM:
+    - `_ALL_USERS` (`windows.py:691`): `$shell.CreateShortcut($dest).TargetPath` read from a shortcut
+        that is there; `[IO.DirectoryInfo]::new(…).Parent`; `GetAccessControl('Access, Owner')` and
+        `GetAccessRules($true, $false, [SecurityIdentifier])`, with `[int]` of `AccessControlType`,
+        `InheritanceFlags` and `FileSystemRights`; `-notcontains` over the three owners.
+    - `_TARGETS` (`:826`): `$env:AK_WHERE.Split('|')`, `Get-ChildItem -LiteralPath … -Recurse -Force
+        -File -Filter *.lnk`, and a hashtable through `ConvertTo-Json -Compress` to base64.
+2. **How a path is written.** Both checks compare the program a shortcut starts with the app's
+    folder as text. If Windows hands a shortcut's program back in another form than AppKata wrote
+    (a short name made long), `shortcut_is_for` falls back to `os.path.realpath` of both, and the
+    script passes both through `[IO.Path]::GetFullPath`, which I believe makes short names long
+    and have not run. A false "not the app's" leaves the shortcut and logs it; the tests on the
+    VM run under the temp folder, where a short name is likeliest.
+3. **What AppKata can't read it doesn't remove.** When PowerShell can't be asked, `shortcut_is_for`
+    is false: an uninstall then leaves the shortcut, with a log line, and `inventory()` counts every
+    shortcut as it did before. For Just me that can show the uninstalled app as installed outside
+    AppKata until the user deletes the shortcut.
+4. **An uninstall can now be stopped by the step failing** (exit code 1), each time it is tried,
+    where it went on before: the remedy's "an error when it is another failure". The script now
+    makes its `WScript.Shell` object to delete too, to read the shortcut.
+5. **The follow-up's any-system test proves the stand-in**, which follows the script (`for_everyone`
+    in the `folders` road reads the stand-in's owner and permissions). The script's own proof is
+    the VM's. Its text is held by an ordered list of its steps.
+6. **An Everyone folder that is a drive's root** (the setting as `D:\`) is no folder for everyone's
+    apps to the shortcut's script, which wants a folder above it: such an app's all-users shortcut
+    would be left at uninstall. I took a drive's root out so that no program on the drive counts
+    as an app's.
+7. **Cost.** On Windows an install that finds a shortcut at the name, and every uninstall of an app
+    with one, starts one PowerShell to read it; a foreign scan one more.
+8. `make_shortcut`, `remove_shortcut` and `all_users_script` take the app's folder (`folder=`), and
+    `remove_shortcut` returns a number. Nothing outside `windows.py`, `install.py` and the tests
+    called them. `install._remove_shortcut` also turns an `OSError` from deleting the user's own
+    shortcut into an `InstallError` (said in #347's commit).
+9. **fbf4d66 is a second commit for the follow-up**: the refusal's wording and two comments.
+10. `tests/test_windows.py`'s stand-ins changed for every test on the two roads: shortcuts are read
+    (`_programs_read`), and the everyone road's step refuses a shortcut that isn't the app's.
+11. No test was added or renamed that is skipped off Windows (the Windows parts are inside tests
+    that run everywhere, or lines in `test_portable_zip_for_me`), so the skip lists need no line.
+    As before, the mutation baseline of `windows.py` and `install.py` is stale by these changes.
+12. The scratch folder `u10-batch-4` is removed. Nothing is left running.
