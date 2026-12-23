@@ -617,6 +617,45 @@ def installed_version(name: str, manager: str | None = None) -> str:
     return "" if "not installed" in out else out
 
 
+def _asked(cmd: list[str]) -> subprocess.CompletedProcess | None:
+    """A command's whole answer, in its own untranslated words, or None when it isn't here to ask."""
+    if not shutil.which(cmd[0]):
+        return None
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
+    except OSError:
+        return None
+
+
+def query_installed(name: str, manager: str | None = None) -> str | None:
+    """The package's installed version, "" when the package manager says it isn't installed, and
+    None when it couldn't say: the command is missing or failed, or the package is in the middle
+    of a change. `installed_version` gives "" for all of those, so a sync that removes what isn't
+    installed asks this one (R16.4.1; CR1.2-10).
+
+    dpkg-query answers for a package it knows with its status, and for one it doesn't with exit 1
+    and "no packages found matching"; any other failure is exit 2. rpm says "is not installed"
+    with exit 1, and says the same, after an error line, when it couldn't open its database."""
+    manager = manager or ("apt" if linux_family() == "debian" else "dnf")
+    if manager == "apt":
+        p = _asked(["dpkg-query", "-W", "-f", "${Status}\t${Version}", name])
+        if p is None:
+            return None
+        if p.returncode:
+            return "" if p.returncode == 1 and "no packages found matching" in p.stderr else None
+        st, _, ver = p.stdout.partition("\t")
+        state = (st.split() or [""])[-1]
+        if state in ("installed", "triggers-awaited", "triggers-pending"):
+            return ver.strip() or None
+        return "" if state in ("not-installed", "config-files") else None        # else unpacked, half-installed…: being changed
+    p = _asked(["rpm", "-q", "--qf", "%{VERSION}-%{RELEASE}", name])
+    if p is None:
+        return None
+    if p.returncode:
+        return "" if "is not installed" in p.stdout and not p.stderr.strip() else None
+    return p.stdout.strip() or None
+
+
 def parse_apt_policy(text: str) -> dict:
     """`apt-cache policy <pkg>` → {"installed", "candidate", "sources": [(site, "suite/component")]} where
     `sources` are the repositories that offer the candidate (or the installed version)."""

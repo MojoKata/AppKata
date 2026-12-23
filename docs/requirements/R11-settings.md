@@ -77,7 +77,8 @@ R11.2. **Import and export.** Sources (with their settings), pins, Trusts (with
 their Authorities and Scores) and settings are exported to a JSON file. Tokens and the review file path
 are not exported. Importing adds what isn't already there and leaves existing Sources and
 Trusts as they are. An imported Trust is accepted only if the commit that last changed its
-`AppKata.md` is signed by one of its exported Authorities. A plain text file of URLs (one per
+`AppKata.md` is signed by one of its exported Authorities. A Source's download filter that isn't
+valid (R2.6.4) is left out, and the App log (R14) says which. A plain text file of URLs (one per
 line, `#` for comments) can also be imported as Sources. Import and export are recorded in the
 Audit (R13).
 

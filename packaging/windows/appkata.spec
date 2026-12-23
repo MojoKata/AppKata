@@ -3,7 +3,7 @@
 import os
 import sys
 
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_delvewheel_libs_directory, collect_submodules
 
 ROOT = os.path.abspath(os.path.join(SPECPATH, "..", ".."))
 SRC = os.path.join(ROOT, "src")
@@ -11,10 +11,14 @@ ICON = os.path.join(SPECPATH, "appkata.ico")
 sys.path.insert(0, SRC)          # for collect_submodules
 
 # every module of both packages: some are imported lazily (inside functions), e.g. the tour
-hidden = collect_submodules("appkata") + collect_submodules("appkata_core") + ["truststore"]
+hidden = collect_submodules("appkata") + collect_submodules("appkata_core") + ["truststore", "re2"]
+# google-re2's wheel keeps the C++ runtime library its module is linked to outside the package, in
+# google_re2.libs beside it, where the module looks for it: taken with its folder
+re2_datas, re2_binaries = collect_delvewheel_libs_directory("re2", libdir_name="google_re2.libs")
 
 a = Analysis([os.path.join(SPECPATH, "appkata_gui.py")], pathex=[SRC],
-             datas=[(os.path.join(SRC, "appkata", "qml"), "appkata/qml")],
+             datas=[(os.path.join(SRC, "appkata", "qml"), "appkata/qml")] + re2_datas,
+             binaries=re2_binaries,
              hiddenimports=hidden,
              excludes=["tkinter", "unittest", "pydoc", "pytest", "PySide6.Qt3DCore", "PySide6.Qt3DRender",
                        "PySide6.QtPdf", "PySide6.QtCharts", "PySide6.QtDataVisualization", "PySide6.QtMultimedia"])

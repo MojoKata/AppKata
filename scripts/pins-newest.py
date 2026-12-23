@@ -34,7 +34,8 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 # the files that hold pins (the release inputs tests/test_pinned_inputs.py reads, and the Windows tests')
 FILES = ["packaging/versions.env", "scripts/build-windows.sh", "scripts/test-windows-vm.sh"]
 # a variable a script installs a package at, for a pip spec written as name==$VAR
-PIP_VARS = {"PYSIDE": ["PySide6-Essentials", "shiboken6"], "PYINSTALLER": ["pyinstaller"], "TRUSTSTORE": ["truststore"]}
+PIP_VARS = {"PYSIDE": ["PySide6-Essentials", "shiboken6"], "PYINSTALLER": ["pyinstaller"], "TRUSTSTORE": ["truststore"],
+            "GOOGLE_RE2": ["google-re2"]}
 # where a pin may not go, whatever its age, and why
 CEILINGS = {"PySide6-Essentials": ("6.13", "Qt 6.12 is Qt's last version for Windows 10 (packaging/versions.env)"),
             "shiboken6": ("6.13", "goes with PySide6-Essentials")}

@@ -4,7 +4,8 @@ dynamic = ["version"]
 description = "A FOSS app store built on git: Sources, Trusts and signed AppKata.md reviews"
 license = "GPL-3.0-or-later"
 requires-python = ">=3.14"          # the Python the release carries: packaging/versions.env (R1.2)
-dependencies = ["PySide6-Essentials>=6.8", "truststore>=0.10; sys_platform != 'linux'"]
+# google-re2 is RE2's own binding, the `re2` module: packaging/versions.env pins what the release carries
+dependencies = ["PySide6-Essentials>=6.8", "google-re2>=1.1", "truststore>=0.10; sys_platform != 'linux'"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

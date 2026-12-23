@@ -41,7 +41,7 @@ R16.1.4. **Checking a link.** AppKata checks every link it uses against what it 
 
 | Channel | Checked against |
 |---|---|
-| Flatpak (Flathub) | The ID in the project's own metainfo; Flathub's **verified** flag (the project proved it owns the ID); the build manifest in `github.com/flathub/<id>`, whose sources should include the app's git URL |
+| Flatpak (Flathub) | The ID in the project's own metainfo; Flathub's **verified** flag (the project proved it owns the ID); the build manifest in `github.com/flathub/<id>`, where the sources of the app's own module (the last one) should include the app's git URL |
 | Debian package | The AppStream URLs; `Repository` in the package's `debian/upstream/metadata` |
 | Fedora package | The AppStream URLs; `URL` and `Source0` in the package's spec on `src.fedoraproject.org` |
 
@@ -50,15 +50,49 @@ to check against), or, in the warning colour, "<Trust> links org.example.App, bu
 from github.com/someone/fork". A channel that fails its check is never **Recommended**; it can
 still be installed.
 
+Only another project on a forge fails a check: the sources of the app's own module, or the
+packaging's addresses, name a project on a forge (a public one such as github.com, gitlab.com or
+codeberg.org, or the app's own host), and none of them is the app's own project or a file under
+it. An address that names no forge project, such as a release tarball on a download host or a home
+page, counts for nothing: a channel with only such addresses is **Unchecked**. An address is judged
+as what is fetched: `github.com/owner/app/../../someone/fork` names `someone/fork`. For a Flatpak, the
+ID and the verified flag come first: one whose ID is the one in the project's own metainfo, and
+which Flathub says is verified, **Matches the project** whatever its manifest's sources name. The
+ID alone makes an Unchecked Flatpak match and takes no warning away, and neither does the verified
+flag alone.
+
+The manifest is read as YAML or JSON, not searched as text. Only the sources of its last module
+are the app's: flatpak-builder builds that module last, on top of the others. What another module
+builds from (a dependency), what a comment says and where an update checker looks
+(`x-checker-data`) are not sources of the app, and the app's git URL there is no match. A manifest
+AppKata can't read, or whose last module is kept in a file of its own, leaves the link
+**Unchecked**.
+
+The Flatpak checks are Flathub's own, so they are made only for a link on Flathub. A Flatpak link
+on any other remote (R16.1.2) has nothing to check against: it is **Unchecked**, AppKata asks
+Flathub nothing about it, and what Flathub says of the same app ID is never shown for it.
+
 R16.1.5. **When the checks run.** Each check runs when its answer can change:
 
 - **Flathub's verified flag:** every sync (R9.2), as a conditional request (`If-None-Match`), so an
-  unchanged answer costs almost nothing. Losing verification shows at the next sync.
+  unchanged answer costs almost nothing. Losing verification shows at the next sync, and an app
+  Flathub no longer has is not verified.
 - **The build manifest:** only when the Flatpak's newest commit on the remote changes, that is,
   when Flathub publishes a new build; between builds the manifest that made it can't change. It is
   read as a raw file (`raw.githubusercontent.com`), not through GitHub's API, so it doesn't use up
-  the API's rate limit (R2.4.1).
-- **Distribution packaging metadata:** when the package's version in the repositories changes.
+  the API's rate limit (R2.4.1). A new build's manifest is judged afresh: the match, the warning
+  and the "Built by Flathub from <tag>" of the build before it go unless the new manifest says
+  the same.
+- **The AppStream URLs:** every sync, from the distribution's AppStream data on this computer, which
+  costs no request. A match they no longer give goes at the next sync, and the packaging metadata
+  is judged in its place.
+- **Distribution packaging metadata:** when the package's version in the repositories changes,
+  and judged afresh like a new build's manifest.
+
+A file that isn't there is an answer too: a Flatpak with no manifest in `github.com/flathub/<id>`,
+or a package with no such metadata, is **Unchecked**, and the file isn't asked for again until the
+commit or the version changes. Only a host that couldn't be reached, or that said to come back
+later (R9.2.1), is asked again at the next sync.
 
 R16.2. **Finding apps.**
 
@@ -104,7 +138,8 @@ the release files (R4.2.1), then each linked channel. A channel card shows:
 
 - **Flatpak**: "Flathub · <app ID>", a **Verified** or **Community** chip (R16.6.1), "Built by
   Flathub from <tag>" when its manifest says so, "Sandboxed · for you only; no admin password",
-  and its download size.
+  and its download size. A Flatpak on another remote has that remote's name in place of "Flathub"
+  (R16.1.2), and neither the chip nor the "Built by" line (R16.1.4).
 - **Package**: "<Distribution> package · <name> <version>" and its repository ("universe"),
   "Installed for all users with apt (or dnf); needs your admin password", how far it is behind the
   project ("4 releases behind", R16.7.2), and its size.
@@ -112,20 +147,38 @@ the release files (R4.2.1), then each linked channel. A channel card shows:
   automatically", and the result of the link check (R16.1.4).
 
 R16.3.2. **Which card is Recommended.** A Trust's `Channel` line (R10.3.1; your own first, then
-Score), "Recommended by <Trust>". Otherwise, in this order: a verified Flatpak, the release files
-in the order of R4.2, a community Flatpak, the distribution's package. A channel that failed its
-link check (R16.1.4) comes last.
+Score, then name), "Recommended by <Trust>". Otherwise, in this order: a verified Flatpak, the
+release files in the order of R4.2, a community Flatpak or one on a remote other than Flathub, the
+distribution's package. A channel that failed its link check (R16.1.4) comes last and is never
+Recommended, whoever recommends it: a `Channel` line that names it recommends nothing, and the
+order above decides. When it is the only card, no card is Recommended.
 
 R16.3.3. **When the dialog asks.** As in R4.9.1, when there is more than one card. The answer (the
 channel, or the kind of file) is saved with the app (R4.9.3) and used for updates. Apps with only a
-channel and no release files still open the dialog to show what will happen.
+channel and no release files still open the dialog to show what will happen. A channel is saved
+before its install starts, so it can be saved for an app that isn't installed: the install failed
+or was cancelled, "Add Flathub?" was dismissed, or the app was uninstalled since. **Install** then
+goes through that channel again without asking; where the channel is no longer offered, the
+install is decided as a first one.
 
-R16.3.4. **Installing a Flatpak.** Per user, with no elevation:
+R16.3.4. **Installing a Flatpak.** Per user, with no elevation, from the remote its link names
+(R16.1.3), which is Flathub where the link names none:
 
-1. When the Flathub remote isn't configured for the user, AppKata asks once, "Add Flathub?", and
-   runs `flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`.
-2. `flatpak install --user --noninteractive flathub <app ID>`, with its progress shown as in R4.8.
+1. For a Flatpak on Flathub: when the Flathub remote isn't configured for the user, AppKata asks
+   once, "Add Flathub?", and runs `flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`.
+   A Flathub set up for all users only, as Linux Mint ships it, isn't the user's: the question is
+   asked there too. Until it is answered, what the card shows of the Flatpak (R16.3.1) and the
+   commit the link check goes by (R16.1.5) are read from the remote the system has.
+2. `flatpak install --user --noninteractive <remote> <app ID>`, with its progress shown as in R4.8.
 3. The record (R4.1) holds the remote, the ref and the commit.
+
+A remote other than Flathub is never added (R16.1.2), and "Add Flathub?" isn't asked for it. When the
+user doesn't have that remote, the Flatpak's card (R16.3.1) is still shown, dimmed, and can't be
+chosen. It says why: "The <remote> Flatpak remote isn't set up on this computer", or, where the
+remote is set up for all users only, "The <remote> Flatpak remote is set up for all users only, not
+for you". Like a channel that failed its link check, the card comes last and is never
+**Recommended** (R16.3.2). Should the remote go while the dialog is open, the install fails with
+the same words and installs nothing.
 
 R16.3.5. **Installing a package.** Through the package backend (R16.8):
 
@@ -167,9 +220,14 @@ is their answer, kept in the install record (R4.1). A copy that hasn't changed k
 
 R16.4. **Tracking.**
 
-R16.4.1. **Still installed?** Each sync checks every channel install (`flatpak info`, `dpkg-query`,
+R16.4.1. **Still installed?** Each sync checks every channel install (`flatpak list`, `dpkg-query`,
 `rpm -q`). One removed outside AppKata leaves the Apps view, and the Audit records "Removed outside
-AppKata" (R13; actor **System**).
+AppKata" (R13; actor **System**). A check that couldn't be made removes nothing: when flatpak or the
+package manager isn't there to ask, its command fails, or the package is in the middle of a change,
+the install stays as it is until a sync that can ask. A Flatpak is checked in the installation
+AppKata installed or adopted it in (R16.4.2): where the same Flatpak is installed both for the user
+and for all users, what happens to the other copy (an update, a removal, a newer build waiting)
+changes nothing of the one AppKata tracks.
 
 R16.4.2. **Adopting.** A foreign install (R4.5) that a channel link (R16.1.3) matches exactly (the
 Flatpak app ID, or the package name) is adoptable: the disabled **Installed outside AppKata**
@@ -181,8 +239,13 @@ foreign.
 
 R16.4.3. **Uninstalling** (R4.7):
 
-- **Flatpak:** `flatpak uninstall --user --noninteractive <app ID>`. The app's data in
-  `~/.var/app/<app ID>` is kept, like other user data.
+- **Flatpak:** `flatpak uninstall --user --noninteractive <app ID>`, with `--system` in place of
+  `--user` for one installed for all users (R16.4.2). Told not to ask, flatpak doesn't ask for the
+  administrator password either: for a user who may not remove such a copy without it, the command
+  fails at once. When it fails for a copy installed for all users, AppKata asks flatpak's system
+  helper to uninstall it (`Uninstall` of `org.freedesktop.Flatpak.SystemHelper`, on the system
+  bus), which may ask: the desktop shows its password prompt, and dismissing it leaves the app
+  installed. The app's data in `~/.var/app/<app ID>` is kept, like other user data.
 - **Package:** a dry run first. When it would remove anything but the package itself, the
   confirmation lists what else goes and the user must confirm; the refusals of R16.3.5 apply. This
   applies to `.deb` and `.rpm` files installed from releases (R4.3.3) too. Packages left unneeded are
@@ -233,15 +296,16 @@ R16.5.5. **Finding and installing updates.**
 
 | Channel | New versions | Update |
 |---|---|---|
-| Flatpak | `flatpak remote-ls --updates --user` | `flatpak update --user --noninteractive <app ID>` |
+| Flatpak | `flatpak remote-ls --updates --user`, and with `--system` in place of `--user` for the Flatpaks installed for all users (R16.4.2) | `flatpak update --user --noninteractive <app ID>`, with `--system` in place of `--user` for one installed for all users |
 | apt | The repositories' lists as they are (`apt list --upgradable`); refreshed when AppKata updates something, through the backend | `apt-get install --only-upgrade <package>`, after a dry run (R16.3.5) |
 | dnf | `dnf check-update <package>`, which needs no administrator rights | `dnf upgrade <package>`, after a dry run |
 
-R16.5.6. **Pinning** (R9.5). A Flatpak is pinned with `flatpak mask --user <app ID>`, which also stops
-GNOME Software and Discover from updating it; unpinning removes the mask. Packages can't be pinned
-from AppKata (it would take `apt-mark hold` or `dnf versionlock`, which change the whole system):
-**Pin** is disabled with that explanation. A package already held that way shows **Held by the
-system** and gets no Update button.
+R16.5.6. **Pinning** (R9.5). A Flatpak is pinned with `flatpak mask --user <app ID>` (`--system` in
+place of `--user` for one installed for all users, R16.4.2), which also stops GNOME Software and
+Discover from updating it; unpinning removes the mask. Packages can't be pinned from AppKata (it
+would take `apt-mark hold` or `dnf versionlock`, which change the whole system): **Pin** is disabled
+with that explanation. A package already held that way shows **Held by the system** and gets no
+Update button.
 
 R16.5.7. **Versions and minimum age.** For a Flatpak, the Versions list (R5.7.5.1) comes from
 `flatpak remote-info --log`, an older version installs with `flatpak update --commit=<commit>` and
@@ -255,6 +319,8 @@ R16.6.1. The App Detail panel shows each channel the app has, with who publishes
 
 - **Flathub · verified**: published by the project itself.
 - **Flathub · community**: packaged by someone else.
+- The remote's name alone (R16.1.2), for a Flatpak on a remote other than Flathub: who publishes
+  there isn't known.
 - **Ubuntu (universe)**, **Fedora**, or the repository's name (R16.1.2); **Package** for a package
   no repository's key checked (R16.3.6), whose repository AppKata can't name.
 - The link check (R16.1.4).

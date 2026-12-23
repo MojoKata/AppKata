@@ -464,6 +464,32 @@ def test_the_install_dialogs_choice_goes_into_the_install(ui, be, monkeypatch):
     assert be.sandboxInfo(URL)["reviewBadge"] is False           # chosen knowing the suggestion (R2)
 
 
+@pytest.mark.parametrize("picked", [0, 1, 2], ids=["the-portable-exe", "the-msi", "the-installer-exe"])
+def test_the_install_dialog_sends_the_file_of_the_card_that_is_chosen(ui, be, monkeypatch, picked):
+    # CR1 #792: the dialog sent the card's kind, and a release's portable .exe and its installer
+    # .exe are two cards of one kind, so the install took the first of them for either card. It
+    # sends the card's own file, which the backend's tests install (tests/test_backend.py).
+    monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": ""})
+    installs = []
+    monkeypatch.setattr(be, "_install", lambda *a, **k: installs.append(a))
+    cards = [{"channel": "release", "name": name, "kind": kind, "exeKind": exe_kind, "category": category, "label": label,
+              "size": 1, "scopes": ["me"], "admin": category == "system", "manager": "its installer"}
+             for name, kind, exe_kind, category, label in (("tool-1.0-portable.exe", "exe", "portable", "portable", ".exe"),
+                                                            ("tool-1.0-x64.msi", "msi", "", "system", ".msi installer"),
+                                                            ("tool-1.0-setup.exe", "exe", "inno", "system", ".exe"))]
+    dlg = _dialog(ui, "install")
+    _call(dlg, "openWith", {"url": URL, "name": "Demo", "version": "1.0", "chosen": 0, "ask": True, "reasons": ["both"],
+                            "cards": cards, "portable": {"appMenu": True, "commandLink": True, "stableName": True},
+                            "sandbox": {"applicable": False}}, False)
+    dlg.setProperty("sel", picked)
+    assert _prop(dlg, "cur")["name"] == cards[picked]["name"]
+    _press(dlg, "save")
+    assert len(installs) == 1
+    sent = installs[0][2]
+    assert (sent["file"], sent["kind"], sent["exeKind"]) == (cards[picked]["name"], cards[picked]["kind"], cards[picked]["exeKind"])
+    assert be._install_settings(URL)["file"] == cards[picked]["name"]               # saved with the answer (R4.9.3)
+
+
 def test_a_reviews_off_is_offered_on_the_install_card_and_applied_only_by_a_click(ui, be, monkeypatch):
     # Review 2, F8: a review's `Sandbox: off` no longer applies by itself; the card shows the reviewed
     # baseline and offers "Use theirs", and only that click sends Off.
@@ -819,3 +845,136 @@ def test_settings_portable_apps_hint_says_when_its_settings_apply_as_r11_1_4_doe
     assert "updates; apps already installed stay where they are" not in hint
     for setting in ("Command links folder", "Keep older versions"):          # the two it names are rows of the section
         assert f'label: "{setting}"' in section
+
+
+# ---------------------------------------------------------------- a Flatpak whose remote the user doesn't have (CR1.3-38)
+
+@pytest.mark.parametrize("files", [["App-1.0-x86_64.AppImage"], []], ids=["beside an AppImage", "the only way to install"])
+def test_the_card_of_a_flatpak_whose_remote_isnt_set_up_is_shown_and_cant_be_chosen_or_installed(ui, be, monkeypatch, files):
+    # R16.3.4, the owner's decision on CR1.11-52: a Flatpak link on a remote other than Flathub
+    # that the user doesn't have still gets its card, which says the remote isn't set up. The card
+    # could be chosen like any other, and Install then asked "Add Flathub?" again after every Yes.
+    # planFor now says why the card can't be installed; the dialog dims it, takes no click on it,
+    # and Install is off while it is the one chosen, as when it is the only card. A choice of the
+    # Flatpak saved earlier doesn't open the dialog on it.
+    from PySide6.QtCore import QObject
+    from appkata_core import appstream, channels, flatpak
+    from test_channels import TwoInstallations
+    from test_sandbox_backend import _plan_with
+    from test_sandbox_ui_surfaces import _items, _seen
+    why = "The vendor Flatpak remote isn't set up on this computer"
+    monkeypatch.setattr(sb, "have_tools", lambda: True)
+    monkeypatch.setattr(sb, "support_status", lambda: {"status": "ok"})
+    fp = TwoInstallations(system=["flathub"])
+    monkeypatch.setattr(flatpak, "run", fp)
+    monkeypatch.setattr(flatpak, "available", lambda: True)
+    monkeypatch.setattr(appstream, "load_cached", lambda root="/": None)
+    be.db.x("INSERT OR REPLACE INTO sources(url, settings) VALUES(?,?)", (URL, json.dumps({"flatpak": "vendor org.example.Demo"})))
+    _plan_with(be, monkeypatch, files)
+    monkeypatch.setattr(channels, "enabled", lambda: True)
+    monkeypatch.setattr(channels, "manager", lambda: "")
+    monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": "", "version": "1.0", "updateTo": "",
+                                                 "installChoice": {"channel": "flatpak"}})
+    plan = be.planFor(URL)
+    assert [(c["channel"], c.get("unavailable", "")) for c in plan["cards"]] == [("release", "")] * len(files) + [("flatpak", why)]
+    assert plan["chosen"] == 0 and plan["ask"] and not any(c["recommended"] for c in plan["cards"] if c.get("unavailable"))
+    sent = []
+    monkeypatch.setattr(be, "installWith", lambda *a: sent.append(a))
+    dlg = _dialog(ui, "install")
+    _call(dlg, "openWith", plan, False)
+    cards = {a.parentItem().property("off"): a.property("enabled") for a in _items(dlg) if a.objectName() == "cardArea"}
+    assert cards == ({"": True, why: False} if files else {why: False})             # the card takes no click
+    assert why in _seen(dlg)
+    save = dlg.findChild(QObject, "save")
+    assert save.property("enabledButton") is bool(files)
+    dlg.setProperty("sel", len(files))                             # were it the one chosen all the same
+    assert _prop(dlg, "cur")["unavailable"] == why and save.property("enabledButton") is False
+    _call(dlg, "close")
+    assert sent == [] and not fp.ran("install") and not fp.ran("remote-add")
+
+
+# ---------------------------------------------------------------- a Flatpak bundle from a release (CR1.3-26)
+
+BUNDLE = "Demo-1.0-x86_64.flatpak"
+
+
+@pytest.mark.parametrize("files, ways, cards", [
+    (["Demo-1.0-x86_64.AppImage", BUNDLE], "two", ["Portable", "Per-user package"]),
+    ([BUNDLE, "demo_1.0_amd64.deb"], "two", ["Per-user package", "System package"]),
+    (["Demo-1.0-x86_64.AppImage", BUNDLE, "demo_1.0_amd64.deb"], "three", ["Portable", "Per-user package", "System package"]),
+], ids=["beside an AppImage", "beside a .deb", "beside both"])
+def test_the_card_of_a_flatpak_bundle_says_it_is_a_per_user_package_installed_for_you_only(ui, be, monkeypatch, files, ways, cards):
+    # R4.2.1, R4.9.1, R4.9.2 and the owner's decision on CR1.3-26: a Flatpak bundle from a release
+    # had the System package chip and read "Installed for all users with flatpak --user.", though it
+    # is installed for the user only and asks for no password (R4.3.2). It is a kind of its own,
+    # "Per-user package", so a release with a bundle and a .deb is a choice the dialog asks about.
+    # How it slipped past: no test opened the dialog on a release with a bundle, and the dialog
+    # tests built their one card by hand.
+    from appkata_core import platform
+    from test_sandbox_backend import _plan_with
+    from test_sandbox_ui_surfaces import _items, _seen
+    monkeypatch.setattr(sb, "have_tools", lambda: True)
+    monkeypatch.setattr(sb, "support_status", lambda: {"status": "ok"})
+    monkeypatch.setattr(platform, "OS", "linux")
+    monkeypatch.setattr(platform, "arch", lambda: "x86_64")
+    monkeypatch.setattr(platform, "linux_family", lambda: "debian")
+    plan = _plan_with(be, monkeypatch, files)
+    bundle = next(c for c in plan["cards"] if c["kind"] == "flatpak")
+    assert (bundle["category"], bundle["admin"], bundle["label"]) == ("peruser", False, "Flatpak bundle")
+    assert plan["ask"] and plan["reasons"] == ["both"]
+    assert [c["admin"] for c in plan["cards"] if c["kind"] == "deb"] == [True] * ("demo_1.0_amd64.deb" in files)
+    sent = []
+    monkeypatch.setattr(be, "installWith", lambda *a: sent.append(_plain(a[1])))
+    dlg = _dialog(ui, "install")
+    _call(dlg, "openWith", plan, False)
+    seen = set(_seen(dlg))
+    assert {t for t in seen if t in ("Portable", "Per-user package", "System package", "Not sure")} == set(cards), seen
+    assert "Installed for you only with Flatpak; no admin password." in seen
+    assert not any("flatpak --user" in t for t in seen), seen
+    assert {t for t in seen if t.startswith("Installed for all users")} \
+        == ({"Installed for all users with apt; needs your admin password."} if "System package" in cards else set())
+    assert f"This release can be installed {ways} ways on Linux x86_64. Choose one; AppKata keeps to it for updates." in seen
+    req = open(os.path.join(os.path.dirname(HARNESS), "..", "..", "docs", "requirements", "R4-installing-updating-and-uninstalling.md"),
+               encoding="utf-8").read()
+    r492 = " ".join(req[req.index("R4.9.2. "):req.index("R4.9.3. ")].split())                # the dialog's words are R4.9.2's
+    assert '"Installed for you only with Flatpak; no admin password."' in r492 and "**Per-user package**" in r492
+    assert "| Flatpak bundle | Per-user package (R4.3.2)" in req[req.index("R4.2.1. "):req.index("R4.3. ")]
+    assert "a per-user package (a Flatpak bundle)" in " ".join(req[req.index("R4.9.1. "):req.index("R4.9.2. ")].split())
+    # the chip and the sentence are the bundle's own card's
+    card = next(a.parentItem() for a in _items(dlg) if a.objectName() == "cardArea" and _prop(a.parentItem(), "c")["kind"] == "flatpak")
+    mine = _seen(card)
+    assert "Per-user package" in mine and "System package" not in mine and BUNDLE in mine, mine
+    # chosen, it is sent as what it is; no portable options go with it
+    dlg.setProperty("sel", plan["cards"].index(bundle))
+    assert _prop(dlg, "portableChoice") is False
+    _press(dlg, "save")
+    assert [(c["kind"], c["category"]) for c in sent] == [("flatpak", "peruser")]
+
+
+def _plain(v):
+    return v.toVariant() if hasattr(v, "toVariant") else v
+
+
+@pytest.mark.parametrize("d, says", [
+    ({"asset": {"kind": "flatpak", "category": "peruser"}, "assetLabel": "flatpak"}, "flatpak · per-user package"),
+    ({"installed": "1.0", "installKind": "flatpak"}, "flatpak · per-user package"),
+    ({"asset": {"kind": "rpm", "category": "system"}, "assetLabel": "rpm"}, "rpm · system package"),
+    ({"asset": {"kind": "appimage", "category": "portable"}, "assetLabel": "AppImage"}, "AppImage · portable"),
+], ids=["a bundle to install", "an installed bundle", "an .rpm", "an AppImage"])
+def test_app_detail_says_a_flatpak_bundle_is_a_per_user_package(ui, be, d, says):
+    # R4.9.5, CR1.3-26: App Detail's chip, and the note under Install options… in its ⋯ menu,
+    # called a bundle a "system package" too.
+    from PySide6.QtCore import QUrl
+    from PySide6.QtQml import QQmlComponent, qmlEngine
+    from test_sandbox_ui_surfaces import _items, _seen
+    made = QQmlComponent(qmlEngine(ui), QUrl.fromLocalFile(os.path.join(os.path.dirname(HARNESS), "..", "..", "src", "appkata", "qml", "AppDetail.qml")))
+    detail = made.createWithInitialProperties({"d": {"name": "Demo", "url": URL, **d}, "width": 560, "height": 880})
+    assert detail is not None, made.errorString()
+    try:
+        chips = {t for t in _seen(detail) if t.endswith((" package", " portable"))}
+        assert chips == {says}, _seen(detail)
+        menu = next(o for o in _items(detail) if o.property("menuWidth") == 240)                 # the ⋯ menu
+        note = next(i["note"] for i in _prop(menu, "items") if i["key"] == "opts")
+        assert note == (says if "asset" in d else "")
+    finally:
+        detail.deleteLater()

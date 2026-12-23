@@ -98,8 +98,22 @@ R2.6.3. **Generic HTML source.** For a page that isn't a forge:
 When no version string can be found, the version is a pseudo-version: the asset's ETag, or a
 hash of its link.
 
-R2.6.4. **Asset filter.** A regex for each OS and architecture that overrides automatic asset
+R2.6.4. **Download filter.** A regex for each OS and architecture that overrides automatic asset
 selection (R4.2). The dialog edits the filter for the current platform and keeps the others.
+A filter is [RE2 syntax](https://github.com/google/re2/wiki/Syntax), and every filter runs on RE2,
+yours and one a Trust recommends (R10.3.1) alike: the time it takes to search a file's name grows
+only with the name's length, whatever the filter is. A filter RE2 doesn't take isn't valid: one
+with a back-reference or a lookaround, which RE2 leaves out to keep that promise, and one too
+large for the 64 KiB of memory a filter may use. Nor is one longer than 256 characters, which
+AppKata never gives to RE2. A filter that isn't valid is never kept: the
+dialog doesn't save one (R2.6.7), and an import leaves it out (R11.2). How long the search of one
+name takes is still the filter's to set, up to a few milliseconds for the longest name within
+that memory. So AppKata keeps what a filter answered for a name: each time it puts the list of
+apps together, it asks a filter only about the names it didn't ask about the time before, such
+as a new release's. Reading a filter before it is run takes time and memory too, which grow with
+the filter and not with a name: that is what a filter's length is held to 256 characters for,
+AppKata reads each filter once while it runs, and a Trust's file has room for only so much of
+them (R10.3.1).
 
 R2.6.5. **Forge type override**, used when detection (R2.4.2) gets it wrong.
 
@@ -117,8 +131,9 @@ before the Source is saved (R7.2). It holds, as label-and-hint rows like Setting
 - **Track only** (R2.6.1), a switch.
 - **Include pre-releases**: Default (Settings' value, as On or Off), Yes, No.
 - **Download filter for <OS> <arch>** (R2.6.4): a regex field and a live preview of the file it
-  picks from the latest release ("AppKata's choice" when empty), or why nothing matches; an
-  invalid regex disables **Save**.
+  picks from the latest release ("AppKata's choice" when empty), or why nothing matches; a
+  filter that isn't valid RE2 syntax shows "Not valid RE2 syntax" with RE2's reason, and disables
+  **Save**.
 - On Linux, **Flatpak** (an app ID) and **Package** (a package name) (R16.1.3), with placeholders
   showing the link AppKata found and where from ("org.zettlr.Zettlr · from mara-dev / foss-picks"),
   and the link check's result (R16.1.4).

@@ -36,6 +36,26 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 
+
+def on_the_releases_python():
+    """AppKata's code runs on the Python its release carries (R1.2), which has RE2's binding: download
+    filters run on it, and the demo data has them (Zettlr's Source settings, its review's Settings).
+    Started on a Python without it (the system's own python3, as scripts/tour-data.sh,
+    scripts/test-layout.sh and the documents start this script), it starts itself again on the
+    release's, which scripts/python-standalone.sh fetches once."""
+    import importlib.util
+    if importlib.util.find_spec("re2") is not None:
+        return
+    if os.environ.get("APPKATA_DEMO_PYTHON"):        # started again already, and still without it
+        sys.exit(f"scripts/demo_data.py: {sys.executable} has no google-re2 (scripts/python-standalone.sh installs it)")
+    python = subprocess.run(["sh", os.path.join(HERE, "python-standalone.sh")], check=True, stdout=subprocess.PIPE,
+                            text=True).stdout.strip()
+    os.execve(python, [python, os.path.abspath(__file__), *sys.argv[1:]], {**os.environ, "APPKATA_DEMO_PYTHON": python})
+
+
+if __name__ == "__main__":
+    on_the_releases_python()
+
 from appkata_core import APPKATA_REPO, devtools, sync  # noqa: E402
 from appkata_core.db import DB, now  # noqa: E402
 from appkata_core.http import Http  # noqa: E402
@@ -898,8 +918,8 @@ def version_review(db: DB, d: str) -> None:
 
 
 def demo_channels(d: str) -> None:
-    """DEV ONLY: package-channel facts for the tour's channel screens (R16), read by the app
-    when the tour asks (backend.demoChannels) or with APPKATA_DEMO_CHANNELS=1. This computer may have no
+    """Package-channel facts for the tour's channel screens (R16), read by the app only when the
+    tour asks (backend.demoChannels): no normal run reads them. This computer may have no
     flatpak, apt or AppStream catalog, so these stand in for an Ubuntu 24.04 desktop with Flathub.
     The Ubuntu package versions and the Flathub search results are sample data."""
     mara = "Mara's FOSS picks"

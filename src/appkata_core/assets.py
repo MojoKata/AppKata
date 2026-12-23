@@ -2,25 +2,258 @@
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import re
+import shutil
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from .forges import Asset
 
 ARCH_WORDS = {
     "x86_64": r"x86[_-]?64|amd64|x64|win64|64bit",
-    "arm64": r"aarch64|arm64|armv8",
+    "arm64": r"aarch64|arm64|(?<![a-z])arm[_-]64|armv8",          # arm-64, as x86-64 is written beside it
 }
-OTHER_ARCH = r"\b(i[3-6]86|x86(?![_-]?64)|win32|armhf|armv7l?|armel|ppc64le|s390x|riscv64|loong64|mips)\b"
-SKIP = re.compile(r"(\.(sha\d+|sha256sum|md5|asc|sig|minisig|sbom|spdx|json|txt|blockmap|yml|yaml|zsync|sym|pdb|dsym)$)|"
-                  r"(^sha\d+sums?|checksums?|^source|[-_.](src|sources?)[-_.]|debug|dbgsym|symbols)", re.I)
+# Another CPU's name (R4.2) as a word of a file's name: no letter or digit before it and none after,
+# so `_` ends a word as `-` and `.` do. `\b` sees no edge between `_` and a letter, and `_` is how
+# Debian names every package (name_version_arch.deb) and how many projects name their files:
+# foo_1.0_i386.deb, foo_1.0_armhf.deb and tool_1.0_linux_armv7.tar.gz were offered to an x86_64
+# computer, and foo_1.0_win32.zip to Windows (CR1 #302). `mips` takes its longer names (mipsel,
+# mips64el, mips64le), and ppc64le its Debian spelling, ppc64el.
+# Go's tools write their own names into a file's name (GOARCH, and GOARM after `arm`): 386, arm,
+# armv5 to armv7 and ppc64. None was here, so tool_1.0_linux_386.tar.gz, tool_1.0_linux_arm.tar.gz
+# and tool_linux_armv6.tar.gz were each the download for an x86_64 computer when the release had no
+# amd64 file (CR1 #791). Two of them are words of other things too. `386` is a part of a version
+# where a digit and a dot are beside it (Tool-1.386.0.AppImage, tool-120.0.6099.386.exe). And
+# `arm` alone is no CPU as the first word of the name, which is the app's (arm-none-eabi-gdb).
+# Nor is it one in `arm-64`, which is arm64 (ARCH_WORDS) in the names that write x86-64.
+OTHER_ARCH = (r"(?<![a-z0-9])(i[3-6]86|(?<!\d\.)386(?!\.\d)|x86(?![_-]?64)|win32|(?<!^)arm|armhf|armv[5-7]l?|armel"
+              r"|ppc64(?:le|el)?|s390x|riscv64|loong64|mips(?:64)?(?:r6)?(?:el|le)?)(?![a-z0-9])")
+# A release's side files (R4.2), which are never the download, by what they are: a checksum, a
+# signature or a list, by its extension; debug symbols or the source code, by a word of the name
+# after its first, in a file of any installable kind; the checksums in an archive, by such a word
+# of the archive's name; and an archive named for nothing but one of these words (source.zip,
+# symbols-1.2.tar.gz, checksums.zip). The words were searched for anywhere in the name, so an app
+# whose own name holds one had no download: sourcegit, Debugtron, PixelDebug, symbols-viewer,
+# Checksum-Tool (CR1 #303). That fix took the checksum words out whole, since a checksum file has
+# no installable extension; an archive of checksums has one, and a .zip comes first on Windows,
+# so checksums.zip was the download before the installer beside it, and its install found no
+# program in it (PR #781's review, B1-3). An archive named for nothing else had its own, shorter
+# list of words, so debuginfo.zip, debugsource-1.0.zip and dbgsym.zip were downloads too: it has
+# every word now. The checksum words came back in the one list every kind of file is read by,
+# though: debug symbols come as an AppImage or a package and checksums don't, so
+# File-Checksum-Tool-1.0-x86_64.AppImage, an app, had no download (B2-4). They are read in an
+# archive only.
+SIDE_WORD = r"debug|debuginfo|debugsource|dbgsym|symbols|src|sources?"
+SUMS_WORD = r"checksums?|sha\d+sums?"
+_ARCHIVE = r"\.(?:zip|tgz|tar\.[a-z0-9]+)$"
+SKIP = re.compile(r"\.(sha\d+|sha256sum|md5|asc|sig|minisig|sbom|spdx|json|txt|blockmap|yml|yaml|zsync|sym|pdb|dsym)$"
+                  rf"|[-_.]({SIDE_WORD})([-_.]|$)"
+                  rf"|[-_.]({SUMS_WORD})(?=(?:[-_.].*)?{_ARCHIVE})"
+                  rf"|^({SIDE_WORD}|{SUMS_WORD})([-_.]code)?([-_.]v?\d[\d.]*)?{_ARCHIVE}", re.I)
 UNIVERSAL = re.compile(r"universal|all[-_.]?arch|noarch", re.I)
+# A word of a file's name starts with no letter before it and ends with none after, and a capital
+# after a small letter starts one too ("ToolWin64", "macOS"). `win` and `mac` are in other words:
+# read anywhere, `win` was found in darwin, so on Windows a release's macOS file was a Windows file,
+# and chosen before the Windows file beside it; and `mac` in emacs, machine and macro, whose Linux
+# and Windows files were passed over as macOS ones (CR1 #301).
+_START = r"(?:(?<![a-z])|(?-i:(?<=[a-z])(?=[A-Z])))"
+_END = r"(?:(?![a-z])|(?-i:(?<=[a-z])(?=[A-Z])))"
 OS_WORDS = {
     "linux": re.compile(r"linux|appimage|\.deb$|\.rpm$|flatpak", re.I),
-    "windows": re.compile(r"win(dows)?|\.exe$|\.msi$|\.msix$", re.I),
-    "macos": re.compile(r"mac|darwin|osx|\.dmg$|\.pkg$", re.I),
+    "windows": re.compile(rf"{_START}win(?:dows|x)?{_END}|\.exe$|\.msi$|\.msix$", re.I),      # winx64, as win64
+    "macos": re.compile(rf"{_START}mac(?:osx?)?{_END}|darwin|osx|\.dmg$|\.pkg$", re.I),
 }
-OTHER_OS = re.compile(r"android|\.apk$|\.aab$|\bios\b|\.ipa$|freebsd|openbsd|netbsd|haiku", re.I)
+OTHER_OS = re.compile(r"android|\.apk$|\.aab$|(?<![a-z0-9])ios(?![a-z0-9])|\.ipa$|freebsd|openbsd|netbsd|haiku", re.I)
+
+# A Download filter (R2.6.4, R10.3.1) is a pattern from outside: a Trust's AppKata.md recommends one,
+# for apps you never installed too. It runs on RE2, whose search takes time in proportion to the name
+# whatever the pattern is. Python's `re` backtracks, and nothing can stop it: `^(.|.|.)+!$` takes
+# 3^28 steps there on a name of 28 characters, each time AppKata picks that app's file (CR1 #249).
+# RE2 has no back-references and no lookarounds, so a filter with one isn't valid. FILTER_MEMORY is
+# what one filter may use, RE2's `max_mem`: a pattern too large for it isn't valid either, and a
+# search that outgrows it goes on in RE2's slower way, still in proportion to the name (the largest
+# pattern it takes searches a name of 255 characters in about 4 ms).
+# RE2 comes with its Python binding, google-re2 (the `re2` module), which every release carries and
+# nothing stands in for: without it no filter runs.
+#
+# The search is in proportion to the name; compiling a filter is not. RE2 builds a pattern until
+# its memory is used up before it calls one too large, so at the 1 MiB this was a line of 38
+# characters in a Trust's file cost up to 11 ms, valid or not: 300 such lines 2 s, where `re` took
+# 2 ms. A line that wasn't valid was compiled twice, once to check it and once for its warning.
+# And the binding keeps the last 128 patterns that compiled and no refusal, so with more filters
+# than that every catalog build compiled each of them again, in the window's own thread
+# (PR #781's review, B1-1). So the memory is 64 KiB: those lines are too large for it, at a tenth
+# of the time or less, and every filter of the requirements, the demo data and the tests is as
+# valid as it was. And a filter is compiled once in a process, valid or not (:func:`_compiled`),
+# which keeps the last FILTERS_KEPT of them: as many as one file can have of the dearest kind
+# found (a Unicode class and one character more, trustfile.FILTER_ROOM). Measured, that is 16 KiB
+# a filter and 65 MiB kept; a filter of three such classes keeps 47 KiB, 186 MiB when every one
+# kept is such a filter. Nothing may count on a filter still being here: a file has room for
+# more filters than this keeps, and knows itself which it has had checked (trustfile._FilterRoom).
+#
+# The memory bounds what RE2 keeps of a filter, not what it uses to read one. It reads the whole
+# text first, and a class such as `\PL` is spread out into its ranges of characters, in every case
+# of each letter, before any limit is looked at: about 10 KiB and 45 microseconds for each
+# character of a filter that is all such classes, and then "pattern too large". A Trust's file has
+# a room for its filters; nothing bounded one filter from an import's file, the Source settings
+# dialog or Add source. A filter of 128 KiB took 1.4 GB and 6.5 s there, one of 1 MiB about 11 GB,
+# and RE2 holds the interpreter's lock while it reads, so every thread waited (PR #781's review,
+# B2-2). So a filter has a length, FILTER_LENGTH, and a longer one isn't valid and is never given
+# to RE2: at 256 characters the dearest filter found takes 11 ms and 2.5 MiB to read. A file's
+# name has 255 at most, and no example filter of the requirements or the demo data is a quarter
+# as long. What that leaves: a megabyte of such filters in an import's file still takes 40 s to
+# check, on the import's own thread, 10 ms at a time.
+FILTER_MEMORY = 1 << 16
+FILTER_LENGTH = 256
+FILTERS_KEPT = 4096
+
+
+class FilterError(ValueError):
+    """A Download filter that isn't valid: its text is what RE2 says of it, or why it wasn't given
+    to RE2."""
+
+
+@functools.lru_cache(maxsize=FILTERS_KEPT)
+def _compiled(pattern: str, memory: int) -> tuple:
+    """A filter compiled on RE2 with this much memory, as (it, ""), or (None, why it isn't valid, in
+    RE2's words). Kept: the same filter is asked for by the check that keeps it, by the message
+    about it, and for every app that has it each time the catalog is built."""
+    # imported here, where it is used: the core's modules load on the standard library alone, which
+    # the scripts run on a system's own python3 count on (scripts/sandbox/, scripts/channels_e2e.py)
+    import re2
+    options = re2.Options()
+    options.case_sensitive = False
+    options.log_errors = False          # RE2 writes each pattern it refuses to stderr otherwise
+    options.max_mem = memory
+    # Only a yes or no is asked of a filter, so its groups capture nothing. Left to capture, RE2 is
+    # asked for the span of every group at each search, and can't answer from its fast path: the
+    # time was the name's length times the pattern's size times its groups, 19 s for a name of 255
+    # characters with 8000 groups, where `re` took 3.4 s (PR #781's review, P1-1).
+    options.never_capture = True
+    try:
+        return re2.compile(pattern, options), ""
+    except re2.error as e:              # RE2's words, which the binding gives as bytes
+        said = e.args[0] if e.args else ""
+        return None, said.decode("utf-8", "replace") if isinstance(said, bytes) else str(said)
+    except UnicodeEncodeError:          # half of a surrogate pair, as JSON can carry one
+        return None, "a character that isn't valid Unicode"
+
+
+class _Asked:
+    """What was asked of the filters and is kept: whether each is valid, and what each answered for
+    each name, since the catalog build before the last one began.
+
+    The catalog is built again at the start, after a sync and after most settings, in the window's
+    own thread, and each build asked every app's filter about every file of the app's release.
+    Nothing was kept of an answer. So a filter RE2 runs in its slow way, valid and 18 characters
+    long (`(a?){1000}a{1000}z`, 0.12 ms a name where a plain one takes a hundredth of that), cost
+    a Trust's 300 apps 1.1 s at every build (PR #781's review, B2-1). And the cache of compiled
+    filters has none of a round of more filters than it keeps, so a catalog with more distinct
+    filters than FILTERS_KEPT had every one compiled again at every build, 4 s each time for 4680
+    (P2-1). An answer depends on the filter and the name alone, so a build asks only what is new
+    to it: a release that came in, a filter that was changed. The first build of a process asks
+    everything once.
+
+    Two rounds are kept and no count: what a build asked, it finds at the next, whatever the size
+    of the catalog, and what no build asked again is dropped. A cache of a set size is a cliff
+    for a catalog a little larger than it, which is what the finding was."""
+
+    def __init__(self) -> None:
+        self.now: dict = {}                     # asked since the last catalog build began
+        self.before: dict = {}                  # asked during the build before it
+        self.built: dict | None = None          # the filters compiled for the build under way
+
+    def kept(self, key: tuple, ask: Callable):
+        """The answer kept under this key; else what `ask` gives now, kept."""
+        try:
+            return self.now[key]
+        except KeyError:
+            pass
+        try:
+            answer = self.before[key]
+        except KeyError:
+            answer = ask()
+        self.now[key] = answer
+        return answer
+
+
+_asked = _Asked()
+
+
+@contextlib.contextmanager
+def catalog_build():
+    """Around one build of the catalog (catalog.build). What the build before asked of the filters
+    is still known in this one, and what the one before that asked and no one has since is dropped.
+    And each filter this build has to compile is compiled once for it, however many apps have the
+    filter and whatever the cache of compiled filters keeps: they are held until the build ends."""
+    _asked.before, _asked.now, _asked.built = _asked.now, {}, {}
+    try:
+        yield
+    finally:
+        _asked.built = None
+
+
+def _built(pattern: str, memory: int) -> tuple:
+    """:func:`_compiled`, through what the catalog build under way holds."""
+    built = _asked.built
+    if built is None:
+        return _compiled(pattern, memory)
+    try:
+        return built[pattern, memory]
+    except KeyError:
+        got = built[pattern, memory] = _compiled(pattern, memory)
+        return got
+
+
+def name_filter(pattern: str) -> Callable[[str], bool]:
+    """A Download filter (R2.6.4) as a test of a file's name: found anywhere in it, whatever its
+    case. The one place a filter is compiled and run, on RE2; FilterError when it isn't valid there.
+    Whether it is valid, and what it answers for a name, is asked of RE2 once (:class:`_Asked`)."""
+    if not isinstance(pattern, str):    # a stored value of another type, as a file from outside can give one
+        raise FilterError("not text")
+    if len(pattern) > FILTER_LENGTH:    # before anything is done with its text, or kept of it
+        raise FilterError(f"longer than the {FILTER_LENGTH} characters a filter may have")
+    memory = FILTER_MEMORY
+
+    def built() -> tuple:
+        # A filter RE2 has no memory to read isn't valid for now, and that is not kept: asked again,
+        # it is read again. The error went past everything that checks a filter, each of which
+        # expects a FilterError, and ended the import's thread with nothing said (B2-2).
+        try:
+            return _built(pattern, memory)
+        except MemoryError:
+            raise FilterError("not enough memory to read it") from None
+
+    why = _asked.kept((memory, pattern), lambda: built()[1])
+    if why:
+        raise FilterError(why)
+
+    def found(name: str) -> bool:
+        # the name as bytes: a name with half a surrogate pair is still a name to choose among
+        return built()[0].search(name.encode("utf-8", "replace")) is not None
+    return lambda name: _asked.kept((memory, pattern, name), lambda: found(name))
+
+
+def filter_fault(pattern: str) -> str:
+    """Why a Download filter isn't valid, in RE2's words or AppKata's own (its length), or "": what
+    everything that keeps a filter asks first (Source settings, Add source, an import, a Trust's
+    file), so none is kept that can't run. RE2 quotes the part it stopped at, which can be the whole
+    pattern: the answer is a line of 200 characters at most, since it goes into a toast, a parse
+    warning and the App log."""
+    try:
+        name_filter(pattern)
+    except FilterError as e:
+        return shown(str(e), 200)
+    return ""
+
+
+def shown(text: str, most: int = 80) -> str:
+    """A filter, or what RE2 says of one, as a message shows it: cut after `most` characters, and
+    with nothing in it that would start a new line or can't be printed."""
+    text = "".join(c if c.isprintable() else "?" for c in text[:most + 1])
+    return text if len(text) <= most else text[:most] + "…"
 
 
 @dataclass
@@ -55,18 +288,54 @@ def order_key(kind: str, name: str) -> str:
     return "exe-portable" if kind == "exe" and exe_hint(name) == "portable" else kind
 
 
-# Which install methods are portable (R4.2.1). "exe" depends on the file.
+def same_card(name: str, other: str) -> bool:
+    """Whether two files are ones the install dialog shows on one card (R4.9.2): files of one kind,
+    where a portable .exe and an installer .exe are two (R15.3). A release's file and the next
+    release's file of that kind are, whatever their names; a file of no installable kind is on none."""
+    kind = kind_of(name)
+    return bool(kind) and order_key(kind, name) == order_key(kind_of(other), other)
+
+
+def exe_kind_saved(saved: dict, name: str) -> str:
+    """What the saved answer of the install dialog says an .exe is (R4.9.3), for this file: said of
+    the file the answer names and of a later release's file of its card, and of no other, which is
+    looked at for what it is itself. An answer that names no file says it of any .exe. It was read
+    for whichever .exe was chosen: a portable program was run with an installer's arguments, and an
+    installer placed as a portable program (CR1 #792)."""
+    if kind_of(name) != "exe" or (saved.get("file") and not same_card(saved["file"], name)):
+        return ""
+    return saved.get("exeKind") or ""
+
+
+# What installing a native package runs (install.install): the command that reads the package's
+# name from the file, and the package manager that installs it.
+PACKAGE_TOOLS = {"deb": ("dpkg-deb", "apt-get"), "rpm": ("rpm", "dnf")}
+
+
+def tools_missing(kind: str) -> list[str]:
+    """The commands installing a file of this kind needs that this computer doesn't have; none for
+    a kind that needs none. A computer has its own family's. Another family's package is one it
+    can install only where both of that family's are there too, which is what a download filter
+    may choose such a file by (:func:`choose`) and what the install asks before it downloads one."""
+    return [tool for tool in PACKAGE_TOOLS.get(kind, ()) if not shutil.which(tool)]
+
+
+# Which install methods are portable, and which a package for this user alone (R4.2.1). "exe"
+# depends on the file. A Flatpak bundle is installed with `flatpak install --user` (R4.3.2): for
+# the user only, with no elevation, so it is no system package (CR1.3-26).
 PORTABLE = {"appimage", "tarball", "dmg", "zip"}
-SYSTEM = {"deb", "rpm", "flatpak", "pkg", "msi", "msix"}
+PER_USER = {"flatpak"}
+SYSTEM = {"deb", "rpm", "pkg", "msi", "msix"}
 
 
 def category(kind: str, exe_kind: str = "") -> str:
-    """"portable", "system" or "unknown" (a Windows .exe AppKata couldn't classify)."""
+    """"portable", "peruser" (a Flatpak bundle), "system" or "unknown" (a Windows .exe AppKata
+    couldn't classify)."""
     if kind == "exe":
         if exe_kind == "portable":
             return "portable"
         return "system" if exe_kind and exe_kind != "unknown" else "unknown"
-    return "portable" if kind in PORTABLE else "system"
+    return "portable" if kind in PORTABLE else "peruser" if kind in PER_USER else "system"
 
 
 def exe_hint(name: str) -> str:
@@ -100,10 +369,63 @@ def exe_type(name: str, head: bytes = b"", release: list[str] | tuple = ()) -> s
     return found or exe_hint(name) or "unknown"
 
 
-def candidates(assets: list[Asset], os_name: str, arch: str, family: str = "") -> list[Choice]:
-    """The best file of each installable kind for this computer, in order of preference."""
+def offered(assets: list[Asset], os_name: str, arch: str, family: str = "", override: str = "",
+            invert: bool = False) -> tuple[list, str]:
+    """The files of a release this computer can install, best first, each as (score, the length of
+    its name, the asset, its kind); or none of them, and why. `override` is a Download filter
+    (R2.6.4). This is the one place a filter narrows a release's files and widens the formats, and
+    :func:`choose` and :func:`candidates` both start from it: the catalog, the install plan and the
+    install read one list. The plan took its files with no filter, so with one set the install
+    dialog showed and preselected one file and the install took another (CR1 #788)."""
+    if override:
+        # A filter that isn't valid chooses no file, for this one app, and raises nothing: nothing
+        # that keeps a filter keeps such a one, but this runs for every app each time the catalog is
+        # built, at the start too, and one that got into the database all the same stopped every
+        # reload and every later start (CR1 #479).
+        try:
+            matches = name_filter(override)
+            assets = [a for a in assets if matches(a.name) != invert]
+        except FilterError:
+            return [], "the download filter isn't valid RE2 syntax"
+        if not assets:
+            return [], "the download filter matches nothing"
+    order = preference(os_name, family)
+    if override:
+        # The user picked the file: any format this computer can install will do. A native package
+        # of another family is one only where that family's tools are (:func:`tools_missing`). On
+        # a Debian-family computer the filter `\.rpm$` chose the .rpm whether or not they were: it
+        # was downloaded, and the install ended in a FileNotFoundError for `rpm` (CR1 #333).
+        order = order + [k for k in preference(os_name, "debian") + preference(os_name, "fedora")
+                         if k not in order and not tools_missing(k)]
+    cands = _scored(assets, os_name, arch, order)
+    return cands, "" if cands else f"no download for {pretty(os_name)} {arch}"
+
+
+def best(cands: list, why: str = "", prefer: str = "", picked: str = "") -> Choice:
+    """The file to download, of those :func:`offered`. picked: the name of the file whose card was
+    picked in the install dialog, or of the file that was installed (R4.9.2, R4.9.3). It is that
+    file when it is one of them; else, in another release, the best file of its card
+    (:func:`same_card`); else the preferred one. prefer: "portable", "peruser", "system" or a kind
+    ("deb"), used when no file is named and one of them is such a file.
+
+    The install took a kind for the card that was picked, and of a release's portable .exe and its
+    installer .exe, two cards of one kind, the kind is the first: picking the installer's card
+    downloaded the portable file (CR1 #792)."""
+    if picked:
+        cands = [c for c in cands if c[2].name == picked] or [c for c in cands if same_card(picked, c[2].name)] or cands
+    elif prefer and cands:
+        cands = [c for c in cands if c[3] == prefer or category(c[3], exe_type(c[2].name)) == prefer] or cands
+    if not cands:
+        return Choice(None, "", why)
+    _, _, a, k = cands[0]
+    return Choice(a, k)
+
+
+def of_each_kind(cands: list) -> list[Choice]:
+    """The best file of each installable kind, of those :func:`offered`, in order of preference:
+    what the install dialog shows a card for (R4.9.2)."""
     seen, out = set(), []
-    for _, _, a, k in _scored(assets, os_name, arch, preference(os_name, family)):
+    for _, _, a, k in cands:
         key = order_key(k, a.name)
         if key not in seen:
             seen.add(key)
@@ -111,25 +433,16 @@ def candidates(assets: list[Asset], os_name: str, arch: str, family: str = "") -
     return out
 
 
+def candidates(assets: list[Asset], os_name: str, arch: str, family: str = "", override: str = "",
+               invert: bool = False) -> list[Choice]:
+    """The best file of each installable kind for this computer, in order of preference."""
+    return of_each_kind(offered(assets, os_name, arch, family, override, invert)[0])
+
+
 def choose(assets: list[Asset], os_name: str, arch: str, family: str = "", override: str = "",
-           invert: bool = False, prefer: str = "") -> Choice:
-    """prefer: "portable", "system" or a kind ("deb"), used when the release has such a file."""
-    if override:
-        rx = re.compile(override, re.I)
-        assets = [a for a in assets if bool(rx.search(a.name)) != invert]
-        if not assets:
-            return Choice(None, "", "the asset filter matches nothing")
-    order = preference(os_name, family)
-    if override:     # the user picked the file: any format this OS can install will do
-        order = order + [k for k in preference(os_name, "debian") + preference(os_name, "fedora") if k not in order]
-    cands = _scored(assets, os_name, arch, order)
-    if prefer and cands:
-        want = [c for c in cands if c[3] == prefer or category(c[3], exe_type(c[2].name)) == prefer]
-        cands = want or cands
-    if not cands:
-        return Choice(None, "", f"no download for {pretty(os_name)} {arch}")
-    _, _, a, k = cands[0]
-    return Choice(a, k)
+           invert: bool = False, prefer: str = "", picked: str = "") -> Choice:
+    """The file to download for this computer. prefer, picked: as :func:`best` takes them."""
+    return best(*offered(assets, os_name, arch, family, override, invert), prefer, picked)
 
 
 def _scored(assets: list[Asset], os_name: str, arch: str, order: list[str]) -> list:

@@ -108,7 +108,7 @@ which overrides the line without one on that platform.
 | Command link | yes / no | A command in the command links folder (R4.3.1.3) |
 | Stable name link | yes / no | The stable-name link (R4.3.1.2) |
 | Forge | `github`, `github enterprise`, `gitlab`, `forgejo` (or `codeberg`), `gitea` | The forge type override (R2.6.5) |
-| Download filter | a regex, in backticks | The download filter (R2.6.4) |
+| Download filter | a regex in RE2 syntax, in backticks | The download filter (R2.6.4) |
 | Auto update | yes / no (`Auto updates` is read too) | The app updates itself (R4.10) |
 | Flatpak | an app ID, optionally after a remote: `org.zettlr.Zettlr`, `flathub org.zettlr.Zettlr` | The app's Flatpak (R16.1.3); the remote defaults to `flathub` |
 | Debian package | a package name | The app's package on Debian, Ubuntu and Mint (R16.1.3) |
@@ -126,8 +126,14 @@ which overrides the line without one on that platform.
 Trust, Rating and Tags take no platform; a platform on them is ignored, with a parse warning.
 The `Sandbox*` lines are Linux-only; on other platforms they're ignored.
 
-- A **Download filter** is written in backticks so Markdown leaves its `\`, `*` and `_` alone. A
-  value that isn't a valid regex, or an unknown forge, is ignored. So is a **Sandbox MPRIS name**
+- A **Download filter** is written in backticks so Markdown leaves its `\`, `*` and `_` alone. It
+  is RE2 syntax, as every download filter is (R2.6.4): one that isn't valid there, such as one
+  with a back-reference or a lookaround, or one longer than a filter may be, is ignored, with a
+  parse warning that gives the filter and the reason. The Download filters of one file may hold
+  16,384 characters in all, where a filter the file gives more than once counts once and one
+  longer than a filter may be takes none of them: the first that would take them past that,
+  and every new filter after it, is ignored, with one parse warning that gives that first filter.
+  An unknown forge is ignored. So is a **Sandbox MPRIS name**
   that isn't one name below `org.mpris.MediaPlayer2` (the prefix alone with `.*`, which is every
   player's name, is none).
 - **Recommended Source settings** apply to an app on this platform unless you set your own in

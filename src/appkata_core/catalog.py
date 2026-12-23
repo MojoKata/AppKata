@@ -10,7 +10,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from . import sandbox, scoring, trustfile, versions
-from .assets import category, choose, exe_type
+from .assets import best, catalog_build, category, exe_kind_saved, exe_type, of_each_kind, offered
 from . import APPKATA_REPO, __version__
 from .db import DB
 from .forges import Asset
@@ -125,6 +125,21 @@ def eligible_release(releases: list[dict], settings: dict, include_pre: bool = F
     return newest, ""
 
 
+def channel_hold(rec: dict, min_age) -> str:
+    """Why a Flatpak channel's pending update isn't offered yet, or "": minimum age counts from the
+    date of the pending build's commit (R16.5.7, R9.5.2), with the note a held release gets
+    (R6.3). A build whose date isn't known is held the whole minimum age, as a release without a
+    date is. Not for a package: its distribution already decides when a version is ready."""
+    min_age = int(min_age or 0)
+    if min_age <= 0 or rec.get("channel") != "flatpak":
+        return ""
+    made = _parse_date((rec.get("pending") or {}).get("date", ""))
+    if made and made.tzinfo and made <= datetime.now(timezone.utc) - timedelta(days=min_age):
+        return ""
+    left = _days_left(made if made and made.tzinfo else None, min_age)
+    return f"Held · {left} day{'s' if left != 1 else ''} left"
+
+
 def channel_view(rec: dict, version: str, releases: list[dict], det, check: dict | None = None) -> dict:
     """What the Apps row and App Detail panel show about an app installed from a package channel
     (R16.5.1, R16.6, R16.7.2): its channel and publisher, who updates it, and its pending
@@ -136,9 +151,13 @@ def channel_view(rec: dict, version: str, releases: list[dict], det, check: dict
     pv = pend.get("projectVersion") or (channels.project_version("flatpak", pend.get("version", "")) if pend.get("version") else "")
     if rec.get("channel") == "flatpak":
         remote = rec.get("remote") or "flathub"
+        if not channels.checkable("flatpak", remote):
+            # the check kept for the app ID is Flathub's, of Flathub's build: a copy from another
+            # remote is labelled with the remote's name alone, and shows no check (CR1.6-8)
+            check = {}
         flag = check.get("verified")
         name = "Flathub" if remote == "flathub" else remote
-        label = name + (" · verified" if flag else " · community" if flag is not None and remote == "flathub" else "")
+        label = name + ("" if flag is None else " · verified" if flag else " · community")
         raw = ""
     else:
         # its repository's own name (R16.1.2), which the record has only where one checked it (R16.3.6)
@@ -160,6 +179,12 @@ def build(db: DB, os_name: str = OS, cpu: str | None = None,
     """Every Catalog app with its origins, reviews, score and state. `runs_sandboxed(url, record)`:
     whether an installed app runs sandboxed (R17.12), the backend's answer, which App Detail gives
     too (review 3, R3-27); by default, whether its launcher is there."""
+    # what the apps' download filters answered in the build before is known in this one (R2.6.4)
+    with catalog_build():
+        return _build(db, os_name, cpu, runs_sandboxed)
+
+
+def _build(db: DB, os_name: str, cpu: str | None, runs_sandboxed: Callable[[str, dict], bool] | None) -> list[dict]:
     cpu = cpu or arch()
     runs_sandboxed = runs_sandboxed or (lambda url, rec: sandbox.runs_sandboxed(rec))
     family = linux_family() if os_name == "linux" else ""
@@ -240,7 +265,13 @@ def build(db: DB, os_name: str = OS, cpu: str | None = None,
             elif chv["updates"] == "system":
                 state = "system"         # tracked, updated by the system (R16.5.1)
             elif chv["updates"] != "held" and chv["pending"]:
-                state, update_to = "update", {"version": chv["pending"], "date": ""}
+                # minimum age holds a Flatpak's update too (R16.5.7): it was never applied to a
+                # channel, so the newest build was offered the day it appeared (CR1.7-31)
+                held = channel_hold(irec, pin_min["min_age"])
+                if held:
+                    state = "held"
+                else:
+                    state, update_to = "update", {"version": chv["pending"], "date": ""}
         elif inst and auto and not is_self and not sandboxed:
             state = "selfupdating"       # AppKata tracks it but doesn't update it (R4.10.1) -- unless it runs
                                          # sandboxed, where it can't update itself and AppKata does (R17.12)
@@ -274,9 +305,10 @@ def build(db: DB, os_name: str = OS, cpu: str | None = None,
         chosen = None
         prefer = saved.get("kind") or (inst["kind"] if inst else "")      # keep to the way it was installed (R4.9.4)
         if rel:
-            ch = choose_with(eff, [Asset(**a) for a in rel.get("assets", [])], os_name, cpu, family, prefer)
+            # the saved answer's own file, or this release's file of its card (R4.9.3; CR1 #792)
+            ch = choose_with(eff, [Asset(**a) for a in rel.get("assets", [])], os_name, cpu, family, prefer, saved.get("file") or "")
             if ch.asset:
-                ek = saved.get("exeKind") or (exe_type(ch.asset.name, release=[x["name"] for x in rel.get("assets", [])]) if ch.kind == "exe" else "")
+                ek = exe_kind_saved(saved, ch.asset.name) or (exe_type(ch.asset.name, release=[x["name"] for x in rel.get("assets", [])]) if ch.kind == "exe" else "")
                 chosen = {"name": ch.asset.name, "url": ch.asset.url, "size": ch.asset.size, "digest": ch.asset.digest,
                           "kind": ch.kind, "exeKind": ek, "category": category(ch.kind, ek)}
         c1, c2 = colors(url)
@@ -405,13 +437,28 @@ def effective_source(ss: dict, rec: dict, rec_by: dict, os_name: str, cpu: str, 
             "recommendedBy": {k: rec_by[k] for k in ("forge", "assetFilter") if k in rec_by}}
 
 
-def choose_with(eff: dict, assets: list, os_name: str, cpu: str, family: str, prefer: str = ""):
-    """choose() with the Source's download filter. A Trust's recommended filter that matches nothing
-    here is ignored; your own filter is not (R2.6.4, R10.3.1)."""
-    ch = choose(assets, os_name, cpu, family, eff.get("assetFilter", ""), prefer=prefer)
-    if not ch.asset and eff.get("assetFilter") and eff.get("by", {}).get("assetFilter") not in ("you", ""):
-        ch = choose(assets, os_name, cpu, family, "", prefer=prefer)
-    return ch
+def offered_with(eff: dict, assets: list, os_name: str, cpu: str, family: str) -> tuple[list, str]:
+    """assets.offered() with the Source's download filter: the files this computer can install, or
+    none and why. A Trust's recommended filter that leaves no file here is ignored; your own filter
+    is not (R2.6.4, R10.3.1). The catalog, the install plan and the install all choose from this
+    one list (:func:`choose_with`, :func:`candidates_with`; CR1 #788)."""
+    got = offered(assets, os_name, cpu, family, eff.get("assetFilter", ""))
+    if not got[0] and eff.get("assetFilter") and eff.get("by", {}).get("assetFilter") not in ("you", ""):
+        got = offered(assets, os_name, cpu, family)
+    return got
+
+
+def choose_with(eff: dict, assets: list, os_name: str, cpu: str, family: str, prefer: str = "", picked: str = ""):
+    """The file to download, with the Source's download filter: what the catalog shows and what an
+    install takes. prefer, picked: the kind and the file of the saved answer (R4.9.3), as
+    assets.best() takes them."""
+    return best(*offered_with(eff, assets, os_name, cpu, family), prefer, picked)
+
+
+def candidates_with(eff: dict, assets: list, os_name: str, cpu: str, family: str) -> list:
+    """The best file of each kind, with the Source's download filter: the install plan's cards
+    (R4.9.2). Each is the file :func:`choose_with` gives when it is the one picked."""
+    return of_each_kind(offered_with(eff, assets, os_name, cpu, family)[0])
 
 
 def asset_filter(ssettings: dict, os_name: str, cpu: str) -> str:

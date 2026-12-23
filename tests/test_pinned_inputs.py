@@ -15,6 +15,8 @@ import os
 import re
 import shlex
 
+import pytest
+
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
 # the files the builds and CI run (the local tiers' scripts aren't release inputs, but the container
@@ -257,6 +259,135 @@ def test_every_tier_runs_the_python_the_release_carries():
     assert "lib-tier1.sh" in _read("scripts/test-tier1.sh")
     for script in ("scripts/sandbox/vm-launcher.sh", "scripts/sandbox/vm-desktop.sh"):
         assert re.search(r"\$PY -m pytest", _read(script)), script      # the Python their host script sent
+
+
+# What AppKata's own code imports from outside the standard library, wherever its code runs (R1.2).
+# How one could go missing: a new import (RE2's binding, for download filters: CR1 #249) has to reach
+# pyproject.toml, both builds, the Python every tier on Linux runs the tests on, the Windows VM's and
+# the documented development setup, and nothing held those six places to one list; a place left out
+# fails only where it runs (a tier on the development machine, a release's build).
+# The class: a module the code imports that some Python running it lacks, or has at another version.
+IMPORTED = {"PySide6": "PySide6-Essentials", "re2": "google-re2", "truststore": "truststore"}     # module: its package
+# each place, the platform it installs for, and whether it installs the GUI's PySide6 (the tiers
+# without Qt skip its tests; tier 1 has PySide6 in a folder of its own, beside python-standalone.sh's
+# Python: scripts/lib-tier1.sh)
+RUNS_APPKATA = {"scripts/build-appimage.sh": ("linux", True), "scripts/build-windows.sh": ("win32", True),
+                "DEVELOP.md": ("linux", True), "docs/build.md": ("linux", True),
+                "scripts/python-standalone.sh": ("linux", False), "scripts/test-windows-vm.sh": ("win32", False)}
+
+
+def _imported():
+    """The top-level modules src/ imports that are neither the standard library's nor AppKata's."""
+    import ast
+    import sys
+    found = set()
+    for path in glob.glob(os.path.join(ROOT, "src", "**", "*.py"), recursive=True):
+        with open(path, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        for n in ast.walk(tree):
+            names = [a.name for a in n.names] if isinstance(n, ast.Import) else \
+                [n.module] if isinstance(n, ast.ImportFrom) and n.level == 0 and n.module else []
+            found |= {name.split(".")[0] for name in names}
+    return found - set(sys.stdlib_module_names) - {"appkata", "appkata_core"}
+
+
+def _dependencies(platform):
+    """pyproject.toml's dependencies for platform, by name."""
+    import tomllib
+    with open(os.path.join(ROOT, "pyproject.toml"), "rb") as f:
+        deps = tomllib.load(f)["project"]["dependencies"]
+    out = set()
+    for dep in deps:
+        spec, _, marker = dep.partition(";")
+        assert marker.strip() in ("", "sys_platform != 'linux'"), f"a marker this test can't read: {dep}"
+        if not (marker and platform == "linux"):
+            out.add(re.match(r"[A-Za-z0-9._-]+", spec).group(0))
+    return out
+
+
+def test_every_module_appkata_imports_is_installed_at_a_pin_wherever_it_runs():
+    assert _imported() == set(IMPORTED), "src/ imports another module from outside: name its package in IMPORTED"
+    assert _dependencies("win32") == set(IMPORTED.values()), "pyproject.toml's dependencies aren't what src/ imports"
+    for rel, (platform, gui) in RUNS_APPKATA.items():
+        text = _read(rel)
+        for name in sorted(_dependencies(platform)):
+            if name == IMPORTED["PySide6"] and not gui:
+                continue
+            assert re.search(rf"(?<![\w.-]){re.escape(name)}==\$\w+", text), f"{rel} doesn't install {name} at its pin"
+    # RE2's binding at one version everywhere, packaging/versions.env's
+    assert re.fullmatch(r"\d+\.\d+\.\d{8}", _assigned(_read("packaging/versions.env"), "GOOGLE_RE2"))
+    for rel in RUNS_APPKATA:
+        assert "google-re2==$GOOGLE_RE2" in _read(rel), rel
+    # each tier's Python is made again when the binding's pin moves, tier 1's is that Python, and both
+    # builds stop without the binding
+    assert 'PYT=$(sh "$1/scripts/python-standalone.sh")' in _read("scripts/lib-tier1.sh")
+    assert "google-re2==$GOOGLE_RE2" in next(line for line in _read("scripts/python-standalone.sh").splitlines() if line.startswith("PIN="))
+    assert "google-re2==$GOOGLE_RE2" in next(line for line in _read("scripts/test-windows-vm.sh").splitlines() if "PIN=" in line)
+    assert "import re2; re2.compile" in _read("scripts/build-appimage.sh")
+    assert '"re2/_re2.*.pyd" "google_re2.libs/msvcp140*.dll"' in _read("scripts/build-windows.sh")
+    spec = _read("packaging/windows/appkata.spec")
+    assert '"re2"]' in spec and 'collect_delvewheel_libs_directory("re2", libdir_name="google_re2.libs")' in spec
+
+
+# The same class from its other side: AppKata's code started on a Python that isn't the release's.
+# The sandbox tiers' scripts (scripts/sandbox/) and scripts/channels_e2e.py run on a container's own
+# python3, and scripts/tour-data.sh and scripts/test-layout.sh (CI's tour job) start
+# scripts/demo_data.py on the system's: fine while AppKata's core imported the standard library alone,
+# and "No module named 're2'" from the day a module of it imports RE2's binding as it loads (assets,
+# which install imports, which the sandbox's launcher writer imports). So the core imports what it
+# takes from outside where it uses it, and only a script whose data has a download filter needs the
+# release's Python: demo_data.py, which starts itself again on it.
+def test_appkatas_core_loads_on_the_standard_library_alone():
+    import ast
+    import sys
+
+    def as_it_loads(node):          # every statement run when the module is imported: not a function's body
+        for child in ast.iter_child_nodes(node):
+            if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                yield child
+                yield from as_it_loads(child)
+
+    found = {}
+    for path in sorted(glob.glob(os.path.join(ROOT, "src", "appkata_core", "**", "*.py"), recursive=True)):
+        with open(path, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        for n in as_it_loads(tree):
+            names = [a.name for a in n.names] if isinstance(n, ast.Import) else \
+                [n.module] if isinstance(n, ast.ImportFrom) and n.level == 0 and n.module else []
+            for top in {name.split(".")[0] for name in names} - set(sys.stdlib_module_names) - {"appkata_core"}:
+                found.setdefault(os.path.relpath(path, ROOT).replace(os.sep, "/"), set()).add(top)
+    assert not found, f"imported as the module loads, which a system's own python3 can't: {found} (import it where it is used)"
+    assert "re2" in _imported()          # and RE2's binding is imported: where a filter is run
+
+
+def test_demo_data_starts_itself_again_on_the_releases_python_when_this_one_lacks_re2(monkeypatch):
+    import importlib.util
+    import subprocess
+    import types
+    spec = importlib.util.spec_from_file_location("demo_data_for_its_python", os.path.join(ROOT, "scripts", "demo_data.py"))
+    demo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(demo)               # loaded as a module, it starts nothing
+    ran, execs = [], []
+    monkeypatch.setattr(demo.subprocess, "run", lambda cmd, **kw: ran.append((cmd, kw)) or types.SimpleNamespace(stdout="/rel/python3\n"))
+    monkeypatch.setattr(demo.os, "execve", lambda *a: execs.append(a))
+    monkeypatch.setattr(demo.sys, "argv", ["demo_data.py", "stage", "DIR", "--utc-offset", "+01:00"])
+    monkeypatch.delenv("APPKATA_DEMO_PYTHON", raising=False)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: spec)
+    demo.on_the_releases_python()               # on a Python that has RE2's binding: nothing to do
+    assert (ran, execs) == ([], [])
+    text = _read("scripts/demo_data.py")        # asked as the script starts, before it imports AppKata's code
+    assert text.index('if __name__ == "__main__":\n    on_the_releases_python()\n') < text.index("\nfrom appkata_core import ")
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None if name == "re2" else spec)
+    demo.on_the_releases_python()
+    script = os.path.join(ROOT, "scripts", "demo_data.py")
+    assert [os.path.normpath(c[0][1]) for c in ran] == [os.path.normpath(os.path.join(ROOT, "scripts", "python-standalone.sh"))]
+    assert ran[0][0][0] == "sh" and ran[0][1]["check"] is True and ran[0][1]["stdout"] == subprocess.PIPE
+    (python, argv, env), = execs
+    assert python == "/rel/python3" and argv[0] == python and os.path.samefile(argv[1], script)
+    assert argv[2:] == ["stage", "DIR", "--utc-offset", "+01:00"] and env["APPKATA_DEMO_PYTHON"] == python
+    monkeypatch.setenv("APPKATA_DEMO_PYTHON", python)       # started again, and still without it: an error, not a loop
+    with pytest.raises(SystemExit, match="has no google-re2"):
+        demo.on_the_releases_python()
 
 
 def test_the_windows_tier_copies_every_file_the_tests_read():

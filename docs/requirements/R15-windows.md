@@ -9,7 +9,8 @@ uninstaller through the shell (`ShellExecuteEx`), as Explorer does, and waits fo
 an installer whose manifest needs administrator rights then gets the UAC prompt, and with the
 Mark of the Web (R15.11.1) SmartScreen checks it. When AppKata itself asks for administrator rights
 (R15.4, R15.7, R15.8), it uses the `runas` verb; for a downloaded installer, on the script of
-R15.7.5 and not on the download. Declining the prompt cancels the action.
+R15.7.5 and not on the download, for the all-users shortcut on the script of R15.5, and for
+`C:\Programs` on the script of R15.4.3. Declining the prompt cancels the action.
 AppKata never starts a per-machine installer through `CreateProcess`, where it would fail (error
 740), or for a silent `.msi`, fail without asking.
 
@@ -30,7 +31,7 @@ R15.4.2. What each means:
 
 | | Just me | Everyone |
 |---|---|---|
-| Portable apps | `%LOCALAPPDATA%\Programs\<app>\` | `C:\Programs\<app>\` (R15.4.3) |
+| Portable apps | `%LOCALAPPDATA%\Programs\<app>\` | `C:\Programs\<app>\` (R15.4.3); UAC when `C:\Programs` is made or set right |
 | Start-menu shortcut | The user's Start menu | The all-users Start menu; UAC at install and uninstall only |
 | Installers | The per-user arguments (R15.7.2) | The per-machine arguments, elevated |
 | `.msix` | Always | Not offered |
@@ -40,18 +41,55 @@ Both folders are settings (R11.1.4).
 
 R15.4.3. **Protecting `C:\Programs`.** By default every user may change what is created at the
 root of the system drive, so another account could replace a program that others then run.
-AppKata prevents this without a UAC prompt, because the owner of a folder may set its
-permissions:
+Every account of the computer may install for everyone, so `C:\Programs` is no one account's:
+the owner of a folder may set its permissions, and a folder that one user owns is one no other
+account can rely on. Administrators own it, and it is made with administrator rights: AppKata
+asks Windows to elevate Windows PowerShell (the one of R15.7.5) with a script, so the UAC prompt
+names Windows PowerShell. That is one prompt, at the first install for everyone on a computer,
+before anything is placed, also for an app without a Start-menu shortcut. Later installs for
+everyone, by any account, find the folder as it should be and have no prompt for it.
 
-1. When AppKata creates `C:\Programs`, it turns off inherited permissions and grants:
-   Administrators and SYSTEM full control; Users read, run, and create folders (this folder
-   only); CREATOR OWNER full control of subfolders.
-2. Each app folder grants the installing user, Administrators and SYSTEM full control, and
-   Users read and run.
-3. Before installing or updating an app for everyone, AppKata checks both folders' owner and
-   permissions. A folder owned by the user or by Administrators whose permissions were loosened
-   is set right again. A folder owned by another account is refused: the install stops with an
-   error naming the folder, and installs nothing.
+1. The script makes `C:\Programs` owned by Administrators, turns off inherited permissions and
+   grants: Administrators and SYSTEM full control; Users read, run, and create folders (this
+   folder only); CREATOR OWNER full control of subfolders. Folders above it that aren't there are
+   made too, for Administrators and SYSTEM to change and Users to read and run.
+2. AppKata makes each app folder itself, without administrator rights. It grants the installing
+   user, Administrators and SYSTEM full control, and Users read and run.
+3. Before installing or updating an app for everyone, AppKata checks both folders and every
+   folder above them, and a folder it refuses stops the install with an error naming the folder,
+   and installs nothing:
+   - Both folders are on a disk that Windows reports as fixed in this computer, named by its
+     drive's letter (`C:\Programs`). `C:\Programs` is a setting, and the script of item 1 runs as
+     the account that answers the UAC prompt, which can be another one: it would open the folder
+     wherever the setting says it is, and sign in to a server the setting names. So a folder on
+     a server (`\\server\share\Programs`, or a network drive by its letter), on a removable
+     drive, a CD or a RAM disk, or whose path starts with `\\` in any other form
+     (`\\?\C:\Programs`), is refused before anything else is asked of it: before it is checked
+     or made, and before a script with administrator rights is told its path. The scripts that
+     run with administrator rights (item 1's, and the shortcut's of R15.5) ask the same
+     themselves of every path they are told, before they do anything with one.
+   - Neither folder may be a junction or another kind of link, or have a path that leads through
+     one. Whoever made a link can point it at another folder, and Windows reads and sets the
+     owner and the permissions of the folder it leads to, never the link's own. So this is
+     asked before either is read or set, and such a folder is refused.
+   - `C:\Programs` is a setting, so it can be anywhere. Every folder above it, up to the root of
+     its drive, is checked at each install for everyone: one that belongs to another account, or
+     that another account may rename, delete, delete from, or set the permissions of, is refused,
+     because that account could put a folder of its own in its place. The error names that
+     folder and `C:\Programs`. Such a folder may inherit its permissions, and other accounts may
+     make things in it: the root of the system drive as Windows sets it up passes. A folder
+     above that isn't there yet is made by the script of item 1.
+   - A first install makes the app's folder itself. An app folder that is already there, with
+     no app AppKata installed in it, is refused and never adopted. A first install that fails
+     or is cancelled removes the app folder it made.
+   - Then both folders' owner and permissions are checked. A folder owned by another account
+     is refused. `C:\Programs` that the user owns, or that Administrators own with permissions
+     that were loosened, is set right by the script of item 1, which makes it Administrators'
+     with item 1's permissions; the script changes no folder that is a link or that anyone else
+     owns. An app folder is given its permissions once, when it is made:
+     one whose permissions were loosened is refused, whoever owns it, because setting it right
+     would keep whatever another account put in it meanwhile. The error says to uninstall the
+     app and install it again, which removes the folder and makes a new one.
 
 R15.4.4. Another user's AppKata sees an app installed for everyone as **Installed outside
 AppKata** (R4.5), through its all-users Start-menu shortcut.
@@ -63,11 +101,53 @@ R15.5. **Shortcuts and the stable name** (R4.3.1.1, R4.3.1.2).
   Windows has a `current`.
 - The Start-menu shortcut is a `.lnk` directly in the Start menu's `Programs` folder (Windows
   11 shows only one level of folders), named after the app. It points at the program inside
-  `current`, with the program's own icon and its folder as the working directory. It is made at
-  install and doesn't change on updates. It sets no AppUserModelID: one the app doesn't use
-  itself would break pinning and grouping on the taskbar.
-- An app that updates itself (R4.10.2) has an `app` folder and no junction; its shortcut points
-  into that folder.
+  `current` (the all-users one through `run`, below), with the program's own icon and its
+  folder as the working directory. It is made at install. The all-users shortcut doesn't
+  change on updates (below). The user's own is written again, which takes no rights, when an
+  update changes the program's path: an archive whose own folder is named after its version,
+  or the stable name turned off. It sets no AppUserModelID: one the app doesn't use itself
+  would break pinning and grouping on the taskbar.
+- A shortcut is an app's own when it starts a program in that app's folder. When a shortcut of
+  the app's name is already there and isn't the app's own (another app of the same name has it,
+  or the user made it), this app's is named `<Name> (<app>)`, with its folder's name (R4.3.1):
+  `Notes (notes-2)`, which in the all-users Start menu is `Notes _notes-2_`, by the rule below.
+  It keeps that name, also once the other shortcut is gone. AppKata replaces and removes only
+  an app's own shortcut: uninstalling one of two apps of a name leaves the other's, and a
+  shortcut that was put in the place of the app's is left where it is.
+- An app that updates itself (R4.10.2) has an `app` folder and no `current`; its shortcut
+  points into that folder (for Everyone through `run`, below).
+- For Everyone (R15.4.2) the shortcut is in the all-users Start menu, which only administrators
+  can change. AppKata asks Windows to elevate Windows PowerShell (the one of R15.7.5) with a
+  script that adds the shortcut at install and deletes it at uninstall, so the UAC prompt names
+  Windows PowerShell. The all-users shortcut starts the program through `run`, a second
+  junction in the app's folder, which leads to the folder the program is in
+  (`C:\Programs\<app>\run\<Program>.exe`), whatever the stable name option says. At an update,
+  and when a kept version is made current again, AppKata points `run` at that version's
+  program, which takes no rights, so the shortcut stays as it was made and no update asks for
+  administrator rights for it (R15.4.2): not when the archive's own folder is named after its
+  version, not with the stable name off, and not for an app that updates itself. Only a
+  version whose program has another file name has the shortcut made again, with a prompt.
+  The script makes the shortcut itself, from the program's path and the
+  description: it is handed no file from a folder the user's other programs can change. The
+  app's name is never part of a command line, and the shortcut's file name keeps the name's
+  letters, digits and spaces, `.`, `-` and `_`, with `_` for each other character ("Notepad++"
+  is "Notepad__" there). The script is told that file name and no folder to make or delete it
+  in: it asks Windows itself where the all-users Start menu is, as AppKata does, and refuses a
+  name with a path in it. So it makes or deletes a shortcut in that folder and nowhere else,
+  whatever an install's record says, and AppKata asks it to delete only a shortcut that is
+  directly in that folder under a name AppKata gives one. A shortcut that is already at the
+  name is another program's unless it is the app's own, and the script asks that itself before
+  it replaces or deletes one: it is told the app's folder, and leaves a shortcut that starts no
+  program in it. It leaves it too when that folder isn't in a folder for everyone's apps, by
+  what the script reads of the folder: Administrators or Windows own it, it has permissions of
+  its own, and Users may make folders in it (R15.4.3, item 1). So no other program's shortcut
+  is replaced or deleted with administrator rights, whatever the record names as the app's
+  shortcut or its folder. The program's path and the app's folder are each held to a disk
+  fixed in this computer by the script too (R15.4.3, item 3): it makes no shortcut to a program
+  anywhere else, and leaves one whose app's folder is anywhere else. Declining the prompt at
+  install cancels the install, and what it had placed is removed. At uninstall the shortcut is
+  deleted before anything else, so declining that prompt, or a shortcut Windows wouldn't
+  delete, leaves the app installed as it was.
 
 R15.6. **Command links** (R4.3.1.3) are `<app>.cmd` files: a first line `@rem made by AppKata`, then
 `@"<install folder>\<app>\current\<Program>.exe" %*`. The default command links folder is
@@ -127,18 +207,24 @@ prompt names Windows PowerShell and not the installer. That PowerShell is the on
 folder Windows itself names, never in a folder the environment names. The script:
 
 1. Makes a new folder in Windows' own `Temp` folder that only Administrators and SYSTEM can
-   change, and copies the download there. It opens the download once and never follows a link
-   at the download's own name; the folders above it are not yet covered
-   ([#768](https://github.com/MojoKata/AppKata/issues/768)). It takes the download only when it
-   is a file on a disk of the length AppKata checked, and copies no more than that length.
+   change, and copies the download there. It opens nothing by the download's path, as R16.8.5
+   does on Linux: AppKata, which runs as the user, opens the download and checks it, and the
+   script takes over that open file from AppKata. So no link is followed with administrator
+   rights, at the download's own name or in a folder above it. It takes the download only when
+   it is a file on a disk of the length AppKata checked, and copies no more than that length.
 2. Compares the copy's SHA-256 with the one AppKata took of the download. When they differ, or
-   what it opened was no such file, it starts nothing, and the install fails with R4.4's message.
-   A download that can't be opened as a file (it is gone, a folder is at its path, or Windows
-   refuses to open it) isn't known to have changed: nothing is started, and the install fails with
-   "Windows couldn't make the administrators' copy of the installer or start it; nothing was
-   installed".
+   what it was handed was no such file, it starts nothing, and the install fails with R4.4's
+   message. A download that can't be opened as a file (it is gone, a folder is at its path, or
+   Windows refuses to open it), or that the script can't take over from AppKata, isn't known to
+   have changed: nothing is started, and the install fails with "Windows couldn't make the
+   administrators' copy of the installer or start it; nothing was installed".
 3. Starts the copy through the shell (R15.2), an `.msi` with Windows' own `msiexec`, waits, and
-   hands back its exit code (R15.7.3). Then it removes the folder.
+   hands back its exit code (R15.7.3). An `.msi` writes its log in that folder, never at a path
+   the user's other programs can change. Afterwards the script copies the log into a file beside
+   the download that AppKata made for it, as the user and only as a new file, and holds open:
+   the script opens nothing by that path either. Where something is at the log's name already,
+   a link among them, there is no log, and the error of R15.7.3 comes without the installer's
+   output. Then it removes the folder.
 
 An installer that AppKata starts without administrator rights and that asks Windows for them
 itself (R15.2; "The installer decides" in R15.7.2) is started from the downloads folder: the UAC
@@ -203,9 +289,11 @@ default, in **Install options…** (R4.9.5) on Windows. Trusts don't recommend i
 R15.12. **Foreign installs** (R4.5) on Windows are found in:
 
 - The Uninstall registry (HKCU, and HKLM 64-bit and 32-bit), which also covers winget installs.
-- Store and `.msix` apps (`Get-AppxPackage`).
+- Store and `.msix` apps (`Get-AppxPackage`). When Windows doesn't list them within a minute, or
+  can't be asked, the scan goes on without them and says so in the App log.
 - Scoop (`~\scoop\apps`) and Chocolatey (`%ProgramData%\chocolatey\lib`).
-- Start-menu shortcuts, the user's and all users'.
+- Start-menu shortcuts, the user's and all users'. A shortcut whose program is no longer on the
+  disk isn't counted.
 
 Entries AppKata recorded itself (R15.8.1) aren't foreign.
 
@@ -239,7 +327,8 @@ AppKata looks for `gpg` on the PATH, then in Git for Windows' `usr\bin` (found f
 R15.16. **Files and processes.**
 
 - App folder and file names avoid the names Windows reserves (`CON`, `PRN`, `AUX`, `NUL`,
-  `COM1`–`COM9`, `LPT1`–`LPT9`, with any extension), and trailing dots and spaces, by adding `_`.
+  `CONIN$`, `CONOUT$`, `COM1`–`COM9`, `LPT1`–`LPT9`, and `COM` and `LPT` with `¹`, `²` or `³`;
+  each with any extension, and with spaces before it), and trailing dots and spaces, by adding `_`.
 - Names are compared without case, so two apps can't get the same folder.
 - Paths longer than 260 characters use the `\\?\` prefix, so deep archives and Trust clones work
   without Windows' long-path setting.

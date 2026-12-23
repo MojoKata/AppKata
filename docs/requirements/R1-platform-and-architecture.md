@@ -47,8 +47,9 @@ R1.6. Distribution:
   for package channels (R16) and for PackageKit, which defeats the sandbox and which Flathub is
   unlikely to accept. The AppImage is AppKata's only form on Linux, so there are no `.deb` or
   `.rpm` packages, which would also compete with the package manager over AppKata's own updates
-  (R2.11.4). It carries its Python, PySide6's Qt and the xcb-util libraries Qt's X11 plugin needs,
-  which no Debian-family desktop installs (review 3, R3-32). From the computer it takes only
+  (R2.11.4). It carries its Python, PySide6's Qt, RE2 (which runs download filters, R2.6.4) and
+  the xcb-util libraries Qt's X11 plugin needs, which no Debian-family desktop installs (review 3,
+  R3-32). From the computer it takes only
   libraries every R1.1 distro's desktop installs: glibc, the GCC runtime, zlib, zstd and Brotli,
   GLib, D-Bus, OpenGL and EGL, Fontconfig and FreeType, X11 and XCB, xkbcommon, Wayland, OpenSSL 3
   and Kerberos (GSSAPI), each listed by library in `packaging/appimage-host-libs.txt` (R3-31). Qt

@@ -447,7 +447,120 @@ def flatpaks(db: DB) -> None:
         ok("adopted from the remote it came from, and not Verified", (rec["remote"], rec["verified"]) == ("aktest", "unverified"), rec)
         install.uninstall(db, a["url"])
         ok("adopted and uninstalled", "org.appkata.Hello" not in flatpak.installed())
+    another_remote(db, repo)
+    bundle_from_a_release(db, repo)
+    flathub_for_all_users_alone(db, repo)
     sh("flatpak uninstall --user -y --noninteractive --all >/dev/null 2>&1", check=False)
+
+
+def another_remote(db: DB, repo: str) -> None:
+    """A Flatpak on a remote other than Flathub (R16.3.4, CR1.3-38): installed only where the user's
+    own installation has the remote, and refused by the remote's name anywhere else. The remote is
+    the local repository under one more name."""
+    a = app(db, "HelloElsewhere", {"flatpak": "akother org.appkata.Hello"})
+    option = {"channel": "flatpak", "value": "org.appkata.Hello", "remote": "akother"}
+
+    def refused(what: str, why: str) -> None:
+        try:
+            install.install_channel(db, a, option, add_flathub=True)
+            ok(what, False, "it installed")
+        except install.NeedsFlathub:
+            ok(what, False, '"Add Flathub?" was asked')
+        except install.InstallError as e:
+            ok(what, str(e) == why and "org.appkata.Hello" not in flatpak.installed() and not flatpak.has_remote(), e)
+    try:
+        refused("a Flatpak on a remote nobody has set up is refused by the remote's name",
+                "The akother Flatpak remote isn't set up on this computer")
+        sh(f"flatpak remote-add --system --no-gpg-verify --if-not-exists akother {repo}")
+        refused("and so is one on a remote set up for all users only", "The akother Flatpak remote is set up for all users only, not for you")
+        sh(f"flatpak remote-add --user --no-gpg-verify --if-not-exists akother {repo}")
+        rec = install.install_channel(db, a, option)
+        ok("with the remote set up for the user, it is installed from that remote",
+           (rec["remote"], rec["installation"]) == ("akother", "user")
+           and getattr(flatpak.installed().get("org.appkata.Hello"), "origin", "") == "akother", rec)
+        install.uninstall(db, a["url"])
+    except install.InstallError as e:
+        ok("with the remote set up for the user, it is installed from that remote", False, e)
+    finally:
+        sh("flatpak uninstall --user -y --noninteractive org.appkata.Hello >/dev/null 2>&1", check=False)
+        sh("flatpak remote-delete --user --force akother >/dev/null 2>&1", check=False)
+        sh("flatpak remote-delete --system --force akother >/dev/null 2>&1", check=False)
+
+
+def bundle_from_a_release(db: DB, repo: str) -> None:
+    """A release's Flatpak bundle (R4.3.2, CR1.3-44), installed while its runtime isn't: flatpak
+    pulls the runtime in from the remote that has it and prints the runtime's line first, which is
+    what the record once took for the app. Then once more with the runtime there."""
+    rel = tempfile.mkdtemp()
+    name = "Hello-2.0-x86_64.flatpak"
+    sh(f"flatpak build-bundle {repo} {rel}/{name} org.appkata.Hello stable")
+    asset = Asset(name, serve(rel) + "/" + name)
+    a = {**app(db, "HelloBundle", {}), "installVersion": "2.0", "version": "2.0"}
+
+    def user_has(what: str) -> list[str]:
+        return sh(f"flatpak list --user --{what} --columns=application").split()
+    try:
+        for runtime in ("pulled in with it", "already there"):
+            what = f"a bundle from a release, its runtime {runtime}, is recorded under the app's ID (R4.1)"
+            if runtime == "pulled in with it":
+                sh("flatpak uninstall --user -y --noninteractive --all >/dev/null 2>&1", check=False)
+            ok(f"before it, the app isn't installed and its runtime is {runtime}",
+               not user_has("app") and user_has("runtime") == ([] if runtime == "pulled in with it" else ["org.appkata.Platform"]),
+               (user_has("app"), user_has("runtime")))
+            try:
+                rec = install.install(db, a, asset, "flatpak", [asset])
+            except install.InstallError as e:
+                ok(what, False, e)
+                continue
+            ok(what, rec.get("flatpak") == "org.appkata.Hello" and user_has("app") == ["org.appkata.Hello"]
+               and user_has("runtime") == ["org.appkata.Platform"], (rec.get("flatpak"), user_has("app"), user_has("runtime")))
+            try:
+                install.uninstall(db, a["url"])
+                ok("and Uninstall removes the app (R4.7)",
+                   not user_has("app") and db.one("SELECT 1 FROM installs WHERE url=?", (a["url"],)) is None, user_has("app"))
+            except install.InstallError as e:
+                ok("and Uninstall removes the app (R4.7)", False, e)
+    finally:      # as the rest of the run expects it: the runtime installed, the app not
+        sh("flatpak uninstall --user -y --noninteractive org.appkata.Hello >/dev/null 2>&1", check=False)
+        sh("flatpak install --user -y --noninteractive aktest org.appkata.Platform//1 >/dev/null 2>&1", check=False)
+
+
+def flathub_for_all_users_alone(db: DB, repo: str) -> None:
+    """Flathub as Linux Mint ships it (R16.3.4, CR1.6-11): set up in the system's installation and
+    not in the user's. The remote here is the local repository under Flathub's name."""
+    sh(f"flatpak remote-add --system --no-gpg-verify --if-not-exists flathub {repo}")
+    ok("a remote the system alone has isn't the user's",
+       not flatpak.has_remote() and flatpak.has_remote(system=True) and flatpak.remote_scope() is True,
+       (flatpak.remotes(), flatpak.remotes(True)))
+    ok("its facts are read from the installation that has it (R16.3.1)",
+       not flatpak.remote_info("org.appkata.Hello") and bool(flatpak.remote_info("org.appkata.Hello", system=True).get("commit"))
+       and "Network" in flatpak.permissions(flatpak.metadata("org.appkata.Hello", system=True)),
+       flatpak.remote_info("org.appkata.Hello", system=True))
+    a = app(db, "HelloForAll", {"flatpak": "org.appkata.Hello"})
+    option = {"channel": "flatpak", "value": "org.appkata.Hello"}
+    try:
+        install.install_channel(db, a, option)
+        ok('"Add Flathub?" is asked when only the system has Flathub', False, "it installed")
+    except install.NeedsFlathub:
+        ok('"Add Flathub?" is asked when only the system has Flathub', "org.appkata.Hello" not in flatpak.installed())
+    except install.InstallError as e:
+        ok('"Add Flathub?" is asked when only the system has Flathub', False, e)
+    # the user's Yes. The real Flathub doesn't have this app, so the answer adds the local repository
+    # for the user in its place; everything after it is AppKata's own.
+    add_flathub = flatpak.add_flathub
+    flatpak.add_flathub = lambda: sh(f"flatpak remote-add --user --no-gpg-verify --if-not-exists flathub {repo}")
+    try:
+        rec = install.install_channel(db, a, option, add_flathub=True)
+        ok("and after it the install is the user's, from the user's remote",
+           (rec["installation"], rec["remote"]) == ("user", "flathub") and getattr(flatpak.installed().get("org.appkata.Hello"), "installation", "") == "user"
+           and "flathub" in flatpak.remotes(), rec)
+        install.uninstall(db, a["url"])
+    except install.InstallError as e:
+        ok("and after it the install is the user's, from the user's remote", False, e)
+    finally:
+        flatpak.add_flathub = add_flathub
+        sh("flatpak remote-delete --user --force flathub >/dev/null 2>&1", check=False)
+        sh("flatpak remote-delete --system --force flathub >/dev/null 2>&1", check=False)
 
 
 def detection(mgr: str) -> None:
@@ -483,8 +596,12 @@ def main() -> int:
         other = other_package()
         release_file(db, a.manager, other)
         release_file_as_a_user(a.manager, other)
-    if not a.no_flatpak and flatpak.available():
-        flatpaks(db)
+    if not a.no_flatpak:
+        # The Flatpak half was skipped without a word where `flatpak` wasn't on the PATH, and the run
+        # still ended "all passed" (CR1.10-44). A run that leaves it out says so with --no-flatpak.
+        ok("flatpak is here", flatpak.available(), "not on the PATH; a run without the Flatpak half passes --no-flatpak")
+        if flatpak.available():
+            flatpaks(db)
     detection(a.manager)
     print(f"== {'FAILED: ' + ', '.join(FAIL) if FAIL else 'all passed'}")
     return 1 if FAIL else 0
