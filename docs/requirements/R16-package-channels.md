@@ -263,7 +263,11 @@ R16.4.3. **Uninstalling** (R4.7):
   fails at once. When it fails for a copy installed for all users, AppKata asks flatpak's system
   helper to uninstall it (`Uninstall` of `org.freedesktop.Flatpak.SystemHelper`, on the system
   bus), which may ask: the desktop shows its password prompt, and dismissing it leaves the app
-  installed. The app's data in `~/.var/app/<app ID>` is kept, like other user data.
+  installed. The helper is then asked, without another prompt, for what `flatpak uninstall`
+  removes with an app: its translations and debug files (`<app ID>.Locale`, `<app ID>.Debug`) and
+  the extensions its metadata marks `autodelete`. One of those that can't be removed stays, and
+  the app is uninstalled all the same. The app's data in `~/.var/app/<app ID>` is kept, like other
+  user data.
 - **Package:** a dry run first. When it would remove anything but the package itself, the
   confirmation lists what else goes and the user must confirm; the refusals of R16.3.5 apply. This
   applies to `.deb` and `.rpm` files installed from releases (R4.3.3) too. Packages left unneeded are

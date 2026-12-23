@@ -2120,6 +2120,8 @@ class TwoInstallations:
         self.others: dict = {}                           # app ID → its other branches on every remote → the newest build of each
         self.default_branch = None                       # the remotes' default branch; None: they have none
         self.masked: dict = {False: set(), True: set()}
+        self.runtimes: dict = {False: [], True: []}      # installation → the runtimes and extensions installed, each `<ID>/<arch>/<branch>`
+        self.goes_with: dict = {}                        # app ID → the runtimes flatpak's own uninstall removes with it
         self.admin = True                                # polkit lets this user change the system's installation unasked
         self.says: dict = {}                             # a command → the error it ends with, whatever it was told
         self.broken: set = set()                         # (a command, the system's installation?) that fails before it reads anything
@@ -2200,6 +2202,10 @@ class TwoInstallations:
                 return no
             self.apps[system][words[1]] = {**o, "origin": words[0]}
             return answer()
+        if verb == "list" and "--runtime" in flags:          # without --all, flatpak leaves the .Locale, .Debug and .Sources refs out
+            assert flags >= {"--columns"} and "--app" not in flags, args
+            return answer("".join(f"{r}\n" for r in self.runtimes[system]
+                                  if "--all" in flags or not r.split("/")[0].endswith((".Locale", ".Debug", ".Sources"))))
         if verb == "list":
             return answer("".join(f"{a}\t{i['version']}\t{i['origin']}\t{i.get('branch', 'stable')}\t{i['commit'][:12]}\n"
                                   for a, i in self.apps[system].items()))
@@ -2225,6 +2231,7 @@ class TwoInstallations:
             if system and not self.admin:                # either flag forbids the system helper to ask (CR1.6-29)
                 return answer(err=f"error: Failed to uninstall {words[0]}: Flatpak system operation Uninstall not allowed for user")
             del self.apps[system][words[0]]
+            self.runtimes[system] = [r for r in self.runtimes[system] if r not in self.goes_with.get(words[0], [])]     # its related refs, with it
         elif verb == "update":
             i.update(self.newest(words[0], i.get("branch", "stable")))
         elif verb == "mask":
@@ -2375,6 +2382,7 @@ class SystemHelper:
 
     def __init__(self, fp, password):
         self.fp, self.password, self.calls = fp, password, []
+        self.keeps_runtimes = False                      # the helper refuses to uninstall a runtime, whatever was typed
 
     def __call__(self, *a, **kw):                        # dbus.Connection()
         if self.password == "no bus":
@@ -2394,8 +2402,11 @@ class SystemHelper:
         kind, app, arch, branch = ref.split("/")
         if self.password == "no helper":
             raise dbus.DBusError("org.freedesktop.DBus.Error.ServiceUnknown", f"The name {dest} was not provided by any .service files")
-        if flags & 4 or self.password != "typed":        # forbidden to ask, or the prompt was dismissed
+        if flags & 4 or self.password != "typed" or (kind == "runtime" and self.keeps_runtimes):     # forbidden to ask, or the prompt was dismissed
             raise dbus.DBusError("org.freedesktop.DBus.Error.AccessDenied", NOT_ALLOWED)
+        if kind == "runtime" and installation == "" and f"{app}/{arch}/{branch}" in self.fp.runtimes[True]:
+            self.fp.runtimes[True].remove(f"{app}/{arch}/{branch}")          # the one ref it is given, and nothing with it
+            return []
         if (kind, installation) != ("app", "") or app not in self.fp.apps[True]:
             raise dbus.DBusError("org.freedesktop.Flatpak.Error.NotInstalled", f"{ref} not installed")
         del self.fp.apps[True][app]
@@ -2444,6 +2455,57 @@ def test_uninstalling_a_flatpak_installed_for_all_users_asks_for_the_password_wh
         assert dbus.unmarshal_message(raw)[0]["args"] == args
     said = " ".join(reqdocs.item("R16.4.3").split())
     assert "AppKata asks flatpak's system helper to uninstall it" in said and "dismissing it leaves the app installed" in said
+
+
+# what the app's metadata says of its extensions, as flatpak-builder writes the first two for every app
+ITS_EXTENSIONS = ("[Extension org.a.B.Locale]\ndirectory=share/runtime/locale\nautodelete=true\nlocale-subset=true\n\n"
+                  "[Extension org.a.B.Debug]\ndirectory=lib/debug\nautodelete=true\nno-autodownload=true\n\n"
+                  "[Extension org.a.B.Codecs]\ndirectory=lib/codecs\nversions=1;2\nsubdirectories=true\nautodelete=true\n\n"
+                  "[Extension org.a.B.Dictionaries@1]\ndirectory=share/dict\nversion=1\nlocale-subset=true\n\n"
+                  "[Extension org.a.B.Plugin]\ndirectory=lib/plugins\nsubdirectories=true\n\n"
+                  "[Extension org.freedesktop.Platform.GL]\nversions=24.08;1.4\nsubdirectories=true\nno-autodownload=true\nautodelete=false\n")
+GOES_WITH_IT = ["org.a.B.Locale/x86_64/stable", "org.a.B.Debug/x86_64/stable", "org.a.B.Codecs.h264/x86_64/2", "org.a.B.Dictionaries/x86_64/1"]
+STAYS = ["org.freedesktop.Platform/x86_64/24.08", "org.freedesktop.Platform.Locale/x86_64/24.08", "org.freedesktop.Platform.GL.default/x86_64/24.08",
+         "org.a.B.Plugin.Extra/x86_64/stable",           # an extension the app only uses
+         "org.a.B.Locale/x86_64/beta", "org.a.B.Locale/aarch64/stable", "org.a.B.Codecs.h264/x86_64/3",        # another branch's, another architecture's
+         "org.a.Bee.Locale/x86_64/stable", "org.a.B.Sources/x86_64/stable"]             # another app's, and one the metadata doesn't name
+RELATED = {       # the case → polkit lets the user through, the helper refuses runtimes; the runtimes the helper is asked for, and what goes
+    "a user who types the password": (False, False, GOES_WITH_IT, GOES_WITH_IT),
+    "a user who types the password, and a helper that keeps the runtimes": (False, True, GOES_WITH_IT, []),
+    "a user polkit lets through: the command removes them itself": (True, False, [], GOES_WITH_IT),
+}
+
+
+@pytest.mark.parametrize("case", list(RELATED))
+def test_the_system_helper_is_asked_for_what_flatpak_uninstalls_with_an_app(db, monkeypatch, two_installations, case):
+    """R16.4.3 (pr-review of #779, B1-5): `flatpak uninstall` removes an app's related refs with
+    it, and the helper's `Uninstall` the one ref it is given. So after the fallback of CR1.6-29 the
+    app's `.Locale` and `.Debug` stayed in the system's installation, owned by nothing, for a user
+    who can't remove them, and AppKata said "uninstalled". How it slipped past: the stub helper,
+    and the stub flatpak, knew no ref but an app's."""
+    import reqdocs
+    admin, keeps, asked_for, goes = RELATED[case]
+    fp = two_installations
+    fp.admin = admin
+    fp.offer("org.a.B", "2.0", "b" * 64, ITS_EXTENSIONS)
+    fp.put("org.a.B", True)
+    fp.runtimes[True] = [*STAYS, *GOES_WITH_IT]
+    fp.runtimes[False] = list(GOES_WITH_IT)                  # the user's own installation has them too: not asked about
+    fp.goes_with["org.a.B"] = GOES_WITH_IT
+    helper = SystemHelper(fp, "typed")
+    helper.keeps_runtimes = keeps
+    monkeypatch.setattr(dbus, "Connection", helper)
+    assert flatpak.removed_with("org.a.B", "app/org.a.B/x86_64/stable") == ["runtime/" + r for r in GOES_WITH_IT]
+    db.x("INSERT INTO installs(url, name, version, kind, record) VALUES(?,?,?,?,?)", (KEEPASSXC, "KeePassXC", "2.0", "flatpak", json.dumps(
+        {"channel": "flatpak", "flatpak": "org.a.B", "remote": "flathub", "installation": "system", "commit": "b" * 64})))
+    install.uninstall(db, KEEPASSXC)
+    assert "org.a.B" not in fp.apps[True] and db.one("SELECT 1 FROM installs WHERE url=?", (KEEPASSXC,)) is None     # the app is gone either way
+    assert [args[1] for *_, args in helper.calls] == (["app/org.a.B/x86_64/stable", *("runtime/" + r for r in asked_for)] if not admin else [])
+    assert all(args[0] == 0 and args[2] == "" for *_, args in helper.calls)
+    assert fp.runtimes[True] == [*STAYS, *(r for r in GOES_WITH_IT if r not in goes)] and fp.runtimes[False] == GOES_WITH_IT
+    said = " ".join(reqdocs.item("R16.4.3").split())
+    assert "for what `flatpak uninstall` removes with an app" in said and "(`<app ID>.Locale`, `<app ID>.Debug`)" in said
+    assert "the app is uninstalled all the same" in said
 
 
 # ---------------------------------------------------------------- a remote other than Flathub (R16.1.2, R16.3.4)
