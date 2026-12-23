@@ -252,3 +252,8 @@ Nothing: it names only the files of `docs/relay-u10/`.
 7. As in batch 1: no test was added that is skipped off Windows, so the skip lists need no line;
     and the mutation baseline of `windows.py` and `install.py` is stale by these changes.
 8. The scratch folder `u10-batch-2` is removed. Nothing is left running.
+
+### The coordinator, after batch 2
+
+Checked at `e7e88d0`: the transcript ran on Fable 5.2 throughout; the guard names only the relay folders; `tests/test_windows.py` and the four document checks pass (145 passed, 7 skipped). U06's newer commits merged in (`4962705`; the schedule's conflict settled by keeping both sides: U10's #784 and U06's placements). Pushed; CI runs tier 1.
+Doubts 1 and 2 wait for the Windows VM run at the unit's end; if Users' read and run is missing from the Everyone folder there, the fix is #367's, in this unit. Doubts 3 and 4 (a `subst` or mapped drive or an 8.3 name refused; #339's advice to uninstall and install again) go under Needs your eye. Doubt 5 (a leftover app folder blocks the next Everyone install of that app) is kept as it is and taken to the owner's walk thru when the pull requests are ready. Doubt 7 is for batch 3: #373's Everyone-folder rows and the stand-in's owner change with #343, and `secure_folder` making missing parents with `os.makedirs` is #340's and #768's ground. Doubts 8 and 9 stand as written.
