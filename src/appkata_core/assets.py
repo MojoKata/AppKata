@@ -80,6 +80,11 @@ def name_filter(pattern: str) -> Callable[[str], bool]:
     options.case_sensitive = False
     options.log_errors = False          # RE2 writes each pattern it refuses to stderr otherwise
     options.max_mem = FILTER_MEMORY
+    # Only a yes or no is asked of a filter, so its groups capture nothing. Left to capture, RE2 is
+    # asked for the span of every group at each search, and can't answer from its fast path: the
+    # time was the name's length times the pattern's size times its groups, 19 s for a name of 255
+    # characters with 8000 groups, where `re` took 3.4 s (PR #781's review, P1-1).
+    options.never_capture = True
     try:
         rx = re2.compile(pattern, options)
     except re2.error as e:              # RE2's words, which the binding gives as bytes

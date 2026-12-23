@@ -578,6 +578,33 @@ def test_the_largest_filter_re2_takes_still_ends_at_once():
     assert taken is not None and taken < 2, taken       # about 10 ms, measured; 2 s is a machine under load
 
 
+# How it slipped past: the test above gives RE2 its largest pattern with no group in it, and what a
+# search costs was measured on such patterns alone; the binding's search asks RE2 for every group's
+# span, which is work a pattern without a group doesn't have. The class: what the engine is asked
+# for beyond the yes or no AppKata uses. A filter that is all groups, as many as the memory takes,
+# and at RE2's own 8 MiB, which takes more of them (PR #781's review, P1-1).
+@pytest.mark.parametrize("memory", [None, 8 << 20], ids=["a filter's memory", "RE2's own 8 MiB"])
+def test_a_filter_of_capture_groups_ends_at_once_however_many_it_has(memory, monkeypatch):
+    import time
+    if memory:
+        monkeypatch.setattr(assets, "FILTER_MEMORY", memory)
+    name = ("ab" * 128)[:255]
+    tried = 0
+    for n in (500, 2000, 8000, 32000):
+        pattern = "|".join(f"(x{i})" for i in range(n))
+        try:
+            matches = assets.name_filter(pattern)
+        except assets.FilterError as e:
+            assert str(e) == "pattern too large - compile failed"
+            break
+        start = time.perf_counter()
+        assert matches(name) is False and matches(name[:200] + f"-X{n - 1}.zip") is True
+        taken = time.perf_counter() - start
+        assert taken < 0.5, (n, taken)      # under a millisecond, measured; 6.6 s at 8000 groups before
+        tried = n
+    assert tried >= 2000, tried
+
+
 @pytest.mark.parametrize("pattern,why", NOT_RE2)
 def test_a_filter_re2_does_not_take_is_ignored_in_a_trusts_file_with_a_parse_warning(pattern, why):
     sec = ("Notes.\n\n## Zettlr::Settings\n\n- Forge: gitlab\n"
