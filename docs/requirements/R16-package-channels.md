@@ -130,6 +130,14 @@ R16.3.4. **Installing a Flatpak.** Per user, with no elevation:
 2. `flatpak install --user --noninteractive flathub <app ID>`, with its progress shown as in R4.8.
 3. The record (R4.1) holds the remote, the ref and the commit.
 
+A remote other than Flathub is never added (R16.1.2), and "Add Flathub?" isn't asked for it. When the
+user doesn't have that remote, the Flatpak's card (R16.3.1) is still shown, dimmed, and can't be
+chosen. It says why: "The <remote> Flatpak remote isn't set up on this computer", or, where the
+remote is set up for all users only, "The <remote> Flatpak remote is set up for all users only, not
+for you". Like a channel that failed its link check, the card comes last and is never
+**Recommended** (R16.3.2). Should the remote go while the dialog is open, the install fails with
+the same words and installs nothing.
+
 R16.3.5. **Installing a package.** Through the package backend (R16.8):
 
 1. A dry run first gives the plan. A plan that only adds the package and its new dependencies

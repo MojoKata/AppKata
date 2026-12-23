@@ -1537,6 +1537,50 @@ def test_uninstalling_a_flatpak_installed_for_all_users_asks_for_the_password_wh
     assert "AppKata asks flatpak's system helper to uninstall it" in said and "dismissing it leaves the app installed" in said
 
 
+# ---------------------------------------------------------------- a remote other than Flathub (R16.1.2, R16.3.4)
+# R16.3.4 (CR1.3-38, CR1.11-52): a Flatpak link may name any remote, and AppKata adds none but
+# Flathub. How it slipped past: every install a test ran was from Flathub. The one test of "Add
+# Flathub?" named no remote, and R16.3.4 gave no command and no outcome for another one, so nothing
+# said what to hold the code to. The class is "what is true of Flathub taken as true of every
+# remote"; the cases below are who has the other remote, on the stub that keeps the two
+# installations apart.
+OTHER_REMOTE = {       # who has the remote `vendor` → what the install says, "" where it installs
+    "nobody": "The vendor Flatpak remote isn't set up on this computer",
+    "all users only": "The vendor Flatpak remote is set up for all users only, not for you",
+    "the user": "",
+    "the user and all users": "",
+}
+
+
+def other_remote(fp, who: str) -> dict:
+    """Flathub as the fixture has it (for all users alone), and `vendor` for `who`."""
+    fp.remotes = {False: ["vendor"] * ("the user" in who), True: ["flathub"] + ["vendor"] * ("all users" in who)}
+    return {installation: list(names) for installation, names in fp.remotes.items()}
+
+
+@pytest.mark.parametrize("add_flathub", [False, True], ids=["asked first", "after Add Flathub"])
+@pytest.mark.parametrize("who", list(OTHER_REMOTE))
+def test_a_flatpak_on_another_remote_is_refused_by_the_remotes_name_where_the_user_doesnt_have_it(db, two_installations, who, add_flathub):
+    """It raised NeedsFlathub, so the screen asked "Add Flathub?", and asked it again after each
+    Yes: nothing was added, and nothing named the remote that was missing."""
+    import reqdocs
+    fp, refusal = two_installations, OTHER_REMOTE[who]
+    before = other_remote(fp, who)
+    app, option = {"url": "https://github.com/a/b", "name": "B"}, {"channel": "flatpak", "value": "org.a.B", "remote": "vendor"}
+    assert install.remote_refusal("vendor") == refusal and install.remote_refusal("flathub") == ""
+    if refusal:
+        with pytest.raises(install.InstallError) as e:
+            install.install_channel(db, app, option, add_flathub=add_flathub)
+        assert not isinstance(e.value, install.NeedsFlathub) and str(e.value) == refusal
+        assert not fp.ran("install") and not db.one("SELECT 1 FROM installs") and not fp.apps[False] and not fp.apps[True]
+        assert f'"{refusal.replace("vendor", "<remote>")}"' in " ".join(reqdocs.item("R16.3.4").split())
+    else:
+        rec = install.install_channel(db, app, option, add_flathub=add_flathub)
+        assert (rec["remote"], rec["installation"], rec["commit"]) == ("vendor", "user", "b" * 64)
+        assert list(fp.apps[False]) == ["org.a.B"] and fp.apps[False]["org.a.B"]["origin"] == "vendor" and not fp.apps[True]
+    assert not fp.ran("remote-add") and fp.remotes == before         # no remote is added, Flathub neither (R16.1.2)
+
+
 @pytest.mark.skipif(not os.path.exists(dbus.SYSTEM_BUS), reason="no system bus")
 def test_system_bus():
     with dbus.Connection() as c:

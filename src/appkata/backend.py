@@ -817,7 +817,9 @@ class Backend(QObject):
             out["reasons"].append("channels")      # R16.3.3
         out["ask"] = bool(out["reasons"])
         want, want_ch = saved.get("kind"), saved.get("channel")
-        out["chosen"] = next((i for i, c in enumerate(out["cards"]) if want_ch and c["channel"] == want_ch), None)
+        # never a card that can't be installed (R16.3.4): the saved channel's remote may be gone since
+        out["chosen"] = next((i for i, c in enumerate(out["cards"])
+                              if want_ch and c["channel"] == want_ch and not c.get("unavailable")), None)
         if out["chosen"] is None:
             out["chosen"] = next((i for i, c in enumerate(out["cards"]) if want and c.get("kind") == want), 0)
         out["updates"] = saved.get("updates", "")

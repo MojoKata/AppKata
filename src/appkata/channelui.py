@@ -8,7 +8,7 @@ import json
 import logging
 import os
 
-from appkata_core import appstream, channels, explore, flatpak, pkgbackend
+from appkata_core import appstream, channels, explore, flatpak, install, pkgbackend
 from appkata_core.db import DB
 
 log = logging.getLogger("appkata.channels")
@@ -112,6 +112,22 @@ class Channels:
             out[k] = {**out.get(k, {}), **v}
         return out
 
+    def refusal(self, url: str, found: dict) -> str:
+        """Why the app's Flatpak can't be installed here, or "" (R16.3.4): its remote isn't Flathub
+        and the user doesn't have it (install.remote_refusal). Never for the copy that is installed
+        already: its card is only where who updates it is chosen (R16.5.3)."""
+        fl = found.get("flatpak")
+        if self.fake or not fl or not flatpak.available():
+            return ""
+        row = self.db.one("SELECT record FROM installs WHERE url=?", (url,))
+        if row and json.loads(row["record"] or "{}").get("channel") == "flatpak":
+            return ""
+        try:
+            return install.remote_refusal(fl.remote)
+        except Exception:      # noqa: BLE001 — as for facts(): never break the dialog; the install says it then
+            log.exception("the Flatpak remote of %s", url)
+            return ""
+
     def updater(self, kind: str) -> str:
         """Who would update a new install from this channel (R16.5.2), e.g. "GNOME Software", or ""."""
         from appkata_core import autoupdate
@@ -137,6 +153,17 @@ class Channels:
                 out[0]["recommendedBy"] = rec[1]
                 for j, c in enumerate(out):
                     c["recommended"] = j == 0
+        why = self.refusal(url, found)
+        if why:
+            # the card is still shown, and says why it can't be chosen; like a failed link check it
+            # comes last and is never Recommended (R16.3.2), so the first card is one that installs
+            for c in out:
+                if c["channel"] == "flatpak":
+                    c["unavailable"] = why
+                    c.pop("recommendedBy", None)
+            out.sort(key=lambda c: bool(c.get("unavailable")))
+            for j, c in enumerate(out):
+                c["recommended"] = j == 0 and c.get("state") != channels.MISMATCH and not c.get("unavailable")
         for c in out:
             if c["channel"] == "package":
                 pv = channels.project_version(self.manager, c.get("version", ""))

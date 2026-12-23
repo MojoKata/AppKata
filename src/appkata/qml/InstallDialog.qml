@@ -97,11 +97,18 @@ Dialog {
                 readonly property bool on: index === root.sel
                 readonly property var c: modelData
                 readonly property bool isCh: c.channel === "flatpak" || c.channel === "package"
+                // A card that can't be installed here is still shown, and says why (R16.3.4: a Flatpak
+                // whose remote isn't Flathub and isn't the user's). It is dimmed and can't be chosen,
+                // and Install is off while it is the one chosen (CR1.3-38).
+                readonly property string off: c.unavailable || ""
+                readonly property real dim: off ? 0.5 : 1
                 width: parent.width; height: Math.max(74, cardCol.height + 26); radius: 12
                 color: on ? Theme.accentSoft : area.containsMouse ? Theme.hover : Theme.input
                 border.width: on ? 2 : 1; border.color: on ? Theme.accent : Theme.border
-                MouseArea { id: area; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.sel = index }
+                MouseArea { id: area; objectName: "cardArea"; anchors.fill: parent; enabled: card.off === ""; hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor; onClicked: root.sel = index }
                 Rectangle {     // radio
+                    opacity: card.dim
                     x: 16; anchors.verticalCenter: parent.verticalCenter; width: 20; height: 20; radius: 10
                     color: parent.on ? Theme.accent : "transparent"; border.width: parent.on ? 0 : 1.6; border.color: Theme.borderStrong
                     Rectangle { anchors.centerIn: parent; visible: parent.parent.on; width: 8; height: 8; radius: 4; color: "#ffffff" }
@@ -110,7 +117,7 @@ Dialog {
                     id: cardCol
                     x: 50; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 50 - 80; spacing: 4
                     Row {
-                        spacing: 8
+                        spacing: 8; opacity: card.dim
                         Text { text: card.c.label || ""; color: Theme.text; font.bold: true; font.pixelSize: 14 }
                         Pill { visible: !card.isCh
                                text: card.c.category === "portable" ? "Portable" : card.c.category === "system" ? "System package" : "Not sure"
@@ -125,9 +132,10 @@ Dialog {
                         Pill { visible: card.c.channel === "package" && !!card.c.origin; text: card.c.origin || ""; color: Theme.track; fg: Theme.muted; u: 0.82; anchors.verticalCenter: parent.verticalCenter }
                         Pill { visible: !!card.c.recommended; text: "Recommended"; color: Theme.accentSoft; fg: Theme.accent; u: 0.82; anchors.verticalCenter: parent.verticalCenter }
                     }
-                    Text { visible: card.isCh; width: parent.width; elide: Text.ElideRight; color: Theme.faint; font.pixelSize: 12; font.family: Theme.mono
+                    Text { visible: card.isCh; opacity: card.dim; width: parent.width; elide: Text.ElideRight; color: Theme.faint; font.pixelSize: 12; font.family: Theme.mono
                            text: (card.c.value || "") + (card.c.version ? " · " + card.c.version : "") + (card.c.channel === "package" ? " · " + (card.c.managerName || "") : "") }
                     Text {
+                        opacity: card.dim
                         width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
                         text: card.c.channel === "flatpak"
                               ? (card.c.builtFrom ? "Built by Flathub from " + card.c.builtFrom + " · " : "") + "sandboxed · for you only; no admin password"
@@ -150,8 +158,10 @@ Dialog {
                                card.c.state === "mismatch" ? "<font color='" + Theme.warn + "'>" + (card.c.via || "The link") + ": " + (card.c.detail || "doesn't match the project") + "</font>" : ""]
                               .filter(x => x).join("  ·  ")
                     }
+                    Text { objectName: "unavailable"; visible: card.off !== ""; text: card.off; textFormat: Text.PlainText
+                           width: parent.width; wrapMode: Text.WordWrap; color: Theme.warn; font.pixelSize: 12 }
                 }
-                Text { anchors.right: parent.right; anchors.rightMargin: 16; y: 14
+                Text { anchors.right: parent.right; anchors.rightMargin: 16; y: 14; opacity: card.dim
                        text: card.c.size ? Math.round(card.c.size / 1e6) + " MB" : (card.c.sizeText || ""); color: Theme.faint; font.pixelSize: 12 }
             }
         }
@@ -407,7 +417,7 @@ Dialog {
         FButton {
             objectName: "save"                                   // the dialog contract test presses it
             text: root.change ? "Save" : "Install"; icon: root.change ? "" : "download"; primary: true
-            enabledButton: root.cur.category !== "unknown" || root.exeAs !== ""
+            enabledButton: (root.cur.category !== "unknown" || root.exeAs !== "") && !root.cur.unavailable
             onClicked: {
                 const c = root.cur
                 if (root.chan) {      // a package channel (R16.3)
