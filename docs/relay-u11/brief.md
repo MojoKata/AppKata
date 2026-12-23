@@ -93,6 +93,9 @@ test needs a package it lacks, make a scratch virtual environment under
     another file of `docs/relay-u11/`.
 - The repository is public: no private project, account or domain name in code, comments or commit
     messages.
+- **Your own scratch folder:** `/tmp/claude-1000/s/813355550206/scratchpad/u11-batch-N/` (N your batch),
+    and nothing else under the scratchpad: other units' agents work in it at the same time. Remove it
+    when you finish.
 - Scratch files stay out of the repository. Use `python3 -B` for anything that imports from
     `agents/skills`, so no cache folder is left there.
 
