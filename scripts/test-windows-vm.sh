@@ -2,7 +2,8 @@
 # Install the latest Windows build in the shared Windows VM and check it (docs/build.md § Windows):
 # a per-user install with no UAC prompt, the appkata:// handler, the Start-menu shortcut, an
 # uninstall; then (with --shots) the screenshot tour into screenshots/windows/{dark,light}.
-# --tests runs the unit tests with Python on Windows; --e2e installs and uninstalls real apps from
+# --tests runs the unit tests with Python on Windows (pytest's whole output: build/windows-tests.txt);
+# --e2e installs and uninstalls real apps from
 # GitHub through AppKata's own code (scripts/windows_e2e.py; it leaves Git for Windows installed).
 #   scripts/test-windows-vm.sh [--tests] [--e2e] [--shots] [--tour-only A01-apps,C01-catalog] [--keep-vm]
 set -eu
@@ -101,11 +102,42 @@ if [ "$E2E" = 1 ]; then
 fi
 if [ "$TESTS" = 1 ]; then
     echo "== unit tests on Windows"
-    OUT=$(run "cd $D/src; \$env:Path = 'C:/Program Files/Git/cmd;' + \$env:Path; \$env:APPKATA_SKIPS = 'windows'
-               & $PY -m pytest -q -p no:cacheprovider 2>&1 | Select -Last 25")
-    echo "$OUT"
+    # What pytest wrote is kept whole (build/windows-tests.txt) and shown from its short summary on:
+    # every failure's line, then the totals; the step is judged by pytest's own exit status. It kept
+    # the last 25 lines pytest wrote and judged those, so a run with more failures than that showed
+    # none of the first ones. And the run of 2026-12-23 showed no line at all and failed with
+    # 'expected " passed"': ssh had not connected. The VM starts with its clock 8 hours fast (this
+    # machine's UTC, read as Pacific time), and that time Windows' time service set it right in the
+    # middle of the run. From then on the VM's sshd refused every new connection from this machine
+    # ("drop connection ... penalty: connections without attempting authentication": the penalty it
+    # keeps against an address whose connections close without signing in, as a probe of the VM's
+    # port does every 30 seconds), this step's among them. `run` drops ssh's exit status and ssh is
+    # asked to be quiet, so the step had nothing to say. Here ssh isn't quiet, and its own exit
+    # status and words are kept and said, apart from pytest's. And the step makes one connection:
+    # pytest's output comes back through it, so a run in which the clock is set while the tests
+    # run still gets its answer.
+    T="$HERE/build/windows-tests.txt"
+    mkdir -p "$HERE/build"; rm -f "$T" "$T.ssh" "$T.part"
+    ANSWERED=0
+    ssh ${OPTS#-q } -p "$VM_SSH_PORT" "$R" "cd $D/src; \$env:Path = 'C:/Program Files/Git/cmd;' + \$env:Path; \$env:APPKATA_SKIPS = 'windows'
+          & $PY -m pytest -q -p no:cacheprovider 2>&1 | ForEach-Object { [string]\$_ }
+          'pytest exit: ' + \$LASTEXITCODE
+          exit 0" > "$T.part" 2> "$T.ssh" || ANSWERED=$?
+    CODE=$(tr -d '\r' < "$T.part" | sed -n 's/^pytest exit: //p' | tail -n 1)
+    tr -d '\r' < "$T.part" | grep -v '^pytest exit: ' > "$T" || true
+    rm -f "$T.part"
+    if [ "$ANSWERED" != 0 ] || [ -z "$CODE" ] || [ ! -s "$T" ]; then
+        echo "FAIL: the tests didn't run to their end in the VM: ssh's exit status $ANSWERED, pytest's '$CODE', and what ssh said:"
+        cat "$T.ssh"
+        [ "$ANSWERED" != 255 ] || echo "(255: ssh didn't reach the VM, or lost it. One cause seen: Windows set the VM's clock during the run, and its sshd refuses new connections from then until the VM starts again. Run this once more)"
+        [ ! -s "$T" ] || { echo "and the end of what pytest wrote:"; tail -n 40 "$T"; }
+        exit 1
+    fi
+    if grep -q "short test summary info" "$T"; then sed -n '/short test summary info/,$p' "$T"; else tail -n 25 "$T"; fi
+    echo "pytest's exit status: $CODE (its whole output: build/windows-tests.txt)"
+    OUT=$(tail -n 1 "$T")
     expect "$OUT" " passed"
-    if echo "$OUT" | grep -q " failed\| error"; then echo "FAIL: unit tests"; exit 1; fi
+    if [ "$CODE" != 0 ] || echo "$OUT" | grep -q " failed\| error"; then echo "FAIL: unit tests"; exit 1; fi
 fi
 
 echo "== copy $S"

@@ -398,7 +398,7 @@ warns when the installer is downloaded with a browser.
 scripts/test-windows-vm.sh                    # install, check, uninstall
 scripts/test-windows-vm.sh --shots            # also the screenshot tour → screenshots/windows/{dark,light}
 scripts/test-windows-vm.sh --shots --tour-only A01-apps,C01-catalog
-scripts/test-windows-vm.sh --tests            # also the unit tests, with Python on Windows
+scripts/test-windows-vm.sh --tests            # also the unit tests, with Python on Windows (pytest's output: build/windows-tests.txt)
 scripts/test-windows-vm.sh --e2e              # also real installs from GitHub (scripts/windows_e2e.py)
 ```
 
