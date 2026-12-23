@@ -3012,8 +3012,8 @@ def test_a_folder_for_everyone_is_on_a_disk_fixed_in_this_computer_by_its_drives
     said = _r15_4_3()
     assert ("Both folders are on a disk that Windows reports as fixed in this computer, named by its drive's letter (`C:\\Programs`).") in said
     assert ("So a folder on a server (`\\\\server\\share\\Programs`, or a network drive by its letter), on a removable drive, a CD or a RAM disk, "
-            "or whose path starts with `\\\\` in any other form (`\\\\?\\C:\\Programs`), is refused first, before either folder is checked "
-            "or made and before anything is asked with administrator rights.") in said
+            "or whose path starts with `\\\\` in any other form (`\\\\?\\C:\\Programs`), is refused before anything else is asked of it: before it "
+            "is checked or made, and before a script with administrator rights is told its path.") in said
     asked = []
 
     def GetDriveTypeW(root):

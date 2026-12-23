@@ -64,10 +64,10 @@ everyone, by any account, find the folder as it should be and have no prompt for
      wherever the setting says it is, and sign in to a server the setting names. So a folder on
      a server (`\\server\share\Programs`, or a network drive by its letter), on a removable
      drive, a CD or a RAM disk, or whose path starts with `\\` in any other form
-     (`\\?\C:\Programs`), is refused first, before either folder is checked or made and before
-     anything is asked with administrator rights. The scripts that run with administrator rights
-     (item 1's, and the shortcut's of R15.5) ask the same themselves of every path they are
-     told, before they do anything with one.
+     (`\\?\C:\Programs`), is refused before anything else is asked of it: before it is checked
+     or made, and before a script with administrator rights is told its path. The scripts that
+     run with administrator rights (item 1's, and the shortcut's of R15.5) ask the same
+     themselves of every path they are told, before they do anything with one.
    - Neither folder may be a junction or another kind of link, or have a path that leads through
      one. Whoever made a link can point it at another folder, and Windows reads and sets the
      owner and the permissions of the folder it leads to, never the link's own. So this is

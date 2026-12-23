@@ -1217,8 +1217,8 @@ def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
     install's record names it: the app is installed there, and this is its update.
 
     Both folders are on a disk fixed in this computer, by their paths' own text and what Windows
-    says of the drive (:func:`drive_problem`): asked first, before either is checked or made
-    here, or opened by a script with administrator rights (CR1, #800).
+    says of the drive (:func:`drive_problem`): the first thing asked of a folder, before it is
+    checked or made here, or its path told to a script with administrator rights (CR1, #800).
 
     Neither folder is a link or reached through one (:func:`link_problem`), which is asked before
     its owner or its permissions are read or set, and before anything is made at it. Windows reads
