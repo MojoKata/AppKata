@@ -752,9 +752,9 @@ def test_a_catalog_build_compiles_each_filter_once_whatever_the_cache_keeps_and_
     import functools
     from appkata_core import catalog
     compiled, searched = asked
-    # a cache that keeps two filters stands for a catalog with more filters than the cache keeps
-    # (assets.FILTERS_KEPT); 40 filters, each for three apps, the apps in turn
-    monkeypatch.setattr(assets, "_compiled", functools.lru_cache(maxsize=2)(assets._compiled.__wrapped__))
+    # a cache that keeps nothing stands for one with fewer places than the catalog has filters
+    # (assets.FILTERS_KEPT), which has none of them when they come round; 40 filters, each for three apps
+    monkeypatch.setattr(assets, "_compiled", functools.lru_cache(maxsize=0)(assets._compiled.__wrapped__))
     filters = [f"{fresh}{i}|AppImage" for i in range(40)]
     db, names, release = _catalog(tmp_path, filters * 3)
     del compiled[:], searched[:]
