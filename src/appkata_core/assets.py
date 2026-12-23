@@ -80,7 +80,10 @@ OTHER_OS = re.compile(r"android|\.apk$|\.aab$|(?<![a-z0-9])ios(?![a-z0-9])|\.ipa
 # of the time or less, and every filter of the requirements, the demo data and the tests is as
 # valid as it was. And a filter is compiled once in a process, valid or not (:func:`_compiled`),
 # which keeps the last FILTERS_KEPT of them: as many as one file can have of the dearest kind
-# found (a Unicode class and one character more, trustfile.FILTER_ROOM), which is 55 MiB kept.
+# found (a Unicode class and one character more, trustfile.FILTER_ROOM). Measured, that is 16 KiB
+# a filter and 65 MiB kept; a filter of three such classes keeps 47 KiB, 186 MiB when every one
+# kept is such a filter. Nothing may count on a filter still being here: a file has room for
+# more filters than this keeps, and knows itself which it has had checked (trustfile._FilterRoom).
 FILTER_MEMORY = 1 << 16
 FILTERS_KEPT = 4096
 

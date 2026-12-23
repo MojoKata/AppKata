@@ -765,6 +765,35 @@ def test_the_download_filters_of_one_file_have_room_for_so_many_characters(compi
     assert trustfile.parse_section("Zettlr", sec) == (parsed, warns)
 
 
+# How it slipped past: the test above gives its repeated filter 2000 times and counts one compile,
+# which it gets from the cache of compiled filters, not from the room: one filter is always in a
+# cache of 4096. The room called a repeat free and left the proof to a cache it doesn't size. The
+# class: a bound that holds only while something else, with a limit of its own, still remembers.
+# So more distinct filters than that cache keeps, valid and not, each given again after all of them:
+# an LRU has none of a cycle longer than itself, and every line was compiled (PR #781's review, P2-1).
+def test_a_filter_a_file_gives_again_is_compiled_once_however_many_filters_the_file_has(compiles):
+    count = assets.FILTERS_KEPT + 104
+    valid = [chr(0x4E00 + i // 64) + chr(0x5E00 + i % 64) for i in range(count)]            # two characters each, no two alike
+    bad = [chr(0x6E00 + i) + "(" for i in range(50)]
+    assert len(set(valid + bad)) == count + 50 and sum(map(len, valid + bad)) < trustfile.FILTER_ROOM
+    lines = "".join(f"- Download filter: `{f}`\n" for f in valid + bad)
+    sec = f"## Zettlr::Settings\n\n{lines * 3}- Download filter (windows): `{valid[7]}`\n"
+    parsed, warns = trustfile.parse_section("Zettlr", sec)
+    assert compiles == valid + bad                                  # each once, at its first line
+    assert parsed["opts"] == {"assetFilter": valid[-1], "platforms": {"WIN": {"assetFilter": valid[7]}}}
+    # a filter that isn't valid is still said at each of its lines, with RE2's reason, which the room kept
+    assert warns == [f"Zettlr::Settings: the Download filter “{f}” isn't valid RE2 syntax (missing ): {f}); it's ignored." for f in bad] * 3
+    # and a whole file of as many others: 14 to an app, and one of them again in the app's version review
+    others = [chr(0x7E00 + i // 64) + chr(0x8E00 + i % 64) for i in range(count)]
+    rows = "".join(f"| App{i} | https://github.com/o/r{i} | | 3 | 3 |\n" for i in range(300))
+    text = TABLE + rows + "".join(f"\n# App{i}\n\n## App{i}::Settings\n\n" + "".join(f"- Download filter: `{f}`\n" for f in others[i::300])
+                                  + f"\n## App{i}[1.0]\n\nFine.\n\n### App{i}[1.0]::Settings\n\n- Download filter: `{others[i]}`\n"
+                                  for i in range(300))
+    del compiles[:]
+    tf = trustfile.parse(text + text.split("\n# App0\n")[1])       # and every section a second time
+    assert tf.warnings == [] and len(tf.settings) == 300 and sorted(compiles) == sorted(others)
+
+
 @pytest.mark.parametrize("pattern,why", NOT_RE2)
 def test_a_filter_re2_does_not_take_is_ignored_in_a_trusts_file_with_a_parse_warning(pattern, why):
     sec = ("Notes.\n\n## Zettlr::Settings\n\n- Forge: gitlab\n"

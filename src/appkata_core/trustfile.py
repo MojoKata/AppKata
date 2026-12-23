@@ -89,33 +89,38 @@ FILTER_ROOM = 16384
 
 
 class _FilterRoom:
-    """The Download filters one file has had checked, and the room left for more of them."""
+    """The Download filters one file has had checked, each with what the check found, and the room
+    left for more of them."""
 
     def __init__(self) -> None:
-        self.taken: set[str] = set()
+        self.found: dict[str, str] = {}         # each filter checked: why it isn't valid, "" when it is
         self.left = FILTER_ROOM
         self.full = False
 
-    def takes(self, rx: str) -> bool:
-        """Whether this filter is one the file may have checked: one it gave before, which costs
-        nothing again, or a new one that fits in the room left. The first that doesn't fit closes
-        the room to every new filter after it, so a file is read the same way whatever follows."""
-        if rx in self.taken:
-            return True
+    def fault(self, rx: str) -> str | None:
+        """Why this filter isn't valid, "" when it is, or None when the file may not have it checked.
+        One the file gave before is answered from here, and costs nothing again; a new one is
+        checked when it fits in the room left. The first that doesn't fit closes the room to every
+        new filter after it, so a file is read the same way whatever follows.
+
+        The room kept only which filters it had taken, and each line was checked again, a check
+        that is free while the cache of compiled filters still has the filter
+        (assets.FILTERS_KEPT). The room holds more filters than that cache: a file of 4190, each
+        given six times, had every line compiled, 10 s for 0.65 MB (PR #781's review, P2-1)."""
+        if rx in self.found:
+            return self.found[rx]
         if self.full or len(rx) > self.left:
             self.full = True
-            return False
-        self.taken.add(rx)
+            return None
         self.left -= len(rx)
-        return True
+        why = self.found[rx] = filter_fault(rx)         # RE2 syntax (R10.3.1), checked by what runs it
+        return why
 
 
 def _setting_value(key: str, raw: str):
-    """A Settings line's value, or None when it isn't valid for that option."""
+    """A Settings line's value, or None when it isn't valid for that option. A Download filter is
+    not read here: its file's room checks it (:class:`_FilterRoom`)."""
     raw = raw.strip()
-    if key == "assetFilter":
-        rx = _filter_text(raw)
-        return None if filter_fault(rx) else rx     # RE2 syntax (R10.3.1), checked by what runs it
     if key == "forge":
         return FORGE_NAMES.get(raw.strip("`").lower())
     if key == "flatpak":
@@ -191,16 +196,20 @@ def _parse_block(lines: list[str], where: str = "", room: _FilterRoom | None = N
             shown = rx if len(rx) <= 80 else rx[:80] + "…"
             on = f" ({m.group(2)})" if m.group(2) else ""
             had_room = not room.full
-            if not room.takes(rx):       # not compiled, and said once: a file can be all such lines
+            why = room.fault(rx)
+            if why is None:              # not compiled, and said once: a file can be all such lines
                 if had_room:
                     warns.append(f"{where}: the Download filter{on} “{shown}” is past the {FILTER_ROOM:,} characters a file's "
                                  "Download filters may hold in all; it and every new filter after it are ignored.")
                 continue
-        value = _setting_value(key, m.group(3))
-        if value is None:
-            if key == "assetFilter":     # said, since the file AppKata picks is then not the reviewer's (CR1 #249)
-                warns.append(f"{where}: the Download filter{on} “{shown}” isn't valid RE2 syntax ({filter_fault(rx)}); it's ignored.")
-            continue
+            if why:                      # said, since the file AppKata picks is then not the reviewer's (CR1 #249)
+                warns.append(f"{where}: the Download filter{on} “{shown}” isn't valid RE2 syntax ({why}); it's ignored.")
+                continue
+            value = rx
+        else:
+            value = _setting_value(key, m.group(3))
+            if value is None:
+                continue
         if m.group(2):
             plat = PLATFORM_NAMES.get(m.group(2).lower())
             if plat:
