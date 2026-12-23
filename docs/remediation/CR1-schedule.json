@@ -607,7 +607,10 @@
     "tests/durations/tooling.json",
     "tests/durations/trust.json",
     "tests/durations/ui-backend.json",
-    "tests/durations/windows.json"
+    "tests/durations/windows.json",
+    ".github/workflows/ci.yml",
+    "docs/github-workflows.md",
+    "docs/testing.md"
    ]
   },
   {
