@@ -539,7 +539,8 @@
    "name": "Follow-ups to U06, U10 and U11: the owner's walk-thru answers and the stack's open review findings",
    "findings": [
     793,
-    798
+    798,
+    821
    ],
    "files": [
     "docs/requirements/R16-package-channels.md",
@@ -12976,6 +12977,18 @@
    "size": "small",
    "proof": "a stand-in test; the Windows VM run.",
    "note": "Filed by the follow-ups' relay batch 3 (#815)."
+  },
+  {
+   "finding": 821,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "tests/test_windows.py",
+    "docs/requirements/R15-windows.md"
+   ],
+   "size": "small",
+   "proof": "tests/test_windows.py: a file at the path is refused with no elevation asked.",
+   "note": "Filed by the follow-ups' relay batch 3b (#815); in U51's own files, so batch 4 takes it."
   }
  ],
  "shared_files": [

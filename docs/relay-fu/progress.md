@@ -553,3 +553,7 @@ the two U38 lines, and `.github/workflows/ci.yml`, `agents`, `docs/github-workfl
 8. The scratch folder `fu-batch-3b` is removed. The run of `tests/test_install_review.py` left a `gpg-agent`
     (`test_review_commit_and_push_...`, started 3:49 AM), which I stopped by its PID; the older one of that test's
     (`pytest-32426`, with its `scdaemon`) is not this batch's and was left alone. Nothing of this batch is running.
+
+### The coordinator, after batch 3b
+
+Checked at `a3dcc8c`: the transcript ran on Fable 5.2 throughout; `tests/test_windows.py` and the four document checks pass (262 passed, 7 skipped). The new fault is filed as #821 and joins batch 4 (it is in this unit's files and small). Doubts 1–3 (decision 6's conditional words, #793's advice, another account's folder) go under Needs your eye; 4–6 are the Windows VM run's to settle; 7's older `gpg-agent` is not this relay's.
