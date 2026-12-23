@@ -269,7 +269,8 @@
     662,
     667,
     737,
-    738
+    738,
+    782
    ],
    "files": [
     "docs/requirements/R16-package-channels.md",
@@ -12344,6 +12345,22 @@
    "size": "small",
    "proof": "tests/test_sandbox.py with the stand-in for the portal's ask: Standard to Strict with the portal failing, then an update back to Standard (and a rewrite_launcher back to Standard), revokes; once the portal answers, the owed mark is gone and nothing more is revoked.",
    "note": "Proposed unit: U17 (holds install.py, sandbox.py and the sandbox transition tests). Ready: R17.14 already says where the portal can't be asked AppKata asks again before the app is next given a launcher under that id; install.py:1130 skips it when the record keeps a launcher. The remedy (a revoke-owed mark in the record, cleared when revoke_documents returns True) is the issue's."
+  },
+  {
+   "finding": 782,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/flatpak.py",
+    "src/appkata_core/sync.py",
+    "tests/test_channels.py"
+   ],
+   "related": [
+    270,
+    738
+   ],
+   "size": "small",
+   "proof": "tests/test_channels.py: the same app in both installations, the record adopted from the system's; Sync reads the system copy.",
+   "note": "Filed by U06's relay batch 1 (#779); in U06's own files, so U06 takes it, in batch 4 beside #270 and #738, which change the same loop."
   }
  ],
  "shared_files": [

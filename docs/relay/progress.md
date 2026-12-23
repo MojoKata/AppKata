@@ -95,3 +95,8 @@ a stand-in for flatpak's system helper on the system bus. Later batches can use 
     has made polkit ask for updates too. Not reproduced, and flatpak's own policy lets an active
     user through, so it is not listed under New.
 6. `flatpak.py` now imports `appkata_core.dbus` at its top, as `pkgbackend.py` does.
+
+### The coordinator, after batch 1
+
+Checked at `71fd0df`: the transcript ran on Fable 5.2 throughout; the guard names only `docs/relay/`; `tests/test_channels.py` and the four document checks pass (247). Pushed; CI runs tier 1.
+The new fault is filed as #782 and joins batch 4. Doubts 1 and 4 (#667's fallback to the helper, R16.3.4's three sentences) stand as written and go under Needs your eye. Doubt 2 and #415's and #667's desktop runs wait for the unit's end: the Mint desktop VM runs once, alone, after the last batch. Doubt 3 is for batch 2: a remote other than Flathub that only the system's installation has now raises `NeedsFlathub` at once, so #430's message must not say it isn't set up on this computer. Doubt 6 (`flatpak update --system`) is not filed until it reproduces.
