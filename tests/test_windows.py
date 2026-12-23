@@ -1176,6 +1176,22 @@ def _said(args: str) -> dict:
     return {**said, "script": script, "text": re.sub(r"V '[A-Za-z0-9+/=]*'", "V ''", script)}
 
 
+def _programs_of(env: dict) -> str:
+    """A stand-in's answer to the PowerShell of shortcut_targets(): the stand-ins' shortcuts are
+    plain files that hold their program's path, read here for a `.lnk` and for every `.lnk`
+    under a folder, and handed back as that script does, base64 of JSON."""
+    import base64
+    import json
+    out = {}
+    for p in env["AK_WHERE"].split("|"):
+        found = [os.path.join(d, f) for d, _, names in os.walk(p) for f in names] if os.path.isdir(p) else [p] if os.path.isfile(p) else []
+        for f in found:
+            if f.lower().endswith(".lnk"):
+                with open(f, encoding="utf-8") as h:
+                    out[f] = h.read()
+    return base64.b64encode(json.dumps(out).encode("utf-8")).decode("ascii")
+
+
 @pytest.fixture
 def everyone_road(winenv, monkeypatch):
     """The road of a portable app for everyone on any OS, with the shortcut functions the code's own.
@@ -1190,6 +1206,8 @@ def everyone_road(winenv, monkeypatch):
     road = {"elevated": [], "started": [], "powershell": [], "code": 0, "folder_step": lambda v: 0}
 
     def powershell(script, env=None, timeout=120):
+        if "AK_WHERE" in (env or {}):                           # which program a shortcut starts: read, and nothing made
+            return _programs_of(env)
         road["powershell"].append({"script": script, "env": dict(env or {})})
         if (env or {}).get("AK_LNK"):
             with open(env["AK_LNK"], "w", encoding="utf-8") as f:
@@ -1434,10 +1452,10 @@ def test_an_all_users_shortcut_leaves_nothing_in_the_temporary_folder(everyone_r
         w.make_shortcut(lnk, target, elevate=True, description="A tool")
         with open(lnk, encoding="utf-8") as f:
             assert f.read() == target
-    else:
-        with pytest.raises(OSError) as e:
+    else:           # a declined prompt is no failure: it is Declined, which is no OSError (R15.2; CR1, #347)
+        with pytest.raises(w.Declined if ending == "declined" else OSError) as e:
             w.make_shortcut(lnk, target, elevate=True, description="A tool")
-        assert not os.path.exists(lnk) and (ending != "declined" or e.value.errno == 1223)
+        assert not os.path.exists(lnk) and (ending == "declined" or e.value.errno == 1)
     assert os.listdir(temp) == []
 
 
@@ -1515,6 +1533,158 @@ def test_the_all_users_shortcut_is_made_by_the_step_with_administrator_rights_fr
     finally:
         if os.path.exists(lnk):
             os.remove(lnk)
+
+
+# How it slipped past (CR1, #347): no test can answer a UAC prompt (#59), and the stand-ins that
+# answer for one were asked only what make_shortcut raises: the test above held a declined prompt to
+# an OSError with errno 1223, the fault itself, and nothing asked what an install or an uninstall
+# does with that answer, or with the one remove_shortcut dropped. The class is the answer of a step
+# with administrator rights that its caller doesn't read, or reads as something else: each answer
+# (declined, failed) of the all-users shortcut's step is asked here of every action that takes it
+# (a first install, an update, a move to Just me, an uninstall), and each must leave the app as it was.
+@pytest.mark.parametrize("answer", [1223, 5], ids=["declined", "failed"])
+def test_the_all_users_shortcuts_prompt_declined_cancels_and_its_step_failing_is_an_error_with_the_app_as_it_was(everyone_road, env, server, tmp_path,
+                                                                                                                 answer):
+    """R15.2: "Declining the prompt cancels the action." For Everyone the Start-menu shortcut is
+    added and deleted with administrator rights (R15.5). A declined prompt is install.Cancelled
+    ("cancelled"), a step that failed an InstallError that says what couldn't be done, and either
+    way nothing is left of what the action had begun: a first install leaves no folder and no
+    record, and an update, a move and an uninstall leave the folder, the junction, the shortcut
+    and the record as they were."""
+    import re
+    import reqdocs
+    from appkata_core import install
+    from test_install_review import _changed, _left
+    assert ("Declining the prompt at install cancels the install, and what it had placed is removed. At uninstall the shortcut is deleted before "
+            "anything else, so declining that prompt, or a shortcut Windows wouldn't delete, leaves the app installed as it was."
+            ) in re.sub(r"\s+", " ", reqdocs.item("R15.5"))
+    root, base = server
+    programs, mine = tmp_path / "Programs", tmp_path / "apps"
+    # without the stable name each version's program has its own path, so an update makes the shortcut again
+    p = install.Portable(folder_everyone=str(programs), scope="everyone", app_menu=True, stable_name=False, command_dir="")
+    app = {**APP, "name": "Tool"}
+    lnk = os.path.join(w.start_menu("everyone"), "Tool.lnk")
+
+    def refused(action, why):
+        asked, before = len(everyone_road["elevated"]), _left(tmp_path, env)
+        everyone_road["code"] = {"shortcut": answer}
+        with pytest.raises(install.InstallError) as e:
+            action()
+        everyone_road["code"] = 0
+        assert isinstance(e.value, install.Cancelled) is (answer == 1223), e.value
+        assert str(e.value) == ("cancelled" if answer == 1223 else why)
+        assert _changed(before, _left(tmp_path, env)) == {}
+        steps = everyone_road["elevated"][asked:]
+        assert len(steps) == 1 and _held(steps[0])["name"] == "Tool.lnk"       # Windows was asked once, and nothing after its answer
+        return steps[0]
+
+    a1 = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    added = "couldn't add the Start-menu shortcut: [Errno 5] couldn't add the shortcut to the all-users Start menu"
+    refused(lambda: install.install(env, {**app, "installVersion": "1.0"}, a1, "zip", [a1], portable=p), added)
+    assert not os.path.lexists(programs / "tool") and not os.path.exists(lnk) and env.all("SELECT url FROM installs") == []
+    rec = install.install(env, {**app, "installVersion": "1.0"}, a1, "zip", [a1], portable=p)
+    with open(lnk, encoding="utf-8") as f:
+        assert f.read() == rec["exec"] and rec["shortcuts"] == [{"path": lnk, "elevated": True, "target": rec["exec"]}]
+    a2 = Asset(_plain_zip(root, "2.0"), f"{base}/tool-2.0-win-x64.zip")
+    refused(lambda: install.install(env, {**app, "installVersion": "2.0"}, a2, "zip", [a2], portable=p), added)        # its update
+    assert env.one("SELECT version FROM installs")["version"] == "1.0" and not os.path.lexists(programs / "tool" / "2.0")
+    # moved to Just me (R15.4.1): the new copy is in place when the old one's shortcut is to go, and is taken back
+    removed = f"couldn't remove the Start-menu shortcut {lnk} with administrator rights"
+    me = install.Portable(folder=str(mine), scope="me", app_menu=True, stable_name=False, command_dir="")
+    step = refused(lambda: install.install(env, {**app, "installVersion": "1.0"}, a1, "zip", [a1], portable=me), removed)
+    assert _held(step)["target"] == "" and not os.path.lexists(mine / "tool") and not os.path.exists(os.path.join(w.start_menu("me"), "Tool.lnk"))
+    step = refused(lambda: install.uninstall(env, APP["url"]), removed)
+    assert _held(step)["target"] == "" and os.path.isfile(rec["exec"]) and os.path.exists(lnk)
+    assert install.uninstall(env, APP["url"]) == []             # and with the prompt answered, it is uninstalled whole
+    assert not os.path.lexists(programs / "tool") and not os.path.exists(lnk) and env.all("SELECT url FROM installs") == []
+
+
+def test_remove_shortcut_hands_back_the_answer_of_the_step_with_administrator_rights(everyone_road, tmp_path):
+    """0 when nothing is left to remove (none there, the user's own removed, the all-users one
+    deleted, or one that isn't AppKata's left alone); else the step's own answer, 1223 for a
+    declined prompt, with the shortcut still there."""
+    menu = w.start_menu("everyone")
+    os.makedirs(menu)
+    lnk, own, other = os.path.join(menu, "Tool.lnk"), tmp_path / "Tool.lnk", os.path.join(menu, "Tool (2).lnk")
+    for path in (lnk, own, other):
+        with open(path, "w") as f:
+            f.write("a shortcut")
+    assert w.remove_shortcut(str(tmp_path / "none.lnk")) == 0 == w.remove_shortcut(os.path.join(menu, "None.lnk"), elevate=True)
+    assert w.remove_shortcut(str(own)) == 0 and not own.exists()
+    assert w.remove_shortcut(other, elevate=True) == 0 and os.path.exists(other) and everyone_road["elevated"] == []
+    for answer in (1223, 1):
+        everyone_road["code"] = answer
+        assert w.remove_shortcut(lnk, elevate=True) == answer and os.path.exists(lnk)
+    everyone_road["code"] = 0
+    assert w.remove_shortcut(lnk, elevate=True) == 0 and not os.path.exists(lnk) and len(everyone_road["elevated"]) == 3
+
+
+def test_a_start_menu_shortcut_whose_program_is_gone_is_no_install(winenv, tmp_path, monkeypatch, caplog):
+    """R15.12, and #347's third part: the shortcut of an app for everyone that outlived the app
+    showed it as installed outside AppKata to every account, and AppKata then refused to install
+    it. On any system the shortcuts are the stand-ins' plain files; on Windows they are real ones,
+    made and read by Windows' own PowerShell."""
+    import logging
+    import re
+    import reqdocs
+    caplog.set_level(logging.WARNING, logger="appkata.windows")
+    assert ("Start-menu shortcuts, the user's and all users'. A shortcut whose program is no longer on the disk isn't counted."
+            in re.sub(r"\s+", " ", reqdocs.item("R15.12")))
+    mine, everyones, programs = w.start_menu("me"), w.start_menu("everyone"), tmp_path / "programs"
+    programs.mkdir()
+
+    def powershell(script, env=None, timeout=120):
+        if "AK_WHERE" in (env or {}):
+            return _programs_of(env)
+        raise OSError(1, "no such command here")                # the Store's apps
+    if os.name != "nt":
+        monkeypatch.setattr(w, "powershell", powershell)
+        monkeypatch.setattr(w, "uninstall_entries", lambda: {})
+
+    def shortcut(menu, name, program=None):
+        path = os.path.join(menu, name + ".lnk")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if program is None:
+            program = str(programs / (re.sub(r"\W", "", name) + ".exe"))
+            with open(program, "wb") as f:
+                f.write(b"MZ")
+        if os.name == "nt":
+            w.make_shortcut(path, program)
+        else:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(program)
+        return path, program
+    live, kept = shortcut(mine, "AppKata Test Live")
+    dead, gone = shortcut(mine, os.path.join("A Suite", "AppKata Test Dead"))
+    theirs, gone_too = shortcut(everyones, "AppKata Test Everyone's")
+    def same(a, b):                                             # Windows may hand a path back in its long form
+        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+    one = w.shortcut_targets(live)
+    assert list(one) == [os.path.normcase(live)] and same(one[os.path.normcase(live)], kept)
+    read = w.shortcut_targets(mine, everyones, str(tmp_path / "no such folder"))
+    assert sorted(read) == sorted(os.path.normcase(x) for x in (live, dead, theirs))
+    assert all(same(read[os.path.normcase(x)], y) for x, y in ((live, kept), (dead, gone), (theirs, gone_too)))
+    names = {"appkatatestlive": live, "appkatatestdead": dead, "appkatatesteveryones": theirs}
+    found = w.inventory()
+    assert {k: found[k] for k in names} == {k: (path, "") for k, path in names.items()}       # each program is there: each is counted
+    os.remove(gone)
+    os.remove(gone_too)
+    found = w.inventory()
+    assert found["appkatatestlive"] == (live, "") and "appkatatestdead" not in found and "appkatatesteveryones" not in found
+    assert all(os.path.exists(x) for x in (live, dead, theirs))              # nothing is deleted for it: the shortcuts stay
+    if os.name != "nt":
+        # a shortcut that names no file, and one whose program is on a server, which isn't asked after: counted as before
+        shortcut(mine, "AppKata Test Store App", "")
+        shortcut(mine, "AppKata Test On A Server", "\\\\server\\share\\tool.exe")
+        found = w.inventory()
+        assert "appkatateststoreapp" in found and "appkatatestonaserver" in found and "appkatatestdead" not in found
+
+    def unread(*where):
+        raise OSError(1, "PowerShell failed")
+    monkeypatch.setattr(w, "shortcut_targets", unread)          # and when the shortcuts can't be read, every one counts, as it did
+    found = w.inventory()
+    assert "appkatatestdead" in found and "appkatatesteveryones" in found and "appkatatestlive" in found
+    assert "the Start menus' shortcuts are all counted, their programs unread: [Errno 1] PowerShell failed" in caplog.text
 
 
 # How it slipped past (CR1, #741; found by reading, beside #327): the tests of the script that runs
@@ -1853,8 +2023,9 @@ def test_a_first_install_for_everyone_that_fails_or_is_cancelled_removes_the_fol
     p = install.Portable(folder_everyone=str(programs), scope="everyone", app_menu=True, command_dir="")
     app = {**APP, "name": "Tool", "installVersion": "1.0"}
     a = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
-    with pytest.raises(install.Cancelled if stop[0] else install.InstallError):
+    with pytest.raises(install.InstallError) as e:
         install.install(env, app, a, "zip", [a], portable=p)
+    assert isinstance(e.value, install.Cancelled) is (ending != "the shortcut can't be added")       # declined is cancelled (#347)
     assert ("set", str(target)) in folders["asked"] and len(folders["elevated"]) == (not stop[0])
     assert os.listdir(programs) == [] and env.all("SELECT url FROM installs") == []
     stop[0], folders["code"] = False, 0

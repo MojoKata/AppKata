@@ -107,7 +107,10 @@ R15.5. **Shortcuts and the stable name** (R4.3.1.1, R4.3.1.2).
   itself where the all-users Start menu is, as AppKata does, and refuses a name with a path in
   it. So it makes or deletes a shortcut in that folder and nowhere else, whatever an install's
   record says, and AppKata asks it to delete only a shortcut that is directly in that folder
-  under a name AppKata gives one.
+  under a name AppKata gives one. Declining the prompt at install cancels the install, and what
+  it had placed is removed. At uninstall the shortcut is deleted before anything else, so
+  declining that prompt, or a shortcut Windows wouldn't delete, leaves the app installed as it
+  was.
 
 R15.6. **Command links** (R4.3.1.3) are `<app>.cmd` files: a first line `@rem made by AppKata`, then
 `@"<install folder>\<app>\current\<Program>.exe" %*`. The default command links folder is
@@ -251,7 +254,8 @@ R15.12. **Foreign installs** (R4.5) on Windows are found in:
 - The Uninstall registry (HKCU, and HKLM 64-bit and 32-bit), which also covers winget installs.
 - Store and `.msix` apps (`Get-AppxPackage`).
 - Scoop (`~\scoop\apps`) and Chocolatey (`%ProgramData%\chocolatey\lib`).
-- Start-menu shortcuts, the user's and all users'.
+- Start-menu shortcuts, the user's and all users'. A shortcut whose program is no longer on the
+  disk isn't counted.
 
 Entries AppKata recorded itself (R15.8.1) aren't foreign.
 

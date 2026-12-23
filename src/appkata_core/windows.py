@@ -728,14 +728,17 @@ def make_shortcut(lnk: str, target: str, elevate: bool = False, description: str
     menu it's made by the script that runs with administrator rights (all_users_script), which is
     told its name alone, and no file is made for it here. `lnk` is then in that Start menu, under
     a name shortcut_name() gives for everyone (all_users_name): a ValueError for any other,
-    before Windows is asked."""
+    before Windows is asked. Declined when the user declines that script's prompt, an OSError
+    when the script couldn't."""
     if elevate:
         name = all_users_name(lnk)
         if not name:
             raise ValueError(f"not a shortcut in the all-users Start menu: {lnk!r}")
         code = run_script_elevated(all_users_script(name, target, description[:250]))
+        if code == 1223:        # declined: no failure to report, the action is cancelled (R15.2; CR1, #347)
+            raise Declined()
         if code:
-            raise OSError(code, "couldn't add the shortcut to the all-users Start menu" if code != 1223 else "cancelled")
+            raise OSError(code, "couldn't add the shortcut to the all-users Start menu")
         return
     os.makedirs(os.path.dirname(lnk), exist_ok=True)
     powershell("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:AK_LNK); $s.TargetPath=$env:AK_T;"
@@ -743,22 +746,52 @@ def make_shortcut(lnk: str, target: str, elevate: bool = False, description: str
                {"AK_LNK": lnk, "AK_T": target, "AK_W": os.path.dirname(target), "AK_D": description[:250]})
 
 
-def remove_shortcut(lnk: str, elevate: bool = False) -> None:
+def remove_shortcut(lnk: str, elevate: bool = False) -> int:
     """Remove a Start-menu shortcut; one in the all-users Start menu by the script that runs with
     administrator rights, which is told its name alone (all_users_script). `lnk` comes from an
     install's record, a file any program of the user's can write: when it is no shortcut of
     AppKata's in the all-users Start menu (all_users_name), nothing is asked of Windows and
-    nothing is deleted (#784)."""
+    nothing is deleted (#784).
+
+    Returns 0 when nothing is left to remove, and otherwise the exit code of the step with
+    administrator rights: 1223 when the user declined its prompt, another when the script
+    couldn't delete the shortcut. The code was dropped, so an uninstall whose prompt was declined
+    went on, removed the app and its record and left the shortcut, which only an administrator
+    can delete, in every account's Start menu (CR1, #347)."""
     if not os.path.exists(lnk):
-        return
+        return 0
     if not elevate:
         os.remove(lnk)
-        return
+        return 0
     name = all_users_name(lnk)
     if not name:
         log.warning("not removing %s with administrator rights: it is no shortcut of AppKata's in the all-users Start menu", lnk)
-        return
-    run_script_elevated(all_users_script(name))
+        return 0
+    return run_script_elevated(all_users_script(name))
+
+
+_TARGETS = ("$sh = New-Object -ComObject WScript.Shell; $out = @{}; "
+            "foreach ($p in $env:AK_WHERE.Split('|')) {"
+            " if ([IO.Directory]::Exists($p)) { $files = @(Get-ChildItem -LiteralPath $p -Recurse -Force -File -Filter *.lnk"
+            " -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) }"
+            " elseif ([IO.File]::Exists($p)) { $files = @($p) } else { $files = @() };"
+            " foreach ($f in $files) { try { $out[$f] = [string]$sh.CreateShortcut($f).TargetPath } catch { } } }; "
+            "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($out | ConvertTo-Json -Compress)))")
+
+
+def shortcut_targets(*where: str) -> dict[str, str]:
+    """The program each shortcut starts: for a `.lnk` file of `where`, and for every `.lnk` in a
+    folder of `where` and the folders inside it, its path (as os.path.normcase gives it) → the
+    path of its program, "" for a shortcut that names no file (a Store app, a folder of
+    Windows'). One PowerShell for all of them, as the user, which reads the shortcuts and starts
+    nothing; its answer comes back as base64, since its output is in the console's encoding.
+    An OSError or a ValueError when PowerShell can't be asked or its answer can't be read."""
+    import base64
+    out = powershell(_TARGETS, {"AK_WHERE": "|".join(where)}, timeout=60)
+    read = json.loads(base64.b64decode(out.strip()).decode("utf-8") or "{}")
+    if not isinstance(read, dict):
+        raise ValueError("not a list of shortcuts")
+    return {os.path.normcase(os.path.normpath(k)): str(v or "") for k, v in read.items()}
 
 
 def shim_text(program: str) -> str:
@@ -1253,11 +1286,24 @@ def inventory() -> dict[str, tuple[str, str]]:
         menus.append(start_menu("everyone"))
     except OSError as e:
         log.warning("the all-users Start menu isn't read: %s", e)
-    for menu in menus:
-        for dp, _, fs in os.walk(menu):
-            for f in fs:
-                if f.lower().endswith(".lnk") and not re.search(r"uninstall|readme|help|website", f, re.I):
-                    found.setdefault(_norm(f[:-4]), (os.path.join(dp, f), ""))
+    lnks = [os.path.join(dp, f) for menu in menus for dp, _, fs in os.walk(menu) for f in fs
+            if f.lower().endswith(".lnk") and not re.search(r"uninstall|readme|help|website", f, re.I)]
+    # A shortcut whose program is gone is no install: an app for everyone whose shortcut outlived it (an uninstall
+    # that couldn't delete it, or one made before the prompt's answer was read) was shown as installed outside
+    # AppKata to every account, and AppKata refused to install it until an administrator deleted the shortcut
+    # (CR1, #347). Only a program on a disk is looked for: one on a server isn't asked after, and counts as before.
+    try:
+        targets = shortcut_targets(*menus) if lnks else {}
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        log.warning("the Start menus' shortcuts are all counted, their programs unread: %s", e)
+        targets = {}
+    for lnk in lnks:
+        program = targets.get(os.path.normcase(os.path.normpath(lnk)), "")
+        if "%" in program:
+            program = os.path.expandvars(program)
+        if program and not program.startswith("\\\\") and not os.path.exists(program):
+            continue
+        found.setdefault(_norm(os.path.basename(lnk)[:-4]), (lnk, ""))
     try:
         out = powershell("Get-AppxPackage | ? { -not $_.IsFramework -and $_.SignatureKind -ne 'System' } | Select Name, Version"
                          " | ConvertTo-Json -Compress", timeout=60)

@@ -1218,12 +1218,14 @@ def _activate_windows(rec: dict, app: dict, portable: "Portable", target: str) -
         if not old or old.get("target") != run or not os.path.exists(lnk):
             try:
                 windows.make_shortcut(lnk, run, elevate=elevated, description=app.get("summary", ""))
+            except windows.Declined:        # the prompt for the all-users Start menu, declined: a cancel, and no
+                raise Cancelled() from None     # failure (R15.2; CR1, #347); what was placed is taken back (_undo_portable)
             except OSError as e:
                 raise InstallError(f"couldn't add the Start-menu shortcut: {e}") from None
         want.append({"path": lnk, "elevated": elevated, "target": run})
     for x in rec.get("shortcuts", []):
         if x["path"] not in [w["path"] for w in want]:
-            windows.remove_shortcut(x["path"], x.get("elevated", False))
+            _remove_shortcut(x)
     rec["shortcuts"] = want
     shims = []
     if portable.command_dir:
@@ -1236,6 +1238,23 @@ def _activate_windows(rec: dict, app: dict, portable: "Portable", target: str) -
             windows.remove_shim(old)
     rec["shims"] = shims
     rec["options"] = {"appMenu": portable.app_menu, "commandLink": bool(portable.command_dir), "stableName": portable.stable_name}
+
+
+def _remove_shortcut(x: dict) -> None:
+    """Remove a Start-menu shortcut a record names (R15.5), or stop: an app for everyone has its
+    shortcut deleted with administrator rights, and declining that prompt cancels what asked for
+    it (R15.2), as a shortcut that couldn't be deleted fails it. The answer was dropped: an
+    uninstall whose prompt was declined went on to remove the app and its record, and the
+    shortcut stayed in every account's Start menu, for an administrator to delete (CR1, #347)."""
+    from . import windows
+    try:
+        code = windows.remove_shortcut(x["path"], x.get("elevated", False))
+    except (OSError, TimeoutError) as e:
+        raise InstallError(f"couldn't remove the Start-menu shortcut {x['path']}: {e}") from None
+    if code == 1223:
+        raise Cancelled()
+    if code:
+        raise InstallError(f"couldn't remove the Start-menu shortcut {x['path']} with administrator rights")
 
 
 def _secure_target(portable: "Portable", target: str, prev: dict) -> None:
@@ -2143,11 +2162,14 @@ def _drop(file: str) -> None:
 
 
 def _remove_portable_windows(rec: dict, name: str) -> None:
-    """A portable app's shortcut, command link, junction and folder (R4.3.1.4, R15.5, R15.6)."""
+    """A portable app's shortcut, command link, junction and folder (R4.3.1.4, R15.5, R15.6). The
+    shortcut goes first: for an app for everyone Windows asks for administrator rights, and when
+    that prompt is declined, or the shortcut can't be deleted, nothing has been removed yet and
+    the app is as it was (:func:`_remove_shortcut`)."""
     from . import windows
     check_not_running(rec.get("target", ""), name)
     for x in rec.get("shortcuts", []):
-        windows.remove_shortcut(x["path"], x.get("elevated", False))
+        _remove_shortcut(x)
     for x in rec.get("shims", []):
         windows.remove_shim(x)
     for l in rec.get("links", []):
