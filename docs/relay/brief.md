@@ -90,21 +90,23 @@ would land in another unit's branch.
 
 ## Checks before you commit (all must pass)
 
+**CI does the heavy testing; this machine has no room for it** (the owner, 2026-12-22). Locally you run
+only these:
+
 1. The test files you touched, run whole, from this worktree's root:
-    `/home/dev/kata/AppKata/.venv/bin/python -m pytest -q <the files>`; and for what `docs/testing.md`
-    says needs it, the tier 1 container. Show each new test failing on the code before your fix
-    (export the earlier commit with `git archive` to a scratch folder and run the test file there).
+    `/home/dev/kata/AppKata/.venv/bin/python -m pytest -q <the files>`. Show each new test failing on
+    the code before your fix: export the earlier commit with `git archive` to a scratch folder, put
+    the new test file over it and run that file there.
 2. `/home/dev/kata/AppKata/.venv/bin/python -m pytest -q tests/test_public_text.py tests/test_doccheck.py tests/test_doc_links.py tests/test_areas.py`
 3. The guard, as above.
 
-A container run from this worktree: make the same `docker run` as the project's script from a
-scratch script outside the repository, with the main checkout's `build/` Python and PySide6 and
-its `.git` mounted read-only and a 3 GB memory cap, as the earlier batches did. Never run one of
-the project's build scripts to read its usage: read the script. Start no VM, and run no `scripts/test-channels.sh` (it needs `--privileged`). A proof that needs
-the channels containers (`scripts/test-channels.sh ubuntu|ubuntu-pk|mint`), the Windows VM or a desktop VM is listed under **needs a run**, with
-the exact command; the coordinator runs it. This machine's limit is 10 GB of memory for all work
-together, and other units run beside this one: stay under 3 GB. A command that takes over a minute
-runs in the background and you wait for its own completion.
+Never the whole suite, never a container (the tier 1 image included), never a VM, and never one of the
+project's build or test scripts (to learn how one is used, read it). CI runs tier 1, the whole suite
+in its container, on each push the coordinator makes. A proof that needs more than the runs above (a
+test that runs only in tier 1, the channels containers, the Windows VM, a desktop VM) is listed under
+**needs a run**, with the exact command. Other units' agents run beside you: keep each run under 2 GB
+of memory, and a command that takes over a minute runs in the background and you wait for its own
+completion.
 
 ## Commit and report
 
