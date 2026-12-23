@@ -8,7 +8,7 @@ import os
 import shutil
 import tempfile
 
-from . import gitsig, sync, trustfile, urls
+from . import assets, gitsig, sync, trustfile, urls
 from .db import DB, now
 from .http import Http
 
@@ -67,7 +67,7 @@ def apply(db: DB, http: Http, data: dict, root: str | None = None) -> dict:
             out["skipped"] += 1
             continue
         db.x("INSERT INTO sources(url, input_url, settings, added_at) VALUES(?,?,?,?)",
-             (u, s.get("input_url") or s["url"], json.dumps(s.get("settings") or {}), now()))
+             (u, s.get("input_url") or s["url"], json.dumps(_valid_filters(s.get("settings") or {}, u, out["problems"])), now()))
         out["sources"] += 1
     for r in data.get("app_settings", []):
         db.x("INSERT OR IGNORE INTO app_settings(url, pinned, min_age) VALUES(?,?,?)", (r["url"], r.get("pinned"), r.get("min_age")))
@@ -81,6 +81,36 @@ def apply(db: DB, http: Http, data: dict, root: str | None = None) -> dict:
         else:
             out["trusts"] += 1
     return out
+
+
+def _valid_filters(settings, url: str, problems: list[str]) -> dict:
+    """A Source's settings without the download filters that aren't valid RE2 syntax (R2.6.4), each
+    one said in `problems`: the Source is added, and AppKata chooses its file where a filter was left
+    out. The file may be someone else's, and a filter kept as it came stopped every reload, and every
+    later start, once its Source had release files (CR1 #479). Every platform's filter is checked:
+    what is kept here is exported again."""
+    if not isinstance(settings, dict):
+        return settings
+
+    def valid(pattern, platform="") -> bool:
+        why = assets.filter_fault(pattern)
+        if why:
+            text = pattern if isinstance(pattern, str) else json.dumps(pattern)
+            on = f" ({assets.shown(platform)})" if platform else ""
+            problems.append(f"{url}: the download filter{on} “{assets.shown(text)}” isn't valid RE2 syntax ({why}); it's left out")
+        return not why
+
+    kept = dict(settings)
+    if isinstance(kept.get("asset_filters"), dict):
+        kept["asset_filters"] = {platform: pattern for platform, pattern in kept["asset_filters"].items() if valid(pattern, platform)}
+    elif kept.get("asset_filters"):
+        problems.append(f"{url}: the download filters aren't given for each platform; they're left out")
+        kept["asset_filters"] = {}
+    if not kept.get("asset_filters"):
+        kept.pop("asset_filters", None)
+    if "asset_filter" in kept and not valid(kept["asset_filter"]):
+        del kept["asset_filter"]
+    return kept
 
 
 def _import_trust(db: DB, t: dict, root: str | None) -> str:

@@ -113,7 +113,7 @@ def test_a_filter_with_nested_repetition_is_kept_and_ends_at_once_on_a_255_chara
     path = os.pathsep.join(p for p in (os.path.join(ROOT, "src"), os.environ.get("PYTHONPATH", "")) if p)
     ran = subprocess.run([sys.executable, "-c", code, pattern, name], capture_output=True, text=True, timeout=30,
                          env={**os.environ, "PYTHONPATH": path})
-    assert (ran.returncode, ran.stdout.strip()) == (0, "the asset filter matches nothing"), ran.stderr
+    assert (ran.returncode, ran.stdout.strip()) == (0, "the download filter matches nothing"), ran.stderr
 
 
 def test_the_largest_filter_re2_takes_still_ends_at_once():
@@ -165,17 +165,40 @@ def test_every_download_filter_is_compiled_and_run_on_re2():
     # found anywhere in the name, whatever its case
     assert pick(r"X86_64\.TAR\.GZ$").asset.name == "Tool-1.0-linux-x86_64.tar.gz"
     assert pick(r"\.tar").asset.name == "Tool-1.0-linux-x86_64.tar.gz"
-    assert pick("nomatch").reason == "the asset filter matches nothing"
+    assert pick("nomatch").reason == "the download filter matches nothing"
     for pattern, why in NOT_RE2:
         with pytest.raises(assets.FilterError, match=re.escape(why)):
-            pick(pattern)
-    assert issubclass(assets.FilterError, ValueError)
+            assets.name_filter(pattern)
+        assert assets.filter_fault(pattern) == why
+    assert issubclass(assets.FilterError, ValueError) and assets.filter_fault(r"x86_64\.AppImage$") == ""
+    # RE2 quotes the part of a filter it stopped at: what a message says of one is one line, and not a long one
+    assert assets.filter_fault("(" * 100_000) == "missing ): " + "(" * 189 + "…"
+    assert assets.filter_fault("(\nSecond line") == "missing ): (?Second line"
     # RE2 reads a name and a pattern as UTF-8: half a surrogate pair, which JSON can carry, is no error
     # in a name, and no valid filter
     odd = A("Tool-\udc80-x86_64.AppImage")
     assert assets.choose(odd, "linux", "x86_64", override=r"x86_64\.AppImage$").asset is odd[0]
     with pytest.raises(assets.FilterError, match="isn't valid Unicode"):
-        pick("\ud800")
+        assets.name_filter("\ud800")
+
+
+# A filter is checked where it is kept (tests/test_backend.py and tests/test_audit_log_explore.py have
+# each way), and choosing a file with one that isn't valid still raises nothing: it runs for every
+# app each time the catalog is built, so one such filter stopped every reload and every later start
+# (CR1 #479). How it slipped past: no test chose a file with a filter that doesn't compile.
+@pytest.mark.parametrize("stored", [pattern for pattern, _ in NOT_RE2] + ["\ud800", "(" * 100_000, 5, ["x"], {"x": 1}, True],
+                         ids=lambda stored: type(stored).__name__ + "-" + str(stored)[:12].encode("ascii", "replace").decode())
+def test_choosing_a_file_with_a_filter_that_isnt_valid_chooses_none_and_raises_nothing(stored):
+    from appkata_core import catalog
+    rel = A("Tool-1.0-linux-x86_64.AppImage", "Tool-1.0-linux-x86_64.tar.gz")
+    for invert in (False, True):
+        got = assets.choose(rel, "linux", "x86_64", override=stored, invert=invert)
+        assert (got.asset, got.kind, got.reason) == (None, "", "the download filter isn't valid RE2 syntax")
+    # yours leaves the app with no file, as one that matches nothing does; a Trust's is passed over (R10.3.1)
+    eff = {"assetFilter": stored, "by": {"assetFilter": "you"}}
+    assert catalog.choose_with(eff, rel, "linux", "x86_64", "").asset is None
+    eff["by"]["assetFilter"] = "foss-picks"
+    assert catalog.choose_with(eff, rel, "linux", "x86_64", "").asset.name == "Tool-1.0-linux-x86_64.AppImage"
 
 
 # Every filter the documents, the demo data, the tour and the tests give as an example

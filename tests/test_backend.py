@@ -626,6 +626,124 @@ def test_source_settings_refuse_a_filter_that_isnt_valid_re2_and_save_stays_off(
     assert "enabledButton: !root.preview.bad" in save           # Save follows the preview's `bad`
 
 
+# ---------------------------------------------------------------- no filter that isn't valid is kept, and one that is stops nothing (R2.6.4, R2.6.7; CR1, #479)
+# How it slipped past: a filter that isn't valid was only ever shown to the preview, of a Source that
+# has release files. No test saved one, typed one for a Source with no release yet, or built the
+# catalog on one. The class: a value kept as it came (from a dialog, from a file) that every reload
+# and every start then reads. These take each way a filter is kept, then a start on what was kept,
+# and a start on one that is in the database all the same.
+BAD = "("
+SAID = "the download filter isn't valid RE2 syntax (missing ): ()"
+GOOD = r"x86_64\.AppImage$"
+
+
+def this_platform():
+    from appkata_core.platform import OS, arch
+    return f"{OS}-{arch()}"
+
+
+def kept(be, url=URL):
+    row = be.db.one("SELECT settings FROM sources WHERE url=?", (url,))
+    return json.loads(row["settings"]) if row else None
+
+
+def next_start(be):
+    """The apps of a second Backend on the same data, by address: what the next start lists."""
+    from appkata.backend import Backend
+    again = Backend(db_path=be.db.path, heal=False)
+    again._timer.stop()
+    apps = {a["url"]: a for a in again._apps}
+    again.db.c.close()
+    return apps
+
+
+def file_chosen(apps, url=URL):
+    return (apps[url]["asset"] or {}).get("name", "")
+
+
+@pytest.mark.parametrize("added", [True, False], ids=["a-source", "before-it-is-added"])
+def test_the_preview_says_a_filter_isnt_valid_when_there_is_no_release_file_to_try_it_on(be, added):
+    """Save follows the preview's `bad` (the test above), and the preview of a Source with no release
+    files answered before it looked at the filter: Save was on for any text."""
+    if added:
+        source(be)
+    assert be.previewAssetFilter(URL, BAD) == {"file": "", "note": "Not valid RE2 syntax: missing ): (", "bad": True}
+    for typed in (GOOD, ""):
+        assert be.previewAssetFilter(URL, typed) == {"file": "", "note": "No release files to try it on yet."}
+
+
+@pytest.mark.parametrize("releases", [(), (release("1.0", APPIMAGE),)], ids=["no-release-files", "release-files"])
+def test_source_settings_dont_save_a_filter_that_isnt_valid(be, monkeypatch, releases):
+    source(be, *releases)
+    asked = []
+    monkeypatch.setattr(sync, "sync_app", lambda db, http, url: asked.append(url))
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    be.setSourceSettings(URL, {"assetFilter": BAD, "prereleases": True})
+    assert toasts == [("error", f"Not saved: {SAID}.")]
+    assert kept(be) == {} and not audit.page(be.db, kind="source")          # none of what Save sent is kept
+    assert not wait(lambda: asked, 0.2)
+    be.reload()
+    assert file_chosen(next_start(be)) == (APPIMAGE if releases else "")
+    be.setSourceSettings(URL, {"assetFilter": GOOD, "prereleases": True})    # and a valid one is saved as before
+    assert kept(be) == {"prereleases": True, "asset_filters": {this_platform(): GOOD}} and len(toasts) == 1
+    assert wait(lambda: asked == [URL])
+
+
+@pytest.mark.parametrize("releases", [(), (release("1.0", APPIMAGE),)], ids=["no-release-files", "release-files"])
+def test_add_source_adds_no_source_with_a_filter_that_isnt_valid(be, installs, monkeypatch, releases):
+    synced(be.db, *releases)                # what a Trust's list, or the dialog's preview, has of it before it is a Source
+    asked = []
+    monkeypatch.setattr(sync, "sync_app", lambda db, http, url: asked.append(url))
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    be.addSourceWith(URL, True, {"assetFilter": BAD})
+    assert toasts == [("error", f"Not added: {SAID}.")]
+    assert kept(be) is None and not audit.page(be.db, kind="source")
+    assert not wait(lambda: asked or installs, 0.2)
+    assert URL not in next_start(be)
+    be.addSourceWith(URL, False, {"assetFilter": GOOD})                      # and with a valid one it is added as before
+    assert kept(be) == {"asset_filters": {this_platform(): GOOD}} and len(toasts) == 1
+    assert wait(lambda: asked == [URL])
+
+
+def test_an_import_adds_a_source_without_its_filter_that_isnt_valid_and_says_so(be, monkeypatch, tmp_path, caplog):
+    """The whole way of a file from someone else: Import…, the sync that finds the Source's release
+    files, the reload after it, and the next start."""
+    monkeypatch.setattr(sync, "sync_all", lambda db, http: synced(db, release("1.0", APPIMAGE)))
+    theirs = tmp_path / "theirs.json"
+    theirs.write_text(json.dumps({"format": "appkata-export", "version": 1, "sources": [
+        {"url": URL, "settings": {"prereleases": True, "asset_filters": {this_platform(): BAD}}}]}), encoding="utf-8")
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    be.importFrom(str(theirs))
+    assert wait(lambda: toasts and (be._app(URL) or {}).get("version") == "1.0"), "the import, or the reload after it, never ended"
+    assert toasts == [("error", "Imported 1 sources and 0 trusts; 1 problems (see the app log)")]
+    assert f"import: {URL}: the download filter ({this_platform()}) “(” isn't valid RE2 syntax (missing ): (); it's left out" in caplog.messages
+    assert kept(be) == {"prereleases": True}
+    assert file_chosen({a["url"]: a for a in be._apps}) == APPIMAGE and file_chosen(next_start(be)) == APPIMAGE
+
+
+@pytest.mark.parametrize("stored", [BAD, r"(\w+)-\1\.AppImage$", 5], ids=["unclosed", "back-reference", "a-number"])
+def test_a_filter_in_the_database_that_isnt_valid_leaves_its_one_app_with_no_file_and_stops_nothing(be, monkeypatch, stored):
+    """However it got there (the database edited by hand, a way to keep one that has no check yet):
+    the catalog is built, at the start too, the other apps have their files, and Source settings
+    open on it and save a valid one over it."""
+    other, its_file = "https://github.com/example/other", "other-2.0-x86_64.AppImage"
+    source(be, release("1.0", APPIMAGE))
+    be.db.x("INSERT INTO sources(url, settings, added_at) VALUES(?,?,?)", (other, "{}", now()))
+    be.db.x("INSERT OR REPLACE INTO apps(url, name, releases) VALUES(?,?,?)", (other, "Other", json.dumps([release("2.0", its_file)])))
+    be.db.x("UPDATE sources SET settings=? WHERE url=?", (json.dumps({"asset_filters": {this_platform(): stored}}), URL))
+    be.reload()
+    for apps in ({a["url"]: a for a in be._apps}, next_start(be)):
+        assert (file_chosen(apps), file_chosen(apps, other)) == ("", its_file)
+    assert be.sourceSettings(URL)["assetFilter"] == stored
+    asked = []
+    monkeypatch.setattr(sync, "sync_app", lambda db, http, url: asked.append(url))
+    be.setSourceSettings(URL, {"assetFilter": GOOD})
+    assert file_chosen({a["url"]: a for a in be._apps}) == APPIMAGE and wait(lambda: asked == [URL])
+
+
 # ---------------------------------------------------------------- a Source that is to be asked again later (R2.10; CR1, #277)
 def a_forge_that_says_come_back(status, headers, asked):
     """Http's opener for hosts whose every answer is this failing status with these headers."""

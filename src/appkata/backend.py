@@ -1356,8 +1356,13 @@ class Backend(QObject):
         except ValueError as e:
             self.toast.emit("error", str(e))
             return
+        given = dict(_plain(settings) or {})
+        why = _filter_fault(given)
+        if why:
+            self.toast.emit("error", f"Not added: {why}.")
+            return
         self.db.x("INSERT OR IGNORE INTO sources(url, input_url, releases_page, settings, added_at) VALUES(?,?,?,?,?)",
-                  (repo.url, text, int(repo.releases_page), json.dumps(_clean_source_settings(dict(_plain(settings) or {}))), now()))
+                  (repo.url, text, int(repo.releases_page), json.dumps(_clean_source_settings(given)), now()))
         self._audit("you", "source", "added", repo.path or repo.url, repo.url, {"from": text} if text != repo.url else None)
         def work():
             sync.sync_app(self.db, self.http, repo.url)
@@ -1423,9 +1428,14 @@ class Backend(QObject):
 
     @Slot(str, str, result="QVariant")
     def previewAssetFilter(self, url: str, rx: str):
-        """Which file the asset filter picks from the latest release (R2.6.4)."""
-        from appkata_core.assets import FilterError, choose, name_filter
+        """Which file the download filter picks from the latest release (R2.6.4), or that it isn't
+        valid RE2 syntax, as what runs it takes it: said first, since Save follows it (R2.6.7) and a
+        Source with no release files yet has nothing else to say of a filter (CR1 #479)."""
+        from appkata_core.assets import choose, filter_fault
         from appkata_core.platform import OS, arch, linux_family
+        why = filter_fault(rx or "")
+        if why:
+            return {"file": "", "note": f"Not valid RE2 syntax: {why}", "bad": True}
         assets = self._source_assets(url)
         if not assets:
             return {"file": "", "note": "No release files to try it on yet."}
@@ -1435,10 +1445,6 @@ class Backend(QObject):
                                      assets, OS, arch(), linux_family())
             return {"file": ch.asset.name if ch.asset else "", "note": "" if ch.asset else ch.reason, "kind": ch.kind,
                     "recommended": rec["assetFilter"], "by": rec_by.get("assetFilter", "")}
-        try:                              # RE2 syntax, as what runs it takes it (R2.6.4)
-            name_filter(rx or "")
-        except FilterError as e:
-            return {"file": "", "note": f"Not valid RE2 syntax: {e}", "bad": True}
         ch = choose(assets, OS, arch(), linux_family(), rx or "")
         return {"file": ch.asset.name if ch.asset else "", "note": "" if ch.asset else ch.reason, "kind": ch.kind}
 
@@ -1447,8 +1453,13 @@ class Backend(QObject):
         src = self.db.one("SELECT settings FROM sources WHERE url=?", (url,))
         if not src:
             return
+        given = dict(_plain(settings))
+        why = _filter_fault(given)
+        if why:
+            self.toast.emit("error", f"Not saved: {why}.")
+            return
         cur = json.loads(src["settings"] or "{}")
-        new = _clean_source_settings({**cur, **dict(_plain(settings))})
+        new = _clean_source_settings({**cur, **given})
         self.db.x("UPDATE sources SET settings=? WHERE url=?", (json.dumps(new), url))
         a = self._app(url)
         changed = {k: new.get(k) for k in set(cur) | set(new) if cur.get(k) != new.get(k)}
@@ -2936,8 +2947,18 @@ def _same_digest(theirs: str, mine: str) -> bool:
     return bool(re.fullmatch(r"[0-9a-f]{64}", theirs)) and theirs == mine
 
 
+def _filter_fault(given: dict) -> str:
+    """Why Source settings as a dialog gives them aren't kept, or "": their download filter isn't
+    valid RE2 syntax (R2.6.4). The dialog's Save is off for such a filter (R2.6.7), but it follows a
+    preview made a moment after the last key; what is kept is checked here, whatever was sent. Kept,
+    one stopped every reload and every later start (CR1 #479)."""
+    from appkata_core.assets import filter_fault
+    why = filter_fault(given.get("assetFilter") or "")
+    return f"the download filter isn't valid RE2 syntax ({why})" if why else ""
+
+
 def _clean_source_settings(st: dict, track_default: bool = False) -> dict:
-    """Source settings as stored (R2.6): the asset filter is kept per platform; Track
+    """Source settings as stored (R2.6): the download filter is kept per platform; Track
     only only when it differs from what applies anyway."""
     from appkata_core.platform import OS, arch
     out = {k: v for k, v in st.items() if k not in ("assetFilter", "trackOnly")}

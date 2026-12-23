@@ -104,7 +104,8 @@ A filter is [RE2 syntax](https://github.com/google/re2/wiki/Syntax), and every f
 yours and one a Trust recommends (R10.3.1) alike: the time it takes grows only with the length of
 a file's name, whatever the filter is. A filter RE2 doesn't take isn't valid: one with a
 back-reference or a lookaround, which RE2 leaves out to keep that promise, and one too large for
-the 1 MiB of memory a filter may use.
+the 1 MiB of memory a filter may use. A filter that isn't valid is never kept: the dialog doesn't
+save one (R2.6.7), and an import leaves it out (R11.2).
 
 R2.6.5. **Forge type override**, used when detection (R2.4.2) gets it wrong.
 

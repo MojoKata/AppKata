@@ -46,6 +46,8 @@ def name_filter(pattern: str) -> Callable[[str], bool]:
     # imported here, where it is used: the core's modules load on the standard library alone, which
     # the scripts run on a system's own python3 count on (scripts/sandbox/, scripts/channels_e2e.py)
     import re2
+    if not isinstance(pattern, str):    # a stored value of another type, as a file from outside can give one
+        raise FilterError("not text")
     options = re2.Options()
     options.case_sensitive = False
     options.log_errors = False          # RE2 writes each pattern it refuses to stderr otherwise
@@ -59,6 +61,25 @@ def name_filter(pattern: str) -> Callable[[str], bool]:
         raise FilterError("a character that isn't valid Unicode") from None
     # the name as bytes: a name with half a surrogate pair is still a name to choose among
     return lambda name: rx.search(name.encode("utf-8", "replace")) is not None
+
+
+def filter_fault(pattern: str) -> str:
+    """Why a Download filter isn't valid, in RE2's words, or "": what everything that keeps a filter
+    asks first (Source settings, Add source, an import, a Trust's file), so none is kept that can't
+    run. RE2 quotes the part it stopped at, which can be the whole pattern: the answer is a line of
+    200 characters at most, since it goes into a toast, a parse warning and the App log."""
+    try:
+        name_filter(pattern)
+    except FilterError as e:
+        return shown(str(e), 200)
+    return ""
+
+
+def shown(text: str, most: int = 80) -> str:
+    """A filter, or what RE2 says of one, as a message shows it: cut after `most` characters, and
+    with nothing in it that would start a new line or can't be printed."""
+    text = "".join(c if c.isprintable() else "?" for c in text[:most + 1])
+    return text if len(text) <= most else text[:most] + "…"
 
 
 @dataclass
@@ -153,10 +174,17 @@ def choose(assets: list[Asset], os_name: str, arch: str, family: str = "", overr
            invert: bool = False, prefer: str = "") -> Choice:
     """prefer: "portable", "system" or a kind ("deb"), used when the release has such a file."""
     if override:
-        matches = name_filter(override)
+        # A filter that isn't valid chooses no file, for this one app, and raises nothing: nothing
+        # that keeps a filter keeps such a one, but this runs for every app each time the catalog is
+        # built, at the start too, and one that got into the database all the same stopped every
+        # reload and every later start (CR1 #479).
+        try:
+            matches = name_filter(override)
+        except FilterError:
+            return Choice(None, "", "the download filter isn't valid RE2 syntax")
         assets = [a for a in assets if matches(a.name) != invert]
         if not assets:
-            return Choice(None, "", "the asset filter matches nothing")
+            return Choice(None, "", "the download filter matches nothing")
     order = preference(os_name, family)
     if override:     # the user picked the file: any format this OS can install will do
         order = order + [k for k in preference(os_name, "debian") + preference(os_name, "fedora") if k not in order]
