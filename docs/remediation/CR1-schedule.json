@@ -1159,6 +1159,20 @@
    ]
   },
   {
+   "id": "U53",
+   "name": "The elevated step's process: nothing of the user's environment shapes it",
+   "findings": [
+    835
+   ],
+   "files": [
+    "src/appkata_core/windows.py",
+    "tests/test_windows.py",
+    "docs/requirements/R15-windows.md",
+    "tests/skips/tier1.txt",
+    "tests/skips/windows.txt"
+   ]
+  },
+  {
    "id": "U23",
    "name": "Explore, Nostr and the git version check",
    "findings": [
@@ -1820,7 +1834,8 @@
     611,
     612,
     613,
-    727
+    727,
+    836
    ],
    "files": [
     ".github/workflows/ci.yml",
@@ -1837,7 +1852,8 @@
     "tests/test_mutate.py",
     "tests/test_parts.py",
     "tests/test_pinned_inputs.py",
-    "tests/test_workflows.py"
+    "tests/test_workflows.py",
+    "tests/skips/windows.txt"
    ]
   },
   {
@@ -13165,6 +13181,30 @@
    "size": "small",
    "proof": "tests/test_channels.py: the verdict test runs on the Windows VM (test-windows-vm.sh --tests), and APPKATA_NO_PACKAGEKIT is unset after it.",
    "note": "Filed from the one read of #815's Windows round, under the owner's stopping rule."
+  },
+  {
+   "finding": 835,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "tests/test_windows.py",
+    "docs/requirements/R15-windows.md"
+   ],
+   "size": "large",
+   "proof": "The Windows VM: the three .NET profiler variables in HKCU\\Environment naming a stand-in DLL that writes a marker; an elevated step leaves no marker.",
+   "note": "The owner's walk thru of 2026-12-23, item 1 (A): a unit of its own; first prove it on the VM, then design an elevated step the user's environment can't shape."
+  },
+  {
+   "finding": 836,
+   "readiness": "ready",
+   "files": [
+    ".github/workflows/ci.yml",
+    "docs/github-workflows.md",
+    "tests/skips/windows.txt"
+   ],
+   "size": "medium",
+   "proof": "CI: the new job runs the unit tests on a Windows runner and fails on a skip the Windows list doesn't name.",
+   "note": "The owner's walk thru of 2026-12-23, item 8 (A)."
   }
  ],
  "shared_files": [
