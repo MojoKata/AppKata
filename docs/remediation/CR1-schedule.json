@@ -465,7 +465,8 @@
     784,
     800,
     799,
-    801
+    801,
+    807
    ],
    "files": [
     "docs/requirements/R15-windows.md",
@@ -1371,7 +1372,8 @@
     445,
     474,
     509,
-    624
+    624,
+    808
    ],
    "files": [
     "docs/requirements/R10-trust-and-the-appkata-md-file.md",
@@ -12719,6 +12721,32 @@
    "size": "small",
    "proof": "tests/test_core.py: Android_File_Transfer-4.5-x86_64.AppImage is a download on Linux; android, haiku and the BSD names count only as words of their own.",
    "note": "Filed from #781's pr-review pass 1 (P1-3, latent), under the owner's stopping rule."
+  },
+  {
+   "finding": 807,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "tests/test_windows.py"
+   ],
+   "related": [
+    800,
+    768
+   ],
+   "size": "small",
+   "proof": "tests/test_windows.py: a stand-in folder above that is a link is refused by the script; the Windows VM run.",
+   "note": "Filed by U10's relay batch 5 (#780): what is left of #800; fixed in U10's review round."
+  },
+  {
+   "finding": 808,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_backend.py: a sync and a scan that raise after a Source and a Trust are added; the error is reported and the list refreshed.",
+   "note": "Filed by U10's relay batch 5 (#780)."
   }
  ],
  "shared_files": [
