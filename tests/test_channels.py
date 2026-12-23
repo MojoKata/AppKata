@@ -1140,7 +1140,7 @@ def test_the_forge_is_asked_each_question_once_and_ten_at_most_about_one_build(d
     assert "ten at most for one build, each asked once" in " ".join(reqdocs.item("R16.1.5").split())
 
 
-THE_COMMIT = A_PULL_REQUESTS
+THE_COMMIT, CODELOADS = A_PULL_REQUESTS, "https://codeload.github.com/victim/app"
 # a fork's commit, or a pull request's, written so that git and a forge still read it as that
 # commit and it isn't hex digits to a reader: what GitHub is asked about each
 A_COMMIT_BY_ANOTHER_SPELLING = {
@@ -1159,6 +1159,12 @@ A_COMMIT_BY_ANOTHER_SPELLING = {
     "git, `<commit>~0` as a branch written whole": (_its("git", branch=f"refs/heads/{THE_COMMIT}~0"), []),
     "git, a file inside the commit": (_its("git", tag=THE_COMMIT + ":README.md"), []),
     "git, the commits between two names": (_its("git", tag="v2..main"), []),
+    # P2-1b: the same from GitHub's host for archives, which is github.com to this reader since round 1; at the
+    # merge base such an address was another project's, a warning
+    "GitHub's host for archives, `tar.gz/<commit>~0`, as the finding has it": (_its("archive", f"{CODELOADS}/tar.gz/{THE_COMMIT}~0"), []),
+    "GitHub's host for archives, `zip/<commit>^0`": (_its("archive", f"{CODELOADS}/zip/{THE_COMMIT}^0"), []),
+    "GitHub's host for archives, `legacy.tar.gz/<commit>%7E0`": (_its("archive", f"{CODELOADS}/legacy.tar.gz/{THE_COMMIT}%7E0"), []),
+    "GitHub's host for archives, the commit's digits in percent escapes": (_its("archive", f"{CODELOADS}/tar.gz/%38%36{THE_COMMIT[2:]}"), _held(THE_COMMIT, *EVERY_NAME)),
 }
 
 
@@ -1173,7 +1179,12 @@ def test_a_commit_written_as_a_git_revision_or_in_percent_escapes_is_no_name_of_
     past: every commit in the tests was written as its hex digits, as pass 1 ran it. The class is
     "a name judged by its letters", which asking the forge ends (decision 12); what is held here
     is that a name git lets no branch or tag have is never the project's, and nobody is asked,
-    and that an address is read with its escapes decoded, as the forge reads it."""
+    and that an address is read with its escapes decoded, as the forge reads it.
+
+    P2-1b: from GitHub's host for archives too, `codeload.github.com/<project>/tar.gz/<commit>~0`,
+    and that one round 1 made: it read the host as github.com, where the merge base took any
+    address there for another project and warned. How it slipped past: round 1's cases for that
+    host were the fork's address, the project's tag and a commit in its hex digits."""
     import reqdocs
     app_id, asked = "org.evil.App", []
     manifest, asks = A_COMMIT_BY_ANOTHER_SPELLING.get(case) or {
