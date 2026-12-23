@@ -1589,7 +1589,8 @@
     512,
     630,
     492,
-    627
+    627,
+    828
    ],
    "files": [
     "docs/requirements/R3-app-metadata.md",
@@ -13068,6 +13069,19 @@
    "size": "small",
    "proof": "its issue's test; the Windows VM run for U22's.",
    "note": "Filed from #815's pr-review pass 1 (latent), under the owner's stopping rule."
+  },
+  {
+   "finding": 828,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "src/appkata/qml/Toast.qml",
+    "src/appkata/qml/AppDetail.qml",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "a test that the note's runtime name is on screen; the tour's screens.",
+   "note": "Filed from the one read of #815's last round, under the owner's stopping rule."
   }
  ],
  "shared_files": [
