@@ -188,6 +188,16 @@ from it, and didn't install the app". The one remote that stays is the one flatp
 bundle's own app under. A bundle that names a repository the user already has adds nothing, and
 installs.
 
+An update can't fail so: where the bundle's app was installed before, flatpak has updated it by the
+time the remote is there to see, and nothing takes that back. The remote alone is taken out again.
+The app stays as flatpak updated it, with what flatpak installed for it from that remote, which
+nothing updates from then on, and the update is recorded like any other. The install's notice says
+so after "installed": "This Flatpak bundle set up a remote of its own on this computer, <remote>
+(<address>). AppKata took the remote out again. The update is kept: the app was installed before,
+and flatpak had updated it by then", and names what flatpak installed from that remote. Where the
+remote couldn't be taken out, or flatpak couldn't list the remotes afterwards, the notice says that
+in its place, and the update is kept and recorded all the same.
+
 R4.3.3. **System packages** (`.deb`, `.rpm`, `.msi`, `.exe` installers, `.msix`).
 These need elevation (R1.3). Installers run silently when the installer type is recognized:
 

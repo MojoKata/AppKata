@@ -1748,7 +1748,10 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
         elif kind in ("exe", "msi"):
             raise InstallError("installers run only on Windows")
         elif kind == "flatpak":
-            rec["flatpak"] = _install_bundle(file)
+            rec["flatpak"], said = _install_bundle(file)
+            if said:                    # an update flatpak had made before AppKata could refuse the bundle (R4.3.2)
+                rec["note"] = said
+                log.warning("%s: %s", app["name"], said)
         elif kind in ("deb", "rpm"):
             # Through the package manager's command line, dry run first (R16.3.5), and never
             # PackageKit: the command that runs as root installs its own copy of this file, and
@@ -1803,9 +1806,10 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             _drop(file)                         # complete but bad (checksum, install): don't resume it
 
 
-def _install_bundle(file: str) -> str:
+def _install_bundle(file: str) -> tuple[str, str]:
     """Install a Flatpak bundle for the user and give its app's ID (R4.3.2), with no remote left
-    behind that the bundle brought (R16.1.2).
+    behind that the bundle brought (R16.1.2). With the ID, what the install has to say besides:
+    "" but for an update that is kept, below.
 
     A bundle can name a repository for its runtime (`flatpak build-bundle --runtime-repo=<URL>`),
     and `flatpak install` sets that up as a remote of the user's before it installs anything: told
@@ -1822,7 +1826,19 @@ def _install_bundle(file: str) -> str:
     the app is known it is the app's own origin. The install then fails, and says which remote it
     was. A bundle that names a repository the user already has adds nothing, and installs as
     before. How it slipped past: every test of a bundle stood in for `flatpak install` alone, and
-    none asked what else the command leaves behind."""
+    none asked what else the command leaves behind.
+
+    An update is the one install that can't fail so (pr-review of #815, P1-3). The bundle of an app
+    that is installed updates it, and by the time the remotes are read again the app is at the new
+    version, which nothing here takes back: the app stayed, the error said "didn't install the
+    app", and no record was stored, so AppKata went on showing the version before and offering
+    the update, which flatpak then refused as installed already. What the app runs on by then
+    may be from the remote the bundle brought: taken out, it left the app with nothing to run on,
+    or flatpak refused ("it is needed for") and the error said the app was not installed. So at
+    an update the remote alone is taken out. The app stays as flatpak updated it, with what
+    flatpak installed for it, the install is recorded as the update it was, and what happened is
+    said with it. How it slipped past: the update's case in the test asked that the app was still
+    there, and not what version AppKata held it at or what the error said of it."""
     before, had = flatpak.remote_facts(), flatpak.listed()
     if before is None or had is None:
         raise InstallError("flatpak couldn't list your remotes and apps, so AppKata can't tell what a bundle would add to "
@@ -1843,12 +1859,17 @@ def _install_bundle(file: str) -> str:
     if after is not None and not added:
         if failed:
             raise failed
-        return app_id
+        return app_id, ""
     # The bundle's app goes too, where this install brought it: nothing is recorded for it, and
     # what it runs on may be from the remote that is taken out. An app that was there already
-    # (an update) stays, at whichever version flatpak left it.
-    if app_id and app_id not in had:
+    # and that flatpak says it updated stays, and so does the update.
+    updated = bool(app_id) and app_id in had
+    kept = "The update is kept: the app was installed before, and flatpak had updated it by then"
+    if app_id and not updated:
         flatpak.run(["uninstall", "--user", "--noninteractive", "-y", app_id])
+    if after is None and updated:
+        return app_id, ("flatpak couldn't list your remotes after it installed the bundle, so AppKata can't tell what "
+                        f"the bundle added to them. `flatpak remotes --user` lists them. {kept}")
     if after is None:
         raise InstallError("flatpak couldn't list your remotes after it installed the bundle, so AppKata can't tell what "
                            "the bundle added to them, and didn't keep the app. `flatpak remotes --user` lists them")
@@ -1859,13 +1880,21 @@ def _install_bundle(file: str) -> str:
         return [ref.strip() for ref, _, origin in rows if ref.strip() and origin.strip() in added]
 
     refs = theirs()
-    if refs:
+    if refs and not updated:            # at an update they are what the updated app runs on
         flatpak.run(["uninstall", "--user", "--noninteractive", "-y", *refs])
     for name in added:
         flatpak.run(["remote-delete", "--user", "--force", name])
     now_there = flatpak.remote_facts()
-    left = [name for name in added if now_there is None or name in now_there] + theirs()
+    still = [name for name in added if now_there is None or name in now_there]
     what = ", ".join(f"{shown(name)} ({shown(url, 200) or 'no address'})" for name, url in added.items())
+    if updated and still:
+        return app_id, (f"This Flatpak bundle set up a remote of its own on this computer, {what}, and AppKata couldn't "
+                        f"take it out again: {', '.join(shown(one) for one in still)} is still there. {kept}")
+    if updated:
+        with_it = f", with what it installed for the app from that remote, which nothing updates now: {shown(', '.join(refs), 300)}"
+        return app_id, (f"This Flatpak bundle set up a remote of its own on this computer, {what}. AppKata took the remote "
+                        f"out again. {kept}{with_it if refs else ''}")
+    left = still + theirs()
     if left:
         raise InstallError(f"This Flatpak bundle set up a remote of its own on this computer, {what}, and AppKata couldn't "
                            f"take all of it out again: {', '.join(shown(one) for one in left)} is still there. "

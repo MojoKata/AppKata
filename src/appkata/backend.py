@@ -1236,8 +1236,11 @@ class Backend(QObject):
                 if a.get("self"):
                     self._toast.emit("info", f"AppKata {target} installed. Restart AppKata to use it.")
                 else:
+                    # with what the install has to say besides: an update through a Flatpak bundle that set up
+                    # a remote, which is kept and recorded while the remote is taken out (R4.3.2)
                     self._toast.emit("info", f"{a['name']} {target} installed" + (" and pinned." if version else ".")
-                                     + self._command_note(self._command_refused(url), refused))
+                                     + self._command_note(self._command_refused(url), refused)
+                                     + (f" {rec['note']}." if rec.get("note") else ""))
             except PackageNeedsConfirmation as e:          # a .deb/.rpm that changes other packages (R16.3.5)
                 self._planConfirm.emit({"url": url, "name": a["name"], "action": "install-release", "lines": list(e.lines)})
             except PackageRefused as e:

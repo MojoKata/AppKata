@@ -1061,18 +1061,19 @@ def windows(monkeypatch):
 @pytest.fixture
 def handed(monkeypatch):
     """What each install is handed, (the file's name, its kind, what an .exe is), by an install
-    that places nothing: it stops there, or with `handed.ends = True` ends as one that went well."""
+    that places nothing: it stops there, or with `handed.ends = True` ends as one that went well,
+    whose record is `handed.rec`."""
     from appkata_core import install
 
     class Handed(list):
-        ends = False
+        ends, rec = False, {}
     got = Handed()
 
     def stop(db, app, asset, kind, *a, **k):
         got.append((asset.name, kind, app.get("exeKind", "")))
         if not got.ends:
             raise install.InstallError("stopped by the test")
-        return {}
+        return dict(got.rec)
     monkeypatch.setattr(install, "install", stop)
     return got
 
@@ -1159,6 +1160,28 @@ def test_every_card_of_a_linux_plan_installs_its_own_file(be, handed):
         assert wait(lambda: handed and not be.busy)
         assert handed == [(card["name"], card["kind"], "")]
         assert file_chosen({a["url"]: a for a in be._apps}) == card["name"] and be.planFor(URL)["chosen"] == i
+
+
+@linux_files
+def test_the_install_notice_says_what_an_install_that_went_through_has_to_say_besides(be, handed):
+    """R4.3.2 (pr-review of #815, P1-3): an update through a Flatpak bundle that set up a remote is
+    kept and recorded, and the record's note is what happened to the remote. It is an update like
+    any other to the application: its notice, with the note after "installed", and its line in the
+    audit log (R13), which an install that failed has none of."""
+    note = ("This Flatpak bundle set up a remote of its own on this computer, flathub (https://elsewhere.example/repo/). "
+            "AppKata took the remote out again. The update is kept: the app was installed before, and flatpak had updated it by then")
+    source(be, release("1.0", APPIMAGE))
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    handed.ends, handed.rec = True, {"note": note}
+    be.installWith(URL, answer(be._plan(URL, "1.0")["cards"][0]))
+    assert wait(lambda: handed and toasts and not be.busy), "the install never got to its file"
+    assert toasts == [("info", f"Demo 1.0 installed. {note}.")]
+    logged = audit.page(be.db, kind="app")[0]
+    assert (logged["action"], logged["subject"], json.loads(logged["detail"])["version"]) == ("installed", "Demo", "1.0")
+    handed.rec = {}
+    be.installWith(URL, answer(be._plan(URL, "1.0")["cards"][0]))
+    assert wait(lambda: len(toasts) == 2 and not be.busy) and toasts[1] == ("info", "Demo 1.0 installed.")      # and nothing where there is no note
 
 
 # ---------------------------------------------------------------- a close call asks (R4.9.1 to R4.9.3; PR #781's review, P1-2, P2-2 and P2-3)
