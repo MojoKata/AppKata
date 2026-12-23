@@ -309,3 +309,240 @@ heading and R4.2's step 1.
 
 Checked at `91354fa`: the transcript ran on Fable 5.2 throughout; the guard names only files already added or being added to U11's (`docs/requirements/R11-settings.md` joins them, on U06's branch); the touched test files and the four document checks pass in batch 1's venv (207). Pushed; CI runs tier 1.
 New 1 is filed as #788 (Med) and joins batch 3: it is the same picking of a release's file as #301–#303 and #333, so take it with them, through one function for the plan, the catalog and the install. New 2 is filed as #789 and goes to U28, beside #321. Doubts 1–5 stand as written: the import keeps the Source and drops the filter; the reasons' new words; the preview's earlier check; the sentences in R11.2 and R2.6.4; all go under Needs your eye. Doubt 3's mutation survivor line is settled when the unit's review asks for it. Doubt 6 (Add source closes on a refused Source) is not filed: the toast says it, as for every refusal there.
+
+## Batch 3
+
+Five findings, each fixed in its own commit: #301 `0776833`, #302 `96df591`, #303 `d8cf030`,
+#333 `449310b`, #788 `be430b8`. Nothing uncommitted was found in the worktree at the start.
+
+**Files touched** (8): `src/appkata_core/assets.py`, `src/appkata_core/install.py`,
+`src/appkata_core/catalog.py` (see **guard**), `src/appkata/backend.py`, R4, `tests/test_core.py`,
+`tests/test_install_review.py`, `tests/test_backend.py`.
+
+**Counts**: fixed 5, no defect 0, remedy changed 0, set aside 0, still left 0, new 2.
+
+Each "before" below is the earlier commit's tree exported with `git archive`, the touched test
+files as the fix's commit has them put over it, and those files run there whole.
+
+### #301: fixed, `0776833`
+
+`win` and `mac` name a platform only as a word of the file's name: no letter before and none
+after, and a capital after a small letter starts a word too (`ToolWin64`, `macOS`). The words are
+win, windows and winx (`winx64`); mac, macos and macosx. `darwin`, `osx`, `linux` and the
+extensions are read as they were. On Windows, `tool_darwin_amd64.zip` beside
+`tool_windows_amd64.zip` now gives the Windows file, and `emacs-29.4-x86_64.tar.gz` is a download.
+
+How it slipped past: every test of a choice gave one platform's files, or files that say their
+platform by extension; none chose for Windows from a release with a macOS file beside it.
+
+Tests (`tests/test_core.py`), on the tree at `9e77f42`: 25 failed, 81 passed.
+
+| Test | On the code before |
+|---|---|
+| `test_each_platform_gets_its_own_file_of_a_release_that_has_all_three` (7 releases, both orders) | the finding's two and a third chose the darwin zip on Windows; the camel-case and extension rows pass on both |
+| `test_a_platforms_word_inside_another_word_names_no_platform` (17 names: the class) | all 17: darwin was Windows too; twin, wine, rewind were Windows; emacs, machine, macro, stomach were macOS |
+| `test_a_file_with_mac_inside_a_word_of_its_name_is_still_chosen` (3) | no download |
+| `test_a_platforms_word_names_it_wherever_it_is_a_word_of_the_file_name` (19 words) | `darwin` and `Darwin` named Windows too; the other 17 pass on both: what the fix must keep |
+
+### #302: fixed, `96df591`
+
+Another CPU's name is a word where no letter or digit is beside it, so `_` ends one as `-` and `.`
+do. `mips` takes its longer names (mipsel, mipsle, mips64, mips64el, mips64le, mips64r6el). Two
+more of the same kind, in the same two patterns, fixed in the commit and said there: `ppc64el`,
+Debian's spelling of ppc64le, was no other CPU in any form (`codium_1.126_ppc64el.deb`, in the demo
+catalog); and iOS was `\bios\b`, so `tool_ios.zip` was offered to Windows.
+
+How it slipped past: no test named a file for another CPU but arm64 and one win32 after a hyphen.
+
+Tests (`tests/test_core.py`), on the tree at `0776833`: 51 failed, 136 passed.
+
+| Test | On the code before |
+|---|---|
+| `test_a_file_named_for_another_cpu_is_passed_over_whatever_separates_its_name` (22 names × `_`, `-`, `.`: the class) | 36 failed: all 22 after `_`, and ppc64el and the six longer mips names after `-` and `.` too |
+| `test_the_findings_own_names_are_no_download_for_an_x86_64_computer` (13) | each was chosen |
+| `test_the_other_cpus_are_the_ones_r4_2_lists` | R4.2 had no such sentence |
+| `test_a_cpus_name_inside_another_word_passes_no_file_over` | `tool_ios.zip` was chosen on Windows |
+
+### #303: fixed, `d8cf030`
+
+A side file is told by what it is: by its extension, as before; by debug, debuginfo, debugsource,
+dbgsym, symbols, src, source or sources as a word of the name after its first, between `-`, `_`
+or `.`; or as an archive named for nothing else (`source.zip`, `source-code.zip`,
+`symbols-1.2.tar.gz`). `checksums?` and `^sha\d+sums?` are gone. R4.2 states the rule. All 2087
+file names of the demo catalog's releases are told apart as they were (a scratch run of the old
+pattern against the new).
+
+How it slipped past: the tests of side files gave side files; none gave an app whose own name
+holds one of the words.
+
+Tests (`tests/test_core.py`), on the tree at `96df591`: 13 failed, 207 passed.
+
+| Test | On the code before |
+|---|---|
+| `test_an_app_whose_own_name_holds_a_side_files_word_gets_its_download` (11 words: the class) | 10 failed, every word but `src` |
+| `test_the_findings_own_apps_get_their_downloads_and_real_side_files_stay_passed_over` | sourcegit had no download |
+| `test_an_archive_named_for_nothing_but_the_source_or_the_symbols_is_a_side_file` (12) | `src.zip` was chosen before the installer on Windows; the other 11 pass on both |
+| `test_r4_2_says_which_files_are_side_files` | R4.2 had no such sentence |
+| `test_a_side_file_is_never_the_download_by_a_word_of_its_name_after_the_first` (8 words) | passes on both: what the fix must keep |
+
+### #333: fixed, `449310b`
+
+- **The choice**: with a filter, a native package of another family is one this computer can
+  install only where both of that family's tools are on it (`assets.tools_missing`: dpkg-deb and
+  apt-get; rpm and dnf). Without them: "no download for Linux x86_64".
+- **The install**: asks the same before the download, and raises an `InstallError` that names what
+  is missing. The name read checks the exit code and the name, and stops with the tool's last line
+  before the package manager is asked for anything, so no record is kept with no package.
+
+How it slipped past: the one test of a filter that picks another family's package asked that it be
+chosen, and the tests that install a package (#327) do it where its tools are.
+
+Tests, on the tree at `d8cf030`: 21 failed, 844 passed (`tests/test_core.py` and
+`tests/test_install_review.py`, 4 min 45 s).
+
+| Test | File | On the code before |
+|---|---|---|
+| `test_a_filter_chooses_another_familys_package_only_where_its_tools_are` (4) | `tests/test_core.py` | failed at its `tools` fixture: `assets` asked nothing of the computer |
+| `test_a_native_package_needs_its_reader_and_its_package_manager` | `tests/test_core.py` | the same |
+| `test_a_package_this_computer_has_no_tools_for_is_refused_before_it_is_downloaded` (6) | `tests/test_install_review.py` | nothing refused it: the download was asked for (the test's stand-in for it fetches nothing, and the install went on to read the file) |
+| `test_a_package_whose_name_cant_be_read_is_never_handed_to_the_package_manager` (8) | `tests/test_install_review.py` | no `InstallError`: the package manager was run and a record kept |
+| `test_choose_native_and_filters`, `test_r4_2s_first_step_is_the_filters_the_choice_takes_in_their_order` (changed: they take the `tools` fixture) | `tests/test_core.py` | failed at the fixture only; what they assert held before |
+
+The two tests of `tests/test_install_review.py` got their ids after that run; nothing else in them
+changed.
+
+### #788: fixed, `be430b8`
+
+One list for the catalog, the plan and the install. `assets.offered` is the one place a filter
+narrows a release's files and widens the formats; `choose` and `candidates` both start there.
+`catalog.offered_with` is that list with the Source's filter, and the one place a Trust's filter
+that leaves nothing is ignored; `choose_with` (the catalog, the install) and the new
+`candidates_with` (the plan) read it. `Backend._plan` asks `candidates_with`.
+
+How it slipped past: no test of a plan set a filter, and the plan's reader had no way to take one.
+
+Tests, on the tree at `449310b`: 55 failed, 333 passed (`tests/test_core.py` and
+`tests/test_backend.py`).
+
+| Test | File | On the code before |
+|---|---|---|
+| `test_the_install_plan_shows_what_the_download_filter_leaves_and_the_install_takes_that_file` (the catalog, `_plan`, `planFor`, the install) | `tests/test_backend.py` | the plan had the AppImage and the `.tar.gz`, the AppImage first |
+| `test_a_download_filter_that_matches_nothing_gives_the_plan_no_file_as_it_gives_the_catalog_and_the_install` | `tests/test_backend.py` | the plan had both files and no error |
+| `test_the_install_plans_files_and_the_installs_file_come_from_one_list` (13 filters × 4 platforms: the class) | `tests/test_core.py` | no `catalog.candidates_with` |
+| `test_the_plans_cards_with_a_filter_of_yours_and_with_one_a_trust_recommends` | `tests/test_core.py` | the same |
+
+**The runs**, all in batch 1's environment (`scratchpad/u11-batch-1/venv`, left in place as the
+coordinator said), nothing installed anywhere. At `be430b8`: `tests/test_core.py`,
+`tests/test_backend.py`, `tests/test_install_review.py` and `tests/test_audit_log_explore.py`
+whole, 1041 passed (5 min 4 s). The four document checks and `tests/test_docs_facts.py` on the project's `.venv`:
+33 passed. The guard passes (exit 0). This batch's scratch folder, `scratchpad/u11-batch-3`, is
+removed.
+
+### new
+
+- **Go's names for another CPU are no other CPU's**: `386`, a bare `arm`, and `armv6`
+  (`src/appkata_core/assets.py:22`, `OTHER_ARCH`, and R4.2's list). Case, run:
+  `tool_1.0_linux_386.tar.gz`, `tool_1.0_linux_arm.tar.gz` and `tool_linux_armv6.tar.gz` are each
+  chosen for an x86_64 Linux computer when the release has no amd64 file; with one, that one wins
+  by its score. It is #302's fault for names R4.2 doesn't list, so the fix adds to R4.2's list.
+- **Of a release's two `.exe` files, the installer's card installs the portable file**:
+  `src/appkata/backend.py:1120` and `src/appkata_core/catalog.py:279` prefer by the card's kind
+  alone, and both cards' kind is `exe`. Case: `tool-1.0-portable.exe`, `tool-1.0-setup.exe` and
+  `tool-1.0-x64.msi` on Windows. The plan has a card for each of the three (run);
+  `choose(..., prefer="exe")` gives `tool-1.0-portable.exe` (run), so picking the setup card
+  downloads the portable file, and the install runs it as the installer the card's `exeKind` says
+  (read, not run). #788's kind of fault by another route: the test of the class holds a card's
+  kind to the first card of that kind, which is what the code does.
+
+### needs your eye
+
+`0776833` (#301) changes which file is chosen, and no requirement's text:
+
+- On Windows, a release's Windows file where its macOS file was taken; on Linux and Windows, a
+  file with `mac` inside a word of its name (`emacs`, `machine`, `macro`), which was passed over.
+- A name that runs `win` or `mac` into another word in small letters (`toolwin.zip`,
+  `appmac.zip`) no longer says its platform: it can't be told from `darwin` or `stomach`.
+
+`96df591` (#302) changes what R4.2 says:
+
+- **R4.2**, step 3: "A file named for another architecture is passed over, unless its name also
+  gives this computer's: `aarch64`, `arm64` or `armv8` anywhere in the name; `i386` to `i686`, a
+  32-bit `x86` or `win32`, `armhf`, `armv7`, `armel`, `ppc64le` or `ppc64el`, `s390x`, `riscv64`,
+  `loong64`, and `mips` with its longer names (`mips64el`), each as a word of the name, with no
+  letter or digit beside it (`foo_1.0_i386.deb`)." New in it: `ppc64el`, the longer mips names,
+  and where each name is looked for.
+
+`d8cf030` (#303) adds a paragraph to R4.2, after its three steps:
+
+- "A release's side files are never the download, with a filter or without one: a checksum, a
+  signature or a list, by its extension (`.sha256`, `.asc`, `.sig`, `.txt`, `.json`, `.yml`,
+  `.zsync`, `.blockmap`, `.pdb` and the like), and debug symbols or the source code, by a word of
+  the file's name after its first, between `-`, `_` or `.`: `debug`, `debuginfo`, `debugsource`,
+  `dbgsym`, `symbols`, `src`, `source` or `sources` (`name-debug.AppImage`, `name-1.0-src.zip`),
+  or by an archive named for nothing else (`source.zip`, `symbols-1.2.tar.gz`). An app whose own
+  name holds such a word (`sourcegit`, `Debugtron`, `symbols-viewer`) is chosen like any other."
+
+`449310b` (#333) changes what the user sees, small interface, and no requirement's text (doubt 5):
+
+- A filter that picks another family's package where its tools aren't: "No download for Linux
+  x86_64", in the catalog and in the filter's preview.
+- Two errors of an install, as toasts: "a .rpm package can't be installed on this computer: it has
+  no rpm and no dnf; nothing was installed", before the download; and "rpm couldn't read the
+  package's name from demo-1.0-1.noarch.rpm: error: not a package; nothing was installed" (the
+  tool's last line, cut at 200 characters).
+
+`be430b8` (#788) changes what the install dialog shows, and no requirement's text (R4.9 sends to
+R4.2, whose first step is the filter): with a download filter, yours or a Trust's, a card only
+for the files the filter leaves, the first of them preselected; and "no download for Linux
+x86_64 in 1.0" where it leaves none.
+
+### needs a run
+
+- CI on the push: tier 1 (the whole suite) and both builds.
+- `scripts/test-windows-vm.sh --tests --e2e`: `tests/test_core.py` and `tests/test_windows.py` on
+  Windows, where the choice for Windows is the one that runs, and `scripts/windows_e2e.py`, which
+  chooses its files with `choose`.
+- `scripts/test-channels.sh`: `scripts/channels_e2e.py` installs a release's `.deb` through
+  `install.install`, so the name read's new check runs on the real `dpkg-deb`.
+- The dialog on screen, which no test here drives: Install on a Source whose download filter
+  leaves one of a release's two kinds of file.
+
+### guard
+
+- `src/appkata_core/catalog.py` (a shared file): add it to U11's files. `choose_with` is there, and
+  #788 names it.
+
+### doubts
+
+1. **#301's words are wider than the remedy's pattern in two ways**: a capital after a small
+   letter starts a word (`ToolWin64`, `ToolMac`: names that said their platform before and would
+   not under the remedy's `(?<![a-z])`), and `winx` (`mysql-9.0-winx64.zip`).
+2. **R4.2 never says that a file named for another platform is passed over**, or which words name
+   one. The gap is older than this batch and #301's record lists no requirement, so no sentence
+   was written.
+3. **#302 rewrote R4.2's sentence**, which its record doesn't list (R4 is in the unit's files):
+   ppc64el had to be said, and the sentence now says where each name is looked for.
+4. **#303's third rule is mine, not the remedy's**: an archive named for nothing but the source or
+   the symbols. Without it `source.zip`, which `^source` passed over, would be chosen before the
+   installer on Windows. And the extensions can't decide anything: a file with one of them has no
+   installable extension, so it was never a candidate. They stay as the remedy says, and R4.2's
+   "by its extension" is true of what happens.
+5. **#333 has no requirement sentence.** The rule is in the code alone: with a filter, a package
+   of another family only where its two tools are. R2.6.4 doesn't say that a filter widens the
+   formats at all, and `.rpm` is unsupported (R1.1, #114), so a sentence would describe what the
+   requirements leave out. If one is wanted, R2.6.4: "A filter chooses among the files this
+   computer can install: it brings in no package of another family unless that family's tools are
+   installed."
+6. **On a Debian-family computer that has both `rpm` and `dnf`**, the filter `\.rpm$` still
+   chooses the `.rpm`, and dnf installs it: the remedy's "plus those whose tool exists".
+7. **#333 asks for the package manager too** (`apt-get`, `dnf`), where the remedy names the name
+   read: without it the dry run ends in the same `FileNotFoundError`.
+8. **`assets.choose` now looks at the computer** (`shutil.which`) when a filter is set on Linux.
+   A test that chooses a `.deb` or `.rpm` by a filter must say which tools there are, as
+   `tests/test_core.py`'s `tools` fixture does. A search of `tests/` and `scripts/` found no other.
+9. **The Add source dialog's first preview** (`src/appkata/backend.py:1333`) chooses with no
+   filter, so for an address a Trust lists with a recommended filter it can name another file than
+   the catalog will. Read, not run; the filter field's own preview does apply the Trust's.
+10. **`tests/test_install_review.py` takes 4 min 40 s whole** on this machine.
+11. **The mutation baseline** of `assets.py`, `catalog.py` and `install.py` is older than these
+    changes, as batch 1's doubt 11.
