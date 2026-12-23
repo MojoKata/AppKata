@@ -223,6 +223,24 @@ def test_long_paths():
 on_windows = pytest.mark.skipif(os.name != "nt", reason="needs Windows")
 
 
+def _the_users_own(folder) -> str:
+    """On Windows: make a folder of the test's this session's user's own, and hand back the user's SID. pytest makes its folders
+    as Python makes one for its user alone, with a grant to OWNER RIGHTS and none that names the user, and a session with
+    administrator rights, as the test VM's is, makes them Administrators'. Such a folder gives the user nothing without those
+    rights (R15.4.3; read 3 of #815, R3-3), so no Everyone folder is made in it; as the user's own it is the user's to make
+    folders in, by that grant (read 5 of #815, L1).
+    The grant is set again once the folder has its new owner: Windows turns a grant to OWNER RIGHTS into one that is only for
+    what is made in the folder when the owner changes, so that a new owner is given nothing by it (the first run on Windows
+    with this helper: the owner was the user, and the folder gave the user nothing)."""
+    me = w.read_acl(str(folder))[1]
+    for asked in (["/setowner", f"*{me}"], ["/grant:r", f"*{w.OWNER_RIGHTS}:(OI)(CI)F"]):
+        done = w.run_hidden(["icacls", str(folder), *asked])
+        assert done.returncode == 0, (asked, done.stdout + done.stderr)
+    acl = w.read_acl(str(folder))[0]
+    assert acl["owner"] == me and w.makes_folders(acl, w.user_sids(acl, me)), acl
+    return me
+
+
 ALL_USERS_PROGRAMS = getattr(w, "all_users_programs", None)
 # how the script with administrator rights reads where the all-users Start menu is: the computer's own registration of it, its two
 # names filled in from the registry and from Windows' system folder (test_the_all_users_start_menu_is_where_windows_says_it_is)
@@ -336,6 +354,7 @@ def test_portable_zip_for_everyone(winenv, server, tmp_path, monkeypatch):
     from appkata_core import install
     monkeypatch.setattr(w, "all_users_programs", ALL_USERS_PROGRAMS)
     root, base = server
+    _the_users_own(tmp_path)                                    # where the user could make a folder without administrator rights
     p = install.Portable(folder_everyone=str(tmp_path / "Programs"), scope="everyone", app_menu=True, command_dir="")
     n = _tool_zip(root, "2.0")
     a = Asset(n, f"{base}/{n}")
@@ -2066,6 +2085,7 @@ def test_the_all_users_shortcut_is_made_by_the_step_with_administrator_rights_fr
     everyone, plain = str(tmp_path / "Everyone"), str(tmp_path / "plain" / "tool")
     try:
         assert str(tmp_path) not in menu and not any(os.path.exists(x) for x in (lnk, other, third))
+        _the_users_own(tmp_path)
         w.make_everyone_folder(everyone, w.user_sids(*w.read_acl(str(tmp_path))))       # a folder for everyone's apps, as its own script makes one (R15.4.3),
         app = os.path.join(everyone, "demo-tool")               # and an app's folder in it, with its program
         os.mkdir(app)
@@ -3603,9 +3623,11 @@ def test_the_everyone_folder_is_made_by_a_script_with_administrator_rights_that_
     monkeypatch.setattr(w, "shell_execute", SHELL_EXECUTE)       # Windows itself, from here
     monkeypatch.setattr(w, "powershell", POWERSHELL)
     monkeypatch.setattr(w, "secure_folder", SECURE_FOLDER)
-    mine, me = w.read_acl(str(tmp_path))
-    who = w.user_sids(mine, me)                                 # the user's SIDs, as secure_folder() has them told
-    assert w.makes_folders(mine, who) and me in who
+    me = _the_users_own(tmp_path)
+    mine, _ = w.read_acl(str(tmp_path))
+    who = w.user_sids(mine, me)                                 # the user's SIDs, as secure_folder() has them told: none of them gives
+    held = w.admin_only_sids(mine, me)                          # something only with administrator rights, which this session may have
+    assert w.makes_folders(mine, who) and me in who and not any(w.admin_only(sid) for sid in who) and set(who) | set(held) == {me, *mine["groups"]}
     # The groups that only take rights away from this session, from its own token: none of them is among the groups .NET tells of,
     # and Windows' own list of the session's groups has both (whoami, whose SIDs are the same in any language). With them the
     # folder is still this session's to make folders in, and Windows itself says so of it (read 3 of #815, R3-4 and R3-5)
@@ -3617,7 +3639,7 @@ def test_the_everyone_folder_is_made_by_a_script_with_administrator_rights_that_
     # on it here: "Extra items in the left set: 'S-1-5-21-...-513'"
     none = me.rsplit("-", 1)[0] + "-513"
     assert set(only) <= listed and set(mine["groups"]) - {none} <= listed and listed
-    assert w.makes_folders(mine, who, only) and w.lets_make_folders(str(tmp_path)) is True
+    assert w.makes_folders(mine, who, only) and w.makes_folders(mine, who, sorted({*only, *held})) and w.lets_make_folders(str(tmp_path)) is True
     with pytest.raises(OSError):
         w.lets_make_folders(str(tmp_path / "not there"))           # no folder to ask Windows of: no answer, and never a yes
     # (in _grants' own order, which is sorted: written in another, this list failed the first run on Windows that got this far)
@@ -3677,23 +3699,31 @@ def test_the_everyone_folder_is_made_by_a_script_with_administrator_rights_that_
     # a folder that doesn't give the user "create folders" (#815's review, P1-1), as Windows' own and an installer's are: Administrators'
     # and SYSTEM's to change, Users' to read. This session has administrator rights, so the script could make a folder in it, and by
     # its own question it doesn't: told the SIDs of a user who has answered no prompt, it makes nothing there, directly or under a
-    # folder it would have to make first, and the folder is as it was. Told this session's own, which Administrators' grant names, it does.
+    # folder it would have to make first, and the folder is as it was. Told Administrators' among them, it does.
     closed = tmp_path / "closed"
     closed.mkdir()
     assert w.run_hidden(["icacls", str(closed), "/inheritance:r", "/grant:r", f"*{w.ADMINS}:(OI)(CI)F", f"*{w.SYSTEM}:(OI)(CI)F",
                          f"*{w.USERS}:(OI)(CI)RX"]).returncode == 0
     was, unprivileged = w.read_acl(str(closed))[0], sorted({me, w.USERS, w.AUTH_USERS})
     assert w.above_problem(was, me) == "" and not w.makes_folders(was, unprivileged)
-    # Windows' own answer for this session is the one its permissions give this session's SIDs: no for a user who has answered no
-    # prompt, yes with administrator rights. Asking made and changed nothing
-    assert w.lets_make_folders(str(closed)) is w.makes_folders(was, who, only) and os.listdir(closed) == [] and w.read_acl(str(closed))[0] == was
+    # Windows' own answer is for this session as it is: no for a user who has answered no prompt, yes with administrator rights,
+    # as the test VM's session has. The permissions' answer is for the user without them, whatever the session has: no. So the
+    # Everyone folder is refused there in either session (read 3 of #815, R3-3: with administrator rights it was made), in the
+    # words of every such refusal. Asking made and changed nothing
+    assert w.lets_make_folders(str(closed)) is (w.ADMINS in held) and not w.makes_folders(was, who, only)
+    assert not w.makes_folders(was, who, sorted({*only, *held})) and os.listdir(closed) == [] and w.read_acl(str(closed))[0] == was
+    with pytest.raises(PermissionError) as refused:
+        w.secure_folder(str(closed / "Programs"), root=True)
+    assert str(refused.value) == f"{closed / 'Programs'} isn't safe for apps for everyone: the folder {closed} above it {w.NOT_YOURS_TO_MAKE_IN}"
+    assert os.listdir(closed) == [] and w.read_acl(str(closed))[0] == was
     for path in (closed / "Programs", closed / "deeper" / "Programs"):
         with pytest.raises(OSError, match="couldn't make .*, the folder for everyone's apps, with administrator rights"):
             w.make_everyone_folder(str(path), unprivileged)
         assert os.listdir(closed) == [] and w.read_acl(str(closed))[0] == was
-    if w.makes_folders(was, who):                               # with administrator rights in this session, as the test VM's has
-        w.make_everyone_folder(str(closed / "Programs"), who)
-        assert w.acl_problem(w.read_acl(str(closed / "Programs"))[0], me, True) == "" and w.read_acl(str(closed))[0] == was
+    # the script goes by the SIDs it is told and by nothing of its own session: told Administrators' among the user's, which
+    # AppKata never tells it (user_sids), it makes the folder
+    w.make_everyone_folder(str(closed / "Programs"), sorted({*who, w.ADMINS}))
+    assert w.acl_problem(w.read_acl(str(closed / "Programs"))[0], me, True) == "" and w.read_acl(str(closed))[0] == was
     # and a denial of it to a group of the session's counts, administrator rights or none: with "create folders" denied to every
     # signed-in account, Windows itself says no, the permissions read the same, and nothing is made, by the script or with a prompt
     denied = tmp_path / "denied"
@@ -3712,6 +3742,7 @@ def test_the_everyone_folder_is_made_by_a_script_with_administrator_rights_that_
     assert GUESTS not in who and GUESTS not in only and GUESTS not in listed
     others = tmp_path / "denied to Guests"
     others.mkdir()
+    _the_users_own(others)
     assert w.run_hidden(["icacls", str(others), "/deny", f"*{GUESTS}:(AD)"]).returncode == 0
     theirs = w.read_acl(str(others))[0]
     assert any(r["type"] == "Deny" and r["sid"] == GUESTS and r["rights"] & w.APPEND_DATA for r in theirs["rules"])
@@ -4095,6 +4126,13 @@ def _private(owner: str) -> dict:
     return {"owner": owner, "protected": True, "rules": [rule(w.OWNER_RIGHTS, FULL), rule(w.SYSTEM, FULL), rule(w.ADMINS, FULL)]}
 
 
+LOCAL_ADMIN = "S-1-5-114"                   # "a local account and member of Administrators"
+BACKUP_OPERATORS, DOMAIN_ADMINS, DOMAIN_USERS = "S-1-5-32-551", "S-1-5-21-7-8-9-512", "S-1-5-21-7-8-9-513"
+# (read 3 of #815, R3-3) the groups of a session with administrator rights, as Windows tells them, and the SIDs AppKata then looks for: the user's without them
+ADMIN_GROUPS = [w.USERS, w.AUTH_USERS, w.ADMINS, LOCAL_ADMIN]
+ELEVATED = w.user_sids({"groups": ADMIN_GROUPS}, ME)
+
+
 @pytest.mark.parametrize("acl, who, given", [
     *[(acl, SIDS, False) for acl in CLOSED.values()],
     *[(acl, SIDS, True) for acl in OPEN.values()],
@@ -4106,9 +4144,12 @@ def _private(owner: str) -> dict:
     ({**_windows_own(), "rules": _windows_own()["rules"] + [rule(ME, w.APPEND_DATA, inh=0)]}, SIDS, True),
     ({**_windows_own(), "rules": _windows_own()["rules"] + [rule(ME, 0x2 | 0x10 | 0x100)]}, SIDS, False),      # files, and no folders
     ({"owner": ME, "protected": True, "rules": []}, SIDS, False),                                    # its owner, given nothing
-    # a session that has administrator rights is given what Administrators are: it could make the folder itself
-    (_windows_own(), sorted(SIDS + [w.ADMINS]), True),
-    (CLOSED["a folder that is TrustedInstaller's alone to change"], sorted(SIDS + [w.ADMINS]), False),
+    # a session that has administrator rights is given nothing by them (read 3 of #815, R3-3: Administrators was among its SIDs, so
+    # it passed Program Files): its SIDs are the user's without the groups of administrators, as user_sids() hands them
+    (_windows_own(), ELEVATED, False),
+    (CLOSED["a folder that is TrustedInstaller's alone to change"], ELEVATED, False),
+    (SYSTEM_DRIVE, ELEVATED, True),
+    (_private(w.ADMINS), ELEVATED, False),               # and an owner that is such a group is nobody the user is
     # a denial of it counts where it names the user or a group of the user's, and stands before the grant; one of another right, or
     # only for what is made in the folder, doesn't. One that names another account says nothing of the user (read 3 of #815, R3-4: it
     # refused whoever it named). Administrators is another account's group for a user who isn't in it, and a group that only takes
@@ -4136,6 +4177,7 @@ def _private(owner: str) -> dict:
 ], ids=[*CLOSED, *OPEN, "full control for another account", "Modify for a group that isn't the user's", "the same, for one that is",
         "full control for the user, only for what is made in it", "create folders for the user, this folder only", "create files for the user",
         "the user's own, with no grant", "Program Files, with administrator rights", "TrustedInstaller's alone, with administrator rights",
+        "the system drive's root, with administrator rights", "OWNER RIGHTS, the owner is Administrators, with administrator rights",
         "create folders denied to the user's group", "create folders denied to the user", "create folders denied to another account",
         "writing denied to Administrators", "everything denied to Administrators", "delete denied", "Modify denied only for what is made in it",
         "a grant before the denial", "a denial before the grant",
@@ -4157,6 +4199,99 @@ def test_which_folder_gives_the_user_create_folders(acl, who, given):
     # whose SIDs those are: the user's own and the groups Windows counts for the user, as read_acl() hands them, in one order
     assert w.user_sids({"groups": [w.USERS, w.AUTH_USERS]}, ME) == SIDS == sorted(SIDS) and w.user_sids({}, ME) == [ME]
     assert w.user_sids({"groups": [w.USERS, ME, w.USERS]}, ME) == sorted([ME, w.USERS]) and w.NOT_YOURS_TO_MAKE_IN == NOT_YOURS_TO_MAKE_IN
+    assert ELEVATED == SIDS and w.ADMINS not in who
+
+
+# ---------------------------------------------------------------- "without administrator rights" (R15.4.3; read 3 of #815, R3-3)
+# How it slipped past: P1-1's rule was "the user could make a folder there", asked of the session AppKata runs in, and its table
+# had the case as a pass: "Program Files, with administrator rights". An AppKata started with administrator rights (Run as
+# administrator, or on a computer with UAC turned off) has Administrators among its SIDs, so it made a folder for every
+# account inside one only administrators can make things in, by a setting any program of the user's can write. The class is a
+# rule about the user answered by the rights of the session, which can be more than the user's. So the rule names whose
+# rights count: the user's without the groups that give something only with administrator rights, in one place
+# (admin_only), and every session's SIDs are held to it here, the stand-in's sessions on the `folders` road and, on Windows,
+# the test VM's own, which has those rights.
+
+
+@pytest.mark.parametrize("sid, only_with_them", [
+    (w.ADMINS, True), (LOCAL_ADMIN, True), (w.SYSTEM, True), (w.TRUSTED_INSTALLER, True),
+    # the operators' groups of the computer, and a domain's administrators' groups, by the last number of the SID
+    *[(f"S-1-5-32-{n}", True) for n in (547, 548, 549, 550, 551, 556, 569)],
+    *[(f"S-1-5-21-7-8-9-{n}", True) for n in (498, 512, 516, 517, 518, 519, 520, 521)],
+    # and those that give a user what they give without them: the account itself (the built-in Administrator's too, whose rights are
+    # its group's), Users, Guests, Remote Desktop Users, every signed-in account, everyone, a domain's users, "a local account"
+    (ME, False), (OTHER, False), ("S-1-5-21-7-8-9-500", False), (w.USERS, False), ("S-1-5-32-546", False), ("S-1-5-32-555", False),
+    (w.AUTH_USERS, False), ("S-1-1-0", False), (DOMAIN_USERS, False), ("S-1-5-113", False), ("S-1-5-4", False), (w.CREATOR_OWNER, False),
+    (w.OWNER_RIGHTS, False), ("S-1-5-21-7-8-9-5120", False), ("S-1-5-21-7-8-512", False), ("S-1-5-32-5440", False), ("", False), (None, False),
+])
+def test_which_sids_give_something_only_with_administrator_rights(sid, only_with_them):
+    assert w.admin_only(sid) is only_with_them
+    # the SIDs a grant can name to give the user something have none of them, the account's own least of all (AppKata run as SYSTEM);
+    # each is among those a denial can name instead, as a group that only takes rights away from the user is
+    session = {"groups": [w.USERS, sid, w.AUTH_USERS] if sid else [w.USERS, w.AUTH_USERS]}
+    assert w.user_sids(session, ME) == sorted({ME, w.USERS, w.AUTH_USERS} | ({sid} if sid and not only_with_them else set()))
+    assert w.admin_only_sids(session, ME) == ([sid] if only_with_them else [])
+    if sid:
+        assert (sid in w.user_sids({"groups": [w.USERS]}, sid)) is (not only_with_them)
+        assert w.admin_only_sids({"groups": [w.USERS]}, sid) == ([sid] if only_with_them else [])
+    assert w.admin_only_sids({}, ME) == [] and w.admin_only_sids({"groups": [w.ADMINS, LOCAL_ADMIN, w.ADMINS]}, ME) == [LOCAL_ADMIN, w.ADMINS]
+
+
+@pytest.mark.parametrize("groups", [ADMIN_GROUPS, [w.USERS, w.AUTH_USERS, BACKUP_OPERATORS], [DOMAIN_USERS, w.USERS, w.AUTH_USERS, DOMAIN_ADMINS, w.ADMINS]],
+                         ids=["an administrator of the computer", "a backup operator", "a domain's administrator"])
+def test_an_appkata_with_administrator_rights_makes_the_everyone_folder_only_where_the_user_could_without_them(folders, tmp_path, groups):
+    """R3-3's case, through secure_folder(): the session has administrator rights, so Windows lets it make a folder anywhere an
+    administrator can. Inside a folder only administrators can make things in, the Everyone folder is refused all the same,
+    with no prompt and nothing made, in the words every such refusal has. Where the user is given "create folders" without
+    those rights it is made, and the script is told the user's SIDs without the administrators' groups, which it is told
+    among those that only take rights away: a denial that names one still counts."""
+    said = _r15_4_3()
+    assert ("And the folder has to give the user that right without administrator rights: AppKata reads its permissions too, and counts "
+            "for the user none of the groups that give something only with administrator rights (SYSTEM, and those Windows itself "
+            "keeps out of an administrator's session until a UAC prompt is answered: Administrators, the operators' groups and a "
+            "domain's administrators' groups). So an AppKata that runs with administrator rights, or on a computer with UAC turned off, makes "
+            "no `C:\\Programs` in a folder that only administrators can make things in. Both have to say yes.") in said
+    folders["groups"] = groups
+    mine = sorted({ME, *groups} - {w.ADMINS, LOCAL_ADMIN, BACKUP_OPERATORS, DOMAIN_ADMINS})
+    theirs = sorted({*groups} & {w.ADMINS, LOCAL_ADMIN, BACKUP_OPERATORS, DOMAIN_ADMINS})
+    held = theirs[0]                                            # one of the session's groups that give something only with those rights
+    closed = {
+        **CLOSED,
+        "a folder that is that group's to make folders in": {
+            "owner": w.ADMINS, "protected": True, "rules": [rule(w.ADMINS, FULL), rule(held, RX | w.APPEND_DATA), rule(w.USERS, RX)]},
+        "Administrators' own, by OWNER RIGHTS": _private(w.ADMINS),
+        "the system drive's root, with create folders denied to that group": {
+            **SYSTEM_DRIVE, "rules": [rule(held, w.APPEND_DATA, kind="Deny")] + SYSTEM_DRIVE["rules"]},
+    }
+    for n, (which, shape) in enumerate(closed.items()):
+        top = tmp_path / f"closed {n}"
+        top.mkdir()
+        folders["acl"][str(top)] = shape
+        del folders["windows"][:]
+        with pytest.raises(PermissionError) as refused:
+            w.secure_folder(str(top / "Programs"), root=True)
+        assert str(refused.value) == f"{top / 'Programs'} isn't safe for apps for everyone: the folder {top} above it {NOT_YOURS_TO_MAKE_IN}", which
+        assert (folders["elevated"], folders["started"], folders["given"], _tree(top)) == ([], [], [], {}), which
+        assert folders["windows"] == [(str(top), 0)], which
+    # Windows itself would have let this session: that is what the rule no longer goes by alone
+    assert _windows_lets(_windows_own(), ME, groups) is _windows_lets(_private(w.ADMINS), ME, groups) is (w.ADMINS in groups)
+    assert _windows_lets(closed["a folder that is that group's to make folders in"], ME, groups)
+    for n, (which, shape) in enumerate(OPEN.items()):
+        top = tmp_path / f"open {n}"
+        top.mkdir()
+        folders["acl"][str(top)] = shape
+        del folders["elevated"][:], folders["given"][:]
+        w.secure_folder(str(top / "Programs"), root=True)
+        v = _held(folders["elevated"][-1], folder=True)
+        assert {k: v[k] for k in v if k not in ("script", "text")} == {"folder": str(top / "Programs"), "who": ",".join(mine), "only": ",".join(theirs)}, which
+        assert len(folders["elevated"]) == 1 and folders["given"] == [str(top)] and folders["acl"][str(top / "Programs")] == _as_protected(True)
+    # and with a group that only takes rights away from the session beside them, both are told
+    folders["deny_only"] = [GUESTS, theirs[-1]]
+    top = tmp_path / "open again"
+    top.mkdir()
+    folders["acl"][str(top)] = SYSTEM_DRIVE
+    w.secure_folder(str(top / "Programs"), root=True)
+    assert _held(folders["elevated"][-1], folder=True)["only"] == ",".join(sorted({GUESTS, *theirs}))
 
 
 def _for_everyone_to_make_folders_in(folders: dict) -> list:
@@ -4176,11 +4311,11 @@ def test_an_everyone_folder_is_refused_with_no_prompt_where_the_user_couldnt_mak
     prompt is answered, stops the script too. With another folder chosen, the app installs there."""
     from appkata_core import install
     said = _r15_4_3()
-    assert ("`C:\\Programs` is made only where the user could make a folder too. Item 1 lets every account make folders in it, and it is a "
-            "setting: made inside a folder that only administrators can make things in (one under `C:\\Program Files`, say), it would open "
+    assert ("`C:\\Programs` is made only where the user could make a folder too, without administrator rights. Item 1 lets every account make "
+            "folders in it, and it is a setting: made inside a folder that only administrators can make things in (one under `C:\\Program Files`, say), it would open "
             "that folder to every account, by the user's own UAC prompt. So when `C:\\Programs` isn't there, the nearest folder above it "
             "that is there has to let the user make a folder in it, as the root of the system drive does as Windows sets it up.") in said
-    assert ("One that doesn't is refused, with no UAC prompt: the error names that folder and `C:\\Programs`, says that the folder \"doesn't "
+    assert ("A folder that fails either is refused, with no UAC prompt: the error names that folder and `C:\\Programs`, says that the folder \"doesn't "
             "let you make folders in it\", and says to choose another folder for everyone's apps in Settings (R11.1.4). No folder is named "
             "in this rule: Windows' own folders and an installer's are refused by what they grant.") in said
     assert ("so the script refuses only a folder that changed while the UAC prompt waited: one that did stops it, and nothing is made. "
@@ -4243,11 +4378,12 @@ def test_the_step_with_administrator_rights_makes_a_folder_for_everyone_only_whe
     nothing. A folder every account can make folders in comes to be only where the user is given
     "create folders" already, and a folder that is there is never asked: it is used as it is."""
     shape = {**CLOSED, **OPEN}[there]
-    folders["groups"] = [w.USERS, w.AUTH_USERS] + ([w.ADMINS] if session.endswith("administrator rights") else [])
+    folders["groups"] = [w.USERS, w.AUTH_USERS] + ([w.ADMINS, LOCAL_ADMIN] if session.endswith("administrator rights") else [])
     who = w.user_sids({"groups": folders["groups"]}, ME)
-    # whether the user could make a folder there, read here from the grants alone (no folder above denies anything)
-    could = any(r["type"] == "Allow" and r["sid"] in who and not r["prop"] & 2 and r["rights"] & 4 for r in shape["rules"])
-    assert could == (there in OPEN) or w.ADMINS in who
+    # whether the user could make a folder there without administrator rights, read here from the grants alone (no folder above
+    # denies anything): in a session that has them too (read 3 of #815, R3-3), whose SIDs are the user's without Administrators
+    could = any(r["type"] == "Allow" and r["sid"] in SIDS and not r["prop"] & 2 and r["rights"] & 4 for r in shape["rules"])
+    assert could == (there in OPEN) and who == SIDS
     top = tmp_path / "somewhere"
     top.mkdir()
     folders["acl"][str(top)] = shape
@@ -4343,7 +4479,8 @@ def test_windows_itself_is_asked_before_the_prompt_whether_the_user_could_make_a
     assert ("The script of item 1 runs with administrator rights, so Windows would let it: before the first folder it makes, it reads the "
             "permissions of the folder it holds open instead, in their order, for a grant of \"create folders\" to the user or to a "
             "group of the user's, with no denial of it to them before it. A grant or a denial to the folder's owner as such (OWNER RIGHTS) "
-            "is read as one that names whoever owns the folder. AppKata reads them the same way before the prompt, so the script "
+            "is read as one that names whoever owns the folder, so one whose owner is Administrators gives the user nothing by it. "
+            "AppKata reads them the same way before the prompt, so the script "
             "refuses only a folder that changed while the UAC prompt waited: one that did stops it, and nothing is made.") in said
     folders["deny_only"] = deny_only
     top = tmp_path / "somewhere"

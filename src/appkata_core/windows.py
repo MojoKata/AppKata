@@ -1240,9 +1240,10 @@ def drive_problem(path: str) -> str:
 # asks before the first folder it makes, of the folder it holds open then, whose permissions it
 # reads from that open folder with its owner (`Given`; an entry for OWNER RIGHTS names the
 # owner): one that became another's while the prompt waited is refused there. It is told whose
-# "create folders" to look for, the SIDs AppKata's own session has (`$who`, and in `$only` those
-# of the groups that only take rights away from the user; from Windows and never from a
-# setting), compares them with the SIDs the folder's entries name, and sets nothing by them.
+# "create folders" to look for, the SIDs AppKata's own session has without the groups of
+# administrators (`$who`; user_sids), and in `$only` those of the groups that only take rights
+# away from the user, those groups of administrators among them; from Windows and never from a
+# setting. It compares them with the SIDs the folder's entries name, and sets nothing by them.
 #
 # Before the prompt the question is Windows' own to answer (lets_make_folders; read 3 of #815,
 # R3-4 and R3-5). It was AppKata's reading of the permissions alone, in which a denial of
@@ -1382,7 +1383,7 @@ def everyone_folder_script(path: str, who: list[str], deny_only: list[str] | tup
     at that name it makes nothing. And it makes nothing where the folder it would make the first
     one in doesn't give "create folders" to `who`, the user's SIDs (user_sids), or denies it to
     one of them or of `deny_only`, the groups that only take rights away from the user
-    (deny_only_sids), before it gives it (makes_folders is its rule). Exits with 0 when the
+    (deny_only_sids, admin_only_sids), before it gives it (makes_folders is its rule). Exits with 0 when the
     folder was made."""
     values = {"FOLDER": _b64(os.path.abspath(path)), "WHO": _b64(",".join(who)), "ONLY": _b64(",".join(deny_only)), "SDDL": EVERYONE_SDDL,
               "ABOVE": ABOVE_SDDL, "FIXED": _FIXED, "OWNER_RIGHTS": OWNER_RIGHTS}
@@ -1497,17 +1498,54 @@ NOT_YOURS_TO_MAKE_IN = ("doesn't let you make folders in it, and AppKata makes t
 # a denial of "create folders": the right itself, or one of the two wider words Windows keeps for it (GENERIC_WRITE, GENERIC_ALL)
 _DENIES_FOLDERS = APPEND_DATA | 0x40000000 | 0x10000000
 
+# The SIDs that give a session something only when it has administrator rights (R15.4.3; read 3
+# of #815, R3-3; the owner's decision of 2026-12-23). The rule for the Everyone folder is that
+# the user could make a folder there without those rights, and the session AppKata runs in can
+# have them: started by "Run as administrator", or on a computer where UAC is turned off. With
+# Administrators among the user's SIDs, `C:\Program Files\<an app>\Programs` passed, and a
+# folder every account can make folders in was made where only administrators can make things,
+# by a setting any program of the user's can write. So these count for nobody, in a grant and as
+# a folder's owner: Administrators, "a local account and member of Administrators" (S-1-5-114),
+# SYSTEM and TrustedInstaller; the computer's operators' groups (Power Users 547, Account 548,
+# Server 549, Print 550 and Backup Operators 551, Network Configuration 556 and Cryptographic
+# Operators 569); and a domain's groups of administrators, by the last number of their SID
+# (Enterprise Read-only Domain Controllers 498, Domain Admins 512, Domain Controllers 516, Cert
+# Publishers 517, Schema Admins 518, Enterprise Admins 519, Group Policy Creator Owners 520,
+# Read-only Domain Controllers 521). Each is a group Windows itself keeps out of an
+# administrator's session until a UAC prompt is answered, where it only takes rights away: a
+# folder that names one of the operators' or a domain's groups alone would otherwise pass in a
+# session that has answered one, as Program Files did. An account is never one of them, the
+# built-in Administrator neither: what it may do comes from its groups.
+ADMIN_ONLY = frozenset({ADMINS, "S-1-5-114", SYSTEM, TRUSTED_INSTALLER,
+                        *(f"S-1-5-32-{n}" for n in (547, 548, 549, 550, 551, 556, 569))})
+_ADMIN_ONLY_OF_A_DOMAIN = re.compile(r"S-1-5-21-\d+-\d+-\d+-(498|512|516|517|518|519|520|521)")
+
+
+def admin_only(sid) -> bool:
+    """Whether a SID gives a session something only when it has administrator rights (ADMIN_ONLY has which, and why)."""
+    return bool(sid) and (sid in ADMIN_ONLY or bool(_ADMIN_ONLY_OF_A_DOMAIN.fullmatch(sid)))
+
 
 def user_sids(acl: dict, me: str) -> list[str]:
     """The SIDs a grant can name to give the user something: the user's own, and those of the
-    groups Windows counts for the user (`groups` of what read_acl() returns)."""
-    return sorted({me, *(acl.get("groups") or [])} - {""})
+    groups Windows counts for the user (`groups` of what read_acl() returns), without those
+    that give something only with administrator rights (admin_only), whatever the session has:
+    the rule is what the user could do without them."""
+    return sorted(sid for sid in {me, *(acl.get("groups") or [])} if sid and not admin_only(sid))
+
+
+def admin_only_sids(acl: dict, me: str) -> list[str]:
+    """The SIDs of the session that user_sids() leaves out. A denial that names one still counts
+    for the user, as it does where Windows has made of such a group one that only takes rights
+    away (deny_only_sids): the script is told them with those."""
+    return sorted(sid for sid in {me, *(acl.get("groups") or [])} if admin_only(sid))
 
 
 def makes_folders(acl: dict, who, deny_only=()) -> bool:
     """Whether a folder's permissions give "create folders" in it to the user whose SIDs `who`
-    are (R15.4.3; user_sids), with `deny_only` those of the groups that only take rights away
-    from the user (deny_only_sids). `acl` is what read_acl() returns. Its entries are read in
+    are (R15.4.3; user_sids, which has none that gives something only with administrator
+    rights), with `deny_only` those of the groups that only take rights away from the user
+    (deny_only_sids, and admin_only_sids). `acl` is what read_acl() returns. Its entries are read in
     their order, as Windows reads them, and the first that settles the right does. A grant gives
     it when it names one of `who` and is for the folder itself: one only for what is made in it
     later (inherit-only) says nothing of the folder. A denial of it takes it away when it names
@@ -1521,11 +1559,15 @@ def makes_folders(acl: dict, who, deny_only=()) -> bool:
     account). So a folder of the user's own that gives its owner the right and names the user
     nowhere was refused, though Windows lets the user make a folder there: a folder Python makes
     for its user alone is such a one (`os.mkdir` with mode 0o700). And a denial to OWNER RIGHTS
-    in a folder the user owns went unread. A folder whose owner isn't known gives nothing.
+    in a folder the user owns went unread. A folder whose owner isn't known gives nothing. And
+    one whose owner is a group of administrators gives nothing by such an entry, to anyone:
+    user_sids() has no such group.
 
     This is the rule of the script with administrator rights, which asks it of the folder it
-    holds open (`Given` in everyone_folder_script). Whether the user could make a folder is
-    Windows' to say (lets_make_folders), and AppKata asks both before the prompt."""
+    holds open (`Given` in everyone_folder_script). Whether the session could make a folder is
+    Windows' to say (lets_make_folders), and AppKata asks both before the prompt: both have to
+    say yes. Windows answers for the session as it is, with administrator rights where it has
+    them, and this for the user without them."""
     who = set(who)
     takes = who | set(deny_only)
     owner = acl.get("owner")
@@ -1653,10 +1695,16 @@ def make_refusal(path: str) -> tuple[str, list[str], list[str]]:
     installer made are refused by what they grant. Asked only of a folder that is to be made:
     one that is there, and as the script makes it, was made already.
 
-    Windows is asked first, and says whether the user could (lets_make_folders; read 3 of #815,
-    R3-4 and R3-5). Then the folder's permissions are read as the script will read them
+    Windows is asked first, and says whether this session could (lets_make_folders; read 3 of
+    #815, R3-4 and R3-5). Then the folder's permissions are read as the script will read them
     (makes_folders): where that reading refuses a folder Windows allows, the script would refuse
-    it after the prompt, so it is refused here, before one, in the same words."""
+    it after the prompt, so it is refused here, before one, in the same words.
+
+    That reading is of the user without administrator rights (read 3 of #815, R3-3): the SIDs
+    it looks for are the session's without the groups of administrators (user_sids), which are
+    told with the groups that only take rights away (admin_only_sids). So a session that has
+    administrator rights, which Windows lets make a folder in `C:\\Program Files`, is refused
+    there as a user who has answered no UAC prompt is."""
     for above in folders_above(path):
         if os.path.isdir(above):
             break
@@ -1670,7 +1718,7 @@ def make_refusal(path: str) -> tuple[str, list[str], list[str]]:
         deny_only = deny_only_sids()
     except OSError as e:
         return f"the folder {above} above it can't be checked ({e.strerror or e})", [], []
-    who = user_sids(acl, me)
+    who, deny_only = user_sids(acl, me), sorted({*deny_only, *admin_only_sids(acl, me)})
     return ("" if makes_folders(acl, who, deny_only) else refused), who, deny_only
 
 

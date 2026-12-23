@@ -85,16 +85,23 @@ everyone, by any account, find the folder as it should be and have no prompt for
      folder and `C:\Programs`. Such a folder may inherit its permissions, and other accounts may
      make things in it: the root of the system drive as Windows sets it up passes. A folder
      above that isn't there yet is made by the script of item 1.
-   - `C:\Programs` is made only where the user could make a folder too. Item 1 lets every
-     account make folders in it, and it is a setting: made inside a folder that only
-     administrators can make things in (one under `C:\Program Files`, say), it would open that
-     folder to every account, by the user's own UAC prompt. So when `C:\Programs` isn't there,
-     the nearest folder above it that is there has to let the user make a folder in it, as the
-     root of the system drive does as Windows sets it up. Windows itself is asked, before the
-     UAC prompt: AppKata opens that folder for the right to make a folder in it ("create
-     folders") and nothing else, in its own session, so every rule Windows applies counts. A
-     denial of it counts where it names the user or a group of the user's, and not where it
-     names another account. One that doesn't is refused, with no UAC prompt: the error names
+   - `C:\Programs` is made only where the user could make a folder too, without administrator
+     rights. Item 1 lets every account make folders in it, and it is a setting: made inside a
+     folder that only administrators can make things in (one under `C:\Program Files`, say), it
+     would open that folder to every account, by the user's own UAC prompt. So when
+     `C:\Programs` isn't there, the nearest folder above it that is there has to let the user
+     make a folder in it, as the root of the system drive does as Windows sets it up. Windows
+     itself is asked, before the UAC prompt: AppKata opens that folder for the right to make a
+     folder in it ("create folders") and nothing else, in its own session, so every rule
+     Windows applies counts. A denial of it counts where it names the user or a group of the
+     user's, and not where it names another account. And the folder has to give the user that
+     right without administrator rights: AppKata reads its permissions too, and counts for the
+     user none of the groups that give something only with administrator rights (SYSTEM, and
+     those Windows itself keeps out of an administrator's session until a UAC prompt is
+     answered: Administrators, the operators' groups and a domain's administrators' groups). So
+     an AppKata that runs with administrator rights, or on a computer with UAC turned off,
+     makes no `C:\Programs` in a folder that only administrators can make things in. Both have
+     to say yes. A folder that fails either is refused, with no UAC prompt: the error names
      that folder and `C:\Programs`, says that the folder "doesn't let you make folders in it",
      and says to choose another folder for everyone's apps in Settings (R11.1.4). No folder is
      named in this rule: Windows' own folders and an installer's are refused by what they
@@ -102,10 +109,11 @@ everyone, by any account, find the folder as it should be and have no prompt for
      before the first folder it makes, it reads the permissions of the folder it holds open
      instead, in their order, for a grant of "create folders" to the user or to a group of the
      user's, with no denial of it to them before it. A grant or a denial to the folder's owner
-     as such (OWNER RIGHTS) is read as one that names whoever owns the folder. AppKata reads
-     them the same way before the prompt, so the script refuses only a folder that changed
-     while the UAC prompt waited: one that did stops it, and nothing is made. A `C:\Programs`
-     that is there is not asked this, because nothing is made.
+     as such (OWNER RIGHTS) is read as one that names whoever owns the folder, so one whose
+     owner is Administrators gives the user nothing by it. AppKata reads them the same way
+     before the prompt, so the script refuses only a folder that changed while the UAC prompt
+     waited: one that did stops it, and nothing is made. A `C:\Programs` that is there is not
+     asked this, because nothing is made.
    - A first install makes the app's folder itself. An app folder that is already there, with
      no app AppKata installed in it, is refused and never adopted. When another account owns
      it, the error says so: that account may have installed an app of the same name for
