@@ -205,7 +205,8 @@ def test_choosing_a_file_with_a_filter_that_isnt_valid_chooses_none_and_raises_n
 EXAMPLES_IN_CODE = {"scripts/demo_data.py": [r"x86_64\.AppImage$"], "src/appkata/tour.py": [r"linux-x86-64\.AppImage$"],
                     "src/appkata/qml/SourceSettingsDialog.qml": [r"linux-x86_64\.AppImage$"],
                     "screenshots/src/render.js": [r"x86_64\.AppImage$"],
-                    "tests/test_core.py": [r"\.rpm$", r"x64\.msi$", r"x86_64\.AppImage$", r"setup.*\.exe$", "nomatch"],
+                    "tests/test_core.py": [r"\.rpm$", r"x64\.msi$", r"x86_64\.AppImage$", r"setup.*\.exe$", "nomatch", r"\.deb$",
+                                           r"\.tar\.gz$"],
                     "tests/test_version_reviews.py": [r"x86_64\.AppImage$"], "tests/test_qml_slots.py": ["amd64", "arm64"]}
 NAMES = ["LocalSend-1.17.0-linux-x86-64.AppImage", "LocalSend-1.17.0-linux-x86-64.deb", "LocalSend-1.17.0-windows-x86-64.exe",
          "LocalSend-1.17.0-linux-arm-64.AppImage", "Zettlr-3.5.1-x86_64.AppImage", "Zettlr-3.5.1-x86_64.appimage.zsync",
@@ -556,3 +557,27 @@ def test_recommended_source_settings_apply_unless_set():
     a = [Asset("Tool-1.0-x86_64.AppImage", "")]
     assert catalog.choose_with(eff, a, "linux", "x86_64", "").asset.name == "Tool-1.0-x86_64.AppImage"
     assert catalog.choose_with({**eff, "by": {"assetFilter": "you"}}, a, "linux", "x86_64", "").asset is None
+
+
+def test_r4_2s_first_step_is_the_filters_the_choice_takes_in_their_order():
+    """R4.2's order for choosing a file gave the Source's own filter alone (CR1.11-30). A Trust's
+    recommended filter, which the choice takes next, was in R10.3.1 only, and nothing gave its place
+    before the manifest and the matching of file names."""
+    import reqdocs
+    from appkata_core import catalog
+    order = " ".join(reqdocs.item("R4.2").split())
+    first = order[order.index(" 1. "):order.index(" 2. Otherwise")]
+    assert first.index("(R2.6.4)") < first.index("(R10.3.1)") and first.endswith("unless it matches no file here.")
+    rel = A("Tool-1.0-x86_64.AppImage", "Tool-1.0-x86_64.tar.gz", "Tool-1.0-x86_64.deb")
+
+    def chosen(yours, recommended):
+        ss = {"asset_filters": {"linux-x86_64": yours}} if yours else {}
+        rec, by = ({"assetFilter": recommended}, {"assetFilter": "foss-picks"}) if recommended else ({}, {})
+        got = catalog.choose_with(catalog.effective_source(ss, rec, by, "linux", "x86_64", False), rel, "linux", "x86_64", "")
+        return got.asset.name if got.asset else None
+
+    assert chosen(r"\.deb$", r"\.tar\.gz$") == "Tool-1.0-x86_64.deb"            # the Source's own filter, if set
+    assert chosen("", r"\.tar\.gz$") == "Tool-1.0-x86_64.tar.gz"                # if not, the one a Trust recommends
+    assert chosen("", r"\.rpm$") == "Tool-1.0-x86_64.AppImage"                  # unless it matches no file here:
+    assert chosen("", "") == "Tool-1.0-x86_64.AppImage"                         # then as with no filter at all
+    assert chosen(r"\.rpm$", r"\.tar\.gz$") is None                            # and a Trust's never stands in for yours

@@ -9,7 +9,8 @@ R4.1. AppKata manages only the apps it installed. Each install is recorded with:
 
 R4.2. **Choosing an asset.** For the current OS and architecture:
 
-1. The Source's asset filter (R2.6.4), if set.
+1. The Source's asset filter (R2.6.4), if set. If not, the filter a Trust recommends for the app
+   (R10.3.1), unless it matches no file here.
 2. Otherwise the manifest (R2.7).
 3. Otherwise the asset file names are matched to the platform's formats in order of
    preference, then to the architecture. A name with `x86_64`, `x86-64`, `amd64`, `x64`, `win64` or
