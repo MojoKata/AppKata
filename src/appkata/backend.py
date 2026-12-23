@@ -1637,6 +1637,23 @@ class Backend(QObject):
         return {"settings": {k: opts.get(k) for k in trustfile.SANDBOX_KEYS},
                 "summary": sandbox.describe(opts["sandbox"], back), "refused": refused}
 
+    def _installed_channel(self, url: str, a: dict, rec: dict) -> str:
+        """A review's Channel line for the installed copy (R10.3.4): where it was installed from.
+        "Flathub org.zettlr.Zettlr (verified)" for a Flatpak, by its remote, with Flathub's verified
+        flag as the link check keeps it; "Ubuntu package 3.5.1-1" for a package, by the repository
+        that checked it, where one did; "GitHub release" for a release's file. Every review said
+        "<forge> release", so one of a Flatpak or a package named a release it wasn't installed
+        from, with the channel's name as its File and no Commit (CR1.8-38)."""
+        from appkata_core import channels
+        if rec.get("channel") == "flatpak":
+            remote = rec.get("remote") or "flathub"
+            verified = channels.get_check(self.db, url, "flatpak", rec.get("flatpak", ""), remote).get("verified")
+            return f"{'Flathub' if remote == 'flathub' else remote} {rec.get('flatpak', '')}".strip() + (" (verified)" if verified else "")
+        if rec.get("channel") == "package":
+            return f"{rec.get('signer') or 'Package'}{' package' if rec.get('signer') else ''} {rec.get('pkgVersion', '')}".strip()
+        forge = {"github": "GitHub", "gitlab": "GitLab", "forgejo": "Forgejo", "gitea": "Gitea"}.get(a.get("forge", ""), "")
+        return f"{forge} release".strip()
+
     def _review_versions(self, url: str, a: dict, cur: dict) -> dict:
         """The review dialog's Version select (R8.4.1.1) and Details (R8.4.5.1): each choice
         with the review it loads, or the values a new review of it starts from."""
@@ -1676,13 +1693,17 @@ class Backend(QObject):
         details = []
         irow = self.db.one("SELECT * FROM installs WHERE url=?", (url,)) if inst else None
         if irow:
-            forge = {"github": "GitHub", "gitlab": "GitLab", "forgejo": "Forgejo", "gitea": "Gitea"}.get(a.get("forge", ""), "")
-            details = [["Date", now()[:10]], ["Platform", f"{OS} {arch()}"], ["Channel", f"{forge} release".strip()]]
-            if irow["asset"]:
-                details.append(["File", irow["asset"]])
-            sha = install.installed_sha256(json.loads(irow["record"] or "{}"), irow["version"])     # the file that was installed (CR1, #467)
-            if sha:
-                details.append(["SHA-256", sha])
+            rec = json.loads(irow["record"] or "{}")
+            details = [["Date", now()[:10]], ["Platform", f"{OS} {arch()}"], ["Channel", self._installed_channel(url, a, rec)]]
+            if rec.get("channel") == "flatpak":
+                if rec.get("commit"):
+                    details.append(["Commit", rec["commit"]])
+            elif rec.get("channel") != "package":           # a release's file: a channel's copy is no file of the release
+                if irow["asset"]:
+                    details.append(["File", irow["asset"]])
+                sha = install.installed_sha256(rec, irow["version"])     # the file that was installed (CR1, #467)
+                if sha:
+                    details.append(["SHA-256", sha])
         pref = self._prefs.get("includeDetails")
         return {"versionChoices": choices, "versionReviews": load, "defaultVersion": default, "installedVersion": inst,
                 "details": details, "includeDetails": bool(irow) if pref is None else bool(pref)}

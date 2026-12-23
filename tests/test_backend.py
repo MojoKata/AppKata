@@ -892,6 +892,68 @@ def test_a_flatpak_updated_outside_appkata_is_the_same_file_as_the_commit_a_revi
     assert be.detail(URL)["sameFileAs"] == ["Desk"]
 
 
+# ---------------------------------------------------------------- a review of a channel's copy (R8.4.5.1, R10.3.4; CR1.8-38)
+COMMIT = "c0" * 32
+
+
+def installed_from(be, kind, asset, record, version="1.0"):
+    """Demo, installed with the row install.install or install.install_channel writes for this kind."""
+    be.db.x("INSERT INTO installs(url, name, version, date, asset, kind, record, installed_at) VALUES(?,?,?,?,?,?,?,?)",
+            (URL, "Demo", version, "", asset, kind, json.dumps(record), now()))
+    be.reload()
+
+
+@pytest.mark.parametrize("kind, asset, record, flathub_says, lines", [
+    ("flatpak", "flathub org.example.Demo", {**FLATPAK, "remote": "flathub", "commit": COMMIT}, 1,
+     {"Channel": "Flathub org.example.Demo (verified)", "Commit": COMMIT}),
+    ("flatpak", "flathub org.example.Demo", {**FLATPAK, "remote": "flathub", "commit": COMMIT}, 0,
+     {"Channel": "Flathub org.example.Demo", "Commit": COMMIT}),
+    ("flatpak", "flathub org.example.Demo", {**FLATPAK, "remote": "flathub", "commit": COMMIT}, None,
+     {"Channel": "Flathub org.example.Demo", "Commit": COMMIT}),
+    ("flatpak", "vendor org.example.Demo", {**FLATPAK, "remote": "vendor", "commit": COMMIT}, 1,           # Flathub's flag isn't the vendor's
+     {"Channel": "vendor org.example.Demo", "Commit": COMMIT}),
+    ("flatpak", "flathub org.example.Demo", {**FLATPAK, "remote": "flathub", "commit": "", "adopted": True}, 1,
+     {"Channel": "Flathub org.example.Demo (verified)"}),
+    ("apt", "demo", {**PACKAGE, "verified": "signed", "signer": "Ubuntu", "repository": "Ubuntu"}, None, {"Channel": "Ubuntu package 1.0-1"}),
+    ("dnf", "demo", {**PACKAGE, "manager": "dnf", "pkgVersion": "1.0-2.fc41", "verified": "signed", "signer": "Fedora"}, None,
+     {"Channel": "Fedora package 1.0-2.fc41"}),
+    ("apt", "demo", {**PACKAGE, "verified": "unverified", "signer": "", "repository": ""}, None, {"Channel": "Package 1.0-1"}),
+    # the controls: a release's own file, and a release's Flatpak bundle, which is a file of the release too
+    ("appimage", APPIMAGE, {"sha256": {"1.0": DOWNLOADED}}, 1, {"Channel": "GitHub release", "File": APPIMAGE, "SHA-256": DOWNLOADED}),
+    ("flatpak", "demo-1.0-x86_64.flatpak", {"flatpak": "org.example.Demo", "sha256": {"1.0": DOWNLOADED}}, 1,
+     {"Channel": "GitHub release", "File": "demo-1.0-x86_64.flatpak", "SHA-256": DOWNLOADED}),
+], ids=["a verified Flatpak", "a community Flatpak", "a Flatpak never checked", "a Flatpak on another remote", "a Flatpak with no commit kept",
+        "a package of the distribution", "a Fedora package", "a package no repository checked", "a release's file", "a release's bundle"])
+def test_a_review_names_the_channel_its_copy_was_installed_from_and_a_flatpaks_commit(be, tmp_path, monkeypatch, kind, asset, record,
+                                                                                    flathub_says, lines):
+    # R8.4.5.1: the review's Details are written "from the install record (R4.1): Date, Platform,
+    # Channel, and File and SHA-256, or the Flatpak Commit", and R10.3.4 gives the Channel's forms:
+    # "GitHub release", "Flathub org.zettlr.Zettlr (verified)", "Debian package 3.5.1-1". Every review
+    # said "<forge> release", so a review of a Flatpak or a package named a release it wasn't
+    # installed from, gave the channel's own name ("flathub org.example.Demo", "demo") as its File,
+    # and had no Commit: the one line "Same file as … reviewed" compares for a Flatpak (R10.3.4).
+    # How it slipped past: the tests of the Details installed a release's file each time.
+    source(be, published("1.0"))
+    be.db.x("UPDATE apps SET forge='github' WHERE url=?", (URL,))            # as a sync of a GitHub project leaves it
+    if flathub_says is not None:
+        be.db.x("INSERT INTO channel_checks(url, kind, value, state, verified) VALUES(?,?,?,?,?)",
+                (URL, "flatpak", "org.example.Demo", "matches", flathub_says))
+    installed_from(be, kind, asset, record)
+    said = be.reviewData(URL)["details"]                           # the review dialog's Details: what Save publishes
+    assert [k for k, _ in said[:2]] == ["Date", "Platform"] and dict(said[2:]) == lines and len(said) == 2 + len(lines)
+    # and saved: the review's own file has those lines, and a reader's "Same file as" finds the commit
+    path = tmp_path / "AppKata.md"
+    path.write_text("# My Trust\n")
+    be._prefs["reviewPath"] = str(path)
+    monkeypatch.setattr(threading.Thread, "start", lambda t: t.run())
+    monkeypatch.setattr(sync, "sync_own", lambda *a, **k: None)
+    monkeypatch.setattr(sync, "own_trust", lambda *a, **k: None)
+    be.saveReview(URL, [], 4, None, "", False, False, "1.0", True)
+    written = [line[2:] for line in path.read_text().split("### Demo[1.0]::Details")[1].split("###")[0].splitlines() if line.startswith("- ")]
+    assert written[2:] == [f"{k}: {v}" for k, v in lines.items()], written
+    assert not any("release" in line for line in written) or "File" in lines
+
+
 # ---------------------------------------------------------------- AppKata's own folders and the sandbox (R17.3.1; CR1, #632)
 # The sandbox module reads no Settings and no install record: whoever asks it about a folder tells
 # it the app's install folder and AppKata's other folders (sandbox.Own). The backend told it the
