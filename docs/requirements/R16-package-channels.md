@@ -80,7 +80,10 @@ counts when the commit is given whole and the forge says it is on the project's 
 ref (`refs/pull/7/head`), a branch or tag whose name is all hex digits or has a `/` in it and
 isn't written under `heads/` or `tags/`, a commit given by its first digits, a commit on a forge
 AppKata can't ask. With no other source of the project the link is **Unchecked**, with no "Built
-by" line.
+by" line, and its detail is "a source the project didn't make": like an address that can't be
+placed, such a source isn't one that counts for nothing, and the ID alone doesn't make the link
+match. Where the forge couldn't be asked about a commit (an outage), nothing is said of the build
+yet, and what the ID said before stays until the forge answers (R16.1.5).
 
 The manifest is read as YAML or JSON, not searched as text. Only the sources of its last module
 are the app's: flatpak-builder builds that module last, on top of the others. What another module

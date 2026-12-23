@@ -177,6 +177,7 @@ _ALSO = {"www.github.com": "github.com", "codeload.github.com": "github.com"}
 _PORTS = {"http": 80, "https": 443, "git": 9418, "ssh": 22}
 SAME_ID = "same ID as the project's metainfo"
 NOT_PLACED = "a source it can't place"      # an Unchecked Flatpak's detail: the ID alone doesn't make this one match
+NOT_MADE = "a source the project didn't make"       # another: a source under the project's address that doesn't count, nor this one
 NO_COMMIT = "unknown"       # a check's commit_seen for a manifest read where the remote gave no commit
 BY_APPSTREAM = "AppStream"  # a package check's detail where the match is the AppStream URLs' and not the packaging metadata's
 
@@ -573,7 +574,15 @@ def check_flatpak(db: DB, http: Http, url: str, app_id: str, remote_commit: str 
     is a warning (`_judge`); the ID alone makes an Unchecked link match, and takes no warning away.
     The manifest was judged first and the ID only for a link still Unchecked, and every address
     counted as a project: gedit's verified Flatpak, built from its own tarball on
-    download.gnome.org, was shown as built elsewhere and came last."""
+    download.gnome.org, was shown as built elsewhere and came last.
+
+    The ID alone speaks for no build with a source under the project's address that doesn't count
+    (`NOT_MADE`), as the owner decided it (pr-review of #779, P2-2): a fork's commit the forge says
+    isn't the project's, a pull request's ref, a commit given by its first digits. Such a source
+    counted for nothing, as a download host's does, so an unverified Flatpak that kept the
+    project's ID and built from a fork's commit served under the project's own address read
+    "Matches the project". Where the forge couldn't be asked, nothing is kept of the build, and
+    what the ID said before stays until it can be."""
     c = get_check(db, url, "flatpak", app_id, remote)
     if not checkable("flatpak", remote):
         return c
@@ -609,9 +618,14 @@ def check_flatpak(db: DB, http: Http, url: str, app_id: str, remote_commit: str 
             # address what was never the project's: a pull request's commit to a git source
             # pinned to it, or to its ref, and a fork's commit as an archive (pr-review of #779,
             # P1-6 and C1-2). The forge is asked here, once for each build, as the manifest is.
+            not_made: list[int] = []         # the sources under the project's address that don't count
+
             def counts(i: int, rest: list[str]) -> bool:
                 named = _names(srcs[i], rest)
-                return named == "" or (named is not None and _commit_is_the_projects(db, http, url, named))
+                made = named == "" or (named is not None and _commit_is_the_projects(db, http, url, named))
+                if not made:
+                    not_made.append(i)
+                return made
 
             hit, others, doubt = _judge(url, [s["url"] for s in srcs], counts)
             others = [p for p in others if not p.startswith("https://github.com/flathub/")]
@@ -626,6 +640,8 @@ def check_flatpak(db: DB, http: Http, url: str, app_id: str, remote_commit: str 
                 c["built_from"] = c["tag"] or (srcs[hit].get("commit") or "")[:10]
             elif others:
                 c["state"], c["detail"] = MISMATCH, f"its build comes from {others[-1].split('://', 1)[1]}"
+            elif not_made:
+                c["detail"] = NOT_MADE
             elif doubt:
                 c["detail"] = NOT_PLACED
             c["commit_seen"] = remote_commit or seen or NO_COMMIT
@@ -633,8 +649,9 @@ def check_flatpak(db: DB, http: Http, url: str, app_id: str, remote_commit: str 
             pass                   # GitHub unreachable: keep what we knew (UNCHECKED at first), and ask at the next sync
     # The ID alone speaks for a build whose sources name no project anywhere. Not for one with a
     # source that can't be placed: its address counted for nothing, so a fork's Flatpak that kept
-    # the project's ID matched by spelling its host `github.com:443` (pr-review of #779, P1-1).
-    if own_id and c["state"] != MATCHES and (first or (c["state"] == UNCHECKED and c["detail"] != NOT_PLACED)):
+    # the project's ID matched by spelling its host `github.com:443` (pr-review of #779, P1-1). Nor
+    # for one with a source under the project's address that the project didn't make (P2-2).
+    if own_id and c["state"] != MATCHES and (first or (c["state"] == UNCHECKED and c["detail"] not in (NOT_PLACED, NOT_MADE))):
         c["state"], c["detail"] = MATCHES, SAME_ID
     return _save_check(db, c)
 

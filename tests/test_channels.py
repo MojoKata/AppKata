@@ -1004,7 +1004,8 @@ def test_a_source_of_the_apps_own_project_counts_by_what_it_names_to_build(db, c
     for sync in range(2):                                     # the second: the same build, and nothing is asked again
         asked.clear()
         c = channels.check_flatpak(db, _flathub(app_id, manifest, False, asked, VICTIMS_COMMITS), VICTIM, app_id, "c1")
-        assert (c["state"], c["detail"], c["built_from"]) == (state, "", built_from), sync
+        # one that doesn't count is "a source the project didn't make", which the ID doesn't speak for (P2-2)
+        assert (c["state"], c["detail"], c["built_from"]) == (state, NOT_MADE if state == "unchecked" else "", built_from), sync
         assert [u.split("?")[0] for u, _ in asked if u.startswith(COMPARE)] == ([asked[-1][0].split("?")[0]] if asks and sync == 0 else []), sync
     said = " ".join(reqdocs.item("R16.1.4").split())
     assert "counts by what it names to build" in said and "a pull request's ref (`refs/pull/7/head`)" in said
@@ -1042,22 +1043,67 @@ def test_whose_a_commit_is_is_asked_of_the_apps_own_forge_and_an_outage_leaves_i
     assert check(own, {compare: '{"status": "ahead"}'}, "c3", mine) == ("unchecked", "", "c3", [compare + "?per_page=1&page=2"])
 
 
-def test_a_commit_nobody_vouched_for_leaves_what_the_id_says(db):
-    """R16.1.4: a source that doesn't count leaves the link Unchecked, and an Unchecked Flatpak
-    under the ID the project's own metainfo names still matches by it, as the owner decided it
-    (CR1.6-7); it shows no "Built by" line. Another project named beside it is still the warning."""
-    app_id = "org.victim.App"
-    by_a_pull_request = {"type": "git", "url": VICTIM + ".git", "commit": A_PULL_REQUESTS}
+NOT_MADE = "a source the project didn't make"
+# a source under the project's own address that doesn't count, each as R16.1.4 lists it
+NOT_THE_PROJECTS = {
+    "a fork's commit, which GitHub says isn't the project's": {"type": "git", "url": VICTIM + ".git", "commit": A_PULL_REQUESTS},
+    "an archive of a fork's commit": {"type": "archive", "url": f"{VICTIM}/archive/{A_PULL_REQUESTS}.tar.gz"},
+    "a pull request's ref": {"type": "git", "url": VICTIM + ".git", "branch": "refs/pull/15416/head"},
+    "a commit given by its first digits": {"type": "git", "url": VICTIM + ".git", "commit": A_PULL_REQUESTS[:12]},
+    "an archive of a commit's first digits": {"type": "archive", "url": f"{VICTIM}/archive/{A_PULL_REQUESTS[:7]}.tar.gz"},
+}
 
-    def check(sources, metainfo_id, commit):
+
+@pytest.mark.parametrize("case", list(NOT_THE_PROJECTS))
+def test_the_id_alone_doesnt_match_a_build_from_a_source_the_project_didnt_make(db, case):
+    """R16.1.4 (pr-review of #779, P2-2, as the owner decided it): a source under the project's
+    address that doesn't count counted for nothing, like a download host's, so the ID alone still
+    spoke for the build: an unverified Flatpak that kept the project's ID and was built from a
+    fork's commit, served under the project's own address, read "Matches the project". How it
+    slipped past: the test before this one held exactly that, as CR1.6-7 was first decided. The
+    class is "the ID's match reaching a build something is known to be wrong with", and each
+    source R16.1.4 says doesn't count is a case here; one it can't place has its own test above."""
+    import reqdocs
+    app_id, not_its = "org.victim.App", NOT_THE_PROJECTS[case]
+
+    def check(sources, metainfo_id, commit, verified=False):
         manifest = json.dumps({"modules": [{"name": "app", "sources": sources}]})
-        c = channels.check_flatpak(db, _flathub(app_id, manifest, False, also=VICTIMS_COMMITS), VICTIM, app_id, commit, metainfo_id)
+        c = channels.check_flatpak(db, _flathub(app_id, manifest, verified, also=VICTIMS_COMMITS), VICTIM, app_id, commit, metainfo_id)
         return c["state"], c["detail"], c["built_from"]
 
-    assert check([by_a_pull_request], app_id, "c1") == ("matches", BY_ITS_ID, "")
-    assert check([by_a_pull_request], "", "c2") == ("unchecked", "", "")
-    assert check([by_a_pull_request, {"type": "git", "url": FORK, "tag": "v2"}], app_id, "c3") == ("mismatch", FROM_A_FORK, "")
-    assert check([by_a_pull_request, {"type": "git", "url": VICTIM, "tag": "v2"}], "", "c4") == ("matches", "", "v2")    # the first that counts
+    assert check([not_its], app_id, "c1") == ("unchecked", NOT_MADE, "")           # the ID is the project's, and doesn't match it
+    assert check([not_its], app_id, "c1") == ("unchecked", NOT_MADE, "")           # nor at the next sync, the manifest unread
+    assert check([not_its], "", "c2") == ("unchecked", NOT_MADE, "")
+    assert check([not_its, {"type": "git", "url": FORK, "tag": "v2"}], app_id, "c3") == ("mismatch", FROM_A_FORK, "")       # another project is still the warning
+    assert check([not_its, {"type": "git", "url": VICTIM, "tag": "v2"}], "", "c4") == ("matches", "", "v2")                 # the first that counts
+    assert check([{"type": "archive", "url": "https://download.example.org/app-2.tar.xz"}], app_id, "c5") == ("matches", BY_ITS_ID, "")   # names no project: the ID speaks
+    assert check([not_its], app_id, "c6") == ("unchecked", NOT_MADE, "")
+    assert check([not_its], app_id, "c6", verified=True) == ("matches", BY_ITS_ID, "")       # the ID and the verified flag come first, whatever the sources
+    said = " ".join(reqdocs.item("R16.1.4").split())
+    assert f'its detail is "{NOT_MADE}"' in said and "such a source isn't one that counts for nothing, and the ID alone doesn't make the link match" in said
+
+
+@pytest.mark.parametrize("outage", ["answered 503", "said to come back later", "couldn't be reached"])       # OUTAGES, below
+def test_while_the_forge_cant_be_asked_about_a_commit_what_the_id_said_stays(db, no_waiting, outage):
+    """R16.1.4, R16.1.5 (P2-2): an outage says nothing of the build, so nothing is kept of it: the
+    ID's match stays, and the question is asked again at the next sync."""
+    import reqdocs
+    app_id, asked = "org.victim.App", []
+    manifest = json.dumps({"modules": [{"name": "app", "sources": [NOT_THE_PROJECTS["a fork's commit, which GitHub says isn't the project's"]]}]})
+    at = {f"https://flathub.org/api/v2/verification/{app_id}/status": '{"verified": false}',
+          f"https://raw.githubusercontent.com/flathub/{app_id}/HEAD/{app_id}.yml": manifest}
+
+    def check(forge):
+        asked.clear()
+        c = channels.check_flatpak(db, _asks({**at, **forge}, asked), VICTIM, app_id, "c1", app_id)
+        return c["state"], c["detail"], c["commit_seen"], any(u.startswith(COMPARE) for u, _ in asked)
+
+    down = {COMPARE: OUTAGES[outage]}
+    assert check(down) == ("matches", BY_ITS_ID, "", True)                         # nothing is known against the build yet
+    assert check(down) == ("matches", BY_ITS_ID, "", True)                         # and it is asked again
+    assert check(VICTIMS_COMMITS) == ("unchecked", NOT_MADE, "c1", True)           # GitHub answers: the commit isn't the project's
+    assert check(down) == ("unchecked", NOT_MADE, "c1", False)                     # answered for this build: not asked again
+    assert "what the ID said before stays until the forge answers" in " ".join(reqdocs.item("R16.1.4").split())
 
 
 # CR1.6-14's follow-up: the reader refused KeePassXC's own manifest on Flathub, so its link was
