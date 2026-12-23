@@ -53,7 +53,9 @@ OTHER_ARCH = (r"(?<![a-z0-9])(i[3-6]86|(?<!\d\.)386(?!\.\d)|x86(?![_-]?64)|win32
 # its length, 2.5 s for one of 64,000 characters, each time the catalog was built, in the
 # window's own thread. A forge gives a file any name: on GitLab a file linked from a release's
 # notes is named by the notes' own text (PR #781's review, P3-1). `.` is any character here, a
-# line break too, so a name is read the same whatever it holds.
+# line break too, so a name is read the same whatever it holds. A name of more than 255 bytes is
+# no file of a release since (forges.NAME_BYTES; PR #815's review, B2-2); what reads a name here
+# stays in proportion to it all the same, whoever gives it one.
 SIDE_WORD = r"debug|debuginfo|debugsource|dbgsym|symbols|src|sources?"
 SUMS_WORD = r"checksums?|sha\d+sums?"
 _ARCHIVE = r"\.(?:zip|tgz|tar\.[a-z0-9]+)$"
@@ -456,10 +458,14 @@ def _of_card(cands: list, picked: str) -> list:
     same = [c for c in cands if same_card(picked, c[2].name)]
     tied = [c for c in same if c[0] == same[0][0]]
     if len(tied) > 1:
-        # max() gives the first of those that are as much like it, which is the first by rank;
-        # judged on the names' first 255 characters, as long as a file's name is anywhere it is kept
-        alike = _alike(picked.lower()[:255])
-        like = max(tied, key=lambda c: alike(c[2].name.lower()[:255]))
+        # max() gives the first of those that are as much like it, which is the first by rank.
+        # The whole names are judged. They were cut at 255 characters while what judged them grew
+        # faster than they do, and the cut dropped the end of a longer name, which is where files
+        # that rank the same differ, and of a name that is longer in lower case (PR #815's review,
+        # P2-4). The likeness is one pass now, and a release's file has a name of 255 bytes at most
+        # (forges.NAME_BYTES).
+        alike = _alike(picked.lower())
+        like = max(tied, key=lambda c: alike(c[2].name.lower()))
         same = [like] + [c for c in same if c is not like]
     return same
 

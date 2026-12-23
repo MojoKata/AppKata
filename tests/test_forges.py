@@ -192,6 +192,91 @@ def test_without_the_releases_page_the_pages_keep_every_feed_entry():
     assert list(web) == [t for t, *_ in REPO]
 
 
+# ---------------------------------------------------------------- a release file's name has 255 bytes at most (R4.2)
+# PR #815's review, B2-2: a forge gives a file a name of any length, and everything that reads a
+# name took the whole of it. How it slipped past: every stand-in here names its files as a real
+# project does, in 40 characters, and the Download filter's timing took 255 characters for the
+# longest a name can be, which nothing held a forge to. The class is "text of a forge's answer read
+# as if it had a length", for a release file's name: every place a forge's answer names a file is
+# asked here, with names at the bound, a byte past it, and far past it, and the filter the finding
+# measured is timed on what each place gives.
+def _named(middle, end="-x86_64.AppImage"):
+    return "Tool-" + middle + end
+
+
+FITS = [_named("1.0"), _named("a" * 234), _named("工" * 78)]                    # 255 bytes each of the last two, the second in 99 characters
+TOO_LONG = [_named("a" * 235), _named("工" * 79), _named("a" * 64000)]          # 256 bytes; 258 bytes in 100 characters; the finding's
+SLOW_FILTER = "(a?){1000}a{1000}z"                                              # valid, and RE2's slow way: 16 microseconds a character
+
+
+def _github_api(names):
+    files = [{"name": n, "browser_download_url": "https://github.com/o/r/releases/download/v1/" + urllib.parse.quote(n), "size": 1} for n in names]
+    return {"https://api.github.com/repos/o/r/releases/tags/v1": {"assets": files},
+            "https://api.github.com/repos/o/r/releases": [{"tag_name": "v1", "name": "v1", "published_at": "2026-07-15T00:00:00Z", "assets": files}]}
+
+
+def _github_pages(names):
+    atom = ('<feed xmlns="http://www.w3.org/2005/Atom"><entry><updated>2026-07-15T00:00:00Z</updated>'
+            '<link rel="alternate" href="https://github.com/o/r/releases/tag/v1"/><title>v1</title><content></content></entry></feed>')
+    page = "".join(f'<a href="/o/r/releases/download/v1/{urllib.parse.quote(n)}">a file</a> <span>1 MB</span>' for n in names)
+    return {"https://api.github.com/": 403, "https://github.com/o/r/releases.atom": atom.encode(),
+            "https://github.com/o/r/releases/expanded_assets/v1": (page + '<relative-time datetime="2026-07-15T16:26:10Z">').encode()}
+
+
+def _gitlab(links=(), notes=()):
+    return {"https://gitlab.com/api/v4/projects/o%2Fr/releases": [{
+        "tag_name": "v1", "name": "v1", "released_at": "2026-07-15T00:00:00Z",
+        "description": "Downloads: " + " ".join(f"[a file](/uploads/abc/{n})" for n in notes),
+        "assets": {"links": [{"name": n, "direct_asset_url": "https://gitlab.com/o/r/-/releases/v1/downloads/x"} for n in links]}}]}
+
+
+def _forgejo(names):
+    return {"https://git.example.net/api/v1/repos/o/r/releases": [{
+        "tag_name": "v1", "name": "v1", "published_at": "2026-07-15T00:00:00Z",
+        "assets": [{"name": n, "browser_download_url": "https://git.example.net/o/r/releases/download/v1/x", "size": 1} for n in names]}]}
+
+
+# Each place a forge's answer names a release's file (the six of forges.py, GitHub's pages by both
+# of their callers): what the forge answers for these names, where it is, its type, and the call.
+NAMED_BY = {
+    "github-api-releases": (_github_api, "https://github.com/o/r", "github", lambda f: f.releases()[0].assets),
+    "github-api-one-release": (_github_api, "https://github.com/o/r", "github", lambda f: f.release_assets("v1")),
+    "github-pages-releases": (_github_pages, "https://github.com/o/r", "github", lambda f: f.releases()[0].assets),
+    "github-pages-one-release": (_github_pages, "https://github.com/o/r", "github", lambda f: f.release_assets("v1")),
+    "gitlab-links": (lambda names: _gitlab(links=names), "https://gitlab.com/o/r", "gitlab", lambda f: f.releases()[0].assets),
+    "gitlab-notes": (lambda names: _gitlab(notes=names), "https://gitlab.com/o/r", "gitlab", lambda f: f.releases()[0].assets),
+    "forgejo": (_forgejo, "https://git.example.net/o/r", "forgejo", lambda f: f.releases()[0].assets),
+    "gitea": (_forgejo, "https://git.example.net/o/r", "gitea", lambda f: f.releases()[0].assets),
+}
+
+
+@pytest.mark.parametrize("place", NAMED_BY)
+def test_a_release_file_named_in_more_than_255_bytes_is_no_file_of_the_release_whichever_forge_names_it(place, monkeypatch):
+    from appkata_core import assets
+    answers, url, kind, read = NAMED_BY[place]
+    given = [FITS[0], TOO_LONG[0], FITS[1], TOO_LONG[1], FITS[2], TOO_LONG[2]]
+    if place == "gitlab-links":         # a link's name is any text: the whole of it counts, though a download is saved under its last part
+        given.append("x" * 300 + "/Tool-1.0-x86_64.AppImage")
+    assert all(len(n.encode()) <= 255 for n in FITS) and [len(n.encode()) for n in FITS[1:]] == [255, 255] and forges.NAME_BYTES == 255
+    assert [len(n.encode()) for n in TOO_LONG] == [256, 258, 64021] and len(TOO_LONG[1]) == 100
+    files = read(forges.forge_for(Http(opener=opener(answers(given))), urls.parse(url), kind))
+    assert [a.name for a in files] == FITS, [(len(a.name), a.name[:30]) for a in files]
+    assert all(a.url for a in files)
+    # and with it the search of a name is what R2.6.4 says: the filter the review measured took 1 s on the name of 64,000 characters
+    monkeypatch.setattr(assets, "_asked", assets._Asked())          # nothing kept from another place's names
+    start = time.perf_counter()
+    assert assets.offered(files, "linux", "x86_64", override=SLOW_FILTER) == ([], "the download filter matches nothing")
+    taken = time.perf_counter() - start
+    assert taken < 0.25, f"a filter took {taken:.2f} s on the names {place} gave"        # 6 ms, measured
+
+
+def test_r4_2_and_r2_6_4_say_how_long_a_release_files_name_may_be():
+    r42, r264 = (" ".join(reqdocs.item(i).split()) for i in ("R4.2", "R2.6.4"))
+    assert ("A file whose name is longer than 255 bytes (as UTF-8) is no file of the release to AppKata" in r42
+            and "no common file system holds a name that long" in r42 and "the whole name counted" in r42)
+    assert "up to a few milliseconds for the longest name a release's file has (255 bytes, R4.2)" in r264
+
+
 # ---------------------------------------------------------------- where a token goes (R9.2.2)
 # CR1's #263: Http took the token from a host its caller named, whatever the address it then asked
 # for, and Sync named the Source's host for every image, the ones a project's README and metainfo

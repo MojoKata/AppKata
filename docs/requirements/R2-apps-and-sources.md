@@ -118,13 +118,13 @@ AppKata never gives to RE2. A filter RE2 had no memory to read isn't valid eithe
 is started again: AppKata doesn't have RE2 read it a second time, since RE2 ends the program
 after some 30 readings that failed for memory. A filter that isn't valid is never kept: the
 dialog doesn't save one (R2.6.7), and an import leaves it out (R11.2). How long the search of one
-name takes is still the filter's to set, up to a few milliseconds for the longest name within
-that memory. So AppKata keeps what a filter answered for a name: each time it puts the list of
-apps together, it asks a filter only about the names it didn't ask about the time before, such
-as a new release's. Reading a filter before it is run takes time and memory too, which grow with
-the filter and not with a name: that is what a filter's length is held to 256 characters for,
-AppKata reads each filter once while it runs, and a Trust's file has room for only so much of
-them (R10.3.1).
+name takes is still the filter's to set, up to a few milliseconds for the longest name a
+release's file has (255 bytes, R4.2) within that memory. So AppKata keeps what a filter answered
+for a name: each time it puts the list of apps together, it asks a filter only about the names
+it didn't ask about the time before, such as a new release's. Reading a filter before it is run
+takes time and memory too, which grow with the filter and not with a name: that is what a
+filter's length is held to 256 characters for, AppKata reads each filter once while it runs, and
+a Trust's file has room for only so much of them (R10.3.1).
 
 R2.6.5. **Forge type override**, used when detection (R2.4.2) gets it wrong.
 

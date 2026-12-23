@@ -448,7 +448,8 @@ def test_r4_2_says_which_files_are_side_files():
 # pattern of AppKata's own that the same round wrote beside it, which runs on Python's `re`; and
 # B2-4's tests take each checksum word through each kind of file once, in names of 40 characters.
 # The class: a pattern of the code's own with a scan inside a try that is made again at every word,
-# run on a name a forge gives, which has no length AppKata bounds. So every pattern assets.py runs
+# run on a name a forge gives, which had no length AppKata bounded (it has 255 bytes at most since
+# PR #815's B2-2, forges.NAME_BYTES; what is timed here is held whoever gives the name). So every pattern assets.py runs
 # on a name is timed on names of 64,000 characters, each of them one word over and over: the words
 # the patterns read, a part of one, and the marks a word ends at. The second test holds the first
 # to the code: a pattern the module keeps is found by looking, and a function that runs one is a
@@ -520,6 +521,18 @@ def test_tied_names_are_told_apart_at_once_however_many_and_however_long_they_ar
     # and the likeness still picks the file most like the saved one (R4.9.3)
     short = A("Tool-2.0-win64-legacy.zip", "Tool-2.0-win64.zip")
     assert assets.choose(short, "windows", "x86_64", picked="Tool-1.0-win64-legacy.zip").asset.name == "Tool-2.0-win64-legacy.zip"
+    # The whole names are judged, whatever their length (P2-4). 8f54395 cut them at 255 characters,
+    # after lowering: names that differ past the cut were one name to it, and so were two of 253
+    # characters that are 263 in lower case (U+0130 is two characters there), and the first by
+    # rank was taken, whichever the saved file was. A forge's file has a name of 255 bytes at most
+    # now (forges.NAME_BYTES), and what tells names apart needs no cut.
+    for middle, said in (("x" * 250, "over 255 characters"), ("\u0130" * 10 + "x" * 222, "longer in lower case")):
+        files = [f"Tool-2.0-{middle}-win64-a.zip", f"Tool-2.0-{middle}-win64-b.zip"]
+        assert said != "longer in lower case" or (len(files[0]) == 253 and len(files[0].lower()) == 263)
+        for order in (files, files[::-1]):
+            for mine in files:
+                taken = assets.choose(A(*order), "windows", "x86_64", picked=mine.replace("2.0", "1.0")).asset.name
+                assert taken == mine, f"names {said}: …{taken[-12:]} after …{mine[-12:]}"
 
 
 def test_every_pattern_run_on_a_files_name_ends_at_once_on_a_name_of_64_000_characters():

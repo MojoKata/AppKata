@@ -39,6 +39,11 @@ nothing but one of these words (`source.zip`, `symbols-1.2.tar.gz`, `checksums.z
 (`File-Checksum-Tool-1.0-x86_64.AppImage`), and an app whose own name holds one of the words
 (`sourcegit`, `Debugtron`, `symbols-viewer`, `Checksum-Tool`) is chosen like any other.
 
+A file whose name is longer than 255 bytes (as UTF-8) is no file of the release to AppKata, and
+so never the download: no common file system holds a name that long. It is left out where the
+forge's answer is read, the whole name counted, so no filter is asked about it and the install
+dialog has no card for it.
+
 Two things a name can hold are not read. A side file's word that runs into another word, with no
 `-`, `_` or `.` between them, marks no side file (`name-1.0-DebugSymbols.zip`,
 `name-debugsymbols.zip`, `name-withdebug.AppImage`). And the first word of a name is the app's
