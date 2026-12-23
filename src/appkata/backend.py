@@ -127,6 +127,9 @@ class Backend(QObject):
 
     def __init__(self, db_path: str | None = None, heal: bool = True):
         super().__init__()
+        # heal=False is the screenshot tour's backend (app.py --tour), and a test's: a staged world.
+        # Only such a backend takes the tour's made-up channel facts (demoChannels; CR1.6-19).
+        self._staged = not heal
         self.root = data_dir()
         self.db = DB(db_path or os.path.join(self.root, "appkata.db"))
         self._prefs = prefs_mod.load()
@@ -325,8 +328,8 @@ class Backend(QObject):
         self.changed.emit()
 
     def _demo_channel_installs(self) -> None:
-        """DEV ONLY (APPKATA_DEMO_CHANNELS, or the tour's demoChannels): show some apps as installed
-        from a package channel, from the demo file, without touching the database (R16)."""
+        """The tour alone (demoChannels): show some apps as installed from a package channel, from
+        the tour's made-up channel facts, without touching the database (R16)."""
         from appkata_core.autoupdate import Detection
         det = Detection.from_dict(self.ch.fake.get("autoupdate") or {})
         for url, ov in self.ch.fake["installs"].items():
@@ -354,10 +357,15 @@ class Backend(QObject):
 
     @Slot(bool)
     def demoChannels(self, on: bool) -> None:
-        """DEV ONLY, the tour: channel facts from <data folder>/demo-channels.json (scripts/demo_data.py)."""
+        """The tour alone: made-up channel facts from <data folder>/demo-channels.json
+        (scripts/demo_data.py) for its channel screens. A backend that isn't the tour's does nothing
+        here, whatever its data folder holds: the facts are links, link checks and a Recommended card
+        nobody made, and Install on such a card is real (CR1.6-19)."""
+        if not self._staged:
+            return
         from .channelui import load_demo_file
         want = load_demo_file(self.ch.data_dir) if on else None
-        if bool(self.ch.fake) != bool(want) and not os.environ.get("APPKATA_DEMO_CHANNELS"):
+        if bool(self.ch.fake) != bool(want):
             self.ch.fake = want
             self.reload()
 
