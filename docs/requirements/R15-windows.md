@@ -85,6 +85,20 @@ everyone, by any account, find the folder as it should be and have no prompt for
      folder and `C:\Programs`. Such a folder may inherit its permissions, and other accounts may
      make things in it: the root of the system drive as Windows sets it up passes. A folder
      above that isn't there yet is made by the script of item 1.
+   - `C:\Programs` is made only where the user could make a folder too. Item 1 lets every
+     account make folders in it, and it is a setting: made inside a folder that only
+     administrators can make things in (one under `C:\Program Files`, say), it would open that
+     folder to every account, by the user's own UAC prompt. So when `C:\Programs` isn't there,
+     the nearest folder above it that is there has to give the user "create folders", by a
+     grant to the user or to a group of the user's and with no denial of it, as the root of
+     the system drive does as Windows sets it up. One that doesn't is refused, with no UAC
+     prompt: the error names that folder and `C:\Programs`, says that the folder "doesn't let
+     you make folders in it", and says to choose another folder for everyone's apps in Settings
+     (R11.1.4). No folder is named in this rule: Windows' own folders and an installer's are
+     refused by what they grant. The script of item 1 asks the same of the folder it holds
+     open, before the first folder it makes: one that changed while the UAC prompt waited
+     stops it, and nothing is made. A `C:\Programs` that is there is not asked this, because
+     nothing is made.
    - A first install makes the app's folder itself. An app folder that is already there, with
      no app AppKata installed in it, is refused and never adopted. When another account owns
      it, the error says so: that account may have installed an app of the same name for

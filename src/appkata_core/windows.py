@@ -1026,16 +1026,20 @@ def acl_problem(acl: dict, me: str, root: bool) -> str:
 
 
 def read_acl(path: str) -> tuple[dict, str]:
-    """(acl, my SID) of a folder, read with PowerShell."""
+    """(acl, my SID) of a folder, read with PowerShell. `groups` in it is the user's, not the
+    folder's: the SIDs of the groups Windows counts for what AppKata is given (.NET leaves out
+    those that only take rights away, as Administrators is for a user who has answered no UAC
+    prompt)."""
     out = powershell(
-        "$a=Get-Acl -LiteralPath $env:AK_P; $me=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value;"
+        "$a=Get-Acl -LiteralPath $env:AK_P; $id=[Security.Principal.WindowsIdentity]::GetCurrent(); $me=$id.User.Value;"
         "$r=@($a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | % { @{sid=$_.IdentityReference.Value;"
         " rights=[int64]$_.FileSystemRights; type=[string]$_.AccessControlType; inh=[int]$_.InheritanceFlags; prop=[int]$_.PropagationFlags} });"
-        "@{owner=$a.GetOwner([Security.Principal.SecurityIdentifier]).Value; protected=$a.AreAccessRulesProtected; rules=$r; me=$me}"
-        " | ConvertTo-Json -Depth 4 -Compress", {"AK_P": path})
+        "@{owner=$a.GetOwner([Security.Principal.SecurityIdentifier]).Value; protected=$a.AreAccessRulesProtected; rules=$r; me=$me;"
+        " groups=@($id.Groups | % { $_.Value })} | ConvertTo-Json -Depth 4 -Compress", {"AK_P": path})
     d = json.loads(out)
-    rules = d.get("rules") or []
-    d["rules"] = rules if isinstance(rules, list) else [rules]
+    for many in ("rules", "groups"):
+        found = d.get(many) or []
+        d[many] = found if isinstance(found, list) else [found]
     return d, d.get("me", "")
 
 
@@ -1153,12 +1157,31 @@ def drive_problem(path: str) -> str:
 # the junction's target, with "create folders" for every account (#780's review, B1-C1). The
 # Everyone folder itself is the last folder made so, and the script's one use of its whole path
 # is the question about the drive.
+#
+# It makes a folder only where the user could make one (#815's review, P1-1; the owner's
+# decision of 2026-12-23). #793 took from it the changing of a folder that is there. A folder
+# that isn't there was still made wherever the setting named one: set to a folder that isn't
+# there inside one only administrators can make things in (`C:\Program Files\<an app>`), the next
+# install for everyone showed the prompt the user expected and left, in that folder, one in
+# which every account can make folders: #793's harm one level down, for a program that reads
+# the folders in its own. above_refusal passes such a folder above: it is Administrators', and
+# nobody else can put another in its place. So the nearest folder above that is there has to
+# give the user "create folders" (make_refusal, asked before the prompt): where it does, the
+# user could have made a folder there with no prompt, and the script's opens nothing that was
+# closed. No folder is named in the rule. Windows' own folders and an installer's are refused
+# by what they grant, and the root of the system drive as Windows sets it up passes. The script
+# asks the same before the first folder it makes, of the folder it holds open then, whose
+# permissions it reads from that open folder (`Given`): one that became another's while the
+# prompt waited is refused there. It is told whose "create folders" to look for, the SIDs
+# AppKata's own session has (`$who`, from Windows and never from a setting), compares them with
+# the SIDs the folder's grants name, and sets nothing by them.
 EVERYONE_SDDL = "O:BAG:BAD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICIIO;FA;;;CO)(A;OICI;0x1200a9;;;BU)(A;;0x4;;;BU)"     # R15.4.3's item 1
 ABOVE_SDDL = "O:BAG:BAD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;BU)"
 _EVERYONE_FOLDER = r"""$ErrorActionPreference = 'Stop'
 function V([string]$b) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) }
 @FIXED@
 $folder = V '@FOLDER@'
+$who = V '@WHO@'
 $code = 1
 try {
     if (-not (Fixed $folder)) { throw 'no fixed drive' }
@@ -1177,6 +1200,8 @@ try {
     $m = $k.DefinePInvokeMethod('NtCreateFile', 'ntdll.dll', $how, [Reflection.CallingConventions]::Standard, [int], [Type[]]@([IntPtr].MakeByRefType(), [int], [IntPtr], [IntPtr], [IntPtr], [int], [int], [int], [int], [IntPtr], [int]), [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
     $m.SetImplementationFlags($m.GetMethodImplementationFlags() -bor [Reflection.MethodImplAttributes]::PreserveSig)
     $m = $k.DefinePInvokeMethod('GetFileInformationByHandle', 'kernel32.dll', $how, [Reflection.CallingConventions]::Standard, [bool], [Type[]]@($file, [IntPtr]), [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
+    $m.SetImplementationFlags($m.GetMethodImplementationFlags() -bor [Reflection.MethodImplAttributes]::PreserveSig)
+    $m = $k.DefinePInvokeMethod('NtQuerySecurityObject', 'ntdll.dll', $how, [Reflection.CallingConventions]::Standard, [int], [Type[]]@($file, [int], [IntPtr], [int], [IntPtr]), [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
     $m.SetImplementationFlags($m.GetMethodImplementationFlags() -bor [Reflection.MethodImplAttributes]::PreserveSig)
     $k = $k.CreateType()
     $mem = [Runtime.InteropServices.Marshal]
@@ -1207,8 +1232,8 @@ try {
         $new = 1                                                                # FILE_OPEN: only what is there
         if ($make) { $new = 2 }                                                 # FILE_CREATE: only what isn't
         $got = [IntPtr]::Zero
-        # list, traverse, read attributes, synchronize; a directory, synchronous, as what it is (FILE_OPEN_REPARSE_POINT)
-        $st = $k::NtCreateFile([ref]$got, 0x1000A1, $oa, $io, [IntPtr]::Zero, 0x80, $share, $new, 0x204021, [IntPtr]::Zero, 0)
+        # list, traverse, read attributes, read permissions, synchronize; a directory, synchronous, as what it is (FILE_OPEN_REPARSE_POINT)
+        $st = $k::NtCreateFile([ref]$got, 0x1200A1, $oa, $io, [IntPtr]::Zero, 0x80, $share, $new, 0x204021, [IntPtr]::Zero, 0)
         if (($st -eq -1073741772) -and (-not $make)) { return $null }           # STATUS_OBJECT_NAME_NOT_FOUND
         if ($st -ne 0) { throw 'not opened' }
         $h = $file::new($got, $true)
@@ -1220,13 +1245,37 @@ try {
         }
         $h
     }
+    function Given($h) {
+        # Whether the folder that is held open gives the user "create folders" in it (4), by its permissions as they are now,
+        # read from the open folder and never by a path. A grant counts when it is for the folder itself (8 marks one that is
+        # only for what is made in it) and names one of the user's SIDs; a denial of it counts whoever it names.
+        $size = 0x11000                                                         # more than permissions can take
+        $sd = $mem::AllocHGlobal($size)
+        if ($k::NtQuerySecurityObject($h, 4, $sd, $size, $mem::AllocHGlobal(4)) -ne 0) { throw 'not read' }
+        $bytes = [byte[]]::new($size)
+        $mem::Copy($sd, $bytes, 0, $size)
+        $sids = $who.Split(',')
+        $given = $false
+        foreach ($a in [Security.AccessControl.RawSecurityDescriptor]::new($bytes, 0).DiscretionaryAcl) {
+            if (($a -isnot [Security.AccessControl.CommonAce]) -or $a.IsCallback -or (([int]$a.AceFlags -band 8) -ne 0)) { continue }
+            if (([int]$a.AceQualifier -eq 1) -and (($a.AccessMask -band 0x50000004) -ne 0)) { return $false }
+            if (([int]$a.AceQualifier -eq 0) -and (($a.AccessMask -band 4) -ne 0) -and ($sids -contains $a.SecurityIdentifier.Value)) { $given = $true }
+        }
+        $given
+    }
     $in = Opened ([IntPtr]::Zero) ('\??\' + $folder.Substring(0, 3)) 7 $null
     if (-not $in) { throw 'no drive' }
+    $asked = $false
     for ($i = 0; $i -lt $names.Length - 1; $i++) {
         $next = Opened ($in.DangerousGetHandle()) ($names[$i]) 3 $null
-        if (-not $next) { $next = Opened ($in.DangerousGetHandle()) ($names[$i]) 3 $above }
+        if (-not $next) {
+            if (-not ($asked -or (Given $in))) { throw 'not given' }
+            $asked = $true
+            $next = Opened ($in.DangerousGetHandle()) ($names[$i]) 3 $above
+        }
         $in = $next
     }
+    if (-not ($asked -or (Given $in))) { throw 'not given' }
     [void](Opened ($in.DangerousGetHandle()) ($names[-1]) 3 $own)
     $code = 0
 } catch { }
@@ -1238,20 +1287,23 @@ class Declined(Exception):
     """The user declined Windows' prompt for administrator rights (R15.2): the action is cancelled."""
 
 
-def everyone_folder_script(path: str) -> str:
+def everyone_folder_script(path: str, who: list[str]) -> str:
     """The script that runs with administrator rights for the Programs folder for everyone's apps
     (R15.4.3): it makes `path`, Administrators', with item 1's permissions, and the folders above
     it that aren't there. It changes no folder that is there, `path` least of all: with anything
-    at that name it makes nothing. Exits with 0 when the folder was made."""
-    values = {"FOLDER": _b64(os.path.abspath(path)), "SDDL": EVERYONE_SDDL, "ABOVE": ABOVE_SDDL, "FIXED": _FIXED}
+    at that name it makes nothing. And it makes nothing where the folder it would make the first
+    one in doesn't give "create folders" to `who`, the user's SIDs (user_sids). Exits with 0
+    when the folder was made."""
+    values = {"FOLDER": _b64(os.path.abspath(path)), "WHO": _b64(",".join(who)), "SDDL": EVERYONE_SDDL, "ABOVE": ABOVE_SDDL, "FIXED": _FIXED}
     return re.sub(r"@([A-Z_]+)@", lambda m: values[m.group(1)], _EVERYONE_FOLDER)
 
 
-def make_everyone_folder(path: str) -> None:
-    """Have Windows (UAC) make the Programs folder for everyone's apps, which isn't there.
-    Declined when the prompt is; an OSError when the script couldn't, as when something is at
-    `path` by the time it runs."""
-    code = run_script_elevated(everyone_folder_script(path))
+def make_everyone_folder(path: str, who: list[str]) -> None:
+    """Have Windows (UAC) make the Programs folder for everyone's apps, which isn't there, for
+    the user whose SIDs `who` are. Declined when the prompt is; an OSError when the script
+    couldn't, as when something is at `path` by the time it runs, or the folder it is to be made
+    in no longer gives the user "create folders"."""
+    code = run_script_elevated(everyone_folder_script(path, who))
     if code == 1223:
         raise Declined()
     if code:
@@ -1339,6 +1391,62 @@ def above_refusal(path: str) -> str:
     return ""
 
 
+# what the refusal of an Everyone folder that isn't there goes on to say, of the folder it would be made in (R15.4.3; #815's review, P1-1)
+NOT_YOURS_TO_MAKE_IN = ("doesn't let you make folders in it, and AppKata makes the folder for everyone's apps, with administrator rights, "
+                        "only where you could make a folder yourself, so choose another folder for everyone's apps in Settings")
+# a denial of "create folders": the right itself, or one of the two wider words Windows keeps for it (GENERIC_WRITE, GENERIC_ALL)
+_DENIES_FOLDERS = APPEND_DATA | 0x40000000 | 0x10000000
+
+
+def user_sids(acl: dict, me: str) -> list[str]:
+    """The SIDs a grant can name to give the user something: the user's own, and those of the
+    groups Windows counts for the user (`groups` of what read_acl() returns)."""
+    return sorted({me, *(acl.get("groups") or [])} - {""})
+
+
+def makes_folders(acl: dict, who) -> bool:
+    """Whether a folder's permissions give "create folders" in it to the user whose SIDs `who`
+    are (R15.4.3; user_sids). `acl` is what read_acl() returns. A grant gives it when it names
+    one of those SIDs and is for the folder itself: one only for what is made in it later
+    (inherit-only) says nothing of the folder. A denial of it takes it away whoever it names:
+    the groups that only take rights away from the user aren't among `who`, so none is read as
+    somebody else's. The script with administrator rights asks the same of the folder it holds
+    open (`Given` in everyone_folder_script), by the same rule."""
+    who, given = set(who), False
+    for r in acl.get("rules", []):
+        if r.get("prop", 0) & 2:
+            continue
+        rights = int(r.get("rights") or 0)
+        if r.get("type") == "Deny" and rights & _DENIES_FOLDERS:
+            return False
+        if r.get("type") == "Allow" and rights & APPEND_DATA and r.get("sid") in who:
+            given = True
+    return given
+
+
+def make_refusal(path: str) -> tuple[str, list[str]]:
+    """Why the Programs folder for everyone's apps, which isn't there, isn't made at `path`, or
+    "", and the user's SIDs, which the script that makes it is told (R15.4.3; #815's review,
+    P1-1). The script makes a folder in which every account can make folders, wherever the
+    setting names one. So the nearest folder above that is there, which the first folder the
+    script makes goes into, has to give the user "create folders": then the user could have made
+    a folder there with no prompt, and nothing that was closed to other accounts is opened by
+    the user's own UAC prompt. No folder is named here: `C:\\Program Files`, `C:\\Windows` and
+    a folder an installer made are refused by what they grant. Asked only of a folder that is to
+    be made: one that is there, and as the script makes it, was made already."""
+    for above in folders_above(path):
+        if os.path.isdir(above):
+            break
+    else:
+        return "no folder above it is there", []
+    try:
+        acl, me = read_acl(above)
+    except OSError as e:
+        return f"the folder {above} above it can't be checked ({e.strerror or e})", []
+    who = user_sids(acl, me)
+    return ("" if makes_folders(acl, who) else f"the folder {above} above it {NOT_YOURS_TO_MAKE_IN}"), who
+
+
 # What the refusal of an app's folder that was there before the app's first install says (R15.4.3).
 # Such a folder is also what an uninstall leaves when something in it couldn't be removed: what
 # another account put in a folder that was loose (#339, whose refusal says to uninstall the app
@@ -1395,7 +1503,9 @@ def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
     or made. The app's folder is in the Programs folder, so its call asks nothing above.
 
     The Programs folder is Administrators' (acl_problem): one that isn't there is made, by the
-    script that runs with administrator rights (make_everyone_folder), never from here. Declined
+    script that runs with administrator rights (make_everyone_folder), never from here, and only
+    where the user could make a folder too (:func:`make_refusal`): inside a folder that doesn't
+    give the user "create folders" it is refused, with no prompt (#815's review, P1-1). Declined
     when the user declines that script's prompt. One that is there is used as it is or refused,
     and never changed, by AppKata or by that script, which isn't asked: the user's own, another
     account's, or Administrators' with permissions that were loosened, each is refused with what
@@ -1426,7 +1536,10 @@ def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
             # followed by "couldn't make <folder>" (CR1, #821).
             if os.path.lexists(path):
                 raise refuse(f"{NOT_A_FOLDER}; {NEVER_CHANGED}")
-            make_everyone_folder(path)
+            why, who = make_refusal(path)
+            if why:
+                raise refuse(why)
+            make_everyone_folder(path, who)
             if why := link_problem(path):   # once it is there: where its path ends
                 raise refuse(why)
         acl, me = read_acl(path)
