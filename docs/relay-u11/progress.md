@@ -302,5 +302,5 @@ heading and R4.2's step 1.
    `scripts/windows_e2e.py:34`. Neither is the unit's file, and no user reads them.
 9. **#126 (U15) rewords the same step of R4.2**: its "only the user's own filter can leave an app
    with no file" meets this batch's "unless it matches no file here".
-10. **A valid filter and a Source that has no settings** are told apart nowhere new: an import file's
-    empty `asset_filters` is dropped without a problem, as `_clean_source_settings` drops it.
+10. **An import file's empty or null `asset_filters`** is dropped with no problem line, as
+    `_clean_source_settings` drops an empty one: there is no filter in it to report.
