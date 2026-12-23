@@ -267,3 +267,152 @@ Nothing to add: the three files are in U51's `files`.
 ### The coordinator, after batch 2
 
 Checked at `0cb00de`: the transcript ran on Fable 5.2 throughout; `tests/test_channels.py` and the four document checks pass (604); the guard shows only the two U38 lines. The new fault is filed as #819 (U27). Doubts 1–3, 5 and 7 stand and go under Needs your eye: ten requests a build and the three newest release tags; a forge that can't be asked makes a name not count; names with a `/`; Forgejo's unpaged compare (an outage keeps the ID's match); GitLab `uploads/` and Forgejo `attachments/` release files now Unchecked. Doubt 6 (the forge requests the link check now spends: up to ten a build against GitHub's 60 an hour without a token) joins batch 4 as decision 12's follow-up: keep an answer for a commit or tag across syncs (a commit's answer doesn't change), and count a release tag the last fetch already holds without asking. Doubt 10's two leftover `gpg-agent` processes are an older test run's, not this relay's; left alone.
+
+## Batch 3
+
+U10's Windows: #793 (decision 5), decision 6, B1-2 (decision 7), K1-1. Fable 5.2, high. Dec 23, 3:06 AM to 3:22 AM.
+
+**One of the four is done, and three are still left for one reason: this branch doesn't hold #780's last round.**
+`cr1-followups` holds #780 as it was at `ed585c3`. The five commits of #780's round 1 (`eb8359d`, `f9cf2f4`,
+`4774260`, `582366c`, `fa6e1ce`) are on `origin/cr1-u10-everyone-folder` (head `091904f`) and in neither #781
+(`ec784bb`) nor this branch (`git merge-base --is-ancestor fa6e1ce HEAD` fails). The three items are changes to
+that round's own code, so they wait for the merge, which is the coordinator's (see Still left and doubt 1).
+
+At the batch's head (`6ddd1af`): `tests/test_windows.py` run whole, 220 passed, 7 skipped (the 7 need Windows);
+the four document checks, 26 passed; the guard as under Guard. No container, VM, build script or whole suite
+was run, and no PowerShell or Windows call was run anywhere.
+
+**Files touched:** `src/appkata_core/windows.py`, `src/appkata_core/install.py`, `docs/requirements/R15-windows.md`,
+`tests/test_windows.py`.
+
+**Counts:** fixed 1, no defect 0, remedy changed 0, set aside 0, still left 3, new 1.
+
+### The findings
+
+| Finding | Outcome | Commit | Test | Shown failing |
+|---|---|---|---|---|
+| #793 (decision 5) | still left | none | none | see Still left |
+| decision 6 | still left | none | none | see Still left |
+| B1-2 (decision 7) | fixed: the record's B, as decided | `6ddd1af` | `tests/test_windows.py`: `test_an_installer_appkata_doesnt_elevate_is_started_with_its_download_held_open_until_it_exits` (8 kinds and scopes), `test_an_installer_appkata_doesnt_elevate_isnt_started_when_its_download_is_no_longer_the_file_that_was_checked` (3 swaps × 4 installers), `test_a_download_is_held_shared_for_reading_alone_and_nobody_writes_to_it_deletes_it_or_renames_it_meanwhile` | `git archive 37533e8`, the test file and the new R15 text over it: 21 failed. 8 with nothing held as the installer is started (`[[]]` for `[[(<the download>, 44)]]`); 12 with "DID NOT RAISE InstallError" (the swapped file, the missing one and the folder are each started); 1 on `FILE_SHARE_READ`, which isn't there |
+| K1-1 | still left | none | none | see Still left |
+
+What B1-2's commit does: `windows.open_held` opens the download through `_winapi.CreateFile` with
+`GENERIC_READ`, share mode `FILE_SHARE_READ` alone and `OPEN_EXISTING`, and makes a Python file of the handle
+(`msvcrt.open_osfhandle`); `windows.run_held` reads it once more for its SHA-256 (`checked_length`, as
+`run_elevated` does), returns `CHANGED` when it differs, and otherwise calls `shell_execute` as before and keeps
+the file open until that returns. `install._run_installer` calls it wherever it doesn't elevate. Off Windows
+`open_held` only opens the file, and the test of what Windows is asked uses stand-ins for `_winapi` and `msvcrt`.
+
+### Still left
+
+- **#793 (decision 5).** The existing-folder branch to take out is in `_EVERYONE_FOLDER`, which `eb8359d`
+    rewrote around `NtCreateFile` and open folders (`Opened`, `fa6e1ce:src/appkata_core/windows.py:1131`); here
+    the script is still the one before it (`[IO.Directory]::CreateDirectory`, `windows.py:1127-1156` now). A fix
+    made on this text would have to be made again, by hand, in a PowerShell script nobody here can run, when
+    round 1 comes in. The same of its tests (`test_the_everyone_folder_is_made_and_set_right_...`, changed by
+    `eb8359d` and `fa6e1ce`) and of R15.4.3, whose paragraphs round 1 also changed.
+- **Decision 6.** The refusal it words is the one `4774260` (P1-6) rewrote: `already_there`
+    (`fa6e1ce:src/appkata_core/windows.py:1295`) isn't here, and `secure_folder` still says "it is already there,
+    and no app AppKata installed is in it" for every owner (`windows.py:1318` now).
+- **K1-1.** It is a regression of `f9cf2f4`, which isn't here: the take-back's
+    `SELECT name FROM installs` (`fa6e1ce:src/appkata_core/install.py:1568`) doesn't exist on this branch, where
+    the take-back still takes the name from `app`. The record's case can't fail here (its own check ran it on
+    `ed585c3`'s code: "the take-back asks nothing"), so no test could be shown failing.
+
+### Needs your eye
+
+- `6ddd1af` (B1-2): **R15.7.5**'s last paragraph gains: "AppKata can't tell which installer will ask, so every
+    installer it starts without administrator rights is started with its download held open: AppKata opens the
+    file shared for reading alone, reads it once more for its SHA-256, and keeps it open until the installer
+    exits. While it is held, Windows lets no other program write to the file, delete it, rename it or replace
+    it, or rename or delete a folder above it: not while Windows' prompt waits, and not while the installer
+    runs. A download that changed after AppKata's check is not started, and the install fails with R4.4's
+    message. One that can't be opened so (it is gone, a folder is at its path, or another program has it open
+    to write to it or to delete it) is not started either, and the install fails with "couldn't run the
+    installer" and Windows' reason."
+- `6ddd1af`: what a user can see change. **Every** installer AppKata starts unelevated is held, not only one
+    that turns out to ask for rights: NSIS, WiX Burn, InstallShield, an unknown `.exe`, Squirrel, and Inno Setup,
+    electron-builder and an `.msi` for Just me. An install now **fails where another program has the download
+    open to write** at that moment ("couldn't run the installer: [WinError 32] The process cannot access the
+    file because it is being used by another process"); it used to start. No message is new: the changed file's
+    is R4.4's, the other is the installer road's own.
+
+### New
+
+- **A junction that was already in the downloads path can be pointed elsewhere while the file is held.**
+    `src/appkata_core/install.py:1599-1601` (`tmpdir = downloads/<app>`, `os.makedirs(tmpdir, exist_ok=True)`)
+    and `src/appkata_core/windows.py:604` (`run_held`, which starts the installer by the download's path). The
+    hold keeps the file, and every real folder above it, from being changed or renamed. It doesn't keep a
+    junction on the way from being set to another folder, since nothing is renamed and no handle is on the
+    junction itself. Case: a program of the user's makes `downloads\<app>` a junction to a folder of its own
+    before the install; AppKata downloads through it, checks and holds the file there; while Windows' prompt
+    waits the program points the junction at another folder with a `setup.exe` of its own, and what Windows
+    starts by the path is that one, if Windows starts the path anew after consent (as B1-2 itself, not
+    established). Read only, nothing run. It needs the program to be there before the download, which B1-2's
+    case doesn't. A remedy, not made because nothing here can run it: start the installer by the path Windows
+    gives for the held handle (`GetFinalPathNameByHandleW`), in which no folder is a link and none can become
+    one while the file below it is open; or refuse a download whose path leads through a link, as
+    `link_problem` does for a folder for everyone's apps (that one would refuse a profile that is reached
+    through a junction). Probably Low, as B1-2.
+
+### Needs a run
+
+- `sh scripts/test-windows-vm.sh --tests` (the Windows VM; `tests/test_windows.py` there). For B1-2 it must show:
+    - `test_a_download_is_held_shared_for_reading_alone_...` on Windows itself, which no run here reached: a
+        copy of `cmd.exe` held by `run_held`, and as it is started the file can't be opened to write (`r+b`,
+        `ab`), deleted, renamed or replaced, nor its folder or the folder above renamed (each an `OSError`),
+        while it can still be read; Windows starts it all the same and its exit code comes back (3010, 7);
+        another SHA-256 gives `CHANGED` and nothing started; a missing file and a folder are an `OSError`;
+        a file another handle has open to append can't be held; and once it has exited all of it works again.
+        This is the only proof that `_winapi.CreateFile` takes these seven values on the release's Python
+        (3.14), that a handle opened so reads as bytes through `msvcrt.open_osfhandle`, and that Windows 10
+        22H2 refuses the rename of a folder above an open file.
+    - The two install-level tests with the real `open_held` (a stand-in starts the installer there): the
+        download held as the start is asked, closed after, and removed by the install's own cleanup.
+    - Every existing test of the installers' road still passing with the real hold, among them
+        `test_a_download_that_cant_be_removed_takes_nothing_from_what_the_install_says`.
+- `sh scripts/test-windows-vm.sh --e2e` (`scripts/windows_e2e.py`): WinMerge, an Inno Setup installer for Just
+    me, is now started with its download held. It must install as before: the one real installer in any run
+    that reads its own file while AppKata holds it.
+- Not shown by any run there is: an NSIS, WiX Burn or InstallShield installer held (none is in the e2e); an
+    `.msi` for Just me, where msiexec opens the held file (KeePassXC's goes the elevated road); Windows' own
+    UAC prompt for a held file (the VM's session has administrator rights, so none shows: G#59); SmartScreen
+    reading a held file that has the Mark of the Web.
+
+### Guard
+
+Nothing to add for this batch: its four files are in U51's `files`. The guard stops on the two U38 lines of
+batch 1's doubt 2, and says to add `.github/workflows/ci.yml`, `agents`, `docs/github-workflows.md`,
+`docs/testing.md` and `tests/test_sandbox_backend.py`: none is a file this batch changed (they come with the
+merges below).
+
+### Doubts
+
+1. **The merge this batch waited for.** `git merge-tree --write-tree HEAD fa6e1ce` is clean on `6ddd1af` (and
+    was on `37533e8`): #780's round 1 alone comes in without a conflict, B1-2's commit included (its tests
+    are at `tests/test_windows.py:824-1009`, above every hunk of that round, and its code is beside
+    `run_elevated`, which the round didn't touch). `origin/cr1-u10-everyone-folder` whole (`091904f`, which
+    took master and #779's squash in) conflicts in six files, `docs/remediation/CR1-schedule.json` and five
+    of U06's that batches 1 and 2 changed. I made no merge: the brief gives them to the coordinator, the
+    stack's order is #780, #781, then this branch, and the choice of what to take in changes what #815 shows
+    as its own. Once round 1 is below, #793, decision 6 and K1-1 are a batch of their own.
+2. **Nothing of B1-2 ran on Windows**, and its premise is the record's, read and not run: that Windows starts
+    whatever is at the path once the user consents. The fix holds whichever way that is.
+3. **Installers that write to their own file would now fail or misbehave.** None of the kinds AppKata knows is
+    known to (they open themselves to read), and one that deletes itself when done only fails to. An `.msi`
+    for Just me is held while msiexec, and Windows Installer's service for a per-machine package, read it: I
+    expect a read-only open with read sharing, as when several computers install one package from a share,
+    and didn't see it run.
+4. **`_winapi` is Python's private module**, as the record names it. Before Python 3.12 its `CreateFile` took
+    the path as bytes in the system's code page; the release's Python is 3.14 (`packaging/versions.env`). If
+    that worries, `ctypes` and `CreateFileW` are a few lines more in `open_held` and nothing else changes.
+5. **No retry** when the hold meets a sharing violation: a scanner that has the new file open exclusively for
+    a moment fails that install, and Install again works. A wait of a second or two would be easy to add, and
+    gives a program that wants to keep writing nothing, since it must still let go.
+6. **The hold ends when the started process exits**, or at `shell_execute`'s hour. An installer that hands
+    over to another process and exits (Squirrel's) is held only as long as the first one.
+7. **#326** (AppKata's own setup, run at Restart from the `updates` folder, elevated for an Everyone install)
+    is the same class and open; `run_held` as written doesn't fit it, since that start doesn't wait.
+8. `open_held` leaves out `os.O_BINARY`: Python's own `open()` reads a descriptor as bytes on Windows
+    (it sets the mode itself, as `subprocess` relies on), and the flag doesn't exist off Windows, where the
+    stand-in test runs the same lines.
