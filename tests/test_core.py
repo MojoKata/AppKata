@@ -452,22 +452,34 @@ def test_r4_2_says_which_files_are_side_files():
 # PR #815's B2-2, forges.NAME_BYTES; what is timed here is held whoever gives the name). So every pattern assets.py runs
 # on a name is timed on names of 64,000 characters, each of them one word over and over: the words
 # the patterns read, a part of one, and the marks a word ends at. The second test holds the first
-# to the code: a pattern the module keeps is found by looking, and a function that runs one is a
-# function the first test calls. Of them all only the checksum words were slow.
+# to the code: a pattern the module keeps is found by looking, and every call that runs one is on
+# a line the first test's roads run. Of them all only the checksum words were slow.
+#
+# That second test listed the functions that run a pattern and asked for a road named as each. It
+# read `def`s alone, so a pattern in a lambda kept by the module was none of its business; and it
+# took the Download filter's functions out by their names, RE2's and whatever else they hold, so
+# Python's `re` inside one was RE2's to it. P3-1's own pattern put back either way passed all
+# three tests, at 2.5 s a name (PR #815's review, P2-2). How it slipped past: the guard was written
+# to the code as it stood, where every pattern is run in a `def` and the filter's functions run
+# RE2 alone, and nothing changed the code under it to see what it holds. The class: a guard that
+# reads the source for what it knows the look of. So it counts every call that compiles or runs
+# a pattern, wherever it is written, leaves RE2's out by the call, and asks of each not for a
+# name but that the timed roads run its line; and a test changes the module under it both ways.
 LONG_NAME = 64000
 NAME_UNITS = ["-checksum", ".checksums", "_sha256sum", "-sha", ".sha256", "-debug", "_src", ".tar.", ".", "-v1.2.3",
               ".symbols", "-code", "1.", "-", "_", ".zip", "-linux", "-win", "Win", "-macos", "Mac", "-android", "-ios", ".exe",
               "-x86", "-x86_64", "-arm", "-arm64", "-386", ".386.", "-mips64r6el", "-universal", "-setup", "-portable", "-no-install",
               "sha256sums.txt", "aB", "a", "9", "\n"]
 ARCHIVE_UNITS = NAME_UNITS[:10]             # what the side files' pattern reads to its end, which asks of an archive what it asks of no other file
-RUN_ON_RE2 = {"_compiled", "name_filter", "found"}          # a Download filter's, timed where RE2 is (CR1 #249)
+PATTERN_CALLS = ("compile", "search", "match", "fullmatch", "sub", "subn", "split", "findall", "finditer")
+A_FILTER = "tool"           # a Download filter that every timed name matches: its own search is RE2's, timed where RE2 is (CR1 #249)
 
 
-def _name_patterns():
+def _name_patterns(mod=assets):
     """Every pattern assets.py keeps in the module, by its name there: a compiled one, and a text,
     which is a pattern (OTHER_ARCH, ARCH_WORDS) or a part of one (SIDE_WORD) and is read as one."""
     found = {}
-    for name, value in vars(assets).items():
+    for name, value in vars(mod).items():
         if not name.startswith("__"):
             for key, one in value.items() if isinstance(value, dict) else [("", value)]:
                 if isinstance(one, (str, re.Pattern)):
@@ -475,14 +487,97 @@ def _name_patterns():
     return found
 
 
-def _name_roads(name, os_name="linux"):
-    """Each function of assets.py that runs a pattern of its own on a file's name, as a call on this name."""
+def _name_roads(name, os_name="linux", mod=assets):
+    """Each road to what assets.py runs on a file's name, as a call on this name: to a pattern of
+    its own, and to work on a name that is no pattern (the likeness of names that rank the same)."""
     one = A(name)
-    return {"_scored": lambda: assets.choose(one, os_name, "x86_64", "debian"),
-            "exe_hint": lambda: assets.exe_hint(name), "exe_type": lambda: assets.exe_type(name, b"", [name]),
-            "checksums_for": lambda: assets.checksums_for(one[0], one),
+    return {"the choice": lambda: mod.choose(one, os_name, "x86_64", "debian"),
+            "the choice by a filter": lambda: mod.choose(one, os_name, "x86_64", "debian", override=A_FILTER),
+            "the cards": lambda: mod.candidates(one, os_name, "x86_64", "debian"),
+            "exe_hint": lambda: mod.exe_hint(name), "exe_type": lambda: mod.exe_type(name, b"", [name]),
+            "exe_type in a Squirrel release": lambda: mod.exe_type(name, b"", [name, "RELEASES"]),
+            "checksums_for": lambda: mod.checksums_for(one[0], one),
             # two files that rank the same beside a saved name, told apart by the names' words and their ends (R4.9.3)
-            "_words": lambda: assets._of_card([(0, 0, a, "") for a in A("2" + name, "3" + name)], "1" + name)}
+            "names that rank the same": lambda: mod._of_card([(0, 0, a, "") for a in A("2" + name, "3" + name)], "1" + name)}
+
+
+def _timed_names(length=LONG_NAME):
+    """The names the timing runs on, each with the platform it is a file for: "Tool", one unit
+    over and over up to this length, and an ending a platform installs. An archive is a download
+    on Windows (.zip) and on Linux (.tar.gz)."""
+    for unit in NAME_UNITS:
+        for end, os_name in ((".AppImage", "linux"), (".zip", "windows"), (".tar.gz", "linux")) if unit in ARCHIVE_UNITS else ((".AppImage", "linux"),):
+            yield ("Tool" + unit * (length // len(unit) + 1))[:length] + end, os_name
+
+
+def _pattern_calls(source):
+    """Every call in assets.py's source that compiles or runs a pattern, as (where, the call):
+    where is the `def` or `lambda` the call is written in, the innermost, as (its name, its first
+    line), and None for a call made as the module is read. The call is known by its name
+    (PATTERN_CALLS), whatever it is called on. RE2's are none of them: `re2.compile`, and a search
+    by the filter that `_built` gave, as the first of the two it returns. They are left out call
+    by call, so a pattern of Python's `re` beside one counts."""
+    found = []
+
+    def walk(node, where, re2s):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            where = (getattr(node, "name", "<lambda>"), min([node.lineno] + [d.lineno for d in getattr(node, "decorator_list", [])]))
+            re2s = re2s | {n.targets[0].elts[0].id for n in ast.walk(node)
+                           if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call) and isinstance(n.value.func, ast.Name)
+                           and n.value.func.id == "_built" and isinstance(n.targets[0], ast.Tuple) and isinstance(n.targets[0].elts[0], ast.Name)}
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in PATTERN_CALLS:
+            on = node.func.value
+            if not (isinstance(on, ast.Name) and (on.id == "re2" or on.id in re2s)):
+                found.append((where, node))
+        for child in ast.iter_child_nodes(node):
+            walk(child, where, re2s)
+    walk(ast.parse(source), None, frozenset())
+    return found
+
+
+def _lines_run(mod, calls):
+    """The lines of this module that these calls run, each as (where, the line): where is the
+    `def` or `lambda` whose line it is, as (its name, its first line), and None for a line run by
+    a comprehension of one. Read by `sys.monitoring` under a tool of its own, so it runs beside
+    whatever measures coverage and leaves it be. A `lambda` written on one line has no line of
+    its own to come to, so the start of each is taken as its first line run."""
+    monitoring, ran, path = sys.monitoring, set(), mod.__file__
+    tool = next(i for i in (3, 4, monitoring.PROFILER_ID) if monitoring.get_tool(i) is None)
+
+    def line(code, number):
+        if code.co_filename != path:
+            return monitoring.DISABLE           # not this module's: it isn't told of again
+        ran.add((None if code.co_name in ("<genexpr>", "<listcomp>", "<setcomp>", "<dictcomp>") else (code.co_name, code.co_firstlineno), number))
+
+    def start(code, offset):
+        return line(code, code.co_firstlineno)
+
+    monitoring.use_tool_id(tool, "the lines assets.py's timed roads run")
+    try:
+        monitoring.register_callback(tool, monitoring.events.LINE, line)
+        monitoring.register_callback(tool, monitoring.events.PY_START, start)
+        monitoring.set_events(tool, monitoring.events.LINE | monitoring.events.PY_START)
+        for call in calls:
+            call()
+    finally:
+        monitoring.set_events(tool, 0)
+        monitoring.register_callback(tool, monitoring.events.LINE, None)
+        monitoring.register_callback(tool, monitoring.events.PY_START, None)
+        monitoring.free_tool_id(tool)
+    return ran
+
+
+def _not_timed(mod, without=()):
+    """The calls of this module that run a pattern in a `def` or a `lambda` and are on no line the
+    timed roads run, as (where, the line): the roads of every timed name, at a length that takes no
+    time, since which lines a name runs is its words' doing and not its length's. `without`: the
+    roads left out, to see what each one holds."""
+    with open(mod.__file__, encoding="utf-8") as f:
+        calls = [(where, call) for where, call in _pattern_calls(f.read()) if where is not None]
+    ran = _lines_run(mod, [road for name, os_name in _timed_names(60)
+                           for what, road in _name_roads(name, os_name, mod).items() if what not in without])
+    return sorted({(where, call.lineno) for where, call in calls
+                   if not any((by, line) in ran for by in (where, None) for line in range(call.lineno, call.end_lineno + 1))})
 
 
 # Names of 255 characters that rank the same, as a saved name and the files of a later release:
@@ -535,25 +630,24 @@ def test_tied_names_are_told_apart_at_once_however_many_and_however_long_they_ar
                 assert taken == mine, f"names {said}: …{taken[-12:]} after …{mine[-12:]}"
 
 
-def test_every_pattern_run_on_a_files_name_ends_at_once_on_a_name_of_64_000_characters():
+def test_every_pattern_run_on_a_files_name_ends_at_once_on_a_name_of_64_000_characters(monkeypatch):
     import time
 
     def timed(what, call, name):
         start = time.perf_counter()
         call()
         taken = time.perf_counter() - start
-        # 35 ms at most, measured (the choice of a file, for a name of dots; 25 ms for the next); the finding's names took 2.5 s
+        # 37 ms at most, measured (the choice of a file, by a filter and for the cards too, for a name of dots; 10 ms to tell
+        # names that rank the same apart); the finding's names took 2.5 s
         assert taken < 0.5, f"{what} took {taken:.2f} s on a name of {len(name)} characters, {name[:40]!r}… to …{name[-12:]!r}"
 
     patterns = _name_patterns()
-    for unit in NAME_UNITS:
-        # each as a file a platform installs: an archive is a download on Windows (.zip) and on Linux (.tar.gz)
-        for end, os_name in ((".AppImage", "linux"), (".zip", "windows"), (".tar.gz", "linux")) if unit in ARCHIVE_UNITS else ((".AppImage", "linux"),):
-            name = ("Tool" + unit * (LONG_NAME // len(unit) + 1))[:LONG_NAME] + end
-            for what, call in _name_roads(name, os_name).items():
-                timed(what, call, name)
-            for what, pattern in patterns.items() if end == ".AppImage" else [("SKIP", assets.SKIP)]:
-                timed(what, lambda: pattern.search(name), name)
+    monkeypatch.setattr(assets, "_asked", assets._Asked())          # what the filter answered for these names isn't kept past this test
+    for name, os_name in _timed_names():
+        for what, call in _name_roads(name, os_name).items():
+            timed(what, call, name)
+        for what, pattern in patterns.items() if name.endswith(".AppImage") else [("SKIP", assets.SKIP)]:
+            timed(what, lambda: pattern.search(name), name)
     # the finding's own name is the app's download, as its short one is, and the archive of that name is passed over
     name = "Tool" + "-checksum" * 7111 + "-x86_64.AppImage"
     assert len(name) > LONG_NAME and assets.choose(A(name), "linux", "x86_64").asset.name == name
@@ -564,19 +658,79 @@ def test_every_pattern_run_on_a_files_name_ends_at_once_on_a_name_of_64_000_char
 
 def test_the_patterns_timed_are_all_that_assets_py_runs_on_a_name():
     with open(assets.__file__, encoding="utf-8") as f:
-        tree = ast.parse(f.read())
-    runs = ("compile", "search", "match", "fullmatch", "sub", "subn", "split", "findall", "finditer")
-    by_function = {fn.name for fn in ast.walk(tree) if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
-                   for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in runs}
-    assert by_function - RUN_ON_RE2 == set(_name_roads("x")), "a function of assets.py that runs a pattern on a name: time it in _name_roads"
+        source = f.read()
+    tree, calls = ast.parse(source), _pattern_calls(source)
+    # as the module is read a pattern is compiled and no more, each into a value the module keeps under a name:
+    # those are the patterns the timing finds by looking, whatever they are named
+    at_module = [(call.func.attr, call.lineno) for where, call in calls if where is None]
+    kept_at = {(c.func.attr, c.lineno): t.id for n in tree.body if isinstance(n, ast.Assign) for c in ast.walk(n.value)
+               if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) for t in n.targets if isinstance(t, ast.Name)}
+    assert at_module and all(what == "compile" and (what, line) in kept_at for what, line in at_module), at_module
     kept = set(_name_patterns())
     assert {"SKIP", "UNIVERSAL", "OTHER_OS", "OTHER_ARCH", "OS_WORDS['linux']", "OS_WORDS['windows']", "OS_WORDS['macos']",
-            "ARCH_WORDS['x86_64']", "ARCH_WORDS['arm64']"} <= kept, kept
-    # a pattern compiled where the module is read is one of those, whatever it is named
-    compiled = {t.id for n in tree.body if isinstance(n, ast.Assign) for c in ast.walk(n.value)
-                if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr == "compile"
-                for t in n.targets if isinstance(t, ast.Name)}
-    assert compiled and all(any(k == name or k.startswith(name + "[") for k in kept) for name in compiled), compiled - kept
+            "ARCH_WORDS['x86_64']", "ARCH_WORDS['arm64']", "_WORD"} <= kept, kept
+    compiled = {kept_at[one] for one in at_module}
+    assert all(any(k == name or k.startswith(name + "[") for k in kept) for name in compiled), compiled - kept
+    # every other one is run in a def or a lambda, on a line the timed roads run: in each function that reads a name, and no fewer
+    inside = {where[0] for where, _ in calls if where is not None}
+    assert inside == {"_scored", "exe_hint", "exe_type", "checksums_for", "_words"}, inside
+    assert _not_timed(assets) == [], "a pattern assets.py runs on a name, on a line no timed road runs: time it in _name_roads"
+
+
+def _changed(tmp_path, monkeypatch, name, *changes):
+    """assets.py with these changes to its text, each (old, new), loaded as a module beside it."""
+    import importlib.util
+    with open(assets.__file__, encoding="utf-8") as f:
+        source = f.read()
+    for old, new in changes:
+        assert source.count(old) == 1, old
+        source = source.replace(old, new)
+    path = tmp_path / f"{name}.py"
+    path.write_text(source, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location(f"appkata_core.{name}", path)
+    mod = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, mod)        # as a dataclass looks its module up
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# P3-1's own pattern (#781's pass 3), which costs the square of a name's length, as the review put it back (P2-2)
+SLOW_AGAIN = r'r"[-_.](checksums?|sha\d+sums?)(?=(?:[-_.].*)?\.(?:zip|tgz|tar\.[a-z0-9]+)$)"'
+CHANGED = {
+    # in a lambda the module keeps, which the cards use to drop files: no `def`, no kept pattern
+    "in_a_lambda": ("the cards", ("<lambda>", "of_each_kind"), [
+        ("def of_each_kind(cands: list) -> list[Choice]:",
+         f"_sums_archive = lambda n: re.search({SLOW_AGAIN}, n, re.I)\n\n\ndef of_each_kind(cands: list) -> list[Choice]:"),
+        ("    for score, _, a, k in cands:\n        key = order_key(k, a.name)\n",
+         "    for score, _, a, k in cands:\n        if _sums_archive(a.name):\n            continue\n        key = order_key(k, a.name)\n")]),
+    # on Python's `re`, inside the function that runs the filter's search on RE2
+    "beside_re2": ("the choice by a filter", ("found",), [
+        ("        # the name as bytes: a name with half a surrogate pair is still a name to choose among\n",
+         f"        if re.search({SLOW_AGAIN}, name, re.I):\n            return False\n"
+         "        # the name as bytes: a name with half a surrogate pair is still a name to choose among\n")]),
+}
+
+
+@pytest.mark.parametrize("how", CHANGED)
+def test_a_slow_pattern_put_back_where_the_guard_didnt_look_is_counted_and_timed(how, tmp_path, monkeypatch):
+    road, where, changes = CHANGED[how]
+    mod = _changed(tmp_path, monkeypatch, f"assets_{how}", *changes)
+    with open(mod.__file__, encoding="utf-8") as f:
+        new = [(by, call) for by, call in _pattern_calls(f.read()) if by is not None and by[0] == where[0] and call.func.attr == "search"]
+    assert len(new) == 1, "the pattern's call is counted, where it is written"
+    # the timed roads run it: one road does, and without that road the guard says which line no road runs
+    assert _not_timed(mod) == []
+    assert _not_timed(mod, without=(road,)) == [(new[0][0], new[0][1].lineno)]
+    # and what that road takes on the finding's name shows it, at half the timed length: 0.6 s against 10 ms
+    name = "Tool" + "-checksum" * 3556 + "-x86_64.AppImage"
+
+    def taken(module):
+        import time
+        start = time.perf_counter()
+        _name_roads(name, mod=module)[road]()
+        return time.perf_counter() - start
+    slow, usual = taken(mod), max(taken(assets), 0.001)
+    assert slow > 10 * usual, f"{road}: {slow * 1000:.0f} ms with the pattern put back, {usual * 1000:.0f} ms without"
 
 
 # ---------------------------------------------------------------- a filter and another family's package (R4.2, R2.6.4; CR1 #333)
