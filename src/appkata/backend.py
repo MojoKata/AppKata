@@ -1032,13 +1032,15 @@ class Backend(QObject):
 
     @Slot(str, "QVariant")
     def flathubDeclined(self, url: str, option) -> None:
-        """ "Add Flathub?" was closed without its answer. For a Flatpak on Flathub nothing was done
-        and nothing is said (R16.3.4). For a release's Flatpak bundle (R4.3.2) the install had
-        ended already, as it does for any remote a bundle sets up: its error is said now."""
+        """ "Add Flathub?" ended without its answer: the dialog was closed, or another question
+        took its place (ConfirmDialog's `ended`). For a Flatpak on Flathub nothing was done and
+        nothing is said (R16.3.4). For a release's Flatpak bundle (R4.3.2) the install had ended
+        already, as it does for any remote a bundle sets up: its error is said now. The App log
+        has it since the install ended (:meth:`_install`), so it is not logged again here."""
         option = dict(_plain(option) or {})
         if option.get("release") and option.get("refusal"):
             name = (self._app(url) or {}).get("name") or url
-            log.warning("install %s failed: %s", name, option["refusal"])
+            log.info("install %s: \"Add Flathub?\" was not answered with Add Flathub", name)
             self.toast.emit("error", f"{name}: {option['refusal']}")
 
     @Slot(str, "QVariant", str)
@@ -1267,11 +1269,13 @@ class Backend(QObject):
                 # A Flatpak bundle that gets its runtime from Flathub, for a user without Flathub (R4.3.2): "Add Flathub?" is
                 # asked, once, with what this install was asked, and its error's words for an answer that isn't Yes. After
                 # the Yes the same answer from the install is its error: the question never comes again (CR1.3-38's class).
+                # The install has ended with its refusal either way, and the App log says so here, as a warning like any
+                # install's error (R14.1): the question's answer may never come (read 3 of #815, R3-2).
                 if add_flathub:
                     log.warning("install %s %s failed: %s", a["name"], target, e)
                     self._toast.emit("error", f"{a['name']}: {e}")
                 else:
-                    log.info("install %s %s asks to add Flathub: %s", a["name"], target, e)
+                    log.warning("install %s %s failed: %s; asking \"Add Flathub?\"", a["name"], target, e)
                     self._flathubNeeded.emit({"url": url, "name": a["name"], "updates": "", "option": {
                         "release": True, "version": version, "choice": dict(choice or {}), "pin": pin, "refusal": str(e)}})
             except install.Cancelled:

@@ -1305,6 +1305,34 @@ def test_a_bundle_that_brings_flathub_asks_add_flathub_once_and_each_answer_ends
         assert (logged["action"], json.loads(logged["detail"])["file"]) == ("installed", BUNDLE)
 
 
+@linux_files
+@pytest.mark.parametrize("ends", ["closed", "never answered"])
+def test_a_bundles_refusal_is_a_warning_in_the_app_log_when_the_install_ends_whatever_becomes_of_the_question(be, a_bundle_of_flathubs, caplog, ends):
+    # R14.1, R14.2 (read 3 of #815, R3-2): the install had ended with its refusal when the question was asked, and the App log held
+    # only an `info` line for it. The warning was written when the dialog said it was closed, so a dialog that never did (another
+    # question took its place, or AppKata was closed) left the log without the error. How it slipped past: the test above asked
+    # what each answer says to the user, and nothing of the log. Now the refusal is logged where the install ends, as every
+    # other refusal of an install is, and once: the answer that isn't Yes says it to the user and logs nothing more.
+    import logging
+    asked, toasts = [], []
+    be.flathubNeeded.connect(lambda info: asked.append(json.loads(json.dumps(dict(info)))))
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    caplog.set_level(logging.INFO, logger="appkata.gui")
+    card = next(c for c in be._plan(URL, "1.0")["cards"] if c["name"] == BUNDLE)
+    be.installWith(URL, answer(card))
+    assert wait(lambda: asked and not be.busy and not be._install_lock.locked())
+
+    def warned():
+        return [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and BROUGHT_FLATHUB in r.getMessage()]
+    assert warned() == [f"install Demo 1.0 failed: {BROUGHT_FLATHUB}; asking \"Add Flathub?\""] and toasts == []
+    if ends == "closed":
+        be.flathubDeclined(URL, asked[0]["option"])
+        assert toasts == [("error", f"Demo: {BROUGHT_FLATHUB}")]
+    assert len(warned()) == 1                                    # the one error, logged once
+    import reqdocs
+    assert "The App log (R14.1) has the error from when the question is asked, whatever its answer." in " ".join(reqdocs.item("R4.3.2").split())
+
+
 # ---------------------------------------------------------------- a close call asks (R4.9.1 to R4.9.3; PR #781's review, P1-2, P2-2 and P2-3)
 # The owner's decision of 2026-12-23: a name ranks a release's file and doesn't decide. Where the
 # file an install would take has others of its kind that rank the same, the shorter name was

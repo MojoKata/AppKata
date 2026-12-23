@@ -1132,3 +1132,90 @@ def test_add_flathub_sends_each_askers_answer_and_a_bundles_no_ends_with_its_ins
         assert channels_ == [((URL, option, ""), {"add_flathub": True})] and releases == [] and toasts == []
     else:                                                       # no: a bundle's install ends with its error, a channel's had not begun
         assert releases == [] and channels_ == [] and toasts == ([("error", f"Demo: {BROUGHT_FLATHUB}")] if bundle else [])
+
+
+# Read 3 of #815, R3-2: the bundle's refusal was said only when "Add Flathub?" closed. The window has one confirm dialog, and a
+# question that comes while another is up takes its place without closing it (`ask()` sets the dialog's kind and calls open() on a
+# dialog that is open): the dialog never said `closed`, so the bundle's install ended with nothing said. How it slipped past: the test
+# above closes the dialog each way a user can, and no test asked another question of a dialog that was up. The class is an answer
+# owed on every way a question ends, where one of the ways is no event of the dialog's: each kind of question that can come from
+# outside the dialog while it is up takes the place of both askers' "Add Flathub?", and the refusal is said then, once.
+OTHER_URL = "https://example.com/other/app"
+OTHERS_REFUSAL = BROUGHT_FLATHUB.replace("flathub (", "mirror (")
+TAKES_ITS_PLACE = {
+    # the question that comes, as Main.qml asks it → its title, and the button that closes it without its answer
+    "another bundle's Add Flathub?": ("flathub", {"url": OTHER_URL, "name": "Other", "updates": "", "option": {
+        "release": True, "version": "", "choice": {"kind": "flatpak", "file": "other.flatpak"}, "pin": True, "refusal": OTHERS_REFUSAL}},
+        "Add Flathub?", "Cancel"),
+    "a Flatpak on Flathub's Add Flathub?": ("flathub", {"url": OTHER_URL, "name": "Other", "updates": "",
+                                                        "option": {"channel": "flatpak", "value": "org.example.Other"}}, "Add Flathub?", "Cancel"),
+    "a plan": ("plan", {"url": OTHER_URL, "name": "Other", "action": "install", "lines": ["Remove: libfoo"]}, "Install Other?", "Cancel"),
+    "a refused plan": ("plan", {"url": OTHER_URL, "name": "Other", "action": "install", "lines": ["Remove: sudo"], "refused": True},
+                       "Can't install Other", "Close"),
+    "a running app": ("inUse", {"url": OTHER_URL, "name": "Other", "action": "install", "version": "", "programs": ["other.exe"]},
+                      "Close Other to continue", "Cancel"),
+    "the sandbox's setup": ("sandboxSetup", {"url": OTHER_URL, "name": "Other", "version": "", "choice": {}}, "Set up the sandbox?", "Cancel"),
+    "the quit prompt": ("quit", {}, "Quit while installing?", "Cancel"),
+    "a question of the user's own": ("removeToken", {"host": "example.com"}, "Remove the token for example.com?", "Cancel"),
+}
+
+
+@pytest.mark.parametrize("taken_by", list(TAKES_ITS_PLACE))
+@pytest.mark.parametrize("asker", ["a release's Flatpak bundle", "a Flatpak on Flathub"])
+def test_add_flathub_that_another_question_takes_the_place_of_ends_as_one_that_is_closed(confirm, be, monkeypatch, asker, taken_by):
+    from test_sandbox_ui_surfaces import _items, _seen
+    confirm, window = confirm
+    releases, channels_, toasts, declined = [], [], [], []
+    monkeypatch.setattr(be, "_install", lambda *a, **k: releases.append((a, k)))
+    monkeypatch.setattr(be, "_install_channel", lambda *a, **k: channels_.append((a, k)))
+    monkeypatch.setattr(be, "_app", lambda url: {"url": url, "name": "Demo" if url == URL else "Other", "installed": ""})
+    monkeypatch.setattr(be, "answerSandboxSetup", lambda *a: None, raising=False)
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    bundle = asker == "a release's Flatpak bundle"
+    option = {"release": True, "version": "", "choice": {"kind": "flatpak", "file": BUNDLE}, "pin": True, "refusal": BROUGHT_FLATHUB} \
+        if bundle else {"channel": "flatpak", "value": "org.example.Demo"}
+    its_error = [("error", f"Demo: {BROUGHT_FLATHUB}")] if bundle else []
+    _call(confirm, "ask", "flathub", {"url": URL, "name": "Demo", "option": option, "updates": ""})
+    assert running(lambda: confirm.property("opened"), 5)[0] and toasts == []
+    kind, args, title, closes = TAKES_ITS_PLACE[taken_by]
+    _call(confirm, "ask", kind, args)                           # as Main.qml does for a signal of the backend's, or for a click
+    running(lambda: False, 0.1)
+    assert toasts == its_error, taken_by                        # said at once, as when it is closed: the install had ended already
+    assert confirm.property("title") == title and confirm.property("visible") is True and closes in _seen(confirm)
+    # the question that took its place is its own: closed without its answer, it says what it owes and nothing of the one before
+    buttons = [o for o in _items(confirm) if o.property("visible") is True and o.metaObject().className().startswith("FButton")
+               and o.property("text") == closes]
+    assert len(buttons) == 1, _seen(confirm)
+    buttons[0].clicked.emit()
+    assert running(lambda: not confirm.property("opened") and not confirm.property("visible"), 5)[0]
+    running(lambda: False, 0.1)
+    assert toasts == its_error + ([("error", f"Other: {OTHERS_REFUSAL}")] if taken_by == "another bundle's Add Flathub?" else [])
+    # and a question asked of the closed dialog finds nothing left to say for either
+    said = list(toasts)
+    _call(confirm, "ask", "quit", {})
+    assert running(lambda: confirm.property("opened"), 5)[0]
+    running(lambda: False, 0.1)
+    assert toasts == said and releases == [] and channels_ == []
+    import reqdocs
+    assert ("On any other answer the install ends with the error above, which names the remote. Another question that takes the dialog's "
+            "place before it is answered is such an answer.") in " ".join(reqdocs.item("R4.3.2").split())
+
+
+def test_add_flathub_closed_and_asked_again_says_each_refusal_once(confirm, be, monkeypatch):
+    # the same bundle's question twice, each closed by Cancel: the first is not said again when the second comes or goes
+    from test_sandbox_ui_surfaces import _items
+    confirm, window = confirm
+    toasts = []
+    monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": ""})
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    option = {"release": True, "version": "", "choice": {"kind": "flatpak", "file": BUNDLE}, "pin": True, "refusal": BROUGHT_FLATHUB}
+    for nth in (1, 2):
+        _call(confirm, "ask", "flathub", {"url": URL, "name": "Demo", "option": option, "updates": ""})
+        assert running(lambda: confirm.property("opened"), 5)[0] and len(toasts) == nth - 1
+        cancel = [o for o in _items(confirm) if o.property("visible") is True and o.metaObject().className().startswith("FButton")
+                  and o.property("text") == "Cancel"]
+        cancel[0].clicked.emit()
+        assert running(lambda: not confirm.property("opened") and not confirm.property("visible"), 5)[0]
+        running(lambda: False, 0.1)
+        assert toasts == [("error", f"Demo: {BROUGHT_FLATHUB}")] * nth
+
