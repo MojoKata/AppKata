@@ -859,3 +859,7 @@ Nothing: it names only the files of `docs/relay-u10/`.
     line. `_plain_zip` takes the program's file name now. As before, the mutation baseline of
     `windows.py` and `install.py` is stale by these changes.
 12. The scratch folder `u10-batch-5` is removed. Nothing of mine is left running.
+
+### The coordinator, after batch 5
+
+Checked at `2bb7b93`: the transcript ran on Fable 5.2 throughout; the guard names only the relay folders; `tests/test_windows.py` and the four document checks pass. The two unfixed faults are filed: #807 (the folders above, while the prompt waits: what is left of #800, for this unit's review round) and #808 (the add workers' missing handler; U29). Doubts 2–5 go under Needs your eye: the new `run` junction; a different program name still prompts at an update (R15.4.2's cell to be brought in line in the review round); Just me's shortcut; the drives #800 now refuses. Doubts 1, 6 and 7 wait for the Windows VM run, made once, alone, before the pull request is ready. The relay is done.
