@@ -592,7 +592,9 @@
     "tests/test_third_party_notices.py",
     "packaging/licenses/re2.txt",
     "src/appkata_core/__init__.py",
-    "docs/requirements/R11-settings.md"
+    "docs/requirements/R11-settings.md",
+    "src/appkata_core/forges.py",
+    "tests/test_forges.py"
    ]
   },
   {
