@@ -296,7 +296,8 @@
     "tests/test_dialog_contract.py",
     "tests/test_install_review.py",
     "tests/test_backend.py"
-   ]
+   ],
+   "oversize": "21 findings, one over unit_size: 19 from the review, and two its own batches found in its own files (#782 in flatpak.py and sync.py, #785 in backend.py's first install), which are cheapest fixed while the unit is in them."
   },
   {
    "id": "U07",
