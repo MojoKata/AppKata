@@ -130,3 +130,136 @@ Nothing to add: every file of this batch is in U51's `files`.
 ### The coordinator, after batch 1
 
 Checked at `897a32a`: the transcript ran on Fable 5.2 throughout. The project's `.venv` now has google-re2 1.1.20261208 (U11's pin), so every later batch runs its tests there with no `PYTHONPATH` trick. Doubt 1: the coordinator removed #779's work pad at its cleanup while this batch still read it; my slip. Decisions 3 and 4 in `docs/relay-fu/decisions.md` are the whole of P1-3's and P2-2's remedy (P1-3's "with B1-4 joined" is the second Install running another app ID, which decision 3's card match covers), so nothing is lost. #780's and #781's pads stay until this relay ends. Doubt 3: the guard's U38 lines (`tests/test_ci_times.py`, `tests/test_workflows.py`) came with master's #783 through the merges below; ignore them. Doubt 5 (a bundle that needs Flathub where the user has none) is the owner's: asked; the branch keeps A (as committed) until the answer. Doubt 6 (Flathub's address compared exactly; a mirror isn't Flathub) goes under Needs your eye. The two listed faults are filed as #817 and #818 (U27).
+
+## Batch 2
+
+U06's link check: decision 12, P2-1, P2-1b, P2-3, P2-4, P2-5. Fable 5.2, high. Dec 23, 2:22 AM to 3:04 AM.
+
+At the batch's head (`a651356`): `tests/test_channels.py` run whole, 578 passed; the four document checks, 26 passed;
+the guard as batch 1's doubt 2 has it (the two U38 lines, nothing else). After decision 12's commit, once:
+`tests/test_backend.py`, `tests/test_core.py`, `tests/test_channel_ui.py`, `tests/test_install_review.py` and
+`tests/test_dialog_contract.py`, to see whether a Sync's new requests reached them: all passed, none changed.
+No container, VM, build script or whole suite was run.
+
+**Files touched:** `src/appkata_core/channels.py`, `docs/requirements/R16-package-channels.md`, `tests/test_channels.py`.
+
+**Counts:** fixed 6, no defect 0, remedy changed 0, set aside 0, still left 0, new 1.
+
+### The findings
+
+"Before" is a `git archive` tree of the commit named, with the new test file over it, and the new R16 text too,
+so that a case fails on what the code does and not on a sentence that isn't there yet.
+
+| Finding | Outcome | Commit | Test | Shown failing |
+|---|---|---|---|---|
+| decision 12 | fixed: as decided, with the choices under doubts 1 to 4 | `5462d5b` | `tests/test_channels.py`: `test_a_source_of_the_apps_own_project_counts_by_what_it_names_to_build` (51 sources now, 52 in its commit, each with what GitHub was asked), `test_the_forge_is_asked_each_question_once_and_ten_at_most_about_one_build`, `test_forgejo_and_gitea_are_asked_about_a_name_and_to_compare_a_commit` (2), `test_whose_a_commit_is_is_asked_of_the_apps_own_forge_and_an_outage_leaves_it_for_the_next_sync` (GitLab's names, a forge of no known type, the type from the last fetch) | `e2a6aa7`: 37 of the 52 fail, with the three others. The decision's own cases: `archive/2024.tar.gz` is `unchecked` for `matches`; a tag the project doesn't have is `matches` for `unchecked`; a commit at the newest release's tag, and one on another branch, `unchecked` for `matches`; Forgejo's tag `matches` with nothing asked |
+| P2-1 | fixed: the remedy as written (escapes decoded; a name git lets no ref have is nobody's, which is the operators and the alternative's "what a ref name may hold" together) | `dfddd26` | `test_a_commit_written_as_a_git_revision_or_in_percent_escapes_is_no_name_of_the_projects` (17 of its 21 cases) | `5462d5b`: 17 fail. `%61rchive/<commit>~0.tar.gz` is `matches`; a tag written `v%32` is `unchecked`; the rest are asked about as tags of that spelling (`/git/ref/tags/<commit>%7E0`) where nothing is to be asked. `e2a6aa7`: 16 are `matches`, the finding itself, the git ones with "Built by" `<commit>~0` |
+| P2-1b | fixed by `5462d5b` and `dfddd26` (one fix with P2-1, as both findings say); its own cases in a tests-only commit | `f52b194` | the same test, its four cases of GitHub's host for archives | `e2a6aa7`: 4 fail, each `matches`. `5462d5b`: 4 fail on what is asked. They pass on `dfddd26` |
+| P2-3 | fixed: the remedy as written | `75ee6cc` | `test_only_a_forges_own_ways_of_serving_a_projects_code_count` (16 paths that don't count, 6 that do) | `f52b194`: 10 fail, 9 of them `matches`: Forgejo's and Gitea's `attachments/<uuid>`, GitLab's job artifacts, `compare/main...someone:fork.patch`, a wiki's page, `releases/tag/v2`, `archive` alone |
+| P2-4 | fixed: the remedy as written | `1541346` | `test_an_encoded_slash_after_an_addresss_path_doesnt_make_it_one_that_cant_be_read` (12) | `75ee6cc`: 7 fail, each `unchecked: "a source it can't place"`, the finding's SourceForge address among them |
+| P2-5 | fixed by `5462d5b` ("with one rule", as decision 12 has it); its own cases in a tests-only commit | `a651356` | `test_a_folder_or_file_of_hex_digits_inside_a_tags_tree_is_no_commit` (12) | `e2a6aa7`: 12 fail, 8 of them `unchecked` for `matches` (the finding's `raw/<tag>/data/icons/64/app.png` and `patches/add.patch`). They pass on `5462d5b` |
+
+What decision 12's commit does, in short: `_names` gives, for a source of the project, the names to ask about, read
+where the forge reads them; `_Forge` asks (GitHub `git/ref/tags|heads/<name>`, GitLab `repository/tags|branches/<name>`,
+Forgejo and Gitea `tags|branches/<name>`; a commit: GitLab's refs call, the others `compare/<base>...<commit>` with
+`HEAD`, the tags of the three newest releases in `apps.releases`, then the branches), keeps each answer, and stops
+at ten requests for the build. The answers' forms were checked against the forges themselves, read only and
+without a token (see Needs a run).
+
+### Needs your eye
+
+- `5462d5b` (decision 12): **R16.1.4**'s paragraph on what a source names is rewritten: "Any other name is settled
+    by asking the project's forge what it is, never by how it looks", then three points (a tag or a branch; a
+    commit; anything else), then "At most ten requests are made to the forge for one build, and a name they
+    haven't settled doesn't count". **R16.1.5**: "What a source of the project names (R16.1.4) is asked of the
+    app's forge with it, through the forge's API: a request or two for a tag or a branch and more for a commit,
+    ten at most for one build, each asked once".
+- `5462d5b`: what a user can see change. A link whose manifest names **a tag the project doesn't have** is now
+    Unchecked. A build pinned to **a commit on a release branch or at a release's tag** now matches on GitHub, and
+    one pinned to a commit can match on **Forgejo and Gitea** at all. **Any name on a forge AppKata can't ask**
+    (no type from the Source, from the last fetch, or from the host) no longer counts: `tag: v2` there read
+    "Matches the project" and is now Unchecked, "a source the project didn't make", which the ID alone doesn't
+    match either. Only a release's file, and a git source that names nothing, count there.
+- `5462d5b`: **the link check now uses the forge's API**, where it used none but for a commit: one request for
+    the usual build (a tag), ten for the worst. On GitHub without a token that is the 60 an hour a Sync's own
+    requests share (R2.4.1). A limit reached is an outage: the question waits for the next sync.
+- `dfddd26` (P2-1): **R16.1.4** gains "with its percent escapes read as the forge reads them", and among what
+    doesn't count "a name git lets no tag or branch have, which a git revision is (`<commit>~0`, `<commit>^0`,
+    `main@{0}`) and about which nobody is asked".
+- `75ee6cc` (P2-3): **R16.1.4** gains "or a file anyone attached to its tracker. Only a forge's own ways of
+    serving a project's code count: ..." with the list, and "Any other address under the project's doesn't
+    count: ...". Two real habits this ends: a GitLab project's tarball kept under `uploads/<secret>/` (many
+    do that for their releases), and a Forgejo or Gitea release's file given by its `attachments/<uuid>`
+    address, are now Unchecked, and the ID alone doesn't match them. The release forms that count are four:
+    `releases/download/<tag>/<file>`, GitHub's `releases/latest/download/<file>`, GitLab's
+    `releases/<tag>/downloads/<file>` and `releases/permalink/latest/downloads/<file>`; the last three are
+    mine to have added to the remedy's one.
+- `1541346` (P2-4): **R16.1.4** gains "An address can't be read when its host or its path has an encoded or a
+    backward slash (`%2F`, `%5C`, `\`) ... What follows a `?` or a `#` is no part of the host or the project".
+    A fork's archive with such a query is a warning again (it was Unchecked).
+
+### New
+
+- **An address of a forge's API or package registry is read as "another project".**
+    `src/appkata_core/channels.py:254` (`project_of`): `https://gitlab.com/api/v4/projects/123/packages/generic/app/1.0/app.tar.gz`
+    is the project `gitlab.com/api/v4`, and `https://codeberg.org/api/packages/owner/generic/app/1.0/app.tar.gz` is
+    `codeberg.org/api/packages`, so a Flatpak (or a package) built from its own project's package registry gets
+    the warning "its build comes from gitlab.com/api/v4", and is never Recommended. Run here with `project_of`
+    and `_judge` alone; the same before this batch. R16.1.4 says only another project on a forge fails a check.
+    Whether such an address counts for nothing or can't be placed is a choice, so it isn't fixed here.
+
+### Needs a run
+
+- Nothing here needs a container or a VM: the link check's tests are fakes of the forges, and CI's tier 1 runs
+    them with the whole suite.
+- What no CI job proves is that the forges answer as the fakes do. Run here once, read only, without a token,
+    from a scratch script calling `_Forge.made` (Dec 23, 3:02 AM): on github.com/cli/cli a tag, a tag's
+    archive, a branch's archive, a file of a tag and the commit of `v2.40.0` count (1, 1, 2, 1 and 1 requests),
+    `tag: v2.40` doesn't (2), the head of its unmerged pull request 15416 as an archive doesn't after 10
+    requests, and `<that commit>~0` doesn't with none; on codeberg.org/forgejo/forgejo a tag, a branch with a
+    `/` and the commit of `v9.0.0` (on no default branch: `compare/HEAD`, then `compare/v9.0.0`) count, and a
+    commit it doesn't have doesn't (1). gitlab.com's `repository/tags/<name>` and `branches/<name>` were asked
+    with curl (200 with `name`, 404). Also checked on github.com: `raw/pull/<n>/head/...` is 404,
+    `archive/heads/<branch>.tar.gz` and `archive/tags/<tag>.tar.gz` are served, `archive/<tag>.tgz` isn't.
+- Not run: a Gitea that isn't Forgejo, a GitHub Enterprise, flatpak-builder itself.
+
+### Guard
+
+Nothing to add: the three files are in U51's `files`.
+
+### Doubts
+
+1. **Decision 12's numbers and order are mine.** "A fixed number of calls" is ten for one build, all its
+    sources and names together. "The release's tag" is the tags of the three newest releases the last fetch
+    kept (`apps.releases`); the check isn't told which release a Flatpak's build is of. The order is the
+    default branch, those tags, then the branches as the forge lists them (GitHub's first 100, Forgejo's first
+    50): a commit only a late branch of a many-branched project holds fails closed.
+2. **A forge that can't be asked.** The decision doesn't say; I read "never by its shape" as "then it doesn't
+    count", as R16.1.4 already had it of a commit. The type is the Source's, else the one the last fetch found
+    (`apps.forge`, new here), else the host's own, so it is mostly an app that never synced, Bitbucket and
+    sourcehut. If the owner would rather keep round 1's rule there, it is one branch in `_Forge.made`.
+3. **A name with a `/` still counts only under `heads/` or `tags/`** (`release/2.x` doesn't;
+    `refs/heads/release/2.x` does). Asking would settle that the project has such a branch, but git and GitHub
+    look a name up under `refs/` first (`pull/7/head` is the pull request's), and which names others can make
+    there isn't a list AppKata has. Round 1's rule and its sentence are kept.
+4. **P2-1b and P2-5 are tests-only commits.** Decision 12's rule fixes both in its own commit, as the decision
+    says of P2-5 and as P2-1b's "one fix with P2-1" allows; I gave each its commit and its failing run on
+    `e2a6aa7` to keep one commit a finding. Decision 12's commit also kept round 1's reading of "any other
+    path" for one commit, so that P2-3's commit is the one that takes it out.
+5. **An outage that an address can choose.** Forgejo's compare answers with every commit and file of the
+    difference, with no paging (353 KB for 93 commits; one far comparison answered 504 here). A commit far from
+    every base may time out at each sync, which is an outage: nothing is kept, and by decision 4 what the ID
+    said stays. GitHub's is asked for an empty page. A 400 or 422 from a forge is read as "no such thing", so
+    nothing rests on that.
+6. **The requests could be fewer**: a tag the last fetch kept as a release's could count unasked, since the
+    forge said so then. Not done: the decision says to ask, and it would make the test of every usual build
+    one of the shortcut.
+7. **Existing tests changed with decision 12**, beyond the table: `LINK_CHECKS`'s "its own project on a forge
+    of its own" builds from a release's file now (a tag there can't be asked about), the GitLab subgroup's case
+    and `test_the_apps_own_host_is_the_one_that_is_reached_too` name nothing, and the gedit, KeePassXC and
+    LocalSend tests have their forge's answer for the tag they name, with the request in the lists they hold.
+8. **About 35 requests to api.github.com from this machine without a token** between 2:28 AM and 3:02 AM
+    (the probes and the one live run), of the 60 an hour its address has.
+9. `raw/<name>/...` and `blob/<name>/...` ask about the first part alone (or the parts after `refs/heads/` or
+    `refs/tags/`, each length in turn). A forge that would read a longer name there isn't ruled out by a
+    request; on GitHub `raw/pull/<n>/head/...` is 404.
