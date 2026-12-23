@@ -6,3 +6,4 @@
 #302  small  CR1.3-4 A release file named for another CPU after an underscore, as in foo_1.0_i386.deb, is offered to an x86_64 computer.
 #303  small  CR1.3-5 An app whose own name holds source, debug, symbols or checksum never gets a download, as those side-file words match anywhere.
 #333  small  CR1.3-34 With a download filter set, a .rpm can be chosen on a Debian-family computer, and its install fails with a raw error.
+#788  medium  CR1.8-42 The install plan lists and preselects a release's files without the Source's download filter, so the dialog shows one file and the install takes another

@@ -8,14 +8,14 @@ then `docs/relay-u11/progress.md`, then your batch file. Nothing else from earli
 AppKata is the owner's own project, and CR1 is its own code review. The review's findings are GitHub
 issues, and the owner approved a schedule of work units, one pull request each
 (`docs/remediation/CR1-schedule.json`). This relay is the unit **U11, "Download filters on re2, and picking a release's file"**:
-8 findings, fixed in 3 batches by one agent at a time on the branch `cr1-u11-download-filters`. You fix your batch's findings in the owner's own code and prove
+9 findings (8, and one batch 2 found), fixed in 3 batches by one agent at a time on the branch `cr1-u11-download-filters`. You fix your batch's findings in the owner's own code and prove
 each fix. You push nothing and write nothing on GitHub.
 
 | Batch | Findings | What |
 |---|---|---|
 | 1 | #249 | a Trust's Download filter run on re2, with a time limit: a new pinned dependency, its builds and notices |
 | 2 | #479, #145, #182 | an invalid filter saved for a new Source, and R2's and R4's words for the filter |
-| 3 | #301, #302, #303, #333 | picking a release's file: win inside darwin, a CPU after an underscore, side-file words, and a .rpm on a Debian-family computer |
+| 3 | #301, #302, #303, #333, #788 | picking a release's file: win inside darwin, a CPU after an underscore, side-file words, and a .rpm on a Debian-family computer |
 
 **This unit is stacked on U10** (branch `cr1-u10-everyone-folder`), whose own relay runs at the same time:
 its work is below yours on this branch. Between your batches the coordinator merges U10's newer

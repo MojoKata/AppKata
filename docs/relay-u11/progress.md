@@ -304,3 +304,8 @@ heading and R4.2's step 1.
    with no file" meets this batch's "unless it matches no file here".
 10. **An import file's empty or null `asset_filters`** is dropped with no problem line, as
     `_clean_source_settings` drops an empty one: there is no filter in it to report.
+
+### The coordinator, after batch 2
+
+Checked at `91354fa`: the transcript ran on Fable 5.2 throughout; the guard names only files already added or being added to U11's (`docs/requirements/R11-settings.md` joins them, on U06's branch); the touched test files and the four document checks pass in batch 1's venv (207). Pushed; CI runs tier 1.
+New 1 is filed as #788 (Med) and joins batch 3: it is the same picking of a release's file as #301–#303 and #333, so take it with them, through one function for the plan, the catalog and the install. New 2 is filed as #789 and goes to U28, beside #321. Doubts 1–5 stand as written: the import keeps the Source and drops the filter; the reasons' new words; the preview's earlier check; the sentences in R11.2 and R2.6.4; all go under Needs your eye. Doubt 3's mutation survivor line is settled when the unit's review asks for it. Doubt 6 (Add source closes on a refused Source) is not filed: the toast says it, as for every refusal there.
