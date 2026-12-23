@@ -1162,7 +1162,8 @@
    "id": "U53",
    "name": "The elevated step's process: nothing of the user's environment shapes it",
    "findings": [
-    835
+    835,
+    837
    ],
    "files": [
     "src/appkata_core/windows.py",
@@ -13205,6 +13206,17 @@
    "size": "medium",
    "proof": "CI: the new job runs the unit tests on a Windows runner and fails on a skip the Windows list doesn't name.",
    "note": "The owner's walk thru of 2026-12-23, item 8 (A)."
+  },
+  {
+   "finding": 837,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "tests/test_windows.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_windows.py: a script added to after it is built, run_script_elevated under another name, and shell_execute(elevate=True) off the list each fail.",
+   "note": "Filed from the one read of #815's last round, under the owner's stopping rule; with #835, whose design covers what reaches an elevated step."
   }
  ],
  "shared_files": [
