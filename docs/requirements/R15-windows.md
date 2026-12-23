@@ -9,8 +9,8 @@ uninstaller through the shell (`ShellExecuteEx`), as Explorer does, and waits fo
 an installer whose manifest needs administrator rights then gets the UAC prompt, and with the
 Mark of the Web (R15.11.1) SmartScreen checks it. When AppKata itself asks for administrator rights
 (R15.4, R15.7, R15.8), it uses the `runas` verb; for a downloaded installer, on the script of
-R15.7.5 and not on the download, and for the all-users shortcut on the script of R15.5. Declining
-the prompt cancels the action.
+R15.7.5 and not on the download, for the all-users shortcut on the script of R15.5, and for
+`C:\Programs` on the script of R15.4.3. Declining the prompt cancels the action.
 AppKata never starts a per-machine installer through `CreateProcess`, where it would fail (error
 740), or for a silent `.msi`, fail without asking.
 
@@ -31,7 +31,7 @@ R15.4.2. What each means:
 
 | | Just me | Everyone |
 |---|---|---|
-| Portable apps | `%LOCALAPPDATA%\Programs\<app>\` | `C:\Programs\<app>\` (R15.4.3) |
+| Portable apps | `%LOCALAPPDATA%\Programs\<app>\` | `C:\Programs\<app>\` (R15.4.3); UAC when `C:\Programs` is made or set right |
 | Start-menu shortcut | The user's Start menu | The all-users Start menu; UAC at install and uninstall only |
 | Installers | The per-user arguments (R15.7.2) | The per-machine arguments, elevated |
 | `.msix` | Always | Not offered |
@@ -41,18 +41,45 @@ Both folders are settings (R11.1.4).
 
 R15.4.3. **Protecting `C:\Programs`.** By default every user may change what is created at the
 root of the system drive, so another account could replace a program that others then run.
-AppKata prevents this without a UAC prompt, because the owner of a folder may set its
-permissions:
+Every account of the computer may install for everyone, so `C:\Programs` is no one account's:
+the owner of a folder may set its permissions, and a folder that one user owns is one no other
+account can rely on. Administrators own it, and it is made with administrator rights: AppKata
+asks Windows to elevate Windows PowerShell (the one of R15.7.5) with a script, so the UAC prompt
+names Windows PowerShell. That is one prompt, at the first install for everyone on a computer,
+before anything is placed, also for an app without a Start-menu shortcut. Later installs for
+everyone, by any account, find the folder as it should be and have no prompt for it.
 
-1. When AppKata creates `C:\Programs`, it turns off inherited permissions and grants:
-   Administrators and SYSTEM full control; Users read, run, and create folders (this folder
-   only); CREATOR OWNER full control of subfolders.
-2. Each app folder grants the installing user, Administrators and SYSTEM full control, and
-   Users read and run.
-3. Before installing or updating an app for everyone, AppKata checks both folders' owner and
-   permissions. A folder owned by the user or by Administrators whose permissions were loosened
-   is set right again. A folder owned by another account is refused: the install stops with an
-   error naming the folder, and installs nothing.
+1. The script makes `C:\Programs` owned by Administrators, turns off inherited permissions and
+   grants: Administrators and SYSTEM full control; Users read, run, and create folders (this
+   folder only); CREATOR OWNER full control of subfolders. Folders above it that aren't there are
+   made too, for Administrators and SYSTEM to change and Users to read and run.
+2. AppKata makes each app folder itself, without administrator rights. It grants the installing
+   user, Administrators and SYSTEM full control, and Users read and run.
+3. Before installing or updating an app for everyone, AppKata checks both folders and every
+   folder above them, and a folder it refuses stops the install with an error naming the folder,
+   and installs nothing:
+   - Neither folder may be a junction or another kind of link, or have a path that leads through
+     one. Whoever made a link can point it at another folder, and Windows reads and sets the
+     owner and the permissions of the folder it leads to, never the link's own. So this is
+     asked first, before either is read or set, and such a folder is refused.
+   - `C:\Programs` is a setting, so it can be anywhere. Every folder above it, up to the root of
+     its drive, is checked at each install for everyone: one that belongs to another account, or
+     that another account may rename, delete, delete from, or set the permissions of, is refused,
+     because that account could put a folder of its own in its place. The error names that
+     folder and `C:\Programs`. Such a folder may inherit its permissions, and other accounts may
+     make things in it: the root of the system drive as Windows sets it up passes. A folder
+     above that isn't there yet is made by the script of item 1.
+   - A first install makes the app's folder itself. An app folder that is already there, with
+     no app AppKata installed in it, is refused and never adopted. A first install that fails
+     or is cancelled removes the app folder it made.
+   - Then both folders' owner and permissions are checked. A folder owned by another account
+     is refused. `C:\Programs` that the user owns, or that Administrators own with permissions
+     that were loosened, is set right by the script of item 1, which makes it Administrators'
+     with item 1's permissions; the script changes no folder that is a link or that anyone else
+     owns. An app folder is given its permissions once, when it is made:
+     one whose permissions were loosened is refused, whoever owns it, because setting it right
+     would keep whatever another account put in it meanwhile. The error says to uninstall the
+     app and install it again, which removes the folder and makes a new one.
 
 R15.4.4. Another user's AppKata sees an app installed for everyone as **Installed outside
 AppKata** (R4.5), through its all-users Start-menu shortcut.
@@ -136,22 +163,24 @@ prompt names Windows PowerShell and not the installer. That PowerShell is the on
 folder Windows itself names, never in a folder the environment names. The script:
 
 1. Makes a new folder in Windows' own `Temp` folder that only Administrators and SYSTEM can
-   change, and copies the download there. It opens the download once and never follows a link
-   at the download's own name; the folders above it are not yet covered
-   ([#768](https://github.com/MojoKata/AppKata/issues/768)). It takes the download only when it
-   is a file on a disk of the length AppKata checked, and copies no more than that length.
+   change, and copies the download there. It opens nothing by the download's path, as R16.8.5
+   does on Linux: AppKata, which runs as the user, opens the download and checks it, and the
+   script takes over that open file from AppKata. So no link is followed with administrator
+   rights, at the download's own name or in a folder above it. It takes the download only when
+   it is a file on a disk of the length AppKata checked, and copies no more than that length.
 2. Compares the copy's SHA-256 with the one AppKata took of the download. When they differ, or
-   what it opened was no such file, it starts nothing, and the install fails with R4.4's message.
-   A download that can't be opened as a file (it is gone, a folder is at its path, or Windows
-   refuses to open it) isn't known to have changed: nothing is started, and the install fails with
-   "Windows couldn't make the administrators' copy of the installer or start it; nothing was
-   installed".
+   what it was handed was no such file, it starts nothing, and the install fails with R4.4's
+   message. A download that can't be opened as a file (it is gone, a folder is at its path, or
+   Windows refuses to open it), or that the script can't take over from AppKata, isn't known to
+   have changed: nothing is started, and the install fails with "Windows couldn't make the
+   administrators' copy of the installer or start it; nothing was installed".
 3. Starts the copy through the shell (R15.2), an `.msi` with Windows' own `msiexec`, waits, and
    hands back its exit code (R15.7.3). An `.msi` writes its log in that folder, never at a path
-   the user's other programs can change. Afterwards the script leaves a copy of the log beside
-   the download, only as a new file: where something is at the log's name already, a link among
-   them, there is no copy, and the error of R15.7.3 comes without the installer's output. The
-   folders above the log's name are as the download's (step 1). Then it removes the folder.
+   the user's other programs can change. Afterwards the script copies the log into a file beside
+   the download that AppKata made for it, as the user and only as a new file, and holds open:
+   the script opens nothing by that path either. Where something is at the log's name already,
+   a link among them, there is no log, and the error of R15.7.3 comes without the installer's
+   output. Then it removes the folder.
 
 An installer that AppKata starts without administrator rights and that asks Windows for them
 itself (R15.2; "The installer decides" in R15.7.2) is started from the downloads folder: the UAC

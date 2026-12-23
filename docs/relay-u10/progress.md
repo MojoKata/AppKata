@@ -136,3 +136,124 @@ Nothing: it names only the files of `docs/relay-u10/`.
 
 Checked at `c084565`: the transcript ran on Fable 5.2 throughout; the guard names only the relay folders; `tests/test_windows.py` and the four document checks pass (96 passed, 7 skipped). U06's newer commits merged in (`71a1746`, clean). Pushed; CI runs tier 1.
 New 2 is filed as #784 (Med) and joins batch 3, beside #768. New 3 is for batch 3: #768's fix covers the log's copy-back (`$logto`) as well as the download (`$src`). Doubt 2 (the restricted name characters for the all-users shortcut alone; "letters" meaning any script) stands as written and goes under Needs your eye. Doubt 3's wrong citation stays in the commit, and the description cites R4.8.2. The Windows VM run (`sh scripts/test-windows-vm.sh --tests`) is made once, alone, after the last batch. Doubt 6: the mutation baseline is settled when the unit's review asks for it. Doubt 7: every agent now has a scratch folder of its own (the brief says which).
+
+## Batch 2
+
+Fable 5.2, 2026-12-22. Nothing was taken over: the worktree was clean at d22057d.
+
+**Files touched:** `src/appkata_core/windows.py`, `src/appkata_core/install.py`, `tests/test_windows.py`,
+`docs/requirements/R15-windows.md`, and this file.
+
+**Counts:** fixed 4 (#373 and #367 are test gaps: their commits are tests only), no defect 0, remedy
+changed 0, set aside 0, still left 0, new 0.
+
+After the last commit: `tests/test_windows.py` 119 passed, 7 skipped (the 7 that need Windows, as
+before); the four document tests 26 passed; the guard names only `docs/relay-u10/`.
+
+### The findings
+
+"Before" is the commit before the fix, exported with `git archive` to this batch's scratch folder,
+with the new `tests/test_windows.py` and R15's new words copied over it, and that file run there.
+
+| Finding | Outcome | Commit | Tests | Failing before |
+|---|---|---|---|---|
+| #338 | fixed | f8e361e | `test_a_folder_for_everyone_that_is_a_link_or_reached_through_one_is_refused_before_anything_is_read_set_or_made` (6 cases), `test_an_app_for_everyone_is_never_installed_into_a_folder_that_was_there_before_its_first_install` (5), `test_a_first_install_for_everyone_that_fails_or_is_cancelled_removes_the_folder_it_made` (3); on Windows, a junction in `test_portable_zip_for_everyone` | on d22057d: 11 failed (the 6 and the 5: nothing raised, or the app was installed through the link), 73 passed. The 3 of the last test passed before too: see below |
+| #339 | fixed | 6e6c595 | `test_a_loosened_app_folder_is_refused_and_never_set_right_and_the_everyone_folder_still_is` (3), `test_an_update_stops_at_an_app_folder_that_was_loosened_and_uninstalling_removes_what_was_put_in_it` (3); on Windows, the loosened folder in `test_portable_zip_for_everyone` | on f8e361e: 6 failed (nothing raised: the folder was set right), 84 passed |
+| #373 | fixed (tests only) | 14b3584 | `test_which_folder_for_everyone_is_used_which_is_set_right_and_which_is_refused` (23 rows), `test_an_install_for_everyone_that_is_refused_at_a_folder_names_it_and_places_nothing` (4) | a test gap, so they pass on the code as it is. Shown by 8 faults put into a scratch copy of 6e6c595, each failing some of the 27: the repair's owner test always true (5 failed), the user alone (3), SYSTEM too (1); the last refusal dropped (12); `acl_problem()` without its owner rule (6); `_secure_target()` swallowing the error (4) or not called on the versioned road (4); a folder not protected when it is made (3) |
+| #367 | fixed (tests only) | 1fc376d | on Windows, the grants of both folders in `test_portable_zip_for_everyone`; on any system `test_a_folder_for_everyone_is_given_the_grants_r15_4_3_names_and_no_other` (2) | the Windows part can't run here. The other: 6 faults put into `protect()`'s grants in a scratch copy of 14b3584, the whole file run on each: 1 failed for each of 5 (Users without read and run on either folder, "create folders" inherited by subfolders, CREATOR OWNER on the folder itself, Administrators missing), 2 with inheritance left on; nothing else in the file failed for any of them |
+
+What `secure_folder(path, root, recorded)` does now (`windows.py:821`):
+
+1. `link_problem(path)` first: a junction or any other reparse point (`lstat`), or a path that ends
+    elsewhere than asked (`realpath`), is refused before anything is read, set or made. It is asked
+    of a folder that isn't there yet too, so none is made through a link above it.
+2. The Everyone folder is made when missing, as before. An app's folder is made by `os.mkdir`: when
+    something is already there and no record names it (`recorded` false: a first install), refused.
+3. `link_problem` again, then owner and permissions as before, with one change: only the Everyone
+    folder is ever set right. An app's folder is protected when this call made it and only checked
+    after that; a loosened one the user or Administrators own is refused with `NOT_SET_RIGHT` added.
+
+**#338's second half** ("a failed or cancelled first install removes the folder it made") was already
+so: `_undo_portable` (`install.py:1465`) has removed the folder of a failed first install since #313's
+fix. The test of it is new, passes on d22057d, and is what holds it from here: with the refusal, a
+folder left behind would refuse every retry.
+
+### Needs your eye
+
+- f8e361e (#338): R15.4.3 item 3 is three bullets now. Three new refusals, each "`<folder>` isn't safe
+    for apps for everyone: …": "it is a junction or another kind of link, which whoever made it can
+    point at another folder"; "its path leads through a link, to `<where>`"; "it is already there, and
+    no app AppKata installed is in it".
+- f8e361e (#338): what the user meets of it. An Everyone folder whose path goes through a junction or
+    symbolic link is refused, and so is one on a `subst` or mapped drive, or typed with a short
+    (8.3) name, since Windows gives all of those another final path. And an app folder that an
+    uninstall couldn't remove whole stops the next Everyone install of that app until it is removed.
+- 6e6c595 (#339): a loosened app folder is no longer set right; the update stops. R15.4.3 item 3 says
+    why, and the error ends "; setting it right would keep whatever was put in it meanwhile, so
+    uninstall the app and install it again". **That advice is mine, not the decision's**: the
+    decision says the install stops with an error naming the folder. It is one constant
+    (`windows.NOT_SET_RIGHT`) and one sentence of R15.4.3.
+- 6e6c595 (#339): "whoever owns it" covers an app folder Administrators own, which was set right
+    before as the user's was. The decision names "a loosened app folder the user owns".
+
+### Needs a run
+
+Nothing of this batch has run on Windows. The Windows VM:
+
+    sh scripts/test-windows-vm.sh --tests
+
+What to look at, all in `tests/test_windows.py`:
+
+- `test_portable_zip_for_everyone`, in its order: (1) **#367**, the grants of both folders against
+    `_granted()`. This is the line that says whether `icacls /grant:r` keeps both of Users' grants
+    on the Everyone folder (`windows.py:782-783`). If Users' "read and run" is missing there, the
+    fix to `protect()` is #367's: I changed nothing in `protect()`, having no way to see which
+    form icacls keeps. (2) **#339**, the loosened folder: the update refused, the folder as loose
+    as it was. (3) **#338**, a junction where the app's folder goes, to a folder with a file in it:
+    refused, that folder's permissions as they were.
+- The new tests that run on any system make real junctions on Windows (`_link`:
+    `_winapi.CreateJunction`) and use Windows' own `lstat` and `realpath`, with only `read_acl` and
+    `protect` stood in for. `link_problem()` rests on two things I couldn't run:
+    `os.lstat(path).st_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT` for a junction, and
+    `os.path.realpath()` giving back the path asked for (case aside) for a plain folder under the
+    test's temp folder.
+
+### Guard
+
+Nothing: it names only the files of `docs/relay-u10/`.
+
+### Doubts
+
+1. **`realpath` can refuse a folder that is nobody's link** (Needs your eye, the second line). The
+    compare ignores case and nothing else. If short names should pass, `GetLongPathNameW` on the
+    path before the compare is the way; I left it out as more unrun Windows code.
+2. **The check is made at a moment**: nothing holds the folders open between the check and the
+    placing (the finding's alternative). Inside a protected Everyone folder another account can
+    neither remove nor rename the user's folder, and the app's folder is made by the call that
+    checks it, so I see no window there; the folders above are #340's.
+3. **For batch 3 (#343, #340).** The Everyone folder's rows of #373's table
+    (`test_which_folder_for_everyone_…`, the first 11) and the stand-in's owner (`_as_made`,
+    `_as_protected`: the user) are today's rule and change with #343. `_granted(True, …)` is item 1 as
+    it reads now. If the elevated step sets the Everyone folder's permissions itself, #367's
+    question about icacls goes away for that folder, and the VM's assertion then tests that step.
+    `secure_folder` still makes the Everyone folder with `os.makedirs`, missing parents included.
+    `link_problem` already refuses a link anywhere above either folder; #340's rule for the folders
+    above is about their owner and permissions.
+4. `_was_there()` (`install.py:1580`, `:1600`) reads whether the app's folder exists before the
+    Everyone folder is checked, which takes a PowerShell call. A folder another account makes in
+    between is refused by `os.mkdir`, and `_undo_portable` then counts it as the install's own and
+    tries to remove it. I found no harm: it removes only what the user may delete, follows no link,
+    and errors are ignored. Not changed.
+5. An app's folder that a record names and that is a file now reaches `read_acl` as it is. Before,
+    `os.makedirs` raised there. Either way the install fails; the message differs.
+6. `_secure_target(portable, target, prev)` takes the stored record; "a record names it" is
+    `prev.get("current")`, the same test that picks `prev["target"]` as the folder two lines above
+    each call.
+7. As in batch 1: no test was added that is skipped off Windows, so the skip lists need no line;
+    and the mutation baseline of `windows.py` and `install.py` is stale by these changes.
+8. The scratch folder `u10-batch-2` is removed. Nothing is left running.
+
+### The coordinator, after batch 2
+
+Checked at `e7e88d0`: the transcript ran on Fable 5.2 throughout; the guard names only the relay folders; `tests/test_windows.py` and the four document checks pass (145 passed, 7 skipped). U06's newer commits merged in (`4962705`; the schedule's conflict settled by keeping both sides: U10's #784 and U06's placements). Pushed; CI runs tier 1.
+Doubts 1 and 2 wait for the Windows VM run at the unit's end; if Users' read and run is missing from the Everyone folder there, the fix is #367's, in this unit. Doubts 3 and 4 (a `subst` or mapped drive or an 8.3 name refused; #339's advice to uninstall and install again) go under Needs your eye. Doubt 5 (a leftover app folder blocks the next Everyone install of that app) is kept as it is and taken to the owner's walk thru when the pull requests are ready. Doubt 7 is for batch 3: #373's Everyone-folder rows and the stand-in's owner change with #343, and `secure_folder` making missing parents with `os.makedirs` is #340's and #768's ground. Doubts 8 and 9 stand as written.

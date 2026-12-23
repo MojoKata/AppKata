@@ -323,35 +323,54 @@ def shell_execute(program: str, args: str = "", elevate: bool = False, wait: boo
 # module in the user's own module folder, and the user's environment could name another Windows
 # folder. Its values come as base64, never as text pasted into it.
 #
-# The download's path is the user's too, so the script opens it once and holds what it opened to
-# what AppKata checked: with no link at the path followed (Windows' own CreateFileW and its
-# FILE_FLAG_OPEN_REPARSE_POINT, which .NET's FileStream can't ask for; the call is declared in
-# memory, where a compiled declaration would be built in the user's TEMP folder), only a file on a
-# disk (no pipe, no device), only of the length AppKata checked, and copying no more than that
-# length and one byte, by which a longer file would fail the comparison. `[IO.File]::Copy` followed
-# a link and copied whatever it reached, however long.
+# The download's path is the user's too, and so is every folder above it. So the script opens
+# nothing by that path: AppKata, which runs as the user, opens the download, checks it, and holds it
+# open, and the script takes that open file over from AppKata's process (OpenProcess and
+# DuplicateHandle, declared in memory, where a compiled declaration would be built in the user's
+# TEMP folder). It did open the path itself, with FILE_FLAG_OPEN_REPARSE_POINT, which keeps Windows
+# from following a link at the file's own name and no more: with the downloads folder made a
+# junction into a folder where any user can make a link of Windows' own kind, the open went, with
+# administrator rights, to a file on a server of the link's choosing, and Windows signed in there
+# as the account that had answered the UAC prompt (CR1, #768). What it is handed it still holds to
+# what AppKata checked: only a file on a disk (no pipe, no device), only of the length AppKata
+# checked, read from its start, and copying no more than that length and one byte, by which a
+# longer file would fail the comparison. What a program of the user's can do to the open file, or
+# put in its place in AppKata's process, it could do as the user anyway: the copy is compared.
 #
 # What the installer is told to write is held to the same: msiexec's log goes in the administrators'
 # folder, and never at a path of the user's, where msiexec would open, with administrator rights,
 # whatever a program of the user's had put there first (CR1, #741). When the installer is done the
-# script hands a copy back, beside the download, by one open that only ever makes a new file and
-# follows no link at that name; where something is at the name already there is no copy.
+# script hands a copy back, beside the download, into a file AppKata made there as the user, only
+# as a new file, and holds open for it: the script takes that one over as it does the download,
+# and opens nothing by its path either. Where something is at the name already there is no log.
 CHANGED = 0x4B410001            # its exit code when the copy isn't the file AppKata checked
-NOT_STARTED = 0x4B410002        # ...and when it couldn't make the copy or start it
+NOT_STARTED = 0x4B410002        # ...and when it couldn't take the file over, make the copy or start it
 _ELEVATED = r"""$ErrorActionPreference = 'Stop'
 function V([string]$b) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) }
-$src = V '@SRC@'; $want = V '@SHA@'; $name = V '@NAME@'; $argl = V '@ARGS@'; $msi = @MSI@; $len = [long]@LEN@
-$logto = V '@LOG@'
+$want = V '@SHA@'; $name = V '@NAME@'; $argl = V '@ARGS@'; $msi = @MSI@; $len = [long]@LEN@
+$owner = [int]@OWNER@; $held = [long]@HELD@; $logh = [long]@LOGH@
 $code = @NOT_STARTED@
 try {
     $k = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly([Reflection.AssemblyName]::new('AppKataOpen'), [Reflection.Emit.AssemblyBuilderAccess]::Run).DefineDynamicModule('AppKataOpen').DefineType('AppKataOpen', [Reflection.TypeAttributes]'Public, Class')
     $how = [Reflection.MethodAttributes]'Public, Static, PinvokeImpl'
     $file = [Microsoft.Win32.SafeHandles.SafeFileHandle]
-    $m = $k.DefinePInvokeMethod('CreateFileW', 'kernel32.dll', $how, [Reflection.CallingConventions]::Standard, $file, [Type[]]@([string], [int], [int], [IntPtr], [int], [int], [IntPtr]), [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
+    $m = $k.DefinePInvokeMethod('OpenProcess', 'kernel32.dll', $how, [Reflection.CallingConventions]::Standard, [IntPtr], [Type[]]@([int], [bool], [int]), [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
+    $m.SetImplementationFlags($m.GetMethodImplementationFlags() -bor [Reflection.MethodImplAttributes]::PreserveSig)
+    $m = $k.DefinePInvokeMethod('DuplicateHandle', 'kernel32.dll', $how, [Reflection.CallingConventions]::Standard, [bool], [Type[]]@([IntPtr], [IntPtr], [IntPtr], [IntPtr].MakeByRefType(), [int], [bool], [int]), [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
     $m.SetImplementationFlags($m.GetMethodImplementationFlags() -bor [Reflection.MethodImplAttributes]::PreserveSig)
     $m = $k.DefinePInvokeMethod('GetFileType', 'kernel32.dll', $how, [Reflection.CallingConventions]::Standard, [int], [Type[]]@($file), [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
     $m.SetImplementationFlags($m.GetMethodImplementationFlags() -bor [Reflection.MethodImplAttributes]::PreserveSig)
     $k = $k.CreateType()
+    try { [Diagnostics.Process]::EnterDebugMode() } catch { }
+    $theirs = $file::new($k::OpenProcess(0x40, $false, $owner), $true)
+    if ($theirs.IsInvalid) { throw 'process' }
+    $mine = [Diagnostics.Process]::GetCurrentProcess().Handle
+    function Taken([long]$h) {
+        $got = [IntPtr]::Zero
+        if (-not $k::DuplicateHandle($theirs.DangerousGetHandle(), [IntPtr]$h, $mine, [ref]$got, 0, $false, 2)) { throw 'handle' }
+        $file::new($got, $true)
+    }
+    $from = Taken $held
     $dir = [IO.Path]::Combine([Environment]::GetFolderPath('Windows'), 'Temp', 'AppKata-' + [Guid]::NewGuid().ToString('N'))
     $only = [Security.AccessControl.DirectorySecurity]::new()
     $only.SetSecurityDescriptorSddlForm('O:BAG:BAD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)')
@@ -360,12 +379,11 @@ try {
     try {
         $copy = [IO.Path]::Combine($dir, $name)
         $got = ''
-        $from = $k::CreateFileW($src, [int]::MinValue, 1, [IntPtr]::Zero, 3, 0x00200000, [IntPtr]::Zero)
-        if ($from.IsInvalid) { throw 'open' }
         try {
             if ($k::GetFileType($from) -eq 1) {
                 $in = [IO.FileStream]::new($from, [IO.FileAccess]::Read)
                 if ($in.Length -eq $len) {
+                    [void]$in.Seek(0, [IO.SeekOrigin]::Begin)
                     $out = [IO.FileStream]::new($copy, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
                     try {
                         $buf = [byte[]]::new(1048576)
@@ -387,7 +405,7 @@ try {
         else {
             $start = [Diagnostics.ProcessStartInfo]::new()
             $mlog = ''
-            if ($msi -and $logto) {
+            if ($msi -and $logh) {
                 $mlog = [IO.Path]::Combine($dir, 'msi.log')
                 $argl = '/l*v "' + $mlog + '" ' + $argl
             }
@@ -406,11 +424,11 @@ try {
                 try {
                     $in = [IO.File]::OpenRead($mlog)
                     try {
-                        $to = $k::CreateFileW($logto, 0x40000000, 0, [IntPtr]::Zero, 1, 0x00200000, [IntPtr]::Zero)
-                        if (-not $to.IsInvalid) {
+                        $to = Taken $logh
+                        if ($k::GetFileType($to) -eq 1) {
                             $out = [IO.FileStream]::new($to, [IO.FileAccess]::Write)
                             try { $in.CopyTo($out) } finally { $out.Dispose() }
-                        }
+                        } else { $to.Dispose() }
                     } finally { $in.Dispose() }
                 } catch { }
             }
@@ -432,25 +450,33 @@ def _b64(text: str) -> str:
     return base64.b64encode(text.encode("utf-8")).decode("ascii")
 
 
-def elevated_script(file: str, sha256: str, length: int, args: str, msi: bool, log_file: str = "") -> str:
-    """The script run_elevated() runs with administrator rights, for this file: its SHA-256 and
-    its length are the ones AppKata checked. `log_file` is where an `.msi`'s log is handed back."""
-    values = {"SRC": _b64(os.path.abspath(file)), "SHA": _b64(sha256.lower()), "LEN": str(int(length)), "NAME": _b64(os.path.basename(file)),
-              "ARGS": _b64(args), "MSI": "$true" if msi else "$false", "LOG": _b64(os.path.abspath(log_file) if log_file else ""),
+def elevated_script(name: str, sha256: str, length: int, args: str, msi: bool, owner: int, held: int, log_held: int = 0) -> str:
+    """The script run_elevated() runs with administrator rights, for a file of this name: its
+    SHA-256 and its length are the ones AppKata checked. It is told no path of the user's: `held`
+    is the open download, a handle in the process `owner` (AppKata's own), and `log_held` the
+    open file an `.msi`'s log is handed back into, or 0 for none."""
+    values = {"SHA": _b64(sha256.lower()), "LEN": str(int(length)), "NAME": _b64(os.path.basename(name)), "ARGS": _b64(args),
+              "MSI": "$true" if msi else "$false", "OWNER": str(int(owner)), "HELD": str(int(held)), "LOGH": str(int(log_held)),
               "CHANGED": str(CHANGED), "NOT_STARTED": str(NOT_STARTED)}
     return re.sub(r"@([A-Z_]+)@", lambda m: values[m.group(1)], _ELEVATED)
 
 
-def checked_length(file: str, sha256: str) -> int | None:
-    """The file's length when its SHA-256 is `sha256`, None when it isn't: the length of the bytes
-    that were checked, read in the one pass that checks them."""
+def checked_length(f, sha256: str) -> int | None:
+    """The length of an open file when its SHA-256 is `sha256`, None when it isn't: the length of
+    the bytes that were checked, read in the one pass that checks them."""
     import hashlib
     h, length = hashlib.sha256(), 0
-    with open(file, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-            length += len(chunk)
+    for chunk in iter(lambda: f.read(1 << 20), b""):
+        h.update(chunk)
+        length += len(chunk)
     return length if h.hexdigest() == sha256.lower() else None
+
+
+def handle_of(f) -> int:
+    """Windows' own handle of a file this process has open, as the number another process is told
+    to take it over by (run_elevated)."""
+    import msvcrt
+    return msvcrt.get_osfhandle(f.fileno())
 
 
 def run_script_elevated(script: str, timeout: float = 3600) -> int:
@@ -490,19 +516,42 @@ def run_elevated(file: str, sha256: str, args: str = "", msi: bool = False, time
     the installer's exit code, 1223 when the prompt was declined, CHANGED when the file is no
     longer the one that was checked, NOT_STARTED when the copy couldn't be made or started.
 
-    `args` names no file for the installer to write. An `.msi`'s log is asked for with `log_file`:
-    msiexec writes it in the administrators' folder, and the script leaves a copy at `log_file`
-    when nothing is at that name (the caller removes what an earlier run left).
+    The file is opened here, as the user, read once more for its SHA-256 and its length, and held
+    open until the script is done: the script takes the open file over and opens nothing by the
+    file's path (#768). One that already isn't the checked file is refused before Windows asks.
 
-    The script is given the length of the checked bytes too, and copies no more: the file is read
-    here once more for it, and one that already isn't the checked file is refused before Windows asks."""
+    `args` names no file for the installer to write. An `.msi`'s log is asked for with `log_file`:
+    msiexec writes it in the administrators' folder, and the script copies it into the file made
+    here at `log_file`, only as a new file (the caller removes what an earlier run left): where
+    something is at that name, there is no log."""
     try:
-        length = checked_length(file, sha256)
+        f = open(file, "rb")
     except OSError:
         return NOT_STARTED
-    if length is None:
-        return CHANGED
-    return run_script_elevated(elevated_script(file, sha256, length, args, msi, log_file), timeout)
+    with f:
+        try:
+            length = checked_length(f, sha256)
+        except OSError:
+            return NOT_STARTED
+        if length is None:
+            return CHANGED
+        log = None
+        if log_file:
+            try:
+                log = open(log_file, "xb")
+            except OSError:
+                log = None
+        try:
+            script = elevated_script(os.path.basename(file), sha256, length, args, msi, os.getpid(), handle_of(f), handle_of(log) if log else 0)
+            return run_script_elevated(script, timeout)
+        finally:
+            if log:
+                log.close()
+                try:                # one nothing was written into is no log
+                    if not os.path.getsize(log_file):
+                        os.remove(log_file)
+                except OSError:
+                    pass
 
 
 def run_hidden(cmd: list[str], **kw) -> subprocess.CompletedProcess:
@@ -741,16 +790,26 @@ APPEND_DATA = 0x4           # "create folders" on a folder
 
 def acl_problem(acl: dict, me: str, root: bool) -> str:
     """Why a folder isn't protected, or "" (R15.4.3). `acl` is what read_acl() returns:
-    {owner, protected, rules: [{sid, rights, type, inh, prop}]}. Only you, Administrators, SYSTEM
-    and (for subfolders) CREATOR OWNER may change it; on the Programs folder itself, Users may only
-    create folders."""
-    owners = {me, ADMINS, SYSTEM, TRUSTED_INSTALLER}
-    if acl.get("owner") not in owners:
+    {owner, protected, rules: [{sid, rights, type, inh, prop}]}.
+
+    An app's folder is its installing user's: only you, Administrators and SYSTEM may change it.
+    The Programs folder itself (`root`) is every account's to install into, so it is no account's
+    own: Administrators (or Windows itself) own it, only they may change it, Users may only create
+    folders in it, and CREATOR OWNER has what it is given for subfolders. One that you own is not
+    protected either: its owner may set its permissions, so no other account could trust it, and
+    each of them was refused there for good (CR1, #343)."""
+    trusted = {ADMINS, SYSTEM, TRUSTED_INSTALLER}
+    owner = acl.get("owner")
+    if root and owner == me and me not in trusted:
+        return "it belongs to your account and not to Administrators"
+    if owner not in trusted and (root or owner != me):
         return "it belongs to another account"
+    if not root:
+        trusted = trusted | {me}
     if not acl.get("protected"):
         return "it inherits permissions that let other accounts change it"
     for r in acl.get("rules", []):
-        if r.get("type") != "Allow" or r.get("sid") in owners:
+        if r.get("type") != "Allow" or r.get("sid") in trusted:
             continue
         rights = int(r.get("rights") or 0)
         if r.get("sid") == CREATOR_OWNER and root and r.get("prop", 0) & 2:      # inherit-only: subfolders' creators
@@ -758,7 +817,7 @@ def acl_problem(acl: dict, me: str, root: bool) -> str:
         if root and r.get("sid") == USERS and not r.get("inh") and rights & WRITE_BITS == APPEND_DATA:
             continue
         if rights & WRITE_BITS:
-            return f"another account ({r.get('sid')}) can change it"
+            return f"another account ({r.get('sid')}) can change it" if r.get("sid") != me else "your account can change it"
     return ""
 
 
@@ -776,13 +835,10 @@ def read_acl(path: str) -> tuple[dict, str]:
     return d, d.get("me", "")
 
 
-def protect(path: str, me: str, root: bool) -> None:
-    """Set the permissions of R15.4.3 on the Programs folder (root) or an app's folder."""
-    if root:
-        grants = [f"*{ADMINS}:(OI)(CI)F", f"*{SYSTEM}:(OI)(CI)F", f"*{CREATOR_OWNER}:(OI)(CI)(IO)F",
-                  f"*{USERS}:(OI)(CI)RX", f"*{USERS}:(AD)"]
-    else:
-        grants = [f"*{me}:(OI)(CI)F", f"*{ADMINS}:(OI)(CI)F", f"*{SYSTEM}:(OI)(CI)F", f"*{USERS}:(OI)(CI)RX"]
+def protect(path: str, me: str) -> None:
+    """Set the permissions of R15.4.3's item 2 on an app's folder, which the user owns. (The
+    Programs folder is Administrators', and is made and set right by everyone_folder_script.)"""
+    grants = [f"*{me}:(OI)(CI)F", f"*{ADMINS}:(OI)(CI)F", f"*{SYSTEM}:(OI)(CI)F", f"*{USERS}:(OI)(CI)RX"]
     p = run_hidden(["icacls", path, "/inheritance:r", "/grant:r", *grants])
     if p.returncode:
         raise OSError(p.returncode, f"couldn't set the permissions of {path}: {(p.stdout + p.stderr).strip()}")
@@ -795,19 +851,219 @@ def protect(path: str, me: str, root: bool) -> None:
             raise OSError(p.returncode, f"couldn't set the permissions of {path}: {(p.stdout + p.stderr).strip()}")
 
 
-def secure_folder(path: str, root: bool) -> None:
-    """Create a folder for everyone's apps, or check one, so no other account can change what's in it.
-    A folder AppKata's user owns is (re)protected; anyone else's is refused (R15.4.3)."""
-    created = not os.path.isdir(path)
-    os.makedirs(path, exist_ok=True)
+# The Programs folder for everyone's apps is made, and set right, with administrator rights
+# (R15.4.3; CR1, #343). AppKata made it itself, without them, so it belonged to the account that
+# happened to install for everyone first: a folder whose owner may set its permissions, which every
+# other account's AppKata rightly refused, so only that one account could ever install for
+# everyone. Now it is Administrators', by a script run as R15.7.5's and R15.5's are
+# (run_script_elevated: Windows' own PowerShell by its full path, .NET alone, its values as
+# base64), and the same folder passes the check for every account.
+#
+# The script is handed a path of the user's choosing (the folder is a setting), so it holds the
+# folder to what AppKata found before it asked: one that is there is no link, and is the user's
+# or Administrators' already; anyone else's is left as it is, and AppKata then refuses it. The
+# folders above it that aren't there are made first, for Administrators and SYSTEM to change and
+# Users to read: `[IO.Directory]::CreateDirectory` would give each of them the folder's own
+# permissions, "create folders" for every account among them.
+EVERYONE_SDDL = "O:BAG:BAD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICIIO;FA;;;CO)(A;OICI;0x1200a9;;;BU)(A;;0x4;;;BU)"     # R15.4.3's item 1
+ABOVE_SDDL = "O:BAG:BAD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;BU)"
+_EVERYONE_FOLDER = r"""$ErrorActionPreference = 'Stop'
+function V([string]$b) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) }
+$folder = V '@FOLDER@'; $me = V '@ME@'
+$code = 1
+try {
+    $parts = [Security.AccessControl.AccessControlSections]'Access, Owner, Group'
+    $own = [Security.AccessControl.DirectorySecurity]::new()
+    $own.SetSecurityDescriptorSddlForm('@SDDL@', $parts)
+    $at = [IO.DirectoryInfo]::new($folder)
+    if ($at.Exists) {
+        if (([int]$at.Attributes -band 0x400) -ne 0) { throw 'a link' }
+        $whose = $at.GetAccessControl([Security.AccessControl.AccessControlSections]::Owner).GetOwner([Security.Principal.SecurityIdentifier]).Value
+        if ($whose -ne '@ADMINS@' -and (-not $me -or $whose -ne $me)) { throw 'owner' }
+        $at.SetAccessControl($own)
+    } else {
+        if ([IO.File]::Exists($folder)) { throw 'a file' }
+        $above = [Security.AccessControl.DirectorySecurity]::new()
+        $above.SetSecurityDescriptorSddlForm('@ABOVE@', $parts)
+        $missing = [Collections.Generic.Stack[string]]::new()
+        $d = [IO.Path]::GetDirectoryName($folder)
+        while ($d -and -not [IO.Directory]::Exists($d)) { $missing.Push($d); $d = [IO.Path]::GetDirectoryName($d) }
+        foreach ($d in $missing) { [void][IO.Directory]::CreateDirectory($d, $above) }
+        [void][IO.Directory]::CreateDirectory($folder, $own)
+    }
+    $code = 0
+} catch { }
+exit $code
+"""
+
+
+class Declined(Exception):
+    """The user declined Windows' prompt for administrator rights (R15.2): the action is cancelled."""
+
+
+def everyone_folder_script(path: str, me: str = "") -> str:
+    """The script that runs with administrator rights for the Programs folder for everyone's apps
+    (R15.4.3): it makes `path`, or gives one that is `me`'s or Administrators' to Administrators,
+    with item 1's permissions. Exits with 0 when done."""
+    values = {"FOLDER": _b64(os.path.abspath(path)), "ME": _b64(me), "SDDL": EVERYONE_SDDL, "ABOVE": ABOVE_SDDL, "ADMINS": ADMINS}
+    return re.sub(r"@([A-Z_]+)@", lambda m: values[m.group(1)], _EVERYONE_FOLDER)
+
+
+def make_everyone_folder(path: str, me: str = "") -> None:
+    """Have Windows (UAC) make the Programs folder for everyone's apps, or set right one that is
+    `me`'s or Administrators'. Declined when the prompt is; an OSError when the script couldn't."""
+    code = run_script_elevated(everyone_folder_script(path, me))
+    if code == 1223:
+        raise Declined()
+    if code:
+        raise OSError(f"couldn't make or set right {path}, the folder for everyone's apps, with administrator rights")
+
+
+# what the refusal of a loosened app folder goes on to say (R15.4.3)
+NOT_SET_RIGHT = "setting it right would keep whatever was put in it meanwhile, so uninstall the app and install it again"
+
+
+def link_problem(path: str) -> str:
+    """Why a folder for everyone's apps is no folder of its own, or "" (R15.4.3): it is a junction
+    or another kind of link (any reparse point), or its path leads through one. Whoever made the
+    link can point it elsewhere, whatever the folder it leads to allows. Nothing here follows a
+    link to find out: the folder's own entry is read (`lstat`), then where its path ends, which
+    is asked of a folder that isn't there yet too, so none is made through a link above it."""
+    import stat
+    try:
+        st = os.lstat(path)
+    except OSError:
+        st = None               # nothing there yet
+    if st and (stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        return "it is a junction or another kind of link, which whoever made it can point at another folder"
+    real = os.path.realpath(path)
+    if os.path.normcase(real) != os.path.normcase(os.path.abspath(path)):
+        return f"its path leads through a link, to {real}"
+    return ""
+
+
+# The rights by which a folder, or what is in it by name, is renamed, deleted or given other
+# permissions: "delete subfolders and files", DELETE, WRITE_DAC, WRITE_OWNER and GENERIC_ALL.
+REPLACE_BITS = 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x10000000
+
+
+def above_problem(acl: dict, me: str) -> str:
+    """Why a folder above the Programs folder for everyone's apps can't be relied on, or ""
+    (R15.4.3). `acl` is what read_acl() returns. It is not acl_problem()'s rule: such a folder may
+    inherit its permissions, and other accounts may make things in it, as they may at the root of
+    the system drive. What they may not is put another folder in its place, or in the place of
+    one inside it: so it belongs to you, Administrators or Windows itself, and nobody else may
+    rename it, delete it, delete what is in it, set its permissions or take it over. A grant that
+    is only for what is made in it later (inherit-only) says nothing of the folder itself."""
+    trusted = {me, ADMINS, SYSTEM, TRUSTED_INSTALLER}
+    if acl.get("owner") not in trusted:
+        return "belongs to another account"
+    for r in acl.get("rules", []):
+        if r.get("type") != "Allow" or r.get("sid") in trusted or r.get("prop", 0) & 2:
+            continue
+        if int(r.get("rights") or 0) & REPLACE_BITS:
+            return f"can be renamed or replaced by another account ({r.get('sid')})"
+    return ""
+
+
+def folders_above(path: str) -> list[str]:
+    """Every folder above `path`, the nearest first, up to the root of its drive."""
+    out, at = [], os.path.abspath(path)
+    while (up := os.path.dirname(at)) != at:
+        out.append(up)
+        at = up
+    return out
+
+
+def above_refusal(path: str) -> str:
+    """Why the Programs folder for everyone's apps at `path` is refused for a folder above it, or
+    "" (R15.4.3; CR1, #340). The folder is a setting, so it can be anywhere, and only it and the
+    app's folder were ever checked: under a folder that other accounts may rename (a folder made on
+    a data drive, as Windows makes one), one of them renames that folder and makes another of the
+    same name, with a Programs folder and an app's folder of its own in it, and every account's
+    Start-menu shortcut then starts that program. So every folder above it that is there is read, up to the drive's
+    root, at each install for everyone. One that isn't there is made by the script that makes the
+    Programs folder, as Administrators' (everyone_folder_script)."""
+    for above in folders_above(path):
+        if not os.path.isdir(above):
+            continue
+        try:
+            acl, me = read_acl(above)
+        except OSError as e:
+            return f"the folder {above} above it can't be checked ({e.strerror or e})"
+        if why := above_problem(acl, me):
+            return f"the folder {above} above it {why}"
+    return ""
+
+
+def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
+    """Create a folder for everyone's apps, or check one, so no other account can change what's in
+    it (R15.4.3). `root` is the Programs folder itself; of an app's folder, `recorded` says an
+    install's record names it: the app is installed there, and this is its update.
+
+    Neither folder is a link or reached through one (:func:`link_problem`), which is asked before
+    its owner or its permissions are read or set, and before anything is made at it. Windows reads
+    and sets those of the folder a junction leads to, never the junction's own: another account's
+    junction where an app's folder goes, to a folder of the user's, was found to be the user's, "set
+    right" there (every account given read and run of the user's own files) and installed into,
+    and was still that account's to point at a program of its own (CR1, #338).
+
+    An app's folder that no record names is made here, by a call that fails when anything is
+    already at its path, so the folder a first install goes into is one AppKata made a moment ago:
+    one already there is refused, never adopted (#338).
+
+    No folder above the Programs folder is one that another account can rename or put another
+    in the place of (:func:`above_refusal`): asked with the Programs folder, before it is read,
+    made or set right. The app's folder is in the Programs folder, so its call asks nothing above.
+
+    The Programs folder is Administrators' (acl_problem): one that isn't there is made, and one
+    that the user owns, or that Administrators own with permissions that were loosened, is set
+    right, by the script that runs with administrator rights (make_everyone_folder), never from
+    here. Anyone else's is refused. Declined when the user declines that script's prompt.
+
+    An app's folder is protected once, when it is made here, and only checked after
+    that: one found loosened is refused, whoever owns it, and never set right. Setting it right
+    reset the folder's own permissions and nothing in it, so a file another account had put
+    beside the program while the folder was loose stayed there, that account's, in a folder
+    reported safe (CR1, #339). Uninstalling removes the folder, and installing again makes one."""
+    def refuse(why: str):
+        return PermissionError(f"{path} isn't safe for apps for everyone: {why}")
+
+    if why := link_problem(path):
+        raise refuse(why)
+    if root:
+        if why := above_refusal(path):
+            raise refuse(why)
+        acl, me = read_acl(path) if os.path.isdir(path) else (None, "")
+        problem = acl_problem(acl, me, True) if acl else ""
+        if acl is None or (problem and acl.get("owner") in (me, ADMINS)):
+            make_everyone_folder(path, me)
+            if why := link_problem(path):   # once it is there: where its path ends
+                raise refuse(why)
+            acl, me = read_acl(path)
+            problem = acl_problem(acl, me, True)
+        if problem:
+            raise refuse(problem)
+        return
+    try:
+        os.mkdir(path)
+        created = True
+    except FileExistsError:
+        if not recorded:
+            raise refuse("it is already there, and no app AppKata installed is in it") from None
+        created = False
+    if why := link_problem(path):       # once it is there: where its path ends
+        raise refuse(why)
     acl, me = read_acl(path)
-    problem = acl_problem(acl, me, root)
-    if problem and (created or acl.get("owner") in (me, ADMINS)):
-        protect(path, me, root)
+    problem = acl_problem(acl, me, False)
+    if problem and created:
+        protect(path, me)
         acl, me = read_acl(path)
-        problem = acl_problem(acl, me, root)
+        problem = acl_problem(acl, me, False)
+    elif problem and acl.get("owner") in (me, ADMINS):
+        problem += f"; {NOT_SET_RIGHT}"
     if problem:
-        raise PermissionError(f"{path} isn't safe for apps for everyone: {problem}")
+        raise refuse(problem)
 
 
 # ---------------------------------------------------------------- Authenticode, Mark of the Web (R15.11)

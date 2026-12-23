@@ -1235,14 +1235,25 @@ def _activate_windows(rec: dict, app: dict, portable: "Portable", target: str) -
     rec["options"] = {"appMenu": portable.app_menu, "commandLink": bool(portable.command_dir), "stableName": portable.stable_name}
 
 
-def _secure_target(portable: "Portable", target: str) -> None:
-    """Apps for everyone live in folders only their owner and administrators can change (R15.4.3)."""
+def _secure_target(portable: "Portable", target: str, prev: dict) -> None:
+    """Apps for everyone live in folders only their owner and administrators can change (R15.4.3).
+    `prev` is the app's stored record: one with a current version names `target`, the folder the
+    app is in. With none this is a first install, which makes the folder: one already there is
+    refused, and so is either folder as a link (CR1, #338). The folder a first install made goes
+    again when the install fails or is cancelled (:func:`_undo_portable`), so the next try isn't
+    refused for the last one's folder.
+
+    The Programs folder itself is Administrators', so that every account may install into it: it
+    is made, or set right, with administrator rights, before anything is placed (CR1, #343).
+    Declining that prompt cancels the install (R15.2)."""
     if OS != "windows" or portable.scope != "everyone":
         return
     from . import windows
     try:
         windows.secure_folder(portable.root, root=True)
-        windows.secure_folder(target, root=False)
+        windows.secure_folder(target, root=False, recorded=bool(prev.get("current")))
+    except windows.Declined:
+        raise Cancelled() from None
     except (PermissionError, OSError) as e:
         raise InstallError(str(e)) from None
 
@@ -1581,7 +1592,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             _check_before_placing(prev, app, portable, app_id, target, kind)
             was = _was_there(app_id, target)
             undo = partial(_undo_portable, db, app, rec, prev, portable, target, was)
-            _secure_target(portable, target)
+            _secure_target(portable, target, prev)
             rec.update(target=target, files=prev.get("files", []), links=prev.get("links", []), kept=[], selfUpdating=True)
             rec["current"] = _place(kind, file, app, target, rel_version, name, fixed=True)
             was["aside"] = _set_aside(rec["current"])
@@ -1601,7 +1612,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             _check_before_placing(prev, app, portable, app_id, target, kind)
             was = _was_there(app_id, target)
             undo = partial(_undo_portable, db, app, rec, prev, portable, target, was)
-            _secure_target(portable, target)
+            _secure_target(portable, target, prev)
             if prev.get("selfUpdating") and prev.get("current"):
                 left = _leave_fixed_layout(prev["current"], target)
                 was["renamed"] = [(left["path"], prev["current"]["path"])] if left["path"] != prev["current"]["path"] else []
