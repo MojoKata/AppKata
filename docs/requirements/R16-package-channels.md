@@ -73,17 +73,29 @@ address, the link is **Unchecked** and the ID alone doesn't make it match.
 
 A source of the app's own project counts by what it names to build, because a forge serves under a
 project's address what was never the project's: a commit of one of its forks, or a pull request
-the project never took. It counts when it names one of the project's own branches or tags (by its
-name, or as `refs/heads/...` or `refs/tags/...`) or a release's file. One that names a commit
-counts when the commit is given whole and the forge says it is on the project's default branch
-(GitHub) or on one of its branches or tags (GitLab). Anything else doesn't count: a pull request's
-ref (`refs/pull/7/head`), a branch or tag whose name is all hex digits or has a `/` in it and
-isn't written under `heads/` or `tags/`, a commit given by its first digits, a commit on a forge
-AppKata can't ask. With no other source of the project the link is **Unchecked**, with no "Built
-by" line, and its detail is "a source the project didn't make": like an address that can't be
-placed, such a source isn't one that counts for nothing, and the ID alone doesn't make the link
-match. Where the forge couldn't be asked about a commit (an outage), nothing is said of the build
-yet, and what the ID said before stays until the forge answers (R16.1.5).
+the project never took. A release's file counts, and so does a git source that names nothing (it
+builds the default branch). Any other name is settled by asking the project's forge what it is,
+never by how it looks: a git source's `branch`, `tag` or `commit`, and the name in the address of
+an archive or a file (`archive/<name>.tar.gz`, `raw/<name>/...`; what follows the name there is a
+file inside it, and is not read).
+
+- **A tag or a branch** counts when the forge says the project has one of that name, written by
+  its name or as `refs/heads/...` or `refs/tags/...`, so a tag `2024` is a tag.
+- **A commit** given whole (40 or 64 hex digits) counts when the forge says one of the project's
+  own branches or tags holds it. GitLab is asked which of them do. GitHub, Forgejo and Gitea are
+  asked to compare it with the default branch, then with the tags of the project's three newest
+  releases, then with each of its branches.
+- **Anything else doesn't count:** a pull request's ref (`refs/pull/7/head`), a name the forge
+  says is no tag and no branch of the project (a commit given by its first digits is one), a name
+  with a `/` in it that isn't written under `heads/` or `tags/`, and any name on a forge AppKata
+  can't ask.
+
+At most ten requests are made to the forge for one build, and a name they haven't settled doesn't
+count. With no other source of the project the link is **Unchecked**, with no "Built by" line, and
+its detail is "a source the project didn't make": like an address that can't be placed, such a
+source isn't one that counts for nothing, and the ID alone doesn't make the link match. Where the
+forge couldn't be asked about a name (an outage), nothing is said of the build yet, and what the ID
+said before stays until the forge answers (R16.1.5).
 
 The manifest is read as YAML or JSON, not searched as text. Only the sources of its last module
 are the app's: flatpak-builder builds that module last, on top of the others. What another module
@@ -106,8 +118,9 @@ R16.1.5. **When the checks run.** Each check runs when its answer can change:
   read as a raw file (`raw.githubusercontent.com`), not through GitHub's API, so it doesn't use up
   the API's rate limit (R2.4.1). A new build's manifest is judged afresh: the match, the warning
   and the "Built by Flathub from <tag>" of the build before it go unless the new manifest says
-  the same. Whose a commit is (R16.1.4) is asked of the app's forge with it: one request to the
-  forge's API for a build whose source of the project names a commit, and none for any other.
+  the same. What a source of the project names (R16.1.4) is asked of the app's forge with it,
+  through the forge's API: a request or two for a tag or a branch and more for a commit, ten at
+  most for one build, each asked once, and none for a build whose sources name nothing to ask about.
 - **The AppStream URLs:** every sync, from the distribution's AppStream data on this computer, which
   costs no request. A match they no longer give goes at the next sync, and the packaging metadata
   is judged in its place.
@@ -117,7 +130,7 @@ R16.1.5. **When the checks run.** Each check runs when its answer can change:
 A file that isn't there is an answer too: a Flatpak with no manifest in `github.com/flathub/<id>`,
 or a package with no such metadata, is **Unchecked**, and the file isn't asked for again until the
 commit or the version changes. Only a host that couldn't be reached, or that said to come back
-later (R9.2.1), is asked again at the next sync: the manifest's, or the forge asked about a commit.
+later (R9.2.1), is asked again at the next sync: the manifest's, or the forge asked about a name.
 
 R16.2. **Finding apps.**
 

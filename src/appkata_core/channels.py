@@ -297,75 +297,225 @@ def _judge(url: str, addresses: list[str], counts=None) -> tuple[int | None, lis
 
 
 _HEX = re.compile(r"[0-9a-f]+", re.I)
+_WHOLE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}", re.I)       # a commit given whole: SHA-1's digits, or SHA-256's
 _PACKED = re.compile(r"\.(?:tar(?:\.\w+)?|tgz|tbz2?|txz|zip|patch|diff)$", re.I)
 _A_COMMITS_FILE = re.compile(r"([0-9a-f]{7,64})\.[\w.+-]+", re.I)      # `<commit>.<any extension>`: seven digits are a commit to a forge
+_ARCHIVED = re.compile(r"\.(?:tar(?:\.\w+)?|tgz|tbz2?|tb2|txz|zip|bundle|gz|bz2)$", re.I)      # the endings a forge gives the archive of a name
+_NAMED_WHOLE = ("tarball", "zipball", "tar.gz", "zip", "legacy.tar.gz", "legacy.zip")      # GitHub's, and its host for archives': `<form>/<name>`
+_ASKS = 10          # the most requests to the app's forge about one build's sources (R16.1.5)
+
+Reading = tuple[str, tuple[str, ...]]       # a name, and the kinds of ref it may be (`heads`, `tags`); no kind: a commit given whole
 
 
-def _names(src: dict, rest: list[str]) -> str | None:
-    """What a source of the app's own project names to build (R16.1.4): "" for one of the
-    project's own branches or tags, or a release's file; a commit's digits for a commit; None for
-    anything else. `rest` is the address's path after the project's.
+def _asked_as(name: str, first: str = "tags") -> Reading | None:
+    """How a name in a source is asked of the forge: the name, and the kinds of ref it may be in
+    the order they are asked, or no kind for a commit given whole. None for a name that is nobody's
+    branch or tag however the forge answers.
+
+    flatpak-builder looks a git source's name up among the refs the remote lists: as it is, then
+    under `refs/`, under `refs/tags/` and under `refs/heads/` (`lookup_full_ref`), and a forge reads
+    the name in an archive's address the same way (GitHub serves `archive/heads/main.tar.gz` and
+    `archive/pull/7/head.tar.gz`). So a name written under `heads/` or `tags/`, with `refs/` or
+    without, is that branch or that tag. Any other name under `refs/` is another's ref
+    (`refs/pull/7/head`), and any other name with a `/` in it is looked for under `refs/` first,
+    where it is no branch and no tag (`pull/7/head`). A name of 40 or 64 hex digits is a commit to
+    git before it is any ref's name."""
+    short = name.removeprefix("refs/")
+    for kind in ("heads", "tags"):
+        if short.startswith(kind + "/"):
+            return (short[len(kind) + 1:], (kind,)) if short[len(kind) + 1:] else None
+    if short != name or "/" in name:
+        return None
+    if _WHOLE.fullmatch(name):
+        return name.lower(), ()
+    return name, (first, "tags" if first == "heads" else "heads")
+
+
+def _in_a_path(tail: list[str], kind: str) -> list[Reading | None]:
+    """The readings of the name that a file's address starts with, `raw/<name>/<the file's path>`:
+    the address doesn't say where a name written under `refs/heads/` or `refs/tags/` ends, so each
+    length is one, but for the last part, which is the file's. Any other name is its first part
+    alone. Forgejo and Gitea say what the name is (`raw/branch/<name>/...`, `raw/tag/...`,
+    `raw/commit/...`), and serve any object of the repository as `raw/blob/<its digits>`."""
+    if kind in ("forgejo", "gitea") and tail[0] in ("branch", "tag", "commit", "blob"):
+        if tail[0] in ("commit", "blob"):
+            return [_asked_as(tail[1])] if tail[0] == "commit" and len(tail) > 2 and _WHOLE.fullmatch(tail[1]) else []
+        under, parts = ("heads" if tail[0] == "branch" else "tags"), tail[1:]
+    elif tail[0] == "refs":
+        if tail[1:2] not in (["heads"], ["tags"]):
+            return []
+        under, parts = tail[1], tail[2:]
+    else:
+        return [_asked_as(tail[0])] if len(tail) > 1 else []
+    return [("/".join(parts[:n]), (under,)) for n in range(1, len(parts))]
+
+
+def _names(src: dict, rest: list[str], kind: str = "") -> list[list[Reading]] | None:
+    """What a source of the app's own project names to build (R16.1.4), as what its forge is to be
+    asked: one entry for each name the source gives, the entry that name's readings, and the name
+    is the project's when the forge says one of them is. [] for a source that names nothing (the
+    default branch, a release's file); None for one with a name that has no reading (another's
+    ref, a commit given by its first digits). `rest` is the address's path after the project's,
+    `kind` the forge's type.
+
+    A name is never judged by how it looks (the owner's decision 12 on pr-review of #779). It
+    was: a name with no `/` that wasn't all hex digits was "the project's own tag or branch",
+    unasked, and a part of a path that was hex digits was a commit. So `<a fork's commit>~0`,
+    which a forge and git read as that commit, was the project's own name (P2-1), a tag `2024` was
+    a commit given by its first digits (round 1's open point), and so was a folder `64` inside a
+    tag's tree (P2-5).
 
     A git source names its `branch`, else its `tag`, else its `commit`, else the default branch,
-    as flatpak-builder takes them (`get_branch`). It looks the name up among the refs the remote
-    lists as it is, then under `refs/`, `refs/tags/` and `refs/heads/`, and a name that is none of
-    them it takes for the start of any ref's commit. So `pull/7/head` is `refs/pull/7/head`, and
-    a name that is all hex digits may be a commit. Only a name with no `/` in it, or one written
-    under `heads/` or `tags/`, is surely the project's own: nobody else can make such a ref.
+    as flatpak-builder takes them (`get_branch`); where a name is given with a `commit`,
+    flatpak-builder holds the name to that commit, so the name is what is built.
 
-    An archive or a file names what its path does. A forge serves `archive/<commit>` for a
-    commit that is on none of the project's branches (GitHub: any commit of a fork), and
-    `archive/pull/7/head` and `archive/refs/pull/7/head` for a pull request's. A part of the
-    path is a commit when it is all hex digits once the ending of an archive or a patch is taken
-    off, and also when it starts with seven or more of them before a dot, whatever follows: the
-    endings a forge serves aren't this reader's to list (Forgejo's `<commit>.bundle`)."""
+    An archive or a file names what the forge reads in its path: the name after `archive/` without
+    the archive's ending (GitLab: `archive/<name>/<a file's name>`), the one after `tarball/`,
+    `zipball/` and the forms of GitHub's host for archives (`tar.gz/`, `zip/`), and the one a path
+    after `raw/` or `blob/` starts with (`_in_a_path`). What follows it there is a file inside
+    that name's tree, and is not read. Both are asked of every source, whatever type it says it
+    is: neither may be got round by the other."""
+    readings: list[list[Reading | None]] = []
     name, commit = src.get("branch") or src.get("tag") or "", src.get("commit") or ""
-    if not name or _HEX.fullmatch(name):
-        by_keys = commit or name
-    else:
-        short = name.removeprefix("refs/")
-        by_keys = "" if "/" not in short or short.startswith(("heads/", "tags/")) else None
-    rest = rest[1:] if rest[:1] == ["-"] else rest               # GitLab's `/-/archive/...`
-    stems = [m.group(1) if (m := _A_COMMITS_FILE.fullmatch(part)) else _PACKED.sub("", part) for part in rest]
-    if not rest or rest[0] == "releases":
-        by_path = ""
-    elif rest[1:2] == ["refs"]:
-        by_path = "" if rest[2:3] in (["heads"], ["tags"]) else None
-    elif any(stem.lower() in ("pull", "pulls", "merge_requests", "merge-requests") for stem in stems):
-        by_path = None
-    else:
-        by_path = next((stem for stem in stems if _HEX.fullmatch(stem)), "")
-    # both are asked of every source, whatever type it says it is: neither may be got round by the other
-    if by_keys is None or by_path is None or (by_keys and by_path and by_keys.lower() != by_path.lower()):
-        return None
-    return by_keys or by_path
+    if name:
+        readings.append([_asked_as(name, "heads" if src.get("branch") else "tags")])
+    elif commit:
+        readings.append([_asked_as(commit) if _WHOLE.fullmatch(commit) else None])
+    gitlab = kind == "gitlab" or rest[:1] == ["-"]                # GitLab's `/-/archive/...`
+    rest = rest[1:] if rest[:1] == ["-"] else rest
+    form, tail = (rest[0], rest[1:]) if rest else ("", [])
+    if form == "archive" and tail:
+        readings.append([_asked_as("/".join(tail[:-1]) if gitlab and len(tail) > 1 else _ARCHIVED.sub("", "/".join(tail)))])
+    elif form in _NAMED_WHOLE and tail:
+        readings.append([_asked_as("/".join(tail))])
+    elif form in ("raw", "blob") and tail:
+        readings.append(_in_a_path(tail, kind))
+    elif form and form != "releases":
+        # Any other path is read as it was: a part that is all hex digits once an archive's or a
+        # patch's ending is off, or that starts with seven or more before a dot, is a commit, and
+        # a pull request's path is another's.
+        stems = [m.group(1) if (m := _A_COMMITS_FILE.fullmatch(part)) else _PACKED.sub("", part) for part in rest]
+        if any(stem.lower() in ("pull", "pulls", "merge_requests", "merge-requests") for stem in stems):
+            return None
+        digits = next((stem for stem in stems if _HEX.fullmatch(stem)), "")
+        if digits:
+            readings.append([_asked_as(digits) if _WHOLE.fullmatch(digits) else None])
+    names = [[reading for reading in of_one if reading] for of_one in readings]
+    return names if all(names) else None
 
 
-def _commit_is_the_projects(db: DB, http: Http, url: str, commit: str) -> bool:
-    """Whether the app's forge says `commit` is on the project's own branches: GitHub, that it
-    is on the default branch or is its tip (`compare/HEAD...<commit>` is `behind` or
-    `identical`); GitLab, that a branch or a tag holds it. False where it says otherwise, where
-    the commit isn't given whole (a forge reads a short one its own way), and for a forge this
-    doesn't know how to ask. An outage is the caller's (SourceError): the question stays open."""
-    from urllib.parse import quote
-    from .forges import KNOWN
-    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit, re.I):
-        return False
-    app = urls.parse(url)
-    kind = ((db.one("SELECT forge FROM sources WHERE url=?", (url,)) or {}).get("forge") or KNOWN.get(app.host) or "")
-    try:
-        if kind in ("github", "ghe"):
-            api = "https://api.github.com" if app.host == "github.com" else f"https://{app.host}/api/v3"
-            d = http.json(f"{api}/repos/{app.path}/compare/HEAD...{commit}?per_page=1&page=2", token_host=app.host,
-                          accept="application/vnd.github+json")      # a page after the first: no list of files with it
-            return isinstance(d, dict) and d.get("status") in ("behind", "identical")
-        if kind == "gitlab":
-            d = http.json(f"https://{app.host}/api/v4/projects/{quote(app.path, safe='')}/repository/commits/{commit}/refs"
-                          "?type=all&per_page=1", token_host=app.host)
+class _Spent(Exception):
+    """The forge was asked `_ASKS` times about one build."""
+
+
+class _Forge:
+    """The app's own forge, asked what the names in one build's sources are (R16.1.4, R16.1.5):
+    whether the project has a branch or a tag of a name, and whether one of its branches or tags
+    holds a commit. Each question is one request to the forge's API, asked once: an answer is
+    kept for the sync. After `_ASKS` requests nothing more is asked and nothing more counts
+    (`_Spent`). An outage is the caller's (SourceError): the question stays open.
+
+    The forge's type is the one the app's Source has, else the one found when the app was last
+    fetched, else the host's own (`forges.KNOWN`). A forge of no known type can't be asked."""
+
+    def __init__(self, db: DB, http: Http, url: str):
+        from urllib.parse import quote
+        from .forges import KNOWN
+        self.http, self.app = http, urls.parse(url)
+        host, path = self.app.host, self.app.path
+        kept = {table: db.one(f"SELECT * FROM {table} WHERE url=?", (url,)) or {} for table in ("sources", "apps")}
+        self.kind = kept["sources"].get("forge") or kept["apps"].get("forge") or KNOWN.get(host) or ""
+        github = "https://api.github.com" if host == "github.com" else f"https://{host}/api/v3"
+        self.api = {"github": f"{github}/repos/{path}", "ghe": f"{github}/repos/{path}",
+                    "gitlab": f"https://{host}/api/v4/projects/{quote(path, safe='')}/repository",
+                    "forgejo": f"https://{host}/api/v1/repos/{path}", "gitea": f"https://{host}/api/v1/repos/{path}"}.get(self.kind, "")
+        # the tags of the project's newest releases, as the last fetch kept them: where a build pinned to a commit most often is
+        try:
+            releases = json.loads(kept["apps"].get("releases") or "[]")
+        except ValueError:
+            releases = []
+        self.tags = [r["tag"] for r in releases if isinstance(r, dict) and isinstance(r.get("tag"), str) and r["tag"]][:3]
+        self.left, self.said = _ASKS, {}
+
+    def _ask(self, path: str):
+        """The forge's answer to one question, or None where it says there is no such thing (404,
+        or that it can't read what it was asked: 400, 422)."""
+        if path not in self.said:
+            if self.left <= 0:
+                raise _Spent()
+            self.left -= 1
+            accept = {"accept": "application/vnd.github+json"} if self.kind in ("github", "ghe") else {}
+            try:
+                self.said[path] = self.http.json(self.api + path, token_host=self.app.host, forge=self.kind, **accept)
+            except NotFound:
+                self.said[path] = None
+            except SourceError as e:
+                if e.extra.get("status") not in (400, 422):
+                    raise
+                self.said[path] = None
+        return self.said[path]
+
+    def has(self, kind: str, name: str) -> bool:
+        """Whether the forge says the project has a branch (`heads`) or a tag (`tags`) of exactly this name."""
+        from urllib.parse import quote
+        if self.kind in ("github", "ghe"):
+            d = self._ask(f"/git/ref/{kind}/{quote(name, safe='/')}")
+            return isinstance(d, dict) and d.get("ref") == f"refs/{kind}/{name}"
+        d = self._ask(f"/{'branches' if kind == 'heads' else 'tags'}/{quote(name, safe='' if self.kind == 'gitlab' else '/')}")
+        return isinstance(d, dict) and d.get("name") == name
+
+    def _holds(self, base: str, commit: str) -> bool | None:
+        """Whether `base`, a branch or a tag of the project (or `HEAD`, its default branch), holds
+        `commit`, by the forge's comparison of the two; None where it knows no such two. GitHub
+        says `behind` or `identical` of a commit the base holds; Forgejo and Gitea list the
+        commits the base lacks, which are none."""
+        from urllib.parse import quote
+        github = self.kind in ("github", "ghe")
+        # GitHub: a page after the first, so no list of files comes with the answer
+        d = self._ask(f"/compare/{quote(base, safe='/')}...{commit}" + ("?per_page=1&page=2" if github else ""))
+        if not isinstance(d, dict):
+            return None
+        if github:
+            return d.get("status") in ("behind", "identical")
+        return type(d.get("total_commits")) is int and d["total_commits"] == 0 and d.get("commits") == []
+
+    def holds(self, commit: str) -> bool:
+        """Whether the forge says one of the project's own branches or tags holds `commit`, which
+        is given whole (R16.1.4). GitLab is asked for the branches and tags that hold it. GitHub,
+        Forgejo and Gitea have no such question, so they are asked to compare: with the default
+        branch, then with the tags of the project's newest releases, then with each of its
+        branches, as far as `_ASKS` goes. A forge that doesn't know the commit at all is asked no
+        more."""
+        if self.kind == "gitlab":
+            d = self._ask(f"/commits/{commit}/refs?type=all&per_page=1")
             return isinstance(d, list) and bool(d)
-    except NotFound:
-        pass
-    return False
+        github = self.kind in ("github", "ghe")
+        on_default = self._holds("HEAD", commit)
+        if on_default is not False:
+            return bool(on_default)
+        if any(self._holds(tag, commit) for tag in self.tags):
+            return True
+        d = self._ask("/branches?per_page=100" if github else "/branches?limit=50")
+        tips = {b["name"]: b["commit"].get("sha" if github else "id") if isinstance(b.get("commit"), dict) else None
+                for b in (d if isinstance(d, list) else []) if isinstance(b, dict) and isinstance(b.get("name"), str) and b["name"]}
+        return commit in tips.values() or any(self._holds(branch, commit) for branch in tips)
+
+    def made(self, src: dict, rest: list[str]) -> bool:
+        """Whether a source of the app's own project, `rest` its path after the project's, builds
+        what the project made: every name it gives is one of the project's own."""
+        names = _names(src, rest, self.kind)
+        if not names:
+            return names is not None                # nothing named counts, and nothing is asked
+        if not self.api:
+            return False                            # a forge this can't ask
+
+        def is_the_projects(name: str, kinds: tuple[str, ...]) -> bool:
+            return any(self.has(kind, name) for kind in kinds) if kinds else self.holds(name)
+
+        try:
+            return all(any(is_the_projects(*reading) for reading in of_one) for of_one in names)
+        except _Spent:
+            return False
 
 
 def _yaml_scan(line: str) -> tuple[str | None, str]:
@@ -612,17 +762,18 @@ def check_flatpak(db: DB, http: Http, url: str, app_id: str, remote_commit: str 
             except NotFound:
                 text = ""                                     # no manifest: nothing to judge
             srcs = parse_manifest(text)
-            # A source of the app's own project counts by what it names to build: one of the
-            # project's own branches or tags, a release's file, or a commit the forge says is on
-            # its branches. It counted by its address alone, and a forge serves under a project's
-            # address what was never the project's: a pull request's commit to a git source
-            # pinned to it, or to its ref, and a fork's commit as an archive (pr-review of #779,
-            # P1-6 and C1-2). The forge is asked here, once for each build, as the manifest is.
+            # A source of the app's own project counts by what it names to build: a release's
+            # file, a branch or a tag the forge says the project has, or a commit the forge says
+            # one of those holds. It counted by its address alone, and a forge serves under a
+            # project's address what was never the project's: a pull request's commit to a git
+            # source pinned to it, or to its ref, and a fork's commit as an archive (pr-review of
+            # #779, P1-6 and C1-2). The forge is asked here, once for each build, as the manifest is.
             not_made: list[int] = []         # the sources under the project's address that don't count
+            forge: list[_Forge] = []         # the app's own, once a source of the project is there to ask about
 
             def counts(i: int, rest: list[str]) -> bool:
-                named = _names(srcs[i], rest)
-                made = named == "" or (named is not None and _commit_is_the_projects(db, http, url, named))
+                forge[:] = forge or [_Forge(db, http, url)]
+                made = forge[0].made(srcs[i], rest)
                 if not made:
                     not_made.append(i)
                 return made
