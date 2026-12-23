@@ -55,11 +55,17 @@ packaging's addresses, name a project on a forge (a public one such as github.co
 codeberg.org, or the app's own host), and none of them is the app's own project or a file under
 it. An address that names no forge project, such as a release tarball on a download host or a home
 page, counts for nothing: a channel with only such addresses is **Unchecked**. An address is judged
-as what is fetched: `github.com/owner/app/../../someone/fork` names `someone/fork`. For a Flatpak, the
-ID and the verified flag come first: one whose ID is the one in the project's own metainfo, and
-which Flathub says is verified, **Matches the project** whatever its manifest's sources name. The
-ID alone makes an Unchecked Flatpak match and takes no warning away, and neither does the verified
-flag alone.
+as what is fetched: `github.com/owner/app/../../someone/fork` names `someone/fork`, and
+`github.com:443`, `github.com.`, `www.github.com` and `codeload.github.com` are github.com. For a
+Flatpak, the ID and the verified flag come first: one whose ID is the one in the project's own
+metainfo, and which Flathub says is verified, **Matches the project** whatever its manifest's
+sources name. The ID alone makes an Unchecked Flatpak match and takes no warning away, and neither
+does the verified flag alone.
+
+An address AppKata can't place is not one that counts for nothing: one it can't read, or one on a
+forge's host under another name or port (`gist.github.com`, `github.com:8443`), where what is
+fetched may be a project's. Where a Flatpak's sources name no project and one of them is such an
+address, the link is **Unchecked** and the ID alone doesn't make it match.
 
 The manifest is read as YAML or JSON, not searched as text. Only the sources of its last module
 are the app's: flatpak-builder builds that module last, on top of the others. What another module

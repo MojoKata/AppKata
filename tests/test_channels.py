@@ -776,7 +776,7 @@ NOTHING_TO_JUDGE = {
     "YAML with a quoted scalar that runs over lines and never ends": YAML_HEAD + ITS_SOURCE + f'        dest: "a\n          url: {VICTIM}\n',
     "YAML with a quoted scalar that runs over lines, inside a flow sequence that doesn't end with it":
         YAML_HEAD + ITS_SOURCE + f'        dest: ["a\n          b",\n          url: {VICTIM} ]\n',
-    # an address that is none: what it fetches, if anything, isn't for this reader to say
+    # an address that is none: what it fetches, if anything, isn't for this reader to say, so the ID alone wouldn't make these match
     "YAML, the project's address on one line and the way out of it on the next":
         YAML_HEAD + ITS_SOURCE.replace(f"{FORK}.git", f"{VICTIM}\n          /../../someone/fork"),
     "YAML, the project's address with an encoded slash in the way out of it": YAML_HEAD + ITS_SOURCE.replace(f"{FORK}.git", f"{VICTIM}/..%2F..%2fsomeone/fork"),
@@ -811,11 +811,87 @@ def test_a_flatpaks_manifest_matches_only_by_a_source_of_the_apps_own_module(db,
         built_from = ITS_OWN[case][1]
         assert got == ("matches", "", built_from if "by a tag" in case else "", built_from)
     else:
-        assert got == ("unchecked", "", "", "") and c["commit_seen"] == "c1"
+        assert got == ("unchecked", NOT_PLACED if "the project's address" in case else "", "", "") and c["commit_seen"] == "c1"
     said = " ".join(reqdocs.item("R16.1.4").split())
     assert "the sources of the app's own module (the last one) should include the app's git URL" in said
     assert "The manifest is read as YAML or JSON, not searched as text" in said and "(`x-checker-data`) are not sources of the app" in said
     assert "An address is judged as what is fetched" in said
+
+
+NOT_PLACED = "a source it can't place"
+# the fork's address, spelled with a host that git and curl reach github.com by
+THE_FORK_BY_ANOTHER_SPELLING = {
+    "the port https uses anyway": ("git", "https://github.com:443/someone/fork.git"),
+    "the dot that ends an absolute name": ("git", "https://github.com./someone/fork.git"),
+    "www.": ("git", "https://www.github.com/someone/fork.git"),
+    "GitHub's host for archives": ("archive", "https://codeload.github.com/someone/fork/tar.gz/refs/tags/v2"),
+    "upper case, the dot, and the port with a zero before it": ("git", "https://WWW.GitHub.COM.:0443/someone/fork.git"),
+    "the port with nothing after its colon": ("git", "https://github.com:/someone/fork.git"),
+    "git's own scheme and port": ("git", "git://github.com:9418/someone/fork.git"),
+    "the host and a colon, as ssh has it, with the dot": ("git", "git@github.com.:someone/fork.git"),
+}
+# addresses that may name a project, and which one isn't for this reader to say
+NOT_FOR_THIS_READER = {
+    "a forge's host on another port": ("git", "https://github.com:8443/someone/fork.git"),
+    "a forge's host on the port of another scheme": ("git", "https://github.com:80/someone/fork.git"),
+    "a forge's host under another name": ("archive", "https://gist.github.com/someone/0123abcd/raw/fork.tar.gz"),
+    "a forge's www. that isn't the forge": ("git", "https://www.gitlab.com/someone/fork.git"),
+    "a host with an encoded letter, which curl decodes": ("git", "https://%67ithub.com/someone/fork.git"),
+    "a host in letters beyond ASCII, which curl maps": ("git", "https://\uff47ithub.com/someone/fork.git"),
+    "a host in brackets": ("git", "https://[2001:db8::1]/someone/fork.git"),
+    "a backward slash before the host": ("git", "https://example.org\\@github.com/someone/fork.git"),
+    "no scheme": ("git", "github.com/someone/fork.git"),
+}
+
+
+@pytest.mark.parametrize("case", [*THE_FORK_BY_ANOTHER_SPELLING, *NOT_FOR_THIS_READER, "the project's own", "a download host"])
+def test_a_forges_host_is_the_one_that_is_reached_and_an_address_that_cant_be_placed_takes_the_ids_match_away(db, case):
+    """R16.1.4 (pr-review of #779, P1-1): a host was compared as written, against the list of
+    forges. So a fork's address spelled `github.com:443`, `github.com.`, `www.github.com` or
+    `codeload.github.com` named no project, the link was Unchecked, and the project's ID, which
+    the fork had kept, made it "Matches the project". The class is CR1.6-14's `..`: an address
+    judged other than as it is fetched, here in its host. How it slipped past: every address the
+    tests had spelled its host one way, and "names no forge project" had no case that did name one.
+
+    The Flatpak here is the fork's, a community one, under the ID the project's metainfo names."""
+    import reqdocs
+    app_id = "org.victim.App"
+
+    def check(source, metainfo_id=app_id, commit="c1"):
+        c = channels.check_flatpak(db, _flathub(app_id, _manifest_of(app_id, ("app", source)), False), VICTIM, app_id, commit, metainfo_id)
+        return c["state"], c["detail"]
+
+    if case in THE_FORK_BY_ANOTHER_SPELLING:
+        assert check(THE_FORK_BY_ANOTHER_SPELLING[case]) == ("mismatch", "its build comes from github.com/someone/fork")
+    elif case in NOT_FOR_THIS_READER:
+        assert check(NOT_FOR_THIS_READER[case]) == ("unchecked", NOT_PLACED)           # and not the ID's match
+        assert check(NOT_FOR_THIS_READER[case]) == ("unchecked", NOT_PLACED)           # nor at the next sync, the manifest unread
+        assert check(NOT_FOR_THIS_READER[case], "", "c2") == ("unchecked", NOT_PLACED)
+        assert check(("archive", "https://download.example.org/app-2.tar.xz"), commit="c3") == ("matches", BY_ITS_ID)     # the next build's sources name nothing
+    elif case == "the project's own":
+        for n, source in enumerate([("git", "https://www.github.com:443/victim/app.git", "v2"),
+                                    ("archive", "https://codeload.github.com./Victim/App/tar.gz/refs/tags/v2")]):
+            assert check(source, "", f"c{n}") == ("matches", "")
+    else:
+        assert check(("archive", "https://download.example.org:8443/app-2.tar.xz")) == ("matches", BY_ITS_ID)      # no forge's host: it counts for nothing
+    said = " ".join(reqdocs.item("R16.1.4").split())
+    assert "`github.com:443`, `github.com.`, `www.github.com` and `codeload.github.com` are github.com" in said
+    assert "An address AppKata can't place is not one that counts for nothing" in said and "the ID alone doesn't make it match" in said
+
+
+def test_the_apps_own_host_is_the_one_that_is_reached_too(db):
+    """R16.1.4: the app's own host is a forge for its own project, on the port its address
+    gives, and another name or port of it is no download host."""
+    app_id, url = "org.owner.App", "https://code.example.org:8443/owner/app"
+
+    def check(source, commit):
+        c = channels.check_flatpak(db, _flathub(app_id, _manifest_of(app_id, ("app", source)), False), url, app_id, commit, app_id)
+        return c["state"], c["detail"]
+
+    assert check(("git", "https://Code.Example.org.:8443/owner/app.git", "v2"), "c1") == ("matches", "")
+    assert check(("git", "https://code.example.org:8443/other/thing.git", "v2"), "c2") == ("mismatch", "its build comes from code.example.org:8443/other/thing")
+    assert check(("git", "https://code.example.org/other/thing.git", "v2"), "c3") == ("unchecked", NOT_PLACED)
+    assert check(("git", "https://mirror.code.example.org:8443/other/thing.git", "v2"), "c4") == ("unchecked", NOT_PLACED)
 
 
 # CR1.6-14's follow-up: the reader refused KeePassXC's own manifest on Flathub, so its link was
@@ -1172,6 +1248,15 @@ SPECS = {
          ("mismatch", "its packaging points to github.com/someone/fork")),
     "another project, by its own project's address with the way out of it":
         ("URL: https://gitlab.gnome.org/GNOME/gedit/../../someone/fork\n", ("mismatch", "its packaging points to gitlab.gnome.org/someone/fork")),
+    # a host is the one that is reached (pr-review of #779, P1-1): these named no project
+    "another forge project, its host spelled with the port https uses anyway":
+        ("URL: https://github.com:443/someone/fork\n", ("mismatch", "its packaging points to github.com/someone/fork")),
+    "another forge project, its host spelled www. and with the dot of an absolute name":
+        ("URL: https://www.github.com./someone/fork\n", ("mismatch", "its packaging points to github.com/someone/fork")),
+    "its own project, its host spelled with the port and the dot":
+        ("URL: https://gitlab.gnome.org.:443/GNOME/gedit\n", ("matches", "")),
+    "a forge's host on another port: not for this reader to say":
+        ("URL: https://github.com:8443/someone/fork\n", ("unchecked", "")),
 }
 
 
