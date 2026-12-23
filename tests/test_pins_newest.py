@@ -94,3 +94,83 @@ def test_a_pin_younger_than_the_min_age_fails_unless_allowed(monkeypatch, capsys
     assert "too new" in capsys.readouterr().out
     assert pn.main(["--min-age", "14", "--allow", "x"], now=T) == 0
     assert pn.main(["--min-age", "2"], now=T) == 0
+
+
+# Images (the container runs' distributions pinned by digest, the owner, 2026-12-23). How the class got
+# in: an image's age was the day its builder says it was built (its config's `created`), not the day it
+# was published, and only the tag's image of today was looked at, so a tag that had just moved left a
+# pin no older digest to move to.
+def _digest(c):
+    return "sha256:" + c * 64
+
+
+def _image_pin(pinned="p"):
+    return {"kind": "docker", "name": "ubuntu:24.04", "pinned": _digest(pinned), "where": "f"}
+
+
+def test_an_image_moves_to_the_newest_digest_published_min_age_ago(monkeypatch):
+    # the tag moved 3 days ago; its dated tags hold older images: the newest at least 14 days old wins
+    monkeypatch.setattr(pn, "hub_tags", lambda image: [(_digest("c"), d(3)), (_digest("c"), d(3)), (_digest("b"), d(20)),
+                                                       (_digest("p"), d(55)), (_digest("a"), d(30))])
+    r = pn.check(_image_pin(), T, 14)
+    assert (r["age"], r["young"]) == (55, False)
+    assert r["eligible"] == "bbbbbbbbbbbb (20 d)"
+    assert r["latest"] == "cccccccccccc (3 d)"
+
+
+def test_an_image_on_several_tags_is_as_old_as_the_earliest(monkeypatch):
+    monkeypatch.setattr(pn, "hub_tags", lambda image: [(_digest("p"), d(10)), (_digest("p"), d(20))])
+    r = pn.check(_image_pin(), T, 14)
+    assert (r["age"], r["eligible"]) == (20, "the pinned one")
+
+
+def test_an_image_no_tag_holds_is_dated_by_its_build(monkeypatch):
+    monkeypatch.setattr(pn, "hub_tags", lambda image: [(_digest("c"), d(5))])
+    monkeypatch.setattr(pn, "docker_created", lambda image, digest: d(70))
+    r = pn.check(_image_pin(), T, 14)
+    assert r["age"] == 70 and "dated by its build" in r["note"]
+    assert r["eligible"] == "the pinned one"
+    assert r["eligible"] != "cccccccccccc (5 d)"
+
+
+def test_a_young_image_pin_fails_and_none_is_eligible_before_its_day(monkeypatch, capsys):
+    monkeypatch.setattr(pn, "inventory", lambda: [_image_pin()])
+    monkeypatch.setattr(pn, "hub_tags", lambda image: [(_digest("c"), d(2)), (_digest("p"), d(9))])
+    r = pn.check(_image_pin(), T, 14)
+    assert r["young"] and r["eligible"] == "none (the oldest it knows is 9 d old: eligible in 5 d)"
+    assert pn.main(["--min-age", "14"], now=T) == 1
+    assert "too new" in capsys.readouterr().out
+
+
+def test_an_images_history_is_its_dated_tags_only(monkeypatch):
+    # Docker Hub's answers, as it gives them: the tag, then the tags whose name has the filter in it
+    tag = {"digest": _digest("c"), "last_updated": "2026-11-05T00:00:00Z", "tag_last_pushed": "2026-11-05T00:00:00Z"}
+    page = {"results": [
+        {"name": "noble-20261024.1", "digest": _digest("p"), "last_updated": "2026-10-29T04:04:38Z"},
+        {"name": "noble-20260930", "digest": _digest("a"), "last_updated": "2026-10-17T04:04:39Z", "tag_last_pushed": "2026-10-17T04:04:39Z"},
+        {"name": "noble", "digest": _digest("x"), "last_updated": "2026-01-01T00:00:00Z"},
+        {"name": "noble-backports-20261001", "digest": _digest("y"), "last_updated": "2026-01-01T00:00:00Z"},
+        {"name": "noble-20261001-slim", "digest": _digest("z"), "last_updated": "2026-01-01T00:00:00Z"},
+    ]}
+    asked = []
+
+    def get(url, headers=None, raw=False):
+        asked.append(url)
+        return page if "/tags?" in url else tag
+    monkeypatch.setattr(pn, "_get", get)
+    got = pn.hub_tags("ubuntu:24.04")
+    assert asked == ["https://hub.docker.com/v2/repositories/library/ubuntu/tags/24.04",
+                     "https://hub.docker.com/v2/repositories/library/ubuntu/tags?page_size=100&name=noble-"]
+    assert [g[0][7] for g in got] == ["c", "p", "a"]
+    assert got[1][1] == dt.datetime(2026, 10, 29, 4, 4, 38, tzinfo=dt.timezone.utc)
+    asked.clear()
+    assert pn.hub_tags("linuxmintd/mint22.3-amd64") == [(_digest("c"), dt.datetime(2026, 11, 5, tzinfo=dt.timezone.utc))]
+    assert asked == ["https://hub.docker.com/v2/repositories/linuxmintd/mint22.3-amd64/tags/latest"]
+
+
+def test_every_pinned_image_with_dated_tags_names_them():
+    # an image whose repository keeps dated tags, pinned without HISTORY naming them, could only move
+    # to its tag's image of the day: ubuntu's and debian's keep them (linuxmintd's don't)
+    for name, _ in _pins("docker"):
+        if name.split(":")[0] in ("ubuntu", "debian"):
+            assert name in pn.HISTORY, name

@@ -6,10 +6,15 @@ old enough to move to (the pin cooldown, docs/build.md "Pinned inputs").
 
 A pin moves only to a release at least --min-age days old (default 14) on the day it is pinned. This
 reads the pins from the files that hold them (FILES below and .github/workflows), looks each one up
-where it comes from (PyPI, python-build-standalone's releases, Docker Hub's registry, GitHub releases,
-the actions' tags), and prints a table: the pin and its age, the newest eligible release, and the newest
+where it comes from (PyPI, python-build-standalone's releases, Docker Hub, GitHub releases, the
+actions' tags), and prints a table: the pin and its age, the newest eligible release, and the newest
 of all. Exits 1 when a pin is younger than --min-age, unless it is named with --allow: an exception
 the owner made for a security fix that can't wait, which the commit that pins it records.
+
+An image's age is the day Docker Hub says a tag got it (a tag's `tag_last_pushed`): the registry keeps
+no publish date, only the day the image was built, which its builder sets. Hub keeps no history of a
+tag either, so an image's older digests come from the dated tags HISTORY names (ubuntu:24.04's
+noble-YYYYMMDD); an image without them can move only to what its tag holds now.
 
 Uses the network, about 30 requests; GITHUB_TOKEN raises GitHub's limit of 60 an hour.
 """
@@ -33,6 +38,11 @@ PIP_VARS = {"PYSIDE": ["PySide6-Essentials", "shiboken6"], "PYINSTALLER": ["pyin
 # where a pin may not go, whatever its age, and why
 CEILINGS = {"PySide6-Essentials": ("6.13", "Qt 6.12 is Qt's last version for Windows 10 (packaging/versions.env)"),
             "shiboken6": ("6.13", "goes with PySide6-Essentials")}
+# an image's tags that each hold one dated build of its tag, as (Docker Hub's name filter, the whole
+# name): its older digests, since Hub keeps no history of what a tag held. The linuxmintd images have
+# no such tags (only latest).
+HISTORY = {"ubuntu:24.04": ("noble-", r"noble-\d{8}(\.\d+)?"), "ubuntu:22.04": ("jammy-", r"jammy-\d{8}(\.\d+)?"),
+           "debian:12": ("bookworm-", r"bookworm-\d{8}")}
 UA = {"User-Agent": "AppKata-pins-newest (+https://github.com/MojoKata/AppKata)"}
 
 
@@ -167,11 +177,20 @@ def docker_created(image, digest):
     return _time(cfg["created"][:26].rstrip("Z") + "+00:00" if "." in cfg["created"] else cfg["created"])
 
 
-def docker_current(image):
-    """The digest the image's tag (latest when none) points at now."""
+def hub_tags(image):
+    """[(digest, published)]: the image's tag (latest when none) first, as it is now, then each of its
+    HISTORY tags, from Docker Hub. published is when Hub says the tag last got an image, so a digest is
+    at least that old: never older than it looks."""
     repo, _, tag = image.partition(":")
     repo = repo if "/" in repo else "library/" + repo
-    return _get(f"https://hub.docker.com/v2/repositories/{repo}/tags/{tag or 'latest'}")["digest"]
+    pushed = lambda t: _time(t.get("tag_last_pushed") or t["last_updated"])  # noqa: E731
+    now = _get(f"https://hub.docker.com/v2/repositories/{repo}/tags/{tag or 'latest'}")
+    out = [(now["digest"], pushed(now))]
+    if image in HISTORY:
+        prefix, whole = HISTORY[image]
+        page = _get(f"https://hub.docker.com/v2/repositories/{repo}/tags?page_size=100&name={prefix}")
+        out += [(t["digest"], pushed(t)) for t in page["results"] if t.get("digest") and re.fullmatch(whole, t["name"])]
+    return out
 
 
 # --- the report -------------------------------------------------------------------------------------
@@ -202,19 +221,28 @@ def check(pin, now, min_age):
     elif k == "action":
         rel = action_releases(name)
     elif k == "docker":
-        pt = docker_created(name, pinned)
-        cur = docker_current(name)
-        ct = pt if cur == pinned else docker_created(name, cur)
+        tags = hub_tags(name)
+        when = {}
+        for digest, t in tags:                 # a digest on several tags: the earliest says how old it is
+            when[digest] = min(t, when.get(digest, t))
+        cur = tags[0][0]
         short = lambda d: d.split(":")[1][:12]  # noqa: E731
-        latest = f"{short(cur)} ({days(ct)} d)"
-        if cur == pinned:
+        note = "dated by Docker Hub: the day a tag got it"
+        pt = when.get(pinned)
+        if pt is None:
+            pt = when[pinned] = docker_created(name, pinned)
+            note = "no tag holds the pinned image now: dated by its build"
+        old = [(t, digest) for digest, t in when.items() if t <= cutoff]
+        best = max(old, default=None)          # the newest image old enough
+        if best is None:
+            oldest = days(min(when.values()))
+            eligible = f"none (the oldest it knows is {oldest} d old: eligible in {min_age - oldest} d)"
+        elif best[1] == pinned:
             eligible = "the pinned one"
-        elif ct <= cutoff:
-            eligible = latest
         else:
-            eligible = f"none newer (the tag moved {days(ct)} d ago: eligible in {min_age - days(ct)} d)"
-        return {**pin, "pinned": short(pinned), "age": days(pt), "eligible": eligible, "latest": latest,
-                "young": days(pt) < min_age, "note": "built from the tag's image of that day"}
+            eligible = f"{short(best[1])} ({days(best[0])} d)"
+        return {**pin, "pinned": short(pinned), "age": days(pt), "eligible": eligible,
+                "latest": f"{short(cur)} ({days(when[cur])} d)", "young": days(pt) < min_age, "note": note}
     else:
         raise ValueError(k)
 

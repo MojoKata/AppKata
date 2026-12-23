@@ -129,7 +129,12 @@ distribution by its tag.
 owner, 2026-11-07). A bad release (yanked, broken or malicious) is mostly found and pulled within
 days, and the wait keeps the builds off it. "Newest" means newest by version among the releases that
 old: PySide6 6.11.3 came out after 6.12.0 and is still the older one. For a Docker image the age is
-the day the image was built; a tag that moved less than 14 days ago keeps its pinned digest.
+the day Docker Hub says a tag got it (the registry keeps no publish date, only the day the image was
+built, which its builder sets; an image no tag holds any more is dated by that). An image moves to the
+newest one its tag holds or held that is 14 days old: what the tag holds now, or one of the
+repository's dated tags (`ubuntu:24.04`'s `noble-YYYYMMDD`, `HISTORY` in `pins-newest.py`), since Docker
+Hub keeps no history of a tag. Without dated tags (`linuxmintd`'s), a tag that moved less than 14 days
+ago keeps its pinned digest.
 
 - **Checked by** [`scripts/pins-newest.py`](../scripts/pins-newest.py): for every pin, its age, the
   newest release old enough to move to, and the newest of all. It exits 1 on a pin younger than 14
