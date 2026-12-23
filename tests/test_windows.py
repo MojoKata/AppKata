@@ -2623,16 +2623,18 @@ def _windows_lets(acl: dict, me: str, groups, deny_only=()) -> bool:
     """Windows' own answer to "may this session make a folder in this one", stood in for (`folders`): its access check, written
     here apart from the code's reading. A label or a conditional denial refuses. Then the entries for the folder itself, in their
     order, and the first that settles "create folders" (4) does: a denial that names the user, a group of the user's or one that
-    only takes rights away from the user, or a grant that names the user or a group Windows counts for the user."""
+    only takes rights away from the user, or a grant that names the user or a group Windows counts for the user. An entry for
+    OWNER RIGHTS is the folder's owner's: Windows reads it for whoever that is."""
     if acl.get("label") or acl.get("conditional"):
         return False
     mine = {me, *groups}
     for r in acl["rules"]:
         if r["prop"] & 2 or not r["rights"] & 4:
             continue
-        if r["type"] == "Deny" and r["sid"] in mine | set(deny_only):
+        whose = acl["owner"] if r["sid"] == "S-1-3-4" else r["sid"]
+        if r["type"] == "Deny" and whose in mine | set(deny_only):
             return False
-        if r["type"] == "Allow" and r["sid"] in mine:
+        if r["type"] == "Allow" and whose in mine:
             return True
     return False
 
@@ -3561,28 +3563,36 @@ def test_the_everyone_folder_is_made_by_a_script_with_administrator_rights_that_
     # once, to be made (`$own`), and never as one that is there. It names no account by its SID, and the SIDs it is told are the
     # user's, compared with those a folder's grants name: there is no owner it would take a folder from (#780's review, P1-1)
     for call in ("SetAccessControl", "GetAccessControl", "GetOwner", "SetOwner", "DirectoryInfo", "S-1-", "SetSecurity", "SetNamedSecurity", "NtSetSecurity"):
-        assert call not in script.replace("SetSecurityDescriptorSddlForm(", ""), call
+        # (OWNER RIGHTS, which `Given` reads an entry for as the folder's owner's, is the one SID in it, and is no account)
+        assert call not in script.replace("SetSecurityDescriptorSddlForm(", "").replace(f"'{w.OWNER_RIGHTS}'", ""), call
+    assert script.count(w.OWNER_RIGHTS) == 1 and w.OWNER_RIGHTS == "S-1-3-4"
     assert script.count("SetSecurityDescriptorSddlForm(") == 2 and script.count("$make.GetSecurityDescriptorBinaryForm()") == 1
     assert [line.strip() for line in script.splitlines() if "$names[-1]" in line] == ["[void](Opened ($in.DangerousGetHandle()) ($names[-1]) 3 $own)"]
     assert re.findall(r"\$(\w+) = V '", script) == ["folder", "who", "only"] and not re.search(r"\$me\b", script)
-    # `Given`: the permissions of the folder that is held open, read from it (4: the DACL) and from no path, in their order, and the
-    # first entry that settles it does, as Windows reads them (read 3 of #815, R3-4): "create folders" (4) denied to one of the SIDs it
-    # is told, the user's or a group's that only takes rights away from the user, or granted for the folder itself (8: only for what is
-    # made in it) to one of the user's. A denial that names anyone else says nothing. `$who` and `$only` are used there alone
+    # `Given`: the owner and the permissions of the folder that is held open, read from it (5: the owner, 1, and the DACL, 4) and from
+    # no path, in their order, and the first entry that settles it does, as Windows reads them (read 3 of #815, R3-4): "create
+    # folders" (4) denied to one of the SIDs it is told, the user's or a group's that only takes rights away from the user, or
+    # granted for the folder itself (8: only for what is made in it) to one of the user's. A denial that names anyone else says
+    # nothing. An entry for OWNER RIGHTS is read as one that names the folder's owner (read 5 of #815, L1), and a folder whose owner
+    # isn't read gives nothing. `$who` and `$only` are used there alone
     given = script[script.index("    function Given($h) {"):script.index("    $in = Opened ([IntPtr]::Zero)")]
     assert [line.strip() for line in script.splitlines() if "$who" in line] == ["$who = V '@WHO@'".replace("@WHO@", w._b64(WHO)), "$sids = $who.Split(',')"]
     assert [line.strip() for line in script.splitlines() if "$only" in line and not line.strip().startswith("#")] == [
         "$only = V ''", "$takes = $sids + $only.Split(',')"]
     assert "$sids = $who.Split(',')" in given and script.count("NtQuerySecurityObject(") == 1 and "$folder" not in given and "$names" not in given
-    assert "if ($k::NtQuerySecurityObject($h, 4, $sd, $size, $mem::AllocHGlobal(4)) -ne 0) { throw 'not read' }" in given
-    entries = [line.strip() for line in given[given.index("foreach ($a in "):].splitlines()]
+    assert "if ($k::NtQuerySecurityObject($h, 5, $sd, $size, $mem::AllocHGlobal(4)) -ne 0) { throw 'not read' }" in given
+    entries = [line.strip() for line in given[given.index("$all = "):].splitlines()]
     assert entries == [
-        "foreach ($a in [Security.AccessControl.RawSecurityDescriptor]::new($bytes, 0).DiscretionaryAcl) {",
+        "$all = [Security.AccessControl.RawSecurityDescriptor]::new($bytes, 0)",
+        "if (-not $all.Owner) { throw 'not read' }",
+        "foreach ($a in $all.DiscretionaryAcl) {",
         "if (($a -isnot [Security.AccessControl.CommonAce]) -or $a.IsCallback -or (([int]$a.AceFlags -band 8) -ne 0)) { continue }",
-        "if (([int]$a.AceQualifier -eq 1) -and (($a.AccessMask -band 0x50000004) -ne 0) -and ($takes -contains $a.SecurityIdentifier.Value)) "
-        "{ return $false }",
-        "if (([int]$a.AceQualifier -eq 0) -and (($a.AccessMask -band 4) -ne 0) -and ($sids -contains $a.SecurityIdentifier.Value)) { return $true }",
+        "$named = $a.SecurityIdentifier.Value",
+        "if ($named -eq 'S-1-3-4') { $named = $all.Owner.Value }",
+        "if (([int]$a.AceQualifier -eq 1) -and (($a.AccessMask -band 0x50000004) -ne 0) -and ($takes -contains $named)) { return $false }",
+        "if (([int]$a.AceQualifier -eq 0) -and (($a.AccessMask -band 4) -ne 0) -and ($sids -contains $named)) { return $true }",
         "}", "$false", "}"] and 0x50000004 == w._DENIES_FOLDERS and w.APPEND_DATA == 4
+    assert given.count("SecurityIdentifier") == 1 and given.count("$named") == 5 and given.count(".Owner") == 2
     for code, error in ((1223, w.Declined), (1, OSError)):      # declined at the prompt, and a script that couldn't
         everyone_road["code"] = code
         with pytest.raises(error) as e:
@@ -3896,6 +3906,50 @@ def test_a_folder_that_grants_its_owner_by_owner_rights_is_relied_on_above_the_e
     assert w.above_refusal(str(private / "inside" / "Programs")) == ""
 
 
+@on_windows
+def test_on_windows_an_entry_for_owner_rights_gives_and_denies_create_folders_to_the_folders_owner(tmp_path):
+    """On Windows itself (read 5 of #815, L1), in a session that may give a folder to Administrators, as the test VM's may: three
+    folders with permissions set by icacls, and an owner set by it too, so that each is so whatever the session's own default is.
+    The script is told the SIDs of a user who has answered no UAC prompt, and goes by those alone: it has administrator rights,
+    so Windows would let it make a folder in each.
+
+    The user's own, as Python makes one for its user alone (OWNER RIGHTS, SYSTEM and Administrators, and the user named nowhere):
+    Windows lets the session make a folder in it, the permissions read the same, and the script, which reads the owner from the
+    folder it holds open, makes one there. The same folder given to Administrators: it gives the user nothing, and the script
+    makes nothing. And the user's own with "create folders" denied to OWNER RIGHTS before a grant to the user: Windows itself
+    says no, the permissions read the same, and the script makes nothing."""
+    me = w.read_acl(str(tmp_path))[1]
+    who = sorted({me, w.USERS, w.AUTH_USERS})
+    grants = [f"*{sid}:(OI)(CI)F" for sid in (w.OWNER_RIGHTS, w.SYSTEM, w.ADMINS)]
+
+    def folder(name, owner, *more):
+        at = tmp_path / name
+        at.mkdir()
+        for asked in (["/setowner", f"*{owner}"], ["/inheritance:r", "/grant:r", *grants], *more):
+            done = w.run_hidden(["icacls", str(at), *asked])
+            assert done.returncode == 0, (asked, done.stdout + done.stderr)
+        acl = w.read_acl(str(at))[0]
+        assert acl["owner"] == owner and acl["protected"] and w.above_problem(acl, me) == ""
+        return at, acl
+
+    def refused(at, acl):
+        assert not w.makes_folders(acl, who) and not w.makes_folders(acl, who, w.deny_only_sids())
+        for path in (at / "Programs", at / "deeper" / "Programs"):
+            with pytest.raises(OSError, match="couldn't make .*, the folder for everyone's apps, with administrator rights"):
+                w.make_everyone_folder(str(path), who)
+        assert os.listdir(at) == [] and w.read_acl(str(at))[0] == acl
+    mine, acl = folder("mine", me)
+    assert sorted((r["sid"], r["rights"], r["type"]) for r in acl["rules"]) == sorted((sid, FULL, "Allow") for sid in (w.OWNER_RIGHTS, w.SYSTEM, w.ADMINS))
+    assert w.lets_make_folders(str(mine)) is True and w.makes_folders(acl, who) and w.makes_folders(acl, who, w.deny_only_sids())
+    w.make_everyone_folder(str(mine / "deeper" / "Programs"), who)
+    assert w.acl_problem(w.read_acl(str(mine / "deeper" / "Programs"))[0], me, True) == "" and w.read_acl(str(mine))[0] == acl
+    refused(*folder("Administrators'", w.ADMINS))
+    denied, acl = folder("denied", me, ["/grant", f"*{me}:(OI)(CI)F"], ["/deny", f"*{w.OWNER_RIGHTS}:(AD)"])
+    assert [(r["sid"], r["type"]) for r in acl["rules"]][0] == (w.OWNER_RIGHTS, "Deny") and (me, "Allow") in [(r["sid"], r["type"]) for r in acl["rules"]]
+    assert w.lets_make_folders(str(denied)) is False
+    refused(denied, acl)
+
+
 @pytest.mark.parametrize("which", ["the folder it is in", "a folder further up"])
 @pytest.mark.parametrize("found", ["the Everyone folder isn't there", "the Everyone folder is there, and as it should be"])
 def test_an_everyone_folder_under_a_folder_another_account_can_replace_is_refused_before_anything_is_made(folders, env, server, tmp_path, which, found):
@@ -4035,6 +4089,12 @@ NOT_YOURS_TO_MAKE_IN = ("doesn't let you make folders in it, and AppKata makes t
 DENIED = "create folders is denied"
 
 
+def _private(owner: str) -> dict:
+    """A folder as Python makes one for its user alone (`os.mkdir` with mode 0o700, as pytest makes the tests' own): its owner's
+    by a grant to OWNER RIGHTS, SYSTEM's and Administrators', with no grant that names the user."""
+    return {"owner": owner, "protected": True, "rules": [rule(w.OWNER_RIGHTS, FULL), rule(w.SYSTEM, FULL), rule(w.ADMINS, FULL)]}
+
+
 @pytest.mark.parametrize("acl, who, given", [
     *[(acl, SIDS, False) for acl in CLOSED.values()],
     *[(acl, SIDS, True) for acl in OPEN.values()],
@@ -4063,20 +4123,37 @@ DENIED = "create folders is denied"
     # the entries count in their order, as Windows reads them: a grant before the denial gives it, a denial before the grant takes it
     ({**SYSTEM_DRIVE, "rules": SYSTEM_DRIVE["rules"] + [rule(w.AUTH_USERS, w.APPEND_DATA, kind="Deny")]}, SIDS, True),
     ({**SYSTEM_DRIVE, "rules": [rule(w.USERS, RX), rule(ME, w.APPEND_DATA, kind="Deny"), rule(w.AUTH_USERS, w.APPEND_DATA, inh=0)]}, SIDS, False),
+    # an entry for OWNER RIGHTS is one that names the folder's owner (read 5 of #815, L1: it was read as nobody's): a grant gives it
+    # to the user who owns the folder, as Python's own folder for its user alone does, and to nobody where another account or a
+    # group that isn't the user's owns it; a denial takes it from the user who owns the folder, and says nothing of anyone else
+    (_private(ME), SIDS, True),
+    (_private(OTHER), SIDS, False),
+    (_private(w.ADMINS), SIDS, False),
+    ({**_private(ME), "rules": [rule(w.OWNER_RIGHTS, FULL, prop=2), rule(w.SYSTEM, FULL), rule(w.ADMINS, FULL)]}, SIDS, False),
+    ({"owner": ME, "protected": True, "rules": [rule(w.OWNER_RIGHTS, w.APPEND_DATA, kind="Deny"), rule(ME, FULL), rule(w.ADMINS, FULL)]}, SIDS, False),
+    ({"owner": OTHER, "protected": True, "rules": [rule(w.OWNER_RIGHTS, w.APPEND_DATA, kind="Deny"), rule(w.AUTH_USERS, MODIFY)]}, SIDS, True),
+    ({"owner": ME, "protected": True, "rules": [rule(ME, FULL), rule(w.OWNER_RIGHTS, w.APPEND_DATA, kind="Deny")]}, SIDS, True),
 ], ids=[*CLOSED, *OPEN, "full control for another account", "Modify for a group that isn't the user's", "the same, for one that is",
         "full control for the user, only for what is made in it", "create folders for the user, this folder only", "create files for the user",
         "the user's own, with no grant", "Program Files, with administrator rights", "TrustedInstaller's alone, with administrator rights",
         "create folders denied to the user's group", "create folders denied to the user", "create folders denied to another account",
         "writing denied to Administrators", "everything denied to Administrators", "delete denied", "Modify denied only for what is made in it",
-        "a grant before the denial", "a denial before the grant"])
+        "a grant before the denial", "a denial before the grant",
+        "OWNER RIGHTS, the owner is the user", "OWNER RIGHTS, the owner is another account", "OWNER RIGHTS, the owner is Administrators",
+        "OWNER RIGHTS, only for what is made in it", "create folders denied to OWNER RIGHTS, the owner is the user",
+        "create folders denied to OWNER RIGHTS, the owner is another account", "a grant to the user before a denial to OWNER RIGHTS"])
 def test_which_folder_gives_the_user_create_folders(acl, who, given):
     assert w.makes_folders(acl, who) is given
     # told a group that only takes rights away from the user, a denial that names it counts, and a grant that names it gives nothing
-    named = {r["sid"] for r in acl["rules"] if r["type"] == "Deny" and not r["prop"] & 2 and r["rights"] & w._DENIES_FOLDERS}
+    # (a denial to OWNER RIGHTS names the folder's owner)
+    named = {acl["owner"] if r["sid"] == w.OWNER_RIGHTS else r["sid"]
+             for r in acl["rules"] if r["type"] == "Deny" and not r["prop"] & 2 and r["rights"] & w._DENIES_FOLDERS}
     assert w.makes_folders(acl, who, [w.ADMINS]) is (given and (w.ADMINS in who or w.ADMINS not in named))
     assert w.makes_folders(acl, who, [GUESTS, OTHER]) is (given and OTHER not in named)
     assert not w.makes_folders({**acl, "rules": [rule(w.ADMINS, FULL)]}, [ME], [w.ADMINS])
-    assert w.above_problem(acl, ME) == "" or acl["rules"][-1]["sid"] in (OTHER, EVERYONE)        # #340's rule says nothing of it
+    assert w.above_problem(acl, ME) == "" or acl["rules"][-1]["sid"] in (OTHER, EVERYONE) or acl["owner"] == OTHER     # #340's rule says nothing of it
+    # a folder whose owner wasn't read gives nothing, by any entry: the script stops there too ('not read')
+    assert not w.makes_folders({k: acl[k] for k in acl if k != "owner"}, who) and not w.makes_folders({**acl, "owner": ""}, who)
     # whose SIDs those are: the user's own and the groups Windows counts for the user, as read_acl() hands them, in one order
     assert w.user_sids({"groups": [w.USERS, w.AUTH_USERS]}, ME) == SIDS == sorted(SIDS) and w.user_sids({}, ME) == [ME]
     assert w.user_sids({"groups": [w.USERS, ME, w.USERS]}, ME) == sorted([ME, w.USERS]) and w.NOT_YOURS_TO_MAKE_IN == NOT_YOURS_TO_MAKE_IN
@@ -4238,6 +4315,17 @@ MAKES = {
         {"owner": w.ADMINS, "protected": False, "rules": _OPEN_TO_ME + [rule(w.AUTH_USERS, w.APPEND_DATA, kind="Deny")]}, [], True),
     "a denial before the grant": (
         {"owner": w.ADMINS, "protected": False, "rules": [rule(w.AUTH_USERS, w.APPEND_DATA, kind="Deny")] + _OPEN_TO_ME}, [], False),
+    # an entry for OWNER RIGHTS names the folder's owner (read 5 of #815, L1): the user's own folder that gives it so was refused,
+    # though Windows let the user make a folder there
+    "a grant to OWNER RIGHTS, in the user's own folder": (_private(ME), [], True),
+    "the same, in Administrators' folder": (_private(w.ADMINS), [], False),
+    "the same, in Administrators' folder, a group that only takes rights away from the user": (_private(w.ADMINS), [w.ADMINS], False),
+    "a deny to OWNER RIGHTS, in the user's own folder": (
+        {"owner": ME, "protected": True, "rules": [rule(w.OWNER_RIGHTS, w.APPEND_DATA, kind="Deny")] + _OPEN_TO_ME}, [], False),
+    "a deny to OWNER RIGHTS, in Administrators' folder": (
+        {"owner": w.ADMINS, "protected": True, "rules": [rule(w.OWNER_RIGHTS, w.APPEND_DATA, kind="Deny")] + _OPEN_TO_ME}, [], True),
+    "the same deny, where Administrators only takes rights away from the user": (
+        {"owner": w.ADMINS, "protected": True, "rules": [rule(w.OWNER_RIGHTS, w.APPEND_DATA, kind="Deny")] + _OPEN_TO_ME}, [w.ADMINS], False),
     # what the permissions don't show (R3-5): they give the user "create folders", and Windows lets the user make nothing there
     "a label the session is below": ({**SYSTEM_DRIVE, "label": "high: no write up"}, [], False),
     "a denial with a condition": ({**SYSTEM_DRIVE, "conditional": "deny create folders"}, [], False),
@@ -4254,7 +4342,8 @@ def test_windows_itself_is_asked_before_the_prompt_whether_the_user_could_make_a
             "counts. A denial of it counts where it names the user or a group of the user's, and not where it names another account.") in said
     assert ("The script of item 1 runs with administrator rights, so Windows would let it: before the first folder it makes, it reads the "
             "permissions of the folder it holds open instead, in their order, for a grant of \"create folders\" to the user or to a "
-            "group of the user's, with no denial of it to them before it. AppKata reads them the same way before the prompt, so the script "
+            "group of the user's, with no denial of it to them before it. A grant or a denial to the folder's owner as such (OWNER RIGHTS) "
+            "is read as one that names whoever owns the folder. AppKata reads them the same way before the prompt, so the script "
             "refuses only a folder that changed while the UAC prompt waited: one that did stops it, and nothing is made.") in said
     folders["deny_only"] = deny_only
     top = tmp_path / "somewhere"

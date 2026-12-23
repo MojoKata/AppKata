@@ -27,7 +27,7 @@ SHIM_MARK = "@rem made by AppKata"
 ADMINS, SYSTEM, USERS, AUTH_USERS, CREATOR_OWNER, TRUSTED_INSTALLER = (
     "S-1-5-32-544", "S-1-5-18", "S-1-5-32-545", "S-1-5-11", "S-1-3-0",
     "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
-# OWNER RIGHTS is no account: a grant that names it is the folder's own owner's, whoever that is (acl_problem, above_problem)
+# OWNER RIGHTS is no account: an entry that names it is the folder's own owner's, whoever that is (acl_problem, above_problem, makes_folders)
 OWNER_RIGHTS = "S-1-3-4"
 
 
@@ -1238,11 +1238,11 @@ def drive_problem(path: str) -> str:
 # closed. No folder is named in the rule. Windows' own folders and an installer's are refused
 # by what they grant, and the root of the system drive as Windows sets it up passes. The script
 # asks before the first folder it makes, of the folder it holds open then, whose permissions it
-# reads from that open folder (`Given`): one that became another's while the prompt waited is
-# refused there. It is told whose "create folders" to look for, the SIDs AppKata's own session
-# has (`$who`, and in `$only` those of the groups that only take rights away from the user;
-# from Windows and never from a setting), compares them with the SIDs the folder's entries
-# name, and sets nothing by them.
+# reads from that open folder with its owner (`Given`; an entry for OWNER RIGHTS names the
+# owner): one that became another's while the prompt waited is refused there. It is told whose
+# "create folders" to look for, the SIDs AppKata's own session has (`$who`, and in `$only` those
+# of the groups that only take rights away from the user; from Windows and never from a
+# setting), compares them with the SIDs the folder's entries name, and sets nothing by them.
 #
 # Before the prompt the question is Windows' own to answer (lets_make_folders; read 3 of #815,
 # R3-4 and R3-5). It was AppKata's reading of the permissions alone, in which a denial of
@@ -1327,22 +1327,27 @@ try {
         $h
     }
     function Given($h) {
-        # Whether the folder that is held open gives the user "create folders" in it (4), by its permissions as they are now,
-        # read from the open folder and never by a path, in their order: the first entry that settles it does, as Windows reads
-        # them. An entry counts when it is for the folder itself (8 marks one that is only for what is made in it): a grant
-        # that names one of the user's SIDs gives it, and a denial takes it away that names one of those or a group that only
-        # takes rights away from the user ($only).
-        $size = 0x11000                                                         # more than permissions can take
+        # Whether the folder that is held open gives the user "create folders" in it (4), by its owner and its permissions as
+        # they are now (5: both), read from the open folder and never by a path, in their order: the first entry that settles
+        # it does, as Windows reads them. An entry counts when it is for the folder itself (8 marks one that is only for what
+        # is made in it): a grant that names one of the user's SIDs gives it, and a denial takes it away that names one of
+        # those or a group that only takes rights away from the user ($only). An entry for OWNER RIGHTS, which is no account,
+        # is read as one that names the folder's owner.
+        $size = 0x11000                                                         # more than an owner and permissions can take
         $sd = $mem::AllocHGlobal($size)
-        if ($k::NtQuerySecurityObject($h, 4, $sd, $size, $mem::AllocHGlobal(4)) -ne 0) { throw 'not read' }
+        if ($k::NtQuerySecurityObject($h, 5, $sd, $size, $mem::AllocHGlobal(4)) -ne 0) { throw 'not read' }
         $bytes = [byte[]]::new($size)
         $mem::Copy($sd, $bytes, 0, $size)
         $sids = $who.Split(',')
         $takes = $sids + $only.Split(',')
-        foreach ($a in [Security.AccessControl.RawSecurityDescriptor]::new($bytes, 0).DiscretionaryAcl) {
+        $all = [Security.AccessControl.RawSecurityDescriptor]::new($bytes, 0)
+        if (-not $all.Owner) { throw 'not read' }
+        foreach ($a in $all.DiscretionaryAcl) {
             if (($a -isnot [Security.AccessControl.CommonAce]) -or $a.IsCallback -or (([int]$a.AceFlags -band 8) -ne 0)) { continue }
-            if (([int]$a.AceQualifier -eq 1) -and (($a.AccessMask -band 0x50000004) -ne 0) -and ($takes -contains $a.SecurityIdentifier.Value)) { return $false }
-            if (([int]$a.AceQualifier -eq 0) -and (($a.AccessMask -band 4) -ne 0) -and ($sids -contains $a.SecurityIdentifier.Value)) { return $true }
+            $named = $a.SecurityIdentifier.Value
+            if ($named -eq '@OWNER_RIGHTS@') { $named = $all.Owner.Value }
+            if (([int]$a.AceQualifier -eq 1) -and (($a.AccessMask -band 0x50000004) -ne 0) -and ($takes -contains $named)) { return $false }
+            if (([int]$a.AceQualifier -eq 0) -and (($a.AccessMask -band 4) -ne 0) -and ($sids -contains $named)) { return $true }
         }
         $false
     }
@@ -1380,7 +1385,7 @@ def everyone_folder_script(path: str, who: list[str], deny_only: list[str] | tup
     (deny_only_sids), before it gives it (makes_folders is its rule). Exits with 0 when the
     folder was made."""
     values = {"FOLDER": _b64(os.path.abspath(path)), "WHO": _b64(",".join(who)), "ONLY": _b64(",".join(deny_only)), "SDDL": EVERYONE_SDDL,
-              "ABOVE": ABOVE_SDDL, "FIXED": _FIXED}
+              "ABOVE": ABOVE_SDDL, "FIXED": _FIXED, "OWNER_RIGHTS": OWNER_RIGHTS}
     return re.sub(r"@([A-Z_]+)@", lambda m: values[m.group(1)], _EVERYONE_FOLDER)
 
 
@@ -1510,15 +1515,28 @@ def makes_folders(acl: dict, who, deny_only=()) -> bool:
     refused whoever it named, and wherever it stood, so a folder open to the user and closed to
     Guests was refused (read 3 of #815, R3-4).
 
+    An entry for OWNER RIGHTS (S-1-3-4) is one that names the folder's owner, grant or denial:
+    OWNER RIGHTS is no account, and Windows reads such an entry for whoever owns the folder. It
+    was read as nobody's (read 5 of #815, L1; above_problem has the same SID read as another
+    account). So a folder of the user's own that gives its owner the right and names the user
+    nowhere was refused, though Windows lets the user make a folder there: a folder Python makes
+    for its user alone is such a one (`os.mkdir` with mode 0o700). And a denial to OWNER RIGHTS
+    in a folder the user owns went unread. A folder whose owner isn't known gives nothing.
+
     This is the rule of the script with administrator rights, which asks it of the folder it
     holds open (`Given` in everyone_folder_script). Whether the user could make a folder is
     Windows' to say (lets_make_folders), and AppKata asks both before the prompt."""
     who = set(who)
     takes = who | set(deny_only)
+    owner = acl.get("owner")
+    if not owner:
+        return False
     for r in acl.get("rules", []):
         if r.get("prop", 0) & 2:
             continue
         rights, sid = int(r.get("rights") or 0), r.get("sid")
+        if sid == OWNER_RIGHTS:
+            sid = owner                     # the owner's, whoever that is
         if r.get("type") == "Deny" and rights & _DENIES_FOLDERS and sid in takes:
             return False
         if r.get("type") == "Allow" and rights & APPEND_DATA and sid in who:

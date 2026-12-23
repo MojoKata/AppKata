@@ -101,10 +101,11 @@ everyone, by any account, find the folder as it should be and have no prompt for
      grant. The script of item 1 runs with administrator rights, so Windows would let it:
      before the first folder it makes, it reads the permissions of the folder it holds open
      instead, in their order, for a grant of "create folders" to the user or to a group of the
-     user's, with no denial of it to them before it. AppKata reads them the same way before
-     the prompt, so the script refuses only a folder that changed while the UAC prompt waited:
-     one that did stops it, and nothing is made. A `C:\Programs` that is there is not asked
-     this, because nothing is made.
+     user's, with no denial of it to them before it. A grant or a denial to the folder's owner
+     as such (OWNER RIGHTS) is read as one that names whoever owns the folder. AppKata reads
+     them the same way before the prompt, so the script refuses only a folder that changed
+     while the UAC prompt waited: one that did stops it, and nothing is made. A `C:\Programs`
+     that is there is not asked this, because nothing is made.
    - A first install makes the app's folder itself. An app folder that is already there, with
      no app AppKata installed in it, is refused and never adopted. When another account owns
      it, the error says so: that account may have installed an app of the same name for
