@@ -217,6 +217,7 @@ on_windows = pytest.mark.skipif(os.name != "nt", reason="needs Windows")
 
 
 ALL_USERS_PROGRAMS = getattr(w, "all_users_programs", None)
+DRIVE_ROOT, DRIVE_TYPE = getattr(w, "drive_root", lambda path: ""), getattr(w, "drive_type", None)
 
 
 @pytest.fixture
@@ -1233,10 +1234,25 @@ def everyone_road(winenv, monkeypatch):
     `for_everyone` answers: here any folder that is there and no link, and by its owner and
     permissions on the `folders` road below. Any other is left, and the answer is NOT_OURS. The
     script for the Everyone folder (R15.4.3) is answered by `folder_step`, which `folders` below
-    fills in. `code` is one exit code for every step, or one for each: {"folder": 5, "shortcut": 0}."""
+    fills in. `code` is one exit code for every step, or one for each: {"folder": 5, "shortcut": 0}.
+
+    Each script holds a path it is told to a disk fixed in the computer before anything else
+    (`Fixed`; CR1, #800), and so do the stand-ins (`fixed`), by what Windows says of the drive:
+    `drives` is that answer by the drive's root, for a test to give ({"C:\\": 4}: a network drive),
+    and any other drive is Windows' own answer, off Windows a fixed disk. Off Windows the test's
+    folders have no drive: each counts as on `C:\\`, and a path Windows writes is read as it is."""
     from appkata_core import install
-    road = {"elevated": [], "started": [], "powershell": [], "code": 0, "folder_step": lambda v: 0,
+    road = {"elevated": [], "started": [], "powershell": [], "code": 0, "folder_step": lambda v: 0, "drives": {},
             "for_everyone": lambda top: os.path.isdir(top) and not os.path.islink(top) and not w.is_junction(top)}
+
+    def drive_root(path):
+        return DRIVE_ROOT(path) or ("C:\\" if os.name != "nt" and path.startswith("/") and not path.startswith("//") else "")
+
+    def drive_type(root):
+        return road["drives"].get(root) or (DRIVE_TYPE(root) if os.name == "nt" else 3)
+
+    def fixed(path):
+        return bool(drive_root(path)) and drive_type(drive_root(path)) == 3
 
     def powershell(script, env=None, timeout=120):
         if "AK_WHERE" in (env or {}):                           # which program a shortcut starts: read, and nothing made
@@ -1260,17 +1276,19 @@ def everyone_road(winenv, monkeypatch):
         if code:
             return code
         if "folder" in v:
-            return road["folder_step"](v)
+            return road["folder_step"](v) if fixed(v["folder"]) else 1
         assert "dest" not in v, "the script is told a path, and makes or deletes what is there"
         if os.path.basename(v["name"]) != v["name"] or ":" in v["name"] or not v["name"].endswith(".lnk"):
             return 1                                            # a name with a path in it, or no .lnk: refused by the script itself
+        if v.get("target") and not fixed(v["target"]):
+            return 1                                            # a program on no disk fixed in the computer: no shortcut to it
         dest = os.path.join(w.start_menu("everyone"), v["name"])       # the script asks Windows where that is, as AppKata does
         if os.path.exists(dest):
             with open(dest, encoding="utf-8") as f:
                 starts = f.read()
             app = v["in"].rstrip(os.sep)
-            if not app or not starts.startswith(app + os.sep) or os.path.dirname(os.path.dirname(app)) == os.path.dirname(app):
-                return w.NOT_OURS                               # it starts no program in the app's folder
+            if not app or not fixed(app) or not starts.startswith(app + os.sep) or os.path.dirname(os.path.dirname(app)) == os.path.dirname(app):
+                return w.NOT_OURS                               # it starts no program in the app's folder, or that is on no fixed disk
             if not road["for_everyone"](os.path.dirname(app)):
                 return w.NOT_OURS                               # or that folder is in no folder for everyone's apps
             os.remove(dest)
@@ -1289,6 +1307,8 @@ def everyone_road(winenv, monkeypatch):
     monkeypatch.setattr(w, "shell_execute", shell_execute)
     monkeypatch.setattr(w, "secure_folder", lambda path, root, recorded=False: None)
     monkeypatch.setattr(w, "processes_in", lambda folder: [])
+    monkeypatch.setattr(w, "drive_root", drive_root, raising=False)
+    monkeypatch.setattr(w, "drive_type", drive_type, raising=False)
     if os.name != "nt":
         monkeypatch.setattr(install, "OS", "windows")
         monkeypatch.setattr(w, "make_junction", make_junction)
@@ -1521,7 +1541,7 @@ def test_another_programs_shortcut_in_the_all_users_start_menu_is_neither_delete
     script = w.all_users_script("Firefox.lnk", folder=str(theirs))
     order = [script.index(step) for step in (
         "if ([IO.File]::Exists($dest)) {", f"$code = {w.NOT_OURS}", "$starts = [string]$shell.CreateShortcut($dest).TargetPath",
-        "if ((-not $starts) -or (-not $in)) { throw", "$app = [IO.DirectoryInfo]::new([IO.Path]::GetFullPath($in))", "$top = $app.Parent",
+        "if ((-not $starts) -or (-not (Fixed $in))) { throw", "$app = [IO.DirectoryInfo]::new([IO.Path]::GetFullPath($in))", "$top = $app.Parent",
         "if ((-not $top) -or (-not $top.Parent)) { throw",
         "if (-not [IO.Path]::GetFullPath($starts).StartsWith($app.FullName.TrimEnd('\\') + '\\', [StringComparison]::OrdinalIgnoreCase)) { throw",
         "if ((-not $top.Exists) -or (([int]$top.Attributes -band 0x400) -ne 0)) { throw", "$sec = $top.GetAccessControl(",
@@ -2177,7 +2197,7 @@ def _r15_4_3() -> str:
 def test_a_folder_for_everyone_that_is_a_link_or_reached_through_one_is_refused_before_anything_is_read_set_or_made(folders, tmp_path, which):
     said = _r15_4_3()
     assert "Neither folder may be a junction or another kind of link, or have a path that leads through one." in said
-    assert "So this is asked first, before either is read or set, and such a folder is refused." in said
+    assert "So this is asked before either is read or set, and such a folder is refused." in said
     assert "a folder it refuses stops the install with an error naming the folder, and installs nothing" in said
     theirs, programs = tmp_path / "theirs", tmp_path / "Programs"
     theirs.mkdir()
@@ -2659,7 +2679,8 @@ def test_the_everyone_folder_is_made_and_set_right_by_a_script_with_administrato
     assert _asked_of_the_script(w.ABOVE_SDDL) == (w.ADMINS, True, _grants(_as_made_above()))
     assert _grants(_as_protected(True)) == _granted(True, ME) and w.acl_problem(_as_protected(True), OTHER, True) == ""
     steps = [script.index(step) for step in (
-        f"$own.SetSecurityDescriptorSddlForm('{w.EVERYONE_SDDL}', $parts)", "if ($at.Exists) {",
+        "if (-not (Fixed $folder)) { throw 'no fixed drive' }",     # on a disk fixed in the computer, before anything is opened (#800)
+        f"$own.SetSecurityDescriptorSddlForm('{w.EVERYONE_SDDL}', $parts)", "$at = [IO.DirectoryInfo]::new($folder)", "if ($at.Exists) {",
         # one that is there: no link, and the user's or Administrators' already, or it is left as it is
         "if (([int]$at.Attributes -band 0x400) -ne 0) { throw 'a link' }", ".GetOwner([Security.Principal.SecurityIdentifier]).Value",
         f"if ($whose -ne '{w.ADMINS}' -and (-not $me -or $whose -ne $me)) {{ throw 'owner' }}", "$at.SetAccessControl($own)", "} else {",
@@ -2910,3 +2931,218 @@ def test_an_apps_folder_for_everyone_is_given_the_grants_r15_4_3_names_and_no_ot
         for lost in range(len(_as_protected(root)["rules"])):   # and a folder that lost any one grant isn't taken for it
             rules = [r for i, r in enumerate(_as_protected(root)["rules"]) if i != lost]
             assert _grants({"rules": rules}) != _granted(root, ME)
+
+
+# ---------------------------------------------------------------- a disk fixed in this computer (R15.4.3; CR1, #800)
+# How it slipped past (found by reading, in this unit's batch 4): every test put the Everyone folder
+# in the test's own folder, on the computer's disk. #338 asked what is on the way to the folder
+# (links) and #340 who may replace the folders above it; where the path starts was taken for
+# granted, and it is a setting: `\\server\share\Programs` was read by AppKata as the user, then
+# opened by the script as whoever answered the UAC prompt. The class is a path out of AppKata's own
+# data (a setting, an install's record) that a script with administrator rights does something
+# with. So every value each such script is told is listed here as a path or as none, a script
+# that is told a new one fails until it is listed, and each path's first use in its script is the
+# hold. The rule itself is a table of the forms Windows has for a path.
+NO_LETTER = "its path starts at no drive's letter (it names a server, or starts with \\\\), and apps for everyone go on a disk that is fixed in this computer"
+NOT_FIXED = "%s is %s, and apps for everyone go on a disk that is fixed in this computer"
+HOLD = "function Fixed([string]$p) { [regex]::IsMatch($p, '^[A-Za-z]:\\\\') -and ([IO.DriveInfo]::new($p.Substring(0, 3)).DriveType -eq [IO.DriveType]::Fixed) }"
+
+
+@pytest.mark.parametrize("path, kind, problem", [
+    ("C:\\Programs", 3, ""),
+    ("d:/Apps/For everyone", 3, ""),
+    ("E:\\", 3, ""),
+    # a server, however it is written, and every other path that starts with two separators: Windows isn't asked about any of them
+    ("\\\\server\\share\\Programs", None, NO_LETTER),
+    ("//server/share/Programs", None, NO_LETTER),
+    ("\\\\localhost\\C$\\Programs", None, NO_LETTER),
+    ("\\\\?\\UNC\\server\\share\\Programs", None, NO_LETTER),
+    ("\\\\?\\C:\\Programs", None, NO_LETTER),
+    ("\\\\.\\C:\\Programs", None, NO_LETTER),
+    ("\\\\?\\GLOBALROOT\\Device\\Mup\\server\\share\\Programs", None, NO_LETTER),
+    ("\\\\?\\Volume{4c1b02c1-d990-11dc-99ae-806e6f6e6963}\\Programs", None, NO_LETTER),
+    # a path that isn't whole
+    ("C:Programs", None, NO_LETTER), ("Programs", None, NO_LETTER), ("\\Programs", None, NO_LETTER), ("", None, NO_LETTER),
+    # a drive by its letter that is no disk fixed in the computer
+    ("Z:\\Programs", 4, NOT_FIXED % ("Z:\\", "a network drive")),
+    ("e:\\Programs", 2, NOT_FIXED % ("E:\\", "a removable drive")),
+    ("F:\\Programs", 5, NOT_FIXED % ("F:\\", "a CD or DVD drive")),
+    ("R:\\Programs", 6, NOT_FIXED % ("R:\\", "a RAM disk")),
+    ("Q:\\Programs", 1, NOT_FIXED % ("Q:\\", "no drive that is there")),
+    ("Y:\\Programs", 0, NOT_FIXED % ("Y:\\", "a drive Windows can tell nothing of")),
+])
+def test_a_folder_for_everyone_is_on_a_disk_fixed_in_this_computer_by_its_drives_letter(monkeypatch, path, kind, problem):
+    """R15.4.3's rule for where a folder for everyone's apps may be, as drive_problem() has it:
+    the path's own text, then what Windows says of the drive (GetDriveTypeW, a stand-in here)."""
+    import ctypes
+    said = _r15_4_3()
+    assert ("Both folders are on a disk that Windows reports as fixed in this computer, named by its drive's letter (`C:\\Programs`).") in said
+    assert ("So a folder on a server (`\\\\server\\share\\Programs`, or a network drive by its letter), on a removable drive, a CD or a RAM disk, "
+            "or whose path starts with `\\\\` in any other form (`\\\\?\\C:\\Programs`), is refused first, before either folder is checked "
+            "or made and before anything is asked with administrator rights.") in said
+    asked = []
+
+    def GetDriveTypeW(root):
+        asked.append(root)
+        return kind
+    kernel32 = type("kernel32", (), {"GetDriveTypeW": staticmethod(GetDriveTypeW)})
+    monkeypatch.setattr(ctypes, "windll", type("windll", (), {"kernel32": kernel32}), raising=False)
+    assert w.drive_problem(path) == problem
+    assert asked == ([] if kind is None else [path[0].upper() + ":\\"])         # Windows is told a drive's root, and no more of the path
+    assert w.DRIVE_FIXED == 3 and (kind is None) == (w.drive_root(path) == "")
+
+
+@pytest.mark.parametrize("kind, what", [(4, "a network drive"), (2, "a removable drive"), (1, "no drive that is there")])
+@pytest.mark.parametrize("found", ["the Everyone folder isn't there", "the Everyone folder is there, and as it should be"])
+def test_an_everyone_folder_on_no_fixed_disk_is_refused_before_anything_of_it_is_read_made_or_asked_of_windows(folders, env, server, tmp_path,
+                                                                                                              monkeypatch, found, kind, what):
+    """#800's case, through the install: the setting names a folder on a drive that is no disk
+    fixed in the computer. The install stops with an error naming the folder and the drive: no
+    folder's owner or permissions are read, none above it, nothing is made, and Windows is
+    asked for nothing with administrator rights. An app that is installed there is not updated
+    either, and stays as it was. And a path that names a server, or starts with `\\\\` in another
+    form, is refused the same way for either folder, with nothing made anywhere."""
+    from appkata_core import install
+    root, base = server
+    programs = tmp_path / "Programs"
+    if not found.endswith("isn't there"):
+        programs.mkdir()
+        folders["acl"][str(programs)] = _as_protected(True)
+    drive = w.drive_root(str(programs))
+    p = install.Portable(folder_everyone=str(programs), scope="everyone", app_menu=True, command_dir="")
+    app = {**APP, "name": "Tool"}
+    a1 = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    a2 = Asset(_plain_zip(root, "2.0"), f"{base}/tool-2.0-win-x64.zip")
+    folders["drives"][drive] = kind
+
+    def left():
+        return _tree(programs) if programs.exists() else None, os.path.exists(w.start_menu("everyone"))
+    before = left()
+    with pytest.raises(install.InstallError) as refused:
+        install.install(env, {**app, "installVersion": "1.0"}, a1, "zip", [a1], portable=p)
+    assert str(refused.value) == f"{programs} isn't safe for apps for everyone: " + NOT_FIXED % (drive, what)
+    assert folders["asked"] == [] and folders["above"] == [] and folders["started"] == []
+    assert left() == before and env.all("SELECT url FROM installs") == []
+    # the drive a fixed disk: installed; and when it no longer is one, the update stops before anything is placed
+    del folders["drives"][drive]
+    rec = install.install(env, {**app, "installVersion": "1.0"}, a1, "zip", [a1], portable=p)
+    assert os.path.isdir(os.path.join(rec["target"], "1.0"))
+    folders["drives"][drive] = kind
+    del folders["asked"][:], folders["above"][:], folders["started"][:]
+    before = left()
+    with pytest.raises(install.InstallError) as refused:
+        install.install(env, {**app, "installVersion": "2.0"}, a2, "zip", [a2], portable=p)
+    assert str(refused.value) == f"{programs} isn't safe for apps for everyone: " + NOT_FIXED % (drive, what)
+    assert folders["asked"] == [] and folders["above"] == [] and folders["started"] == []
+    assert left() == before and before[1] and env.one("SELECT version FROM installs")["version"] == "1.0"
+    # an app's folder alone on such a drive (its record names it): refused by its own name, after the Everyone folder passed
+    del folders["drives"][drive]
+    elsewhere = "Z:\\Programs\\tool"
+    folders["drives"]["Z:\\"] = kind
+    with pytest.raises(PermissionError) as refused:
+        w.secure_folder(elsewhere, root=False, recorded=True)
+    assert str(refused.value) == f"{elsewhere} isn't safe for apps for everyone: " + NOT_FIXED % ("Z:\\", what)
+    # and a path that starts at no drive's letter, for either folder: nothing is read or asked, and nothing made where AppKata runs
+    monkeypatch.chdir(tmp_path)
+    before = sorted(os.listdir(tmp_path))
+    del folders["asked"][:], folders["above"][:], folders["started"][:]
+    for form in ("\\\\server\\share\\Programs", "\\\\?\\UNC\\server\\share\\Programs", "\\\\?\\C:\\Programs", "\\\\.\\C:\\Programs"):
+        for as_root, path in ((True, form), (False, form + "\\tool")):
+            for recorded in (False, True)[:1 if as_root else 2]:
+                with pytest.raises(PermissionError) as refused:
+                    w.secure_folder(path, root=as_root, recorded=recorded)
+                assert str(refused.value) == f"{path} isn't safe for apps for everyone: {NO_LETTER}"
+    assert folders["asked"] == [] and folders["above"] == [] and folders["started"] == [] and sorted(os.listdir(tmp_path)) == before
+
+
+def test_each_script_with_administrator_rights_holds_every_path_it_is_told_to_a_fixed_disk_before_it_does_anything_with_one(everyone_road, tmp_path,
+                                                                                                                           monkeypatch, caplog):
+    """The class (above): the three scripts AppKata has Windows elevate, each value they are told
+    listed as a path or as none, and each path's first use the hold, which is one text in both
+    scripts that are told a path. Then what the callers make of a script that refused, with the
+    stand-ins answering as the scripts do. On Windows itself the scripts are run: a folder named
+    through the computer's own share or as a device is made by neither, nor a shortcut to a
+    program named so."""
+    import logging
+    import re
+    import reqdocs
+    caplog.set_level(logging.WARNING, logger="appkata.windows")
+    assert ("The scripts that run with administrator rights (item 1's, and the shortcut's of R15.5) ask the same themselves of every path "
+            "they are told, before they do anything with one.") in _r15_4_3()
+    assert ("The program's path and the app's folder are each held to a disk fixed in this computer by the script too (R15.4.3, item 3): it "
+            "makes no shortcut to a program anywhere else, and leaves one whose app's folder is anywhere else."
+            ) in re.sub(r"\s+", " ", reqdocs.item("R15.5"))
+    scripts = {"the installer's": w.elevated_script("setup.exe", "0" * 64, 1, "/S", True, 1, 2, 3),
+               "the all-users shortcut's": w.all_users_script("Tool.lnk", "C:\\Programs\\tool\\tool.exe", "A tool", "C:\\Programs\\tool"),
+               "the Everyone folder's": w.everyone_folder_script("C:\\Programs", ME)}
+    paths, no_paths = {"folder", "target", "in"}, {"want", "name", "argl", "desc", "me"}
+    told = {which: re.findall(r"\$(\w+) = V '", script) for which, script in scripts.items()}
+    assert told == {"the installer's": ["want", "name", "argl"], "the all-users shortcut's": ["name", "target", "desc", "in"],
+                    "the Everyone folder's": ["folder", "me"]}
+    for which, script in scripts.items():
+        assert set(told[which]) <= paths | no_paths, which        # a value new to a script: is it a path?
+        assert script.count(HOLD) == (1 if paths & set(told[which]) else 0) and script.count("function Fixed(") == script.count(HOLD), which
+        body = script[script.index("\n$code = "):]               # after the values are read
+        for value in paths & set(told[which]):
+            first = re.search(r"\$" + value + r"\b", body)
+            assert body[first.start() - len("(Fixed "):first.end() + 1] == f"(Fixed ${value})", (which, value)
+            line = body[body.rindex("\n", 0, first.start()) + 1:body.index("\n", first.start())]
+            assert line.strip().startswith("if (") and line.rstrip().endswith("{ throw 'no fixed drive' }") or "{ throw 'not the apps' }" in line
+    # the shortcut's script: a program anywhere else is refused whole, before the Start menu is asked for; an app's folder
+    # anywhere else makes a shortcut that is at the name another's, which is left (NOT_OURS), and nothing above it is opened
+    script = scripts["the all-users shortcut's"]
+    order = [script.index(step) for step in (
+        "if (-not (Fixed $target) -and $target) { throw 'no fixed drive' }", "$menu = [Environment]::GetFolderPath('CommonPrograms')",
+        "if ([IO.File]::Exists($dest)) {", f"$code = {w.NOT_OURS}", "if ((-not $starts) -or (-not (Fixed $in))) { throw 'not the apps' }",
+        "$app = [IO.DirectoryInfo]::new([IO.Path]::GetFullPath($in))", "$top.Exists", "$s.TargetPath = $target")]
+    assert order == sorted(order)
+
+    # what the callers make of it (the stand-ins hold a path as the scripts do, by `drives`)
+    programs, menu = tmp_path / "Programs", w.start_menu("everyone")
+    app = programs / "tool"
+    app.mkdir(parents=True)
+    lnk = os.path.join(menu, "Tool.lnk")
+    drive = w.drive_root(str(tmp_path))
+    w.make_shortcut(lnk, str(app / "tool.exe"), elevate=True, folder=str(app))
+    everyone_road["drives"][drive] = 4
+    with pytest.raises(OSError, match="couldn't make or set right .*, the folder for everyone's apps, with administrator rights"):
+        w.make_everyone_folder(str(tmp_path / "Elsewhere"))
+    assert not os.path.lexists(tmp_path / "Elsewhere")
+    other = os.path.join(menu, "Other.lnk")
+    with pytest.raises(OSError, match="couldn't add the shortcut to the all-users Start menu"):
+        w.make_shortcut(other, str(app / "tool.exe"), elevate=True, folder=str(app))
+    assert not os.path.exists(other)
+    assert w.remove_shortcut(lnk, elevate=True, folder=str(app)) == 0 and os.path.exists(lnk)      # left, and said in the App log
+    assert f"{lnk} wasn't removed: by what the step with administrator rights found" in caplog.text
+    del everyone_road["drives"][drive]
+    assert w.remove_shortcut(lnk, elevate=True, folder=str(app)) == 0 and not os.path.exists(lnk)
+    if os.name != "nt":
+        return
+    monkeypatch.setattr(w, "shell_execute", SHELL_EXECUTE)       # Windows itself, from here
+    monkeypatch.setattr(w, "powershell", POWERSHELL)
+    monkeypatch.setattr(w, "secure_folder", SECURE_FOLDER)
+    monkeypatch.setattr(w, "all_users_programs", ALL_USERS_PROGRAMS)
+    monkeypatch.setattr(w, "drive_root", DRIVE_ROOT)
+    monkeypatch.setattr(w, "drive_type", DRIVE_TYPE)
+    local = str(tmp_path / "By another name")
+    letter, rest = os.path.splitdrive(local)
+    assert w.drive_type(w.drive_root(local)) == w.DRIVE_FIXED and w.drive_problem(local) == ""
+    unused = next(c + ":\\" for c in "QRSTUVWXYZ" if not os.path.exists(c + ":\\"))
+    assert w.drive_type(unused) == 1
+    forms = [f"\\\\localhost\\{letter[0]}$" + rest, f"\\\\127.0.0.1\\{letter[0]}$" + rest, f"\\\\?\\UNC\\localhost\\{letter[0]}$" + rest,
+             "\\\\?\\" + local, "\\\\.\\" + local, unused + "Programs"]
+    for form in forms:                                          # the computer's own disk by other names, and a drive that isn't there
+        assert w.drive_problem(form) != "", form
+        assert w.run_script_elevated(w.everyone_folder_script(form)) == 1, form        # the script itself, whatever AppKata asked first
+        with pytest.raises(PermissionError, match="isn't safe for apps for everyone: "):
+            w.secure_folder(form, root=True)
+        assert not os.path.lexists(local), form
+    name = f"AppKata test {os.getpid()} fixed.lnk"
+    try:
+        ping = os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32", "PING.EXE")
+        for form in (f"\\\\localhost\\{os.path.splitdrive(ping)[0][0]}$" + os.path.splitdrive(ping)[1], "\\\\?\\" + ping):
+            assert w.run_script_elevated(w.all_users_script(name, form, folder=os.path.dirname(ping))) == 1, form
+            assert not os.path.exists(os.path.join(w.start_menu("everyone"), name)), form
+    finally:
+        if os.path.exists(os.path.join(w.start_menu("everyone"), name)):
+            os.remove(os.path.join(w.start_menu("everyone"), name))

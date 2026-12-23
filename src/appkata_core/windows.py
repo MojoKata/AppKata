@@ -687,13 +687,18 @@ def remove_link(path: str) -> None:
 # no program of the user's can make one, and the folders other programs are installed into
 # (Program Files, the root of a drive) aren't one. Which program the shortcut starts is read from
 # the shortcut and compared as text; the only folder opened for this is one above that program.
+#
+# The two paths it is told, the program and the app's folder, it holds to a disk fixed in this
+# computer before it does anything with either (_FIXED, below).
 NOT_OURS = 0x4B410003           # its exit code when a shortcut that isn't the app's is at the name: left as it is
 _ALL_USERS = r"""$ErrorActionPreference = 'Stop'
 function V([string]$b) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) }
+@FIXED@
 $name = V '@NAME@'; $target = V '@TARGET@'; $desc = V '@DESC@'; $in = V '@IN@'
 $code = 1
 try {
     if (($name.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0) -or (-not $name.EndsWith('.lnk', [StringComparison]::Ordinal)) -or ($name.Length -lt 5)) { throw 'no name' }
+    if (-not (Fixed $target) -and $target) { throw 'no fixed drive' }
     $menu = [Environment]::GetFolderPath('CommonPrograms')
     if (-not $menu) { throw 'no menu' }
     $dest = [IO.Path]::Combine($menu, $name)
@@ -701,7 +706,7 @@ try {
     if ([IO.File]::Exists($dest)) {
         $code = @NOT_OURS@
         $starts = [string]$shell.CreateShortcut($dest).TargetPath
-        if ((-not $starts) -or (-not $in)) { throw 'not the apps' }
+        if ((-not $starts) -or (-not (Fixed $in))) { throw 'not the apps' }
         $app = [IO.DirectoryInfo]::new([IO.Path]::GetFullPath($in))
         $top = $app.Parent
         if ((-not $top) -or (-not $top.Parent)) { throw 'no folder for everyone' }
@@ -742,7 +747,7 @@ def all_users_script(name: str, target: str = "", description: str = "", folder:
     when it starts a program in that folder, and the folder is in a folder for everyone's apps.
     Exits with 0 when done, and with NOT_OURS when it left a shortcut that isn't the app's."""
     values = {"NAME": _b64(name), "TARGET": _b64(target), "DESC": _b64(description), "IN": _b64(os.path.abspath(folder) if folder else ""),
-              "NOT_OURS": str(NOT_OURS), "ADMINS": ADMINS, "SYSTEM": SYSTEM, "INSTALLER": TRUSTED_INSTALLER, "USERS": USERS}
+              "NOT_OURS": str(NOT_OURS), "ADMINS": ADMINS, "SYSTEM": SYSTEM, "INSTALLER": TRUSTED_INSTALLER, "USERS": USERS, "FIXED": _FIXED}
     return re.sub(r"@([A-Z_]+)@", lambda m: values[m.group(1)], _ALL_USERS)
 
 
@@ -1006,6 +1011,58 @@ def protect(path: str, me: str) -> None:
             raise OSError(p.returncode, f"couldn't set the permissions of {path}: {(p.stdout + p.stderr).strip()}")
 
 
+# A folder for everyone's apps is on a disk that is fixed in this computer, named by its drive's
+# letter (R15.4.3). The Programs folder is a setting, and an app's folder is in an install's record:
+# both are in AppKata's own data, which any program of the user's can write. The scripts that run
+# with administrator rights opened the folder they were told wherever it was: for a setting of
+# `\\server\share\Programs`, as the account that answered the UAC prompt, which then signed in
+# to a server of the setting's choosing (#768's harm, by another road; CR1, #800). So AppKata
+# refuses such a folder before it checks or makes it, or asks Windows for administrator rights
+# (drive_problem, the first thing secure_folder asks), and each script holds every path it is
+# told to the same, itself, before it does anything with one (`Fixed`, .NET alone).
+#
+# The rule is read from the path's text, then asked of the drive's letter: `X:\`, and Windows
+# says that drive is a fixed disk. Every form that starts with two separators is refused whole
+# (`\\server\share`, `\\?\UNC\…`, and `\\?\C:\…` and `\\.\…` with them: a device's name
+# can lead anywhere), and so is a network drive by its letter, a removable drive, a CD and a RAM
+# disk. The elevated side asks in its own session, where a letter the user mapped is no drive.
+DRIVE_FIXED = 3                 # GetDriveTypeW's answer for a disk fixed in the computer
+_DRIVES = {1: "no drive that is there", 2: "a removable drive", 4: "a network drive", 5: "a CD or DVD drive", 6: "a RAM disk"}
+ON_A_FIXED_DISK = "apps for everyone go on a disk that is fixed in this computer"
+_FIXED = (r"function Fixed([string]$p) { [regex]::IsMatch($p, '^[A-Za-z]:\\') -and "
+          r"([IO.DriveInfo]::new($p.Substring(0, 3)).DriveType -eq [IO.DriveType]::Fixed) }")
+
+
+def drive_root(path: str) -> str:
+    """The root of the drive a path names by its letter (`C:\\` for `c:\\Programs`), or "" for a
+    path that starts at none: a server's share, any other path that starts with two separators,
+    and one that isn't whole (`Programs`, `C:Programs`). Read from the text alone: nothing is
+    opened to find out."""
+    m = re.match(r"([A-Za-z]):[\\/]", path or "")
+    return m.group(1).upper() + ":\\" if m else ""
+
+
+def drive_type(root: str) -> int:
+    """What Windows says the drive at `root` (`C:\\`) is: GetDriveTypeW's number, DRIVE_FIXED for
+    a disk fixed in the computer."""
+    import ctypes
+    get = ctypes.windll.kernel32.GetDriveTypeW
+    get.argtypes, get.restype = [ctypes.c_wchar_p], ctypes.c_uint
+    return int(get(root))
+
+
+def drive_problem(path: str) -> str:
+    """Why a folder for everyone's apps is on no disk fixed in this computer, or "" (R15.4.3; CR1,
+    #800). `path` is whole (absolute). Asked before anything of the folder is read or made."""
+    root = drive_root(path)
+    if not root:
+        return f"its path starts at no drive's letter (it names a server, or starts with \\\\), and {ON_A_FIXED_DISK}"
+    kind = drive_type(root)
+    if kind != DRIVE_FIXED:
+        return f"{root} is {_DRIVES.get(kind, 'a drive Windows can tell nothing of')}, and {ON_A_FIXED_DISK}"
+    return ""
+
+
 # The Programs folder for everyone's apps is made, and set right, with administrator rights
 # (R15.4.3; CR1, #343). AppKata made it itself, without them, so it belonged to the account that
 # happened to install for everyone first: a folder whose owner may set its permissions, which every
@@ -1015,8 +1072,9 @@ def protect(path: str, me: str) -> None:
 # base64), and the same folder passes the check for every account.
 #
 # The script is handed a path of the user's choosing (the folder is a setting), so it holds the
-# folder to what AppKata found before it asked: one that is there is no link, and is the user's
-# or Administrators' already; anyone else's is left as it is, and AppKata then refuses it. The
+# folder to what AppKata found before it asked: it is on a disk fixed in this computer (_FIXED,
+# above), which the script asks before it opens anything; one that is there is no link, and is
+# the user's or Administrators' already; anyone else's is left as it is, and AppKata then refuses it. The
 # folders above it that aren't there are made first, for Administrators and SYSTEM to change and
 # Users to read: `[IO.Directory]::CreateDirectory` would give each of them the folder's own
 # permissions, "create folders" for every account among them.
@@ -1024,9 +1082,11 @@ EVERYONE_SDDL = "O:BAG:BAD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICIIO;FA;;;CO)
 ABOVE_SDDL = "O:BAG:BAD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;BU)"
 _EVERYONE_FOLDER = r"""$ErrorActionPreference = 'Stop'
 function V([string]$b) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) }
+@FIXED@
 $folder = V '@FOLDER@'; $me = V '@ME@'
 $code = 1
 try {
+    if (-not (Fixed $folder)) { throw 'no fixed drive' }
     $parts = [Security.AccessControl.AccessControlSections]'Access, Owner, Group'
     $own = [Security.AccessControl.DirectorySecurity]::new()
     $own.SetSecurityDescriptorSddlForm('@SDDL@', $parts)
@@ -1060,7 +1120,7 @@ def everyone_folder_script(path: str, me: str = "") -> str:
     """The script that runs with administrator rights for the Programs folder for everyone's apps
     (R15.4.3): it makes `path`, or gives one that is `me`'s or Administrators' to Administrators,
     with item 1's permissions. Exits with 0 when done."""
-    values = {"FOLDER": _b64(os.path.abspath(path)), "ME": _b64(me), "SDDL": EVERYONE_SDDL, "ABOVE": ABOVE_SDDL, "ADMINS": ADMINS}
+    values = {"FOLDER": _b64(os.path.abspath(path)), "ME": _b64(me), "SDDL": EVERYONE_SDDL, "ABOVE": ABOVE_SDDL, "ADMINS": ADMINS, "FIXED": _FIXED}
     return re.sub(r"@([A-Z_]+)@", lambda m: values[m.group(1)], _EVERYONE_FOLDER)
 
 
@@ -1156,6 +1216,10 @@ def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
     it (R15.4.3). `root` is the Programs folder itself; of an app's folder, `recorded` says an
     install's record names it: the app is installed there, and this is its update.
 
+    Both folders are on a disk fixed in this computer, by their paths' own text and what Windows
+    says of the drive (:func:`drive_problem`): asked first, before either is checked or made
+    here, or opened by a script with administrator rights (CR1, #800).
+
     Neither folder is a link or reached through one (:func:`link_problem`), which is asked before
     its owner or its permissions are read or set, and before anything is made at it. Windows reads
     and sets those of the folder a junction leads to, never the junction's own: another account's
@@ -1184,6 +1248,8 @@ def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
     def refuse(why: str):
         return PermissionError(f"{path} isn't safe for apps for everyone: {why}")
 
+    if why := drive_problem(path):
+        raise refuse(why)
     if why := link_problem(path):
         raise refuse(why)
     if root:

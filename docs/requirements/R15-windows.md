@@ -58,10 +58,20 @@ everyone, by any account, find the folder as it should be and have no prompt for
 3. Before installing or updating an app for everyone, AppKata checks both folders and every
    folder above them, and a folder it refuses stops the install with an error naming the folder,
    and installs nothing:
+   - Both folders are on a disk that Windows reports as fixed in this computer, named by its
+     drive's letter (`C:\Programs`). `C:\Programs` is a setting, and the script of item 1 runs as
+     the account that answers the UAC prompt, which can be another one: it would open the folder
+     wherever the setting says it is, and sign in to a server the setting names. So a folder on
+     a server (`\\server\share\Programs`, or a network drive by its letter), on a removable
+     drive, a CD or a RAM disk, or whose path starts with `\\` in any other form
+     (`\\?\C:\Programs`), is refused first, before either folder is checked or made and before
+     anything is asked with administrator rights. The scripts that run with administrator rights
+     (item 1's, and the shortcut's of R15.5) ask the same themselves of every path they are
+     told, before they do anything with one.
    - Neither folder may be a junction or another kind of link, or have a path that leads through
      one. Whoever made a link can point it at another folder, and Windows reads and sets the
      owner and the permissions of the folder it leads to, never the link's own. So this is
-     asked first, before either is read or set, and such a folder is refused.
+     asked before either is read or set, and such a folder is refused.
    - `C:\Programs` is a setting, so it can be anywhere. Every folder above it, up to the root of
      its drive, is checked at each install for everyone: one that belongs to another account, or
      that another account may rename, delete, delete from, or set the permissions of, is refused,
@@ -121,10 +131,12 @@ R15.5. **Shortcuts and the stable name** (R4.3.1.1, R4.3.1.2).
   what the script reads of the folder: Administrators or Windows own it, it has permissions of
   its own, and Users may make folders in it (R15.4.3, item 1). So no other program's shortcut
   is replaced or deleted with administrator rights, whatever the record names as the app's
-  shortcut or its folder. Declining the prompt at install cancels the install, and what
-  it had placed is removed. At uninstall the shortcut is deleted before anything else, so
-  declining that prompt, or a shortcut Windows wouldn't delete, leaves the app installed as it
-  was.
+  shortcut or its folder. The program's path and the app's folder are each held to a disk
+  fixed in this computer by the script too (R15.4.3, item 3): it makes no shortcut to a program
+  anywhere else, and leaves one whose app's folder is anywhere else. Declining the prompt at
+  install cancels the install, and what it had placed is removed. At uninstall the shortcut is
+  deleted before anything else, so declining that prompt, or a shortcut Windows wouldn't
+  delete, leaves the app installed as it was.
 
 R15.6. **Command links** (R4.3.1.3) are `<app>.cmd` files: a first line `@rem made by AppKata`, then
 `@"<install folder>\<app>\current\<Program>.exe" %*`. The default command links folder is
