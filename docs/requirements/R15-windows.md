@@ -55,12 +55,20 @@ everyone, by any account, find the folder as it should be and have no prompt for
    made too, for Administrators and SYSTEM to change and Users to read and run.
 2. AppKata makes each app folder itself, without administrator rights. It grants the installing
    user, Administrators and SYSTEM full control, and Users read and run.
-3. Before installing or updating an app for everyone, AppKata checks both folders, and a folder
-   it refuses stops the install with an error naming the folder, and installs nothing:
+3. Before installing or updating an app for everyone, AppKata checks both folders and every
+   folder above them, and a folder it refuses stops the install with an error naming the folder,
+   and installs nothing:
    - Neither folder may be a junction or another kind of link, or have a path that leads through
      one. Whoever made a link can point it at another folder, and Windows reads and sets the
      owner and the permissions of the folder it leads to, never the link's own. So this is
      asked first, before either is read or set, and such a folder is refused.
+   - `C:\Programs` is a setting, so it can be anywhere. Every folder above it, up to the root of
+     its drive, is checked at each install for everyone: one that belongs to another account, or
+     that another account may rename, delete, delete from, or set the permissions of, is refused,
+     because that account could put a folder of its own in its place. The error names that
+     folder and `C:\Programs`. Such a folder may inherit its permissions, and other accounts may
+     make things in it: the root of the system drive as Windows sets it up passes. A folder
+     above that isn't there yet is made by the script of item 1.
    - A first install makes the app's folder itself. An app folder that is already there, with
      no app AppKata installed in it, is refused and never adopted. A first install that fails
      or is cancelled removes the app folder it made.

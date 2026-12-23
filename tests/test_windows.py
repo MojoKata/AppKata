@@ -331,6 +331,32 @@ def test_portable_zip_for_everyone(winenv, server, tmp_path):
     assert w.read_acl(str(mine))[0] == before and not os.path.exists(lnk) and winenv.all("SELECT url FROM installs") == []
     w.remove_link(target)
     assert not os.path.lexists(target) and os.listdir(mine) == ["letter.txt"]
+    # the folders above (CR1, #340): under a folder that every signed-in account may rename, the Everyone folder is refused
+    # before it is made, with that folder's name; directly under the system drive's root, as Windows sets it up, it is used
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    w.run_hidden(["icacls", str(shared), "/grant", f"*{w.AUTH_USERS}:(OI)(CI)M"])
+    n = _tool_zip(root, "2.3")
+    a = Asset(n, f"{base}/{n}")
+    under = install.Portable(folder_everyone=str(shared / "Programs"), scope="everyone", app_menu=True, command_dir="")
+    with pytest.raises(install.InstallError) as refused:
+        install.install(winenv, {**APP, "name": "Tool", "installVersion": "2.3"}, a, "zip", [a], portable=under)
+    assert str(refused.value) == (f"{shared / 'Programs'} isn't safe for apps for everyone: the folder {shared} above it can be renamed or "
+                                  f"replaced by another account ({w.AUTH_USERS})")
+    assert os.listdir(shared) == [] and not os.path.exists(lnk) and winenv.all("SELECT url FROM installs") == []
+    at_the_root = os.path.join(os.path.splitdrive(os.environ.get("SystemRoot", "C:\\Windows"))[0] + os.sep, f"AppKata test {os.getpid()}")
+    assert not os.path.lexists(at_the_root) and w.above_refusal(at_the_root) == ""
+    try:
+        rec = install.install(winenv, {**APP, "name": "Tool", "installVersion": "2.3"}, a, "zip", [a],
+                              portable=install.Portable(folder_everyone=at_the_root, scope="everyone", app_menu=True, command_dir=""))
+        assert os.path.dirname(rec["target"]) == at_the_root and os.path.exists(lnk)
+        acl, me = w.read_acl(at_the_root)
+        assert acl["owner"] == w.ADMINS and w.acl_problem(acl, me, True) == "" and _grants(acl) == _granted(True, me)
+        install.uninstall(winenv, APP["url"])
+        assert os.listdir(at_the_root) == [] and not os.path.exists(lnk)
+    finally:
+        import shutil
+        shutil.rmtree(at_the_root, ignore_errors=True)
     # an app its project named as cmd.exe would read more than a name (CR1, #337): its shortcut is added and
     # deleted all the same, under a name of shortcut_name()'s few characters, and no command of the name's ran
     crafted = "x&mkdir %PUBLIC%_appkata_marker&%CMDCMDLINE%"
@@ -1387,10 +1413,11 @@ def folders(everyone_road, monkeypatch):
     Everyone folder made, with the folders above it that aren't there, or one that is `me`'s or
     Administrators' made Administrators' with item 1's permissions, and no other folder touched.
     `asked` is every folder whose owner and permissions were read ("read"), set by AppKata
-    ("set") or handed to that script ("elevated"), in order. `me` is the account AppKata runs
-    as. The folders themselves are real, and so are the links among them (_link)."""
+    ("set") or handed to that script ("elevated"), in order; the reads of the folders above the
+    Everyone folder are kept apart, in `above`. `me` is the account AppKata runs as. The folders
+    themselves are real, and so are the links among them (_link)."""
     road = everyone_road
-    road.update(acl={}, asked=[], me=ME)
+    road.update(acl={}, asked=[], above=[], me=ME, root="")
 
     def known(path):
         for gone in [p for p in road["acl"] if not os.path.isdir(p)]:
@@ -1398,8 +1425,13 @@ def folders(everyone_road, monkeypatch):
         return road["acl"].get(path)
 
     def read_acl(path):
-        road["asked"].append(("read", path))
+        road["above" if path in _above(road["root"]) else "asked"].append(("read", path))
         return known(path) or _as_made(road["me"]), road["me"]
+
+    def secure_folder(path, root, recorded=False):
+        if root:
+            road["root"] = path                                 # the Everyone folder: what is above it is above both
+        return SECURE_FOLDER(path, root, recorded)
 
     def protect(path, me, root=False):
         assert me == road["me"]
@@ -1425,8 +1457,17 @@ def folders(everyone_road, monkeypatch):
     road["folder_step"] = folder_step
     monkeypatch.setattr(w, "read_acl", read_acl)
     monkeypatch.setattr(w, "protect", protect)
-    monkeypatch.setattr(w, "secure_folder", SECURE_FOLDER)
+    monkeypatch.setattr(w, "secure_folder", secure_folder)
     return road
+
+
+def _above(path) -> list:
+    """The folders above a folder, the nearest first, up to the root of its drive."""
+    out, at = [], str(path)
+    while at and os.path.dirname(at) != at:
+        at = os.path.dirname(at)
+        out.append(at)
+    return out
 
 
 def _link(target, link) -> None:
@@ -1956,6 +1997,134 @@ def test_the_everyone_folder_is_made_and_set_right_by_a_script_with_administrato
             w.make_everyone_folder(path, me)
     assert w.read_acl(str(theirs))[0] == before and w.is_junction(link) and file.read_text() == "a file"
     w.remove_link(link)
+
+
+# ---------------------------------------------------------------- the folders above the Everyone folder (R15.4.3; CR1, #340)
+# How it slipped past: R15.4.3 said "both folders", the code checked both, and every test put the
+# Everyone folder in a folder of the test's own and asked about those two. That the folder is a
+# setting, and so can be under a folder that is anyone's, was no test's case. The class is a check
+# of a path that reads the last folder and takes the way there on trust (#338 was the links on
+# that way; this is who may rename the folders on it): `folders` keeps which folders above were
+# read, and the rule for one is a table of the folders Windows itself makes.
+EVERYONE = "S-1-1-0"
+MODIFY = 0x1301BF
+# the root of the system drive as Windows sets it up: other accounts may make folders in it, and change what they made
+SYSTEM_DRIVE = {"owner": w.TRUSTED_INSTALLER, "protected": True, "rules": [
+    rule(w.ADMINS, FULL), rule(w.SYSTEM, FULL), rule(w.USERS, RX), rule(w.AUTH_USERS, MODIFY, prop=2), rule(w.AUTH_USERS, w.APPEND_DATA, inh=0)]}
+# a folder as Windows makes one on a data drive: it inherits Modify for every account that is signed in, on itself too
+ON_A_DATA_DRIVE = {"owner": ME, "protected": False, "rules": [rule(w.ADMINS, FULL), rule(w.SYSTEM, FULL), rule(w.AUTH_USERS, MODIFY), rule(w.USERS, RX)]}
+REPLACED_BY = "can be renamed or replaced by another account (%s)"
+
+
+@pytest.mark.parametrize("acl, problem", [
+    (SYSTEM_DRIVE, ""),
+    ({**SYSTEM_DRIVE, "protected": False}, ""),
+    ({"owner": w.SYSTEM, "protected": True, "rules": [rule(w.SYSTEM, FULL), rule(w.ADMINS, FULL), rule(w.USERS, RX), rule(EVERYONE, RX)]}, ""),
+    ({"owner": ME, "protected": False, "rules": [rule(ME, FULL), rule(w.SYSTEM, FULL), rule(w.ADMINS, FULL)]}, ""),
+    ({"owner": w.ADMINS, "protected": True, "rules": [rule(w.ADMINS, FULL), rule(w.SYSTEM, FULL), rule(w.USERS, RX)]}, ""),
+    (ON_A_DATA_DRIVE, REPLACED_BY % w.AUTH_USERS),
+    ({**ON_A_DATA_DRIVE, "rules": [rule(w.ADMINS, FULL), rule(w.SYSTEM, FULL), rule(w.AUTH_USERS, MODIFY, prop=2), rule(w.USERS, RX)]}, ""),
+    ({**ON_A_DATA_DRIVE, "rules": [rule(w.AUTH_USERS, MODIFY, kind="Deny"), rule(w.USERS, RX)]}, ""),
+    ({**ON_A_DATA_DRIVE, "owner": OTHER}, "belongs to another account"),
+    ({**SYSTEM_DRIVE, "owner": OTHER}, "belongs to another account"),
+    ({**SYSTEM_DRIVE, "rules": SYSTEM_DRIVE["rules"] + [rule(OTHER, MODIFY, inh=0)]}, REPLACED_BY % OTHER),
+    # other accounts may make files and folders in it and write what they may; each right that renames it or replaces what is in it is refused
+    ({**SYSTEM_DRIVE, "rules": SYSTEM_DRIVE["rules"] + [rule(w.USERS, RX | 0x2 | 0x4 | 0x10 | 0x100)]}, ""),
+    ({**SYSTEM_DRIVE, "rules": SYSTEM_DRIVE["rules"] + [rule(w.USERS, 0x40, inh=0)]}, REPLACED_BY % w.USERS),          # delete subfolders and files
+    ({**SYSTEM_DRIVE, "rules": SYSTEM_DRIVE["rules"] + [rule(w.USERS, 0x10000)]}, REPLACED_BY % w.USERS),             # delete
+    ({**SYSTEM_DRIVE, "rules": SYSTEM_DRIVE["rules"] + [rule(EVERYONE, 0x40000)]}, REPLACED_BY % EVERYONE),           # change permissions
+    ({**SYSTEM_DRIVE, "rules": SYSTEM_DRIVE["rules"] + [rule(EVERYONE, 0x80000)]}, REPLACED_BY % EVERYONE),           # take ownership
+    ({**SYSTEM_DRIVE, "rules": SYSTEM_DRIVE["rules"] + [rule(w.CREATOR_OWNER, 0x10000000)]}, REPLACED_BY % w.CREATOR_OWNER),
+    ({**SYSTEM_DRIVE, "rules": SYSTEM_DRIVE["rules"] + [rule(w.CREATOR_OWNER, 0x10000000, prop=2)]}, ""),
+], ids=["the system drive's root", "the same, inheriting", "C:\\Users", "the user's own folder", "one the script made", "a folder made on a data drive",
+        "Modify only for what is made in it", "Modify denied", "another account's, on a data drive", "another account's", "Modify for one other account",
+        "others may make files and folders in it", "delete subfolders and files", "delete", "change permissions", "take ownership",
+        "full control for CREATOR OWNER", "the same, for what is made in it"])
+def test_which_folder_above_the_everyone_folder_is_relied_on_and_which_is_refused(acl, problem):
+    assert w.above_problem(acl, ME) == problem
+    # and it is not the rule for the Everyone folder itself: the system drive's root is no folder to put everyone's apps in
+    assert w.acl_problem(SYSTEM_DRIVE, ME, True) != "" and w.above_problem(_as_made_above(), OTHER) == ""
+
+
+@pytest.mark.parametrize("which", ["the folder it is in", "a folder further up"])
+@pytest.mark.parametrize("found", ["the Everyone folder isn't there", "the Everyone folder is there, and as it should be"])
+def test_an_everyone_folder_under_a_folder_another_account_can_replace_is_refused_before_anything_is_made(folders, env, server, tmp_path, which, found):
+    """#340's case, through the install: the Everyone folder is set to a folder under one that
+    every account may rename. The install stops with an error naming that folder, before the
+    Everyone folder is read, made or set right and before Windows is asked for anything. With
+    that folder no one else's to replace, the app installs, and every folder above was read, up
+    to the root, at the install and again at the update."""
+    from appkata_core import install
+    said = _r15_4_3()
+    assert "AppKata checks both folders and every folder above them, and a folder it refuses stops the install with an error naming the folder" in said
+    assert ("Every folder above it, up to the root of its drive, is checked at each install for everyone: one that belongs to another account, "
+            "or that another account may rename, delete, delete from, or set the permissions of, is refused, because that account could put a "
+            "folder of its own in its place. The error names that folder and `C:\\Programs`.") in said
+    assert "other accounts may make things in it: the root of the system drive as Windows sets it up passes" in said
+    root, base = server
+    shared = tmp_path / "shared"
+    programs = shared / "Programs" if which == "the folder it is in" else shared / "apps" / "for everyone" / "Programs"
+    if found.endswith("isn't there"):
+        programs.parent.mkdir(parents=True)
+    else:
+        programs.mkdir(parents=True)
+        folders["acl"][str(programs)] = _as_protected(True)
+    folders["acl"][str(shared)] = ON_A_DATA_DRIVE
+    p = install.Portable(folder_everyone=str(programs), scope="everyone", app_menu=True, command_dir="")
+    app = {**APP, "name": "Tool"}
+    a1 = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    a2 = Asset(_plain_zip(root, "2.0"), f"{base}/tool-2.0-win-x64.zip")
+    before = _tree(shared)
+    with pytest.raises(install.InstallError) as refused:
+        install.install(env, {**app, "installVersion": "1.0"}, a1, "zip", [a1], portable=p)
+    assert str(refused.value) == f"{programs} isn't safe for apps for everyone: the folder {shared} above it " + REPLACED_BY % w.AUTH_USERS
+    up_to_shared = _above(programs)[:_above(programs).index(str(shared)) + 1]
+    assert folders["above"] == [("read", folder) for folder in up_to_shared]            # the nearest first, as far as the one refused
+    assert folders["asked"] == [] and folders["started"] == [] and _tree(shared) == before and env.all("SELECT url FROM installs") == []
+
+    folders["acl"][str(shared)] = {**ON_A_DATA_DRIVE, "rules": [r for r in ON_A_DATA_DRIVE["rules"] if r["sid"] != w.AUTH_USERS]}
+    del folders["above"][:]
+    rec = install.install(env, {**app, "installVersion": "1.0"}, a1, "zip", [a1], portable=p)
+    every = [("read", folder) for folder in _above(programs)]
+    assert folders["above"] == every and os.path.dirname(every[-1][1]) == every[-1][1] and len(every) > len(up_to_shared)
+    assert os.path.isdir(os.path.join(rec["target"], "1.0")) and folders["acl"][str(programs)] == _as_protected(True)
+    install.install(env, {**app, "installVersion": "2.0"}, a2, "zip", [a2], portable=p)             # at each install: its update too
+    assert folders["above"] == every * 2
+    # and the same folder, loose again, stops the next update with nothing placed
+    folders["acl"][str(shared)] = ON_A_DATA_DRIVE
+    a3 = Asset(_plain_zip(root, "3.0"), f"{base}/tool-3.0-win-x64.zip")
+    with pytest.raises(install.InstallError, match="isn't safe for apps for everyone: the folder .* above it can be renamed or replaced"):
+        install.install(env, {**app, "installVersion": "3.0"}, a3, "zip", [a3], portable=p)
+    assert not os.path.exists(os.path.join(rec["target"], "3.0")) and env.one("SELECT version FROM installs")["version"] == "2.0"
+
+
+def test_the_folders_above_that_arent_there_are_made_by_the_script_and_one_that_cant_be_read_is_refused(folders, tmp_path, monkeypatch):
+    """A folder above the Everyone folder that isn't there has no owner to read: the script with
+    administrator rights makes it, Administrators', and the next install reads it as any other.
+    One whose owner and permissions can't be read is refused, and named."""
+    assert "A folder above that isn't there yet is made by the script of item 1." in _r15_4_3()
+    programs = tmp_path / "new" / "deeper" / "Programs"
+    w.secure_folder(str(programs), root=True)
+    assert folders["above"] == [("read", folder) for folder in _above(tmp_path / "new")]            # only those that are there
+    assert folders["asked"] == [("elevated", str(programs)), ("read", str(programs))]
+    assert folders["acl"][str(tmp_path / "new")] == folders["acl"][str(tmp_path / "new" / "deeper")] == _as_made_above()
+    del folders["above"][:], folders["asked"][:]
+    folders["me"] = OTHER                                       # to any account, they are folders to rely on
+    w.secure_folder(str(programs), root=True)
+    assert folders["above"] == [("read", folder) for folder in _above(programs)] and folders["asked"] == [("read", str(programs))]
+    read = w.read_acl
+
+    def read_acl(path):
+        if path == str(tmp_path / "new"):
+            raise OSError(1, "Attempted to perform an unauthorized operation.")
+        return read(path)
+    monkeypatch.setattr(w, "read_acl", read_acl)
+    del folders["asked"][:]
+    with pytest.raises(PermissionError) as refused:
+        w.secure_folder(str(programs), root=True)
+    assert str(refused.value) == (f"{programs} isn't safe for apps for everyone: the folder {tmp_path / 'new'} above it can't be checked "
+                                  "(Attempted to perform an unauthorized operation.)")
+    assert folders["asked"] == []
 
 
 # ---------------------------------------------------------------- what the folders grant (R15.4.3's items 1 and 2; CR1, #367)

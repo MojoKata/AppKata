@@ -893,6 +893,60 @@ def link_problem(path: str) -> str:
     return ""
 
 
+# The rights by which a folder, or what is in it by name, is renamed, deleted or given other
+# permissions: "delete subfolders and files", DELETE, WRITE_DAC, WRITE_OWNER and GENERIC_ALL.
+REPLACE_BITS = 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x10000000
+
+
+def above_problem(acl: dict, me: str) -> str:
+    """Why a folder above the Programs folder for everyone's apps can't be relied on, or ""
+    (R15.4.3). `acl` is what read_acl() returns. It is not acl_problem()'s rule: such a folder may
+    inherit its permissions, and other accounts may make things in it, as they may at the root of
+    the system drive. What they may not is put another folder in its place, or in the place of
+    one inside it: so it belongs to you, Administrators or Windows itself, and nobody else may
+    rename it, delete it, delete what is in it, set its permissions or take it over. A grant that
+    is only for what is made in it later (inherit-only) says nothing of the folder itself."""
+    trusted = {me, ADMINS, SYSTEM, TRUSTED_INSTALLER}
+    if acl.get("owner") not in trusted:
+        return "belongs to another account"
+    for r in acl.get("rules", []):
+        if r.get("type") != "Allow" or r.get("sid") in trusted or r.get("prop", 0) & 2:
+            continue
+        if int(r.get("rights") or 0) & REPLACE_BITS:
+            return f"can be renamed or replaced by another account ({r.get('sid')})"
+    return ""
+
+
+def folders_above(path: str) -> list[str]:
+    """Every folder above `path`, the nearest first, up to the root of its drive."""
+    out, at = [], os.path.abspath(path)
+    while (up := os.path.dirname(at)) != at:
+        out.append(up)
+        at = up
+    return out
+
+
+def above_refusal(path: str) -> str:
+    """Why the Programs folder for everyone's apps at `path` is refused for a folder above it, or
+    "" (R15.4.3; CR1, #340). The folder is a setting, so it can be anywhere, and only it and the
+    app's folder were ever checked: under a folder that other accounts may rename (a folder made on
+    a data drive, as Windows makes one), one of them renames that folder and makes another of the
+    same name, with a Programs folder and an app's folder of its own in it, and every account's
+    Start-menu shortcut then starts that program. So every folder above it that is there is read, up to the drive's
+    root, at each install for everyone. One that isn't there is made by the script that makes the
+    Programs folder, as Administrators' (everyone_folder_script)."""
+    for above in folders_above(path):
+        if not os.path.isdir(above):
+            continue
+        try:
+            acl, me = read_acl(above)
+        except OSError as e:
+            return f"the folder {above} above it can't be checked ({e.strerror or e})"
+        if why := above_problem(acl, me):
+            return f"the folder {above} above it {why}"
+    return ""
+
+
 def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
     """Create a folder for everyone's apps, or check one, so no other account can change what's in
     it (R15.4.3). `root` is the Programs folder itself; of an app's folder, `recorded` says an
@@ -908,6 +962,10 @@ def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
     An app's folder that no record names is made here, by a call that fails when anything is
     already at its path, so the folder a first install goes into is one AppKata made a moment ago:
     one already there is refused, never adopted (#338).
+
+    No folder above the Programs folder is one that another account can rename or put another
+    in the place of (:func:`above_refusal`): asked with the Programs folder, before it is read,
+    made or set right. The app's folder is in the Programs folder, so its call asks nothing above.
 
     The Programs folder is Administrators' (acl_problem): one that isn't there is made, and one
     that the user owns, or that Administrators own with permissions that were loosened, is set
@@ -925,6 +983,8 @@ def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
     if why := link_problem(path):
         raise refuse(why)
     if root:
+        if why := above_refusal(path):
+            raise refuse(why)
         acl, me = read_acl(path) if os.path.isdir(path) else (None, "")
         problem = acl_problem(acl, me, True) if acl else ""
         if acl is None or (problem and acl.get("owner") in (me, ADMINS)):
