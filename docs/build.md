@@ -123,19 +123,32 @@ by commit SHA. They live in [`packaging/versions.env`](../packaging/versions.env
 dependencies) and [`scripts/test-windows-vm.sh`](../scripts/test-windows-vm.sh) (colorama), and in
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). A pin changes only by a commit;
 `tests/test_pinned_inputs.py` fails on an input named by something that moves. The distributions'
-images the container tiers test on, CI's among them, are taken by tag on purpose
-([`github-workflows.md`](github-workflows.md#what-the-builds-take-from-outside)): they test each
-distribution as its users have it today, and ship nothing.
+images CI's container runs test on (the package channels' and the sandbox's, `scripts/test-channels.sh`
+and `scripts/test-sandbox.sh`) are pinned by digest too, here and in CI alike, so a run that goes red
+always has a commit behind it (the owner, 2026-12-23;
+[`github-workflows.md`](github-workflows.md#what-the-builds-take-from-outside)). The local desktop
+tiers take the same digests from the same place: `scripts/test-appimage.sh` each distribution's
+image, and `scripts/test-desktop-vm.sh` the Ubuntu 24.04 its QEMU and disk tools run on (the
+distributions it tests are their ISOs, each checked against its SHA-256). The two apps the sandboxing
+experiment's local runs put in a sandbox (`scripts/test-sandbox.sh` `probe`, `gui` and `session`:
+Neovim's and Obsidian's AppImages) are pinned there as well, by release and SHA-256, and checked
+against it each time they are used.
 
 **The cooldown: a pin moves only to a release at least 14 days old** on the day it is pinned (the
 owner, 2026-11-07). A bad release (yanked, broken or malicious) is mostly found and pulled within
 days, and the wait keeps the builds off it. "Newest" means newest by version among the releases that
 old: PySide6 6.11.3 came out after 6.12.0 and is still the older one. For a Docker image the age is
-the day the image was built; a tag that moved less than 14 days ago keeps its pinned digest.
+the day Docker Hub says a tag got it (the registry keeps no publish date, only the day the image was
+built, which its builder sets; an image no tag holds any more is dated by that). An image moves to the
+newest one its tag holds or held that is 14 days old: what the tag holds now, or one of the
+repository's dated tags (`ubuntu:24.04`'s `noble-YYYYMMDD`, `HISTORY` in `pins-newest.py`), since Docker
+Hub keeps no history of a tag. Without dated tags (`linuxmintd`'s), a tag that moved less than 14 days
+ago keeps its pinned digest.
 
 - **Checked by** [`scripts/pins-newest.py`](../scripts/pins-newest.py): for every pin, its age, the
-  newest release old enough to move to, and the newest of all. It exits 1 on a pin younger than 14
-  days. Preparing a release runs it ([`RELEASE_AGENT.md`](RELEASE_AGENT.md), 1, `pins`), and
+  newest release old enough to move to, and the newest of all. For a download pinned by its GitHub
+  release, only a release that carries the pinned file counts (an Obsidian release is sometimes
+  without its AppImage). It exits 1 on a pin younger than 14 days. Preparing a release runs it ([`RELEASE_AGENT.md`](RELEASE_AGENT.md), 1, `pins`), and
   `tests/test_pins_newest.py` holds its list of pins to the files above, so a pin added later is
   checked too.
 - **An exception** is the owner's: a security fix that can't wait 14 days, or a release a few days
@@ -220,8 +233,11 @@ more steps check what a desktop session loads (review 3, R3-31, R3-32):
   desktop package sets of the platforms R1.1 names: Ubuntu 22.04 and 24.04 (`ubuntu-desktop-minimal`),
   Linux Mint 22.3 and LMDE 7 (`mint-meta-cinnamon`). Each must keep running, load the session's Qt
   plugin, show a window on X11, and load no host library that the desktop's own packages don't
-  provide. The images (`appkata-desktop-*`, 2 to 4 GB each) are built once. Until RPM support
-  retired, Fedora 39 and 44, Rocky 9 and Debian 12 ran in this step too.
+  provide. The images (`appkata-desktop-*`, 2 to 4 GB each) are built once for their recipe, each
+  from its distribution's pinned image (`JAMMY_IMAGE`, `NOBLE_IMAGE`, `MINT_IMAGE`, `LMDE_IMAGE`) and
+  tagged by the recipe's hash: a pin that moves builds a new one, and the old one stays until
+  someone removes it. Until RPM support retired, Fedora 39 and 44, Rocky 9 and Debian 12 ran in
+  this step too.
 
 - **trace**: in the Mint 22.3 desktop image, `scripts/appimage_trace.sh` runs the AppImage the ways
   AppKata is used, under `strace`. The runs are the whole tour in both themes offscreen and in the

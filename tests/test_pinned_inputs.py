@@ -8,27 +8,34 @@ builds made by hand and checked by running them. Nothing read the scripts for wh
 The class: an input named by something that moves. This test reads every file the builds and CI
 run and flags a URL through `latest` or `continuous`, a Docker image without a digest, a pip install
 that leaves a version or a dependency open, a GitHub Action without a commit SHA, a download pin
-without its SHA-256, and appimagetool without the runtime file it would otherwise fetch."""
+without its SHA-256 or downloaded without a check against it, and appimagetool without the runtime
+file it would otherwise fetch."""
 
 import glob
 import os
 import re
 import shlex
+import shutil
+import subprocess
 
 import pytest
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
-# the files the builds and CI run (the local tiers' scripts aren't release inputs, nor are those of
-# the container runs CI makes of the distributions themselves, scripts/test-channels.sh and
-# test-sandbox.sh's launcher runs, whose Python is python-standalone.sh, read here: they take
-# each distribution's image by its tag on purpose, to test it as its users have it today, as
-# .coworker/deps.json says of the local tiers' images; docs/github-workflows.md, "The container runs")
+# the files the builds and CI run, and the local desktop tiers' (no test script is a release input, but
+# the container runs CI makes of the distributions take each one's image by its digest, so a red run
+# always has a commit behind it: scripts/test-channels.sh and test-sandbox.sh; and the desktop tiers,
+# which only run locally, take the same digests: scripts/test-appimage.sh and test-desktop-vm.sh. The
+# owner, 2026-12-23; docs/github-workflows.md, "The container runs")
 FILES = ["packaging/versions.env", "scripts/build-appimage.sh", "scripts/build-windows.sh", "scripts/lib-python.sh",
          "scripts/python-standalone.sh", "scripts/lib-tier1.sh", "scripts/test-tier1.sh", "scripts/test-mutate.sh",
          # CI's tour job: the demo data, the tour, and the screenshot text check (its tesseract image is
          # built FROM NOBLE_IMAGE, pinned like tier 1's)
-         "scripts/tour-data.sh", "scripts/test-layout.sh", "scripts/test-screenshot-text.sh"]
+         "scripts/tour-data.sh", "scripts/test-layout.sh", "scripts/test-screenshot-text.sh",
+         # CI's channels and launcher jobs (and test-sandbox.sh's other runs, local, on the same images)
+         "scripts/test-channels.sh", "scripts/test-sandbox.sh",
+         # the local desktop tiers: the AppImage in each distribution's desktop, and the desktop VMs' tools
+         "scripts/test-appimage.sh", "scripts/test-desktop-vm.sh"]
 
 # what the test found when it was written, each to be pinned (item 7); the test fails on anything
 # new, and on a listed item that is gone, so the list only shrinks
@@ -62,16 +69,24 @@ def _assigned(text, var):
     return re.split(r"\s+#", m.group(1))[0].strip() if m else None
 
 
-def _image_pinned(image, text):
+def _assignments(text, var):
+    """Every value text gives var, wherever it is (`case` branches, `if ...; then A=1 B=2`), or []."""
+    values = re.findall(rf'(?<![\w$.-]){var}=("[^"\n]*"|\'[^\'\n]*\'|[^\s;]+)', text)
+    return [v.strip("\"'") for v in values]
+
+
+def _image_pinned(image, text, depth=0):
+    """An image is pinned by its digest, or by a variable whose every value is (in text, else in
+    packaging/versions.env): a variable a `case` sets to a pin in one branch and a tag in another isn't."""
     if DIGEST.search(image):
         return True
     m = re.fullmatch(r"\$\{?(\w+)\}?", image)
-    if not m:
+    if not m or depth > 3:
         return False
     if m.group(1) == "IMG":                    # an image built here, FROM a pinned one (checked on its own)
         return True
-    value = _assigned(text, m.group(1)) or _assigned(_read("packaging/versions.env"), m.group(1))
-    return bool(value and DIGEST.search(value))
+    values = _assignments(text, m.group(1)) or _assignments(_read("packaging/versions.env"), m.group(1))
+    return bool(values) and all(_image_pinned(v, text, depth + 1) for v in values)
 
 
 def _specs_pinned(specs, text):
@@ -94,6 +109,8 @@ def unpinned(text):
         for w in words:
             if w in DOCKER_VALUED:
                 next(words, None)
+            elif re.fullmatch(r"\$\{?\w+\}?", w) and (_assigned(text, w.strip("${}")) or "").startswith("-"):
+                continue                       # options held in a variable (test-sandbox.sh's $OPEN)
             elif not w.startswith("-"):
                 if not _image_pinned(w, text):
                     found.append(f"image {w}")
@@ -107,6 +124,9 @@ def unpinned(text):
     for m in re.finditer(r"^\s*(\w+)_URL=(\S+)", text, re.M):
         if not SHA.match(_assigned(text, f"{m.group(1)}_SHA256") or ""):
             found.append(f"no SHA-256 for {m.group(1)}_URL")
+    for var in dict.fromkeys(re.findall(r"\$\{?([A-Z]\w*)_URL\b", text)):
+        if not re.search(rf"\$\{{?{var}_SHA256\b", text):       # a pin's SHA-256 that nothing checks pins nothing
+            found.append(f"${var}_URL downloaded without a check against ${var}_SHA256")
     for m in re.finditer(r"\bpip install\b(.*)", joined):
         words, specs, opts = iter(_tokens(m.group(1))), [], set()
         for w in words:
@@ -167,6 +187,10 @@ def test_the_check_finds_each_way_an_input_moves():
         "printf 'FROM ubuntu:22.04\\nRUN apt-get update'": "image ubuntu:22.04",
         "JAMMY_IMAGE=ubuntu:22.04": "image ubuntu:22.04",
         "TOOL_URL=https://example.org/tool-1.0": "no SHA-256 for TOOL_URL",
+        '[ -f "$OUT/nvim.appimage" ] || curl -sSL -o "$OUT/nvim.appimage" "$NVIM_URL"': "$NVIM_URL downloaded without a check",
+        # the newest release's tag, read from where `latest` goes (test-sandbox.sh's Obsidian, as it was)
+        "tag=$(curl -sSI https://github.com/obsidianmd/obsidian-releases/releases/latest | sed -n 's#^location: .*/tag/v##p')":
+            "moving URL",
         '"$PY" -m pip install -q --cache-dir "$C" "PySide6-Essentials==$PYSIDE"': "leaves its dependencies open",
         '"$PY" -m pip install -q --no-deps pytest >&2': "pip install pytest without a version",
         'ARCH=x86_64 "$CACHE/appimagetool" --appimage-extract-and-run --no-appstream "$APPDIR" "$OUT"':
@@ -174,6 +198,22 @@ def test_the_check_finds_each_way_an_input_moves():
         "      - uses: actions/checkout@v4": "action actions/checkout@v4",
         '"$APPIMAGETOOL" --appimage-extract-and-run --no-appstream "$APPDIR" "$OUT"': "appimagetool without --runtime-file",
         "    container: quay.io/pypa/manylinux2014_x86_64": "image quay.io/pypa/manylinux2014_x86_64",
+        # a variable pinned in one branch and a tag in another (test-channels.sh's image=)
+        'case $r in a) image=$NOBLE_IMAGE;; b) image=linuxmintd/mint22.3-amd64;; esac\ndocker run --rm "$image" sh':
+            "image $image",
+        # options in a variable don't hide the image after them (test-sandbox.sh's $OPEN)
+        'OPEN="--security-opt seccomp=unconfined"\ndocker run --rm $OPEN -v "$OUT:/x:ro" linuxmintd/mint22.3-amd64 bash':
+            "image linuxmintd/mint22.3-amd64",
+        # a Dockerfile FROM a variable that holds a tag (test-sandbox.sh's BASE=)
+        'if [ "$1" = a ]; then NAME=x BASE=linuxmintd/lmde7-amd64\nelse NAME=y BASE=$MINT_IMAGE; fi\nbuild "$NAME" "FROM $BASE"':
+            "image $BASE",
+        # a base looked up in a table, which nothing here can read (test-appimage.sh's desktops, as they were)
+        "base=$(echo \"$line\" | cut -d'|' -f2)\nprintf 'FROM %s\\nRUN %s\\n' \"$base\" \"$install\" | docker build -t x -": "image %s",
+        # an image built here and run by its bare name: whatever was built under it, however long ago
+        # (test-desktop-vm.sh's appkata-vmtools, test-appimage.sh's appkata-desktop-*, as they were)
+        'docker run --rm --device /dev/kvm -v "$VM:/vm" appkata-vmtools bash -c x': "image appkata-vmtools",
+        # a `case` that gives one desktop its base by tag (test-appimage.sh's desktop_image)
+        'case $1 in\n    a) BASE=$JAMMY_IMAGE ;;\n    b) BASE=ubuntu:24.04 ;;\nesac\n_df="FROM $BASE\nRUN true"': "image $BASE",
     }
     for text, what in bad.items():
         assert any(what in f for f in unpinned(text)), (text, unpinned(text))
@@ -184,15 +224,75 @@ def test_the_check_finds_each_way_an_input_moves():
         f'MINGW_IMAGE=debian:12{d}\n_df="FROM $MINGW_IMAGE"',
         'IMG=appkata-build:1\ndocker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp "$IMG" sh',
         f"TOOL_URL=https://example.org/tool-1.0\nTOOL_SHA256={'a' * 64}",
+        'pinned "$NVIM_URL" "$NVIM_SHA256" "$OUT/nvim.appimage"\npinned "${APPIMAGETOOL_URL}" "${APPIMAGETOOL_SHA256}"',
         '"$PY" -m pip install -q --no-deps "PySide6-Essentials==$PYSIDE" "shiboken6==$PYSIDE" >/dev/null',
         'DEPS="altgraph==0.17.4 pefile==2024.8.26"\nwine python -m pip install -q --no-deps pyinstaller==6.16.0 $DEPS >/dev/null 2>&1',
         'ARCH=x86_64 "$APPIMAGETOOL" --appimage-extract-and-run --runtime-file "$R" --no-appstream "$APPDIR" "$OUT"',
         f"JAMMY_IMAGE=ubuntu:22.04{d}      # builds the AppImage\n_df=\"FROM $JAMMY_IMAGE\"",
         "      - uses: actions/checkout@" + "1" * 40 + "  # v5.0.0",
         "      - uses: ./.github/actions/local",
+        f'OPEN="--security-opt seccomp=unconfined"\ncase $r in a) image=$NOBLE_IMAGE;; b) image=ubuntu:24.04{d};; esac\n'
+        'docker run --rm $OPEN --privileged -v "$HERE:/src:ro" "$image" sh -c "',
+        'if [ "$1" = a ]; then NAME=x BASE=$LMDE_IMAGE\nelse NAME=y BASE=$MINT_IMAGE; fi\nbuild "$NAME" "FROM $BASE"',
+        'case $1 in\n    a) BASE=$JAMMY_IMAGE ;;\n    b) BASE=$NOBLE_IMAGE ;;\nesac\n_df="FROM $BASE\nRUN true"\n'
+        'IMG=appkata-desktop-$1:$(printf %s "$_df" | sha256sum | cut -c1-12)\ndocker run --rm -v "$HERE/releases:/r:ro" "$IMG" sh /desktop.sh',
+        'if x; then\n    image=$MINT_IMAGE name=mint22.3\n    docker run --rm -e A=1 "$image" sh -c "true"\nfi',
     ]
     for text in good:
         assert unpinned(text) == [], (text, unpinned(text))
+
+
+# The downloads test-sandbox.sh makes for its probe, gui and session runs (the owner, 2026-12-23, walk
+# thru item 1). How they got in: the script fetched the newest Neovim and Obsidian AppImages of the
+# day (releases/latest), kept whatever it got for good, and took any answer for the file (curl without
+# -f saves an error page under the AppImage's name). They were on STILL_UNPINNED from the day this
+# test first read the script. The class: a download used without being held to a pin. The test above
+# holds the script to naming a pin and its SHA-256; this one runs the function that fetches them.
+PINNED = ['pinned "$NVIM_URL" "$NVIM_SHA256" "$OUT/nvim.appimage"', 'pinned "$OBSIDIAN_URL" "$OBSIDIAN_SHA256" "$OUT/obsidian.AppImage"']
+
+
+@pytest.mark.skipif(not (shutil.which("sh") and shutil.which("bash")), reason="runs the scripts' POSIX shell steps")
+def test_a_pinned_download_is_checked_each_time_and_a_file_that_isnt_the_pin_stops_the_run(tmp_path):
+    import hashlib
+    script = _read("scripts/test-sandbox.sh")
+    for call in PINNED:                         # both downloads go through it, and nothing else fetches them
+        assert call in script, call
+    assert not re.search(r"curl[^\n]*(nvim|[Oo]bsidian)", script)
+    env = _read("packaging/versions.env")
+    for var, name in (("NVIM", r"v[\d.]+/nvim-linux-x86_64\.appimage"), ("OBSIDIAN", r"v([\d.]+)/Obsidian-\1\.AppImage")):
+        assert re.fullmatch(rf"https://github\.com/[\w-]+/[\w-]+/releases/download/{name}", _assigned(env, f"{var}_URL")), var
+    function = re.search(r"^pinned\(\) \{\n.*?^\}\n", script, re.M | re.S).group(0)
+    # a stand-in for curl: it writes what $SERVES holds to the -o file, or fails as curl -f does on a 404
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "curl").write_text('#!/bin/sh\necho "$*" >> "$CALLS"\n[ -n "$SERVES" ] || exit 22\n'
+                               'while [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done\nprintf %s "$SERVES" > "$out"\n')
+    (bin_ / "curl").chmod(0o755)
+    calls, file = tmp_path / "calls", tmp_path / "out" / "app.AppImage"
+    file.parent.mkdir()
+    sha = hashlib.sha256(b"the pinned release").hexdigest()
+
+    def run(serves):
+        calls.write_text("")
+        r = subprocess.run(["sh", "-c", f"set -eu\n{function}pinned \"$@\"\necho used", "sh", "https://example.org/dl/app.AppImage", sha, str(file)],
+                           env={**os.environ, "PATH": f"{bin_}{os.pathsep}{os.environ['PATH']}", "CALLS": str(calls), "SERVES": serves},
+                           capture_output=True, text=True)
+        return r, calls.read_text().splitlines()
+
+    r, asked = run("the pinned release")        # nothing there yet: fetched, checked, in place
+    assert r.returncode == 0 and r.stdout == "used\n" and file.read_bytes() == b"the pinned release", r
+    assert asked == [f"-fsSL -o {file}.part https://example.org/dl/app.AppImage"] and not os.path.exists(f"{file}.part")
+    r, asked = run("")                          # the pinned file is there: no download
+    assert r.returncode == 0 and asked == [] and r.stdout == "used\n", r
+    file.write_bytes(b"the newest of some earlier day")     # a file kept from before the pin: fetched again
+    r, asked = run("the pinned release")
+    assert r.returncode == 0 and len(asked) == 1 and file.read_bytes() == b"the pinned release", r
+    file.unlink()
+    r, asked = run("another release, or an error page")     # not the pinned file: the run stops, nothing in place
+    assert r.returncode == 1 and "used" not in r.stdout and not file.exists(), r
+    assert "app.AppImage isn't the file packaging/versions.env pins" in r.stderr
+    r, asked = run("")                          # the download fails: the run stops
+    assert r.returncode != 0 and "used" not in r.stdout and not file.exists(), r
 
 
 def test_one_python_for_the_appimage_the_installer_and_the_tests():
@@ -374,7 +474,7 @@ def test_the_image_pins_in_versions_env_are_the_ones_deps_json_declares():
     that changes one and not the other fails here."""
     import json
     with open(os.path.join(ROOT, "packaging", "versions.env")) as f:
-        env = dict(re.findall(r"^([A-Z]+_IMAGE)=(\S+)", f.read(), re.M))
+        env = dict(re.findall(r"^(\w+_IMAGE)=(\S+)", f.read(), re.M))
     with open(os.path.join(ROOT, ".coworker", "deps.json")) as f:
         declared = json.load(f).get("container_images", [])
     named = {e["image"] for e in declared} | {b for e in declared for b in e.get("from", [])}
@@ -384,3 +484,21 @@ def test_the_image_pins_in_versions_env_are_the_ones_deps_json_declares():
     assert not missing, f"pinned in versions.env, not declared in deps.json's container_images: {missing}"
     extra = pinned - set(env.values())
     assert not extra, f"pinned in deps.json's container_images, not in versions.env: {sorted(extra)}"
+
+
+def test_the_images_the_pinned_scripts_build_are_built_from_digests():
+    """An image a script in FILES builds (deps.json's container_images, with `built`) names a digest for
+    each base, as its Dockerfile takes it (the owner, 2026-12-23): the sandbox's images were declared
+    from linuxmintd/...:latest, "on purpose", when test-sandbox.sh joined FILES, and a run could go red
+    with no commit behind it. The desktop tiers' images (test-appimage.sh's, test-desktop-vm.sh's) the
+    same, since those scripts joined."""
+    import json
+    with open(os.path.join(ROOT, ".coworker", "deps.json")) as f:
+        declared = json.load(f).get("container_images", [])
+    built = {e["image"]: e for e in declared if e.get("built") in FILES}
+    assert {"appkata-sandbox-mint22.3", "appkata-sandbox-lmde7", "appkata-qvm", "appkata-vmtools", "appkata-desktop-ubuntu22.04",
+            "appkata-desktop-ubuntu24.04", "appkata-desktop-mint22.3", "appkata-desktop-lmde7"} <= set(built), sorted(built)
+    by_tag = {name: [b for b in e["from"] if not DIGEST.search(b)] for name, e in built.items()}
+    assert not any(by_tag.values()), f"built from a tag, not a digest: {by_tag}"
+    said = [name for name, e in built.items() if "not a digest" in e["why"]]
+    assert not said, f"deps.json says these are taken by tag: {said}"
