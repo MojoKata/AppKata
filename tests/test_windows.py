@@ -1262,7 +1262,8 @@ def everyone_road(winenv, monkeypatch):
     `for_everyone` answers: here any folder that is there and no link, and by its owner and
     permissions on the `folders` road below. Any other is left, and the answer is NOT_OURS. The
     script for the Everyone folder (R15.4.3) is answered by `folder_step`, which `folders` below
-    fills in. `code` is one exit code for every step, or one for each: {"folder": 5, "shortcut": 0}.
+    fills in. `code` is one exit code for every step, or one for each: {"folder": 5, "shortcut": 0},
+    or a list, the answers of the steps to come in turn (it is emptied, and a step after its last is answered 0).
     `waiting` is called while a script's UAC prompt waits, before the script does anything: what
     a program of the user's does meanwhile is a test's to give.
 
@@ -1303,7 +1304,10 @@ def everyone_road(winenv, monkeypatch):
             return road["code"]
         v = _said(args)
         road["waiting"]()
-        code = road["code"].get("folder" if "folder" in v else "shortcut", 0) if isinstance(road["code"], dict) else road["code"]
+        if isinstance(road["code"], list):
+            code = road["code"].pop(0) if road["code"] else 0
+        else:
+            code = road["code"].get("folder" if "folder" in v else "shortcut", 0) if isinstance(road["code"], dict) else road["code"]
         if code:
             return code
         if "folder" in v:
@@ -1781,9 +1785,10 @@ def test_the_all_users_shortcuts_prompt_declined_cancels_and_its_step_failing_is
     import reqdocs
     from appkata_core import install
     from test_install_review import _changed, _left
-    assert ("Declining the prompt at install cancels the install, and what it had placed is removed. At uninstall the shortcut is deleted before "
-            "anything else, so declining that prompt, or a shortcut Windows wouldn't delete, leaves the app installed as it was."
-            ) in re.sub(r"\s+", " ", reqdocs.item("R15.5"))
+    said = re.sub(r"\s+", " ", reqdocs.item("R15.5"))
+    assert "Declining the prompt at install cancels the install, and what it had placed is removed." in said
+    assert ("At uninstall the shortcut is deleted before anything else, so declining that prompt, or a shortcut Windows wouldn't delete, leaves "
+            "the app installed as it was.") in said
     root, base = server
     programs, mine = tmp_path / "Programs", tmp_path / "apps"
     p = install.Portable(folder_everyone=str(programs), scope="everyone", app_menu=True, stable_name=False, command_dir="")
@@ -1824,6 +1829,65 @@ def test_the_all_users_shortcuts_prompt_declined_cancels_and_its_step_failing_is
     assert _held(step)["target"] == "" and os.path.isfile(rec["exec"]) and os.path.exists(lnk)
     assert install.uninstall(env, APP["url"]) == []             # and with the prompt answered, it is uninstalled whole
     assert not os.path.lexists(programs / "tool") and not os.path.exists(lnk) and env.all("SELECT url FROM installs") == []
+
+
+# ---------------------------------------------------------------- a prompt declined at an update that had made a shortcut (R15.2, R15.5; #780's review, P1-5)
+# How it slipped past (found by a scratch run, in #780's review): the test above answers every step
+# of an action alike (`code` was one number, or one for each kind of step), and each of its actions
+# has one prompt. So no action was stopped between two steps with administrator rights, and
+# nothing asked what the take-back does, and asks, once the user has said no. The class is an
+# action of more than one such step, cancelled part of the way: what its earlier steps made has
+# to be in the record that is taken back, and the take-back is the stored record's own, under
+# nothing of the cancelled action's. `code` takes the answers in turn now, and the one action
+# found with two prompts (an update under a new name of the app, #811) is stopped at each.
+@pytest.mark.parametrize("answers, asked, left", [
+    # the prompt to make the shortcut under the new name, declined: nothing was made, and nothing more is asked
+    ([1223], ["make Tool Pro.lnk"], ["Tool.lnk"]),
+    # made, then the prompt to delete the old one declined: Windows is asked once more, to delete the one the update made
+    ([0, 1223], ["make Tool Pro.lnk", "delete Tool.lnk", "delete Tool Pro.lnk"], ["Tool.lnk"]),
+    # ... and that prompt declined too: the take-back's own answer is dropped, which is #812's, and it asks nothing after it
+    ([0, 1223, 1223], ["make Tool Pro.lnk", "delete Tool.lnk", "delete Tool Pro.lnk"], ["Tool Pro.lnk", "Tool.lnk"]),
+])
+def test_a_prompt_declined_at_an_update_leaves_the_shortcut_the_app_had_and_asks_only_to_delete_one_the_update_made(everyone_road, env, server, tmp_path,
+                                                                                                                 answers, asked, left):
+    """An app for everyone is updated to a version under another name of the app, the program's
+    file name the same: one prompt for the shortcut of the new name, one to delete the old one.
+    Each is declined in turn. The update is cancelled, the app is the version it was with the
+    shortcut its record names, which the user declined to have deleted, and after a "no" Windows
+    is asked for administrator rights only to delete the shortcut the update had made."""
+    import json
+    import re
+    import reqdocs
+    from appkata_core import install
+    assert ("Declining a prompt at an update cancels the update, and the app keeps the shortcut its record names: AppKata then asks for "
+            "administrator rights only to delete a shortcut the cancelled update had made.") in re.sub(r"\s+", " ", reqdocs.item("R15.5"))
+    assert "Declining the prompt cancels the action." in re.sub(r"\s+", " ", reqdocs.item("R15.2"))
+    root, base = server
+    programs, menu = tmp_path / "Programs", w.start_menu("everyone")
+    p = install.Portable(folder_everyone=str(programs), scope="everyone", app_menu=True, command_dir="")
+    a1, a2 = (Asset(_plain_zip(root, v), f"{base}/tool-{v}-win-x64.zip") for v in ("1.0", "2.0"))
+    rec = install.install(env, {**APP, "name": "Tool", "installVersion": "1.0"}, a1, "zip", [a1], portable=p)
+    lnk = os.path.join(menu, "Tool.lnk")
+    had = [{"path": lnk, "elevated": True, "target": _through_run(rec)}]
+    assert rec["shortcuts"] == had and os.listdir(menu) == ["Tool.lnk"]
+    before = len(everyone_road["elevated"])
+    everyone_road["code"] = list(answers)
+    with pytest.raises(install.Cancelled):
+        install.install(env, {**APP, "name": "Tool Pro", "installVersion": "2.0"}, a2, "zip", [a2], portable=p)
+    steps = [_held(step) for step in everyone_road["elevated"][before:]]
+    assert [("make " if v["target"] else "delete ") + v["name"] for v in steps] == asked and everyone_road["code"] == []
+    assert everyone_road["started"] == everyone_road["elevated"]
+    row = env.one("SELECT name, version, record FROM installs")
+    stored = json.loads(row["record"])
+    assert (row["name"], row["version"]) == ("Tool", "1.0") and stored["shortcuts"] == had and stored["current"] == rec["current"]
+    assert sorted(os.listdir(menu)) == left and not os.path.lexists(programs / "tool" / "2.0")
+    with open(lnk, encoding="utf-8") as f:                      # the shortcut the app had: there, and starting the version that is installed
+        assert f.read() == _through_run(rec) and "1.0" in os.path.realpath(_through_run(rec))
+    # with every prompt answered the same update goes through: the shortcut of the new name is the app's, and the old one is gone
+    everyone_road["code"] = 0
+    rec = install.install(env, {**APP, "name": "Tool Pro", "installVersion": "2.0"}, a2, "zip", [a2], portable=p)
+    assert os.listdir(menu) == ["Tool Pro.lnk"] and [x["path"] for x in rec["shortcuts"]] == [os.path.join(menu, "Tool Pro.lnk")]
+    assert install.uninstall(env, APP["url"]) == [] and os.listdir(menu) == []
 
 
 # How it slipped past (CR1, #320): every test of Windows' road installs one app, into a Start menu

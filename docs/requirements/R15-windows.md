@@ -151,9 +151,11 @@ R15.5. **Shortcuts and the stable name** (R4.3.1.1, R4.3.1.2).
   shortcut or its folder. The program's path and the app's folder are each held to a disk
   fixed in this computer by the script too (R15.4.3, item 3): it makes no shortcut to a program
   anywhere else, and leaves one whose app's folder is anywhere else. Declining the prompt at
-  install cancels the install, and what it had placed is removed. At uninstall the shortcut is
-  deleted before anything else, so declining that prompt, or a shortcut Windows wouldn't
-  delete, leaves the app installed as it was.
+  install cancels the install, and what it had placed is removed. Declining a prompt at an
+  update cancels the update, and the app keeps the shortcut its record names: AppKata then
+  asks for administrator rights only to delete a shortcut the cancelled update had made. At
+  uninstall the shortcut is deleted before anything else, so declining that prompt, or a
+  shortcut Windows wouldn't delete, leaves the app installed as it was.
 
 R15.6. **Command links** (R4.3.1.3) are `<app>.cmd` files: a first line `@rem made by AppKata`, then
 `@"<install folder>\<app>\current\<Program>.exe" %*`. The default command links folder is
