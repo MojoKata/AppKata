@@ -1363,6 +1363,45 @@ def test_forgejo_and_gitea_are_asked_about_a_name_and_to_compare_a_commit(db, fo
     assert check(type="git", commit="e" * 40)[:2] == ("unchecked", NOT_MADE)
 
 
+# a file of the project's own tree at one of its tags or branches, with a folder or a file name
+# made only of hex letters and digits: what GitHub is asked about each
+HEX_INSIDE_A_NAME = {
+    "an icon's size as a folder, as the finding has it": (VICTIM + "/raw/v2/data/icons/64/app.png", _tag("v2")),
+    "a patch named `add`, as the finding has it": (VICTIM + "/raw/v2/patches/add.patch", _tag("v2")),
+    "a year, a word and a file of hex letters": (VICTIM + "/raw/v2/2024/cafe/fade.png", _tag("v2")),
+    "under blob/": (VICTIM + "/blob/v2/data/icons/256/app.svg", _tag("v2")),
+    "under a tag written whole": (VICTIM + "/raw/refs/tags/v2/data/icons/128/app.png", _tag("v2")),
+    "under a branch": (VICTIM + "/raw/main/16/app.png", _tag("main") + _branch("main")),
+    "a folder named as a commit is, a pull request's": (f"{VICTIM}/raw/v2/vendor/{A_PULL_REQUESTS}/lib.tar.gz", _tag("v2")),
+    "a folder named `pull`": (VICTIM + "/raw/v2/pull/7/head.png", _tag("v2")),
+    "the tag itself all digits": (VICTIM + "/raw/2024/data/app.png", _tag("2024")),
+    "no hex part at all, the finding's control": (VICTIM + "/raw/v2/data/icons/hicolor/app.png", _tag("v2")),
+}
+
+
+@pytest.mark.parametrize("case", [*HEX_INSIDE_A_NAME, "under a tag the project doesn't have", "under a pull request's commit"])
+def test_a_folder_or_file_of_hex_digits_inside_a_tags_tree_is_no_commit(db, case):
+    """R16.1.4 (pr-review of #779, P2-5): every part of a path after the project's was searched
+    for a commit, not only the part that names what is built. So a file of the project's own tree
+    at one of its tags, in a folder or under a file name made only of hex letters and digits
+    (`raw/v1.0/data/icons/64/app.png`: the icon sizes 16 to 256 all are; `patches/add.patch`; a
+    year), was "a commit given by its first digits" and didn't count, where be7a08e and the merge
+    base matched. How it slipped past: round 1's files of a ref were `raw/<commit>/...`, and no
+    path in the tests went on past the name. The class is "a name judged by its letters", ended
+    by decision 12: the name is the one part the forge reads as one, and the forge says what it
+    is."""
+    import reqdocs
+    app_id, asked = "org.evil.App", []
+    address, asks = HEX_INSIDE_A_NAME.get(case) or {
+        "under a tag the project doesn't have": (VICTIM + "/raw/v9/data/icons/64/app.png", _tag("v9") + _branch("v9")),
+        "under a pull request's commit": (f"{VICTIM}/raw/{A_PULL_REQUESTS}/data/icons/64/app.png", _held(A_PULL_REQUESTS, *EVERY_NAME))}[case]
+    db.x("INSERT INTO apps(url, forge, releases) VALUES(?,?,?)", (VICTIM, "github", json.dumps([{"tag": "v2"}])))
+    c = channels.check_flatpak(db, _answering({**_flathubs(app_id, _its("file", address)), **THE_VICTIMS}, asked), VICTIM, app_id, "c1")
+    assert (c["state"], c["detail"]) == (("matches", "") if case in HEX_INSIDE_A_NAME else ("unchecked", NOT_MADE))
+    assert [u.split("?")[0].removeprefix(VICTIMS_API) for u in asked if u.startswith(VICTIMS_API)] == asks
+    assert "what follows the name there is a file inside it, and is not read" in " ".join(reqdocs.item("R16.1.4").split())
+
+
 A_UUID, A_SECRET = "5f7b2a1e-0c3d-4e8a-9b6f-1a2b3c4d5e6f", "ab12" * 8
 GITLABS, GITEAS = "https://gitlab.com/group/app", "https://gitea.com/owner/app"
 # what a forge serves under a project's address that isn't the project's own code: the app, and the source's address
