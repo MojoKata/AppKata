@@ -1,0 +1,5 @@
+# Batch 4 of the relay for CR1's follow-ups (U51)
+# One line an item, in the order to take them: its id, where its record is, what it is.
+
+#798  |  gh issue view 798 (the owner's comment); decision 8  |  a filter chooses only among runnable files
+decision 9  |  docs/relay-fu/decisions.md, item 9; the edges in /home/dev/kata/AppKata/review/pr-781/ (P1-2 in pass-1.json, P2-2/P2-3 in unit-03-discovery-2.md)  |  R4.2's sentences on what isn't read, and the plan asking when the top candidates are close

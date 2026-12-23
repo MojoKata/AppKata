@@ -1,0 +1,9 @@
+# Batch 2 of the relay for CR1's follow-ups (U51)
+# One line an item, in the order to take them: its id, where its record is, what it is.
+
+decision 12  |  docs/relay-fu/decisions.md, item 12; round 1's reply on P1-6 and C1-2 in /home/dev/kata/AppKata/review/pr-779/round-1.json  |  commits and names settled by asking the forge
+P2-1  |  /home/dev/kata/AppKata/review/pr-779/pass-2.json  |  `~0`, `%5E0`, percent-digit spellings of a fork's commit, and git `~0`/`^0`
+P2-1b  |  /home/dev/kata/AppKata/review/pr-779/pass-2.json  |  codeload `<commit>~0`
+P2-3  |  /home/dev/kata/AppKata/review/pr-779/pass-2.json  |  a file attached to the project's tracker (Codeberg attachments) counts as the project's
+P2-4  |  /home/dev/kata/AppKata/review/pr-779/pass-2.json  |  an escaped slash in a download's address makes it a source that can't be placed
+P2-5  |  /home/dev/kata/AppKata/review/pr-779/pass-2.json  |  an all-hex path part is taken for a commit
