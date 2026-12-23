@@ -49,10 +49,26 @@ def command_dir_default() -> str:
 def start_menu(scope: str) -> str:
     """The Start menu's Programs folder: the user's, or all users' (R15.5)."""
     if scope == "everyone":
-        base = os.environ.get("ProgramData") or "C:\\ProgramData"
-    else:
-        base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
+        return all_users_programs()
+    base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
     return os.path.join(base, "Microsoft", "Windows", "Start Menu", "Programs")
+
+
+def all_users_programs() -> str:
+    """The all-users Start menu's Programs folder, asked of Windows itself (SHGetFolderPathW for
+    CSIDL_COMMON_PROGRAMS, which is what .NET's `GetFolderPath('CommonPrograms')` asks): the folder
+    the script with administrator rights makes and deletes a shortcut in (all_users_script). It
+    was read from `ProgramData` in AppKata's environment, which is whatever started AppKata said
+    (CR1, #784). An OSError when Windows names none."""
+    import ctypes
+    from ctypes import wintypes
+    get = ctypes.windll.shell32.SHGetFolderPathW
+    get.argtypes, get.restype = [wintypes.HWND, ctypes.c_int, wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR], ctypes.c_long
+    buf = ctypes.create_unicode_buffer(260)
+    code = get(None, 0x0017, None, 0, buf)
+    if code or not buf.value:
+        raise OSError(code, "Windows names no all-users Start menu")
+    return buf.value
 
 
 # ---------------------------------------------------------------- names and paths (R15.16)
@@ -644,20 +660,32 @@ def remove_link(path: str) -> None:
 # #337). No command line is made from a name now, and the name that reaches the step is held to
 # shortcut_name()'s few characters besides.
 #
-# The script makes the shortcut itself, from what it is told: where it goes, the program and the
+# The script makes the shortcut itself, from what it is told: its name, the program and the
 # description. The shortcut was made in the user's temp folder and copied from there, so any
 # program of the user's could put another in its place while the UAC prompt waited, and that one
 # went to every account's Start menu (CR1, #370). No file of the user's is handed over now. The
 # shortcut object is Windows' own (WScript.Shell, by the type Windows has registered: a process
 # with administrator rights is given the computer's registrations and never the user's). One
 # already at the path is deleted first: the object would load it, and keep what isn't set here.
+#
+# It is told the shortcut's name and no path, and asks Windows itself where the all-users Start
+# menu is. It was handed the whole path, to make a shortcut at or to delete: the folder came from
+# `ProgramData` in AppKata's environment, and the path to delete from the install's record, which
+# any program of the user's can write. A record whose shortcut was a file of Windows' own had
+# Uninstall delete that file with administrator rights, behind the prompt the user expects for a
+# shortcut (CR1, #784). A name with anything of a path in it (a separator, a drive's colon), or
+# that is no `.lnk`, is refused by the script itself, whatever AppKata checked before it asked.
 _ALL_USERS = r"""$ErrorActionPreference = 'Stop'
 function V([string]$b) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) }
-$dest = V '@DEST@'; $target = V '@TARGET@'; $desc = V '@DESC@'
+$name = V '@NAME@'; $target = V '@TARGET@'; $desc = V '@DESC@'
 $code = 1
 try {
+    if (($name.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0) -or (-not $name.EndsWith('.lnk', [StringComparison]::Ordinal)) -or ($name.Length -lt 5)) { throw 'no name' }
+    $menu = [Environment]::GetFolderPath('CommonPrograms')
+    if (-not $menu) { throw 'no menu' }
+    $dest = [IO.Path]::Combine($menu, $name)
     if ($target) {
-        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
+        [void][IO.Directory]::CreateDirectory($menu)
         if ([IO.File]::Exists($dest)) { [IO.File]::Delete($dest) }
         $shell = [Activator]::CreateInstance([Type]::GetTypeFromProgID('WScript.Shell', $true))
         $s = $shell.CreateShortcut($dest)
@@ -676,24 +704,36 @@ exit $code
 """
 
 
-def all_users_script(dest: str, target: str = "", description: str = "") -> str:
+def all_users_script(name: str, target: str = "", description: str = "") -> str:
     """The script that runs with administrator rights for the all-users Start menu: it makes the
-    shortcut `dest` to the program `target`, or with no `target` deletes the shortcut `dest`.
-    Exits with 0 when done."""
-    values = {"DEST": _b64(dest), "TARGET": _b64(target), "DESC": _b64(description)}
+    shortcut named `name` (with its `.lnk`) there, to the program `target`, or with no `target`
+    deletes the shortcut of that name. It is told no folder. Exits with 0 when done."""
+    values = {"NAME": _b64(name), "TARGET": _b64(target), "DESC": _b64(description)}
     return re.sub(r"@([A-Z_]+)@", lambda m: values[m.group(1)], _ALL_USERS)
+
+
+def all_users_name(lnk: str) -> str:
+    """The name the script with administrator rights is told for the shortcut at `lnk`, or "" when
+    `lnk` is no shortcut of AppKata's in the all-users Start menu: a `.lnk` directly in the folder
+    Windows names (all_users_programs), under a name shortcut_name() gives for everyone."""
+    folder, name = os.path.split(lnk)
+    stem, ext = os.path.splitext(name)
+    if ext != ".lnk" or shortcut_name(stem, "everyone") != stem:
+        return ""
+    return name if os.path.normcase(os.path.abspath(folder)) == os.path.normcase(os.path.abspath(start_menu("everyone"))) else ""
 
 
 def make_shortcut(lnk: str, target: str, elevate: bool = False, description: str = "") -> None:
     """A Start-menu .lnk with the program's own icon and folder (R15.5). For the all-users Start
-    menu it's made by the script that runs with administrator rights (all_users_script), and no
-    file is made for it here. `lnk`'s name is then one shortcut_name() gives for everyone: a
-    ValueError for any other, before Windows is asked."""
+    menu it's made by the script that runs with administrator rights (all_users_script), which is
+    told its name alone, and no file is made for it here. `lnk` is then in that Start menu, under
+    a name shortcut_name() gives for everyone (all_users_name): a ValueError for any other,
+    before Windows is asked."""
     if elevate:
-        stem, ext = os.path.splitext(os.path.basename(lnk))
-        if ext != ".lnk" or shortcut_name(stem, "everyone") != stem:
-            raise ValueError(f"not a name for a shortcut in the all-users Start menu: {os.path.basename(lnk)!r}")
-        code = run_script_elevated(all_users_script(lnk, target, description[:250]))
+        name = all_users_name(lnk)
+        if not name:
+            raise ValueError(f"not a shortcut in the all-users Start menu: {lnk!r}")
+        code = run_script_elevated(all_users_script(name, target, description[:250]))
         if code:
             raise OSError(code, "couldn't add the shortcut to the all-users Start menu" if code != 1223 else "cancelled")
         return
@@ -705,13 +745,20 @@ def make_shortcut(lnk: str, target: str, elevate: bool = False, description: str
 
 def remove_shortcut(lnk: str, elevate: bool = False) -> None:
     """Remove a Start-menu shortcut; one in the all-users Start menu by the script that runs with
-    administrator rights, which is handed its path as a value (all_users_script)."""
+    administrator rights, which is told its name alone (all_users_script). `lnk` comes from an
+    install's record, a file any program of the user's can write: when it is no shortcut of
+    AppKata's in the all-users Start menu (all_users_name), nothing is asked of Windows and
+    nothing is deleted (#784)."""
     if not os.path.exists(lnk):
         return
-    if elevate:
-        run_script_elevated(all_users_script(lnk))
-    else:
+    if not elevate:
         os.remove(lnk)
+        return
+    name = all_users_name(lnk)
+    if not name:
+        log.warning("not removing %s with administrator rights: it is no shortcut of AppKata's in the all-users Start menu", lnk)
+        return
+    run_script_elevated(all_users_script(name))
 
 
 def shim_text(program: str) -> str:
@@ -1201,8 +1248,13 @@ def inventory() -> dict[str, tuple[str, str]]:
         if os.path.isdir(base):
             for name in os.listdir(base):
                 found.setdefault(_norm(name), (f"{label} ({name})", ""))
-    for scope in ("me", "everyone"):
-        for dp, _, fs in os.walk(start_menu(scope)):
+    menus = [start_menu("me")]
+    try:
+        menus.append(start_menu("everyone"))
+    except OSError as e:
+        log.warning("the all-users Start menu isn't read: %s", e)
+    for menu in menus:
+        for dp, _, fs in os.walk(menu):
             for f in fs:
                 if f.lower().endswith(".lnk") and not re.search(r"uninstall|readme|help|website", f, re.I):
                     found.setdefault(_norm(f[:-4]), (os.path.join(dp, f), ""))

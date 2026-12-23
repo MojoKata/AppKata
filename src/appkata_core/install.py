@@ -1209,7 +1209,10 @@ def _activate_windows(rec: dict, app: dict, portable: "Portable", target: str) -
         rec["files"].insert(0, target)
     want = []
     if portable.app_menu:
-        lnk = os.path.join(windows.start_menu(portable.scope), windows.shortcut_name(app["name"], portable.scope) + ".lnk")
+        try:        # the all-users Start menu is where Windows says it is, never where the environment does (CR1, #784)
+            lnk = os.path.join(windows.start_menu(portable.scope), windows.shortcut_name(app["name"], portable.scope) + ".lnk")
+        except OSError as e:
+            raise InstallError(f"couldn't add the Start-menu shortcut: {e}") from None
         elevated = portable.scope == "everyone"
         old = next((x for x in rec.get("shortcuts", []) if x["path"] == lnk), None)
         if not old or old.get("target") != run or not os.path.exists(lnk):
