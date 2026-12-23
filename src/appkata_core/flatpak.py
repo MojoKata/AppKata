@@ -27,10 +27,29 @@ def available() -> bool:
 
 
 def _env() -> dict:
-    """flatpak's own words, untranslated: `parse_info` and `parse_log` read its labels ("Commit:",
-    "Date:"), and `uninstall` and `unmask` its errors, and flatpak translates them all. Under
-    another language a record got no commit, and a pending build no date (R16.5.7)."""
-    return {**os.environ, "LC_ALL": "C.UTF-8"}
+    """flatpak's own words, untranslated, in the user's own languages otherwise.
+
+    `parse_info` and `parse_log` read flatpak's labels ("Commit:", "Date:"), and `uninstall` and
+    `unmask` its errors, and flatpak translates them all. Under another language a record got no
+    commit, and a pending build no date (R16.5.7). So its messages are asked for in C:
+    `LC_MESSAGES`, the one category they are translated by, and under "C" they don't follow
+    `LANGUAGE` either.
+
+    That category alone. `LC_ALL=C.UTF-8` said it of every category, and flatpak reads the others
+    too: which languages of an app's and a runtime's `.Locale` extensions the user's installation
+    fetches are the languages of the environment's categories and of `LANGUAGE`, and with none it
+    fetches every language. So an install or an update made here took them all, where the user's
+    own `flatpak` takes one (pr-review of #779, P1-4). `LC_ALL` overrides every category,
+    `LC_MESSAGES` too: the user's own becomes `LANG`, which says the same of the others."""
+    env = dict(os.environ)
+    everything = env.pop("LC_ALL", "")
+    if everything:
+        env = {name: value for name, value in env.items() if not name.startswith("LC_")}
+        env["LANG"] = everything
+    env["LC_MESSAGES"] = "C"
+    if not (env.get("LANG") or env.get("LC_CTYPE")):
+        env["LC_CTYPE"] = "C.UTF-8"       # no locale at all: names and versions still come as UTF-8, and "C" is no language
+    return env
 
 
 def run(args: list[str], **kw) -> subprocess.CompletedProcess:
@@ -149,10 +168,19 @@ def info(app_id: str, system: bool = False) -> dict:
 
 
 # ---------------------------------------------------------------- remote facts
-def remote_info(app_id: str, remote: str = FLATHUB, system: bool = False) -> dict:
+def _on(app_id: str, branch: str = "") -> str:
+    """The app as a remote is asked about it: its ID, or, for a copy that is installed, the ref of
+    its own branch (`<ID>//<branch>`, for this computer's architecture). Asked by the ID alone,
+    flatpak answers for the remote's default branch, whichever the copy is on, and where the
+    remote has more than one branch of the app and none is the default it answers nothing:
+    "Multiple branches available for <ID>, you must specify one of: ..."."""
+    return f"{app_id}//{branch}" if branch else app_id
+
+
+def remote_info(app_id: str, remote: str = FLATHUB, system: bool = False, branch: str = "") -> dict:
     """The newest build on the remote: version, commit, date (R16.1.5, R16.5.5), asked of the
-    installation that has the remote (remote_scope)."""
-    p = run(["remote-info", _scope(system), remote, app_id])
+    installation that has the remote (remote_scope). `branch`: an installed copy's own (`_on`)."""
+    p = run(["remote-info", _scope(system), remote, _on(app_id, branch)])
     return parse_info(p.stdout) if p.returncode == 0 else {}
 
 
@@ -187,10 +215,11 @@ def history_log(app_id: str, remote: str = FLATHUB, system: bool = False) -> lis
     return parse_log(p.stdout) if p.returncode == 0 else []
 
 
-def metadata(app_id: str, remote: str = FLATHUB, commit: str = "", system: bool = False) -> str:
+def metadata(app_id: str, remote: str = FLATHUB, commit: str = "", system: bool = False, branch: str = "") -> str:
     """The app's metadata keyfile (its permissions, extra data) from the remote (R16.6), as the
-    installation that has the remote sees it: an installed app's own, or remote_scope's."""
-    args = ["remote-info", _scope(system), "--show-metadata", remote, app_id]
+    installation that has the remote sees it: an installed app's own, or remote_scope's.
+    `branch`: an installed copy's own (`_on`)."""
+    args = ["remote-info", _scope(system), "--show-metadata", remote, _on(app_id, branch)]
     if commit:
         args[3:3] = [f"--commit={commit}"]
     p = run(args)
@@ -326,24 +355,72 @@ PASSWORD_WAIT = 3600              # seconds the helper's answer is waited for: t
 _NO_HELPER = tuple("org.freedesktop.DBus.Error." + e for e in ("ServiceUnknown", "NameHasNoOwner", "Spawn.", "AuthFailed", "Disconnected"))
 
 
-def _helper_uninstall(app_id: str, ref: str) -> bool:
+def _helper_uninstall(app_id: str, ref: str, with_it: tuple = ()) -> bool:
     """Have flatpak's system helper uninstall `ref` from the system's installation, free to ask for
     the administrator password. False when there is no helper to ask (no system bus, or none on
     it); raises FlatpakError with the helper's own words when it refuses (the prompt was
-    dismissed, or no agent could show one)."""
-    logging.getLogger("appkata.cmd").info("asking flatpak's system helper to uninstall %s", ref)
+    dismissed, or no agent could show one).
+
+    Then the refs in `with_it` (`removed_with`), on the same connection: polkit keeps the
+    password just typed, and uninstalling an app implies uninstalling a runtime in flatpak's
+    policy. One of them the helper doesn't remove stays, as it does for the command, where such
+    an operation may fail: the app is gone either way."""
+    said = logging.getLogger("appkata.cmd")
+    said.info("asking flatpak's system helper to uninstall %s", ref)
     try:
         with dbus.Connection() as bus:
-            bus.call(SYSTEM_HELPER, HELPER_PATH, SYSTEM_HELPER, "Uninstall", "uss", [HELPER_MAY_ASK, ref, ""],
-                     interactive=True, timeout=PASSWORD_WAIT)
+            def ask(of: str) -> None:
+                bus.call(SYSTEM_HELPER, HELPER_PATH, SYSTEM_HELPER, "Uninstall", "uss", [HELPER_MAY_ASK, of, ""],
+                         interactive=True, timeout=PASSWORD_WAIT)
+            try:
+                ask(ref)
+            except dbus.DBusError as e:
+                if e.name.startswith(_NO_HELPER):
+                    return False
+                if not e.name.endswith(".NotInstalled"):
+                    raise FlatpakError(f"couldn't uninstall {app_id}: {str(e).removeprefix(e.name + ': ')}") from None
+            for other in with_it:
+                said.info("asking flatpak's system helper to uninstall %s with it", other)
+                try:
+                    ask(other)
+                except (OSError, dbus.DBusError) as e:
+                    said.warning("%s stays installed: %s", other, e)
     except OSError:
         return False
-    except dbus.DBusError as e:
-        if e.name.startswith(_NO_HELPER):
-            return False
-        if not e.name.endswith(".NotInstalled"):
-            raise FlatpakError(f"couldn't uninstall {app_id}: {str(e).removeprefix(e.name + ': ')}") from None
     return True
+
+
+def removed_with(app_id: str, ref: str, system: bool = True) -> list[str]:
+    """The refs `flatpak uninstall` removes with an app (`ref`, as `flatpak info` gives it), of
+    those the installation has: the extensions its metadata names (`[Extension <name>]`) that
+    are marked `autodelete`, hold translations (`<name>.Locale`, or `locale-subset`) or debug
+    files (`<name>.Debug`), on the app's architecture and on the branches the metadata gives
+    (`versions`, else `version`, else the app's own); and, for one marked `subdirectories` that
+    isn't installed under its own name, the refs named under it. As flatpak finds them
+    (`flatpak_dir_find_local_related_for_metadata`, `add_related`, and the uninstall of each
+    related ref with `delete` set in flatpak-transaction.c). Nothing else goes: not an extension
+    the app only uses, nor another branch's."""
+    _, _, arch, branch = (ref.split("/") + [""] * 3)[:4]
+    cp = _keyfile(installed_metadata(app_id, system))
+    p = run(["list", _scope(system), "--runtime", "--all", "--columns=ref"])       # --all: the list leaves .Locale and .Debug out without it
+    there = [line.strip().removeprefix("runtime/") for line in p.stdout.splitlines() if line.strip()] if p.returncode == 0 else []
+    out = []
+    for group in cp.sections():
+        if not group.startswith("Extension "):
+            continue
+        name = group[len("Extension "):].split("@")[0].strip()
+
+        def marked(key: str) -> bool:
+            return cp.get(group, key, fallback="").strip() in ("true", "1")
+        if not (name and (marked("autodelete") or marked("locale-subset") or name.endswith((".Locale", ".Debug")))):
+            continue
+        versions = [v.strip() for v in cp.get(group, "versions", fallback="").split(";") if v.strip()]
+        for on in versions or [cp.get(group, "version", fallback="").strip() or branch]:
+            if f"{name}/{arch}/{on}" in there:
+                out.append(f"{name}/{arch}/{on}")
+            elif marked("subdirectories"):
+                out += [r for r in there if r.startswith(name + ".") and r.endswith(f"/{arch}/{on}")]
+    return ["runtime/" + r for r in dict.fromkeys(out)]
 
 
 def uninstall(app_id: str, system: bool = False) -> None:
@@ -355,12 +432,17 @@ def uninstall(app_id: str, system: bool = False) -> None:
     neither it wants a terminal to confirm on: so for a user polkit doesn't let through
     unasked, anyone outside the administrators' group, the command failed at once, "Flatpak
     system operation Uninstall not allowed for user", and no prompt was ever shown (CR1.6-29).
-    With no helper to ask, the command's own error stands."""
+    With no helper to ask, the command's own error stands.
+
+    The helper uninstalls the one ref it is given, where the command removes the app's related
+    refs with it. So it is asked for each of those too (`removed_with`, read while the app is
+    still there to say): the app's `.Locale` and `.Debug` stayed in the system's installation,
+    owned by nothing, for a user who can't remove them (pr-review of #779, B1-5)."""
     p = run(["uninstall", _scope(system), "--noninteractive", "-y", app_id])
     if not p.returncode or "not installed" in (p.stderr or "").lower():
         return
     ref = info(app_id, True).get("ref", "") if system else ""
-    if not (ref and _helper_uninstall(app_id, ref)):
+    if not (ref and _helper_uninstall(app_id, ref, tuple(removed_with(app_id, ref)))):
         raise _err(p, f"couldn't uninstall {app_id}")
 
 

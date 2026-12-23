@@ -19,7 +19,11 @@ import pytest
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
-# the files the builds and CI run (the local tiers' scripts aren't release inputs)
+# the files the builds and CI run (the local tiers' scripts aren't release inputs, nor are those of
+# the container runs CI makes of the distributions themselves, scripts/test-channels.sh and
+# test-sandbox.sh's launcher runs, whose Python is python-standalone.sh, read here: they take
+# each distribution's image by its tag on purpose, to test it as its users have it today, as
+# .coworker/deps.json says of the local tiers' images; docs/github-workflows.md, "The container runs")
 FILES = ["packaging/versions.env", "scripts/build-appimage.sh", "scripts/build-windows.sh", "scripts/lib-python.sh",
          "scripts/python-standalone.sh", "scripts/lib-tier1.sh", "scripts/test-tier1.sh", "scripts/test-mutate.sh",
          # CI's tour job: the demo data, the tour, and the screenshot text check (its tesseract image is

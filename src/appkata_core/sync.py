@@ -583,15 +583,23 @@ def track_channel_installs(db: DB, http: Http | None = None) -> None:
                 # asked of the copy's own installation: the user's doesn't have the remote of a copy
                 # installed for all users, so "Asks for more" could never show for one (CR1.6-11)
                 remote = rec.get("remote") or flatpak.FLATHUB
-                new_perms = flatpak.permissions(flatpak.metadata(rec["flatpak"], remote, system=system))
+                # The pending build is the one of the copy's own branch, as `flatpak list` gives
+                # it, and so are its permissions and its date. Both were asked for by the app's ID
+                # alone, which is the remote's default branch, or nothing where the remote has two
+                # branches of the app and no default (pr-review of #779, P1-5).
+                new_perms = flatpak.permissions(flatpak.metadata(rec["flatpak"], remote, system=system, branch=i.branch))
                 # When the pending build was made: minimum age counts from it (R16.5.7), and
                 # `remote-ls --updates` doesn't say. No date was ever read, so a build published
                 # today was offered today whatever the setting (CR1.7-31). Asked once for each
-                # build; a date that couldn't be read is asked for again at the next sync.
+                # build; a date that couldn't be read is asked for again at the next sync, and
+                # until one is read the hold counts from the sync that first saw the build
+                # (`seen`): with no date at all it never ended.
                 was = rec.get("pending") or {}
-                date = was.get("date", "") if up.get("commit") and was.get("commit") == up["commit"] else ""
-                date = date or flatpak.build_date(flatpak.remote_info(rec["flatpak"], remote, system))
+                same = bool(up.get("commit")) and was.get("commit") == up["commit"]
+                date = was.get("date", "") if same else ""
+                date = date or flatpak.build_date(flatpak.remote_info(rec["flatpak"], remote, system, i.branch))
                 rec["pending"] = {"version": up.get("version", ""), "commit": up.get("commit", ""), "date": date,
+                                  "seen": was.get("seen") if same and was.get("seen") else now(),
                                   "addedPerms": flatpak.added_permissions(rec.get("perms") or [], new_perms) if new_perms else []}
             else:
                 rec.pop("pending", None)

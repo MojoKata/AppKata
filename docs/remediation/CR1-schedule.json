@@ -663,7 +663,9 @@
     650,
     686,
     687,
-    723
+    723,
+    810,
+    811
    ],
    "files": [
     "docs/build.md",
@@ -897,7 +899,9 @@
     372,
     629,
     700,
-    797
+    797,
+    809,
+    812
    ],
    "files": [
     "docs/requirements/R15-windows.md",
@@ -12747,6 +12751,64 @@
    "size": "small",
    "proof": "tests/test_backend.py: a sync and a scan that raise after a Source and a Trust are added; the error is reported and the list refreshed.",
    "note": "Filed by U10's relay batch 5 (#780)."
+  },
+  {
+   "finding": 809,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "src/appkata_core/install.py",
+    "tests/test_windows.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_windows.py with stand-ins; the Windows VM run.",
+   "note": "Filed from #780's pr-review pass 1 (B1-7, latent), under the owner's stopping rule."
+  },
+  {
+   "finding": 810,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "src/appkata_core/install.py",
+    "tests/test_windows.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_windows.py with stand-ins; the Windows VM run.",
+   "note": "Filed from #780's pr-review pass 1 (P1-3, latent), under the owner's stopping rule.",
+   "related": [
+    784
+   ]
+  },
+  {
+   "finding": 811,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "src/appkata_core/install.py",
+    "tests/test_windows.py",
+    "docs/requirements/R15-windows.md"
+   ],
+   "size": "small",
+   "proof": "tests/test_windows.py with stand-ins; the Windows VM run.",
+   "note": "Filed from #780's pr-review pass 1 (P1-4, latent), under the owner's stopping rule.",
+   "related": [
+    799
+   ]
+  },
+  {
+   "finding": 812,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "src/appkata_core/install.py",
+    "tests/test_windows.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_windows.py with stand-ins; the Windows VM run.",
+   "note": "Filed from #780's pr-review pass 1 (B1-8, latent), under the owner's stopping rule.",
+   "related": [
+    347
+   ]
   }
  ],
  "shared_files": [

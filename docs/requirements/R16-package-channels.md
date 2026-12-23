@@ -55,11 +55,28 @@ packaging's addresses, name a project on a forge (a public one such as github.co
 codeberg.org, or the app's own host), and none of them is the app's own project or a file under
 it. An address that names no forge project, such as a release tarball on a download host or a home
 page, counts for nothing: a channel with only such addresses is **Unchecked**. An address is judged
-as what is fetched: `github.com/owner/app/../../someone/fork` names `someone/fork`. For a Flatpak, the
-ID and the verified flag come first: one whose ID is the one in the project's own metainfo, and
-which Flathub says is verified, **Matches the project** whatever its manifest's sources name. The
-ID alone makes an Unchecked Flatpak match and takes no warning away, and neither does the verified
-flag alone.
+as what is fetched: `github.com/owner/app/../../someone/fork` names `someone/fork`, and
+`github.com:443`, `github.com.`, `www.github.com` and `codeload.github.com` are github.com, under
+any scheme and however its letters are written (`HTTPS://`). For a Flatpak, the ID and the verified
+flag come first: one whose ID is the one in the project's own metainfo, and which Flathub says is
+verified, **Matches the project** whatever its manifest's sources name. The ID alone makes an
+Unchecked Flatpak match and takes no warning away, and neither does the verified flag alone.
+
+An address AppKata can't place is not one that counts for nothing: one it can't read, or one on a
+forge's host under another name or port (`gist.github.com`, `github.com:8443`), where what is
+fetched may be a project's. Where a Flatpak's sources name no project and one of them is such an
+address, the link is **Unchecked** and the ID alone doesn't make it match.
+
+A source of the app's own project counts by what it names to build, because a forge serves under a
+project's address what was never the project's: a commit of one of its forks, or a pull request
+the project never took. It counts when it names one of the project's own branches or tags (by its
+name, or as `refs/heads/...` or `refs/tags/...`) or a release's file. One that names a commit
+counts when the commit is given whole and the forge says it is on the project's default branch
+(GitHub) or on one of its branches or tags (GitLab). Anything else doesn't count: a pull request's
+ref (`refs/pull/7/head`), a branch or tag whose name is all hex digits or has a `/` in it and
+isn't written under `heads/` or `tags/`, a commit given by its first digits, a commit on a forge
+AppKata can't ask. With no other source of the project the link is **Unchecked**, with no "Built
+by" line.
 
 The manifest is read as YAML or JSON, not searched as text. Only the sources of its last module
 are the app's: flatpak-builder builds that module last, on top of the others. What another module
@@ -82,7 +99,8 @@ R16.1.5. **When the checks run.** Each check runs when its answer can change:
   read as a raw file (`raw.githubusercontent.com`), not through GitHub's API, so it doesn't use up
   the API's rate limit (R2.4.1). A new build's manifest is judged afresh: the match, the warning
   and the "Built by Flathub from <tag>" of the build before it go unless the new manifest says
-  the same.
+  the same. Whose a commit is (R16.1.4) is asked of the app's forge with it: one request to the
+  forge's API for a build whose source of the project names a commit, and none for any other.
 - **The AppStream URLs:** every sync, from the distribution's AppStream data on this computer, which
   costs no request. A match they no longer give goes at the next sync, and the packaging metadata
   is judged in its place.
@@ -92,7 +110,7 @@ R16.1.5. **When the checks run.** Each check runs when its answer can change:
 A file that isn't there is an answer too: a Flatpak with no manifest in `github.com/flathub/<id>`,
 or a package with no such metadata, is **Unchecked**, and the file isn't asked for again until the
 commit or the version changes. Only a host that couldn't be reached, or that said to come back
-later (R9.2.1), is asked again at the next sync.
+later (R9.2.1), is asked again at the next sync: the manifest's, or the forge asked about a commit.
 
 R16.2. **Finding apps.**
 
@@ -245,7 +263,11 @@ R16.4.3. **Uninstalling** (R4.7):
   fails at once. When it fails for a copy installed for all users, AppKata asks flatpak's system
   helper to uninstall it (`Uninstall` of `org.freedesktop.Flatpak.SystemHelper`, on the system
   bus), which may ask: the desktop shows its password prompt, and dismissing it leaves the app
-  installed. The app's data in `~/.var/app/<app ID>` is kept, like other user data.
+  installed. The helper is then asked, without another prompt, for what `flatpak uninstall`
+  removes with an app: its translations and debug files (`<app ID>.Locale`, `<app ID>.Debug`) and
+  the extensions its metadata marks `autodelete`. One of those that can't be removed stays, and
+  the app is uninstalled all the same. The app's data in `~/.var/app/<app ID>` is kept, like other
+  user data.
 - **Package:** a dry run first. When it would remove anything but the package itself, the
   confirmation lists what else goes and the user must confirm; the refusals of R16.3.5 apply. This
   applies to `.deb` and `.rpm` files installed from releases (R4.3.3) too. Packages left unneeded are
@@ -309,7 +331,10 @@ Update button.
 
 R16.5.7. **Versions and minimum age.** For a Flatpak, the Versions list (R5.7.5.1) comes from
 `flatpak remote-info --log`, an older version installs with `flatpak update --commit=<commit>` and
-pins it, and minimum age (R9.5.2) uses the commit's date. For a package, the list shows only what
+pins it, and minimum age (R9.5.2) uses the commit's date. The date is the pending build's own, on
+the branch the installed copy is on (`flatpak remote-info <remote> <app ID>//<branch>`), whichever
+branch is the remote's default; where flatpak gives no date, the build is held for the minimum age
+from the sync that first found it pending. For a package, the list shows only what
 the repositories offer, older versions can't be installed, and minimum age doesn't apply: the
 distribution already decides when a version is ready.
 
