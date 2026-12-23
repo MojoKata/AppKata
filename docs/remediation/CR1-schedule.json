@@ -271,7 +271,8 @@
     737,
     738,
     782,
-    785
+    785,
+    790
    ],
    "files": [
     "docs/requirements/R16-package-channels.md",
@@ -297,7 +298,7 @@
     "tests/test_install_review.py",
     "tests/test_backend.py"
    ],
-   "oversize": "21 findings, one over unit_size: 19 from the review, and two its own batches found in its own files (#782 in flatpak.py and sync.py, #785 in backend.py's first install), which are cheapest fixed while the unit is in them."
+   "oversize": "22 findings, two over unit_size: 19 from the review, and three its own batches found in its own files (#782 in flatpak.py and sync.py, #785 in backend.py's first install, #790 in channels.py's package check), which are cheapest fixed while the unit is in them."
   },
   {
    "id": "U07",
@@ -480,7 +481,8 @@
     182,
     302,
     303,
-    333
+    333,
+    788
    ],
    "files": [
     "DEVELOP.md",
@@ -514,7 +516,8 @@
     "tests/test_third_party_notices.py",
     "packaging/licenses/re2.txt",
     "scripts/demo_data.py",
-    "src/appkata_core/__init__.py"
+    "src/appkata_core/__init__.py",
+    "docs/requirements/R11-settings.md"
    ],
    "depends_on": [
     "U01"
@@ -960,7 +963,8 @@
     614,
     724,
     726,
-    786
+    786,
+    787
    ],
    "files": [
     ".coworker/deps.json",
@@ -1001,7 +1005,8 @@
     "scripts/test-windows-vm.sh",
     "scripts/test-channels.sh",
     "scripts/test-sandbox.sh",
-    "src/appkata_core/assets.py"
+    "src/appkata_core/assets.py",
+    "tests/test_dialog_contract.py"
    ]
   },
   {
@@ -1297,7 +1302,8 @@
     446,
     447,
     448,
-    756
+    756,
+    789
    ],
    "files": [
     "docs/requirements/R1-platform-and-architecture.md",
@@ -12408,6 +12414,66 @@
    "size": "medium",
    "proof": "CI's tour, channels and launcher jobs pass with `import re2` at the top of assets.py and demo_data.py's restart removed; the Windows VM run.",
    "note": "Filed by U11's relay batch 1 (#781). After U11 (#249): its fix is what moves the import back to the top."
+  },
+  {
+   "finding": 790,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/channels.py",
+    "tests/test_channels.py"
+   ],
+   "related": [
+    417,
+    411
+   ],
+   "size": "small",
+   "proof": "tests/test_channels.py: AppStream stops naming the project at the same version; the next sync's check isn't Matches the project.",
+   "note": "Filed by U06's relay batch 3 (#779); #417's class in U06's own files, so U06 takes it, in batch 4."
+  },
+  {
+   "finding": 787,
+   "readiness": "ready",
+   "files": [
+    "tests/test_dialog_contract.py"
+   ],
+   "size": "medium",
+   "proof": "tests/test_dialog_contract.py run many times in a row in tier 1's container (CI) with the native stack on a crash; then the teardown order that holds.",
+   "note": "Seen in CI of #780 (U10) at 83b97c6, run 51230946178, on master's code."
+  },
+  {
+   "finding": 788,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "src/appkata_core/assets.py",
+    "tests/test_backend.py",
+    "tests/test_core.py"
+   ],
+   "related": [
+    301,
+    302,
+    303,
+    333,
+    479
+   ],
+   "size": "medium",
+   "proof": "tests/test_backend.py: a filter \\.tar\\.gz$ with an AppImage and a .tar.gz: the plan, the catalog and the install all take the .tar.gz; a filter that matches nothing gives the plan the no-download answer.",
+   "note": "Filed by U11's relay batch 2 (#781); the same picking of a release's file as #301-#303 and #333, so U11 takes it, in batch 3."
+  },
+  {
+   "finding": 789,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/transfer.py",
+    "tests/test_prefs.py"
+   ],
+   "related": [
+    321,
+    479
+   ],
+   "size": "small",
+   "proof": "a test: an import file whose Source's settings is [1], \"x\" or 5 is imported with a problem line and the next reload works.",
+   "note": "Filed by U11's relay batch 2 (#781); beside #321's entry-by-entry check of the import file."
   },
   {
    "finding": 784,
