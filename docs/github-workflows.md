@@ -10,7 +10,7 @@ the release checklist, in [`RELEASE.md`](RELEASE.md); what users can check a dow
 
 | Event | Jobs | What it leaves |
 |---|---|---|
-| A pull request, a push to `master` | `tier1` in 3 parts, `tour`, `appimage`, `windows`, then `coverage` and `ci-times`, then `site` and `ci` | the AppImage and `setup.exe`, each with its `.sha256`, unsigned, as the run's artifacts (`appimage`, `windows`; GitHub keeps them 90 days); the Linux screenshots (`tour`, 90 days); the coverage report (`coverage`, 30 days); each part's tests' times (`durations-1` to `-3`, 30 days); the Pages site as this commit would publish it (`site`, 30 days) |
+| A pull request, a push to `master` | `tier1` in 3 parts, `channels` in 3 runs, `tour`, `appimage`, `windows`, then `coverage` and `ci-times`, then `site` and `ci` | the AppImage and `setup.exe`, each with its `.sha256`, unsigned, as the run's artifacts (`appimage`, `windows`; GitHub keeps them 90 days); the Linux screenshots (`tour`, 90 days); the coverage report (`coverage`, 30 days); each part's tests' times (`durations-1` to `-3`, 30 days); the Pages site as this commit would publish it (`site`, 30 days) |
 | A push to `master` | the same, then `pages` | the site, published at the repository's GitHub Pages ("The Pages site", below), with this push's tour |
 | A `v*` tag | the same, built without the caches (but the tour's demo data), and `version`; then, once the owner approves, `sign` and `release` | a **draft** release: the AppImage, its `.sha256` and `.asc`, `setup.exe` and its `.sha256`; the release's tour (`tour`), which the site keeps once the release is published |
 | By hand, [`mutate.yml`](../.github/workflows/mutate.yml) (and a trial on a pull request that changes it or its tools) | `plan`, then a `mutate` job per 1000 code lines or so, 14 at once: mutation testing ([`testing.md`](testing.md#mutation-testing)) | each job's outcomes, survivors and log (`mutation-<job>`, 90 days), which `scripts/mutate.py gather` turns into the areas' baselines |
@@ -22,24 +22,27 @@ the script it would run on a development machine, so a CI failure reproduces loc
 |---|---|---|
 | `tier1 1 of 3` to `3 of 3` | `scripts/test-tier1.sh`, a part each, measured ("Tier 1's parts", below) | 1 min each |
 | `coverage` | `scripts/coverage_report.py report --check` on the parts' data ("Coverage", below) | ½ min |
+| `channels ubuntu`, `ubuntu-pk`, `mint` | `scripts/test-channels.sh`, a run each ("The container runs", below) | 3 min each, est. |
 | `tour` | `scripts/tour-data.sh`, `scripts/test-layout.sh`, then `scripts/test-screenshot-text.sh` on its screens ("The tour", below) | |
 | `ci-times` | `scripts/ci_times.py` on its own run: each part within 5 minutes; the parts more than 1.4:1 apart are a warning | |
 | `site` | `scripts/coverage_site.py release-tours` and `build` on the coverage report and the tour ("The Pages site", below) | |
 | `appimage` | `scripts/build-appimage.sh` | 1 min |
 | `windows` | `scripts/build-windows.sh`: PyInstaller and Inno Setup under Wine, in Docker, as the Windows VM tests it (`build.md`, "Windows") | 3 min |
-| `ci` | passes only when tier 1's parts, `coverage` and both builds did | |
+| `ci` | passes only when tier 1's parts, `coverage`, the `channels` runs and both builds did | |
 | `pages` | pushes to `master` only, after `ci` and `site`: publishes the site | |
 | `version` | tags only: the tag must be `v` and `__version__` (`src/appkata_core/__init__.py`) | |
 | `sign` | tags only, in the `release` environment: signs the AppImage | |
 | `release` | tags only: takes the `appimage`, `windows` and `signature` artifacts, each by name, and gives `gh release create --draft` their five files, each by name | |
 
 `ci` is the one check the `master` ruleset requires (GENESIS.md, step 4): a pull request can't
-merge while tier 1 fails, an area's coverage falls below its floor or either build breaks, and jobs
-can be added without changing the ruleset. `ci-times`, `tour` and `site` report beside it and don't hold
-a merge; a `tour` that fails leaves `site`, and so `pages`, without a run.
-The tiers that need KVM or a desktop (2 and 3, [`testing.md`](testing.md)) stay on the development
-machine: GitHub advises against self-hosted runners for a public repository, since anyone can open a
-pull request and run code on them.
+merge while tier 1 fails, an area's coverage falls below its floor, a package channel's run fails or
+either build breaks, and jobs can be added without changing the ruleset. `tests/test_workflows.py`
+holds `ci` to the jobs it needs: its `RESULTS` line names each, and wants a success of each.
+`ci-times`, `tour` and `site` report beside it and don't hold a merge; a `tour` that fails leaves
+`site`, and so `pages`, without a run. The rest of tiers 2 and 3 ([`testing.md`](testing.md)), which
+need KVM, a desktop or the Windows VM, stays on the development machine: GitHub advises against
+self-hosted runners for a public repository, since anyone can open a pull request and run code on
+them.
 
 ## Tier 1's parts
 
@@ -107,6 +110,23 @@ the commit it describes (`gh run download RUN -n coverage -D build/coverage-ci`,
 `coverage_report.py floor build/coverage-ci/totals.json`), never from a local run. The artifact
 holds the HTML report (`html/index.html`), `totals.json`, `files.json` (each file's counts) and
 coverage.py's own `coverage.json` (each file's lines and branches missed).
+
+## The container runs
+
+The package channels' runs ([`build.md`](build.md#testing-package-channels)) run on every pull
+request and push to `master`, since the development machine has no room for heavy test runs (the
+owner, 2026-12-22). Each run is a job of its own, a matrix like tier 1's parts: a failure names its
+run on the Checks page, and `ci-tail.sh` posts that run's own last lines, which one job running the
+three in turn would bury under the runs after it.
+
+- **`channels ubuntu`, `ubuntu-pk` and `mint`**: `scripts/test-channels.sh RUN`, a `--privileged`
+  container of `ubuntu:24.04` or `linuxmintd/mint22.3-amd64` against local repositories only. About
+  3 minutes and at most 2 GB of disk each (est.): the image and what the run installs into it.
+
+The images are the distributions' own, taken by tag on each run ("What the builds take from
+outside"), and nothing of a run is cached. GitHub's runner has some 14 GB of disk free; each run
+takes a small part of it, so no run frees the runner's preinstalled toolchains, and none runs on the
+development machine instead.
 
 ## The tour
 
@@ -288,13 +308,16 @@ appimagetool and the AppImage runtime with their SHA-256s, and the Docker images
 installs every package with `--no-deps` and its version, dependencies included. The workflow's
 actions are pinned by commit SHA, and the repository refuses an action named any other way
 (GENESIS.md, step 5). A pin changes only by a commit, so a release built twice from one
-commit takes the same inputs, and a changed input shows in a diff.
+commit takes the same inputs, and a changed input shows in a diff. The container runs CI makes of
+the distributions themselves (`channels`, "The container runs") take each distribution's image by
+its tag, on purpose: they test it as its users have it today, as the local tiers do
+(`.coworker/deps.json`), and ship nothing; so a distribution's update can fail them without a commit.
 
-`tests/test_pinned_inputs.py`, in tier 1, reads every file the builds and CI run and fails on an
-input named by something that moves: a URL through `latest` or `continuous`, an image without its
-digest, a pip install that leaves a version or a dependency open, a download pin without its
-SHA-256, appimagetool without `--runtime-file` (without it, it downloads the newest runtime into the
-AppImage), an action without its SHA. When it was written it found twelve, all since pinned.
+`tests/test_pinned_inputs.py`, in tier 1, reads every file the builds and CI run, but the container
+runs' scripts, and fails on an input named by something that moves: a URL through `latest` or
+`continuous`, an image without its digest, a pip install that leaves a version or a dependency open,
+a download pin without its SHA-256, appimagetool without `--runtime-file` (without it, it downloads
+the newest runtime into the AppImage), an action without its SHA. When it was written it found twelve, all since pinned.
 
 To move a pin: a release's asset SHA-256 is in GitHub's API (`gh api
 repos/OWNER/NAME/releases/tags/TAG --jq '.assets[] | .name + " " + .digest'`); an image's digest is

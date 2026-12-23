@@ -21,6 +21,16 @@ does. The checks read every workflow for it:
 What no test here shows is the job running: that takes a tag (docs/github-workflows.md, "The draft,
 and publishing it").
 
+Two more of the workflows' own rules are read here, each by what it guards against:
+
+- `ci`, the one check the master ruleset requires, holds a merge only for the jobs its RESULTS line
+  names: a job added to its `needs` and not there, or a success too few in its test, would let that
+  job fail and the check pass; and without `if: always()` a failed job skips `ci`, which a ruleset
+  counts as passed;
+- a step that tees a script's output to `build/ci-*.log` is followed by `scripts/ci-tail.sh` on that
+  log when it fails, so the reason shows on the Checks page (docs/github-workflows.md, "When a job
+  fails").
+
 The reader below reads the workflows as this repository writes them (two-space YAML: a job's
 `needs`, its steps, a step's values, its `with` and `env`, its `|` blocks) and refuses a shape it
 doesn't know. A check of a workflow's triggers, its other permissions, its environments or its
@@ -321,6 +331,43 @@ def release_faults(text, publish):
     return list(dict.fromkeys(faults))
 
 
+def gate_faults(text):
+    """What is wrong with ci.yml's `ci` job: nothing, when it runs whatever came before it (`if:
+    always()`), its RESULTS holds the result of each job its `needs` names, in that order, its echo
+    names them, and its test wants a success for each."""
+    lines = jobs(text)["ci"]
+    named, faults = needs(lines), []
+    if "    if: always()" not in lines:
+        faults.append("it doesn't run when a job it needs fails")
+    (step,) = steps(lines)
+    results = " ".join(f"${{{{ needs.{job}.result }}}}" for job in named)
+    if step.get("env", {}).get("RESULTS") != results:
+        faults.append(f"RESULTS isn't {results}")
+    run = step.get("run", "").splitlines()
+    if f'echo "{", ".join(named)}: $RESULTS"' not in run:
+        faults.append(f"its echo doesn't name {', '.join(named)}")
+    if f'test "$RESULTS" = "{" ".join(["success"] * len(named))}"' not in run:
+        faults.append(f"its test doesn't want {len(named)} successes")
+    return faults
+
+
+TEED = re.compile(r"\|\s*tee\s+(?:-a\s+)?(build/ci-[\w.-]+\.log)")
+
+
+def untailed_logs(text):
+    """The logs a step tees a script's output to, `job: log`, with no `if: failure()` step after it
+    in its job that runs scripts/ci-tail.sh on that log."""
+    found = []
+    for job, lines in jobs(text).items():
+        found_steps = steps(lines)
+        for at, step in enumerate(found_steps):
+            for log in TEED.findall(step.get("run", "")):
+                tail = re.compile(rf"sh scripts/ci-tail\.sh {re.escape(log)}\s")
+                if not any(s.get("if") == "failure()" and tail.match(s.get("run", "") + " ") for s in found_steps[at + 1:]):
+                    found.append(f"{job}: {log}")
+    return list(dict.fromkeys(found))
+
+
 # --- the workflows --------------------------------------------------------------------------------
 
 
@@ -355,6 +402,30 @@ def test_the_release_job_attaches_the_five_files_publish_verifies_from_the_three
     for name, text in found.items():
         assert release_changers(text) == (["release"] if name == "ci.yml" else []), name
         assert contents_writers(text) == (["release"] if name == "ci.yml" else []), name
+
+
+def test_ci_holds_a_merge_for_every_job_it_needs_and_each_log_has_its_tail():
+    ci = workflows()["ci.yml"]
+    assert gate_faults(ci) == []
+    assert set(needs(jobs(ci)["ci"])) >= {"tier1", "coverage", "channels", "appimage", "windows"}
+    for name, text in workflows().items():
+        assert untailed_logs(text) == [], name
+    # what each check finds: a job needed and not in RESULTS, a success too few, the echo behind,
+    # `ci` skipped when a job it needs fails, and a log whose tail step is gone or names another
+    needs_line = "    needs: [tier1, coverage, channels, appimage, windows]\n"
+    more = _changed(ci, needs_line, needs_line.replace("windows]", "windows, tour]"))
+    assert gate_faults(more) == [
+        "RESULTS isn't ${{ needs.tier1.result }} ${{ needs.coverage.result }} ${{ needs.channels.result }} "
+        "${{ needs.appimage.result }} ${{ needs.windows.result }} ${{ needs.tour.result }}",
+        "its echo doesn't name tier1, coverage, channels, appimage, windows, tour",
+        "its test doesn't want 6 successes"]
+    fewer = re.sub(r'(test "\$RESULTS" = ")success ', r"\1", ci)
+    assert fewer != ci and gate_faults(fewer) == ["its test doesn't want 5 successes"]
+    assert gate_faults(_changed(ci, "    needs: [tier1, coverage, channels, appimage, windows]\n    if: always()\n",
+                                needs_line)) == ["it doesn't run when a job it needs fails"]
+    tail = '        run: sh scripts/ci-tail.sh build/ci-channels.log "test-channels.sh ${{ matrix.run }}"\n'
+    assert untailed_logs(_changed(ci, tail, tail.replace("ci-channels", "ci-other"))) == ["channels: build/ci-channels.log"]
+    assert untailed_logs(_changed(ci, "      - if: failure()\n" + tail, "")) == ["channels: build/ci-channels.log"]
 
 
 # the release job as it was until CR1's #592: every artifact of the run, and every file of the folder
