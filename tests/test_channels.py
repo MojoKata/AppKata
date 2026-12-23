@@ -1037,6 +1037,7 @@ def fake_pkgs(monkeypatch):
     be = FakeBackend()
     monkeypatch.setattr(pkgbackend, "backend", lambda: be)
     monkeypatch.setattr(pkgbackend, "installed_version", lambda name, manager=None: be.installed.get(name, ""))
+    monkeypatch.setattr(pkgbackend, "query_installed", lambda name, manager=None: be.installed.get(name, ""))      # Sync's reader (R16.4.1)
     monkeypatch.setattr(channels, "distro_name", lambda: "Ubuntu")
     monkeypatch.setattr(pkgbackend, "_text", lambda cmd: "")          # this machine's apt is never asked
     return be
@@ -1567,7 +1568,7 @@ def test_tracking(db, monkeypatch, fake_pkgs, remotes):
     """Removed and updated outside AppKata, and pending updates (R16.4.1, R16.5.4, R16.5.5)."""
     monkeypatch.setattr(channels, "manager", lambda: "apt")
     monkeypatch.setattr(flatpak, "available", lambda: True)
-    monkeypatch.setattr(flatpak, "installed", lambda: {"org.a.A": flatpak.Installed("org.a.A", "2.0", "flathub", "user", "bbbbbbbbbbbb")})
+    monkeypatch.setattr(flatpak, "listed", lambda system=False: {} if system else {"org.a.A": flatpak.Installed("org.a.A", "2.0", "flathub", "user", "bbbbbbbbbbbb")})
     monkeypatch.setattr(flatpak, "updates", lambda system=False: {} if system else {"org.a.A": {"version": "2.1", "commit": "ccc"}})
     monkeypatch.setattr(flatpak, "metadata", lambda *a, **k: "[Context]\nshared=network;\nfilesystems=home;\n")
     monkeypatch.setattr(flatpak, "history", lambda since="": [flatpak.Change("Oct 3", "update", "org.a.A", tool="gnome-software")])
@@ -1661,7 +1662,7 @@ def test_a_flatpak_changed_outside_appkata_is_recorded_as_what_checked_the_copy_
     was, (origin, commit), verdict = CHANGED_FLATPAKS[case]
     after = _tracked(db, monkeypatch, {"channel": "flatpak", "flatpak": "org.a.B", "installation": "user", "commit": "a" * 64, "perms": [], **was})
     monkeypatch.setattr(flatpak, "available", lambda: True)
-    monkeypatch.setattr(flatpak, "installed", lambda: {"org.a.B": flatpak.Installed("org.a.B", "2.0", origin, "user", commit)})
+    monkeypatch.setattr(flatpak, "listed", lambda system=False: {} if system else {"org.a.B": flatpak.Installed("org.a.B", "2.0", origin, "user", commit)})
     rec = after()
     assert (rec["remote"], rec["verified"], rec["signer"]) == verdict
     said = [r["action"] for r in db.all("SELECT action FROM audit WHERE actor='system'")]
@@ -1687,6 +1688,7 @@ class TwoInstallations:
         self.masked: dict = {False: set(), True: set()}
         self.admin = True                                # polkit lets this user change the system's installation unasked
         self.says: dict = {}                             # a command → the error it ends with, whatever it was told
+        self.broken: set = set()                         # (a command, the system's installation?) that fails before it reads anything
         self.calls: list = []
 
     def offer(self, app, version, commit, more=""):
@@ -1710,6 +1712,9 @@ class TwoInstallations:
 
         def answer(out="", err="", rc=0):
             return subprocess.CompletedProcess(args, rc if not err else 1, out, err)
+
+        if (verb, system) in self.broken:
+            return answer(err=f"error: Unable to open the {where} installation")
 
         def offered(remote, app):
             if remote not in self.remotes[system]:
@@ -2109,6 +2114,89 @@ def test_a_flatpak_link_on_another_remote_is_never_checked_against_flathub_nor_s
     said = " ".join(reqdocs.item("R16.1.4").split())
     assert "made only for a link on Flathub" in said and "it is **Unchecked**" in said
     assert "a community Flatpak or one on a remote other than Flathub" in " ".join(reqdocs.item("R16.3.2").split())
+
+
+# ---------------------------------------------------------------- what Sync does with the records (R16.4.1, R16.5)
+# R16.4.1 (CR1.2-10): "it isn't installed" is the answer of a question that was answered. How it
+# slipped past: test_tracking's flatpak and package manager always answered, so the only empty
+# answer a test gave was a real removal. The class is "couldn't ask, read as no": the cases below
+# are every way the two readers can fail to ask, each beside the answers that do mean "removed".
+FLATPAK_URL = "https://github.com/a/b"
+DPKG_HAS_IT, RPM_HAS_IT = (0, "install ok installed\t2.7.6-1", ""), (0, "2.7.6-1.fc41", "")
+COULDNT_ASK = {
+    # → where the Flatpak is installed, what of flatpak doesn't work, the package manager, and its
+    # tool's exit code, output and errors (None: the tool isn't on the PATH)
+    "`flatpak list` fails for the user's installation": (False, {("list", False)}, "apt", DPKG_HAS_IT),
+    "`flatpak list` fails for the system's installation": (True, {("list", True)}, "apt", DPKG_HAS_IT),
+    "`flatpak list` fails for both": (False, {("list", False), ("list", True)}, "dnf", RPM_HAS_IT),
+    "flatpak isn't on the PATH": (False, "missing", "apt", DPKG_HAS_IT),
+    "dpkg-query fails": (False, set(), "apt", (2, "", "dpkg-query: error: parsing file '/var/lib/dpkg/status' near line 4\n")),
+    "dpkg-query isn't on the PATH": (False, set(), "apt", None),
+    "the package is in the middle of an upgrade": (False, set(), "apt", (0, "install ok unpacked\t2.7.6-1", "")),
+    "rpm can't open its database": (False, set(), "dnf", (1, "package keepassxc is not installed\n", "error: cannot open Packages database in /var/lib/rpm\n")),
+    "rpm isn't on the PATH": (False, set(), "dnf", None),
+}
+REMOVED = {
+    # → the same, for an answer that was given: what Sync then takes out of the Apps view
+    "a Flatpak neither installation lists": (None, set(), "apt", DPKG_HAS_IT, FLATPAK_URL),
+    "a package dpkg-query doesn't know": (False, set(), "apt", (1, "", "dpkg-query: no packages found matching keepassxc\n"), KEEPASSXC),
+    "a package dpkg-query says isn't installed": (False, set(), "apt", (0, "unknown ok not-installed\t", ""), KEEPASSXC),
+    "a package removed, its settings kept": (False, set(), "apt", (0, "deinstall ok config-files\t2.7.6-1", ""), KEEPASSXC),
+    "a package rpm says is not installed": (False, set(), "dnf", (1, "package keepassxc is not installed\n", ""), KEEPASSXC),
+}
+
+
+@pytest.mark.parametrize("case", [*COULDNT_ASK, *REMOVED])
+def test_sync_removes_an_install_only_when_it_was_told_the_copy_is_gone(db, monkeypatch, two_installations, case):
+    import subprocess
+
+    import reqdocs
+    where, broken, manager, tool, *gone = COULDNT_ASK.get(case) or REMOVED[case]
+    fp = two_installations
+    fp.remotes[False].append("flathub")
+    if where is not None:
+        fp.put("org.a.B", system=where)
+    if broken == "missing":
+        monkeypatch.setattr(flatpak, "available", lambda: False)
+        fp.broken = {(verb, system) for verb in ("list", "remote-ls", "remote-info", "info") for system in (False, True)}
+    else:
+        fp.broken = broken
+    asked = []
+
+    def run(cmd, **kw):
+        assert cmd[0] == ("dpkg-query" if manager == "apt" else "rpm") and cmd[-1] == "keepassxc", cmd
+        asked.append(kw.get("env", os.environ).get("LC_ALL"))
+        return subprocess.CompletedProcess(cmd, *tool)
+    monkeypatch.setattr(pkgbackend.shutil, "which", lambda name, *a, **kw: None if tool is None else f"/usr/bin/{name}")
+    monkeypatch.setattr(pkgbackend.subprocess, "run", run)
+    monkeypatch.setattr(channels, "manager", lambda: manager)
+    monkeypatch.setattr(pkgbackend, "pending_updates", lambda names, manager=None: {})
+    monkeypatch.setattr(autoupdate, "_out", lambda cmd: "")
+    monkeypatch.setattr(autoupdate, "last_change", lambda manager, package, version: ("", ""))
+    version = tool[1].split("\t")[-1] if tool and not tool[0] else "2.7.6-1"
+    records = {
+        FLATPAK_URL: {"channel": "flatpak", "flatpak": "org.a.B", "remote": "flathub", "installation": "system" if where else "user",
+                      "commit": "b" * 64, "perms": ["Network"], "updates": "appkata", "pending": {"version": "2.1", "commit": "c" * 12, "addedPerms": []}},
+        KEEPASSXC: {"channel": "package", "package": "keepassxc", "manager": manager, "pkgVersion": version, "held": False},
+    }
+    for url, rec in records.items():
+        db.x("INSERT INTO installs(url, name, version, kind, record) VALUES(?,?,?,?,?)", (url, url.rsplit("/", 1)[-1], "2.0", rec["channel"], json.dumps(rec)))
+    if case in REMOVED or broken != "missing" and ("list", bool(where)) not in broken:
+        records[FLATPAK_URL].pop("pending")              # flatpak was asked, and offers nothing newer
+
+    def tracked():
+        return {r["url"]: json.loads(r["record"]) for r in db.all("SELECT url, record FROM installs")}
+
+    sync.track_channel_installs(db)
+    said = [(r["action"], r["url"]) for r in db.all("SELECT action, url FROM audit")]
+    if case in COULDNT_ASK:
+        assert tracked() == records and said == []       # every record as it was, the Updates choice and all, and no Audit line
+    else:
+        records.pop(gone[0])
+        assert tracked() == records and said == [("was removed outside AppKata", gone[0])]
+    assert set(asked) <= {"C"}                           # the package manager's words are read, so they are asked for untranslated
+    text = " ".join(reqdocs.item("R16.4.1").split())
+    assert "`flatpak list`" in text and "A check that couldn't be made removes nothing" in text
 
 
 @pytest.mark.skipif(not os.path.exists(dbus.SYSTEM_BUS), reason="no system bus")

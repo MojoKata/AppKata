@@ -523,7 +523,16 @@ def track_channel_installs(db: DB, http: Http | None = None) -> None:
     rows = [r for r in db.all("SELECT * FROM installs") if json.loads(r["record"] or "{}").get("channel")]
     if not rows:
         return
-    fps = flatpak.installed() if flatpak.available() else {}
+    # "Not there" is an answer only of a listing that worked (CR1.2-10). A `flatpak list` that
+    # failed, a flatpak that isn't on this run's PATH, and a dpkg-query or rpm that failed were
+    # each read as nothing being installed: one Sync then deleted every tracked install of that
+    # kind and wrote an Audit line for each, which can't be taken back (R13). A copy that
+    # couldn't be asked about is left as it is until a Sync that can ask.
+    has_fp = flatpak.available()
+    listings = [flatpak.listed(system) if has_fp else None for system in (False, True)]
+    fps = {**(listings[True] or {}), **(listings[False] or {})}        # the user's copy first
+    if None in listings and any(json.loads(r["record"]).get("channel") == "flatpak" for r in rows):
+        log.warning("channels: flatpak couldn't list what is installed; its installs are kept as they were")
     fp_updates = {**flatpak.updates(True), **flatpak.updates(False)} if fps else {}
     fp_history = None
     mgr = channels.manager()
@@ -538,6 +547,8 @@ def track_channel_installs(db: DB, http: Http | None = None) -> None:
         url, name = r["url"], r["name"]
         if rec["channel"] == "flatpak":
             i = fps.get(rec["flatpak"])
+            if i is None and None in listings:
+                continue                   # it may be in the installation that couldn't be listed
             if i is None:
                 db.x("DELETE FROM installs WHERE url=?", (url,))
                 audit.record(db, "system", "app", "was removed outside AppKata", name, url, {"flatpak": rec["flatpak"]})
@@ -564,7 +575,10 @@ def track_channel_installs(db: DB, http: Http | None = None) -> None:
             else:
                 rec.pop("pending", None)
         else:
-            ver = pkgbackend.installed_version(rec["package"], rec.get("manager"))
+            ver = pkgbackend.query_installed(rec["package"], rec.get("manager"))
+            if ver is None:
+                log.warning("channels: couldn't ask whether %s is still installed; its install is kept as it was", rec["package"])
+                continue
             if not ver:
                 db.x("DELETE FROM installs WHERE url=?", (url,))
                 audit.record(db, "system", "app", "was removed outside AppKata", name, url, {"package": rec["package"]})

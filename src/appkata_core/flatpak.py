@@ -98,18 +98,30 @@ class Installed:
     branch: str = "stable"
 
 
-def installed() -> dict[str, Installed]:
-    """Every installed app, user installs first (R4.5, R16.4.1)."""
+def listed(system: bool = False) -> dict[str, Installed] | None:
+    """One installation's apps, or None when flatpak couldn't list them: the command failed, which
+    says nothing of what is installed. A caller that removes what it doesn't find asks this one
+    (CR1.2-10)."""
+    scope = _scope(system)
+    p = run(["list", "--app", scope, "--columns=application,version,origin,branch,active"])
+    if p.returncode:
+        return None
     out: dict[str, Installed] = {}
-    for scope in ("--user", "--system"):
-        p = run(["list", "--app", scope, "--columns=application,version,origin,branch,active"])
-        if p.returncode:
-            continue
-        for line in p.stdout.splitlines():
-            parts = line.split("\t")
-            if len(parts) >= 1 and parts[0].strip() and parts[0] not in out:
-                g = parts + [""] * 5
-                out[parts[0]] = Installed(parts[0], g[1], g[2], scope[2:], g[4], g[3] or "stable")
+    for line in p.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 1 and parts[0].strip() and parts[0] not in out:
+            g = parts + [""] * 5
+            out[parts[0]] = Installed(parts[0], g[1], g[2], scope[2:], g[4], g[3] or "stable")
+    return out
+
+
+def installed() -> dict[str, Installed]:
+    """Every installed app, user installs first (R4.5, R16.4.1). An installation that couldn't be
+    listed adds nothing, so this can't tell "not installed" from "couldn't ask": `listed` can."""
+    out: dict[str, Installed] = {}
+    for system in (False, True):
+        for app_id, i in (listed(system) or {}).items():
+            out.setdefault(app_id, i)
     return out
 
 
