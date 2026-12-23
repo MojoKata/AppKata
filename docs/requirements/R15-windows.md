@@ -9,7 +9,8 @@ uninstaller through the shell (`ShellExecuteEx`), as Explorer does, and waits fo
 an installer whose manifest needs administrator rights then gets the UAC prompt, and with the
 Mark of the Web (R15.11.1) SmartScreen checks it. When AppKata itself asks for administrator rights
 (R15.4, R15.7, R15.8), it uses the `runas` verb; for a downloaded installer, on the script of
-R15.7.5 and not on the download. Declining the prompt cancels the action.
+R15.7.5 and not on the download, and for the all-users shortcut on the script of R15.5. Declining
+the prompt cancels the action.
 AppKata never starts a per-machine installer through `CreateProcess`, where it would fail (error
 740), or for a silent `.msi`, fail without asking.
 
@@ -68,6 +69,14 @@ R15.5. **Shortcuts and the stable name** (R4.3.1.1, R4.3.1.2).
   itself would break pinning and grouping on the taskbar.
 - An app that updates itself (R4.10.2) has an `app` folder and no junction; its shortcut points
   into that folder.
+- For Everyone (R15.4.2) the shortcut is in the all-users Start menu, which only administrators
+  can change. AppKata asks Windows to elevate Windows PowerShell (the one of R15.7.5) with a
+  script that adds the shortcut at install and deletes it at uninstall, so the UAC prompt names
+  Windows PowerShell. The script makes the shortcut itself, from the program's path and the
+  description: it is handed no file from a folder the user's other programs can change. The
+  app's name is never part of a command line, and the shortcut's file name keeps the name's
+  letters, digits and spaces, `.`, `-` and `_`, with `_` for each other character ("Notepad++"
+  is "Notepad__" there).
 
 R15.6. **Command links** (R4.3.1.3) are `<app>.cmd` files: a first line `@rem made by AppKata`, then
 `@"<install folder>\<app>\current\<Program>.exe" %*`. The default command links folder is
@@ -138,7 +147,11 @@ folder Windows itself names, never in a folder the environment names. The script
    "Windows couldn't make the administrators' copy of the installer or start it; nothing was
    installed".
 3. Starts the copy through the shell (R15.2), an `.msi` with Windows' own `msiexec`, waits, and
-   hands back its exit code (R15.7.3). Then it removes the folder.
+   hands back its exit code (R15.7.3). An `.msi` writes its log in that folder, never at a path
+   the user's other programs can change. Afterwards the script leaves a copy of the log beside
+   the download, only as a new file: where something is at the log's name already, a link among
+   them, there is no copy, and the error of R15.7.3 comes without the installer's output. The
+   folders above the log's name are as the download's (step 1). Then it removes the folder.
 
 An installer that AppKata starts without administrator rights and that asks Windows for them
 itself (R15.2; "The installer decides" in R15.7.2) is started from the downloads folder: the UAC
@@ -239,7 +252,8 @@ AppKata looks for `gpg` on the PATH, then in Git for Windows' `usr\bin` (found f
 R15.16. **Files and processes.**
 
 - App folder and file names avoid the names Windows reserves (`CON`, `PRN`, `AUX`, `NUL`,
-  `COM1`–`COM9`, `LPT1`–`LPT9`, with any extension), and trailing dots and spaces, by adding `_`.
+  `CONIN$`, `CONOUT$`, `COM1`–`COM9`, `LPT1`–`LPT9`, and `COM` and `LPT` with `¹`, `²` or `³`;
+  each with any extension, and with spaces before it), and trailing dots and spaces, by adding `_`.
 - Names are compared without case, so two apps can't get the same folder.
 - Paths longer than 260 characters use the `\\?\` prefix, so deep archives and Trust clones work
   without Windows' long-path setting.

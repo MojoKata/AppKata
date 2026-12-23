@@ -5,3 +5,4 @@
 #270  medium  CR1.2-10 A failed or missing `flatpak` or package query makes Sync delete every tracked install of that kind and log each as removed outside AppKata.
 #622  medium  CR1.7-31 Minimum age is never applied to a Flatpak channel's update, though R16.5.7 says it counts from the commit's date.
 #738  small  CR1.6-31 After a Flatpak is updated outside AppKata, its record holds the shortened commit, so App Detail can never show "Same file" for it
+#782  small  CR1.6-39 With an app installed both per user and for all users, Sync compares an adopted system-wide Flatpak's record with the user's copy

@@ -8,14 +8,14 @@ then `docs/relay-u10/progress.md`, then your batch file. Nothing else from earli
 AppKata is the owner's own project, and CR1 is its own code review. The review's findings are GitHub
 issues, and the owner approved a schedule of work units, one pull request each
 (`docs/remediation/CR1-schedule.json`). This relay is the unit **U10, "Windows: the Everyone folder and its elevated step"**:
-15 findings, fixed in 4 batches by one agent at a time on the branch `cr1-u10-everyone-folder`. You fix your batch's findings in the owner's own code and prove
+16 findings (15, and one batch 1 found), fixed in 4 batches by one agent at a time on the branch `cr1-u10-everyone-folder`. You fix your batch's findings in the owner's own code and prove
 each fix. You push nothing and write nothing on GitHub.
 
 | Batch | Findings | What |
 |---|---|---|
 | 1 | #337, #365, #359, #370, #741 | the elevated step's command line and the all-users shortcut it copies: the High finding first, then the device names, the temporary folder, the swap window and the .msi log |
 | 2 | #338, #339, #373, #367 | checking and repairing the protected folders through a junction: the High finding, the repair that leaves what is inside, and the tests R15.4.3 lacks |
-| 3 | #343, #340, #768 | who owns the Everyone folder and what is above it: the second account, the folders above, and links above the download |
+| 3 | #343, #340, #768, #784 | who owns the Everyone folder and what is above it: the second account, the folders above, and links above the download |
 | 4 | #347, #320, #225 | the UAC prompt declined, two apps sharing a shortcut, and R4's word on a portable app for Everyone |
 
 **This unit is stacked on U06** (branch `cr1-u06-flatpak-channels`), whose own relay runs at the same time:
@@ -89,6 +89,9 @@ would land in another unit's branch.
     another file of `docs/relay-u10/`.
 - The repository is public: no private project, account or domain name in code, comments or commit
     messages.
+- **Your own scratch folder:** `/tmp/claude-1000/s/813355550206/scratchpad/u10-batch-N/` (N your batch),
+    and nothing else under the scratchpad: other units' agents work in it at the same time. Remove it
+    when you finish.
 - Scratch files stay out of the repository. Use `python3 -B` for anything that imports from
     `agents/skills`, so no cache folder is left there.
 

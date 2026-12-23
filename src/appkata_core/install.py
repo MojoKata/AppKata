@@ -1209,7 +1209,7 @@ def _activate_windows(rec: dict, app: dict, portable: "Portable", target: str) -
         rec["files"].insert(0, target)
     want = []
     if portable.app_menu:
-        lnk = os.path.join(windows.start_menu(portable.scope), windows.safe_name(app["name"]) + ".lnk")
+        lnk = os.path.join(windows.start_menu(portable.scope), windows.shortcut_name(app["name"], portable.scope) + ".lnk")
         elevated = portable.scope == "everyone"
         old = next((x for x in rec.get("shortcuts", []) if x["path"] == lnk), None)
         if not old or old.get("target") != run or not os.path.exists(lnk):
@@ -1258,7 +1258,14 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
     before = windows.uninstall_entries()
     try:
         if elevate:
-            code = windows.run_elevated(file, sha256, windows.msi_arguments(scope, msi_log) if kind == "msi" else args, msi=kind == "msi")
+            # an .msi's log is written where only administrators can, and handed back at msi_log where nothing is:
+            # so not an earlier run's (CR1, #741)
+            if msi_log and os.path.lexists(msi_log):
+                try:
+                    os.remove(msi_log)
+                except OSError as e:
+                    log.warning("couldn't remove an earlier msiexec log %s: %s", msi_log, e)
+            code = windows.run_elevated(file, sha256, windows.msi_arguments(scope) if kind == "msi" else args, msi=kind == "msi", log_file=msi_log)
         else:
             code = windows.shell_execute(prog, args, cwd=os.path.dirname(file))
     except (OSError, TimeoutError) as e:
@@ -1270,9 +1277,12 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
     if meaning == "busy":
         raise InstallError("another installation is running. Try again when it's finished")
     if meaning == "failed":
-        if msi_log and os.path.exists(msi_log):
-            with open(msi_log, encoding="utf-16", errors="replace") as f:
-                log.warning("msiexec log (end):\n%s", "".join(f.readlines()[-40:]))
+        try:                # a log that isn't there, or can't be read (a folder at its name), takes nothing from the error
+            if msi_log and os.path.isfile(msi_log):
+                with open(msi_log, encoding="utf-16", errors="replace") as f:
+                    log.warning("msiexec log (end):\n%s", "".join(f.readlines()[-40:]))
+        except OSError as e:
+            log.warning("couldn't read msiexec's log %s: %s", msi_log, e)
         raise InstallError(f"the installer exited with code {code}")
     entry = windows.changed_entry(before, windows.uninstall_entries(), [app["name"], app.get("repo", "").rsplit("/", 1)[-1]])
     entry = entry or prev.get("entry")
@@ -2560,6 +2570,21 @@ def channel_verdict(rec: dict) -> dict:
     return pkgbackend.signed_by(rec["package"], rec.get("manager"))
 
 
+def remote_refusal(remote: str) -> str:
+    """Why no Flatpak can be installed from this remote, or "" (R16.3.4): a remote other than
+    Flathub that the user's own installation doesn't have. AppKata adds no remote but Flathub
+    (R16.1.2), and installs a Flatpak for the user alone, which a remote set up for all users
+    only can't serve. The install raised NeedsFlathub for such a remote, so the user was asked
+    "Add Flathub?", and asked again after each Yes: adding Flathub doesn't add the remote, and
+    nothing ever named the one that was missing (CR1.3-38). The install dialog's card says the
+    same words and can't be chosen (channelui.Channels.cards)."""
+    if remote == flatpak.FLATHUB or flatpak.has_remote(remote):
+        return ""
+    if flatpak.has_remote(remote, system=True):
+        return f"The {remote} Flatpak remote is set up for all users only, not for you"
+    return f"The {remote} Flatpak remote isn't set up on this computer"
+
+
 def install_channel(db: DB, app: dict, option: dict, progress=None, cancel=None, phase=None, on_wait=None,
                     confirmed: bool = False, add_flathub: bool = False) -> dict:
     """Install from a Flatpak remote or the distribution's repositories (R16.3.4, R16.3.5).
@@ -2571,8 +2596,10 @@ def install_channel(db: DB, app: dict, option: dict, progress=None, cancel=None,
         phase("Installing")
     if option["channel"] == "flatpak":
         remote = option.get("remote") or flatpak.FLATHUB
-        if not flatpak.has_remote(remote):
-            if remote != flatpak.FLATHUB or not add_flathub:
+        if why := remote_refusal(remote):
+            raise InstallError(why)
+        if not flatpak.has_remote(remote):         # Flathub, the one remote AppKata adds (R16.1.2)
+            if not add_flathub:
                 raise NeedsFlathub()
             flatpak.add_flathub()
         meta = flatpak.metadata(option["value"], remote)

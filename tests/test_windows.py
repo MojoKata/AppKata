@@ -19,6 +19,30 @@ def test_safe_names():
     assert w.safe_name('a<b>:c"d|e?f*') == "a_b_c_d_e_f_"
 
 
+# How it slipped past (CR1, #365): the test above asks for the forms the rule was written from, a
+# reserved word alone or straight before a dot. Windows' own rule is wider: the part before the
+# first dot, less the spaces that end it, and the words include the console's two other names and
+# COM and LPT with a superscript digit. The class is a rule of Windows' restated from memory, so
+# this one is held to another statement of it, Python's own (ntpath.isreserved).
+def test_safe_names_follow_windows_own_rule_for_a_devices_name():
+    import ntpath
+    import reqdocs
+    said = reqdocs.item("R15.16")
+    for word in ("`CON`", "`PRN`", "`AUX`", "`NUL`", "`CONIN$`", "`CONOUT$`", "`COM1`–`COM9`", "`LPT1`–`LPT9`", "`¹`, `²` or `³`"):
+        assert word in said, word
+    for name, safe in [("con .txt", "_con .txt"), ("NUL  .tar.gz", "_NUL  .tar.gz"), ("aux ", "_aux_"), ("CONIN$", "_CONIN$"),
+                       ("conout$.log", "_conout$.log"), ("COM¹", "_COM¹"), ("lpt².txt", "_lpt².txt"), ("Com³ .x", "_Com³ .x"), ("prn . ", "_prn_")]:
+        assert w.safe_name(name) == safe and w.RESERVED.match(name) and not w.RESERVED.match(safe), name
+    for name in ("console", "con1", "com0", "com10", "lpt", "con-.txt", "a con.txt", "con x.txt", "CONIN", "CONIN$$", "COM⁴", "nul_.txt", ".con", "x.con"):
+        assert w.safe_name(name) == name and not w.RESERVED.match(name), name
+    words = ["con", "PRN", "Aux", "nul", "CONIN$", "conout$", "com", "LPT"] + [f"{port}{n}" for port in ("COM", "lpt") for n in "0123456789¹²³⁴"]
+    names = [word + end for word in words for end in ("", ".txt", " ", "  ", " .txt", "  .a.b", ".", " .", "x", "-", " x.txt", "$", "..lnk")]
+    assert len(names) == 468 and sum(w.safe_name(n) != n for n in names) > 200
+    for name in names:
+        assert (w.safe_name(name) == name) is (not ntpath.isreserved(name)), name      # only what Windows reserves is renamed
+        assert not ntpath.isreserved(w.safe_name(name)), name                          # and what it is renamed to is no device
+
+
 def test_installer_arguments_by_scope():
     prog, args, elev = w.installer_command("msi", "", r"C:\d\x.msi", "me", r"C:\d\msi.log")
     assert prog == "msiexec.exe" and "/qn" in args and "MSIINSTALLPERUSER=1" in args and '/l*v "C:\\d\\msi.log"' in args and not elev
@@ -274,6 +298,17 @@ def test_portable_zip_for_everyone(winenv, server, tmp_path):
     assert w.acl_problem(acl, me, False) == ""
     install.uninstall(winenv, APP["url"])
     assert not os.path.exists(lnk) and not os.path.exists(rec["target"])
+    # an app its project named as cmd.exe would read more than a name (CR1, #337): its shortcut is added and
+    # deleted all the same, under a name of shortcut_name()'s few characters, and no command of the name's ran
+    crafted = "x&mkdir %PUBLIC%_appkata_marker&%CMDCMDLINE%"
+    marker = os.environ.get("PUBLIC", "C:\\Users\\Public") + "_appkata_marker"
+    n = _tool_zip(root, "2.1")
+    a = Asset(n, f"{base}/{n}")
+    rec = install.install(winenv, {**APP, "name": crafted, "installVersion": "2.1"}, a, "zip", [a], portable=p)
+    lnk = os.path.join(w.start_menu("everyone"), "x_mkdir _PUBLIC__appkata_marker__CMDCMDLINE_.lnk")
+    assert rec["shortcuts"][0]["path"] == lnk and os.path.exists(lnk)
+    install.uninstall(winenv, APP["url"])
+    assert not os.path.exists(lnk) and not os.path.exists(rec["target"]) and not os.path.exists(marker)
 
 
 @on_windows
@@ -522,7 +557,7 @@ def _elevated_values(args: str) -> dict:
     return {**said, "msi": re.search(r"\$msi = \$(true|false)", script).group(1) == "true", "script": script}
 
 
-SYSTEM_FOLDER = w.system_folder
+SYSTEM_FOLDER, SHELL_EXECUTE, POWERSHELL = w.system_folder, w.shell_execute, w.powershell
 
 
 @pytest.fixture(autouse=True)
@@ -541,9 +576,10 @@ def installer_road(windows_road, monkeypatch):
     """The installers' road on any OS: no signature, no Uninstall entries, and Windows' own start of a
     program replaced by `started`, the calls, each answered with `road["code"]` or, for the script
     that runs with administrator rights, by what that script would find: the file's own SHA-256
-    compared with the one it was given, or that it couldn't open it."""
+    compared with the one it was given, or that it couldn't open it. An `.msi` it starts leaves
+    `road["log"]` as its log where the script was told to hand one back."""
     import hashlib
-    road = {"started": [], "code": 0, "swap": None}
+    road = {"started": [], "code": 0, "swap": None, "log": None}
 
     def shell_execute(program, args="", elevate=False, wait=True, cwd="", show=1, timeout=3600):
         road["started"].append({"program": program, "args": args, "elevate": elevate, "show": show})
@@ -554,9 +590,14 @@ def installer_road(windows_road, monkeypatch):
             road["swap"](v["src"])
         try:
             with open(v["src"], "rb") as f:
-                return road["code"] if hashlib.sha256(f.read()).hexdigest() == v["want"] else w.CHANGED
+                if hashlib.sha256(f.read()).hexdigest() != v["want"]:
+                    return w.CHANGED
         except OSError:
             return w.NOT_STARTED                                  # what it can't open as a file, it makes no copy of
+        if v["msi"] and v.get("logto") and road["log"] is not None and not os.path.lexists(v["logto"]):
+            with open(v["logto"], "w", encoding="utf-16") as f:  # msiexec's log (`log`), handed back only where nothing is at its name
+                f.write(road["log"])
+        return road["code"]
     monkeypatch.setattr(w, "shell_execute", shell_execute)
     monkeypatch.setattr(w, "authenticode", lambda path: ("NotSigned", ""))
     monkeypatch.setattr(w, "uninstall_entries", lambda: {})
@@ -568,7 +609,7 @@ ODD = "Demo's $(tool) `setup` ‘1.0’"            # a name PowerShell would re
 
 
 @pytest.mark.parametrize("kind, exe_kind, args", [
-    ("msi", "", '/qn /norestart /l*v "{log}" ALLUSERS=1'),
+    ("msi", "", "/qn /norestart ALLUSERS=1"),
     ("exe", "inno", "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS"),
     ("exe", "electron", "/S /allusers"),
 ])
@@ -590,7 +631,8 @@ def test_an_installer_for_everyone_is_started_by_the_script_that_copies_and_chec
     v = _elevated_values(started["args"])
     folder = os.path.join(install.downloads_dir(), rec["id"])
     assert v["src"] == os.path.join(folder, name) and v["name"] == name and v["want"] == hashlib.sha256(data).hexdigest()
-    assert v["argl"] == args.format(log=os.path.join(folder, "msi.log")) and v["msi"] is (kind == "msi")
+    assert v["argl"] == args and v["msi"] is (kind == "msi")
+    assert v["logto"] == (os.path.join(folder, "msi.log") if kind == "msi" else "")     # where its log is handed back (#741), no word to msiexec
     assert not any(odd in v["script"] for odd in ("Demo", "$(tool)", "‘", folder))         # its values are base64, not pasted text
     assert rec["sha256"] == {"1.0": v["want"]} and rec["installer"] == (exe_kind or "msi")
 
@@ -945,3 +987,316 @@ def test_on_windows_the_elevated_program_is_windows_own_whatever_the_environment
     got = w.system_powershell()
     assert os.path.normcase(got) == os.path.normcase(os.path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"))
     assert os.path.isfile(got) and os.path.getsize(got) > 2
+
+
+# ---------------------------------------------------------------- the all-users Start menu's shortcut (R15.4.2, R15.5; CR1, #337)
+# How it slipped past: every test of the Windows road on another system replaces make_shortcut whole
+# (windows_road), and the one test that makes an all-users shortcut for real runs only on Windows,
+# for an app named Tool. So nothing asked what Windows is handed, with administrator rights, for a
+# name the app's own project chose. The class is text of the project's choosing that reaches a
+# command line run with those rights: `everyone_road` keeps every program started on the road of a
+# portable app for everyone, and the tests hold each one started elevated, whatever it is for.
+def _said(args: str) -> dict:
+    """What a script Windows is asked to elevate holds: its values, read back from its own text,
+    and its text with those values taken out."""
+    import base64
+    import re
+    script = base64.b64decode(args.split("-EncodedCommand ")[1]).decode("utf-16-le")
+    said = {name: base64.b64decode(value).decode("utf-8") for name, value in re.findall(r"\$(\w+) = V '([A-Za-z0-9+/=]*)'", script)}
+    return {**said, "script": script, "text": re.sub(r"V '[A-Za-z0-9+/=]*'", "V ''", script)}
+
+
+@pytest.fixture
+def everyone_road(winenv, monkeypatch):
+    """The road of a portable app for everyone on any OS, with the shortcut functions the code's own.
+    Windows' part is a stand-in: `powershell` (the user's own, which makes the user's own .lnk) writes
+    a file where it is told to, the folders' permissions are taken as right, and what is started with
+    administrator rights is kept in `elevated` and answered with `code` after doing what its
+    script's values say: a shortcut made in the all-users Start menu, or deleted from it."""
+    from appkata_core import install
+    road = {"elevated": [], "started": [], "powershell": [], "code": 0}
+
+    def powershell(script, env=None, timeout=120):
+        road["powershell"].append({"script": script, "env": dict(env or {})})
+        if (env or {}).get("AK_LNK"):
+            with open(env["AK_LNK"], "w", encoding="utf-8") as f:
+                f.write(env["AK_T"])
+        return ""
+
+    def shell_execute(program, args="", elevate=False, wait=True, cwd="", show=1, timeout=3600):
+        step = {"program": program, "args": args, "elevate": elevate, "show": show}
+        road["started"].append(step)
+        if not elevate:
+            return 0
+        road["elevated"].append(step)
+        if road["code"] or "-EncodedCommand " not in args:
+            return road["code"]
+        v = _said(args)
+        if v.get("target"):
+            os.makedirs(os.path.dirname(v["dest"]), exist_ok=True)
+            with open(v["dest"], "w", encoding="utf-8") as f:
+                f.write(v["target"])
+        elif os.path.exists(v["dest"]):
+            os.remove(v["dest"])
+        return 0
+
+    def make_junction(target, link):
+        if os.path.islink(link):
+            os.remove(link)
+        os.symlink(target, link)
+
+    monkeypatch.setattr(w, "powershell", powershell)
+    monkeypatch.setattr(w, "shell_execute", shell_execute)
+    monkeypatch.setattr(w, "secure_folder", lambda path, root: None)
+    monkeypatch.setattr(w, "processes_in", lambda folder: [])
+    if os.name != "nt":
+        monkeypatch.setattr(install, "OS", "windows")
+        monkeypatch.setattr(w, "make_junction", make_junction)
+    return road
+
+
+def _held(step: dict) -> dict:
+    """A program started with administrator rights for the all-users Start menu is Windows' own
+    PowerShell by its full path, and its command line is the same few words and one base64 text
+    whatever the app is named: no cmd.exe, and no character of a name. Returns what its script holds."""
+    import ntpath
+    import re
+    assert step["elevate"] and step["show"] == 0
+    assert step["program"] == w.system_powershell() and ntpath.isabs(step["program"])
+    assert ntpath.basename(step["program"]).lower() == "powershell.exe" and "cmd" not in step["program"].lower()
+    assert re.fullmatch(r"-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand [A-Za-z0-9+/=]+", step["args"])
+    v = _said(step["args"])
+    assert v["text"] == w.all_users_script("")                      # the script's text is one text: only its base64 values differ
+    assert "cmd" not in v["text"].lower() and "%" not in v["text"] and "$env:" not in v["text"]
+    assert not re.search(r"\b[A-Z][a-z]+-[A-Z][A-Za-z]+\b", v["text"])            # no cmdlet: .NET alone, as R15.7.5's script
+    return v
+
+
+CRAFTED = ["Tool&calc&%CMDCMDLINE%", "a^b(c)!d"]              # #337's: cmd.exe expands %...% before it reads a quote
+
+
+@pytest.mark.parametrize("name, shortcut", list(zip(CRAFTED, ["Tool_calc__CMDCMDLINE_", "a_b_c__d"])))
+def test_an_apps_name_is_no_part_of_a_command_line_run_with_administrator_rights(everyone_road, env, server, tmp_path, name, shortcut):
+    """A portable app for everyone, with a Start-menu entry, named by its project as cmd.exe would
+    read more than a name: the all-users shortcut is added at install and deleted at uninstall by
+    a script whose text holds no name, under a name of shortcut_name()'s few characters."""
+    import re
+    from appkata_core import install
+    root, base = server
+    a = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    p = install.Portable(folder_everyone=str(tmp_path / "Programs"), scope="everyone", app_menu=True, command_dir="")
+    rec = install.install(env, {**APP, "name": name, "installVersion": "1.0"}, a, "zip", [a], portable=p)
+    lnk = os.path.join(w.start_menu("everyone"), shortcut + ".lnk")
+    assert rec["shortcuts"] == [{"path": lnk, "elevated": True, "target": rec["exec"]}]
+    with open(lnk, encoding="utf-8") as f:
+        assert f.read() == rec["exec"]
+    assert re.fullmatch(r"[A-Za-z0-9 ._-]+\.lnk", os.path.basename(lnk)) and w.shortcut_name(name, "everyone") == shortcut
+    install.uninstall(env, APP["url"])
+    assert not os.path.exists(lnk) and not os.path.lexists(rec["target"])
+    added, removed = everyone_road["elevated"]                 # all that was started with administrator rights
+    assert _held(added)["dest"] == lnk == _held(removed)["dest"]
+    assert everyone_road["started"] == everyone_road["elevated"]
+
+
+@pytest.mark.parametrize("name", CRAFTED + ["x' & calc & '", "a\u202eexe.txt", "50%"])
+def test_the_elevated_step_takes_a_path_of_any_name_as_a_value_and_adds_only_a_name_of_the_few_characters(everyone_road, tmp_path, name):
+    """The two functions themselves. A shortcut to delete is whatever path the record names, so the
+    path is a value of the script's like any other. A shortcut to add under a name that isn't
+    shortcut_name()'s for everyone is refused before anything is made or Windows is asked."""
+    menu = tmp_path / "menu"
+    menu.mkdir()
+    lnk = str(menu / (name + ".lnk"))
+    with open(lnk, "w") as f:
+        f.write("a shortcut")
+    w.remove_shortcut(lnk, elevate=True)
+    (removed,) = everyone_road["elevated"]
+    assert _held(removed)["dest"] == lnk and not os.path.exists(lnk)
+    w.remove_shortcut(lnk, elevate=True)                         # none there: Windows isn't asked
+    assert len(everyone_road["elevated"]) == 1
+    with pytest.raises(ValueError, match="not a name for a shortcut in the all-users Start menu"):
+        w.make_shortcut(lnk, str(tmp_path / "tool.exe"), elevate=True)
+    with pytest.raises(ValueError):
+        w.make_shortcut(str(menu / name), str(tmp_path / "tool.exe"), elevate=True)        # no .lnk at all
+    assert len(everyone_road["elevated"]) == 1 and not everyone_road["powershell"] and os.listdir(menu) == []
+
+
+def test_the_all_users_shortcut_is_named_by_the_apps_letters_digits_and_a_few_more():
+    """R15.5's rule for the all-users Start menu, and that the user's own menu keeps the name."""
+    import re
+    import reqdocs
+    said = re.sub(r"\s+", " ", reqdocs.item("R15.5"))
+    assert "keeps the name's letters, digits and spaces, `.`, `-` and `_`, with `_` for each other character (\"Notepad++\" is \"Notepad__\" there)" in said
+    for name, everyone in [("Notepad++", "Notepad__"), ("Demo Tool 2.0_x-y", "Demo Tool 2.0_x-y"), ("C# (beta) & co!", "C_ _beta_ _ co_"),
+                           ("日本語アプリ", "日本語アプリ"), ("Приложение 2", "Приложение 2"), ("हिन्दी", "हिन्दी"), ("Cafe\u0301", "Cafe\u0301"),
+                           ("a\u202eexe.txt", "a_exe.txt"), ("a\u00a0b\tc", "a_b_c"), ('a<b>:c"d|e?f*', "a_b__c_d_e_f_"), ("50%", "50_"),
+                           ("con", "_con"), ("NUL.txt", "_NUL.txt"), ("app.", "app_"), ("app ", "app_"), ("", "_"), ("..", "_"), ("/\\", "__")]:
+        assert w.shortcut_name(name, "everyone") == everyone, name
+        assert w.shortcut_name(everyone, "everyone") == everyone             # and a name it gives is one it keeps
+        assert w.shortcut_name(name, "me") == w.shortcut_name(name) == w.safe_name(name)
+
+
+# How it slipped past (CR1, #359): nothing made an all-users shortcut off Windows (above), and on
+# Windows the test looks at the Start menu, never at the folder the shortcut was built in. The
+# class is what a step leaves behind when it ends, however it ends: asked here of every ending.
+# (Since #370 the shortcut is made by the step with administrator rights, and no folder is made.)
+@pytest.mark.parametrize("ending", ["done", "failed", "declined"])
+def test_an_all_users_shortcut_leaves_nothing_in_the_temporary_folder(everyone_road, tmp_path, monkeypatch, ending):
+    import tempfile
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    lnk, target = os.path.join(w.start_menu("everyone"), "Tool.lnk"), str(tmp_path / "Programs" / "tool" / "current" / "tool.exe")
+    everyone_road["code"] = {"failed": 1, "declined": 1223}.get(ending, 0)
+    if ending == "done":
+        w.make_shortcut(lnk, target, elevate=True, description="A tool")
+        with open(lnk, encoding="utf-8") as f:
+            assert f.read() == target
+    else:
+        with pytest.raises(OSError) as e:
+            w.make_shortcut(lnk, target, elevate=True, description="A tool")
+        assert not os.path.exists(lnk) and (ending != "declined" or e.value.errno == 1223)
+    assert os.listdir(temp) == []
+
+
+# How it slipped past (CR1, #370): as #337's, nothing asked what the step with administrator rights
+# is handed. It was a .lnk in the user's temp folder, which any program of the user's can replace
+# while the UAC prompt waits, and the step copied whatever was there to every account's Start menu.
+# The class is a file the user's programs can change that a step with administrator rights takes on
+# trust (R15.7.5's, for an installer): here the step is handed no file at all.
+def test_the_all_users_shortcut_is_made_by_the_step_with_administrator_rights_from_values_and_no_file(everyone_road, tmp_path, monkeypatch):
+    """On any system: what make_shortcut hands the step, and what the script's text does with it.
+    On Windows itself (the test VM's session has administrator rights, so UAC doesn't ask) the
+    script is run, and the shortcut it made is read back."""
+    import json
+    import re
+    import tempfile
+    import reqdocs
+    assert ("The script makes the shortcut itself, from the program's path and the description: it is handed no file from a folder the user's "
+            "other programs can change.") in re.sub(r"\s+", " ", reqdocs.item("R15.5"))
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    program = os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32", "PING.EXE") if os.name == "nt" else str(tmp_path / "tool.exe")
+    lnk, about = os.path.join(w.start_menu("everyone"), "Demo Tool.lnk"), "It's a “tool” & more: 100% $(x) `y` " + "z" * 300
+    seen = []
+
+    def shell_execute(program, args="", **how):
+        seen.append(sorted(os.listdir(temp)))                    # what is in the temp folder as Windows is asked
+        return stand_in(program, args, **how)
+    stand_in = w.shell_execute
+    monkeypatch.setattr(w, "shell_execute", shell_execute)
+    w.make_shortcut(lnk, program, elevate=True, description=about)
+    (made,) = everyone_road["elevated"]
+    v = _held(made)
+    assert {k: v[k] for k in v if k not in ("script", "text")} == {"dest": lnk, "target": program, "desc": about[:250]}
+    assert seen == [[]] and os.listdir(temp) == [] and not everyone_road["powershell"]      # no file made for it, by anything of the user's
+    script = v["script"]
+    assert "::Copy(" not in script and "::Move(" not in script and "$src" not in script
+    steps = [script.index(step) for step in ("[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))",
+                                             "if ([IO.File]::Exists($dest)) { [IO.File]::Delete($dest) }",
+                                             "[Activator]::CreateInstance([Type]::GetTypeFromProgID('WScript.Shell', $true))",
+                                             "$s = $shell.CreateShortcut($dest)", "$s.TargetPath = $target",
+                                             "$s.WorkingDirectory = [IO.Path]::GetDirectoryName($target)", "$s.IconLocation = $target + ',0'",
+                                             "$s.Description = $desc", "$s.Save()", "$code = 0")]
+    assert steps == sorted(steps)
+    # to delete, it is told the shortcut's path and nothing else
+    w.remove_shortcut(lnk, elevate=True)
+    v = _held(everyone_road["elevated"][1])
+    assert {k: v[k] for k in v if k not in ("script", "text")} == {"dest": lnk, "target": "", "desc": ""} and not os.path.exists(lnk)
+    if os.name != "nt":
+        return
+    monkeypatch.setattr(w, "shell_execute", SHELL_EXECUTE)       # Windows itself, from here
+    monkeypatch.setattr(w, "powershell", POWERSHELL)
+    menu = tmp_path / "all users" / "Programs"
+    lnk = str(menu / "Demo Tool.lnk")
+    read = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:AK_LNK); @{t=$s.TargetPath; w=$s.WorkingDirectory; d=$s.Description;"
+            " a=$s.Arguments; i=$s.IconLocation} | ConvertTo-Json -Compress")
+    for description in ("It's a tool & more: 100% $(x) `y` " + "z" * 300, ""):      # the second time over the first one's shortcut
+        w.make_shortcut(lnk, program, elevate=True, description=description)
+        d = json.loads(w.powershell(read, {"AK_LNK": lnk}))
+        assert d["t"].lower() == program.lower() and d["w"].lower() == os.path.dirname(program).lower() and d["a"] == ""
+        assert d["d"] == description[:250] and d["i"].lower() == (program + ",0").lower()
+    w.remove_shortcut(lnk, elevate=True)
+    assert os.listdir(menu) == []
+
+
+# How it slipped past (CR1, #741; found by reading, beside #327): the tests of the script that runs
+# with administrator rights ask which file it starts and never what that file is told to write.
+# msiexec was told, with those rights, to write its log in the downloads folder, at a path any
+# program of the user's can put something at first. The class is a path of the user's that a
+# program with administrator rights writes at: the arguments handed over name none, the log is
+# written in the administrators' folder, and its copy is made only where nothing is.
+@pytest.mark.parametrize("there", ["nothing", "an earlier run's log", "a folder"])
+def test_an_msi_for_everyone_logs_in_the_administrators_folder_and_its_log_is_handed_back(installer_road, env, server, tmp_path, monkeypatch, caplog,
+                                                                                         there):
+    import logging
+    import re
+    import reqdocs
+    from appkata_core import install
+    caplog.set_level(logging.WARNING, logger="appkata.install")
+    root, base = server
+    (root / "setup.msi").write_bytes(b"MZ, an installer as its release published it")
+    a = Asset("setup.msi", f"{base}/setup.msi", 44)
+    folder = os.path.join(install.downloads_dir(), "demo-tool")
+    log = os.path.join(folder, "msi.log")
+    os.makedirs(folder)
+    if there == "an earlier run's log":
+        with open(log, "w", encoding="utf-16") as f:
+            f.write("MSI (c): an earlier run\n")
+    elif there == "a folder":
+        os.mkdir(log)
+    installer_road.update(code=1603, log="MSI (c): this run\n" * 50 + "MainEngineThread is returning 1603\n")
+    with pytest.raises(install.InstallError, match="^the installer exited with code 1603$"):
+        install.install(env, {**APP, "installVersion": "1.0"}, a, "msi", [a],
+                        portable=install.Portable(folder_everyone=str(tmp_path / "Programs"), scope="everyone"))
+    (started,) = installer_road["started"]
+    v = _elevated_values(started["args"])
+    assert v["src"] == os.path.join(folder, "setup.msi") and v["argl"] == "/qn /norestart ALLUSERS=1" and v["logto"] == log
+    if there == "a folder":                                     # nothing is replaced: the install says what it has to, without the log
+        assert "msiexec log (end)" not in caplog.text and f"couldn't remove an earlier msiexec log {log}: " in caplog.text and os.path.isdir(log)
+    else:
+        assert "msiexec log (end):\n" in caplog.text and "MainEngineThread is returning 1603" in caplog.text
+        assert caplog.text.count("this run") == 39 and "an earlier run" not in caplog.text
+
+    # the script: msiexec's log is in the folder only administrators can change, and after the installer is
+    # done its copy is made by one open that makes a new file (1: CREATE_NEW) and follows no link (0x00200000)
+    script = w.elevated_script("C:\\d\\setup.msi", "ab" * 32, 44, "/qn /norestart ALLUSERS=1", True, log)
+    steps = [script.index(step) for step in ("::CreateDirectory($dir, $only)", "if ($msi -and $logto) {", "$mlog = [IO.Path]::Combine($dir, 'msi.log')",
+                                             "$argl = '/l*v \"' + $mlog + '\" ' + $argl", "$start.Arguments = '/i \"' + $copy + '\" ' + $argl",
+                                             "[Diagnostics.Process]::Start($start)", "$code = $p.ExitCode", "if ($mlog) {", "[IO.File]::OpenRead($mlog)",
+                                             "$k::CreateFileW($logto, 0x40000000, 0, [IntPtr]::Zero, 1, 0x00200000, [IntPtr]::Zero)",
+                                             "if (-not $to.IsInvalid) {", "$in.CopyTo($out)", "[IO.Directory]::Delete($dir, $true)")]
+    assert steps == sorted(steps)
+    said = re.sub(r"\s+", " ", reqdocs.item("R15.7.5"))
+    assert ("An `.msi` writes its log in that folder, never at a path the user's other programs can change. Afterwards the script leaves a copy "
+            "of the log beside the download, only as a new file: where something is at the log's name already, a link among them, there is no copy") in said
+    assert script.count("$logto") == 3 and script.count("$src") == 2 and "msi.log" not in script.replace("$dir, 'msi.log'", "")
+    assert _elevated_values("-EncodedCommand " + _encoded(script))["logto"] == log
+    assert _elevated_values("-EncodedCommand " + _encoded(w.elevated_script("C:\\d\\setup.exe", "ab" * 32, 44, "/S", False)))["logto"] == ""
+    if os.name != "nt":
+        return
+    # Windows itself (the test VM's session has administrator rights): msiexec, for a file that is no package
+    import hashlib
+    monkeypatch.setattr(w, "shell_execute", SHELL_EXECUTE)
+    setup, mine, theirs = tmp_path / "no package.msi", tmp_path / "mine" / "msi.log", tmp_path / "theirs.txt"
+    setup.write_bytes(b"not a package")
+    mine.parent.mkdir()
+    sha = hashlib.sha256(setup.read_bytes()).hexdigest()
+
+    def run():
+        return w.run_elevated(str(setup), sha, w.msi_arguments("everyone"), msi=True, log_file=str(mine))
+    code = run()
+    assert w.exit_meaning(code) == "failed" and code not in (w.CHANGED, w.NOT_STARTED, 1)
+    assert "Verbose logging started" in mine.read_text(encoding="utf-16", errors="replace")
+    theirs.write_text("theirs")                                 # a link at the log's name isn't followed, a file there isn't replaced
+    os.remove(mine)
+    os.symlink(theirs, mine)
+    assert run() == code and theirs.read_text() == "theirs" and os.path.islink(mine)
+    os.remove(mine)
+    mine.write_text("mine")
+    assert run() == code and mine.read_text() == "mine"
+
+
+def _encoded(script: str) -> str:
+    import base64
+    return base64.b64encode(script.encode("utf-16-le")).decode("ascii")

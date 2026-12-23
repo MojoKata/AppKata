@@ -5,3 +5,4 @@
 #343  medium  CR1.4-10 A second account can never install for Everyone, because the C:\Programs folder is owned by the first account and refused.
 #340  medium  CR1.4-7 The folders above the Everyone folder and an app's folder are never checked, so a custom Everyone folder can be unprotected.
 #768  medium  CR1.4-54 The administrators' side of an install for everyone follows links in the folders above the download
+#784  medium  CR1.4-55 The elevated step makes and deletes the all-users shortcut at a path taken from the install record and AppKata's environment, so an edited record deletes any file as administrator

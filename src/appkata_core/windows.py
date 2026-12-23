@@ -10,7 +10,6 @@ import logging
 import os
 import re
 import subprocess
-import tempfile
 import time
 
 log = logging.getLogger("appkata.windows")
@@ -57,7 +56,10 @@ def start_menu(scope: str) -> str:
 
 
 # ---------------------------------------------------------------- names and paths (R15.16)
-RESERVED = re.compile(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$", re.I)
+# A device's name, as Windows reads one in a file's name: the part before the first dot, less the
+# spaces that end it ("con .txt" is the console as "con.txt" is), and the words are these, COM and
+# LPT with a superscript digit among them (CR1, #365).
+RESERVED = re.compile(r"^(con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³]) *(\..*)?$", re.I | re.S)
 
 
 def safe_name(name: str) -> str:
@@ -68,6 +70,20 @@ def safe_name(name: str) -> str:
     if name[-1] in ". ":
         name = name.rstrip(". ") + "_"
     return name
+
+
+def shortcut_name(name: str, scope: str = "me") -> str:
+    """The file name of an app's Start-menu shortcut, without its `.lnk` (R15.5): the app's name as
+    Windows accepts it (safe_name). In the all-users Start menu ("everyone") it is the name's
+    letters, digits and spaces, `.`, `-` and `_` alone, with `_` for each other character: that
+    name is handed to a step that runs with administrator rights (all_users_script), and the app's
+    own project chooses the app's name. Letters and digits are any script's (日本語アプリ stays as it
+    is), with the marks that belong to them; a character that only directs how text is laid out is
+    none of them."""
+    if scope == "everyone":
+        import unicodedata
+        name = "".join(c if c in " .-_" or unicodedata.category(c)[0] in "LMN" else "_" for c in name or "")
+    return safe_name(name)
 
 
 def long_path(path: str) -> str:
@@ -314,11 +330,18 @@ def shell_execute(program: str, args: str = "", elevate: bool = False, wait: boo
 # disk (no pipe, no device), only of the length AppKata checked, and copying no more than that
 # length and one byte, by which a longer file would fail the comparison. `[IO.File]::Copy` followed
 # a link and copied whatever it reached, however long.
+#
+# What the installer is told to write is held to the same: msiexec's log goes in the administrators'
+# folder, and never at a path of the user's, where msiexec would open, with administrator rights,
+# whatever a program of the user's had put there first (CR1, #741). When the installer is done the
+# script hands a copy back, beside the download, by one open that only ever makes a new file and
+# follows no link at that name; where something is at the name already there is no copy.
 CHANGED = 0x4B410001            # its exit code when the copy isn't the file AppKata checked
 NOT_STARTED = 0x4B410002        # ...and when it couldn't make the copy or start it
 _ELEVATED = r"""$ErrorActionPreference = 'Stop'
 function V([string]$b) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) }
 $src = V '@SRC@'; $want = V '@SHA@'; $name = V '@NAME@'; $argl = V '@ARGS@'; $msi = @MSI@; $len = [long]@LEN@
+$logto = V '@LOG@'
 $code = @NOT_STARTED@
 try {
     $k = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly([Reflection.AssemblyName]::new('AppKataOpen'), [Reflection.Emit.AssemblyBuilderAccess]::Run).DefineDynamicModule('AppKataOpen').DefineType('AppKataOpen', [Reflection.TypeAttributes]'Public, Class')
@@ -363,6 +386,11 @@ try {
         if ($got -ne $want) { $code = @CHANGED@ }
         else {
             $start = [Diagnostics.ProcessStartInfo]::new()
+            $mlog = ''
+            if ($msi -and $logto) {
+                $mlog = [IO.Path]::Combine($dir, 'msi.log')
+                $argl = '/l*v "' + $mlog + '" ' + $argl
+            }
             if ($msi) {
                 $start.FileName = [IO.Path]::Combine([Environment]::SystemDirectory, 'msiexec.exe')
                 $start.Arguments = '/i "' + $copy + '" ' + $argl
@@ -374,6 +402,18 @@ try {
             $p = [Diagnostics.Process]::Start($start)
             $p.WaitForExit()
             $code = $p.ExitCode
+            if ($mlog) {
+                try {
+                    $in = [IO.File]::OpenRead($mlog)
+                    try {
+                        $to = $k::CreateFileW($logto, 0x40000000, 0, [IntPtr]::Zero, 1, 0x00200000, [IntPtr]::Zero)
+                        if (-not $to.IsInvalid) {
+                            $out = [IO.FileStream]::new($to, [IO.FileAccess]::Write)
+                            try { $in.CopyTo($out) } finally { $out.Dispose() }
+                        }
+                    } finally { $in.Dispose() }
+                } catch { }
+            }
         }
     } finally {
         try { [IO.Directory]::Delete($dir, $true) } catch { }
@@ -392,11 +432,12 @@ def _b64(text: str) -> str:
     return base64.b64encode(text.encode("utf-8")).decode("ascii")
 
 
-def elevated_script(file: str, sha256: str, length: int, args: str, msi: bool) -> str:
+def elevated_script(file: str, sha256: str, length: int, args: str, msi: bool, log_file: str = "") -> str:
     """The script run_elevated() runs with administrator rights, for this file: its SHA-256 and
-    its length are the ones AppKata checked."""
+    its length are the ones AppKata checked. `log_file` is where an `.msi`'s log is handed back."""
     values = {"SRC": _b64(os.path.abspath(file)), "SHA": _b64(sha256.lower()), "LEN": str(int(length)), "NAME": _b64(os.path.basename(file)),
-              "ARGS": _b64(args), "MSI": "$true" if msi else "$false", "CHANGED": str(CHANGED), "NOT_STARTED": str(NOT_STARTED)}
+              "ARGS": _b64(args), "MSI": "$true" if msi else "$false", "LOG": _b64(os.path.abspath(log_file) if log_file else ""),
+              "CHANGED": str(CHANGED), "NOT_STARTED": str(NOT_STARTED)}
     return re.sub(r"@([A-Z_]+)@", lambda m: values[m.group(1)], _ELEVATED)
 
 
@@ -442,12 +483,16 @@ def system_folder() -> str:
     return buf.value
 
 
-def run_elevated(file: str, sha256: str, args: str = "", msi: bool = False, timeout: float = 3600) -> int:
+def run_elevated(file: str, sha256: str, args: str = "", msi: bool = False, timeout: float = 3600, log_file: str = "") -> int:
     """Run a downloaded installer with administrator rights (R15.7.5): Windows asks (UAC) for a
     script that copies the file to a folder only administrators can change, checks that the copy
     is the file AppKata checked (`sha256`), and runs the copy, an `.msi` through msiexec. Returns
     the installer's exit code, 1223 when the prompt was declined, CHANGED when the file is no
     longer the one that was checked, NOT_STARTED when the copy couldn't be made or started.
+
+    `args` names no file for the installer to write. An `.msi`'s log is asked for with `log_file`:
+    msiexec writes it in the administrators' folder, and the script leaves a copy at `log_file`
+    when nothing is at that name (the caller removes what an earlier run left).
 
     The script is given the length of the checked bytes too, and copies no more: the file is read
     here once more for it, and one that already isn't the checked file is refused before Windows asks."""
@@ -457,7 +502,7 @@ def run_elevated(file: str, sha256: str, args: str = "", msi: bool = False, time
         return NOT_STARTED
     if length is None:
         return CHANGED
-    return run_script_elevated(elevated_script(file, sha256, length, args, msi), timeout)
+    return run_script_elevated(elevated_script(file, sha256, length, args, msi, log_file), timeout)
 
 
 def run_hidden(cmd: list[str], **kw) -> subprocess.CompletedProcess:
@@ -541,29 +586,81 @@ def remove_link(path: str) -> None:
         os.remove(path)
 
 
+# The all-users Start menu is Administrators' to change, so its shortcut is made there and taken
+# away with administrator rights (R15.4.2): by a script, run as R15.7.5's is (run_script_elevated:
+# Windows' own PowerShell by its full path), that calls .NET alone and gets its values as base64.
+# It was a cmd.exe command line with the shortcut's path pasted in, and that path ends in the app's
+# name, which the app's own project chooses: cmd.exe expands `%...%` before it reads a quote, so a
+# name such as `Tool&calc&%CMDCMDLINE%` ran a command of its own with administrator rights (CR1,
+# #337). No command line is made from a name now, and the name that reaches the step is held to
+# shortcut_name()'s few characters besides.
+#
+# The script makes the shortcut itself, from what it is told: where it goes, the program and the
+# description. The shortcut was made in the user's temp folder and copied from there, so any
+# program of the user's could put another in its place while the UAC prompt waited, and that one
+# went to every account's Start menu (CR1, #370). No file of the user's is handed over now. The
+# shortcut object is Windows' own (WScript.Shell, by the type Windows has registered: a process
+# with administrator rights is given the computer's registrations and never the user's). One
+# already at the path is deleted first: the object would load it, and keep what isn't set here.
+_ALL_USERS = r"""$ErrorActionPreference = 'Stop'
+function V([string]$b) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) }
+$dest = V '@DEST@'; $target = V '@TARGET@'; $desc = V '@DESC@'
+$code = 1
+try {
+    if ($target) {
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
+        if ([IO.File]::Exists($dest)) { [IO.File]::Delete($dest) }
+        $shell = [Activator]::CreateInstance([Type]::GetTypeFromProgID('WScript.Shell', $true))
+        $s = $shell.CreateShortcut($dest)
+        $s.TargetPath = $target
+        $s.WorkingDirectory = [IO.Path]::GetDirectoryName($target)
+        $s.IconLocation = $target + ',0'
+        $s.Description = $desc
+        $s.Save()
+    } elseif ([IO.File]::Exists($dest)) {
+        [IO.File]::SetAttributes($dest, [IO.FileAttributes]::Normal)
+        [IO.File]::Delete($dest)
+    }
+    $code = 0
+} catch { }
+exit $code
+"""
+
+
+def all_users_script(dest: str, target: str = "", description: str = "") -> str:
+    """The script that runs with administrator rights for the all-users Start menu: it makes the
+    shortcut `dest` to the program `target`, or with no `target` deletes the shortcut `dest`.
+    Exits with 0 when done."""
+    values = {"DEST": _b64(dest), "TARGET": _b64(target), "DESC": _b64(description)}
+    return re.sub(r"@([A-Z_]+)@", lambda m: values[m.group(1)], _ALL_USERS)
+
+
 def make_shortcut(lnk: str, target: str, elevate: bool = False, description: str = "") -> None:
-    """A Start-menu .lnk with the program's own icon and folder (R15.5). For the
-    all-users Start menu, it's made in a temporary folder and copied there with administrator rights."""
-    dest = lnk
+    """A Start-menu .lnk with the program's own icon and folder (R15.5). For the all-users Start
+    menu it's made by the script that runs with administrator rights (all_users_script), and no
+    file is made for it here. `lnk`'s name is then one shortcut_name() gives for everyone: a
+    ValueError for any other, before Windows is asked."""
     if elevate:
-        lnk = os.path.join(tempfile.mkdtemp(prefix="appkata-lnk-"), os.path.basename(dest))
-    else:
-        os.makedirs(os.path.dirname(lnk), exist_ok=True)
+        stem, ext = os.path.splitext(os.path.basename(lnk))
+        if ext != ".lnk" or shortcut_name(stem, "everyone") != stem:
+            raise ValueError(f"not a name for a shortcut in the all-users Start menu: {os.path.basename(lnk)!r}")
+        code = run_script_elevated(all_users_script(lnk, target, description[:250]))
+        if code:
+            raise OSError(code, "couldn't add the shortcut to the all-users Start menu" if code != 1223 else "cancelled")
+        return
+    os.makedirs(os.path.dirname(lnk), exist_ok=True)
     powershell("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:AK_LNK); $s.TargetPath=$env:AK_T;"
                "$s.WorkingDirectory=$env:AK_W; $s.IconLocation=$env:AK_T + ',0'; $s.Description=$env:AK_D; $s.Save()",
                {"AK_LNK": lnk, "AK_T": target, "AK_W": os.path.dirname(target), "AK_D": description[:250]})
-    if elevate:
-        folder = os.path.dirname(dest)
-        code = shell_execute("cmd.exe", f'/c (if not exist "{folder}" mkdir "{folder}") & copy /y "{lnk}" "{dest}"', elevate=True, show=0)
-        if code:
-            raise OSError(code, "couldn't add the shortcut to the all-users Start menu" if code != 1223 else "cancelled")
 
 
 def remove_shortcut(lnk: str, elevate: bool = False) -> None:
+    """Remove a Start-menu shortcut; one in the all-users Start menu by the script that runs with
+    administrator rights, which is handed its path as a value (all_users_script)."""
     if not os.path.exists(lnk):
         return
     if elevate:
-        shell_execute("cmd.exe", f'/c del /f /q "{lnk}"', elevate=True, show=0)
+        run_script_elevated(all_users_script(lnk))
     else:
         os.remove(lnk)
 
