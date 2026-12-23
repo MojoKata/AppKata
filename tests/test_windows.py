@@ -284,7 +284,8 @@ def test_portable_zip_for_me(winenv, server, tmp_path):
         proc.kill(); proc.wait(); time.sleep(0.5)
         rec = install.install(winenv, {**app, "installVersion": "1.1"}, a2, "zip", [a2], portable=p)
         assert os.path.realpath(cur).endswith("1.1") and os.path.isdir(os.path.join(rec["target"], "1.0"))   # kept
-        assert os.path.exists(lnk)      # the shortcut points through `current`: unchanged
+        assert os.path.exists(lnk)      # the user's own shortcut: written again, to the program's new path through `current`
+        assert os.path.samefile(w.shortcut_targets(lnk)[os.path.normcase(lnk)], rec["exec"]) and not os.path.lexists(os.path.join(rec["target"], "run"))
 
         install.uninstall(winenv, APP["url"])
         assert not os.path.exists(rec["target"]) and not os.path.exists(lnk) and not os.path.exists(shim)
@@ -338,6 +339,25 @@ def test_portable_zip_for_everyone(winenv, server, tmp_path, monkeypatch):
         assert acl["protected"] is True and _grants(acl) == _granted(is_root, me), folder
     lnk = os.path.join(w.start_menu("everyone"), "Tool.lnk")
     assert os.path.exists(lnk) and rec["shortcuts"][0]["elevated"]
+    # An update leaves the all-users shortcut as it is, and asks Windows for nothing (CR1, #799). This archive's folder is
+    # named after its version, so the program's path through `current` is another now: the shortcut starts it through
+    # `run`, a junction to the folder the program is in, which leads to the new version's.
+    start = os.path.join(rec["target"], "run", "tool.exe")
+    assert rec["shortcuts"][0]["target"] == start and w.is_junction(os.path.dirname(start)) and os.path.dirname(start) in rec["links"]
+    assert os.path.samefile(start, os.path.join(rec["target"], "2.0", "tool-2.0", "tool.exe"))
+    assert os.path.samefile(w.shortcut_targets(lnk)[os.path.normcase(lnk)], start)
+    with open(lnk, "rb") as f:
+        made = f.read(), os.stat(lnk).st_mtime_ns
+    elevated, shell_execute = [], w.shell_execute
+    monkeypatch.setattr(w, "shell_execute", lambda *a, **how: (elevated.append(a) if how.get("elevate") else None, shell_execute(*a, **how))[1])
+    n = _tool_zip(root, "2.0.0.1")
+    a = Asset(n, f"{base}/{n}")
+    rec = install.install(winenv, {**APP, "name": "Tool", "installVersion": "2.0.0.1"}, a, "zip", [a], portable=p)
+    monkeypatch.setattr(w, "shell_execute", shell_execute)
+    with open(lnk, "rb") as f:
+        assert elevated == [] and (f.read(), os.stat(lnk).st_mtime_ns) == made and rec["shortcuts"][0]["target"] == start
+    assert os.path.samefile(start, os.path.join(rec["target"], "2.0.0.1", "tool-2.0.0.1", "tool.exe")) and w.shortcut_is_for(lnk, rec["target"])
+    assert w.run_hidden([start, "-n", "1", "127.0.0.1"]).returncode == 0           # and the program starts by the shortcut's path
     # someone loosens the app folder (CR1, #339): its update is refused with nothing placed, and the folder is left as
     # loose as it was, never set right: what another account put in it meanwhile would stay. Uninstalling removes it.
     w.run_hidden(["icacls", rec["target"], "/grant", f"*{w.AUTH_USERS}:(OI)(CI)M"])
@@ -349,7 +369,7 @@ def test_portable_zip_for_everyone(winenv, server, tmp_path, monkeypatch):
         install.install(winenv, {**APP, "name": "Tool", "installVersion": "2.0.1"}, a, "zip", [a], portable=p)
     assert str(refused.value) == f"{rec['target']} isn't safe for apps for everyone: another account ({w.AUTH_USERS}) can change it; {w.NOT_SET_RIGHT}"
     assert w.read_acl(rec["target"])[0] == acl and not os.path.exists(os.path.join(rec["target"], "2.0.1")) and os.path.exists(lnk)
-    assert winenv.one("SELECT version FROM installs")["version"] == "2.0"
+    assert winenv.one("SELECT version FROM installs")["version"] == "2.0.0.1"
     install.uninstall(winenv, APP["url"])
     assert not os.path.exists(lnk) and not os.path.exists(rec["target"])
     # another account's junction where the app's folder goes, to a folder of the user's (CR1, #338): the install is
@@ -475,11 +495,13 @@ def windows_road(winenv, monkeypatch):
     return road
 
 
-def _plain_zip(root, version: str) -> str:
+def _plain_zip(root, version: str, program: str = "tool.exe") -> str:
+    """A release's archive as many are made: its one folder is named after the version, so the
+    program's path inside it is another with each version."""
     import zipfile
     name = f"tool-{version}-win-x64.zip"
     with zipfile.ZipFile(root / name, "w") as z:
-        z.writestr(f"tool-{version}/tool.exe", "MZ, and not a program")
+        z.writestr(f"tool-{version}/{program}", "MZ, and not a program")
     return name
 
 
@@ -1213,6 +1235,12 @@ def _programs_read(*where: str) -> dict:
     return out
 
 
+def _through_run(rec: dict) -> str:
+    """The path the all-users shortcut of an app for everyone starts its program by (R15.5; CR1,
+    #799): through `run`, the junction in the app's folder to the folder the program is in."""
+    return os.path.join(rec["target"], "run", os.path.basename(rec["exec"]))
+
+
 def _programs_of(env: dict) -> str:
     """A stand-in's answer to the PowerShell of shortcut_targets(): the same, handed back as
     that script does, base64 of JSON."""
@@ -1349,9 +1377,9 @@ def test_an_apps_name_is_no_part_of_a_command_line_run_with_administrator_rights
     p = install.Portable(folder_everyone=str(tmp_path / "Programs"), scope="everyone", app_menu=True, command_dir="")
     rec = install.install(env, {**APP, "name": name, "installVersion": "1.0"}, a, "zip", [a], portable=p)
     lnk = os.path.join(w.start_menu("everyone"), shortcut + ".lnk")
-    assert rec["shortcuts"] == [{"path": lnk, "elevated": True, "target": rec["exec"]}]
+    assert rec["shortcuts"] == [{"path": lnk, "elevated": True, "target": _through_run(rec)}]
     with open(lnk, encoding="utf-8") as f:
-        assert f.read() == rec["exec"]
+        assert f.read() == _through_run(rec)
     assert re.fullmatch(r"[A-Za-z0-9 ._-]+\.lnk", os.path.basename(lnk)) and w.shortcut_name(name, "everyone") == shortcut
     install.uninstall(env, APP["url"])
     assert not os.path.exists(lnk) and not os.path.lexists(rec["target"])
@@ -1427,9 +1455,9 @@ def test_an_edited_record_has_nothing_deleted_with_administrator_rights_outside_
     lnk = os.path.join(menu, "Tool.lnk")
     (added,) = everyone_road["elevated"]
     v = _held(added)
-    assert {k: v[k] for k in v if k not in ("script", "text")} == {"name": "Tool.lnk", "target": rec["exec"], "desc": APP["summary"],
+    assert {k: v[k] for k in v if k not in ("script", "text")} == {"name": "Tool.lnk", "target": _through_run(rec), "desc": APP["summary"],
                                                                    "in": rec["target"]}
-    assert rec["shortcuts"] == [{"path": lnk, "elevated": True, "target": rec["exec"]}] and os.path.exists(lnk)
+    assert rec["shortcuts"] == [{"path": lnk, "elevated": True, "target": _through_run(rec)}] and os.path.exists(lnk)
     victim = {"a file of Windows' own": tmp_path / "Windows" / "System32" / "drivers" / "etc" / "hosts",
               "a shortcut in another folder": tmp_path / "Desktop" / "Tool.lnk",
               "a shortcut in a folder inside the Start menu": tmp_path / "programdata" / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "Tool.lnk",
@@ -1755,7 +1783,6 @@ def test_the_all_users_shortcuts_prompt_declined_cancels_and_its_step_failing_is
             ) in re.sub(r"\s+", " ", reqdocs.item("R15.5"))
     root, base = server
     programs, mine = tmp_path / "Programs", tmp_path / "apps"
-    # without the stable name each version's program has its own path, so an update makes the shortcut again
     p = install.Portable(folder_everyone=str(programs), scope="everyone", app_menu=True, stable_name=False, command_dir="")
     app = {**APP, "name": "Tool"}
     lnk = os.path.join(w.start_menu("everyone"), "Tool.lnk")
@@ -1779,9 +1806,11 @@ def test_the_all_users_shortcuts_prompt_declined_cancels_and_its_step_failing_is
     assert not os.path.lexists(programs / "tool") and not os.path.exists(lnk) and env.all("SELECT url FROM installs") == []
     rec = install.install(env, {**app, "installVersion": "1.0"}, a1, "zip", [a1], portable=p)
     with open(lnk, encoding="utf-8") as f:
-        assert f.read() == rec["exec"] and rec["shortcuts"] == [{"path": lnk, "elevated": True, "target": rec["exec"]}]
-    a2 = Asset(_plain_zip(root, "2.0"), f"{base}/tool-2.0-win-x64.zip")
-    refused(lambda: install.install(env, {**app, "installVersion": "2.0"}, a2, "zip", [a2], portable=p), added)        # its update
+        assert f.read() == _through_run(rec) and rec["shortcuts"] == [{"path": lnk, "elevated": True, "target": _through_run(rec)}]
+    # its update, to a version whose program has another file name: the one thing left that makes the all-users shortcut
+    # again at an update (CR1, #799: it was every update of this app, whose versions each have a path of their own)
+    a2 = Asset(_plain_zip(root, "2.0", "tool2.exe"), f"{base}/tool-2.0-win-x64.zip")
+    refused(lambda: install.install(env, {**app, "installVersion": "2.0"}, a2, "zip", [a2], portable=p), added)
     assert env.one("SELECT version FROM installs")["version"] == "1.0" and not os.path.lexists(programs / "tool" / "2.0")
     # moved to Just me (R15.4.1): the new copy is in place when the old one's shortcut is to go, and is taken back
     removed = f"couldn't remove the Start-menu shortcut {lnk} with administrator rights"
@@ -1824,13 +1853,16 @@ def test_two_apps_of_one_name_have_a_shortcut_each_and_one_that_isnt_the_apps_ow
     menu, second_name = w.start_menu(scope), "Notes (notes-2)" if scope == "me" else "Notes _notes-2_"
     plain = os.path.join(menu, "Notes.lnk")
 
-    def put(app, version):
-        a = Asset(_plain_zip(root, version), f"{base}/tool-{version}-win-x64.zip")
+    def put(app, version, program="tool.exe"):
+        a = Asset(_plain_zip(root, version, program), f"{base}/tool-{version}-win-x64.zip")
         return install.install(env, {**app, "installVersion": version}, a, "zip", [a], portable=p)
 
     def starts(lnk):
         with open(lnk, encoding="utf-8") as f:
             return f.read()
+
+    def through(rec):                                           # the path its shortcut starts the program by
+        return rec["exec"] if scope == "me" else _through_run(rec)
 
     def names(rec):
         return {rec["target"], *rec["links"], *rec["shims"], *(x["path"] for x in rec["shortcuts"])}
@@ -1838,23 +1870,23 @@ def test_two_apps_of_one_name_have_a_shortcut_each_and_one_that_isnt_the_apps_ow
     two = put(second, "1.0")
     own = os.path.join(menu, second_name + ".lnk")
     assert (one["id"], two["id"]) == ("notes", "notes-2") and names(one) & names(two) == set()
-    assert one["shortcuts"] == [{"path": plain, "elevated": scope == "everyone", "target": one["exec"]}] and starts(plain) == one["exec"]
-    assert two["shortcuts"] == [{"path": own, "elevated": scope == "everyone", "target": two["exec"]}] and starts(own) == two["exec"]
-    two = put(second, "2.0")                                     # an update writes the second app's own, under the name it has
-    assert [x["path"] for x in two["shortcuts"]] == [own] and starts(own) == two["exec"] != starts(plain) == one["exec"]
+    assert one["shortcuts"] == [{"path": plain, "elevated": scope == "everyone", "target": through(one)}] and starts(plain) == through(one)
+    assert two["shortcuts"] == [{"path": own, "elevated": scope == "everyone", "target": through(two)}] and starts(own) == through(two)
+    two = put(second, "2.0")                                     # an update keeps the second app's own, under the name it has
+    assert [x["path"] for x in two["shortcuts"]] == [own] and starts(own) == through(two) != starts(plain) == through(one)
     one = put(first, "2.0")
-    assert [x["path"] for x in one["shortcuts"]] == [plain] and starts(plain) == one["exec"] and starts(own) == two["exec"]
+    assert [x["path"] for x in one["shortcuts"]] == [plain] and starts(plain) == through(one) and starts(own) == through(two)
     assert install.uninstall(env, first["url"]) == []            # uninstalling one leaves all of the other's
     assert not os.path.exists(plain) and not os.path.lexists(one["target"]) and all(os.path.lexists(x) for x in names(two))
     two = put(second, "3.0")                                     # and the other keeps its name, with the plain one free
-    assert [x["path"] for x in two["shortcuts"]] == [own] and starts(own) == two["exec"] and not os.path.exists(plain)
+    assert [x["path"] for x in two["shortcuts"]] == [own] and starts(own) == through(two) and not os.path.exists(plain)
     # a shortcut of the user's own at the app's name: an app installed now is named beside it, and it is left as it is
     theirs = str(tmp_path / "my notes.exe")
     with open(plain, "w", encoding="utf-8") as f:
         f.write(theirs)
     one = put(first, "1.0")
     beside = os.path.join(menu, ("Notes (notes)" if scope == "me" else "Notes _notes_") + ".lnk")
-    assert one["id"] == "notes" and [x["path"] for x in one["shortcuts"]] == [beside] and starts(beside) == one["exec"] and starts(plain) == theirs
+    assert one["id"] == "notes" and [x["path"] for x in one["shortcuts"]] == [beside] and starts(beside) == through(one) and starts(plain) == theirs
     # a shortcut put in the place of the app's since: an uninstall leaves it, and so does an update, which writes at the other name
     with open(own, "w", encoding="utf-8") as f:
         f.write(theirs)
@@ -1864,13 +1896,15 @@ def test_two_apps_of_one_name_have_a_shortcut_each_and_one_that_isnt_the_apps_ow
     assert f"not removing {own}: it starts no program in {two['target']}, so it is no shortcut AppKata made for that app" in caplog.text
     with open(beside, "w", encoding="utf-8") as f:
         f.write(theirs)
-    with pytest.raises(install.InstallError) as e:              # both names taken: nothing is replaced, and nothing placed is left
-        put(first, "2.0")
+    # both names taken, at an update that has a shortcut to make (its program has another name: for everyone, the one
+    # update that makes the shortcut again; #799): nothing is replaced, and nothing placed is left
+    with pytest.raises(install.InstallError) as e:
+        put(first, "2.0", "notes.exe")
     assert str(e.value) == f"couldn't add the Start-menu shortcut: {plain} and {beside} are there and aren't this app's; not replacing them"
     assert starts(plain) == starts(beside) == theirs and not os.path.lexists(os.path.join(one["target"], "2.0"))
     os.remove(plain)
-    one = put(first, "2.0")                                      # with the plain name free again, the app's goes there
-    assert [x["path"] for x in one["shortcuts"]] == [plain] and starts(plain) == one["exec"] and starts(beside) == theirs
+    one = put(first, "2.0", "notes.exe")                         # with the plain name free again, the app's goes there
+    assert [x["path"] for x in one["shortcuts"]] == [plain] and starts(plain) == through(one) and starts(beside) == theirs
     assert install.uninstall(env, first["url"]) == []
     assert sorted(os.listdir(menu)) == sorted(os.path.basename(x) for x in (beside, own)) and starts(own) == starts(beside) == theirs
     assert env.all("SELECT url FROM installs") == []
@@ -3146,3 +3180,87 @@ def test_each_script_with_administrator_rights_holds_every_path_it_is_told_to_a_
     finally:
         if os.path.exists(os.path.join(w.start_menu("everyone"), name)):
             os.remove(os.path.join(w.start_menu("everyone"), name))
+
+
+# ---------------------------------------------------------------- the all-users shortcut at an update (R15.4.2, R15.5; CR1, #799)
+# How it slipped past (found by a scratch run, in this unit's batch 4): the test of an update on
+# Windows asked that the shortcut is there after it, under a comment that it "points through
+# `current`: unchanged", with an archive whose folder is named after its version: the shortcut had
+# been written again, to another path. Off Windows the roads were asked what an install and an
+# uninstall have Windows elevate (#225's test), never what an update does; and #347's test of a
+# declined prompt at an update got its prompt from this fault. The class is R15.4.2's cell read
+# as what it is, a list of the actions that may ask for administrator rights: here every action on
+# an installed app (an update, another, a kept version made current again, an uninstall) is asked
+# what it has Windows elevate, for each way a version's program gets a path of its own.
+@pytest.mark.parametrize("cause", ["the archive's folder is named after its version", "the stable name is off", "the app updates itself"])
+def test_an_update_leaves_the_all_users_shortcut_as_it_is_and_asks_for_no_administrator_rights(folders, env, server, tmp_path, cause):
+    """An app for everyone is installed, updated twice, taken back to a kept version, updated to
+    a version whose program has another name, and uninstalled. Windows is asked for
+    administrator rights at the install (the folder, the shortcut), for the one update that
+    changes the program's name, and at the uninstall: no other step asks, and the shortcut's
+    file is the one that was made, starting the current version's program through `run`."""
+    import re
+    import reqdocs
+    from appkata_core import install
+    said = re.sub(r"\s+", " ", reqdocs.item("R15.5"))
+    assert ("The all-users shortcut starts the program through `run`, a second junction in the app's folder, which leads to the folder the "
+            "program is in (`C:\\Programs\\<app>\\run\\<Program>.exe`), whatever the stable name option says. At an update, and when a kept "
+            "version is made current again, AppKata points `run` at that version's program, which takes no rights, so the shortcut stays as "
+            "it was made and no update asks for administrator rights for it (R15.4.2): not when the archive's own folder is named after its "
+            "version, not with the stable name off, and not for an app that updates itself. Only a version whose program has another file "
+            "name has the shortcut made again, with a prompt.") in said
+    assert ("It is made at install. The all-users shortcut doesn't change on updates (below). The user's own is written again, which takes "
+            "no rights, when an update changes the program's path") in said
+    assert "The all-users Start menu; UAC at install and uninstall only" in re.sub(r"\s+", " ", reqdocs.item("R15.4.2"))
+    assert "and on Windows the link the shortcut of an app for Everyone starts it through, R15.5" in re.sub(r"\s+", " ", reqdocs.item("R4.3.1"))
+    root, base = server
+    programs = tmp_path / "Programs"
+    p = install.Portable(folder_everyone=str(programs), scope="everyone", app_menu=True, command_dir="", stable_name=cause != "the stable name is off")
+    app = {**APP, "name": "Tool", **({"autoUpdate": True} if cause == "the app updates itself" else {})}
+    lnk = os.path.join(w.start_menu("everyone"), "Tool.lnk")
+
+    def asked(action):
+        """What Windows was asked to run with administrator rights for one action ("folder" or "shortcut", in order), and what the action returned."""
+        before = len(folders["elevated"])
+        done = action()
+        assert folders["started"] == folders["elevated"]        # and nothing else was started
+        return ["folder" if "folder" in _said(step["args"]) else "shortcut" for step in folders["elevated"][before:]], done
+
+    def put(version, program="tool.exe", portable=p):
+        a = Asset(_plain_zip(root, version, program), f"{base}/tool-{version}-win-x64.zip")
+        return install.install(env, {**app, "installVersion": version}, a, "zip", [a], portable=portable)
+
+    def shortcut():
+        """The shortcut's own file: the path it starts, and when and as which file it was written."""
+        with open(lnk, encoding="utf-8") as f:
+            return f.read(), os.stat(lnk).st_mtime_ns, os.stat(lnk).st_ino
+
+    steps, rec = asked(lambda: put("1.0"))
+    assert steps == ["folder", "shortcut"]
+    run = os.path.join(rec["target"], "run")
+    start, made = os.path.join(run, "tool.exe"), shortcut()
+    assert rec["shortcuts"] == [{"path": lnk, "elevated": True, "target": start}] and made[0] == start
+    assert (os.path.islink(run) or w.is_junction(run)) and run in rec["links"]
+    assert (os.path.lexists(os.path.join(rec["target"], "current"))) is (cause == "the archive's folder is named after its version")
+    first = os.path.realpath(start)
+    assert first == os.path.realpath(os.path.join(rec["target"], rec["current"]["exec"])) and os.path.isfile(first) and "tool-1.0" in first
+    for version in ("2.0", "3.0"):
+        steps, rec = asked(lambda: put(version))
+        assert steps == [], version                             # an update: Windows is asked for nothing,
+        assert shortcut() == made and rec["shortcuts"] == [{"path": lnk, "elevated": True, "target": start}]         # the shortcut is the file it was,
+        now = os.path.realpath(start)                           # and the path it holds leads to this version's program, which is elsewhere
+        assert now == os.path.realpath(os.path.join(rec["target"], rec["current"]["exec"])) and os.path.isfile(now) and f"tool-{version}" in now
+    if cause != "the app updates itself":                       # a kept version made current again (R4.3.1.5): the same
+        steps, rec = asked(lambda: install.switch_to(env, app, "2.0", p))
+        assert steps == [] and shortcut() == made and "tool-2.0" in os.path.realpath(start) and rec["shortcuts"][0]["target"] == start
+    # the one update that has the shortcut made again: its program has another file name
+    steps, rec = asked(lambda: put("4.0", "tool4.exe"))
+    renamed = os.path.join(run, "tool4.exe")
+    assert steps == ["shortcut"] and shortcut()[0] == renamed and rec["shortcuts"] == [{"path": lnk, "elevated": True, "target": renamed}]
+    assert os.path.realpath(renamed) == os.path.realpath(os.path.join(rec["target"], rec["current"]["exec"])) and os.path.isfile(renamed)
+    steps, left = asked(lambda: install.uninstall(env, APP["url"]))
+    assert steps == ["shortcut"] and left == [] and os.listdir(programs) == [] and os.listdir(w.start_menu("everyone")) == []
+    # for Just me nothing of this: the shortcut starts the program as the app's record has it, and there is no `run`
+    me = install.Portable(folder=str(tmp_path / "apps"), scope="me", app_menu=True, command_dir="", stable_name=p.stable_name)
+    steps, rec = asked(lambda: put("1.0", portable=me))
+    assert steps == [] and [x["target"] for x in rec["shortcuts"]] == [rec["exec"]] and not os.path.lexists(os.path.join(rec["target"], "run"))

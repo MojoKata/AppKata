@@ -51,8 +51,9 @@ A version is written in these names with `_` for each run of characters other th
 digits, `.`, `_`, `+` and `-`, and with `_` before one that starts with a dot (`_..`), so no
 version's folder is the app's folder itself, the install folder above it, or hidden. A version that
 is a name AppKata keeps in the app's folder itself, in any case (`current`, the link of R4.3.1.2;
-`run`, a sandboxed app's launcher, 17.4), gets `_` before it too (`_current/`), and one that ends
-as the folders AppKata makes while it places a version do (`.new`, `.old`) gets `_` after it
+`run`, a sandboxed app's launcher, 17.4, and on Windows the link the shortcut of an app for
+Everyone starts it through, R15.5), gets `_` before it too (`_current/`), and one that ends as
+the folders AppKata makes while it places a version do (`.new`, `.old`) gets `_` after it
 (`2.0.old_/`). Two versions whose names come out the same this way (`1.0 beta` and `1.0_beta`)
 each keep a place of their own: the one installed later gets `_2` after its name
 (`1.0_beta_2/`, `Tool-1.0_beta_2.AppImage`), a third `_3`.

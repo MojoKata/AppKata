@@ -101,9 +101,12 @@ R15.5. **Shortcuts and the stable name** (R4.3.1.1, R4.3.1.2).
   Windows has a `current`.
 - The Start-menu shortcut is a `.lnk` directly in the Start menu's `Programs` folder (Windows
   11 shows only one level of folders), named after the app. It points at the program inside
-  `current`, with the program's own icon and its folder as the working directory. It is made at
-  install and doesn't change on updates. It sets no AppUserModelID: one the app doesn't use
-  itself would break pinning and grouping on the taskbar.
+  `current` (the all-users one through `run`, below), with the program's own icon and its
+  folder as the working directory. It is made at install. The all-users shortcut doesn't
+  change on updates (below). The user's own is written again, which takes no rights, when an
+  update changes the program's path: an archive whose own folder is named after its version,
+  or the stable name turned off. It sets no AppUserModelID: one the app doesn't use itself
+  would break pinning and grouping on the taskbar.
 - A shortcut is an app's own when it starts a program in that app's folder. When a shortcut of
   the app's name is already there and isn't the app's own (another app of the same name has it,
   or the user made it), this app's is named `<Name> (<app>)`, with its folder's name (R4.3.1):
@@ -111,12 +114,20 @@ R15.5. **Shortcuts and the stable name** (R4.3.1.1, R4.3.1.2).
   It keeps that name, also once the other shortcut is gone. AppKata replaces and removes only
   an app's own shortcut: uninstalling one of two apps of a name leaves the other's, and a
   shortcut that was put in the place of the app's is left where it is.
-- An app that updates itself (R4.10.2) has an `app` folder and no junction; its shortcut points
-  into that folder.
+- An app that updates itself (R4.10.2) has an `app` folder and no `current`; its shortcut
+  points into that folder (for Everyone through `run`, below).
 - For Everyone (R15.4.2) the shortcut is in the all-users Start menu, which only administrators
   can change. AppKata asks Windows to elevate Windows PowerShell (the one of R15.7.5) with a
   script that adds the shortcut at install and deletes it at uninstall, so the UAC prompt names
-  Windows PowerShell. The script makes the shortcut itself, from the program's path and the
+  Windows PowerShell. The all-users shortcut starts the program through `run`, a second
+  junction in the app's folder, which leads to the folder the program is in
+  (`C:\Programs\<app>\run\<Program>.exe`), whatever the stable name option says. At an update,
+  and when a kept version is made current again, AppKata points `run` at that version's
+  program, which takes no rights, so the shortcut stays as it was made and no update asks for
+  administrator rights for it (R15.4.2): not when the archive's own folder is named after its
+  version, not with the stable name off, and not for an app that updates itself. Only a
+  version whose program has another file name has the shortcut made again, with a prompt.
+  The script makes the shortcut itself, from the program's path and the
   description: it is handed no file from a folder the user's other programs can change. The
   app's name is never part of a command line, and the shortcut's file name keeps the name's
   letters, digits and spaces, `.`, `-` and `_`, with `_` for each other character ("Notepad++"

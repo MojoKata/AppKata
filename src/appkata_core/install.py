@@ -757,7 +757,8 @@ def _safe(v: str) -> str:
 
 
 # What AppKata keeps in an app's folder beside its versions' folders: the link to the current
-# version (R4.3.1.2; a junction on Windows, R15.5) and a sandboxed app's launcher (R17.4).
+# version (R4.3.1.2; a junction on Windows, R15.5) and a sandboxed app's launcher (R17.4), whose
+# name on Windows is the junction an app for everyone's shortcut starts it through (R15.5).
 _KEPT_NAMES = ("current", "run")
 # How the folders AppKata makes beside a version's own end, while it places one (:func:`_place`):
 # the version being unpacked, and the one whose place it takes, set aside (:func:`_aside`).
@@ -1192,7 +1193,10 @@ def launcher_is_current(rec: dict, app: dict, portable: "Portable") -> bool:
 
 def _activate_windows(rec: dict, app: dict, portable: "Portable", target: str) -> None:
     """Windows (R15.5, R15.6): `current` is a directory junction, the app menu entry a
-    Start-menu shortcut made once (for everyone, with administrator rights), the command link a .cmd."""
+    Start-menu shortcut made once (for everyone, with administrator rights), the command link a .cmd.
+
+    The all-users shortcut starts the program through `run`, a junction of its own
+    (:func:`_start_link`), so no update has to make it again: only an administrator can."""
     from . import windows
     cur, app_id = rec["current"], app_id_of(rec, app)
     for l in rec.get("links", []):
@@ -1209,17 +1213,18 @@ def _activate_windows(rec: dict, app: dict, portable: "Portable", target: str) -
         rec["files"].insert(0, target)
     want = []
     if portable.app_menu:
-        lnk = _shortcut_path(rec, app["name"], app_id, portable.scope, target, run)
         elevated = portable.scope == "everyone"
+        start = _start_link(rec, target) if elevated else run
+        lnk = _shortcut_path(rec, app["name"], app_id, portable.scope, target, start)
         old = next((x for x in rec.get("shortcuts", []) if x["path"] == lnk), None)
-        if not old or old.get("target") != run or not os.path.exists(lnk):
+        if not old or old.get("target") != start or not os.path.exists(lnk):
             try:
-                windows.make_shortcut(lnk, run, elevate=elevated, description=app.get("summary", ""), folder=target)
+                windows.make_shortcut(lnk, start, elevate=elevated, description=app.get("summary", ""), folder=target)
             except windows.Declined:        # the prompt for the all-users Start menu, declined: a cancel, and no
                 raise Cancelled() from None     # failure (R15.2; CR1, #347); what was placed is taken back (_undo_portable)
             except OSError as e:
                 raise InstallError(f"couldn't add the Start-menu shortcut: {e}") from None
-        want.append({"path": lnk, "elevated": elevated, "target": run})
+        want.append({"path": lnk, "elevated": elevated, "target": start})
     for x in rec.get("shortcuts", []):
         if x["path"] not in [w["path"] for w in want]:
             _remove_shortcut(x, target)
@@ -1235,6 +1240,31 @@ def _activate_windows(rec: dict, app: dict, portable: "Portable", target: str) -
             windows.remove_shim(old)
     rec["shims"] = shims
     rec["options"] = {"appMenu": portable.app_menu, "commandLink": bool(portable.command_dir), "stableName": portable.stable_name}
+
+
+def _start_link(rec: dict, target: str) -> str:
+    """The path an app for everyone's Start-menu shortcut starts its program by (R15.5): through
+    `run`, a junction in the app's folder that leads to the folder the current version's program
+    is in, made or pointed there now. Returns `<app's folder>\\run\\<Program>.exe`.
+
+    The all-users shortcut is made and changed with administrator rights only, so the path it
+    holds must outlast every update. It held the program's path as it was at the install, which
+    changes with the version whenever the archive's own folder is named after it
+    (`current\\tool-1.0\\tool.exe`, then `current\\tool-2.0\\tool.exe`) and at every update
+    with the stable name off, which has no `current`: each such update made the shortcut again,
+    with a UAC prompt, where R15.4.2 says "UAC at install and uninstall only" (CR1, #799). The
+    junction is the user's to point anew, as `current` is, in a folder only the user and
+    administrators can change (R15.4.3); it is one of the record's links, and goes and comes
+    with them. What is left to change the shortcut is the program's own file name."""
+    from . import windows
+    program = os.path.join(target, rec["current"]["exec"])
+    link = os.path.join(target, "run")          # no version's folder has that name (_KEPT_NAMES)
+    try:
+        windows.make_junction(os.path.dirname(program), link)
+    except OSError as e:
+        raise InstallError(f"couldn't add the Start-menu shortcut: {e}") from None
+    rec["links"].append(link)
+    return os.path.join(link, os.path.basename(program))
 
 
 def _shortcut_path(rec: dict, name: str, app_id: str, scope: str, target: str, run: str) -> str:
@@ -1635,6 +1665,10 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             undo = partial(_undo_portable, db, app, rec, prev, portable, target, was)
             _secure_target(portable, target, prev)
             rec.update(target=target, files=prev.get("files", []), links=prev.get("links", []), kept=[], selfUpdating=True)
+            if OS == "windows":         # its Start-menu shortcut and its command link are the ones it has: the fresh record
+                # named neither, so each update AppKata ran made the shortcut again, for everyone with a UAC prompt, and
+                # one whose option had been turned off since was never removed (CR1, #799)
+                rec.update(shortcuts=prev.get("shortcuts", []), shims=prev.get("shims", []))
             rec["current"] = _place(kind, file, app, target, rel_version, name, fixed=True)
             was["aside"] = _set_aside(rec["current"])
             # the versions it had go once this one is installed, not before it is placed (R4.6)
