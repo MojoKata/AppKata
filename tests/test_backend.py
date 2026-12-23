@@ -898,30 +898,16 @@ def test_an_import_adds_a_source_without_its_filter_that_isnt_valid_and_says_so(
     assert file_chosen({a["url"]: a for a in be._apps}) == APPIMAGE and file_chosen(next_start(be)) == APPIMAGE
 
 
-# A filter has a length, and one RE2 has no memory to read is not valid (R2.6.4; PR #781's review,
-# B2-2). tests/test_core.py has how it slipped past and the bound itself; this takes each road of
-# the application to it: the dialog's preview, Save, Add source, Import… on its thread, and a start
-# on a database that has such a filter all the same. A filter of 128 KiB took RE2 6.5 s and 1.4 GB
-# to call too large, with every other thread waiting, and a `MemoryError` ended the import's
-# thread: no toast, and no sync after it. And RE2 is given a filter it had no memory for once, by
-# all of those roads together, until AppKata is started again: each of them read it again, and
-# RE2 ends the program after some 30 such readings (B3-4).
-@pytest.mark.parametrize("case", ["too-long", "no-memory"])
-def test_a_filter_too_long_or_one_re2_has_no_memory_to_read_is_refused_by_every_road_and_ends_no_thread(be, monkeypatch, tmp_path, caplog, case):
-    import uuid
+# A filter has a length (R2.6.4; PR #781's review, B2-2). tests/test_core.py has how it slipped
+# past and the bound itself; this takes each road of the application to it: the dialog's preview,
+# Save, Add source, Import… on its thread, and a start on a database that has such a filter all
+# the same. A filter of 128 KiB took RE2 6.5 s and 1.4 GB to call too large, with every other
+# thread waiting.
+def test_a_filter_too_long_is_refused_by_every_road_and_ends_no_thread(be, monkeypatch, tmp_path, caplog):
     import re2
-    given, tried, real = [], [], re2.compile
-    if case == "too-long":
-        typed, why = r"\PL" * 43690, "longer than the 256 characters a filter may have"
-        monkeypatch.setattr(re2, "compile", lambda pattern, options=None: (given.append(pattern), real(pattern, options))[1])
-    else:
-        # a text no other filter of this process has: what is kept of it is this test's own
-        typed, why = rf"(no-memory-{uuid.uuid4().hex[:12]}-)?x86_64\.AppImage$", "not enough memory to read it"
-
-        def no_memory(pattern, options=None):
-            tried.append(pattern)
-            raise MemoryError()
-        monkeypatch.setattr(re2, "compile", no_memory)
+    given, real = [], re2.compile
+    typed, why = r"\PL" * 43690, "longer than the 256 characters a filter may have"
+    monkeypatch.setattr(re2, "compile", lambda pattern, options=None: (given.append(pattern), real(pattern, options))[1])
     said = f"the download filter isn't valid RE2 syntax ({why})"
     monkeypatch.setattr(sync, "sync_all", lambda db, http: synced(db, release("1.0", APPIMAGE)))
     asked = []
@@ -939,7 +925,7 @@ def test_a_filter_too_long_or_one_re2_has_no_memory_to_read_is_refused_by_every_
     assert wait(lambda: len(toasts) == 2 and (be._app(URL) or {}).get("version") == "1.0"), "the import, or the sync and the reload after it, never ended"
     assert toasts[1] == ("error", "Imported 1 sources and 0 trusts; 1 problems (see the app log)")
     assert [m for m in caplog.messages if m.startswith("import: ")] == [
-        f"import: {URL}: the download filter ({this_platform()}) “{typed[:80]}{'…' if len(typed) > 80 else ''}” isn't valid RE2 syntax ({why}); it's left out"]
+        f"import: {URL}: the download filter ({this_platform()}) “{typed[:80]}…” isn't valid RE2 syntax ({why}); it's left out"]
     assert kept(be) == {"prereleases": True} and file_chosen({a["url"]: a for a in be._apps}) == APPIMAGE
     be.setSourceSettings(URL, {"assetFilter": typed})
     assert toasts[2:] == [("error", f"Not saved: {said}.")] and kept(be) == {"prereleases": True}
@@ -948,15 +934,75 @@ def test_a_filter_too_long_or_one_re2_has_no_memory_to_read_is_refused_by_every_
     be.reload()
     assert file_chosen({a["url"]: a for a in be._apps}) == "" and file_chosen(next_start(be)) == ""
     assert not asked and given == []
-    if case == "too-long":
-        assert time.monotonic() - started < 3           # 0.2 s, measured, the import's thread and two starts in it
-    else:
-        assert tried == [typed]                         # one try, for the preview, Add source, the import, Save and the two starts
-        monkeypatch.setattr(re2, "compile", real)       # with memory again it is still not valid, and RE2 is not given it
-        be.reload()
-        assert file_chosen({a["url"]: a for a in be._apps}) == "" and file_chosen(next_start(be)) == ""
-        assert be.previewAssetFilter(URL, typed) == {"file": "", "note": f"Not valid RE2 syntax: {why}", "bad": True}
-        assert tried == [typed]
+    assert time.monotonic() - started < 3           # 0.2 s, measured, the import's thread and two starts in it
+
+
+# A filter RE2 has no memory to read (R2.6.4; PR #781's review, B2-2 and B3-4): a `MemoryError`
+# ended the import's thread, with no toast and no sync after it, and RE2 ends the program after
+# some 30 readings that failed, so it is given such a filter once, by all the roads together,
+# until AppKata is started again. That answer was then said and acted on as "not valid RE2 syntax"
+# (PR #815's review, P2-3; tests/test_core.py has how it slipped past): no word of the restart;
+# the dialog, which opens on the Source's own filter, wouldn't save any other setting of the
+# Source; and an import left the filter out for good. Each road here: a new filter isn't kept, and
+# is told why; one that is given to keep is kept; the Source's own doesn't stand in Save's way.
+def test_a_filter_re2_has_no_memory_to_read_is_said_as_that_by_every_road_and_none_loses_it(be, monkeypatch, tmp_path, caplog):
+    import functools
+    import uuid
+    import re2
+    from appkata_core import assets
+    # texts no other filter of this process has: what is kept of them is this test's own
+    typed, other = (rf"(no-memory-{uuid.uuid4().hex[:12]}-)?x86_64\.AppImage$" for _ in range(2))
+    why, tried, real = assets.NO_MEMORY, [], re2.compile
+    assert "memory" in why and "restart AppKata" in why and "syntax" not in why
+    not_read = {"file": "", "note": f"Not read: {why}"}
+
+    def no_memory(pattern, options=None):
+        tried.append(pattern)
+        raise MemoryError()
+    monkeypatch.setattr(re2, "compile", no_memory)
+    monkeypatch.setattr(sync, "sync_all", lambda db, http: synced(db, release("1.0", APPIMAGE)))
+    asked = []
+    monkeypatch.setattr(sync, "sync_app", lambda db, http, url: asked.append(url))
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    # a new filter, typed into the dialog or given with Add source: not kept, and told as the memory and the restart
+    assert be.previewAssetFilter(URL, typed) == {**not_read, "bad": True}
+    be.addSourceWith(URL, False, {"assetFilter": typed})
+    assert toasts == [("error", f"Not added: the download filter wasn't read ({why}).")] and kept(be) is None
+    # an import keeps it as written with the Source's other settings, and says so
+    theirs = tmp_path / "theirs.json"
+    theirs.write_text(json.dumps({"format": "appkata-export", "version": 1, "sources": [
+        {"url": URL, "settings": {"prereleases": True, "asset_filters": {this_platform(): typed}}}]}), encoding="utf-8")
+    be.importFrom(str(theirs))
+    assert wait(lambda: len(toasts) == 2 and (be._app(URL) or {}).get("version") == "1.0"), "the import, or the sync and the reload after it, never ended"
+    assert toasts[1] == ("error", "Imported 1 sources and 0 trusts; 1 problems (see the app log)")
+    assert [m for m in caplog.messages if m.startswith("import: ")] == [
+        f"import: {URL}: the download filter ({this_platform()}) “{typed}” wasn't read ({why}); it's kept as written"]
+    assert kept(be) == {"prereleases": True, "asset_filters": {this_platform(): typed}}
+    # until AppKata is started again it chooses no file, at this start and the next, and nothing stops
+    assert file_chosen({a["url"]: a for a in be._apps}) == "" and file_chosen(next_start(be)) == ""
+    # Source settings opens on that filter: Save is on, and saves the other settings beside it
+    assert be.sourceSettings(URL)["assetFilter"] == typed and be.previewAssetFilter(URL, typed) == {**not_read, "bad": False}
+    be.setSourceSettings(URL, {"forge": "", "trackOnly": True, "prereleases": None, "assetFilter": typed})
+    assert wait(lambda: asked == [URL]), "Save didn't check the project again"
+    assert toasts[2:] == [] and kept(be) == {"track_only": True, "asset_filters": {this_platform(): typed}}
+    # another filter that wasn't read doesn't take its place
+    assert be.previewAssetFilter(URL, other) == {**not_read, "bad": True}
+    be.setSourceSettings(URL, {"trackOnly": False, "assetFilter": other})
+    assert toasts[2:] == [("error", f"Not saved: the download filter wasn't read ({why}).")]
+    assert kept(be) == {"track_only": True, "asset_filters": {this_platform(): typed}} and asked == [URL]
+    assert tried == [typed, other]                      # one try each, for every road and the starts
+    # with memory again nothing changes while AppKata runs, and RE2 is not given either again
+    monkeypatch.setattr(re2, "compile", real)
+    be.reload()
+    assert file_chosen({a["url"]: a for a in be._apps}) == "" and file_chosen(next_start(be)) == ""
+    assert be.previewAssetFilter(URL, typed) == {**not_read, "bad": False} and tried == [typed, other]
+    # AppKata started again has kept nothing: the filter that was never lost is read, and chooses its file
+    monkeypatch.setattr(assets, "_asked", assets._Asked())
+    monkeypatch.setattr(assets, "_compiled", functools.lru_cache(maxsize=assets.FILTERS_KEPT)(assets._compiled.__wrapped__))
+    be.reload()
+    assert file_chosen({a["url"]: a for a in be._apps}) == APPIMAGE and file_chosen(next_start(be)) == APPIMAGE
+    assert be.previewAssetFilter(URL, typed) == {"file": APPIMAGE, "note": "", "kind": "appimage"}
 
 
 @pytest.mark.parametrize("stored", [BAD, r"(\w+)-\1\.AppImage$", 5], ids=["unclosed", "back-reference", "a-number"])

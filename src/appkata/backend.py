@@ -1506,10 +1506,14 @@ class Backend(QObject):
     def previewAssetFilter(self, url: str, rx: str):
         """Which file the download filter picks from the latest release (R2.6.4), or that it isn't
         valid RE2 syntax, as what runs it takes it: said first, since Save follows it (R2.6.7) and a
-        Source with no release files yet has nothing else to say of a filter (CR1 #479)."""
-        from appkata_core.assets import choose, filter_fault
+        Source with no release files yet has nothing else to say of a filter (CR1 #479). One RE2
+        had no memory to read is said as that, and is `bad` only when it isn't the filter the
+        Source already has: Save keeps that one beside the other settings (:func:`_filter_fault`)."""
+        from appkata_core.assets import NO_MEMORY, choose, filter_fault
         from appkata_core.platform import OS, arch, linux_family
         why = filter_fault(rx or "")
+        if why == NO_MEMORY:
+            return {"file": "", "note": f"Not read: {why}", "bad": rx != self._kept_filter(url)}
         if why:
             return {"file": "", "note": f"Not valid RE2 syntax: {why}", "bad": True}
         assets = self._source_assets(url)
@@ -1524,13 +1528,20 @@ class Backend(QObject):
         ch = choose(assets, OS, arch(), linux_family(), rx or "")
         return {"file": ch.asset.name if ch.asset else "", "note": "" if ch.asset else ch.reason, "kind": ch.kind}
 
+    def _kept_filter(self, url: str) -> str:
+        """The download filter a Source has for this platform, as it is stored; "" with none."""
+        from appkata_core.platform import OS, arch
+        src = self.db.one("SELECT settings FROM sources WHERE url=?", (url,))
+        st = json.loads(src["settings"] or "{}") if src else {}
+        return catalog.asset_filter(st if isinstance(st, dict) else {}, OS, arch()) or ""
+
     @Slot(str, "QVariant")
     def setSourceSettings(self, url: str, settings) -> None:
         src = self.db.one("SELECT settings FROM sources WHERE url=?", (url,))
         if not src:
             return
         given = dict(_plain(settings))
-        why = _filter_fault(given)
+        why = _filter_fault(given, self._kept_filter(url))
         if why:
             self.toast.emit("error", f"Not saved: {why}.")
             return
@@ -3044,13 +3055,21 @@ def _same_digest(theirs: str, mine: str) -> bool:
     return bool(re.fullmatch(r"[0-9a-f]{64}", theirs)) and theirs == mine
 
 
-def _filter_fault(given: dict) -> str:
+def _filter_fault(given: dict, kept: str = "") -> str:
     """Why Source settings as a dialog gives them aren't kept, or "": their download filter isn't
     valid RE2 syntax (R2.6.4). The dialog's Save is off for such a filter (R2.6.7), but it follows a
     preview made a moment after the last key; what is kept is checked here, whatever was sent. Kept,
-    one stopped every reload and every later start (CR1 #479)."""
-    from appkata_core.assets import filter_fault
-    why = filter_fault(given.get("assetFilter") or "")
+    one stopped every reload and every later start (CR1 #479).
+
+    kept: the filter the Source already has. The dialog opens on it and sends it back with every
+    Save, so while it is one RE2 had no memory to read, no other setting of the Source could be
+    saved without clearing it (PR #815's review, P2-3). That one stays as it is, and the rest is
+    kept; a new filter that wasn't read isn't kept, and the reason says the restart."""
+    from appkata_core.assets import NO_MEMORY, filter_fault
+    rx = given.get("assetFilter") or ""
+    why = filter_fault(rx)
+    if why == NO_MEMORY:
+        return "" if rx == kept else f"the download filter wasn't read ({why})"
     return f"the download filter isn't valid RE2 syntax ({why})" if why else ""
 
 

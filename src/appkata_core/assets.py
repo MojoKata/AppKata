@@ -128,10 +128,21 @@ OTHER_OS = re.compile(r"android|\.apk$|\.aab$|(?<![a-z0-9])ios(?![a-z0-9])|\.ipa
 # again, so a computer short of memory got there within one build (PR #781's review, B3-4). Each
 # filter has one try now. What that leaves: as many filters as that, no two alike and none read
 # before, each failing its one try.
+#
+# That answer is the computer's state at one moment and no fault of the filter's, and it was said
+# and acted on as a fault: "not valid RE2 syntax (not enough memory to read it)", which names no
+# way out, where the way out is to start AppKata again; the Source settings dialog, which opens on
+# the Source's own filter, had Save off for every other setting too; an import left the filter
+# out for good, and a Trust's file was read without it at every sync until the restart (PR #815's
+# review, P2-3). So it has its own words, which say the restart (NO_MEMORY, NOT_READ), and nothing
+# that keeps a filter drops one for it: what asks `filter_fault` tells this answer from the
+# others. Until the restart it still chooses no file.
 FILTER_MEMORY = 1 << 16
 FILTER_LENGTH = 256
 FILTERS_KEPT = 4096
-NO_MEMORY = "not enough memory to read it"
+NO_MEMORY = "AppKata had no memory to read it; restart AppKata to have it read"
+NOT_VALID = "the download filter isn't valid RE2 syntax"        # why a release has no file, with a filter that isn't valid
+NOT_READ = f"the download filter wasn't read: {NO_MEMORY}"      # and with one RE2 had no memory to read
 
 
 class FilterError(ValueError):
@@ -267,7 +278,9 @@ def filter_fault(pattern: str) -> str:
     everything that keeps a filter asks first (Source settings, Add source, an import, a Trust's
     file), so none is kept that can't run. RE2 quotes the part it stopped at, which can be the whole
     pattern: the answer is a line of 200 characters at most, since it goes into a toast, a parse
-    warning and the App log."""
+    warning and the App log. NO_MEMORY is the one answer that is no fault of the filter's: it
+    wasn't read, and isn't until AppKata is started again. What asks tells it apart, and loses no
+    filter for it."""
     try:
         name_filter(pattern)
     except FilterError as e:
@@ -412,8 +425,8 @@ def offered(assets: list[Asset], os_name: str, arch: str, family: str = "", over
         try:
             matches = name_filter(override)
             assets = [a for a in assets if matches(a.name) != invert]
-        except FilterError:
-            return [], "the download filter isn't valid RE2 syntax"
+        except FilterError as e:
+            return [], NOT_READ if str(e) == NO_MEMORY else NOT_VALID
         if not assets:
             return [], "the download filter matches nothing"
     order = preference(os_name, family)

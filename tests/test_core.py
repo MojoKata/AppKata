@@ -1318,6 +1318,29 @@ def _read_as_valid(pattern, tmp_path):
     return answers["the check"]
 
 
+def _kept_but_not_read(pattern):
+    """Whether each road a filter comes in by takes this one as a filter RE2 had no memory to read
+    (R2.6.4): it chooses no file, the reason is the memory and says the restart, and what was
+    given it to keep keeps it as written. One answer, or the test fails."""
+    from appkata_core import catalog, transfer
+    rel, why, problems = A("Tool-1.0-linux-x86_64.AppImage"), assets.NO_MEMORY, []
+    section, warns = trustfile.parse_section("Zettlr", f"## Zettlr::Settings\n\n- Download filter: `{pattern}`\n")
+    settings = {"asset_filters": {"linux-x86_64": pattern}, "asset_filter": pattern}
+    yours = catalog.choose_with({"assetFilter": pattern, "by": {"assetFilter": "you"}}, rel, "linux", "x86_64", "")
+    answers = {
+        "the check": assets.filter_fault(pattern) == why,
+        "a file's choice": assets.choose(rel, "linux", "x86_64", override=pattern).reason == assets.NOT_READ,
+        "the catalog's choice": (yours.asset, yours.reason) == (None, assets.NOT_READ),
+        "a Trust's file": section["opts"] == {"assetFilter": pattern}
+        and warns == [f"Zettlr::Settings: the Download filter “{pattern}” wasn't read ({why}); it's kept, and not used until then."],
+        "an import": transfer._valid_filters(settings, "https://github.com/o/r", problems) == settings
+        and problems == [f"https://github.com/o/r: the download filter{on} “{pattern}” wasn't read ({why}); it's kept as written"
+                         for on in (" (linux-x86_64)", "")],
+    }
+    assert len(set(answers.values())) == 1, answers
+    return answers["the check"]
+
+
 def test_a_filter_longer_than_256_characters_is_not_valid_by_any_road_and_is_never_given_to_re2(compiles, fresh, tmp_path):
     import time
     from appkata_core import transfer
@@ -1368,11 +1391,22 @@ def test_a_filter_longer_than_256_characters_is_not_valid_by_any_road_and_is_nev
 # library taken as one that can be tried again at no cost, at a place that is asked for every app
 # of every build. The stand-in counts what RE2 is given: one try for a filter, by whatever road
 # and however often, with the cache of compiled filters or without it.
+#
+# What that fix left (PR #815's review, P2-3, B2-3 joined): the kept answer was said and acted on
+# as every other reason a filter isn't valid is, "not valid RE2 syntax", by every road that keeps
+# a filter, though it is the computer's state and ends at a restart that nothing named. How it
+# slipped past: B3-4's tests asked each road for "not valid", which is what the roads did; none
+# asked what becomes of a filter that is valid and wasn't read. The class: one answer for "this
+# is wrong" and "this couldn't be looked at", where what follows from the two differs. So each
+# road is asked for both (_read_as_valid, _kept_but_not_read): not read is said as memory and a
+# restart, chooses no file, and loses no filter.
 def test_a_filter_re2_has_no_memory_to_read_is_not_valid_until_appkata_starts_again_and_is_tried_once(monkeypatch, fresh, tmp_path):
     import functools
     import re2
     from appkata_core import catalog
-    why, real, tried = "not enough memory to read it", re2.compile, []
+    why, real, tried = assets.NO_MEMORY, re2.compile, []
+    assert why == "AppKata had no memory to read it; restart AppKata to have it read"
+    assert assets.NOT_READ == "the download filter wasn't read: " + why and "RE2 syntax" not in assets.NOT_READ
 
     def no_memory(pattern, options=None):
         tried.append(pattern)
@@ -1394,13 +1428,13 @@ def test_a_filter_re2_has_no_memory_to_read_is_not_valid_until_appkata_starts_ag
     pattern, ours = fresh + r"|x86_64\.tar\.gz$", {"Tool-1.0-linux-x86_64.AppImage"}       # a Trust's filter that isn't valid chooses nothing: AppKata's own choice
     monkeypatch.setattr(re2, "compile", no_memory)
     # every road a filter comes in by, the check twice, and three builds for 40 apps: not valid, and RE2 was given it once
-    assert assets.filter_fault(pattern) == why and not _read_as_valid(pattern, tmp_path) and assets.filter_fault(pattern) == why
+    assert assets.filter_fault(pattern) == why and _kept_but_not_read(pattern) and assets.filter_fault(pattern) == why
     with pytest.raises(assets.FilterError, match=why):
         assets.name_filter(pattern)
     assert builds(pattern) == ours and tried == [pattern]
     # with memory again it is still not valid, and RE2 is not given it: that is kept while AppKata runs
     monkeypatch.setattr(re2, "compile", real)
-    assert assets.filter_fault(pattern) == why and not _read_as_valid(pattern, tmp_path) and builds(pattern) == ours
+    assert assets.filter_fault(pattern) == why and _kept_but_not_read(pattern) and builds(pattern) == ours
     assert tried == [pattern]
     # AppKata started again has kept nothing, and the filter is the valid one it is
     a_process_that_kept_nothing()
@@ -1415,7 +1449,7 @@ def test_a_filter_re2_has_no_memory_to_read_is_not_valid_until_appkata_starts_ag
     del tried[:]
     with pytest.raises(assets.FilterError, match=why):
         matches("Another-1.0-x86_64.tar.gz")
-    assert assets.choose(A("Other-1.0-x86_64.AppImage"), "linux", "x86_64", override=pattern).reason == "the download filter isn't valid RE2 syntax"
+    assert assets.choose(A("Other-1.0-x86_64.AppImage"), "linux", "x86_64", override=pattern).reason == assets.NOT_READ
     assert assets.filter_fault(pattern) == why and builds(pattern) == ours
     monkeypatch.setattr(re2, "compile", real)
     with pytest.raises(assets.FilterError, match=why):
@@ -1433,6 +1467,15 @@ def test_a_filter_re2_has_no_memory_to_read_is_not_valid_until_appkata_starts_ag
         said = " ".join(f.read().split()).split("R2.6.4.")[1].split("R2.6.5.")[0]
     assert "A filter RE2 had no memory to read isn't valid either, until AppKata is started again" in said
     assert "doesn't have RE2 read it a second time" in said
+    # what is said of it and what becomes of it (P2-3)
+    import reqdocs
+    assert f'"{why}"' in said and "and loses no filter for it" in said
+    assert "an import keeps one as written (R11.2), and so does a Trust's file (R10.3.1)" in said
+    assert "an app with such a filter of your own has no download, and one with a Trust's has AppKata's choice" in said
+    r267, r112, r1031 = (" ".join(reqdocs.item(i).split()) for i in ("R2.6.7", "R11.2", "R10.3.1"))
+    assert "shows \"Not read\" with that reason, and disables **Save** only when it isn't the filter the Source already has" in r267
+    assert "One AppKata had no memory to read is kept as written (R2.6.4), and the App log says that too" in r112
+    assert "One AppKata had no memory to read (R2.6.4) is kept, with a parse warning that says so" in r1031
 
 
 # ---------------------------------------------------------------- what a catalog build asks of the filters (R2.6.4; PR #781's review, P2-1 and B2-1)

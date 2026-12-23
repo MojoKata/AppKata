@@ -88,7 +88,11 @@ def _valid_filters(settings, url: str, problems: list[str]) -> dict:
     one said in `problems`: the Source is added, and AppKata chooses its file where a filter was left
     out. The file may be someone else's, and a filter kept as it came stopped every reload, and every
     later start, once its Source had release files (CR1 #479). Every platform's filter is checked:
-    what is kept here is exported again."""
+    what is kept here is exported again.
+
+    A filter RE2 had no memory to read is kept as written, and said too: it may be as valid as it
+    was where it was exported, and left out it was gone for good, for a state of this computer
+    that a restart ends (PR #815's review, P2-3). Until then it chooses no file, and stops nothing."""
     if not isinstance(settings, dict):
         return settings
 
@@ -97,6 +101,9 @@ def _valid_filters(settings, url: str, problems: list[str]) -> dict:
         if why:
             text = pattern if isinstance(pattern, str) else json.dumps(pattern)
             on = f" ({assets.shown(platform)})" if platform else ""
+            if why == assets.NO_MEMORY:
+                problems.append(f"{url}: the download filter{on} “{assets.shown(text)}” wasn't read ({why}); it's kept as written")
+                return True
             problems.append(f"{url}: the download filter{on} “{assets.shown(text)}” isn't valid RE2 syntax ({why}); it's left out")
         return not why
 

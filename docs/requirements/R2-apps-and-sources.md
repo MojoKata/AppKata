@@ -116,15 +116,22 @@ with a back-reference or a lookaround, which RE2 leaves out to keep that promise
 large for the 64 KiB of memory a filter may use. Nor is one longer than 256 characters, which
 AppKata never gives to RE2. A filter RE2 had no memory to read isn't valid either, until AppKata
 is started again: AppKata doesn't have RE2 read it a second time, since RE2 ends the program
-after some 30 readings that failed for memory. A filter that isn't valid is never kept: the
-dialog doesn't save one (R2.6.7), and an import leaves it out (R11.2). How long the search of one
-name takes is still the filter's to set, up to a few milliseconds for the longest name a
-release's file has (255 bytes, R4.2) within that memory. So AppKata keeps what a filter answered
-for a name: each time it puts the list of apps together, it asks a filter only about the names
-it didn't ask about the time before, such as a new release's. Reading a filter before it is run
-takes time and memory too, which grow with the filter and not with a name: that is what a
-filter's length is held to 256 characters for, AppKata reads each filter once while it runs, and
-a Trust's file has room for only so much of them (R10.3.1).
+after some 30 readings that failed for memory. That is the computer's state and no fault of the
+filter's, so AppKata says it as that wherever it says why ("AppKata had no memory to read it;
+restart AppKata to have it read"), and loses no filter for it: the one a Source already has
+stays, and the dialog saves the Source's other settings beside it (R2.6.7); an import keeps one
+as written (R11.2), and so does a Trust's file (R10.3.1); only a new one, typed into the dialog
+or given with Add source, isn't kept. Until the restart it chooses no file: an app with such a
+filter of your own has no download, and one with a Trust's has AppKata's choice. A filter that
+isn't valid for any other reason is never kept: the dialog doesn't save one (R2.6.7), and an
+import leaves it out (R11.2). How long the search of one name takes is still the filter's to
+set, up to a few milliseconds for the longest name a release's file has (255 bytes, R4.2) within
+that memory. So AppKata keeps what a filter answered for a name: each time it puts the list of
+apps together, it asks a filter only about the names it didn't ask about the time before, such
+as a new release's. Reading a filter before it is run takes time and memory too, which grow with
+the filter and not with a name: that is what a filter's length is held to 256 characters for,
+AppKata reads each filter once while it runs, and a Trust's file has room for only so much of
+them (R10.3.1).
 
 R2.6.5. **Forge type override**, used when detection (R2.4.2) gets it wrong.
 
@@ -144,7 +151,9 @@ before the Source is saved (R7.2). It holds, as label-and-hint rows like Setting
 - **Download filter for <OS> <arch>** (R2.6.4): a regex field and a live preview of the file it
   picks from the latest release ("AppKata's choice" when empty), or why nothing matches; a
   filter that isn't valid RE2 syntax shows "Not valid RE2 syntax" with RE2's reason, and disables
-  **Save**.
+  **Save**. One AppKata had no memory to read (R2.6.4) shows "Not read" with that reason, and
+  disables **Save** only when it isn't the filter the Source already has: that one stays as it
+  is, and the other settings are saved.
 - On Linux, **Flatpak** (an app ID) and **Package** (a package name) (R16.1.3), with placeholders
   showing the link AppKata found and where from ("org.zettlr.Zettlr · from mara-dev / foss-picks"),
   and the link check's result (R16.1.4).
