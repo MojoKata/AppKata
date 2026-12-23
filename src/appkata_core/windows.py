@@ -10,7 +10,6 @@ import logging
 import os
 import re
 import subprocess
-import tempfile
 import time
 
 log = logging.getLogger("appkata.windows")
@@ -50,14 +49,33 @@ def command_dir_default() -> str:
 def start_menu(scope: str) -> str:
     """The Start menu's Programs folder: the user's, or all users' (R15.5)."""
     if scope == "everyone":
-        base = os.environ.get("ProgramData") or "C:\\ProgramData"
-    else:
-        base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
+        return all_users_programs()
+    base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
     return os.path.join(base, "Microsoft", "Windows", "Start Menu", "Programs")
 
 
+def all_users_programs() -> str:
+    """The all-users Start menu's Programs folder, asked of Windows itself (SHGetFolderPathW for
+    CSIDL_COMMON_PROGRAMS, which is what .NET's `GetFolderPath('CommonPrograms')` asks): the folder
+    the script with administrator rights makes and deletes a shortcut in (all_users_script). It
+    was read from `ProgramData` in AppKata's environment, which is whatever started AppKata said
+    (CR1, #784). An OSError when Windows names none."""
+    import ctypes
+    from ctypes import wintypes
+    get = ctypes.windll.shell32.SHGetFolderPathW
+    get.argtypes, get.restype = [wintypes.HWND, ctypes.c_int, wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR], ctypes.c_long
+    buf = ctypes.create_unicode_buffer(260)
+    code = get(None, 0x0017, None, 0, buf)
+    if code or not buf.value:
+        raise OSError(code, "Windows names no all-users Start menu")
+    return buf.value
+
+
 # ---------------------------------------------------------------- names and paths (R15.16)
-RESERVED = re.compile(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$", re.I)
+# A device's name, as Windows reads one in a file's name: the part before the first dot, less the
+# spaces that end it ("con .txt" is the console as "con.txt" is), and the words are these, COM and
+# LPT with a superscript digit among them (CR1, #365).
+RESERVED = re.compile(r"^(con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³]) *(\..*)?$", re.I | re.S)
 
 
 def safe_name(name: str) -> str:
@@ -68,6 +86,20 @@ def safe_name(name: str) -> str:
     if name[-1] in ". ":
         name = name.rstrip(". ") + "_"
     return name
+
+
+def shortcut_name(name: str, scope: str = "me") -> str:
+    """The file name of an app's Start-menu shortcut, without its `.lnk` (R15.5): the app's name as
+    Windows accepts it (safe_name). In the all-users Start menu ("everyone") it is the name's
+    letters, digits and spaces, `.`, `-` and `_` alone, with `_` for each other character: that
+    name is handed to a step that runs with administrator rights (all_users_script), and the app's
+    own project chooses the app's name. Letters and digits are any script's (日本語アプリ stays as it
+    is), with the marks that belong to them; a character that only directs how text is laid out is
+    none of them."""
+    if scope == "everyone":
+        import unicodedata
+        name = "".join(c if c in " .-_" or unicodedata.category(c)[0] in "LMN" else "_" for c in name or "")
+    return safe_name(name)
 
 
 def long_path(path: str) -> str:
@@ -307,28 +339,54 @@ def shell_execute(program: str, args: str = "", elevate: bool = False, wait: boo
 # module in the user's own module folder, and the user's environment could name another Windows
 # folder. Its values come as base64, never as text pasted into it.
 #
-# The download's path is the user's too, so the script opens it once and holds what it opened to
-# what AppKata checked: with no link at the path followed (Windows' own CreateFileW and its
-# FILE_FLAG_OPEN_REPARSE_POINT, which .NET's FileStream can't ask for; the call is declared in
-# memory, where a compiled declaration would be built in the user's TEMP folder), only a file on a
-# disk (no pipe, no device), only of the length AppKata checked, and copying no more than that
-# length and one byte, by which a longer file would fail the comparison. `[IO.File]::Copy` followed
-# a link and copied whatever it reached, however long.
+# The download's path is the user's too, and so is every folder above it. So the script opens
+# nothing by that path: AppKata, which runs as the user, opens the download, checks it, and holds it
+# open, and the script takes that open file over from AppKata's process (OpenProcess and
+# DuplicateHandle, declared in memory, where a compiled declaration would be built in the user's
+# TEMP folder). It did open the path itself, with FILE_FLAG_OPEN_REPARSE_POINT, which keeps Windows
+# from following a link at the file's own name and no more: with the downloads folder made a
+# junction into a folder where any user can make a link of Windows' own kind, the open went, with
+# administrator rights, to a file on a server of the link's choosing, and Windows signed in there
+# as the account that had answered the UAC prompt (CR1, #768). What it is handed it still holds to
+# what AppKata checked: only a file on a disk (no pipe, no device), only of the length AppKata
+# checked, read from its start, and copying no more than that length and one byte, by which a
+# longer file would fail the comparison. What a program of the user's can do to the open file, or
+# put in its place in AppKata's process, it could do as the user anyway: the copy is compared.
+#
+# What the installer is told to write is held to the same: msiexec's log goes in the administrators'
+# folder, and never at a path of the user's, where msiexec would open, with administrator rights,
+# whatever a program of the user's had put there first (CR1, #741). When the installer is done the
+# script hands a copy back, beside the download, into a file AppKata made there as the user, only
+# as a new file, and holds open for it: the script takes that one over as it does the download,
+# and opens nothing by its path either. Where something is at the name already there is no log.
 CHANGED = 0x4B410001            # its exit code when the copy isn't the file AppKata checked
-NOT_STARTED = 0x4B410002        # ...and when it couldn't make the copy or start it
+NOT_STARTED = 0x4B410002        # ...and when it couldn't take the file over, make the copy or start it
 _ELEVATED = r"""$ErrorActionPreference = 'Stop'
 function V([string]$b) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) }
-$src = V '@SRC@'; $want = V '@SHA@'; $name = V '@NAME@'; $argl = V '@ARGS@'; $msi = @MSI@; $len = [long]@LEN@
+$want = V '@SHA@'; $name = V '@NAME@'; $argl = V '@ARGS@'; $msi = @MSI@; $len = [long]@LEN@
+$owner = [int]@OWNER@; $held = [long]@HELD@; $logh = [long]@LOGH@
 $code = @NOT_STARTED@
 try {
     $k = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly([Reflection.AssemblyName]::new('AppKataOpen'), [Reflection.Emit.AssemblyBuilderAccess]::Run).DefineDynamicModule('AppKataOpen').DefineType('AppKataOpen', [Reflection.TypeAttributes]'Public, Class')
     $how = [Reflection.MethodAttributes]'Public, Static, PinvokeImpl'
     $file = [Microsoft.Win32.SafeHandles.SafeFileHandle]
-    $m = $k.DefinePInvokeMethod('CreateFileW', 'kernel32.dll', $how, [Reflection.CallingConventions]::Standard, $file, [Type[]]@([string], [int], [int], [IntPtr], [int], [int], [IntPtr]), [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
+    $m = $k.DefinePInvokeMethod('OpenProcess', 'kernel32.dll', $how, [Reflection.CallingConventions]::Standard, [IntPtr], [Type[]]@([int], [bool], [int]), [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
+    $m.SetImplementationFlags($m.GetMethodImplementationFlags() -bor [Reflection.MethodImplAttributes]::PreserveSig)
+    $m = $k.DefinePInvokeMethod('DuplicateHandle', 'kernel32.dll', $how, [Reflection.CallingConventions]::Standard, [bool], [Type[]]@([IntPtr], [IntPtr], [IntPtr], [IntPtr].MakeByRefType(), [int], [bool], [int]), [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
     $m.SetImplementationFlags($m.GetMethodImplementationFlags() -bor [Reflection.MethodImplAttributes]::PreserveSig)
     $m = $k.DefinePInvokeMethod('GetFileType', 'kernel32.dll', $how, [Reflection.CallingConventions]::Standard, [int], [Type[]]@($file), [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
     $m.SetImplementationFlags($m.GetMethodImplementationFlags() -bor [Reflection.MethodImplAttributes]::PreserveSig)
     $k = $k.CreateType()
+    try { [Diagnostics.Process]::EnterDebugMode() } catch { }
+    $theirs = $file::new($k::OpenProcess(0x40, $false, $owner), $true)
+    if ($theirs.IsInvalid) { throw 'process' }
+    $mine = [Diagnostics.Process]::GetCurrentProcess().Handle
+    function Taken([long]$h) {
+        $got = [IntPtr]::Zero
+        if (-not $k::DuplicateHandle($theirs.DangerousGetHandle(), [IntPtr]$h, $mine, [ref]$got, 0, $false, 2)) { throw 'handle' }
+        $file::new($got, $true)
+    }
+    $from = Taken $held
     $dir = [IO.Path]::Combine([Environment]::GetFolderPath('Windows'), 'Temp', 'AppKata-' + [Guid]::NewGuid().ToString('N'))
     $only = [Security.AccessControl.DirectorySecurity]::new()
     $only.SetSecurityDescriptorSddlForm('O:BAG:BAD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)')
@@ -337,12 +395,11 @@ try {
     try {
         $copy = [IO.Path]::Combine($dir, $name)
         $got = ''
-        $from = $k::CreateFileW($src, [int]::MinValue, 1, [IntPtr]::Zero, 3, 0x00200000, [IntPtr]::Zero)
-        if ($from.IsInvalid) { throw 'open' }
         try {
             if ($k::GetFileType($from) -eq 1) {
                 $in = [IO.FileStream]::new($from, [IO.FileAccess]::Read)
                 if ($in.Length -eq $len) {
+                    [void]$in.Seek(0, [IO.SeekOrigin]::Begin)
                     $out = [IO.FileStream]::new($copy, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
                     try {
                         $buf = [byte[]]::new(1048576)
@@ -363,6 +420,11 @@ try {
         if ($got -ne $want) { $code = @CHANGED@ }
         else {
             $start = [Diagnostics.ProcessStartInfo]::new()
+            $mlog = ''
+            if ($msi -and $logh) {
+                $mlog = [IO.Path]::Combine($dir, 'msi.log')
+                $argl = '/l*v "' + $mlog + '" ' + $argl
+            }
             if ($msi) {
                 $start.FileName = [IO.Path]::Combine([Environment]::SystemDirectory, 'msiexec.exe')
                 $start.Arguments = '/i "' + $copy + '" ' + $argl
@@ -374,6 +436,18 @@ try {
             $p = [Diagnostics.Process]::Start($start)
             $p.WaitForExit()
             $code = $p.ExitCode
+            if ($mlog) {
+                try {
+                    $in = [IO.File]::OpenRead($mlog)
+                    try {
+                        $to = Taken $logh
+                        if ($k::GetFileType($to) -eq 1) {
+                            $out = [IO.FileStream]::new($to, [IO.FileAccess]::Write)
+                            try { $in.CopyTo($out) } finally { $out.Dispose() }
+                        } else { $to.Dispose() }
+                    } finally { $in.Dispose() }
+                } catch { }
+            }
         }
     } finally {
         try { [IO.Directory]::Delete($dir, $true) } catch { }
@@ -392,24 +466,33 @@ def _b64(text: str) -> str:
     return base64.b64encode(text.encode("utf-8")).decode("ascii")
 
 
-def elevated_script(file: str, sha256: str, length: int, args: str, msi: bool) -> str:
-    """The script run_elevated() runs with administrator rights, for this file: its SHA-256 and
-    its length are the ones AppKata checked."""
-    values = {"SRC": _b64(os.path.abspath(file)), "SHA": _b64(sha256.lower()), "LEN": str(int(length)), "NAME": _b64(os.path.basename(file)),
-              "ARGS": _b64(args), "MSI": "$true" if msi else "$false", "CHANGED": str(CHANGED), "NOT_STARTED": str(NOT_STARTED)}
+def elevated_script(name: str, sha256: str, length: int, args: str, msi: bool, owner: int, held: int, log_held: int = 0) -> str:
+    """The script run_elevated() runs with administrator rights, for a file of this name: its
+    SHA-256 and its length are the ones AppKata checked. It is told no path of the user's: `held`
+    is the open download, a handle in the process `owner` (AppKata's own), and `log_held` the
+    open file an `.msi`'s log is handed back into, or 0 for none."""
+    values = {"SHA": _b64(sha256.lower()), "LEN": str(int(length)), "NAME": _b64(os.path.basename(name)), "ARGS": _b64(args),
+              "MSI": "$true" if msi else "$false", "OWNER": str(int(owner)), "HELD": str(int(held)), "LOGH": str(int(log_held)),
+              "CHANGED": str(CHANGED), "NOT_STARTED": str(NOT_STARTED)}
     return re.sub(r"@([A-Z_]+)@", lambda m: values[m.group(1)], _ELEVATED)
 
 
-def checked_length(file: str, sha256: str) -> int | None:
-    """The file's length when its SHA-256 is `sha256`, None when it isn't: the length of the bytes
-    that were checked, read in the one pass that checks them."""
+def checked_length(f, sha256: str) -> int | None:
+    """The length of an open file when its SHA-256 is `sha256`, None when it isn't: the length of
+    the bytes that were checked, read in the one pass that checks them."""
     import hashlib
     h, length = hashlib.sha256(), 0
-    with open(file, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-            length += len(chunk)
+    for chunk in iter(lambda: f.read(1 << 20), b""):
+        h.update(chunk)
+        length += len(chunk)
     return length if h.hexdigest() == sha256.lower() else None
+
+
+def handle_of(f) -> int:
+    """Windows' own handle of a file this process has open, as the number another process is told
+    to take it over by (run_elevated)."""
+    import msvcrt
+    return msvcrt.get_osfhandle(f.fileno())
 
 
 def run_script_elevated(script: str, timeout: float = 3600) -> int:
@@ -442,22 +525,49 @@ def system_folder() -> str:
     return buf.value
 
 
-def run_elevated(file: str, sha256: str, args: str = "", msi: bool = False, timeout: float = 3600) -> int:
+def run_elevated(file: str, sha256: str, args: str = "", msi: bool = False, timeout: float = 3600, log_file: str = "") -> int:
     """Run a downloaded installer with administrator rights (R15.7.5): Windows asks (UAC) for a
     script that copies the file to a folder only administrators can change, checks that the copy
     is the file AppKata checked (`sha256`), and runs the copy, an `.msi` through msiexec. Returns
     the installer's exit code, 1223 when the prompt was declined, CHANGED when the file is no
     longer the one that was checked, NOT_STARTED when the copy couldn't be made or started.
 
-    The script is given the length of the checked bytes too, and copies no more: the file is read
-    here once more for it, and one that already isn't the checked file is refused before Windows asks."""
+    The file is opened here, as the user, read once more for its SHA-256 and its length, and held
+    open until the script is done: the script takes the open file over and opens nothing by the
+    file's path (#768). One that already isn't the checked file is refused before Windows asks.
+
+    `args` names no file for the installer to write. An `.msi`'s log is asked for with `log_file`:
+    msiexec writes it in the administrators' folder, and the script copies it into the file made
+    here at `log_file`, only as a new file (the caller removes what an earlier run left): where
+    something is at that name, there is no log."""
     try:
-        length = checked_length(file, sha256)
+        f = open(file, "rb")
     except OSError:
         return NOT_STARTED
-    if length is None:
-        return CHANGED
-    return run_script_elevated(elevated_script(file, sha256, length, args, msi), timeout)
+    with f:
+        try:
+            length = checked_length(f, sha256)
+        except OSError:
+            return NOT_STARTED
+        if length is None:
+            return CHANGED
+        log = None
+        if log_file:
+            try:
+                log = open(log_file, "xb")
+            except OSError:
+                log = None
+        try:
+            script = elevated_script(os.path.basename(file), sha256, length, args, msi, os.getpid(), handle_of(f), handle_of(log) if log else 0)
+            return run_script_elevated(script, timeout)
+        finally:
+            if log:
+                log.close()
+                try:                # one nothing was written into is no log
+                    if not os.path.getsize(log_file):
+                        os.remove(log_file)
+                except OSError:
+                    pass
 
 
 def run_hidden(cmd: list[str], **kw) -> subprocess.CompletedProcess:
@@ -541,31 +651,227 @@ def remove_link(path: str) -> None:
         os.remove(path)
 
 
-def make_shortcut(lnk: str, target: str, elevate: bool = False, description: str = "") -> None:
-    """A Start-menu .lnk with the program's own icon and folder (R15.5). For the
-    all-users Start menu, it's made in a temporary folder and copied there with administrator rights."""
-    dest = lnk
+# The all-users Start menu is Administrators' to change, so its shortcut is made there and taken
+# away with administrator rights (R15.4.2): by a script, run as R15.7.5's is (run_script_elevated:
+# Windows' own PowerShell by its full path), that calls .NET alone and gets its values as base64.
+# It was a cmd.exe command line with the shortcut's path pasted in, and that path ends in the app's
+# name, which the app's own project chooses: cmd.exe expands `%...%` before it reads a quote, so a
+# name such as `Tool&calc&%CMDCMDLINE%` ran a command of its own with administrator rights (CR1,
+# #337). No command line is made from a name now, and the name that reaches the step is held to
+# shortcut_name()'s few characters besides.
+#
+# The script makes the shortcut itself, from what it is told: its name, the program and the
+# description. The shortcut was made in the user's temp folder and copied from there, so any
+# program of the user's could put another in its place while the UAC prompt waited, and that one
+# went to every account's Start menu (CR1, #370). No file of the user's is handed over now. The
+# shortcut object is Windows' own (WScript.Shell, by the type Windows has registered: a process
+# with administrator rights is given the computer's registrations and never the user's). One
+# already at the path is deleted first: the object would load it, and keep what isn't set here.
+#
+# It is told the shortcut's name and no path to it, and asks Windows itself where the all-users
+# Start menu is. It was handed the whole path, to make a shortcut at or to delete: the folder came from
+# `ProgramData` in AppKata's environment, and the path to delete from the install's record, which
+# any program of the user's can write. A record whose shortcut was a file of Windows' own had
+# Uninstall delete that file with administrator rights, behind the prompt the user expects for a
+# shortcut (CR1, #784). A name with anything of a path in it (a separator, a drive's colon), or
+# that is no `.lnk`, is refused by the script itself, whatever AppKata checked before it asked.
+#
+# That left the shortcuts that are in that folder: other programs' own, under names AppKata could
+# give one. A record that named one of those had Uninstall delete it with administrator rights,
+# and an app of that name had its install write over it (what was left of #784). So a shortcut
+# that is already at the name is deleted, to be made again or for good, only when it is the
+# app's: it starts a program in the app's folder, which the script is told, and that folder is in
+# a folder for everyone's apps (R15.4.3) by what the script reads of it itself, since the folder
+# it is told comes from the same record. Such a folder is Administrators' or Windows' own, has
+# permissions of its own, and lets Users make folders in it, by a grant for that folder alone:
+# no program of the user's can make one, and the folders other programs are installed into
+# (Program Files, the root of a drive) aren't one. Which program the shortcut starts is read from
+# the shortcut and compared as text; the only folder opened for this is one above that program.
+#
+# The two paths it is told, the program and the app's folder, it holds to a disk fixed in this
+# computer before it does anything with either (_FIXED, below).
+NOT_OURS = 0x4B410003           # its exit code when a shortcut that isn't the app's is at the name: left as it is
+_ALL_USERS = r"""$ErrorActionPreference = 'Stop'
+function V([string]$b) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) }
+@FIXED@
+$name = V '@NAME@'; $target = V '@TARGET@'; $desc = V '@DESC@'; $in = V '@IN@'
+$code = 1
+try {
+    if (($name.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0) -or (-not $name.EndsWith('.lnk', [StringComparison]::Ordinal)) -or ($name.Length -lt 5)) { throw 'no name' }
+    if (-not (Fixed $target) -and $target) { throw 'no fixed drive' }
+    $menu = [Environment]::GetFolderPath('CommonPrograms')
+    if (-not $menu) { throw 'no menu' }
+    $dest = [IO.Path]::Combine($menu, $name)
+    $shell = [Activator]::CreateInstance([Type]::GetTypeFromProgID('WScript.Shell', $true))
+    if ([IO.File]::Exists($dest)) {
+        $code = @NOT_OURS@
+        $starts = [string]$shell.CreateShortcut($dest).TargetPath
+        if ((-not $starts) -or (-not (Fixed $in))) { throw 'not the apps' }
+        $app = [IO.DirectoryInfo]::new([IO.Path]::GetFullPath($in))
+        $top = $app.Parent
+        if ((-not $top) -or (-not $top.Parent)) { throw 'no folder for everyone' }
+        if (-not [IO.Path]::GetFullPath($starts).StartsWith($app.FullName.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'not the apps' }
+        if ((-not $top.Exists) -or (([int]$top.Attributes -band 0x400) -ne 0)) { throw 'no folder for everyone' }
+        $sid = [Security.Principal.SecurityIdentifier]
+        $sec = $top.GetAccessControl([Security.AccessControl.AccessControlSections]'Access, Owner')
+        if (@('@ADMINS@', '@SYSTEM@', '@INSTALLER@') -notcontains $sec.GetOwner($sid).Value) { throw 'no folder for everyone' }
+        $may = $false
+        foreach ($r in $sec.GetAccessRules($true, $false, $sid)) {
+            if (($r.IdentityReference.Value -eq '@USERS@') -and ([int]$r.AccessControlType -eq 0) -and ([int]$r.InheritanceFlags -eq 0) -and (([int]$r.FileSystemRights -band 4) -ne 0)) { $may = $true }
+        }
+        if ((-not $sec.AreAccessRulesProtected) -or (-not $may)) { throw 'no folder for everyone' }
+        $code = 1
+        [IO.File]::SetAttributes($dest, [IO.FileAttributes]::Normal)
+        [IO.File]::Delete($dest)
+    }
+    if ($target) {
+        [void][IO.Directory]::CreateDirectory($menu)
+        $s = $shell.CreateShortcut($dest)
+        $s.TargetPath = $target
+        $s.WorkingDirectory = [IO.Path]::GetDirectoryName($target)
+        $s.IconLocation = $target + ',0'
+        $s.Description = $desc
+        $s.Save()
+    }
+    $code = 0
+} catch { }
+exit $code
+"""
+
+
+def all_users_script(name: str, target: str = "", description: str = "", folder: str = "") -> str:
+    """The script that runs with administrator rights for the all-users Start menu: it makes the
+    shortcut named `name` (with its `.lnk`) there, to the program `target`, or with no `target`
+    deletes the shortcut of that name. It is told no folder to do that in. `folder` is the app's
+    own folder: a shortcut already at the name is deleted, to be made again or for good, only
+    when it starts a program in that folder, and the folder is in a folder for everyone's apps.
+    Exits with 0 when done, and with NOT_OURS when it left a shortcut that isn't the app's."""
+    values = {"NAME": _b64(name), "TARGET": _b64(target), "DESC": _b64(description), "IN": _b64(os.path.abspath(folder) if folder else ""),
+              "NOT_OURS": str(NOT_OURS), "ADMINS": ADMINS, "SYSTEM": SYSTEM, "INSTALLER": TRUSTED_INSTALLER, "USERS": USERS, "FIXED": _FIXED}
+    return re.sub(r"@([A-Z_]+)@", lambda m: values[m.group(1)], _ALL_USERS)
+
+
+def all_users_name(lnk: str) -> str:
+    """The name the script with administrator rights is told for the shortcut at `lnk`, or "" when
+    `lnk` is no shortcut of AppKata's in the all-users Start menu: a `.lnk` directly in the folder
+    Windows names (all_users_programs), under a name shortcut_name() gives for everyone."""
+    folder, name = os.path.split(lnk)
+    stem, ext = os.path.splitext(name)
+    if ext != ".lnk" or shortcut_name(stem, "everyone") != stem:
+        return ""
+    return name if os.path.normcase(os.path.abspath(folder)) == os.path.normcase(os.path.abspath(start_menu("everyone"))) else ""
+
+
+def make_shortcut(lnk: str, target: str, elevate: bool = False, description: str = "", folder: str = "") -> None:
+    """A Start-menu .lnk with the program's own icon and folder (R15.5), in the place of whatever
+    is at `lnk`: the caller asks first whose that is (shortcut_is_for). For the all-users Start
+    menu it's made by the script that runs with administrator rights (all_users_script), which is
+    told its name and no folder to make it in, and no file is made for it here. `lnk` is then in
+    that Start menu, under a name shortcut_name() gives for everyone (all_users_name): a
+    ValueError for any other, before Windows is asked. `folder` is the app's own folder, by
+    which that script tells a shortcut of the app's, which it replaces, from any other at the
+    name, which it leaves. Declined when the user declines that script's prompt, an OSError when
+    the script couldn't, or left another's shortcut."""
     if elevate:
-        lnk = os.path.join(tempfile.mkdtemp(prefix="appkata-lnk-"), os.path.basename(dest))
-    else:
-        os.makedirs(os.path.dirname(lnk), exist_ok=True)
+        name = all_users_name(lnk)
+        if not name:
+            raise ValueError(f"not a shortcut in the all-users Start menu: {lnk!r}")
+        code = run_script_elevated(all_users_script(name, target, description[:250], folder))
+        if code == 1223:        # declined: no failure to report, the action is cancelled (R15.2; CR1, #347)
+            raise Declined()
+        if code == NOT_OURS:
+            raise OSError("a shortcut of that name that isn't this app's is in the all-users Start menu; not replacing it")
+        if code:
+            raise OSError(code, "couldn't add the shortcut to the all-users Start menu")
+        return
+    os.makedirs(os.path.dirname(lnk), exist_ok=True)
     powershell("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:AK_LNK); $s.TargetPath=$env:AK_T;"
                "$s.WorkingDirectory=$env:AK_W; $s.IconLocation=$env:AK_T + ',0'; $s.Description=$env:AK_D; $s.Save()",
                {"AK_LNK": lnk, "AK_T": target, "AK_W": os.path.dirname(target), "AK_D": description[:250]})
-    if elevate:
-        folder = os.path.dirname(dest)
-        code = shell_execute("cmd.exe", f'/c (if not exist "{folder}" mkdir "{folder}") & copy /y "{lnk}" "{dest}"', elevate=True, show=0)
-        if code:
-            raise OSError(code, "couldn't add the shortcut to the all-users Start menu" if code != 1223 else "cancelled")
 
 
-def remove_shortcut(lnk: str, elevate: bool = False) -> None:
+def remove_shortcut(lnk: str, elevate: bool = False, folder: str = "") -> int:
+    """Remove a Start-menu shortcut; one in the all-users Start menu by the script that runs with
+    administrator rights, which is told its name and no folder to delete it in
+    (all_users_script). `lnk` comes from an install's record, a file any program of the user's
+    can write: when it is no shortcut of AppKata's in the all-users Start menu (all_users_name),
+    nothing is asked of Windows and nothing is deleted (#784).
+
+    `folder` is the folder of the app the shortcut was made for: one that starts no program in
+    it is another's by now (another app of that name, the user's own), and is left, with a line
+    in the log (shortcut_is_for; CR1, #320). The script with administrator rights is told that
+    folder and asks the same itself, and of the folder too, which comes from the same record:
+    what it leaves (NOT_OURS) is left, with a line in the log, and nothing more is to remove.
+
+    Returns 0 when nothing is left to remove, and otherwise the exit code of the step with
+    administrator rights: 1223 when the user declined its prompt, another when the script
+    couldn't delete the shortcut. The code was dropped, so an uninstall whose prompt was declined
+    went on, removed the app and its record and left the shortcut, which only an administrator
+    can delete, in every account's Start menu (CR1, #347)."""
     if not os.path.exists(lnk):
-        return
-    if elevate:
-        shell_execute("cmd.exe", f'/c del /f /q "{lnk}"', elevate=True, show=0)
-    else:
+        return 0
+    name = all_users_name(lnk) if elevate else ""
+    if elevate and not name:
+        log.warning("not removing %s with administrator rights: it is no shortcut of AppKata's in the all-users Start menu", lnk)
+        return 0
+    if folder and not shortcut_is_for(lnk, folder):
+        log.warning("not removing %s: it starts no program in %s, so it is no shortcut AppKata made for that app", lnk, folder)
+        return 0
+    if not elevate:
         os.remove(lnk)
+        return 0
+    code = run_script_elevated(all_users_script(name, folder=folder))
+    if code == NOT_OURS:
+        log.warning("%s wasn't removed: by what the step with administrator rights found, it starts no program of an app for everyone in %s",
+                    lnk, folder or "any folder")
+        return 0
+    return code
+
+
+_TARGETS = ("$sh = New-Object -ComObject WScript.Shell; $out = @{}; "
+            "foreach ($p in $env:AK_WHERE.Split('|')) {"
+            " if ([IO.Directory]::Exists($p)) { $files = @(Get-ChildItem -LiteralPath $p -Recurse -Force -File -Filter *.lnk"
+            " -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) }"
+            " elseif ([IO.File]::Exists($p)) { $files = @($p) } else { $files = @() };"
+            " foreach ($f in $files) { try { $out[$f] = [string]$sh.CreateShortcut($f).TargetPath } catch { } } }; "
+            "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($out | ConvertTo-Json -Compress)))")
+
+
+def shortcut_targets(*where: str) -> dict[str, str]:
+    """The program each shortcut starts: for a `.lnk` file of `where`, and for every `.lnk` in a
+    folder of `where` and the folders inside it, its path (as os.path.normcase gives it) → the
+    path of its program, "" for a shortcut that names no file (a Store app, a folder of
+    Windows'). One PowerShell for all of them, as the user, which reads the shortcuts and starts
+    nothing; its answer comes back as base64, since its output is in the console's encoding.
+    An OSError or a ValueError when PowerShell can't be asked or its answer can't be read."""
+    import base64
+    out = powershell(_TARGETS, {"AK_WHERE": "|".join(where)}, timeout=60)
+    read = json.loads(base64.b64decode(out.strip()).decode("utf-8") or "{}")
+    if not isinstance(read, dict):
+        raise ValueError("not a list of shortcuts")
+    return {os.path.normcase(os.path.normpath(k)): str(v or "") for k, v in read.items()}
+
+
+def shortcut_is_for(lnk: str, folder: str) -> bool:
+    """Whether the shortcut at `lnk` starts a program inside `folder`, an app's own folder
+    (R15.5): how AppKata tells the shortcut it made for that app from any other at that name.
+    A shortcut is named after its app, and two apps can have one name, as the user's own
+    shortcut can: the second app's install wrote over the first one's shortcut, and uninstalling
+    either removed the one the other still had (CR1, #320). The folder is the app's alone, so
+    what starts a program in it is that app's. False for one that isn't there, names no file or
+    can't be read: what AppKata can't tell to be the app's it doesn't replace or remove."""
+    try:
+        program = shortcut_targets(lnk).get(os.path.normcase(os.path.normpath(lnk)), "")
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        log.warning("couldn't read which program %s starts: %s", lnk, e)
+        return False
+    if not program or not folder:
+        return False
+
+    def within(path: str, top: str) -> bool:
+        return os.path.normcase(os.path.abspath(path)).startswith(os.path.normcase(os.path.abspath(top)).rstrip("\\/") + os.sep)
+    # by the names alone, or, for a program on a disk, with each written as Windows itself does (a short name in either)
+    return within(program, folder) or (not program.startswith("\\\\") and within(os.path.realpath(program), os.path.realpath(folder)))
 
 
 def shim_text(program: str) -> str:
@@ -644,16 +950,26 @@ APPEND_DATA = 0x4           # "create folders" on a folder
 
 def acl_problem(acl: dict, me: str, root: bool) -> str:
     """Why a folder isn't protected, or "" (R15.4.3). `acl` is what read_acl() returns:
-    {owner, protected, rules: [{sid, rights, type, inh, prop}]}. Only you, Administrators, SYSTEM
-    and (for subfolders) CREATOR OWNER may change it; on the Programs folder itself, Users may only
-    create folders."""
-    owners = {me, ADMINS, SYSTEM, TRUSTED_INSTALLER}
-    if acl.get("owner") not in owners:
+    {owner, protected, rules: [{sid, rights, type, inh, prop}]}.
+
+    An app's folder is its installing user's: only you, Administrators and SYSTEM may change it.
+    The Programs folder itself (`root`) is every account's to install into, so it is no account's
+    own: Administrators (or Windows itself) own it, only they may change it, Users may only create
+    folders in it, and CREATOR OWNER has what it is given for subfolders. One that you own is not
+    protected either: its owner may set its permissions, so no other account could trust it, and
+    each of them was refused there for good (CR1, #343)."""
+    trusted = {ADMINS, SYSTEM, TRUSTED_INSTALLER}
+    owner = acl.get("owner")
+    if root and owner == me and me not in trusted:
+        return "it belongs to your account and not to Administrators"
+    if owner not in trusted and (root or owner != me):
         return "it belongs to another account"
+    if not root:
+        trusted = trusted | {me}
     if not acl.get("protected"):
         return "it inherits permissions that let other accounts change it"
     for r in acl.get("rules", []):
-        if r.get("type") != "Allow" or r.get("sid") in owners:
+        if r.get("type") != "Allow" or r.get("sid") in trusted:
             continue
         rights = int(r.get("rights") or 0)
         if r.get("sid") == CREATOR_OWNER and root and r.get("prop", 0) & 2:      # inherit-only: subfolders' creators
@@ -661,7 +977,7 @@ def acl_problem(acl: dict, me: str, root: bool) -> str:
         if root and r.get("sid") == USERS and not r.get("inh") and rights & WRITE_BITS == APPEND_DATA:
             continue
         if rights & WRITE_BITS:
-            return f"another account ({r.get('sid')}) can change it"
+            return f"another account ({r.get('sid')}) can change it" if r.get("sid") != me else "your account can change it"
     return ""
 
 
@@ -679,13 +995,10 @@ def read_acl(path: str) -> tuple[dict, str]:
     return d, d.get("me", "")
 
 
-def protect(path: str, me: str, root: bool) -> None:
-    """Set the permissions of R15.4.3 on the Programs folder (root) or an app's folder."""
-    if root:
-        grants = [f"*{ADMINS}:(OI)(CI)F", f"*{SYSTEM}:(OI)(CI)F", f"*{CREATOR_OWNER}:(OI)(CI)(IO)F",
-                  f"*{USERS}:(OI)(CI)RX", f"*{USERS}:(AD)"]
-    else:
-        grants = [f"*{me}:(OI)(CI)F", f"*{ADMINS}:(OI)(CI)F", f"*{SYSTEM}:(OI)(CI)F", f"*{USERS}:(OI)(CI)RX"]
+def protect(path: str, me: str) -> None:
+    """Set the permissions of R15.4.3's item 2 on an app's folder, which the user owns. (The
+    Programs folder is Administrators', and is made and set right by everyone_folder_script.)"""
+    grants = [f"*{me}:(OI)(CI)F", f"*{ADMINS}:(OI)(CI)F", f"*{SYSTEM}:(OI)(CI)F", f"*{USERS}:(OI)(CI)RX"]
     p = run_hidden(["icacls", path, "/inheritance:r", "/grant:r", *grants])
     if p.returncode:
         raise OSError(p.returncode, f"couldn't set the permissions of {path}: {(p.stdout + p.stderr).strip()}")
@@ -698,19 +1011,378 @@ def protect(path: str, me: str, root: bool) -> None:
             raise OSError(p.returncode, f"couldn't set the permissions of {path}: {(p.stdout + p.stderr).strip()}")
 
 
-def secure_folder(path: str, root: bool) -> None:
-    """Create a folder for everyone's apps, or check one, so no other account can change what's in it.
-    A folder AppKata's user owns is (re)protected; anyone else's is refused (R15.4.3)."""
-    created = not os.path.isdir(path)
-    os.makedirs(path, exist_ok=True)
-    acl, me = read_acl(path)
-    problem = acl_problem(acl, me, root)
-    if problem and (created or acl.get("owner") in (me, ADMINS)):
-        protect(path, me, root)
+# A folder for everyone's apps is on a disk that is fixed in this computer, named by its drive's
+# letter (R15.4.3). The Programs folder is a setting, and an app's folder is in an install's record:
+# both are in AppKata's own data, which any program of the user's can write. The scripts that run
+# with administrator rights opened the folder they were told wherever it was: for a setting of
+# `\\server\share\Programs`, as the account that answered the UAC prompt, which then signed in
+# to a server of the setting's choosing (#768's harm, by another road; CR1, #800). So AppKata
+# refuses such a folder before it checks or makes it, or asks Windows for administrator rights
+# (drive_problem, the first thing secure_folder asks), and each script holds every path it is
+# told to the same, itself, before it does anything with one (`Fixed`, .NET alone).
+#
+# The rule is read from the path's text, then asked of the drive's letter: `X:\`, and Windows
+# says that drive is a fixed disk. Every form that starts with two separators is refused whole
+# (`\\server\share`, `\\?\UNC\…`, and `\\?\C:\…` and `\\.\…` with them: a device's name
+# can lead anywhere), and so is a network drive by its letter, a removable drive, a CD and a RAM
+# disk. The elevated side asks in its own session, where a letter the user mapped is no drive.
+DRIVE_FIXED = 3                 # GetDriveTypeW's answer for a disk fixed in the computer
+_DRIVES = {1: "no drive that is there", 2: "a removable drive", 4: "a network drive", 5: "a CD or DVD drive", 6: "a RAM disk"}
+ON_A_FIXED_DISK = "apps for everyone go on a disk that is fixed in this computer"
+_FIXED = (r"function Fixed([string]$p) { [regex]::IsMatch($p, '^[A-Za-z]:\\') -and "
+          r"([IO.DriveInfo]::new($p.Substring(0, 3)).DriveType -eq [IO.DriveType]::Fixed) }")
+
+
+def drive_root(path: str) -> str:
+    """The root of the drive a path names by its letter (`C:\\` for `c:\\Programs`), or "" for a
+    path that starts at none: a server's share, any other path that starts with two separators,
+    and one that isn't whole (`Programs`, `C:Programs`). Read from the text alone: nothing is
+    opened to find out."""
+    m = re.match(r"([A-Za-z]):[\\/]", path or "")
+    return m.group(1).upper() + ":\\" if m else ""
+
+
+def drive_type(root: str) -> int:
+    """What Windows says the drive at `root` (`C:\\`) is: GetDriveTypeW's number, DRIVE_FIXED for
+    a disk fixed in the computer."""
+    import ctypes
+    get = ctypes.windll.kernel32.GetDriveTypeW
+    get.argtypes, get.restype = [ctypes.c_wchar_p], ctypes.c_uint
+    return int(get(root))
+
+
+def drive_problem(path: str) -> str:
+    """Why a folder for everyone's apps is on no disk fixed in this computer, or "" (R15.4.3; CR1,
+    #800). `path` is whole (absolute). Asked before anything of the folder is read or made."""
+    root = drive_root(path)
+    if not root:
+        return f"its path starts at no drive's letter (it names a server, or starts with \\\\), and {ON_A_FIXED_DISK}"
+    kind = drive_type(root)
+    if kind != DRIVE_FIXED:
+        return f"{root} is {_DRIVES.get(kind, 'a drive Windows can tell nothing of')}, and {ON_A_FIXED_DISK}"
+    return ""
+
+
+# The Programs folder for everyone's apps is made, and set right, with administrator rights
+# (R15.4.3; CR1, #343). AppKata made it itself, without them, so it belonged to the account that
+# happened to install for everyone first: a folder whose owner may set its permissions, which every
+# other account's AppKata rightly refused, so only that one account could ever install for
+# everyone. Now it is Administrators', by a script run as R15.7.5's and R15.5's are
+# (run_script_elevated: Windows' own PowerShell by its full path, .NET alone, its values as
+# base64), and the same folder passes the check for every account.
+#
+# The script is handed a path of the user's choosing (the folder is a setting), so it holds the
+# folder to what AppKata found before it asked: it is on a disk fixed in this computer (_FIXED,
+# above), which the script asks before it opens anything; one that is there is no link, and is
+# the user's or Administrators' already; anyone else's is left as it is, and AppKata then refuses it. The
+# folders above it that aren't there are made first, for Administrators and SYSTEM to change and
+# Users to read: made with the folder's own permissions, each would let every account make
+# folders in it.
+#
+# It goes to the folder as it asks, and never by the path: from the drive's root down it opens
+# each folder above by that folder's own name, inside the folder before it, which it keeps open
+# (`Opened`: NtCreateFile with the folder before as its RootDirectory, declared in memory as
+# R15.7.5's script declares what it calls). A name is opened as what it is, so a link is never
+# followed: it is read from the open folder itself and stops the script. AppKata asks that of
+# every folder above before the prompt (link_problem), and the script asked only the folder
+# itself: a folder above that a program of the user's swapped for a symbolic link while the prompt
+# waited led it, as the account that answered, to a server of the link's choosing (CR1, #807). A
+# folder that is held open can't be renamed or deleted, so none on the way is another by the time
+# the next is opened inside it.
+#
+# A folder that isn't there is made the same way, inside the folder that is held open, by a call
+# that makes a new folder or fails: one that is at the name by then, a link too, stops the
+# script. It looked for the missing folders by their paths and then made each by its path, in
+# statements of their own, and `CreateDirectory` makes nothing for a path that is there and goes
+# on through it: a folder above made a junction between the two had the Everyone folder made in
+# the junction's target, with "create folders" for every account (#780's review, B1-C1).
+#
+# The folder itself, when it is there, is read and set by its path as before, now under folders
+# that are held open; whether that step stays is the owner's question (#793).
+EVERYONE_SDDL = "O:BAG:BAD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICIIO;FA;;;CO)(A;OICI;0x1200a9;;;BU)(A;;0x4;;;BU)"     # R15.4.3's item 1
+ABOVE_SDDL = "O:BAG:BAD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;BU)"
+_EVERYONE_FOLDER = r"""$ErrorActionPreference = 'Stop'
+function V([string]$b) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) }
+@FIXED@
+$folder = V '@FOLDER@'; $me = V '@ME@'
+$code = 1
+try {
+    if (-not (Fixed $folder)) { throw 'no fixed drive' }
+    $names = $folder.Substring(3).Split('\')
+    foreach ($n in $names) {
+        if ((-not $n) -or ($n.TrimEnd('. ') -cne $n) -or ($n.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0)) { throw 'no name' }
+    }
+    $parts = [Security.AccessControl.AccessControlSections]'Access, Owner, Group'
+    $own = [Security.AccessControl.DirectorySecurity]::new()
+    $own.SetSecurityDescriptorSddlForm('@SDDL@', $parts)
+    $above = [Security.AccessControl.DirectorySecurity]::new()
+    $above.SetSecurityDescriptorSddlForm('@ABOVE@', $parts)
+    $k = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly([Reflection.AssemblyName]::new('AppKataFolder'), [Reflection.Emit.AssemblyBuilderAccess]::Run).DefineDynamicModule('AppKataFolder').DefineType('AppKataFolder', [Reflection.TypeAttributes]'Public, Class')
+    $how = [Reflection.MethodAttributes]'Public, Static, PinvokeImpl'
+    $file = [Microsoft.Win32.SafeHandles.SafeFileHandle]
+    $m = $k.DefinePInvokeMethod('NtCreateFile', 'ntdll.dll', $how, [Reflection.CallingConventions]::Standard, [int], [Type[]]@([IntPtr].MakeByRefType(), [int], [IntPtr], [IntPtr], [IntPtr], [int], [int], [int], [int], [IntPtr], [int]), [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
+    $m.SetImplementationFlags($m.GetMethodImplementationFlags() -bor [Reflection.MethodImplAttributes]::PreserveSig)
+    $m = $k.DefinePInvokeMethod('GetFileInformationByHandle', 'kernel32.dll', $how, [Reflection.CallingConventions]::Standard, [bool], [Type[]]@($file, [IntPtr]), [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
+    $m.SetImplementationFlags($m.GetMethodImplementationFlags() -bor [Reflection.MethodImplAttributes]::PreserveSig)
+    $k = $k.CreateType()
+    $mem = [Runtime.InteropServices.Marshal]
+    $word = [IntPtr]::Size
+    $held = [Collections.Generic.List[object]]::new()
+    function Opened([IntPtr]$in, [string]$name, [int]$share, [Security.AccessControl.DirectorySecurity]$make) {
+        # One folder, by its own name inside the folder that is held open ($in; the drive's root by its NT name, inside none),
+        # as what it is: a link is opened itself and never followed. With $make it is made, as a new folder with that owner
+        # and those permissions, or not at all. Hands back the open folder, kept open, or nothing for one that isn't there.
+        $us = $mem::AllocHGlobal(2 * $word)                                     # UNICODE_STRING: Length, MaximumLength, Buffer
+        $mem::WriteInt16($us, 0, [int16](2 * $name.Length))
+        $mem::WriteInt16($us, 2, [int16](2 * $name.Length + 2))
+        $mem::WriteIntPtr($us, $word, $mem::StringToHGlobalUni($name))
+        $sd = [IntPtr]::Zero
+        if ($make) {
+            $bytes = $make.GetSecurityDescriptorBinaryForm()
+            $sd = $mem::AllocHGlobal($bytes.Length)
+            $mem::Copy($bytes, 0, $sd, $bytes.Length)
+        }
+        $oa = $mem::AllocHGlobal(6 * $word)                                     # OBJECT_ATTRIBUTES: Length, RootDirectory, ObjectName,
+        $mem::WriteInt32($oa, 0, 6 * $word)                                     # Attributes, SecurityDescriptor, SecurityQualityOfService
+        $mem::WriteIntPtr($oa, $word, $in)
+        $mem::WriteIntPtr($oa, 2 * $word, $us)
+        $mem::WriteInt32($oa, 3 * $word, 0x40)                                  # OBJ_CASE_INSENSITIVE
+        $mem::WriteIntPtr($oa, 4 * $word, $sd)
+        $mem::WriteIntPtr($oa, 5 * $word, [IntPtr]::Zero)
+        $io = $mem::AllocHGlobal(2 * $word)                                     # IO_STATUS_BLOCK
+        $new = 1                                                                # FILE_OPEN: only what is there
+        if ($make) { $new = 2 }                                                 # FILE_CREATE: only what isn't
+        $got = [IntPtr]::Zero
+        # list, traverse, read attributes, synchronize; a directory, synchronous, as what it is (FILE_OPEN_REPARSE_POINT)
+        $st = $k::NtCreateFile([ref]$got, 0x1000A1, $oa, $io, [IntPtr]::Zero, 0x80, $share, $new, 0x204021, [IntPtr]::Zero, 0)
+        if (($st -eq -1073741772) -and (-not $make)) { return $null }           # STATUS_OBJECT_NAME_NOT_FOUND
+        if ($st -ne 0) { throw 'not opened' }
+        $h = $file::new($got, $true)
+        $held.Add($h)
+        if (-not $make) {
+            $info = $mem::AllocHGlobal(64)                                      # BY_HANDLE_FILE_INFORMATION: its attributes come first
+            if (-not $k::GetFileInformationByHandle($h, $info)) { throw 'not read' }
+            if (($mem::ReadInt32($info) -band 0x400) -ne 0) { throw 'a link' }
+        }
+        $h
+    }
+    $in = Opened ([IntPtr]::Zero) ('\??\' + $folder.Substring(0, 3)) 7 $null
+    if (-not $in) { throw 'no drive' }
+    for ($i = 0; $i -lt $names.Length - 1; $i++) {
+        $next = Opened ($in.DangerousGetHandle()) ($names[$i]) 3 $null
+        if (-not $next) { $next = Opened ($in.DangerousGetHandle()) ($names[$i]) 3 $above }
+        $in = $next
+    }
+    $at = [IO.DirectoryInfo]::new($folder)
+    if ($at.Exists) {
+        if (([int]$at.Attributes -band 0x400) -ne 0) { throw 'a link' }
+        $whose = $at.GetAccessControl([Security.AccessControl.AccessControlSections]::Owner).GetOwner([Security.Principal.SecurityIdentifier]).Value
+        if ($whose -ne '@ADMINS@' -and (-not $me -or $whose -ne $me)) { throw 'owner' }
+        $at.SetAccessControl($own)
+    } else {
+        [void](Opened ($in.DangerousGetHandle()) ($names[-1]) 3 $own)
+    }
+    $code = 0
+} catch { }
+exit $code
+"""
+
+
+class Declined(Exception):
+    """The user declined Windows' prompt for administrator rights (R15.2): the action is cancelled."""
+
+
+def everyone_folder_script(path: str, me: str = "") -> str:
+    """The script that runs with administrator rights for the Programs folder for everyone's apps
+    (R15.4.3): it makes `path`, or gives one that is `me`'s or Administrators' to Administrators,
+    with item 1's permissions. Exits with 0 when done."""
+    values = {"FOLDER": _b64(os.path.abspath(path)), "ME": _b64(me), "SDDL": EVERYONE_SDDL, "ABOVE": ABOVE_SDDL, "ADMINS": ADMINS, "FIXED": _FIXED}
+    return re.sub(r"@([A-Z_]+)@", lambda m: values[m.group(1)], _EVERYONE_FOLDER)
+
+
+def make_everyone_folder(path: str, me: str = "") -> None:
+    """Have Windows (UAC) make the Programs folder for everyone's apps, or set right one that is
+    `me`'s or Administrators'. Declined when the prompt is; an OSError when the script couldn't."""
+    code = run_script_elevated(everyone_folder_script(path, me))
+    if code == 1223:
+        raise Declined()
+    if code:
+        raise OSError(f"couldn't make or set right {path}, the folder for everyone's apps, with administrator rights")
+
+
+# what the refusal of a loosened app folder goes on to say (R15.4.3)
+NOT_SET_RIGHT = "setting it right would keep whatever was put in it meanwhile, so uninstall the app and install it again"
+
+
+def link_problem(path: str) -> str:
+    """Why a folder for everyone's apps is no folder of its own, or "" (R15.4.3): it is a junction
+    or another kind of link (any reparse point), or its path leads through one. Whoever made the
+    link can point it elsewhere, whatever the folder it leads to allows. Nothing here follows a
+    link to find out: the folder's own entry is read (`lstat`), then where its path ends, which
+    is asked of a folder that isn't there yet too, so none is made through a link above it."""
+    import stat
+    try:
+        st = os.lstat(path)
+    except OSError:
+        st = None               # nothing there yet
+    if st and (stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        return "it is a junction or another kind of link, which whoever made it can point at another folder"
+    real = os.path.realpath(path)
+    if os.path.normcase(real) != os.path.normcase(os.path.abspath(path)):
+        return f"its path leads through a link, to {real}"
+    return ""
+
+
+# The rights by which a folder, or what is in it by name, is renamed, deleted or given other
+# permissions: "delete subfolders and files", DELETE, WRITE_DAC, WRITE_OWNER and GENERIC_ALL.
+REPLACE_BITS = 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x10000000
+
+
+def above_problem(acl: dict, me: str) -> str:
+    """Why a folder above the Programs folder for everyone's apps can't be relied on, or ""
+    (R15.4.3). `acl` is what read_acl() returns. It is not acl_problem()'s rule: such a folder may
+    inherit its permissions, and other accounts may make things in it, as they may at the root of
+    the system drive. What they may not is put another folder in its place, or in the place of
+    one inside it: so it belongs to you, Administrators or Windows itself, and nobody else may
+    rename it, delete it, delete what is in it, set its permissions or take it over. A grant that
+    is only for what is made in it later (inherit-only) says nothing of the folder itself."""
+    trusted = {me, ADMINS, SYSTEM, TRUSTED_INSTALLER}
+    if acl.get("owner") not in trusted:
+        return "belongs to another account"
+    for r in acl.get("rules", []):
+        if r.get("type") != "Allow" or r.get("sid") in trusted or r.get("prop", 0) & 2:
+            continue
+        if int(r.get("rights") or 0) & REPLACE_BITS:
+            return f"can be renamed or replaced by another account ({r.get('sid')})"
+    return ""
+
+
+def folders_above(path: str) -> list[str]:
+    """Every folder above `path`, the nearest first, up to the root of its drive."""
+    out, at = [], os.path.abspath(path)
+    while (up := os.path.dirname(at)) != at:
+        out.append(up)
+        at = up
+    return out
+
+
+def above_refusal(path: str) -> str:
+    """Why the Programs folder for everyone's apps at `path` is refused for a folder above it, or
+    "" (R15.4.3; CR1, #340). The folder is a setting, so it can be anywhere, and only it and the
+    app's folder were ever checked: under a folder that other accounts may rename (a folder made on
+    a data drive, as Windows makes one), one of them renames that folder and makes another of the
+    same name, with a Programs folder and an app's folder of its own in it, and every account's
+    Start-menu shortcut then starts that program. So every folder above it that is there is read, up to the drive's
+    root, at each install for everyone. One that isn't there is made by the script that makes the
+    Programs folder, as Administrators' (everyone_folder_script)."""
+    for above in folders_above(path):
+        if not os.path.isdir(above):
+            continue
+        try:
+            acl, me = read_acl(above)
+        except OSError as e:
+            return f"the folder {above} above it can't be checked ({e.strerror or e})"
+        if why := above_problem(acl, me):
+            return f"the folder {above} above it {why}"
+    return ""
+
+
+# what the refusal of an app's folder that was there before the app's first install says (R15.4.3)
+ALREADY_THERE = "it is already there, and no app AppKata installed is in it"
+ANOTHERS_THERE = "it is already there and belongs to another account, which may have installed an app in it"
+
+
+def already_there(path: str) -> str:
+    """Why an app's folder that no record names is refused when something is at its path
+    (R15.4.3), in the words for whose it is. "No record" is this account's: an app's folder is
+    named by an id that is unique in one account's installs, so another account's app of the
+    same name, installed for everyone, is in the folder this account's would go into. The
+    refusal said "no app AppKata installed is in it" of that folder too, without reading whose
+    it is, which sent the user to look for a planted folder (#780's review, P1-6). Its owner
+    is read for these words alone, of a folder that is no link (the caller asks): nothing of
+    it is set, and it is refused whoever owns it."""
+    try:
         acl, me = read_acl(path)
-        problem = acl_problem(acl, me, root)
+    except (OSError, ValueError):
+        return ALREADY_THERE
+    return ALREADY_THERE if acl.get("owner") in (me, ADMINS, SYSTEM, TRUSTED_INSTALLER) else ANOTHERS_THERE
+
+
+def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
+    """Create a folder for everyone's apps, or check one, so no other account can change what's in
+    it (R15.4.3). `root` is the Programs folder itself; of an app's folder, `recorded` says an
+    install's record names it: the app is installed there, and this is its update.
+
+    Both folders are on a disk fixed in this computer, by their paths' own text and what Windows
+    says of the drive (:func:`drive_problem`): the first thing asked of a folder, before it is
+    checked or made here, or its path told to a script with administrator rights (CR1, #800).
+
+    Neither folder is a link or reached through one (:func:`link_problem`), which is asked before
+    its owner or its permissions are read or set, and before anything is made at it. Windows reads
+    and sets those of the folder a junction leads to, never the junction's own: another account's
+    junction where an app's folder goes, to a folder of the user's, was found to be the user's, "set
+    right" there (every account given read and run of the user's own files) and installed into,
+    and was still that account's to point at a program of its own (CR1, #338).
+
+    An app's folder that no record names is made here, by a call that fails when anything is
+    already at its path, so the folder a first install goes into is one AppKata made a moment ago:
+    one already there is refused, never adopted (#338), in the words for whose it is
+    (:func:`already_there`).
+
+    No folder above the Programs folder is one that another account can rename or put another
+    in the place of (:func:`above_refusal`): asked with the Programs folder, before it is read,
+    made or set right. The app's folder is in the Programs folder, so its call asks nothing above.
+
+    The Programs folder is Administrators' (acl_problem): one that isn't there is made, and one
+    that the user owns, or that Administrators own with permissions that were loosened, is set
+    right, by the script that runs with administrator rights (make_everyone_folder), never from
+    here. Anyone else's is refused. Declined when the user declines that script's prompt.
+
+    An app's folder is protected once, when it is made here, and only checked after
+    that: one found loosened is refused, whoever owns it, and never set right. Setting it right
+    reset the folder's own permissions and nothing in it, so a file another account had put
+    beside the program while the folder was loose stayed there, that account's, in a folder
+    reported safe (CR1, #339). Uninstalling removes the folder, and installing again makes one."""
+    def refuse(why: str):
+        return PermissionError(f"{path} isn't safe for apps for everyone: {why}")
+
+    if why := drive_problem(path):
+        raise refuse(why)
+    if why := link_problem(path):
+        raise refuse(why)
+    if root:
+        if why := above_refusal(path):
+            raise refuse(why)
+        acl, me = read_acl(path) if os.path.isdir(path) else (None, "")
+        problem = acl_problem(acl, me, True) if acl else ""
+        if acl is None or (problem and acl.get("owner") in (me, ADMINS)):
+            make_everyone_folder(path, me)
+            if why := link_problem(path):   # once it is there: where its path ends
+                raise refuse(why)
+            acl, me = read_acl(path)
+            problem = acl_problem(acl, me, True)
+        if problem:
+            raise refuse(problem)
+        return
+    try:
+        os.mkdir(path)
+        created = True
+    except FileExistsError:
+        if not recorded:
+            raise refuse(link_problem(path) or already_there(path)) from None
+        created = False
+    if why := link_problem(path):       # once it is there: where its path ends
+        raise refuse(why)
+    acl, me = read_acl(path)
+    problem = acl_problem(acl, me, False)
+    if problem and created:
+        protect(path, me)
+        acl, me = read_acl(path)
+        problem = acl_problem(acl, me, False)
+    elif problem and acl.get("owner") in (me, ADMINS):
+        problem += f"; {NOT_SET_RIGHT}"
     if problem:
-        raise PermissionError(f"{path} isn't safe for apps for everyone: {problem}")
+        raise refuse(problem)
 
 
 # ---------------------------------------------------------------- Authenticode, Mark of the Web (R15.11)
@@ -848,20 +1520,46 @@ def inventory() -> dict[str, tuple[str, str]]:
         if os.path.isdir(base):
             for name in os.listdir(base):
                 found.setdefault(_norm(name), (f"{label} ({name})", ""))
-    for scope in ("me", "everyone"):
-        for dp, _, fs in os.walk(start_menu(scope)):
-            for f in fs:
-                if f.lower().endswith(".lnk") and not re.search(r"uninstall|readme|help|website", f, re.I):
-                    found.setdefault(_norm(f[:-4]), (os.path.join(dp, f), ""))
+    menus = [start_menu("me")]
+    try:
+        menus.append(start_menu("everyone"))
+    except OSError as e:
+        log.warning("the all-users Start menu isn't read: %s", e)
+    lnks = [os.path.join(dp, f) for menu in menus for dp, _, fs in os.walk(menu) for f in fs
+            if f.lower().endswith(".lnk") and not re.search(r"uninstall|readme|help|website", f, re.I)]
+    # A shortcut whose program is gone is no install: an app for everyone whose shortcut outlived it (an uninstall
+    # that couldn't delete it, or one made before the prompt's answer was read) was shown as installed outside
+    # AppKata to every account, and AppKata refused to install it until an administrator deleted the shortcut
+    # (CR1, #347). Only a program on a disk is looked for: one on a server isn't asked after, and counts as before.
+    try:
+        targets = shortcut_targets(*menus) if lnks else {}
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        log.warning("the Start menus' shortcuts are all counted, their programs unread: %s", e)
+        targets = {}
+    for lnk in lnks:
+        program = targets.get(os.path.normcase(os.path.normpath(lnk)), "")
+        if "%" in program:
+            program = os.path.expandvars(program)
+        if program and not program.startswith("\\\\") and not os.path.exists(program):
+            continue
+        found.setdefault(_norm(os.path.basename(lnk)[:-4]), (lnk, ""))
+    # The Store's apps are asked for with a limit of a minute, and Windows not answering in it is no end of the scan:
+    # the timeout was neither of the errors caught here, so a slow Get-AppxPackage took the whole inventory with it,
+    # the entries, package managers and shortcuts already read, and whatever had asked for it (a sync reported as
+    # failed; a Source added, and its app never offered). The scan goes on without them, and says so (CR1, #801).
     try:
         out = powershell("Get-AppxPackage | ? { -not $_.IsFramework -and $_.SignatureKind -ne 'System' } | Select Name, Version"
                          " | ConvertTo-Json -Compress", timeout=60)
         pkgs = json.loads(out or "[]")
         for p in pkgs if isinstance(pkgs, list) else [pkgs]:
+            if not isinstance(p, dict):         # an answer that is no list of packages
+                raise ValueError("not a list of packages")
             n = (p.get("Name") or "").rsplit(".", 1)[-1]
             found.setdefault(_norm(n), (f"Microsoft Store ({p.get('Name')})", p.get("Version") or ""))
-    except (OSError, ValueError):
-        pass
+    except subprocess.TimeoutExpired as e:
+        log.warning("the Microsoft Store's apps aren't counted: Windows didn't list them in %g seconds", e.timeout)
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        log.warning("the Microsoft Store's apps aren't counted: %s", e)
     return found
 
 

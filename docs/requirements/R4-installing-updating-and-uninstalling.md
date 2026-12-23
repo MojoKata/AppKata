@@ -52,8 +52,9 @@ A version is written in these names with `_` for each run of characters other th
 digits, `.`, `_`, `+` and `-`, and with `_` before one that starts with a dot (`_..`), so no
 version's folder is the app's folder itself, the install folder above it, or hidden. A version that
 is a name AppKata keeps in the app's folder itself, in any case (`current`, the link of R4.3.1.2;
-`run`, a sandboxed app's launcher, 17.4), gets `_` before it too (`_current/`), and one that ends
-as the folders AppKata makes while it places a version do (`.new`, `.old`) gets `_` after it
+`run`, a sandboxed app's launcher, 17.4, and on Windows the link the shortcut of an app for
+Everyone starts it through, R15.5), gets `_` before it too (`_current/`), and one that ends as
+the folders AppKata makes while it places a version do (`.new`, `.old`) gets `_` after it
 (`2.0.old_/`). Two versions whose names come out the same this way (`1.0 beta` and `1.0_beta`)
 each keep a place of their own: the one installed later gets `_2` after its name
 (`1.0_beta_2/`, `Tool-1.0_beta_2.AppImage`), a third `_3`.
@@ -70,17 +71,21 @@ The install folder is a setting (R11.1.4); by default it is:
 - `~/bin/apps` on Linux, with command links (R4.3.1.3) directly in `~/bin`. Ubuntu, Debian and
   Mint put `~/bin` on the PATH at login when it exists.
 - On Windows, by who the app is for (R15.4): `%LOCALAPPDATA%\Programs` for **Just me** (the
-  default), `C:\Programs` for **Everyone**. Neither needs administrator rights.
+  default), `C:\Programs` for **Everyone**. An app for Just me needs no administrator rights.
+  For Everyone, Windows asks for them (a UAC prompt, R15.2) when `C:\Programs` is made, at the
+  first install for everyone on a computer, or has to be set right (R15.4.3), and for the app's
+  shortcut in the all-users Start menu: when it is added, when it is deleted, and when a
+  version whose program has another file name has it made again (R15.4.2, R15.5).
 
 The install folder and the command links folder (R4.3.1.3) are read the same way: a leading `~`
 is the user's home folder, and environment variables are filled in (`$HOME/bin`; on Windows
 `%LOCALAPPDATA%\Programs` too).
 
-No elevation is needed. Changing the install folder applies to new installs: an app already
-installed stays in the folder it is in through its updates, and is uninstalled from there. It goes
-to the new folder only when it is uninstalled and installed again. Install options (R4.9.5) shows
-that folder as the one it installs to; on Windows, a move to the other of Just me and Everyone
-(R15.4.1) is a new install, which goes to that one's install folder in Settings.
+On Linux no elevation is needed. Changing the install folder applies to new installs: an app
+already installed stays in the folder it is in through its updates, and is uninstalled from there.
+It goes to the new folder only when it is uninstalled and installed again. Install options
+(R4.9.5) shows that folder as the one it installs to; on Windows, a move to the other of Just me
+and Everyone (R15.4.1) is a new install, which goes to that one's install folder in Settings.
 
 R4.3.1.1. **App menu.** When on (the default), AppKata adds a launcher: a `.desktop` entry on
 Linux, a Start-menu shortcut on Windows (R15.5). On Linux, an app its download shows to be a
