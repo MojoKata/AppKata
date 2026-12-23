@@ -16,7 +16,7 @@ each fix. You push nothing and write nothing on GitHub.
 | 1 | #337, #365, #359, #370, #741 | the elevated step's command line and the all-users shortcut it copies: the High finding first, then the device names, the temporary folder, the swap window and the .msi log |
 | 2 | #338, #339, #373, #367 | checking and repairing the protected folders through a junction: the High finding, the repair that leaves what is inside, and the tests R15.4.3 lacks |
 | 3 | #343, #340, #768, #784 | who owns the Everyone folder and what is above it: the second account, the folders above, and links above the download |
-| 4 | #347, #320, #225 | the UAC prompt declined, two apps sharing a shortcut, and R4's word on a portable app for Everyone |
+| 4 | #347, #320, #225, and #784's follow-up | the UAC prompt declined, two apps sharing a shortcut, and R4's word on a portable app for Everyone |
 
 **This unit is stacked on U06** (branch `cr1-u06-flatpak-channels`), whose own relay runs at the same time:
 its work is below yours on this branch. Between your batches the coordinator merges U06's newer

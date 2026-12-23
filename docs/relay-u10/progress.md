@@ -455,3 +455,8 @@ Nothing: it names only the files of `docs/relay-u10/`.
     the table); no skip list named them. No test was added that is skipped off Windows.
 11. As before: the mutation baseline of `windows.py` and `install.py` is stale by these changes.
 12. The scratch folder `u10-batch-3` is removed. Nothing is left running.
+
+### The coordinator, after batch 3
+
+Checked at `519070c`: the transcript ran on Fable 5.2 throughout; the guard names only the relay folders; `tests/test_windows.py` and the four document checks pass (179 passed, 7 skipped). U06's checked commits merged in (`633e268`; the schedule taken from U06's branch, which now holds every placement). Pushed; CI runs tier 1.
+New 1 is the owner's choice: filed as #793 with `refine`, kept out of this unit's commits (the branch keeps #343's decision as built) and taken to the owner's walk thru when the pull requests are ready. New 2 is #784's own remainder, so batch 4 takes it as #784's follow-up: before it deletes, the elevated script checks that the shortcut is AppKata's (its target is under the Everyone folder), and refuses one that isn't; a test with another app's shortcut named in a record. Doubts 1, 2 and 4 wait for the Windows VM run at the unit's end, which runs the VM tests' real all-users Start menu and the folder at the drive's root. Doubt 3 (#343's extra UAC prompts) and doubt 4's rule for the folders above go under Needs your eye. Doubt 6's three points are batch 4's.
