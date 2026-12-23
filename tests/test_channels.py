@@ -879,6 +879,40 @@ def test_a_forges_host_is_the_one_that_is_reached_and_an_address_that_cant_be_pl
     assert "An address AppKata can't place is not one that counts for nothing" in said and "the ID alone doesn't make it match" in said
 
 
+# the fork's address under a scheme the reader didn't read: each was no address at all
+THE_FORK_UNDER_ANOTHER_SCHEME = {
+    "https in upper case, as the finding has it": ("archive", "HTTPS://github.com/someone/fork/archive/refs/tags/v2.tar.gz"),
+    "https in mixed case": ("git", "Https://github.com/someone/fork.git"),
+    "git's scheme in upper case, with its port": ("git", "GIT://GitHub.com:9418/someone/fork.git"),
+    "ssh, with its user and its port": ("git", "ssh://git@github.com:22/someone/fork.git"),
+    "ssh in upper case": ("git", "SSH://git@github.com/someone/fork.git"),
+    "git over https, as pip writes it": ("git", "git+https://github.com/someone/fork.git"),
+}
+
+
+@pytest.mark.parametrize("case", [*THE_FORK_UNDER_ANOTHER_SCHEME, "a download host over ftp", "one slash after the scheme"])
+def test_an_address_is_read_under_any_scheme_and_in_any_case_of_it(db, case):
+    """R16.1.4 (pr-review of #779, P1-2): the reader knew `http`, `https` and `git`, in lower
+    case. A scheme has no case (RFC 3986, 3.1) and curl fetches `HTTPS://` as `https://`, so a
+    fork's archive written so was no address, and the project's ID, which the fork had kept, made
+    its Flatpak "Matches the project". The merge base read it the same way. How it slipped past:
+    every address in the tests began `https://`."""
+    import reqdocs
+    app_id = "org.victim.App"
+
+    def check(source):
+        c = channels.check_flatpak(db, _flathub(app_id, _manifest_of(app_id, ("app", source)), False), VICTIM, app_id, "c1", app_id)
+        return c["state"], c["detail"]
+
+    if case in THE_FORK_UNDER_ANOTHER_SCHEME:
+        assert check(THE_FORK_UNDER_ANOTHER_SCHEME[case]) == ("mismatch", "its build comes from github.com/someone/fork")
+    elif case == "a download host over ftp":
+        assert check(("archive", "FTP://ftp.example.org/pub/app-2.tar.xz")) == ("matches", BY_ITS_ID)      # no forge's host: it counts for nothing
+    else:
+        assert check(("git", "https:/github.com/someone/fork.git")) == ("unchecked", NOT_PLACED)          # curl fetches it; this reader doesn't read it
+    assert "under any scheme and however its letters are written (`HTTPS://`)" in " ".join(reqdocs.item("R16.1.4").split())
+
+
 def test_the_apps_own_host_is_the_one_that_is_reached_too(db):
     """R16.1.4: the app's own host is a forge for its own project, on the port its address
     gives, and another name or port of it is no download host."""

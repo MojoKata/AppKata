@@ -56,11 +56,11 @@ codeberg.org, or the app's own host), and none of them is the app's own project 
 it. An address that names no forge project, such as a release tarball on a download host or a home
 page, counts for nothing: a channel with only such addresses is **Unchecked**. An address is judged
 as what is fetched: `github.com/owner/app/../../someone/fork` names `someone/fork`, and
-`github.com:443`, `github.com.`, `www.github.com` and `codeload.github.com` are github.com. For a
-Flatpak, the ID and the verified flag come first: one whose ID is the one in the project's own
-metainfo, and which Flathub says is verified, **Matches the project** whatever its manifest's
-sources name. The ID alone makes an Unchecked Flatpak match and takes no warning away, and neither
-does the verified flag alone.
+`github.com:443`, `github.com.`, `www.github.com` and `codeload.github.com` are github.com, under
+any scheme and however its letters are written (`HTTPS://`). For a Flatpak, the ID and the verified
+flag come first: one whose ID is the one in the project's own metainfo, and which Flathub says is
+verified, **Matches the project** whatever its manifest's sources name. The ID alone makes an
+Unchecked Flatpak match and takes no warning away, and neither does the verified flag alone.
 
 An address AppKata can't place is not one that counts for nothing: one it can't read, or one on a
 forge's host under another name or port (`gist.github.com`, `github.com:8443`), where what is

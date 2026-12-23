@@ -174,7 +174,7 @@ _FORGES = ("github.com", "gitlab.com", "codeberg.org", "gitlab.gnome.org", "inve
 # Other names a forge's host is reached under, where git and curl fetch the same project: only the
 # ones seen to. `www.gitlab.com` is no such name (it leads to GitLab's own site, not to the forge).
 _ALSO = {"www.github.com": "github.com", "codeload.github.com": "github.com"}
-_PORTS = {"http": 80, "https": 443, "git": 9418}
+_PORTS = {"http": 80, "https": 443, "git": 9418, "ssh": 22}
 SAME_ID = "same ID as the project's metainfo"
 NOT_PLACED = "a source it can't place"      # an Unchecked Flatpak's detail: the ID alone doesn't make this one match
 NO_COMMIT = "unknown"       # a check's commit_seen for a manifest read where the remote gave no commit
@@ -212,13 +212,17 @@ def _address(u: str) -> tuple[str, list[str]]:
     The host is the one that is reached (`_host`). It was compared as written: `github.com:443`,
     `github.com.`, `www.github.com` and `codeload.github.com` were hosts of their own and no
     forge's, so a fork's address spelled with one named no project at all (pr-review of #779,
-    P1-1)."""
+    P1-1).
+
+    The scheme is read in any case, as curl and git read it (RFC 3986, 3.1), and whatever it is:
+    only `http`, `https` and `git`, in lower case, were read, so `HTTPS://github.com/someone/fork`
+    was no address at all (P1-2)."""
     u = (u or "").strip().strip("'\"")
     if re.search(r"%2f|%5c|\\|\s|[\x00-\x1f\x7f]", u, re.I):
         return "", []
-    m = re.match(r"^(https?|git)://(?:[^/@?#]*@)?([^/?#]+)(?:/([^?#]*))?", u)
+    m = re.match(r"^([a-z][a-z0-9+.-]*)://(?:[^/@?#]*@)?([^/?#]+)(?:/([^?#]*))?", u, re.I)
     scp = None if m else re.match(r"^(?:[\w.-]+@)?([\w.-]+):([^/?#][^?#]*)", u, re.A)
-    host = _host(m.group(2), m.group(1)) if m else _host(scp.group(1)) if scp else ""
+    host = _host(m.group(2), m.group(1).lower()) if m else _host(scp.group(1)) if scp else ""
     if not host:
         return "", []
     parts: list[str] = []
