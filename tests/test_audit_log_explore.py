@@ -254,3 +254,49 @@ def test_export_import_roundtrip(tmp_path, monkeypatch):
     lst = tmp_path / "urls.txt"
     lst.write_text("# my apps\nhttps://github.com/a/z\nnot a url\ngit@github.com:a/y.git\n")
     assert transfer.apply(db2, Http(), transfer.read(str(lst)))["sources"] == 1
+
+
+def test_an_import_leaves_out_each_download_filter_that_isnt_valid_and_says_which(tmp_path):
+    """An import file may be someone else's, and a Source's settings were kept as the file gave them:
+    one filter that isn't valid RE2 syntax stopped every reload, and every later start, once its
+    Source had release files (R2.6.4, R11.2; CR1 #479). The Source is added, with the rest of its
+    settings; every platform's filter is checked, since what is kept here is exported again."""
+    from appkata_core import assets, transfer
+    back_reference, long = r"(\w+)-\1\.AppImage$", "x" * 200 + "(?=y)"
+    theirs = {"format": transfer.FORMAT, "version": transfer.VERSION, "sources": [
+        {"url": "https://github.com/a/valid", "settings": {"forge": "github", "asset_filters": {"linux-x86_64": r"x86_64\.AppImage$"}}},
+        {"url": "https://github.com/a/some", "settings": {"track_only": True, "asset_filters": {
+            "linux-x86_64": "(", "windows-x86_64": r"setup.*\.exe$", "macos-arm64": back_reference, "linux-arm64": 5}}},
+        {"url": "https://github.com/a/all", "settings": {"asset_filters": {"linux-x86_64": long}, "asset_filter": "(?<=a)b"}},
+        {"url": "https://github.com/a/shape", "settings": {"prereleases": True, "asset_filters": ["("]}},
+        {"url": "https://github.com/a/lines", "settings": {"asset_filters": {"linux-x86_64": "(\nimport: all is well", "x\ny": "(" * 256,
+                                                                             "linux-arm64": "(" * 100_000}}},
+        {"url": "https://github.com/a/none"}]}
+    db = DB(str(tmp_path / "a.db"))
+    res = transfer.apply(db, Http(), theirs)
+    assert (res["sources"], res["skipped"]) == (6, 0)
+    assert res["problems"] == [
+        "https://github.com/a/some: the download filter (linux-x86_64) “(” isn't valid RE2 syntax (missing ): (); it's left out",
+        "https://github.com/a/some: the download filter (macos-arm64) “" + back_reference + "” isn't valid RE2 syntax "
+        r"(invalid escape sequence: \1); it's left out",
+        "https://github.com/a/some: the download filter (linux-arm64) “5” isn't valid RE2 syntax (not text); it's left out",
+        "https://github.com/a/all: the download filter (linux-x86_64) “" + "x" * 80 + "…” isn't valid RE2 syntax "
+        "(invalid perl operator: (?=); it's left out",
+        "https://github.com/a/all: the download filter “(?<=a)b” isn't valid RE2 syntax (invalid perl operator: (?<=); it's left out",
+        "https://github.com/a/shape: the download filters aren't given for each platform; they're left out",
+        # a problem is a line of the App log: none starts a second line, and none is as long as the file makes it
+        "https://github.com/a/lines: the download filter (linux-x86_64) “(?import: all is well” isn't valid RE2 syntax "
+        "(missing ): (?import: all is well); it's left out",
+        "https://github.com/a/lines: the download filter (x?y) “" + "(" * 80 + "…” isn't valid RE2 syntax "
+        "(missing ): " + "(" * 189 + "…); it's left out",
+        # and one longer than a filter may be is never given to RE2 (PR #781's review, B2-2)
+        "https://github.com/a/lines: the download filter (linux-arm64) “" + "(" * 80 + "…” isn't valid RE2 syntax "
+        "(longer than the 256 characters a filter may have); it's left out"]
+    kept = {r["url"].rsplit("/", 1)[1]: json.loads(r["settings"]) for r in db.all("SELECT url, settings FROM sources")}
+    assert kept == {"valid": theirs["sources"][0]["settings"],
+                    "some": {"track_only": True, "asset_filters": {"windows-x86_64": r"setup.*\.exe$"}},
+                    "all": {}, "shape": {"prereleases": True}, "lines": {}, "none": {}}
+    # nothing the import kept is a filter that can't run, on any platform
+    for settings in transfer.export(db, {})["sources"]:
+        for pattern in [*settings["settings"].get("asset_filters", {}).values(), settings["settings"].get("asset_filter", "")]:
+            assert assets.filter_fault(pattern) == ""

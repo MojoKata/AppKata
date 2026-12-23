@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from functools import cmp_to_key
 
 from . import versions
+from .assets import FILTER_LENGTH, filter_fault
 from .urls import try_normalize
 
 COLUMNS = ["app", "source", "tags", "trust", "rating"]
@@ -70,16 +71,58 @@ _FLATPAK = re.compile(r"^(?:[A-Za-z0-9_.-]+\s+)?[A-Za-z][\w-]*(?:\.[\w-]+){2,}$"
 _PACKAGE = re.compile(r"^[a-z0-9][a-z0-9+._-]*$")
 
 
-def _setting_value(key: str, raw: str):
-    """A Settings line's value, or None when it isn't valid for that option."""
+def _filter_text(raw: str) -> str:
+    """A Download filter line's pattern: best written in backticks, so Markdown leaves it alone."""
     raw = raw.strip()
-    if key == "assetFilter":            # a regex, best written in backticks so Markdown leaves it alone
-        rx = raw[1:-1] if len(raw) >= 2 and raw[0] == raw[-1] == "`" else raw
-        try:
-            re.compile(rx)
-        except re.error:
+    return raw[1:-1] if len(raw) >= 2 and raw[0] == raw[-1] == "`" else raw
+
+
+# What the Download filters of one file may hold in all, in characters (R10.3.1). Each filter of a
+# file is compiled to check it, and what that costs goes by the filter's text, not by the memory it
+# may use: RE2 takes a third of a millisecond to read one `\PL`, whatever follows. A file from
+# outside can be all filter lines: 300 of them took 2 s and a megabyte of them three and a half
+# minutes, at the preview before the file's signature is looked at, and again in the window's own
+# thread when the Trust is added (PR #781's review, B1-1). With this room a megabyte of those lines
+# takes half a second, and the dearest file found (the room full of `\PL\PL` and one character
+# more) 2.4 s, once in a process (assets._compiled); 400 filters of 40 characters fit, no two alike.
+FILTER_ROOM = 16384
+
+
+class _FilterRoom:
+    """The Download filters one file has had checked, each with what the check found, and the room
+    left for more of them."""
+
+    def __init__(self) -> None:
+        self.found: dict[str, str] = {}         # each filter checked: why it isn't valid, "" when it is
+        self.left = FILTER_ROOM
+        self.full = False
+
+    def fault(self, rx: str) -> str | None:
+        """Why this filter isn't valid, "" when it is, or None when the file may not have it checked.
+        One the file gave before is answered from here, and costs nothing again; a new one is
+        checked when it fits in the room left. The first that doesn't fit closes the room to every
+        new filter after it, so a file is read the same way whatever follows.
+
+        The room kept only which filters it had taken, and each line was checked again, a check
+        that is free while the cache of compiled filters still has the filter
+        (assets.FILTERS_KEPT). The room holds more filters than that cache: a file of 4190, each
+        given six times, had every line compiled, 10 s for 0.65 MB (PR #781's review, P2-1)."""
+        if len(rx) > FILTER_LENGTH:         # not valid for its length alone, and never compiled: it takes no room
+            return filter_fault(rx)
+        if rx in self.found:
+            return self.found[rx]
+        if self.full or len(rx) > self.left:
+            self.full = True
             return None
-        return rx
+        self.left -= len(rx)
+        why = self.found[rx] = filter_fault(rx)         # RE2 syntax (R10.3.1), checked by what runs it
+        return why
+
+
+def _setting_value(key: str, raw: str):
+    """A Settings line's value, or None when it isn't valid for that option. A Download filter is
+    not read here: its file's room checks it (:class:`_FilterRoom`)."""
+    raw = raw.strip()
     if key == "forge":
         return FORGE_NAMES.get(raw.strip("`").lower())
     if key == "flatpak":
@@ -117,9 +160,11 @@ def settings_heading(app: str, version: str = "") -> str:
     return f"### {app}[{version}]::Settings" if version else f"## {app}::Settings"
 
 
-def _parse_block(lines: list[str], where: str = "") -> tuple[dict, dict, list[str]]:
+def _parse_block(lines: list[str], where: str = "", room: _FilterRoom | None = None) -> tuple[dict, dict, list[str]]:
     """A Settings sub-section's lines: (options as {"appMenu": True, …, "platforms": {"WIN": {…}}},
-    the review's own Trust/Rating/Tags, parse warnings). Unknown options and platforms are ignored."""
+    the review's own Trust/Rating/Tags, parse warnings). Unknown options and platforms are ignored.
+    room: its file's room for Download filters; a block read alone has a file's."""
+    room = _FilterRoom() if room is None else room
     out: dict = {}
     verdict: dict = {}
     warns: list[str] = []
@@ -148,9 +193,25 @@ def _parse_block(lines: list[str], where: str = "") -> tuple[dict, dict, list[st
         key = SETTINGS_KEYS.get(name)
         if not key:
             continue
-        value = _setting_value(key, m.group(3))
-        if value is None:
-            continue
+        if key == "assetFilter":
+            rx = _filter_text(m.group(3))
+            shown = rx if len(rx) <= 80 else rx[:80] + "…"
+            on = f" ({m.group(2)})" if m.group(2) else ""
+            had_room = not room.full
+            why = room.fault(rx)
+            if why is None:              # not compiled, and said once: a file can be all such lines
+                if had_room:
+                    warns.append(f"{where}: the Download filter{on} “{shown}” is past the {FILTER_ROOM:,} characters a file's "
+                                 "Download filters may hold in all; it and every new filter after it are ignored.")
+                continue
+            if why:                      # said, since the file AppKata picks is then not the reviewer's (CR1 #249)
+                warns.append(f"{where}: the Download filter{on} “{shown}” isn't valid RE2 syntax ({why}); it's ignored.")
+                continue
+            value = rx
+        else:
+            value = _setting_value(key, m.group(3))
+            if value is None:
+                continue
         if m.group(2):
             plat = PLATFORM_NAMES.get(m.group(2).lower())
             if plat:
@@ -209,10 +270,12 @@ def _details_lines(lines: list[str]) -> list[list[str]]:
     return out
 
 
-def parse_section(app: str, section: str) -> tuple[dict, list[str]]:
+def parse_section(app: str, section: str, room: _FilterRoom | None = None) -> tuple[dict, list[str]]:
     """An app's section (R10.3): ({"text": the app review's text, "opts": its options,
     "verdict": its own Trust/Rating/Tags, "versions": [{"v", "text", "details", "opts", "verdict"}]},
-    parse warnings). Version reviews are in file order."""
+    parse warnings). Version reviews are in file order. room: its file's room for Download filters;
+    a section read alone has a file's."""
+    room = _FilterRoom() if room is None else room
     lines = (section or "").splitlines()
     out = {"text": [], "opts": {}, "verdict": {}, "versions": []}
     vers: dict[str, dict] = {}
@@ -227,7 +290,7 @@ def parse_section(app: str, section: str) -> tuple[dict, list[str]]:
             elif v in vers:
                 vers[v]["text"] += lines[s:e]
         elif kind == "appsettings":
-            opts, verdict, w = _parse_block(lines[s + 1:e], f"{app}::Settings")
+            opts, verdict, w = _parse_block(lines[s + 1:e], f"{app}::Settings", room)
             out["opts"] = merge_settings(out["opts"], {k: x for k, x in opts.items() if k != "platforms"}, "")
             for p, d in (opts.get("platforms") or {}).items():
                 out["opts"].setdefault("platforms", {}).setdefault(p, {}).update(d)
@@ -250,7 +313,7 @@ def parse_section(app: str, section: str) -> tuple[dict, list[str]]:
         elif kind == "details":
             vers[v]["details"] += _details_lines(lines[s + 1:e])
         else:
-            opts, verdict, w = _parse_block(lines[s + 1:e], f"{app}[{v}]::Settings")
+            opts, verdict, w = _parse_block(lines[s + 1:e], f"{app}[{v}]::Settings", room)
             vers[v]["opts"], vers[v]["verdict"] = opts, verdict
             warns += w
     out["text"] = "\n".join(out["text"]).strip("\n")
@@ -555,11 +618,12 @@ def parse(text: str) -> TrustFile:
         tf.rows.append(Row(app, source, url, list(dict.fromkeys(tags)), trust, rating, n + 1))
     # sections: "# <App>" exactly matching an App cell (R10.3)
     rows = {r.app: r for r in tf.rows}
+    room = _FilterRoom()         # one for the file: what its Download filters may hold in all (R10.3.1)
     cur, buf = None, []
     def flush():
         if cur is not None:
             if cur in rows:
-                p, warns = parse_section(cur, "\n".join(buf).strip("\n"))
+                p, warns = parse_section(cur, "\n".join(buf).strip("\n"), room)
                 tf.warnings.extend(warns)
                 tf.sections[cur] = p["text"]
                 opts = dict(p["opts"])

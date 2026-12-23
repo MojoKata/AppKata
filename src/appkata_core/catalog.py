@@ -10,7 +10,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from . import sandbox, scoring, trustfile, versions
-from .assets import category, choose, exe_type
+from .assets import best, catalog_build, category, exe_kind_saved, exe_type, of_each_kind, offered
 from . import APPKATA_REPO, __version__
 from .db import DB
 from .forges import Asset
@@ -182,6 +182,12 @@ def build(db: DB, os_name: str = OS, cpu: str | None = None,
     """Every Catalog app with its origins, reviews, score and state. `runs_sandboxed(url, record)`:
     whether an installed app runs sandboxed (R17.12), the backend's answer, which App Detail gives
     too (review 3, R3-27); by default, whether its launcher is there."""
+    # what the apps' download filters answered in the build before is known in this one (R2.6.4)
+    with catalog_build():
+        return _build(db, os_name, cpu, runs_sandboxed)
+
+
+def _build(db: DB, os_name: str, cpu: str | None, runs_sandboxed: Callable[[str, dict], bool] | None) -> list[dict]:
     cpu = cpu or arch()
     runs_sandboxed = runs_sandboxed or (lambda url, rec: sandbox.runs_sandboxed(rec))
     family = linux_family() if os_name == "linux" else ""
@@ -302,9 +308,10 @@ def build(db: DB, os_name: str = OS, cpu: str | None = None,
         chosen = None
         prefer = saved.get("kind") or (inst["kind"] if inst else "")      # keep to the way it was installed (R4.9.4)
         if rel:
-            ch = choose_with(eff, [Asset(**a) for a in rel.get("assets", [])], os_name, cpu, family, prefer)
+            # the saved answer's own file, or this release's file of its card (R4.9.3; CR1 #792)
+            ch = choose_with(eff, [Asset(**a) for a in rel.get("assets", [])], os_name, cpu, family, prefer, saved.get("file") or "")
             if ch.asset:
-                ek = saved.get("exeKind") or (exe_type(ch.asset.name, release=[x["name"] for x in rel.get("assets", [])]) if ch.kind == "exe" else "")
+                ek = exe_kind_saved(saved, ch.asset.name) or (exe_type(ch.asset.name, release=[x["name"] for x in rel.get("assets", [])]) if ch.kind == "exe" else "")
                 chosen = {"name": ch.asset.name, "url": ch.asset.url, "size": ch.asset.size, "digest": ch.asset.digest,
                           "kind": ch.kind, "exeKind": ek, "category": category(ch.kind, ek)}
         c1, c2 = colors(url)
@@ -433,13 +440,28 @@ def effective_source(ss: dict, rec: dict, rec_by: dict, os_name: str, cpu: str, 
             "recommendedBy": {k: rec_by[k] for k in ("forge", "assetFilter") if k in rec_by}}
 
 
-def choose_with(eff: dict, assets: list, os_name: str, cpu: str, family: str, prefer: str = ""):
-    """choose() with the Source's download filter. A Trust's recommended filter that matches nothing
-    here is ignored; your own filter is not (R2.6.4, R10.3.1)."""
-    ch = choose(assets, os_name, cpu, family, eff.get("assetFilter", ""), prefer=prefer)
-    if not ch.asset and eff.get("assetFilter") and eff.get("by", {}).get("assetFilter") not in ("you", ""):
-        ch = choose(assets, os_name, cpu, family, "", prefer=prefer)
-    return ch
+def offered_with(eff: dict, assets: list, os_name: str, cpu: str, family: str) -> tuple[list, str]:
+    """assets.offered() with the Source's download filter: the files this computer can install, or
+    none and why. A Trust's recommended filter that leaves no file here is ignored; your own filter
+    is not (R2.6.4, R10.3.1). The catalog, the install plan and the install all choose from this
+    one list (:func:`choose_with`, :func:`candidates_with`; CR1 #788)."""
+    got = offered(assets, os_name, cpu, family, eff.get("assetFilter", ""))
+    if not got[0] and eff.get("assetFilter") and eff.get("by", {}).get("assetFilter") not in ("you", ""):
+        got = offered(assets, os_name, cpu, family)
+    return got
+
+
+def choose_with(eff: dict, assets: list, os_name: str, cpu: str, family: str, prefer: str = "", picked: str = ""):
+    """The file to download, with the Source's download filter: what the catalog shows and what an
+    install takes. prefer, picked: the kind and the file of the saved answer (R4.9.3), as
+    assets.best() takes them."""
+    return best(*offered_with(eff, assets, os_name, cpu, family), prefer, picked)
+
+
+def candidates_with(eff: dict, assets: list, os_name: str, cpu: str, family: str) -> list:
+    """The best file of each kind, with the Source's download filter: the install plan's cards
+    (R4.9.2). Each is the file :func:`choose_with` gives when it is the one picked."""
+    return of_each_kind(offered_with(eff, assets, os_name, cpu, family)[0])
 
 
 def asset_filter(ssettings: dict, os_name: str, cpu: str) -> str:

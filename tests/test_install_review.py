@@ -3693,6 +3693,55 @@ def test_a_releases_package_is_installed_from_roots_own_copy_of_the_file_that_wa
     assert rec["sha256"] == {"1.0": hashlib.sha256(data).hexdigest()}
 
 
+# A package this computer can't install, or can't read (CR1 #333). How it slipped past: the tests
+# above came with #327 and install a package where its tools are; none ran install() where a tool
+# is missing or says nothing, which a download filter that picks another family's package gets to
+# on a Debian-family computer.
+@linux_only
+@pytest.mark.parametrize("kind,gone", [("rpm", ("rpm",)), ("rpm", ("dnf",)), ("rpm", ("rpm", "dnf")),
+                                       ("deb", ("dpkg-deb",)), ("deb", ("apt-get",)), ("deb", ("dpkg-deb", "apt-get"))],
+                         ids=lambda v: "+".join(v) if isinstance(v, tuple) else v)
+def test_a_package_this_computer_has_no_tools_for_is_refused_before_it_is_downloaded(env, server, package_tools, tmp_path, monkeypatch,
+                                                                                    kind, gone):
+    out, staging = package_tools
+    for tool in gone:
+        (tmp_path / "tools" / tool).unlink()
+    monkeypatch.setenv("PATH", str(tmp_path / "tools"))             # nothing of this computer's own answers for one
+    fetched = []
+    monkeypatch.setattr(install, "download", lambda url, *a, **k: fetched.append(url))
+    a, data = _package_file(server, kind)
+    with pytest.raises(install.InstallError) as refused:
+        install.install(env, {**APP, "installVersion": "1.0"}, a, kind, [a])
+    assert str(refused.value) == (f"a .{kind} package can't be installed on this computer: it has no {' and no '.join(gone)}; "
+                                  "nothing was installed")
+    assert fetched == [] and _downloads() == [] and os.listdir(out) == [] and os.listdir(staging) == []
+    assert env.one("SELECT * FROM installs") is None
+
+
+@linux_only
+@pytest.mark.parametrize("kind", ["deb", "rpm"])
+@pytest.mark.parametrize("reader,why", [
+    ("#!/bin/sh\necho 'warning: one thing' >&2\necho 'error: not a package' >&2\nexit 1\n", ": error: not a package"),
+    ("#!/bin/sh\necho demo\nexit 2\n", ""),                         # a name, and an exit code that says it failed
+    ("#!/bin/sh\nexit 0\n", ""),                                    # no name at all
+    ("#!/bin/sh\necho '   '\n", "")], ids=["an-error", "a-name-and-a-failing-exit", "no-name", "a-blank-name"])
+def test_a_package_whose_name_cant_be_read_is_never_handed_to_the_package_manager(env, server, package_tools, tmp_path, monkeypatch,
+                                                                                 kind, reader, why):
+    from appkata_core import pkgbackend
+    out, staging = package_tools
+    tool = "dpkg-deb" if kind == "deb" else "rpm"
+    (tmp_path / "tools" / tool).write_text(reader)
+    planned = []
+    real = pkgbackend.Cli.simulate
+    monkeypatch.setattr(pkgbackend.Cli, "simulate", lambda self, action, names: planned.append(names) or real(self, action, names))
+    a, data = _package_file(server, kind)
+    with pytest.raises(install.InstallError) as refused:
+        install.install(env, {**APP, "installVersion": "1.0"}, a, kind, [a])
+    assert str(refused.value) == f"{tool} couldn't read the package's name from {a.name}{why}; nothing was installed"
+    assert planned == [] and os.listdir(out) == [] and os.listdir(staging) == []            # no dry run, no install
+    assert env.one("SELECT * FROM installs") is None and _downloads() == []                 # no record, and the file is gone
+
+
 def _other_bytes(path):
     with open(path, "wb") as f:
         f.write(b"a package of someone else's, with scripts that run as root")

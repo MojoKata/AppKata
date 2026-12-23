@@ -9,16 +9,35 @@ R4.1. AppKata manages only the apps it installed. Each install is recorded with:
 
 R4.2. **Choosing an asset.** For the current OS and architecture:
 
-1. The Source's asset filter (R2.6.4), if set.
+1. The Source's download filter (R2.6.4), if set. If not, the filter a Trust recommends for the
+   app (R10.3.1), unless it matches no file here.
 2. Otherwise the manifest (R2.7).
 3. Otherwise the asset file names are matched to the platform's formats in order of
    preference, then to the architecture. A name with `x86_64`, `x86-64`, `amd64`, `x64`, `win64` or
-   `64bit` is this computer's. A file named for another architecture (`aarch64`, `arm64` or `armv8`;
-   `i386` to `i686`, a 32-bit `x86` or `win32`; `armhf`, `armv7`, `armel`, `ppc64le`, `s390x`,
-   `riscv64`, `loong64`, `mips`) is passed over, unless its name also gives this computer's. A file
+   `64bit` is this computer's. A file named for another architecture is passed over, unless its
+   name also gives this computer's: `aarch64`, `arm64`, `arm-64` or `armv8` anywhere in the name;
+   `i386` to `i686`, a 32-bit `x86` or `win32`, `armhf`, `armv5` to `armv7`, `armel`, `ppc64`,
+   `ppc64le` or `ppc64el`, `s390x`, `riscv64`, `loong64`, and `mips` with its longer names
+   (`mips64el`), each as a word of the name, with no letter or digit beside it
+   (`foo_1.0_i386.deb`). Go's names for two of them are words of the name too: `386`, unless it is
+   a part of a version, with a digit and a dot beside it (`Tool-1.386.0.AppImage`), and `arm`
+   alone, after the name's first word (`tool_1.0_linux_arm.tar.gz`), since the first word is the
+   app's own name (`arm-tool-1.0.AppImage`). A file
    named for this computer's architecture comes before one marked `universal`, `all-arch` or
    `noarch`, which comes before one that names none.
    A filter is applied only if it narrows the list without emptying it.
+
+A release's side files are never the download, with a filter or without one: a checksum, a
+signature or a list, by its extension (`.sha256`, `.asc`, `.sig`, `.txt`, `.json`, `.yml`,
+`.zsync`, `.blockmap`, `.pdb` and the like); debug symbols or the source code, by a word of the
+file's name after its first, between `-`, `_` or `.`: `debug`, `debuginfo`, `debugsource`,
+`dbgsym`, `symbols`, `src`, `source` or `sources` (`name-debug.AppImage`, `name-1.0-src.zip`);
+an archive of checksums (zip, tgz or tar), by such a word of its name: `checksum`, `checksums`
+or `sha256sums` and its like, `sha512sum` (`name-1.0-checksums.zip`); and an archive named for
+nothing but one of these words (`source.zip`, `symbols-1.2.tar.gz`, `checksums.zip`,
+`sha256sums.zip`). A checksum word in a file of any other kind is part of the app's name
+(`File-Checksum-Tool-1.0-x86_64.AppImage`), and an app whose own name holds one of the words
+(`sourcegit`, `Debugtron`, `symbols-viewer`, `Checksum-Tool`) is chosen like any other.
 
 Format order on Linux:
 
@@ -293,12 +312,14 @@ preferred file.
 
 R4.9.2. **The dialog**, titled "Install <App> <version>":
 
-- One card per kind of file, in order of preference, the first marked **Recommended**. On Linux,
+- One card per kind of file, in order of preference, the first marked **Recommended**; on Windows
+  a portable `.exe` and an installer `.exe` are two kinds (R15.3). On Linux,
   one card per package channel too (R16.3.1). Each
   shows the kind (AppImage, `.rpm` package…), a **Portable**, **Per-user package** or **System
   package** chip, what it means ("Runs from your install folder; no admin password. Updates replace
   the file.", "Installed for you only with Flatpak; no admin password." or "Installed for all users
   with dnf; needs your admin password."), the file name and its size.
+  **Install** takes the file of the card that is chosen.
 - For an unclassified `.exe`: "This file is **A portable program** / **An installer**"; Install
   stays disabled until one is picked.
 - For a portable choice: where it will go (`<install folder>/<app>`), and this app's **Add to
@@ -319,10 +340,12 @@ R4.9.2. **The dialog**, titled "Install <App> <version>":
   runs sandboxed it can't update itself, so AppKata updates it." (R4.10.5)
 - "You can change this later from the app's ⋯ menu.", **Cancel** and **Install**.
 
-R4.9.3. **The answer is saved** with the app (the kind of file, what an `.exe` is, the two
-portable options, on Linux the app's kind and the sandbox when the card was changed, and on Windows
-who it's for) and recorded in the Audit. Updates use it without asking; if a later release
-lacks that kind of file, the preferred one is used.
+R4.9.3. **The answer is saved** with the app (the kind of file and the file's name, what an `.exe`
+is, the two portable options, on Linux the app's kind and the sandbox when the card was changed,
+and on Windows who it's for) and recorded in the Audit. Updates use it without asking: an update
+takes the later release's file of that name, else its file of that kind. If a later release
+lacks that kind of file, the preferred one is used; if that is an `.exe`, it is probed again for
+what it is (R4.2.1).
 
 R4.9.4. Apps installed before a choice was saved keep to the kind of file they were installed
 from.

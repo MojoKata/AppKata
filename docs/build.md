@@ -14,7 +14,7 @@ marked **(planned)** don't exist yet.
 git submodule update --init coworker       # with a clone made without --recurse-submodules
 coworker/bin/coworker status               # first, on any machine: what it needs, and what waits on a human
 "$(scripts/python-standalone.sh)" -m venv .venv    # the release's Python (1.2)
-(. packaging/versions.env && .venv/bin/pip install -e . "PySide6-Essentials==$PYSIDE" "shiboken6==$PYSIDE" $PYTEST)   # and its PySide6
+(. packaging/versions.env && .venv/bin/pip install -e . "PySide6-Essentials==$PYSIDE" "shiboken6==$PYSIDE" "google-re2==$GOOGLE_RE2" $PYTEST)   # and its PySide6 and RE2
 .venv/bin/python -m pytest                 # unit and integration tests (no network needed)
 scripts/test-tier1.sh                      # the same in a container, on a host whose glibc is older than 2.34
 scripts/test-clock.sh                      # tier 1 at seven times and zones: the day's start and end, a year's end, UTC+14, UTC-12
@@ -71,6 +71,10 @@ The Audit groups its entries by day, so the tour shows its times in UTC, but in 
 UTC day an hour behind it, where the day is ending (`scripts/demo_data.py offset`; `stage` would stop
 there: today's entries have no room yet); `APPKATA_TOUR_OFFSET=+HH:MM` sets the zone.
 
+`scripts/demo_data.py` runs AppKata's code, and the demo data has download filters, which run on
+RE2 (R2.6.4): started on a Python without RE2's binding, such as the system's own `python3`, it
+starts itself again on the release's (`scripts/python-standalone.sh`).
+
 `scripts/demo_data.py sync` needs github.com. It syncs again any app whose sync failed (GitHub answers
 5xx at times), and stops if one still has: its message would show in the screenshots.
 `scripts/demo_data.py check DIR` says so of existing demo data, and `retry DIR` syncs those apps again;
@@ -111,7 +115,8 @@ AppImage (`.asc`, [`github-workflows.md`](github-workflows.md)).
 ## Pinned inputs
 
 Everything the builds, the tests and CI take from outside is pinned, so a release's signature vouches
-for inputs the repository names: the Python, PySide6 and every pip package (each `==` a version, with
+for inputs the repository names: the Python, PySide6, google-re2 (RE2's own Python binding, which
+runs download filters, R2.6.4) and every pip package (each `==` a version, with
 `--no-deps`), the Docker images by digest, the AppImage tools by release and SHA-256, and CI's actions
 by commit SHA. They live in [`packaging/versions.env`](../packaging/versions.env), in
 [`scripts/build-windows.sh`](../scripts/build-windows.sh) (PyInstaller, truststore and PyInstaller's
@@ -161,7 +166,9 @@ scripts/test-appimage.sh       # runs it in Mint containers, checks what it take
    (`PYTHON_BUILD`, R1.2) for x86_64 (glibc 2.17+), and checks it against the SHA-256
    pinned there.
 2. Installs **PySide6-Essentials** and its `shiboken6` into it from PyPI, at the version pinned there,
-   and adds the five xcb-util libraries Qt's X11 plugin needs and no Debian-family desktop installs
+   and **google-re2** (`GOOGLE_RE2`), whose one module holds RE2 and takes from the computer only
+   glibc and the GCC runtime; the build stops unless it loads on the container's glibc. It
+   adds the five xcb-util libraries Qt's X11 plugin needs and no Debian-family desktop installs
    (`libxcb-cursor`, `-icccm`, `-keysyms`, `-image`, `-render-util`; review 3, R3-32). Then it
    **leaves out what AppKata doesn't use**, as `packaging/appimage-trim.txt` lists it
    (`scripts/appimage_trim.py apply`): Python's IDLE, Tcl/Tk and tkinter, pip, dbm's
@@ -180,7 +187,7 @@ scripts/test-appimage.sh       # runs it in Mint containers, checks what it take
    from it (for the first-start install, R2.11.3.1).
 4. Writes the **license files** into `usr/share/licenses/appkata`: AppKata's `LICENSE` as
    `LICENSE.txt`, and `THIRD-PARTY-NOTICES.txt`, every part the AppImage carries that others made
-   (Python and the libraries it is built with, Qt, PySide6, ICU, the xcb-util libraries) with its
+   (Python and the libraries it is built with, Qt, PySide6, ICU, the xcb-util libraries, RE2) with its
    license, the license's text and where its source is ("License files", below). The build stops
    if a library in the AppDir is a part the notices don't give.
 5. Packs it with **appimagetool** (run with `--appimage-extract-and-run`, so FUSE isn't needed
@@ -291,8 +298,10 @@ Both builds carry AppKata's license and the notices of every part they carry tha
 - **`packaging/licenses/`**, made by `scripts/third_party_notices.py refresh` from the sources of the
   versions the builds pin: Qt's (each repository's `qt_attribution.json` and `LICENSES/`, at the tag
   `PYSIDE` names), PySide6's, the Python build's (python-build-standalone's full archive of
-  `PYTHON_BUILD`), the ICU in Qt's Linux wheel, and what the Windows Python leaves out of its own
-  `LICENSE.txt`. `packaging/licenses/SOURCES` records the versions; when one in
+  `PYTHON_BUILD`), the ICU in Qt's Linux wheel, what the Windows Python leaves out of its own
+  `LICENSE.txt`, and RE2's, with Abseil's and pybind11's, which google-re2's module is built with
+  (RE2 of the day `GOOGLE_RE2` ends in, and the versions its `MODULE.bazel` names).
+  `packaging/licenses/SOURCES` records the versions; when one in
   `packaging/versions.env` changes, `tests/test_third_party_notices.py` fails until the refresh runs
   (it needs the network and Docker) and its result is committed.
 - **What the build's own inputs carry**, copied as it runs: the xcb-util libraries' Debian copyright
@@ -313,8 +322,9 @@ scripts/build-windows.sh     # → releases/AppKata-<version>-setup.exe + .sha25
 
 1. **PyInstaller under Wine** (`PYWINE_IMAGE` in `packaging/versions.env`, `tobix/pywine` by digest)
    builds the one-folder app `build/windows/dist/AppKata/appkata.exe` from
-   `packaging/windows/appkata.spec`, with PyInstaller and its dependencies, PySide6-Essentials and
-   `truststore` pinned in the script and installed with `--no-deps`. The script first checks that
+   `packaging/windows/appkata.spec`, with PyInstaller and its dependencies, PySide6-Essentials,
+   `truststore` and google-re2 pinned (the last in `packaging/versions.env`, as the AppImage's is)
+   and installed with `--no-deps`. The script first checks that
    the image's Python is `PYTHON_BUILD`'s version, the one the AppImage carries (R1.2). `truststore` makes
    Python check TLS certificates with Windows itself: Python's own check sees only the root
    certificates already in Windows' store, and downloads from GitHub's file host failed without it. It bundles every module of `appkata`
@@ -328,10 +338,14 @@ scripts/build-windows.sh     # → releases/AppKata-<version>-setup.exe + .sha25
    - The script stops if the bundle lacks Qt's Windows platform plugin or the Basic controls. It
      also stops if the bundle carries any ICU DLL, the stand-in among them: the installed app
      must use Windows' own ICU.
+   - google-re2's wheel for Windows keeps the C++ runtime library its module is linked to outside
+     the package, under a name of its own (`google_re2.libs\msvcp140-<hash>.dll`), and the module
+     looks for it there. The spec takes that folder as it is, and the script stops if the bundle
+     lacks the module (`_internal\re2`) or the library.
 2. The script removes the Qt parts AppKata doesn't use (translations, Quick 3D, PDF, the
    virtual keyboard, the software OpenGL fallback), leaving about 135 MB unpacked, and writes the
    **license files** beside `appkata.exe`, where Setup installs them: `LICENSE.txt` and
-   `THIRD-PARTY-NOTICES.txt` (Python, Qt, PySide6, truststore, PyInstaller's bootloader, the Visual
+   `THIRD-PARTY-NOTICES.txt` (Python, Qt, PySide6, RE2, truststore, PyInstaller's bootloader, the Visual
    C++ runtime; "License files", below). The build stops if a library in it is a part they don't give.
 3. **Inno Setup under Wine** (`amake/innosetup` by digest, `INNOSETUP_IMAGE`) builds the installer from
    `packaging/windows/appkata.iss` (R15.10):
@@ -395,8 +409,8 @@ It uses the shared VM (below), starting it if needed, and:
    start) are left out.
 5. With `--tests`: unpacks the Python the release carries, python-build-standalone's Windows build of
    `PYTHON_BUILD`, checked against `PYTHON_WINDOWS_SHA256` (`packaging/versions.env`), into
-   `C:\Users\Public\appkata-py`, adds pytest as `PYTEST` pins it, colorama and truststore, each
-   pinned, and stops unless that Python is `PYTHON_BUILD`'s version. It makes them again when a pin
+   `C:\Users\Public\appkata-py`, adds pytest as `PYTEST` pins it, colorama, truststore and
+   google-re2, each pinned, and stops unless that Python is `PYTHON_BUILD`'s version. It makes them again when a pin
    moves (`pin.txt` there). It copies every file git lists but the screenshots' images, and runs
    the whole suite. `tests/test_windows.py` has tests that run
    only on Windows: a portable app with its junction, Start-menu shortcut, `.cmd` command link

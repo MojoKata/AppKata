@@ -59,10 +59,11 @@ PY=C:/Users/Public/appkata-py/python/python.exe
 if [ "$TESTS" = 1 ] || [ "$E2E" = 1 ]; then
     # The tests run on the Python the release carries (R1.2): python-build-standalone's
     # Windows build of PYTHON_BUILD, checked against PYTHON_WINDOWS_SHA256, with pytest as every tier
-    # pins it, colorama (pytest's on Windows) and truststore as build-windows.sh pins it. The VM keeps
+    # pins it, colorama (pytest's on Windows), truststore as build-windows.sh pins it and google-re2
+    # as GOOGLE_RE2 does (AppKata's code runs download filters on it). The VM keeps
     # them, with what they were made from in pin.txt; a pin that moves makes them again.
     TRUSTSTORE=$(sed -n 's/^TRUSTSTORE=//p' "$HERE/scripts/build-windows.sh")
-    PIN="$PYTHON_BUILD $PYTEST colorama==0.4.6 truststore==$TRUSTSTORE"
+    PIN="$PYTHON_BUILD $PYTEST colorama==0.4.6 truststore==$TRUSTSTORE google-re2==$GOOGLE_RE2"
     if [ "$(run "Get-Content C:/Users/Public/appkata-py/pin.txt -ErrorAction SilentlyContinue")" != "$PIN" ]; then
         echo "== Python $PYTHON_BUILD for the tests"
         C="$HERE/build/winpy"; mkdir -p "$C"
@@ -78,7 +79,7 @@ if [ "$TESTS" = 1 ] || [ "$E2E" = 1 ]; then
              New-Item -ItemType Directory -Force $D, C:/Users/Public/appkata-py | Out-Null"
         $SCP "$C/$NAME" "$R:$D/py.tar.gz"
         run "tar -xzf $D/py.tar.gz -C C:/Users/Public/appkata-py
-             & $PY -m pip install -q --no-deps --disable-pip-version-check $PYTEST colorama==0.4.6 truststore==$TRUSTSTORE 2>&1 | Select-String -NotMatch 'WARNING|PATH'
+             & $PY -m pip install -q --no-deps --disable-pip-version-check $PYTEST colorama==0.4.6 truststore==$TRUSTSTORE google-re2==$GOOGLE_RE2 2>&1 | Select-String -NotMatch 'WARNING|PATH'
              Set-Content C:/Users/Public/appkata-py/pin.txt '$PIN'"
     fi
     V=$(run "& $PY -c 'import platform; print(platform.python_version())'")

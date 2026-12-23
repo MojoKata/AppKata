@@ -7,7 +7,7 @@ set -eu
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 "$HERE/coworker/bin/deps" register "$HERE"   # the coworker protocol (the coworker/ submodule, MojoKata/coworker): remembers AppKata, mentions what the host lacks
 VERSION=$(python3 -c "import sys; sys.path.insert(0, '$HERE/src'); import appkata_core; print(appkata_core.__version__)")
-. "$HERE/packaging/versions.env"          # PY_SERIES, PYSIDE (R1.2)
+. "$HERE/packaging/versions.env"          # PY_SERIES, PYSIDE, GOOGLE_RE2 (R1.2)
 PYINSTALLER=6.22.3
 TRUSTSTORE=0.10.5
 # PyInstaller's dependencies, installed with --no-deps like the rest, so none of them moves
@@ -31,7 +31,7 @@ V=$(docker run --rm "$PYWINE_IMAGE" sh -c "wine python -c 'import platform; prin
 echo "== PyInstaller (Wine)"
 docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -v "$HERE:/src" -v "$HERE/build/wine-cache:/cache" -w /src "$PYWINE_IMAGE" sh -c "
   cp /cache/$ICU \$WINEPREFIX/drive_c/windows/system32/icuuc.dll
-  wine python -m pip install -q --no-deps --cache-dir Z:\\\\cache pyinstaller==$PYINSTALLER $PYINSTALLER_DEPS PySide6-Essentials==$PYSIDE shiboken6==$PYSIDE truststore==$TRUSTSTORE >/dev/null 2>&1
+  wine python -m pip install -q --no-deps --cache-dir Z:\\\\cache pyinstaller==$PYINSTALLER $PYINSTALLER_DEPS PySide6-Essentials==$PYSIDE shiboken6==$PYSIDE truststore==$TRUSTSTORE google-re2==$GOOGLE_RE2 >/dev/null 2>&1
   # the license texts that come with these inputs, for the notices (scripts/third_party_notices.py)
   L=/src/build/windows/licenses SP=\$WINEPREFIX/drive_c/Python/Lib/site-packages
   mkdir -p \$L/python \$L/truststore \$L/pyinstaller
@@ -47,6 +47,12 @@ docker run --rm -v "$HERE:/src" "$PYWINE_IMAGE" sh -c "chown -R $(id -u):$(id -g
 DIST="$HERE/build/windows/dist/AppKata"
 test -f "$DIST/appkata.exe" || { echo "PyInstaller didn't produce appkata.exe"; exit 1; }
 test -f "$DIST/_internal/appkata/qml/Main.qml" || { echo "the QML files are missing from the build"; exit 1; }
+# RE2 runs every download filter (R2.6.4), and nothing stands in for it: its module, and the C++
+# runtime library its wheel brings under a name of its own (google_re2.libs), where the module
+# looks for it
+for f in "re2/_re2.*.pyd" "google_re2.libs/msvcp140*.dll"; do
+  ls "$DIST"/_internal/$f >/dev/null 2>&1 || { echo "the build lacks $f (google-re2 $GOOGLE_RE2)"; exit 1; }
+done
 # PyInstaller's Qt hook skips Qt's plugins and QML, with only a warning, when Qt won't load under Wine
 for f in plugins/platforms/qwindows.dll qml/QtQuick/Controls/Basic; do
   test -e "$DIST/_internal/PySide6/$f" || { echo "the build lacks PySide6/$f: Qt didn't load under Wine (see the warnings above)"; exit 1; }

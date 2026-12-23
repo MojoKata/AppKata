@@ -798,7 +798,7 @@ class Backend(QObject):
         return self._plan(url, a["updateTo"] or a["version"]) if a else {}
 
     def _plan(self, url: str, version: str) -> dict:
-        from appkata_core.assets import candidates, category, exe_type
+        from appkata_core.assets import category, exe_type, same_card
         from appkata_core.platform import OS, arch, linux_family
         a = self._app(url) or {}
         out = {"url": url, "name": a.get("name", ""), "version": version, "candidates": [], "chosen": 0, "ask": False,
@@ -810,7 +810,8 @@ class Backend(QObject):
         assets = [Asset(**x) for x in (rel or {}).get("assets", [])]
         saved = a.get("installChoice") or {}
         p = self.portable()
-        for ch in candidates(assets, OS, arch(), linux_family()):
+        # with the Source's download filter, as the catalog and the install choose (R4.2; CR1 #788)
+        for ch in catalog.candidates_with(a.get("sourceSettings") or {}, assets, OS, arch(), linux_family()):
             ek = ""
             if ch.kind == "exe":        # look inside the file for an installer's markers (R4.2.1)
                 ek = exe_type(ch.asset.name, install.head_bytes(ch.asset.url), [x.name for x in assets])
@@ -841,12 +842,16 @@ class Backend(QObject):
         if any(c["channel"] != "release" for c in out["cards"]):
             out["reasons"].append("channels")      # R16.3.3
         out["ask"] = bool(out["reasons"])
-        want, want_ch = saved.get("kind"), saved.get("channel")
+        want, want_ch, file = saved.get("kind"), saved.get("channel"), saved.get("file") or ""
         # never a card that can't be installed (R16.3.4): the saved channel's remote may be gone since
         out["chosen"] = next((i for i, c in enumerate(out["cards"])
                               if want_ch and c["channel"] == want_ch and not c.get("unavailable")), None)
         if out["chosen"] is None:
-            out["chosen"] = next((i for i, c in enumerate(out["cards"]) if want and c.get("kind") == want), 0)
+            # the card of the saved answer's file, which is the file an install takes (R4.9.3). By
+            # its kind alone, Install options… of an app installed from the installer .exe opened
+            # on the portable .exe's card, and Save kept that one (CR1 #792)
+            mine = (lambda c: same_card(file, c.get("name") or "")) if file else (lambda c: want and c.get("kind") == want)
+            out["chosen"] = next((i for i, c in enumerate(out["cards"]) if mine(c)), 0)
         out["updates"] = saved.get("updates", "")
         out["distro"] = self.ch.distro if self.ch.enabled else ""
         eff, rec = self._app_options(url), self._recommended(url)
@@ -895,7 +900,9 @@ class Backend(QObject):
     # the install dialog's own keys in app_settings.install: how to install (R4.9.3) and the package
     # channel (R16.3). Everything else in that row — the sandbox pin, the "seen" marker, the user's
     # sandbox choice — belongs to other code and survives a dialog answer.
-    _PORTABLE_KEYS = ("kind", "exeKind", "appMenu", "commandLink", "stableName", "autoUpdate", "scope", "motw", "cliKind")
+    # `file` is the name of the picked card's file: the install takes that file, and an update the
+    # later release's file of its card, where the kind alone names the first of two .exe cards (CR1 #792)
+    _PORTABLE_KEYS = ("kind", "file", "exeKind", "appMenu", "commandLink", "stableName", "autoUpdate", "scope", "motw", "cliKind")
     _CHANNEL_KEYS = ("channel", "updates")
 
     def _answer_install_dialog(self, url: str, answer: dict) -> None:
@@ -1137,15 +1144,20 @@ class Backend(QObject):
                 self._busy[url] = {**self._busy[url], "phase": "Downloading"}
                 self.busyChanged.emit()
                 rel = sync.ensure_assets(self.db, self.http, url, target)
-                from appkata_core.assets import choose
+                from appkata_core.assets import exe_kind_saved
                 from appkata_core.platform import OS, arch, linux_family
                 assets = [Asset(**x) for x in (rel or {}).get("assets", [])]
                 saved = dict(choice or {}) or a.get("installChoice") or {}
                 prefer = saved.get("kind") or a.get("installKind") or ""
-                ch = catalog.choose_with(a.get("sourceSettings") or {}, assets, OS, arch(), linux_family(), prefer)
+                # the file of the card that was picked, by its name, and at an update the release's
+                # file of that card (R4.9.2, R4.9.3). By the card's kind alone, the installer .exe's
+                # card downloaded the portable .exe, the first of that kind, and what the card said
+                # an .exe is was said of that other file (CR1 #792)
+                ch = catalog.choose_with(a.get("sourceSettings") or {}, assets, OS, arch(), linux_family(), prefer,
+                                         saved.get("file") or "")
                 if not rel or not ch.asset:
                     raise install.InstallError(f"no download for this computer in {target}")
-                ek = saved.get("exeKind", "")
+                ek = exe_kind_saved(saved, ch.asset.name)
                 if ch.kind == "exe" and not ek:
                     from appkata_core.assets import exe_type
                     ek = exe_type(ch.asset.name, install.head_bytes(ch.asset.url), [x.name for x in assets])
@@ -1176,7 +1188,7 @@ class Backend(QObject):
                             self._msvcrtNeeded.emit({"url": url, "name": a["name"]})
                 if "appMenu" in (rec.get("options") or {}):       # what install() applied (a tool's menu entry dropped)
                     port.app_menu = bool(rec["options"]["appMenu"])
-                self._save_options(url, port, {"kind": ch.kind, "exeKind": ek} if ek else {"kind": ch.kind})
+                self._save_options(url, port, {"kind": ch.kind, "file": ch.asset.name, **({"exeKind": ek} if ek else {})})
                 self._settle_sandbox(url, ch.kind, had if was else None)
                 action = "updated" if was and not version else "installed" if pin else "reinstalled"
                 if version and pin:      # an older version stays put until unpinned
@@ -1381,8 +1393,13 @@ class Backend(QObject):
         except ValueError as e:
             self.toast.emit("error", str(e))
             return
+        given = dict(_plain(settings) or {})
+        why = _filter_fault(given)
+        if why:
+            self.toast.emit("error", f"Not added: {why}.")
+            return
         self.db.x("INSERT OR IGNORE INTO sources(url, input_url, releases_page, settings, added_at) VALUES(?,?,?,?,?)",
-                  (repo.url, text, int(repo.releases_page), json.dumps(_clean_source_settings(dict(_plain(settings) or {}))), now()))
+                  (repo.url, text, int(repo.releases_page), json.dumps(_clean_source_settings(given)), now()))
         self._audit("you", "source", "added", repo.path or repo.url, repo.url, {"from": text} if text != repo.url else None)
         def work():
             sync.sync_app(self.db, self.http, repo.url)
@@ -1448,9 +1465,14 @@ class Backend(QObject):
 
     @Slot(str, str, result="QVariant")
     def previewAssetFilter(self, url: str, rx: str):
-        """Which file the asset filter picks from the latest release (R2.6.4)."""
-        from appkata_core.assets import choose
+        """Which file the download filter picks from the latest release (R2.6.4), or that it isn't
+        valid RE2 syntax, as what runs it takes it: said first, since Save follows it (R2.6.7) and a
+        Source with no release files yet has nothing else to say of a filter (CR1 #479)."""
+        from appkata_core.assets import choose, filter_fault
         from appkata_core.platform import OS, arch, linux_family
+        why = filter_fault(rx or "")
+        if why:
+            return {"file": "", "note": f"Not valid RE2 syntax: {why}", "bad": True}
         assets = self._source_assets(url)
         if not assets:
             return {"file": "", "note": "No release files to try it on yet."}
@@ -1460,10 +1482,6 @@ class Backend(QObject):
                                      assets, OS, arch(), linux_family())
             return {"file": ch.asset.name if ch.asset else "", "note": "" if ch.asset else ch.reason, "kind": ch.kind,
                     "recommended": rec["assetFilter"], "by": rec_by.get("assetFilter", "")}
-        try:
-            re.compile(rx or "")
-        except re.error as e:
-            return {"file": "", "note": f"Not a valid regular expression: {e}", "bad": True}
         ch = choose(assets, OS, arch(), linux_family(), rx or "")
         return {"file": ch.asset.name if ch.asset else "", "note": "" if ch.asset else ch.reason, "kind": ch.kind}
 
@@ -1472,8 +1490,13 @@ class Backend(QObject):
         src = self.db.one("SELECT settings FROM sources WHERE url=?", (url,))
         if not src:
             return
+        given = dict(_plain(settings))
+        why = _filter_fault(given)
+        if why:
+            self.toast.emit("error", f"Not saved: {why}.")
+            return
         cur = json.loads(src["settings"] or "{}")
-        new = _clean_source_settings({**cur, **dict(_plain(settings))})
+        new = _clean_source_settings({**cur, **given})
         self.db.x("UPDATE sources SET settings=? WHERE url=?", (json.dumps(new), url))
         a = self._app(url)
         changed = {k: new.get(k) for k in set(cur) | set(new) if cur.get(k) != new.get(k)}
@@ -2982,8 +3005,18 @@ def _same_digest(theirs: str, mine: str) -> bool:
     return bool(re.fullmatch(r"[0-9a-f]{64}", theirs)) and theirs == mine
 
 
+def _filter_fault(given: dict) -> str:
+    """Why Source settings as a dialog gives them aren't kept, or "": their download filter isn't
+    valid RE2 syntax (R2.6.4). The dialog's Save is off for such a filter (R2.6.7), but it follows a
+    preview made a moment after the last key; what is kept is checked here, whatever was sent. Kept,
+    one stopped every reload and every later start (CR1 #479)."""
+    from appkata_core.assets import filter_fault
+    why = filter_fault(given.get("assetFilter") or "")
+    return f"the download filter isn't valid RE2 syntax ({why})" if why else ""
+
+
 def _clean_source_settings(st: dict, track_default: bool = False) -> dict:
-    """Source settings as stored (R2.6): the asset filter is kept per platform; Track
+    """Source settings as stored (R2.6): the download filter is kept per platform; Track
     only only when it differs from what applies anyway."""
     from appkata_core.platform import OS, arch
     out = {k: v for k, v in st.items() if k not in ("assetFilter", "trackOnly")}
