@@ -473,6 +473,52 @@ def test_options_order(db):
     assert o[0]["channel"] == "package" and o[0]["recommendedBy"] == "t" and o[0]["recommended"]
 
 
+FAILED_ITS_CHECK = {
+    "the only card": ([], "", [("flatpak", False, None)]),
+    "beside a release's file": ([{"kind": "appimage"}], "", [("release", True, None), ("flatpak", False, None)]),
+    "the channel a Trust's Channel line names": ([{"kind": "appimage"}], "flatpak", [("release", True, None), ("flatpak", False, None)]),
+    "the only card, and a Trust's Channel line names it": ([], "flatpak", [("flatpak", False, None)]),
+    "beside the channel a Trust's Channel line names": ([{"kind": "appimage"}], "package",
+                                                        [("package", True, "t"), ("release", False, None), ("flatpak", False, None)]),
+}
+
+
+@pytest.mark.parametrize("case", list(FAILED_ITS_CHECK))
+def test_a_channel_that_failed_its_link_check_is_never_recommended_whoever_recommends_it(db, case):
+    """R16.3.2 with R16.1.4 (CR1.11-64): R16.3.2 put a failed channel last and didn't say it is
+    never marked, while R4.9.2 marks the first card; for an app with that one channel, or a Trust's
+    `Channel` line naming it, the two disagreed with R16.1.4. The code never marked it; the
+    requirement says so now. How it slipped past: nothing read R16.3.2 beside what `options` does."""
+    import reqdocs
+    files, line, order = FAILED_ITS_CHECK[case]
+    url = "https://github.com/x/a"
+    found = {"flatpak": channels.Link("flatpak", "org.x.A")}
+    if line:
+        db.x("INSERT INTO reviews(trust_id, url, app, settings) VALUES(?,?,?,?)", (_trust(db, "t", 4), url, "A", json.dumps({"channel": line})))
+    if line == "package":
+        found["package"] = channels.Link("package", "a", manager="apt")
+    cards = channels.options(db, url, files, found, {"flatpak": {"verified": 1, "state": "mismatch", "detail": "its build comes from github.com/someone/fork"}})
+    assert [(c["channel"], c["recommended"], c.get("recommendedBy")) for c in cards] == order
+    said = " ".join(reqdocs.item("R16.3.2").split())
+    assert "comes last and is never Recommended, whoever recommends it" in said and "When it is the only card, no card is Recommended" in said
+
+
+def test_of_two_trusts_channel_lines_the_one_first_by_name_recommends_where_their_scores_are_the_same(db):
+    """R16.3.2's tie-break (CR1.11-64) left out the name, which R16.1.3 and R10.3.1 have."""
+    import reqdocs
+    url = "https://github.com/x/a"
+    for name, score, line in (("Zed", 4, "flatpak"), ("abe", 4, "package"), ("Low", 2, "release")):
+        db.x("INSERT INTO reviews(trust_id, url, app, settings) VALUES(?,?,?,?)", (_trust(db, name, score), url, "A", json.dumps({"channel": line})))
+    found = {"flatpak": channels.Link("flatpak", "org.x.A"), "package": channels.Link("package", "a", manager="apt")}
+    cards = channels.options(db, url, [{"kind": "appimage"}], found, {})
+    assert [(c["channel"], c["recommended"], c.get("recommendedBy")) for c in cards] == \
+        [("package", True, "abe"), ("release", False, None), ("flatpak", False, None)]
+    db.x("INSERT INTO reviews(trust_id, url, app, settings) VALUES(?,?,?,?)", (_trust(db, "Mine", 1, own=1), url, "A", json.dumps({"channel": "release"})))
+    assert [(c["channel"], c.get("recommendedBy")) for c in channels.options(db, url, [{"kind": "appimage"}], found, {})][0] == ("release", "Mine")
+    for rid in ("R16.3.2", "R16.1.3", "R10.3.1"):
+        assert re.search(r"Score, then name", " ".join(reqdocs.item(rid).split())), rid
+
+
 # ---------------------------------------------------------------- link checks (R16.1.4, R16.1.5)
 class Resp(io.BytesIO):
     def __init__(self, url, body, headers=None):

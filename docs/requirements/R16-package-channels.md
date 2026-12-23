@@ -143,9 +143,11 @@ the release files (R4.2.1), then each linked channel. A channel card shows:
   automatically", and the result of the link check (R16.1.4).
 
 R16.3.2. **Which card is Recommended.** A Trust's `Channel` line (R10.3.1; your own first, then
-Score), "Recommended by <Trust>". Otherwise, in this order: a verified Flatpak, the release files
-in the order of R4.2, a community Flatpak or one on a remote other than Flathub, the distribution's
-package. A channel that failed its link check (R16.1.4) comes last.
+Score, then name), "Recommended by <Trust>". Otherwise, in this order: a verified Flatpak, the
+release files in the order of R4.2, a community Flatpak or one on a remote other than Flathub, the
+distribution's package. A channel that failed its link check (R16.1.4) comes last and is never
+Recommended, whoever recommends it: a `Channel` line that names it recommends nothing, and the
+order above decides. When it is the only card, no card is Recommended.
 
 R16.3.3. **When the dialog asks.** As in R4.9.1, when there is more than one card. The answer (the
 channel, or the kind of file) is saved with the app (R4.9.3) and used for updates. Apps with only a
