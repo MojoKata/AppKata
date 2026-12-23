@@ -1566,7 +1566,8 @@ def _undo_portable(db: DB, app: dict, rec: dict, prev: dict, portable: "Portable
                 # made again there, which asks for nothing while it is there. Under the name the app has now (its
                 # project renamed it, and this was that update) the take-back made a shortcut of the new name and
                 # deleted the recorded one, each with a prompt, for a user who had just declined one (#780's review,
-                # P1-5): after "No", the old shortcut was deleted anyway.
+                # P1-5): after "No", the old shortcut was deleted anyway. Every write of a record that can place a
+                # shortcut writes the name with it (an install, switch_to), so the row's name is that name (K1-1).
                 stored = db.one("SELECT name FROM installs WHERE url=?", (app["url"],))
                 as_stored["name"] = stored["name"] if stored else app["name"]
             _activate(again, as_stored, _options_of(prev, portable), target)
@@ -1916,7 +1917,15 @@ def installed_sha256(rec: dict, version: str) -> str:
 
 
 def switch_to(db: DB, app: dict, version: str, portable: "Portable", date: str = "") -> dict:
-    """Make a kept older version current again, without downloading (R4.3.1.5)."""
+    """Make a kept older version current again, without downloading (R4.3.1.5).
+
+    The app's name is stored with the record, as an install stores it: the version is activated
+    under the name the app has now, so its Start-menu shortcut on Windows is that name's, and a
+    later update that fails is taken back under the name in the app's row (:func:`_undo_portable`).
+    The record alone was stored: after the project renamed its app and the user switched to a
+    kept version, the row still held the old name, and a cancelled update's take-back made a
+    shortcut of that name and deleted the one the record names, each with a prompt (#780's last
+    check, K1-1)."""
     row = db.one("SELECT * FROM installs WHERE url=?", (app["url"],))
     rec = json.loads(row["record"] or "{}")
     k = next((x for x in rec.get("kept", []) if x["version"] == version), None)
@@ -1931,8 +1940,8 @@ def switch_to(db: DB, app: dict, version: str, portable: "Portable", date: str =
     try:
         _activate(rec, app, portable, rec["target"])
         retired = _retain(rec, max(portable.keep, len(rec["kept"])))
-        db.x("UPDATE installs SET version=?, date=?, record=?, installed_at=? WHERE url=?",
-             (version, date or row["date"], json.dumps(rec), now(), app["url"]))
+        db.x("UPDATE installs SET name=?, version=?, date=?, record=?, installed_at=? WHERE url=?",
+             (app["name"], version, date or row["date"], json.dumps(rec), now(), app["url"]))
     except BaseException:           # the version that was current is current again, as its record says (CR1.3-15)
         _undo_portable(db, app, rec, stored, portable, rec["target"], {})
         raise

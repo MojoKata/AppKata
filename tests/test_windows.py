@@ -2066,6 +2066,7 @@ def test_a_prompt_declined_at_an_update_leaves_the_shortcut_the_app_had_and_asks
     row = env.one("SELECT name, version, record FROM installs")
     stored = json.loads(row["record"])
     assert (row["name"], row["version"]) == ("Tool", "1.0") and stored["shortcuts"] == had and stored["current"] == rec["current"]
+    assert _named_as_stored(env) == ("Tool", "1.0", ["Tool.lnk"])
     assert sorted(os.listdir(menu)) == left and not os.path.lexists(programs / "tool" / "2.0")
     with open(lnk, encoding="utf-8") as f:                      # the shortcut the app had: there, and starting the version that is installed
         assert f.read() == _through_run(rec) and "1.0" in os.path.realpath(_through_run(rec))
@@ -2073,6 +2074,85 @@ def test_a_prompt_declined_at_an_update_leaves_the_shortcut_the_app_had_and_asks
     everyone_road["code"] = 0
     rec = install.install(env, {**APP, "name": "Tool Pro", "installVersion": "2.0"}, a2, "zip", [a2], portable=p)
     assert os.listdir(menu) == ["Tool Pro.lnk"] and [x["path"] for x in rec["shortcuts"]] == [os.path.join(menu, "Tool Pro.lnk")]
+    assert _named_as_stored(env) == ("Tool Pro", "2.0", ["Tool Pro.lnk"])
+    assert install.uninstall(env, APP["url"]) == [] and os.listdir(menu) == []
+
+
+# How it slipped past (#780's last check, K1-1; found by a scratch run): P1-5's fix takes the name in
+# an install's row for the name its stored record's shortcut was placed under, and the test above
+# stores its records by an install alone, which writes the two together. switch_to activates a kept
+# version under the name the app has now, and stored the record without the name. The class is a
+# row whose columns are written apart, by one writer of several: `_named_as_stored` holds the pair
+# to one another after each action that stores a record of an app for everyone here (an install,
+# an update under a new name, a switch, a switch and an update that were cancelled), in this test
+# and in the one above.
+def _named_as_stored(env) -> tuple:
+    """An install's row, whose name is the name its record's all-users shortcut was placed under: the name, the version and the
+    record's shortcuts by their file names."""
+    import json
+    row = env.one("SELECT name, version, record FROM installs")
+    shortcuts = [os.path.basename(x["path"]) for x in json.loads(row["record"])["shortcuts"]]
+    assert shortcuts == [w.shortcut_name(row["name"], "everyone") + ".lnk"], (row["name"], shortcuts)
+    return row["name"], row["version"], shortcuts
+
+
+@pytest.mark.parametrize("answers", [[1223], [1223, 0, 1223]])
+def test_a_switch_to_a_kept_version_stores_the_apps_new_name_so_a_cancelled_update_after_it_is_taken_back_without_a_prompt(everyone_road, env, server,
+                                                                                                                         tmp_path, answers):
+    """K1-1's case: the project renames its app, and the user switches to a kept version, which
+    gives the app the shortcut of its new name. An update to a version whose program has another
+    file name then asks to make the shortcut again (R15.5), and that prompt is declined. The
+    update is cancelled, the app keeps the shortcut its record names, and Windows is asked for
+    nothing more: no shortcut of the old name is made, and the recorded one isn't deleted."""
+    import json
+    import re
+    import reqdocs
+    from appkata_core import install
+    assert ("Declining a prompt at an update cancels the update, and the app keeps the shortcut its record names: AppKata then asks for "
+            "administrator rights only to delete a shortcut the cancelled update had made.") in re.sub(r"\s+", " ", reqdocs.item("R15.5"))
+    root, base = server
+    programs, menu = tmp_path / "Programs", w.start_menu("everyone")
+    p = install.Portable(folder_everyone=str(programs), scope="everyone", app_menu=True, command_dir="")
+    a1, a2 = (Asset(_plain_zip(root, v), f"{base}/tool-{v}-win-x64.zip") for v in ("1.0", "2.0"))
+    a3 = Asset(_plain_zip(root, "3.0", "tool3.exe"), f"{base}/tool-3.0-win-x64.zip")
+    install.install(env, {**APP, "name": "Tool", "installVersion": "1.0"}, a1, "zip", [a1], portable=p)
+    install.install(env, {**APP, "name": "Tool", "installVersion": "2.0"}, a2, "zip", [a2], portable=p)
+    assert _named_as_stored(env) == ("Tool", "2.0", ["Tool.lnk"]) and os.listdir(menu) == ["Tool.lnk"]
+
+    def asked(action, cancelled=False):
+        """What Windows was asked to do with administrator rights for one action, in order."""
+        before = len(everyone_road["elevated"])
+        if cancelled:
+            with pytest.raises(install.Cancelled):
+                action()
+        else:
+            action()
+        return [("make " if v["target"] else "delete ") + v["name"] for v in map(_held, everyone_road["elevated"][before:])]
+    renamed = {**APP, "name": "Tool Pro"}
+    # a switch whose prompt is declined changes nothing: the row's name with the rest
+    everyone_road["code"] = [1223]
+    assert asked(lambda: install.switch_to(env, renamed, "1.0", p), cancelled=True) == ["make Tool Pro.lnk"]
+    assert _named_as_stored(env) == ("Tool", "2.0", ["Tool.lnk"]) and os.listdir(menu) == ["Tool.lnk"]
+    # the switch: the kept version is the app's, under its new name, in the menu, in the record and in the row
+    everyone_road["code"] = 0
+    asked(lambda: install.switch_to(env, renamed, "1.0", p))
+    assert _named_as_stored(env) == ("Tool Pro", "1.0", ["Tool Pro.lnk"]) and os.listdir(menu) == ["Tool Pro.lnk"]
+    stored = json.loads(env.one("SELECT record FROM installs")["record"])
+    lnk = stored["shortcuts"][0]["path"]
+    with open(lnk, encoding="utf-8") as f:
+        starts = f.read()
+    # the update, its one prompt declined: nothing else is asked, and the answers a take-back would have used up are still there
+    everyone_road["code"] = list(answers)
+    assert asked(lambda: install.install(env, {**renamed, "installVersion": "3.0"}, a3, "zip", [a3], portable=p), cancelled=True) == ["make Tool Pro.lnk"]
+    assert everyone_road["code"] == answers[1:] and everyone_road["started"] == everyone_road["elevated"]
+    assert _named_as_stored(env) == ("Tool Pro", "1.0", ["Tool Pro.lnk"]) and os.listdir(menu) == ["Tool Pro.lnk"]
+    assert json.loads(env.one("SELECT record FROM installs")["record"]) == stored and not os.path.lexists(programs / "tool" / "3.0")
+    with open(lnk, encoding="utf-8") as f:                      # the shortcut the app had: as it was, starting the version that is installed
+        assert f.read() == starts == _through_run(stored) and "1.0" in os.path.realpath(starts)
+    # with the prompt answered the same update goes through, and the uninstall leaves no shortcut of either name
+    everyone_road["code"] = 0
+    assert asked(lambda: install.install(env, {**renamed, "installVersion": "3.0"}, a3, "zip", [a3], portable=p)) == ["make Tool Pro.lnk"]
+    assert _named_as_stored(env) == ("Tool Pro", "3.0", ["Tool Pro.lnk"]) and os.listdir(menu) == ["Tool Pro.lnk"]
     assert install.uninstall(env, APP["url"]) == [] and os.listdir(menu) == []
 
 
