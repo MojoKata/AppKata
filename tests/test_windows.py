@@ -3534,7 +3534,11 @@ def test_the_everyone_folder_is_made_by_a_script_with_administrator_rights_that_
     only = w.deny_only_sids()
     listed = set(re.findall(r"S-1-[0-9-]+", w.run_hidden(["whoami", "/groups", "/fo", "csv", "/nh"]).stdout))
     assert only == sorted(set(only)) and all(re.fullmatch(r"S-1-[0-9-]+", sid) for sid in only) and not set(only) & set(who)
-    assert set(only) <= listed and set(mine["groups"]) <= listed and listed
+    # whoami leaves one group out, which .NET tells of: the account's primary group where the computer is in no domain, None
+    # (the computer's own SID, which the account's starts with, and 513). The first run on Windows after #815's read 3 failed
+    # on it here: "Extra items in the left set: 'S-1-5-21-...-513'"
+    none = me.rsplit("-", 1)[0] + "-513"
+    assert set(only) <= listed and set(mine["groups"]) - {none} <= listed and listed
     assert w.makes_folders(mine, who, only) and w.lets_make_folders(str(tmp_path)) is True
     with pytest.raises(OSError):
         w.lets_make_folders(str(tmp_path / "not there"))           # no folder to ask Windows of: no answer, and never a yes
