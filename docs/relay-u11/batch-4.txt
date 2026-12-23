@@ -1,0 +1,6 @@
+# Batch 4 of the relay for CR1's unit U11
+# Filed by batch 3 (#781), in U11's own files (assets.py, backend.py, catalog.py): the picking of a release's file, cheapest fixed while the unit is in it.
+# One line a finding, in the order to take them: its issue, its size, its title.
+
+#792  small  CR1.8-44 Of a release's portable and installer .exe, picking the installer's card installs the portable file
+#791  small  CR1.3-63 Go's names for other CPUs (386, a bare arm, armv6) are chosen for an x86_64 computer when the release has no amd64 file

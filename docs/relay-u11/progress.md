@@ -546,3 +546,8 @@ x86_64 in 1.0" where it leaves none.
 10. **`tests/test_install_review.py` takes 4 min 40 s whole** on this machine.
 11. **The mutation baseline** of `assets.py`, `catalog.py` and `install.py` is older than these
     changes, as batch 1's doubt 11.
+
+### The coordinator, after batch 3
+
+Checked at `7881a12`: the transcript ran on Fable 5.2 throughout; the guard's one file (`src/appkata_core/catalog.py`, shared) is added to U11's files on U06's branch. The touched test files, `tests/test_backend.py` and the four document checks pass in batch 1's venv (1054).
+The two new faults are filed as #791 and #792 and make batch 4: they are in this unit's own files and its own subject. Take #792 first (Med). Doubts 1–7 stand as written. Doubt 1: no R2.6.4 sentence for #333, since `.rpm` isn't supported and R1.1 says so. Doubts 3–5 (R4.2's rewrite, `ppc64el` and `\bios\b`, the `source.zip` rule, #301's wider words) go under Needs your eye. The Windows VM run and the install dialog on screen are made once at the unit's end; `scripts/test-channels.sh` now runs in CI.
