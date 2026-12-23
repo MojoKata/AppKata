@@ -1425,6 +1425,71 @@ def test_on_windows_the_elevated_program_is_windows_own_whatever_the_environment
     assert os.path.isfile(got) and os.path.getsize(got) > 2
 
 
+# ---------------------------------------------------------------- no script with administrator rights reads the environment (read 5 of #815, L4)
+# How it slipped past: 137d3c1 took the all-users Start menu's folder out of the shell's hands, since the shell answers by the
+# environment of whoever asks, and held that one script's text to no such call. The class it named is a folder "asked of Windows
+# itself" on the trust of the call's name, in a script with administrator rights; the installer's script had the other one,
+# `GetFolderPath('Windows')` for the folder its copy is made and run under, and no test read that script for it. So the class
+# gets its harness: every script AppKata hands to Windows to run with administrator rights is found by the code's own calls,
+# and each one's text is held to no call into the shell for a folder and no read of the environment. Windows' folder is the
+# one above its system folder, which Windows itself names (GetSystemDirectoryW; .NET's `[Environment]::SystemDirectory`).
+# `DoNotExpandEnvironmentNames` is the one such word a script may hold: it is how the registry is read with nothing filled in.
+OF_THE_ENVIRONMENT = r"GetFolderPath|env:|EnvironmentVariable|(?<!DoNot)ExpandEnvironment|GetTempPath|SpecialFolder"
+
+
+def _elevated_scripts() -> dict:
+    """Every script AppKata builds to run with administrator rights, by the function that builds it: found in the code itself,
+    as what each call of run_script_elevated() is handed, so a script that is new is read here too or fails here."""
+    import ast
+    import pathlib
+    built = set()
+    for file in sorted(pathlib.Path(w.__file__).parent.parent.rglob("*.py")):
+        tree = ast.parse(file.read_text(encoding="utf-8"))
+        for fn in ast.walk(tree):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            made = {t.id: n.value for n in ast.walk(fn) if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
+            for call in ast.walk(fn):
+                if not (isinstance(call, ast.Call) and getattr(call.func, "id", getattr(call.func, "attr", "")) == "run_script_elevated"):
+                    continue
+                handed = call.args[0]
+                handed = made.get(handed.id, handed) if isinstance(handed, ast.Name) else handed
+                assert isinstance(handed, ast.Call), (file.name, fn.name)       # a script is built by a function, by name, where it is run
+                built.add(getattr(handed.func, "id", getattr(handed.func, "attr", "")))
+            # and nothing else is started with administrator rights but by that one function, or as a program of its own (an installer)
+            for call in ast.walk(fn):
+                if isinstance(call, ast.Call) and any(k.arg == "elevate" and getattr(k.value, "value", None) is True for k in call.keywords):
+                    assert (file.name, fn.name) == ("windows.py", "run_script_elevated"), (file.name, fn.name)
+    assert built == {"elevated_script", "all_users_script", "everyone_folder_script"}, built
+    return {
+        "the installer's, for a .exe": w.elevated_script("setup.exe", "0" * 64, 1, "/S", False, 1, 2),
+        "the installer's, for an .msi with a log": w.elevated_script("setup.msi", "0" * 64, 1, "/qn", True, 1, 2, 3),
+        "the all-users shortcut's, to make one": w.all_users_script("Tool.lnk", "C:\\Programs\\tool\\tool.exe", "A tool", "C:\\Programs\\tool"),
+        "the all-users shortcut's, to delete one": w.all_users_script("Tool.lnk", folder="C:\\Programs\\tool"),
+        "the Everyone folder's": w.everyone_folder_script("C:\\Programs", SIDS, [w.ADMINS]),
+    }
+
+
+def test_no_script_with_administrator_rights_asks_the_shell_for_a_folder_or_reads_the_environment():
+    """Every script that runs with administrator rights, by its text, in any case (PowerShell reads `$ENV:` as `$env:`): no
+    `GetFolderPath`, no `$env:` or `${env:` or `Env:` drive, no `ExpandEnvironment...`, no variable read through .NET, no
+    temporary folder of the environment's. And the installer's copy is made under the folder above Windows' system folder."""
+    import re
+    scripts = _elevated_scripts()
+    for which, script in scripts.items():
+        found = re.findall(OF_THE_ENVIRONMENT, script, re.I)
+        assert found == [], (which, found)
+    # the pattern does find each of them, in any case, and leaves the registry's own option alone
+    for text in ("[Environment]::GetFolderPath('Windows')", "[environment]::getfolderpath('windows')", "$env:windir", "$ENV:SystemRoot",
+                 "${env:windir}", "Env:\\windir", "[Environment]::ExpandEnvironmentVariables($x)", "EXPANDENVIRONMENTSTRINGS",
+                 "[Environment]::GetEnvironmentVariable('windir')", "[IO.Path]::GetTempPath()", "[Environment+SpecialFolder]::Windows"):
+        assert re.search(OF_THE_ENVIRONMENT, text, re.I), text
+    assert not re.search(OF_THE_ENVIRONMENT, "[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames", re.I)
+    for which in ("the installer's, for a .exe", "the installer's, for an .msi with a log"):
+        assert scripts[which].count("$dir = ") == 1 and ("$dir = [IO.Path]::Combine([IO.Path]::GetDirectoryName([Environment]::SystemDirectory), "
+                                                         "'Temp', 'AppKata-' + [Guid]::NewGuid().ToString('N'))") in scripts[which], which
+
+
 # ---------------------------------------------------------------- the all-users Start menu's shortcut (R15.4.2, R15.5; CR1, #337)
 # How it slipped past: every test of the Windows road on another system replaces make_shortcut whole
 # (windows_road), and the one test that makes an all-users shortcut for real runs only on Windows,

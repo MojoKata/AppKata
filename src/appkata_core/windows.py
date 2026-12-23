@@ -380,7 +380,10 @@ def shell_execute(program: str, args: str = "", elevate: bool = False, wait: boo
 # the copy's SHA-256 with the one AppKata checked, and starts that copy. It runs elevated with
 # nothing to hold on to but Windows' own files, so it calls .NET alone: a cmdlet could come from a
 # module in the user's own module folder, and the user's environment could name another Windows
-# folder. Its values come as base64, never as text pasted into it.
+# folder. So Windows' folder, under which the copy is made, is the one above the system folder
+# Windows itself names (`[Environment]::SystemDirectory`: GetSystemDirectoryW), and not the
+# shell's answer, which it was (`GetFolderPath('Windows')`; read 5 of #815, L4). Its values come
+# as base64, never as text pasted into it.
 #
 # The download's path is the user's too, and so is every folder above it. So the script opens
 # nothing by that path: AppKata, which runs as the user, opens the download, checks it, and holds it
@@ -430,7 +433,7 @@ try {
         $file::new($got, $true)
     }
     $from = Taken $held
-    $dir = [IO.Path]::Combine([Environment]::GetFolderPath('Windows'), 'Temp', 'AppKata-' + [Guid]::NewGuid().ToString('N'))
+    $dir = [IO.Path]::Combine([IO.Path]::GetDirectoryName([Environment]::SystemDirectory), 'Temp', 'AppKata-' + [Guid]::NewGuid().ToString('N'))
     $only = [Security.AccessControl.DirectorySecurity]::new()
     $only.SetSecurityDescriptorSddlForm('O:BAG:BAD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)')
     if ([IO.Directory]::Exists($dir) -or [IO.File]::Exists($dir)) { throw 'taken' }

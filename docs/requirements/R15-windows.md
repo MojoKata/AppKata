@@ -247,8 +247,9 @@ can change (R4.4). AppKata asks Windows to elevate Windows PowerShell with a scr
 prompt names Windows PowerShell and not the installer. That PowerShell is the one in the system
 folder Windows itself names, never in a folder the environment names. The script:
 
-1. Makes a new folder in Windows' own `Temp` folder that only Administrators and SYSTEM can
-   change, and copies the download there. It opens nothing by the download's path, as R16.8.5
+1. Makes a new folder in Windows' own `Temp` folder (the one beside that system folder, and
+   none the environment names) that only Administrators and SYSTEM can change, and copies the
+   download there. It opens nothing by the download's path, as R16.8.5
    does on Linux: AppKata, which runs as the user, opens the download and checks it, and the
    script takes over that open file from AppKata. So no link is followed with administrator
    rights, at the download's own name or in a folder above it. It takes the download only when
