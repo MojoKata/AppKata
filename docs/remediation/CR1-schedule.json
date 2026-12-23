@@ -510,7 +510,10 @@
     "tests/test_install_review.py",
     "tests/test_pinned_inputs.py",
     "tests/test_pins_newest.py",
-    "tests/test_third_party_notices.py"
+    "tests/test_third_party_notices.py",
+    "packaging/licenses/re2.txt",
+    "scripts/demo_data.py",
+    "src/appkata_core/__init__.py"
    ],
    "depends_on": [
     "U01"
