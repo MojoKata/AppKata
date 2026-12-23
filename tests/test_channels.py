@@ -923,6 +923,46 @@ def test_an_address_is_read_under_any_scheme_and_in_any_case_of_it(db, case):
     assert "under any scheme and however its letters are written (`HTTPS://`)" in " ".join(reqdocs.item("R16.1.4").split())
 
 
+SOURCEFORGES = "https://downloads.sourceforge.net/project/app/app-1.0.tar.gz"
+# an address with an encoded or a backward slash after its path: what the check of a community
+# Flatpak that kept the project's ID says, as it does of the same address without what follows the path
+AFTER_THE_PATH = {
+    "a download host's query, as the finding has it": (SOURCEFORGES + "?r=https%3A%2F%2Fsourceforge.net%2Fprojects%2Fapp%2F", ("matches", BY_ITS_ID)),
+    "a download host's query, the slash in lower case": (SOURCEFORGES + "?r=a%2fb&x=%5c", ("matches", BY_ITS_ID)),
+    "a download host's query with a backward slash": (SOURCEFORGES + "?path=a\\b", ("matches", BY_ITS_ID)),
+    "a download host's fragment": (SOURCEFORGES + "#/a%2Fb", ("matches", BY_ITS_ID)),
+    "a query and nothing before it but the host": ("https://downloads.sourceforge.net?file=app%2Fapp-1.0.tar.gz", ("matches", BY_ITS_ID)),
+    "the fork's address, which the query hid": (FORK + "/archive/refs/tags/v2.tar.gz?x=%2F", ("mismatch", FROM_A_FORK)),
+    "the project's own tag": (VICTIM + "/archive/refs/tags/v2.tar.gz?token=a%2Fb", ("matches", "")),
+    # in the host or the path, an address that can't be read, as before
+    "an encoded slash in a download host's path": ("https://downloads.sourceforge.net/project%2Fapp/app-1.0.tar.gz?r=1", ("unchecked", NOT_PLACED)),
+    "a backward slash in the path, before a query": (SOURCEFORGES.replace("/app/", "\\app\\") + "?r=1", ("unchecked", NOT_PLACED)),
+    "a backward slash before the host, and a query": ("https://example.org\\@github.com/someone/fork.git?r=1", ("unchecked", NOT_PLACED)),
+    "white space in the query": (SOURCEFORGES + "?r=a b", ("unchecked", NOT_PLACED)),
+    "a line's end in the fragment": (SOURCEFORGES + "#a\nb", ("unchecked", NOT_PLACED)),
+}
+
+
+@pytest.mark.parametrize("case", list(AFTER_THE_PATH))
+def test_an_encoded_slash_after_an_addresss_path_doesnt_make_it_one_that_cant_be_read(db, case):
+    """R16.1.4 (pr-review of #779, P2-4): round 1 looked for an encoded or a backward slash in
+    the whole address, its query with it. So a download on a plain download host whose query has
+    one, as SourceForge's `?r=https%3A%2F%2F...` has, was "a source it can't place", and an
+    unverified Flatpak with the project's own ID built from it was Unchecked where the ID alone
+    makes it match. The query is not where a host or a project is read. How it slipped past: the
+    cases for an address that can't be read all had the slash in the path, and no address in the
+    tests had a query."""
+    import reqdocs
+    app_id = "org.victim.App"
+    address, verdict = AFTER_THE_PATH[case]
+    manifest = json.dumps({"modules": [{"name": "app", "sources": [{"type": "archive", "url": address}]}]})
+    c = channels.check_flatpak(db, _flathub(app_id, manifest, False, also=VICTIMS_GITHUB), VICTIM, app_id, "c1", app_id)
+    assert (c["state"], c["detail"]) == verdict
+    said = " ".join(reqdocs.item("R16.1.4").split())
+    assert "An address can't be read when its host or its path has an encoded or a backward slash" in said
+    assert "What follows a `?` or a `#` is no part of the host or the project" in said
+
+
 def test_the_apps_own_host_is_the_one_that_is_reached_too(db):
     """R16.1.4: the app's own host is a forge for its own project, on the port its address
     gives, and another name or port of it is no download host."""

@@ -69,7 +69,11 @@ Unchecked Flatpak match and takes no warning away, and neither does the verified
 An address AppKata can't place is not one that counts for nothing: one it can't read, or one on a
 forge's host under another name or port (`gist.github.com`, `github.com:8443`), where what is
 fetched may be a project's. Where a Flatpak's sources name no project and one of them is such an
-address, the link is **Unchecked** and the ID alone doesn't make it match.
+address, the link is **Unchecked** and the ID alone doesn't make it match. An address can't be
+read when its host or its path has an encoded or a backward slash (`%2F`, `%5C`, `\`), which hosts
+read differently, or when there is white space anywhere in it. What follows a `?` or a `#` is no
+part of the host or the project, and a slash there doesn't matter: a download host's
+`...tar.gz?r=https%3A%2F%2F...` counts for nothing, like any other of its addresses.
 
 A source of the app's own project counts by what it names to build, because a forge serves under a
 project's address what was never the project's: a commit of one of its forks, a pull request the

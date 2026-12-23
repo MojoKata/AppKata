@@ -210,6 +210,12 @@ def _address(u: str) -> tuple[str, list[str]]:
     fork matched it. A `%2e` counts as the dot some read it as, and an address with an encoded or
     a backward slash, which hosts read differently, or with white space in it, is none.
 
+    The slashes are looked for in the host and the path, where the host and the project are read.
+    They were looked for in the whole address, so a download whose query has one, as
+    SourceForge's `...tar.gz?r=https%3A%2F%2Fsourceforge.net%2F...` has, was an address that can't
+    be read, which takes the ID's match away, where it is a download host's and counts for
+    nothing (pr-review of #779, P2-4).
+
     The host is the one that is reached (`_host`). It was compared as written: `github.com:443`,
     `github.com.`, `www.github.com` and `codeload.github.com` were hosts of their own and no
     forge's, so a fork's address spelled with one named no project at all (pr-review of #779,
@@ -219,7 +225,7 @@ def _address(u: str) -> tuple[str, list[str]]:
     only `http`, `https` and `git`, in lower case, were read, so `HTTPS://github.com/someone/fork`
     was no address at all (P1-2)."""
     u = (u or "").strip().strip("'\"")
-    if re.search(r"%2f|%5c|\\|\s|[\x00-\x1f\x7f]", u, re.I):
+    if re.search(r"\s|[\x00-\x1f\x7f]", u) or re.search(r"%2f|%5c|\\", re.split(r"[?#]", u, maxsplit=1)[0], re.I):
         return "", []
     m = re.match(r"^([a-z][a-z0-9+.-]*)://(?:[^/@?#]*@)?([^/?#]+)(?:/([^?#]*))?", u, re.I)
     scp = None if m else re.match(r"^(?:[\w.-]+@)?([\w.-]+):([^/?#][^?#]*)", u, re.A)
