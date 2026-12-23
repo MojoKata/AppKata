@@ -1,0 +1,7 @@
+# Batch 5 of the relay for CR1's unit U10
+# Filed by batch 4 (#780), in U10's own files (install.py, windows.py) and its own subject, the Everyone install's elevated step: cheapest fixed while the unit is in them.
+# One line a finding, in the order to take them: its issue, its size, its title.
+
+#800  small  CR1.4-58 The elevated step opens whatever path the Everyone setting names, a \\server\share among them, with administrator rights
+#799  medium  CR1.4-57 An update makes the all-users shortcut again, with a UAC prompt, whenever the program's path changes
+#801  small  CR1.4-59 A slow Get-AppxPackage ends the whole Windows inventory scan with an uncaught timeout

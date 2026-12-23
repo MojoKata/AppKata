@@ -8,7 +8,7 @@ then `docs/relay-u10/progress.md`, then your batch file. Nothing else from earli
 AppKata is the owner's own project, and CR1 is its own code review. The review's findings are GitHub
 issues, and the owner approved a schedule of work units, one pull request each
 (`docs/remediation/CR1-schedule.json`). This relay is the unit **U10, "Windows: the Everyone folder and its elevated step"**:
-16 findings (15, and one batch 1 found), fixed in 4 batches by one agent at a time on the branch `cr1-u10-everyone-folder`. You fix your batch's findings in the owner's own code and prove
+19 findings (15, and four its batches found), fixed in 5 batches by one agent at a time on the branch `cr1-u10-everyone-folder`. You fix your batch's findings in the owner's own code and prove
 each fix. You push nothing and write nothing on GitHub.
 
 | Batch | Findings | What |
@@ -17,6 +17,7 @@ each fix. You push nothing and write nothing on GitHub.
 | 2 | #338, #339, #373, #367 | checking and repairing the protected folders through a junction: the High finding, the repair that leaves what is inside, and the tests R15.4.3 lacks |
 | 3 | #343, #340, #768, #784 | who owns the Everyone folder and what is above it: the second account, the folders above, and links above the download |
 | 4 | #347, #320, #225, and #784's follow-up | the UAC prompt declined, two apps sharing a shortcut, and R4's word on a portable app for Everyone |
+| 5 | #800, #799, #801 | three findings batch 4 found: the Everyone folder held to a local drive, the shortcut kept at an update, the Store scan's timeout |
 
 **This unit is stacked on U06** (branch `cr1-u06-flatpak-channels`), whose own relay runs at the same time:
 its work is below yours on this branch. Between your batches the coordinator merges U06's newer

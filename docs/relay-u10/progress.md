@@ -645,3 +645,8 @@ Nothing: it names only the files of `docs/relay-u10/`.
     that run everywhere, or lines in `test_portable_zip_for_me`), so the skip lists need no line.
     As before, the mutation baseline of `windows.py` and `install.py` is stale by these changes.
 12. The scratch folder `u10-batch-4` is removed. Nothing is left running.
+
+### The coordinator, after batch 4
+
+Checked at `1bb8fd2`: the transcript ran on Fable 5.2 throughout; the guard names only the relay folders; `tests/test_windows.py` and the four document checks pass (188 passed, 7 skipped). U06's pushed head merged in. Pushed; CI runs tier 1.
+The three new faults are filed as #799, #800 and #801 and make batch 5: they are in this unit's own files and on its subject. Take #800 first (it holds the path before #799's work touches the same script). #800 is independent of #793's open question (whether an existing folder is ever set right): hold the path to a local fixed drive either way, and leave #793 as built. Doubt 3 (the folder above an app's folder must be one for everyone's apps) stands and goes under Needs your eye with doubts 5 and 7 (uninstall now stops on the step's failure; the second app's all-users name `Notes _notes-2_`; R4.3.1's prompts). Doubts 1, 2, 4 and 6 wait for the Windows VM run at the unit's end.
