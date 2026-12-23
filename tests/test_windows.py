@@ -1047,6 +1047,13 @@ def test_the_visual_cpp_runtime_is_started_by_the_same_script_held_to_the_file_w
 # that error's place: "[Errno 21] Is a directory", or Windows' own words for a file another program
 # holds, where the install's reason should be. The class is a cleanup step that can fail in an
 # install's last lines; the two that remove a download are held here.
+#
+# What is in the way comes once the installer has exited, when AppKata no longer holds the
+# download open: the stand-in put the folder there from inside the start of the installer, which
+# is while the file is held (R15.7.5), and Windows lets nobody remove a file that is held. So on
+# Windows the test's own removal failed, "[WinError 32] The process cannot access the file because
+# it is being used by another process", and the install said that. The test never ran there
+# between #780, which made the hold, and its merge.
 @pytest.mark.parametrize("in_the_way", ["a folder at its path", "a file that can't be removed"])
 def test_a_download_that_cant_be_removed_takes_nothing_from_what_the_install_says(installer_road, env, server, tmp_path, monkeypatch, caplog, in_the_way):
     import hashlib
@@ -1071,8 +1078,8 @@ def test_a_download_that_cant_be_removed_takes_nothing_from_what_the_install_say
     root, base = server
     (root / "setup.exe").write_bytes(b"MZ")
     a = Asset("setup.exe", f"{base}/setup.exe", 2)
-    start = w.shell_execute
-    monkeypatch.setattr(w, "shell_execute", lambda program, args="", **how: (start(program, args, **how), block(program))[0])
+    run_held = w.run_held
+    monkeypatch.setattr(w, "run_held", lambda file, *args, **how: (run_held(file, *args, **how), block(file))[0])
     installer_road["code"] = 1603
     with pytest.raises(install.InstallError, match="^the installer exited with code 1603$"):
         install.install(env, {**APP, "installVersion": "1.0", "exeKind": "inno"}, a, "exe", [a],
@@ -1080,7 +1087,7 @@ def test_a_download_that_cant_be_removed_takes_nothing_from_what_the_install_say
     file = os.path.join(install.downloads_dir(), "demo-tool", "setup.exe")
     assert not env.one("SELECT 1 FROM installs") and f"couldn't remove the download {file}: " in caplog.text
     monkeypatch.setattr(os, "remove", remove)
-    monkeypatch.setattr(w, "shell_execute", start)
+    monkeypatch.setattr(w, "run_held", run_held)
 
     # the Visual C++ run-time: installed is installed, and a refusal is said as it is
     data = b"MZ, vc_redist as Microsoft published it"
@@ -1277,6 +1284,21 @@ def _gone(path):
     os.remove(path)
 
 
+def _gone_while_held(path):
+    """Removed from its path while AppKata holds it open. The open file outlives that, where a
+    file that is open can be removed. Windows lets nobody remove one that is held so (AppKata's
+    open shares it for reading and writing, never for deleting), so there the removal is refused
+    and the file stays at its path: the first run on Windows after #780 had this test's own
+    `os.remove` fail the install, "[WinError 32] The process cannot access the file because it is
+    being used by another process"."""
+    if os.name == "nt":
+        with pytest.raises(PermissionError):
+            os.remove(path)
+        assert os.path.isfile(path)
+    else:
+        os.remove(path)
+
+
 def _a_folder(path):
     os.remove(path)
     os.mkdir(path)
@@ -1286,7 +1308,7 @@ def _a_folder(path):
     (_gone, "it is gone", "before Windows is asked"), (_a_folder, "a folder is at its path", "before Windows is asked"),
     (_replaced, "", "before Windows is asked"), (_replaced, "", "once the script runs"),
     ("closed", "that the script can't take over from AppKata", "once the script runs"),
-    (_gone, "gone from its path, and still the open file", "once the script runs"),
+    (_gone_while_held, "gone from its path, and still the open file", "once the script runs"),
 ], ids=["gone", "a folder", "other bytes", "other bytes, once the script runs", "not handed over", "gone, once the script runs"])
 def test_a_download_that_cant_be_opened_as_a_file_fails_with_the_message_r15_7_5_gives_it(installer_road, env, server, tmp_path, monkeypatch,
                                                                                          swap, case, when):
@@ -1295,7 +1317,8 @@ def test_a_download_that_cant_be_opened_as_a_file_fails_with_the_message_r15_7_5
     AppKata opens and reads the file before Windows is asked, and where the script that runs with
     administrator rights takes it over (here its stand-in, which answers as the script's text
     does). What becomes of the download's path once AppKata holds the file open changes nothing:
-    the script is told no path, and reads the file that was checked."""
+    the script is told no path, and reads the file that was checked (on Windows the path can't
+    be emptied in that time: _gone_while_held)."""
     import re
     import reqdocs
     from appkata_core import install
