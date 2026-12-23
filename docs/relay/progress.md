@@ -571,3 +571,8 @@ for _ in range(int(sys.argv[1])):
         print(verdict(got), "where libyaml gives", verdict(want), "\n" + text)
 print(f"{loads} load as YAML, {judged} the reader judged, {differ} with another verdict than libyaml's reading gives")
 ```
+
+### The coordinator, after batch 4
+
+Checked at `c92d445`: the transcript ran on Fable 5.2 throughout; the guard names only `docs/relay/`; `tests/test_channels.py`, `tests/test_backend.py`, `tests/test_channel_ui.py` and the four document checks pass (512). Pushed; CI runs tier 1.
+Doubt 1: the coordinator's diagnosis of KeePassXC's manifest was wrong; the batch's is right, and all eight manifests now read. Doubt 2's `..` address and the continued plain `url` came in with this branch's own reader (#411, #418) and never reached master: no issue, and the description names both fixes. flatpak's language (`934b093`) was on master: filed as #794, closed by this unit. The two listed faults are filed as #795 and #796 and go to U27, which changes the same loop (#654). Doubts 5–10 stand as written and go under Needs your eye where they change what the user sees or what R16 says; doubt 8's real-tool runs are in CI's channels jobs and the Mint desktop VM run at the unit's end. Batch 5 is the last.
