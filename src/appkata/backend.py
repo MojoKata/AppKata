@@ -113,7 +113,8 @@ class Backend(QObject):
     permsNeeded = Signal(str)                    # url: its update asks for more permissions (R16.6.3)
     sandboxSetupNeeded = Signal("QVariant")      # {url, name, version, choice, ...}: "Set up the sandbox?" (R17.10)
     _setupThenInstall = Signal("QVariant")
-    _planned = Signal("QVariant")                # {url, choice}: a first install with nothing to ask, from its plan's worker (R4.9.1)
+    _planned = Signal("QVariant")                # {url, choice}: a first install with nothing to ask, from its plan's worker (R4.9.1);
+                                                 # or {url, channel, updates}: one through the channel saved as the app's choice (R16.3.3)
     _added = Signal(str)                         # url: "Add and install", once the new Source is synced (R7.2)
     _flathubNeeded = Signal("QVariant")
     _planConfirm = Signal("QVariant")
@@ -752,16 +753,29 @@ class Backend(QObject):
     @Slot(str)
     def install(self, url: str) -> None:
         """Install, or update. The first install probes the release and asks only when there's a
-        real choice to make (R4.9); later installs reuse the saved choice."""
+        real choice to make (R4.9); later installs reuse the saved choice.
+
+        A saved choice of a channel is saved before its install starts (R16.3.3), so an app can have
+        one and not be installed: the install failed or was cancelled, "Add Flathub?" was dismissed,
+        or the app was uninstalled since. Install then goes through that channel again, with what
+        the channel offers now. It took the release's road, which knows files only: the release's
+        file was installed with no dialog, or an app with only a channel had "no download for this
+        computer" (CR1.8-41). Where the channel is no longer offered, the install is decided as a
+        first one."""
         a = self._app(url)
         if not a:
             return
-        if a["installed"] or a.get("installChoice"):
+        saved = a.get("installChoice") or {}
+        channel = "" if a["installed"] else saved.get("channel") or ""
+        if a["installed"] or (saved and not channel):
             self._install(url, "")
             return
         def work():
             plan = self._plan(url, a["version"])
-            if plan.get("error") or not plan["ask"]:
+            card = next((c for c in plan.get("cards") or [] if channel and c.get("channel") == channel and not c.get("unavailable")), None)
+            if card is not None:
+                self._planned.emit({"url": url, "channel": card, "updates": saved.get("updates", "")})
+            elif plan.get("error") or not plan["ask"]:
                 choice = plan["candidates"][plan["chosen"]] if plan.get("candidates") else None
                 # handed over by a signal, which Qt queues to the main thread: a timer made on this
                 # thread never fires, since the thread has no event loop (CR1, #463)
@@ -772,6 +786,9 @@ class Backend(QObject):
 
     def _install_planned(self, info) -> None:
         info = dict(_plain(info))
+        if info.get("channel"):          # the channel saved as the app's choice (R16.3.3)
+            self._install_channel(info["url"], dict(info["channel"]), info.get("updates") or "")
+            return
         self._install(info["url"], "", info.get("choice") or None)
 
     @Slot(str, result="QVariant")

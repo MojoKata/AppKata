@@ -126,6 +126,114 @@ def test_a_first_install_with_no_download_for_this_computer_says_so(be):
     assert wait(lambda: not be.busy)
 
 
+# ---------------------------------------------------------------- a first install with a channel saved (R16.3.3; CR1.8-41)
+
+@pytest.fixture
+def a_flatpak_link(be, monkeypatch):
+    """Demo with a Flatpak link of the user's on Flathub, on a computer with flatpak (the stand-in
+    of tests/test_channels.py). Returns the stand-in and how each `flatpak install` is to end."""
+    import subprocess
+    from appkata_core import appstream, flatpak, platform
+    from test_channels import TwoInstallations
+    fp, ends = TwoInstallations(user=["flathub"]), []
+    fp.offer("org.example.Demo", "1.0", "c0" * 32)
+
+    def stream(args, progress=None, cancel=None):         # flatpak._stream, which runs the long commands itself
+        how = ends.pop(0) if args[0] == "install" and ends else ""
+        if how:
+            fp.calls.append(list(args))
+            return subprocess.CompletedProcess(args, *{"failed": (1, "", "error: No space left on device\n"),
+                                                       "cancelled": (-15, "", "")}[how])      # ended as Cancel ends it: terminated
+        return fp(args)
+    monkeypatch.setattr(flatpak, "run", fp)
+    monkeypatch.setattr(flatpak, "_stream", stream)
+    monkeypatch.setattr(flatpak, "available", lambda: True)
+    monkeypatch.setattr(appstream, "load_cached", lambda root="/": None)
+    monkeypatch.setattr(channels, "enabled", lambda: True)
+    monkeypatch.setattr(channels, "manager", lambda: "")
+    monkeypatch.setattr(platform, "OS", "linux")
+    monkeypatch.setattr(platform, "arch", lambda: "x86_64")
+    monkeypatch.setattr(platform, "linux_family", lambda: "debian")
+    return fp, ends
+
+
+FLATPAK_INSTALL = ["install", "--user", "--noninteractive", "-y", "flathub", "org.example.Demo"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="package channels are Linux's (R16)")
+@pytest.mark.parametrize("files", [[APPIMAGE], ["demo-1.0.dmg"]], ids=["beside an AppImage", "the only way to install"])
+@pytest.mark.parametrize("ended", ["failed", "cancelled", "Add Flathub? dismissed", "uninstalled since"])
+def test_a_first_install_with_a_channel_saved_goes_through_that_channel(be, a_flatpak_link, monkeypatch, files, ended):
+    # R16.3.3: "The answer (the channel, or the kind of file) is saved with the app (R4.9.3) and
+    # used". The channel is saved before its install starts, so an app can have one saved and not
+    # be installed. The next Install saw a saved choice and took the release's road, which knows
+    # files only: the release's file was installed with no dialog, or an app with only a channel
+    # had "no download for this computer".
+    # How it slipped past: no test pressed Install twice; the first install's tests stop at the plan.
+    from appkata_core import install
+    fp, ends = a_flatpak_link
+    if ended == "Add Flathub? dismissed":
+        fp.remotes[False].clear()                                  # the user has no Flathub yet
+    source(be, release("1.0", *files))
+    be.db.x("UPDATE sources SET settings=? WHERE url=?", (json.dumps({"flatpak": "org.example.Demo"}), URL))
+    be.reload()
+    plans, asked, toasts, from_a_release = [], [], [], []
+    be.installPlan.connect(lambda plan: plans.append(dict(plan)))
+    be.flathubNeeded.connect(lambda info: asked.append(dict(info)["option"]["channel"]))
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    monkeypatch.setattr(install, "install", lambda *a, **k: from_a_release.append(a[2].name))
+    is_installed = lambda: bool((be._app(URL) or {}).get("installed"))        # noqa: E731
+    settled = lambda: not be.busy and not be._install_lock.locked()           # noqa: E731
+
+    # the first Install: the dialog asks, the user picks the Flatpak, and the install ends as `ended`
+    be.install(URL)
+    assert wait(lambda: plans), "the first install of an app with a channel showed no dialog"
+    card = next(c for c in plans[0]["cards"] if c["channel"] == "flatpak")
+    ends[:] = [ended] if ended in ("failed", "cancelled") else []
+    be.installWith(URL, {"channel": "flatpak", "label": card["label"], "option": card, "updates": "", "install": True})
+    if ended == "Add Flathub? dismissed":
+        assert wait(lambda: asked == ["flatpak"] and settled())
+    elif ended == "uninstalled since":
+        assert wait(lambda: is_installed() and settled())
+        be.uninstall(URL)
+        assert wait(lambda: not is_installed() and settled())
+    else:
+        assert wait(lambda: any(kind == "error" for kind, _ in toasts) and settled()), toasts
+    assert not is_installed() and be._app(URL)["installChoice"]["channel"] == "flatpak"
+    before = len(fp.ran("install"))
+    assert before == (0 if ended == "Add Flathub? dismissed" else 1)
+    del toasts[:]
+
+    # Install again: through the Flatpak, with no dialog, and nothing of the release's is taken
+    be.install(URL)
+    if ended == "Add Flathub? dismissed":
+        assert wait(lambda: asked == ["flatpak", "flatpak"] and settled()), (asked, toasts, from_a_release)
+        assert fp.ran("install") == [] and not is_installed()
+    else:
+        assert wait(lambda: is_installed() and settled()), (toasts, from_a_release, fp.ran("install"))
+        assert fp.ran("install") == [FLATPAK_INSTALL] * 2
+        assert be.db.one("SELECT kind, asset FROM installs WHERE url=?", (URL,)) == {"kind": "flatpak", "asset": "flathub org.example.Demo"}
+    assert from_a_release == [] and len(plans) == 1 and not any(kind == "error" for kind, _ in toasts), (from_a_release, toasts)
+    req = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "requirements", "R16-package-channels.md"),
+               encoding="utf-8").read()
+    assert "**Install** then goes through that channel again without asking" in " ".join(req[req.index("R16.3.3. "):req.index("R16.3.4. ")].split())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="package channels are Linux's (R16)")
+def test_a_saved_channel_that_is_no_longer_offered_is_decided_as_a_first_install(be, a_flatpak_link, installs):
+    # the link is gone since the choice was saved: the plan has the release's file alone, and
+    # nothing to ask
+    fp, _ = a_flatpak_link
+    source(be, release("1.0", APPIMAGE))
+    be._answer_install_dialog(URL, {"channel": "flatpak"})
+    be.reload()
+    plan = be._plan(URL, "1.0")
+    assert [c["channel"] for c in plan["cards"]] == ["release"] and not plan["ask"]
+    be.install(URL)
+    assert wait(lambda: installs) and not wait(lambda: len(installs) > 1, 0.2)
+    assert installs == [(True, (URL, "", plan["candidates"][0]))] and fp.ran("install") == []
+
+
 # ---------------------------------------------------------------- Add and install (R7.2; CR1, #463)
 
 def test_add_and_install_installs_once_the_source_is_synced(be, installs, monkeypatch):
