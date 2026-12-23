@@ -1352,7 +1352,8 @@
     796,
     803,
     817,
-    818
+    818,
+    819
    ],
    "files": [
     "docs/requirements/R16-package-channels.md",
@@ -1376,7 +1377,7 @@
     "tests/test_install_review.py",
     "scripts/channels_e2e.py"
    ],
-   "oversize": "22 findings: 19 from the review and the stack's runs, and #817, #818 filed by #815's relay, in the same package-channel files."
+   "oversize": "23 findings: 20 from the review and the stack's runs, and #817, #818, #819 filed by #815's relay, in the same package-channel files."
   },
   {
    "id": "U28",
@@ -12951,6 +12952,17 @@
    "size": "small",
    "proof": "its issue's test; the channels containers in CI where named.",
    "note": "Filed by the follow-ups' relay batch 1 (#815); its proof needs the channels containers (CI)."
+  },
+  {
+   "finding": 819,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/channels.py",
+    "tests/test_channels.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_channels.py: each forge's API and package forms are never another project.",
+   "note": "Filed by the follow-ups' relay batch 2 (#815)."
   }
  ],
  "shared_files": [

@@ -263,3 +263,7 @@ Nothing to add: the three files are in U51's `files`.
 9. `raw/<name>/...` and `blob/<name>/...` ask about the first part alone (or the parts after `refs/heads/` or
     `refs/tags/`, each length in turn). A forge that would read a longer name there isn't ruled out by a
     request; on GitHub `raw/pull/<n>/head/...` is 404.
+
+### The coordinator, after batch 2
+
+Checked at `0cb00de`: the transcript ran on Fable 5.2 throughout; `tests/test_channels.py` and the four document checks pass (604); the guard shows only the two U38 lines. The new fault is filed as #819 (U27). Doubts 1–3, 5 and 7 stand and go under Needs your eye: ten requests a build and the three newest release tags; a forge that can't be asked makes a name not count; names with a `/`; Forgejo's unpaged compare (an outage keeps the ID's match); GitLab `uploads/` and Forgejo `attachments/` release files now Unchecked. Doubt 6 (the forge requests the link check now spends: up to ten a build against GitHub's 60 an hour without a token) joins batch 4 as decision 12's follow-up: keep an answer for a commit or tag across syncs (a commit's answer doesn't change), and count a release tag the last fetch already holds without asking. Doubt 10's two leftover `gpg-agent` processes are an older test run's, not this relay's; left alone.
