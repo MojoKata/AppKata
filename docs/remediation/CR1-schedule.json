@@ -961,7 +961,8 @@
     700,
     797,
     809,
-    812
+    812,
+    820
    ],
    "files": [
     "docs/requirements/R15-windows.md",
@@ -12963,6 +12964,18 @@
    "size": "small",
    "proof": "tests/test_channels.py: each forge's API and package forms are never another project.",
    "note": "Filed by the follow-ups' relay batch 2 (#815)."
+  },
+  {
+   "finding": 820,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "src/appkata_core/windows.py",
+    "tests/test_windows.py"
+   ],
+   "size": "small",
+   "proof": "a stand-in test; the Windows VM run.",
+   "note": "Filed by the follow-ups' relay batch 3 (#815)."
   }
  ],
  "shared_files": [
