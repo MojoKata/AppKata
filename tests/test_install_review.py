@@ -1262,6 +1262,152 @@ def test_sync_stores_a_projects_name_and_summary_as_one_line_each(env, tmp_path,
 
 # ---------------------------------------------------------------- the command link's name (CR1.5-31)
 
+# ---------------------------------------------------------------- a Flatpak bundle from a release (CR1.3-44)
+
+_FLATPAK_STUB = r"""#!%s
+# A stand-in for flatpak, for a bundle from a release: `install` prints what the test gives it and
+# installs the refs it names for the user, `info` and `uninstall` answer from what is installed.
+import json, os, re, sys
+here = os.path.dirname(os.path.abspath(__file__))
+state = json.load(open(os.path.join(here, "state.json")))
+args = sys.argv[1:]
+state["calls"].append(args + [os.environ.get("LC_ALL", "")])
+code = 0
+if args[0] == "install":
+    sys.stdout.write(state["prints"])
+    sys.stderr.write(state["errors"])
+    code = state["exit"]
+    if not code:
+        state["installed"] += state["installs"]
+elif args[0] == "info":
+    ref = next((r for r in state["installed"] if r.split("/")[1] == args[-1]), None)
+    if ref and "--user" in args:
+        print(f"\n{args[-1]} - a stand-in\n\n          ID: {args[-1]}\n         Ref: {ref}\n        Arch: x86_64\n      Origin: hello-origin\n"
+              f"Installation: user\n      Commit: {'c' * 64}")
+    else:
+        sys.stderr.write(f"error: {args[-1]}/*unspecified*/*unspecified* not installed\n")
+        code = 1
+elif args[0] == "uninstall":
+    ref = next((r for r in state["installed"] if r.split("/")[1] == args[-1]), None)
+    needed = [r for r in state["installed"] if r.startswith("app/")] if ref and ref.startswith("runtime/") else []
+    if needed:
+        sys.stderr.write(f"error: Failed to uninstall {args[-1]}: Can't remove {ref[8:]}, it is needed for: {needed[0].split('/')[1]}\n")
+        code = 1
+    elif ref:
+        state["installed"].remove(ref)
+    else:
+        sys.stderr.write(f"error: {args[-1]}/*unspecified*/*unspecified* not installed\n")
+        code = 1
+json.dump(state, open(os.path.join(here, "state.json"), "w"))
+sys.exit(code)
+"""
+
+RUNTIME, HELLO = "runtime/org.appkata.Platform/x86_64/1", "app/org.appkata.Hello/x86_64/stable"
+
+
+@pytest.fixture
+def flatpak_stub(tmp_path, monkeypatch):
+    """A `flatpak` first on the PATH that stands in for the real one. Returns a function that sets
+    what the next `install` prints and installs, and the stub's state (its calls, what is installed)."""
+    there = tmp_path / "flatpak-stub"
+    there.mkdir()
+    (there / "flatpak").write_text(_FLATPAK_STUB % sys.executable)
+    (there / "flatpak").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{there}{os.pathsep}{os.environ['PATH']}")
+
+    def state():
+        return json.loads((there / "state.json").read_text())
+
+    def will(prints, installs=(), exit=0, errors="", installed=()):
+        (there / "state.json").write_text(json.dumps({"prints": prints, "errors": errors, "exit": exit, "installs": list(installs),
+                                                      "installed": list(installed), "calls": []}))
+    will("")
+    return will, state
+
+
+def _bundle(server, name="Hello-1.0-x86_64.flatpak"):
+    root, base = server
+    (root / name).write_bytes(b"flatpak\0a bundle")
+    return Asset(name, f"{base}/{name}")
+
+
+@linux_only
+@pytest.mark.parametrize("prints, installs, app_id", [
+    (f"Installing {RUNTIME}\nInstalling {HELLO}\n", [RUNTIME, HELLO], "org.appkata.Hello"),
+    (f"Installing {HELLO}\n", [HELLO], "org.appkata.Hello"),
+    (f"{RUNTIME} wird installiert\n{HELLO} wird installiert\n", [RUNTIME, HELLO], "org.appkata.Hello"),
+    (f"Installing 1/2… {RUNTIME}\nInstalling 2/2… {HELLO}\n", [RUNTIME, HELLO], "org.appkata.Hello"),
+    (f"Updating {HELLO}\n", [], "org.appkata.Hello"),
+    ("Looking for matches…\nInstalling runtime/org.freedesktop.Platform.GL.default/x86_64/24.08\n"
+     "Installing runtime/org.kde.Platform/x86_64/6.9\nInstalling app/io.github.some_one.My-App/x86_64/master\n",
+     ["runtime/org.kde.Platform/x86_64/6.9", "app/io.github.some_one.My-App/x86_64/master"], "io.github.some_one.My-App"),
+], ids=["its runtime first", "the app alone", "in German", "with a counter", "an update", "two runtimes and an ID with a dash"])
+def test_a_flatpak_bundle_is_recorded_under_its_apps_id_whatever_comes_with_it(env, server, flatpak_stub, monkeypatch, prints, installs, app_id):
+    # R4.1, R4.3.2, R4.7 (CR1.3-44): the record keeps "everything needed to uninstall it", and the
+    # app's ID was guessed as the first word with two dots in what flatpak printed. A bundle that
+    # pulls in its runtime prints the runtime first (flatpak 1.14.6, its output captured:
+    # "Installing runtime/org.appkata.Platform/x86_64/1", then the app's line), so the record
+    # held the runtime's ID: Uninstall failed with "it is needed for: org.appkata.Hello" and Open
+    # ran the runtime. The ID is the `app/` ref's, and flatpak is asked whether it is installed.
+    # How it slipped past: no test or script ever called install.install with the kind "flatpak".
+    will, state = flatpak_stub
+    will(prints, installs, installed=[HELLO] if not installs else [])
+    a = _bundle(server)
+    rec = install.install(env, APP, a, "flatpak", [a])
+    assert rec["flatpak"] == app_id
+    assert json.loads(env.one("SELECT record FROM installs WHERE url=?", (APP["url"],))["record"])["flatpak"] == app_id
+    calls = state()["calls"]
+    assert calls[0][:4] == ["install", "--user", "-y", "--noninteractive"] and calls[0][4].endswith(a.name)
+    assert calls[0][-1] == "C.UTF-8"                              # flatpak's own words, whatever the session's language (#794)
+    assert calls[1][:-1] == ["info", "--user", app_id]            # the ID is confirmed before it is kept
+    # Open starts the app, and Uninstall removes the app: what came with it stays, as flatpak leaves it
+    started = []
+    with monkeypatch.context() as only_here:
+        only_here.setattr(subprocess, "Popen", lambda cmd, **kw: started.append(cmd))
+        install.launch(env, APP["url"])
+    assert started == [["flatpak", "run", app_id]]
+    install.uninstall(env, APP["url"])
+    assert state()["calls"][-1][:-1] == ["uninstall", "--user", "--noninteractive", "-y", app_id]
+    assert [r for r in state()["installed"] if r.startswith("app/")] == [] and env.one("SELECT * FROM installs") is None
+
+
+@linux_only
+@pytest.mark.parametrize("prints, installs, says", [
+    ("", [HELLO], "flatpak didn't say which app it installed"),
+    (f"Installing {RUNTIME}\n", [RUNTIME], "flatpak didn't say which app it installed"),
+    ("Installing org.appkata.Hello\nfrom /tmp/app/org.appkata.Hello/x86_64/stable\n", [HELLO], "flatpak didn't say which app it installed"),
+    (f"Installing {HELLO}\n", [RUNTIME], "flatpak said it installed org.appkata.Hello, but org.appkata.Hello isn't installed for you"),
+    ("Installing app/org.appkata.Platform/x86_64/1\n", [RUNTIME], "but org.appkata.Platform isn't installed for you"),
+], ids=["nothing printed", "a runtime alone", "no ref of an app", "an app flatpak doesn't have", "a runtime under an app's ref"])
+def test_a_flatpak_bundle_whose_app_flatpak_doesnt_name_or_have_is_not_recorded(env, server, flatpak_stub, prints, installs, says):
+    # CR1.3-44's second half: output that matched nothing left an empty ID in the record, and
+    # Uninstall then deleted the record with the Flatpak still installed. An ID that isn't an
+    # `app/` ref's, or that flatpak doesn't have installed for the user as an app, stops the
+    # install with an error, and nothing is recorded.
+    will, state = flatpak_stub
+    will(prints, installs)
+    a = _bundle(server)
+    with pytest.raises(install.InstallError, match=re.escape(says)):
+        install.install(env, APP, a, "flatpak", [a])
+    assert env.one("SELECT * FROM installs") is None and _downloads() == []
+    assert not any(c[0] in ("uninstall", "run") for c in state()["calls"])
+    req = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "requirements",
+                            "R4-installing-updating-and-uninstalling.md"), encoding="utf-8").read()
+    assert "where flatpak names no app, or doesn't have the one it named, the install fails and nothing is recorded" \
+        in " ".join(req[req.index("R4.3.2. "):req.index("R4.3.3. ")].split())
+
+
+@linux_only
+def test_a_flatpak_bundle_that_flatpak_refuses_fails_with_flatpaks_own_last_line(env, server, flatpak_stub):
+    will, state = flatpak_stub
+    will(f"Installing {HELLO}\n", exit=1, errors="Warning: something\nerror: The application org.appkata.Hello/x86_64/stable requires the runtime "
+         "org.appkata.Platform/x86_64/1 which was not found\n")
+    a = _bundle(server)
+    with pytest.raises(install.InstallError, match="^error: The application org.appkata.Hello/x86_64/stable requires the runtime"):
+        install.install(env, APP, a, "flatpak", [a])
+    assert env.one("SELECT * FROM installs") is None and [c[0] for c in state()["calls"]] == ["install"]
+
+
 def _appimage(server, name="t.AppImage", data=b"\x7fELF"):
     root, base = server
     (root / name).write_bytes(data)

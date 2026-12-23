@@ -137,7 +137,10 @@ change apps already installed. An app's options can be changed from **Install op
 For a new install the starting values are, in order: the app's own saved options, the options a
 Trust recommends for it (R10.3.1, yours first), then Settings.
 
-R4.3.2. **Flatpak bundle.** Installed with `flatpak install --user`.
+R4.3.2. **Flatpak bundle.** Installed with `flatpak install --user`. The record (R4.1) keeps the
+ID of the bundle's app as flatpak reports it, never that of a runtime flatpak installs with it, and
+only once `flatpak info --user` has it: where flatpak names no app, or doesn't have the one it
+named, the install fails and nothing is recorded.
 
 R4.3.3. **System packages** (`.deb`, `.rpm`, `.msi`, `.exe` installers, `.msix`).
 These need elevation (R1.3). Installers run silently when the installer type is recognized:

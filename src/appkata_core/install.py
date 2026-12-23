@@ -1620,11 +1620,10 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
         elif kind in ("exe", "msi"):
             raise InstallError("installers run only on Windows")
         elif kind == "flatpak":
-            p = applog.run(["flatpak", "install", "--user", "-y", "--noninteractive", file])
+            p = flatpak.run(["install", "--user", "-y", "--noninteractive", file])
             if p.returncode:
                 raise InstallError(p.stderr.strip().splitlines()[-1] if p.stderr.strip() else "flatpak install failed")
-            m = re.search(r"Installing\s+\d+/\d+…?\s+(\S+)|(\w+(?:\.\w+){2,})", p.stdout + p.stderr)
-            rec["flatpak"] = m.group(1) or m.group(2) if m else ""
+            rec["flatpak"] = _bundle_app(p.stdout + "\n" + p.stderr)
         elif kind in ("deb", "rpm"):
             # Through the package manager's command line, dry run first (R16.3.5), and never
             # PackageKit: the command that runs as root installs its own copy of this file, and
@@ -1671,6 +1670,32 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             pass
         elif os.path.exists(file):
             _drop(file)                         # complete but bad (checksum, install): don't resume it
+
+
+def _bundle_refs(printed: str) -> list[str]:
+    """The IDs of the apps `flatpak install` says it installed or updated, in the order it printed
+    them: each `app/<ID>/<arch>/<branch>` ref. flatpak prints one line a ref, "Installing
+    runtime/org.kde.Platform/x86_64/6.9" then "Installing app/org.example.App/x86_64/stable", and
+    words the line by the language while the ref stays as it is. A runtime's ref is no app's."""
+    return re.findall(r"(?<![\w./-])app/([A-Za-z_][\w-]*(?:\.[\w-]+)+)/[^/\s]*/[^/\s]+", printed)
+
+
+def _bundle_app(printed: str) -> str:
+    """The ID of the app a Flatpak bundle held (R4.3.2), which the record keeps for Uninstall and
+    Open (R4.1, R4.7): from flatpak's own `app/` ref, then asked of flatpak, which must have that
+    app installed for the user. The ID was guessed as the first word with two dots in what flatpak
+    printed, and a bundle that pulls in its runtime prints the runtime first: the record held
+    the runtime's ID, so Uninstall failed ("it is needed for" the app) and Open ran the runtime;
+    and output that matched nothing left an empty ID, whose record Uninstall deleted with the
+    Flatpak still installed (CR1.3-44). No ID that flatpak doesn't confirm reaches a record."""
+    refs = _bundle_refs(printed)
+    if not refs:
+        raise InstallError("flatpak didn't say which app it installed, so AppKata can't keep track of it")
+    app_id = refs[-1]              # what a bundle needs is installed before the bundle's own app
+    inf = flatpak.info(app_id)
+    if not inf or not inf.get("ref", f"app/{app_id}/").startswith(f"app/{app_id}/"):
+        raise InstallError(f"flatpak said it installed {app_id}, but {app_id} isn't installed for you")
+    return app_id
 
 
 def kept_versions(db: DB, url: str) -> list[str]:
