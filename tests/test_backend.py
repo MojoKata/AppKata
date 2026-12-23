@@ -234,6 +234,72 @@ def test_a_saved_channel_that_is_no_longer_offered_is_decided_as_a_first_install
     assert installs == [(True, (URL, "", plan["candidates"][0]))] and fp.ran("install") == []
 
 
+# R16.3.3 (pr-review of #779, P1-3, as the owner decided it): the choice was saved as "flatpak" or
+# "package" alone, so a later Install went through whatever card of that kind was offered then:
+# another app ID or remote after a link changed, or a build whose link check has failed since,
+# with no dialog and no warning. How it slipped past: the test above presses Install twice with
+# the link as it was. The class is "a saved answer used for something it wasn't an answer about",
+# and each case below changes what the channel offers between the two presses.
+A_CARD_THAT_CHANGED = {       # what changed since the choice → the Source's link then, and the card the dialog shows
+    "the link names another app": ("org.example.Other", ("org.example.Other", "flathub", "unchecked")),
+    "the link names another remote": ("vendor org.example.Demo", ("org.example.Demo", "vendor", "unchecked")),
+    "its link check has failed since": ("org.example.Demo", ("org.example.Demo", "flathub", "mismatch")),
+}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="package channels are Linux's (R16)")
+@pytest.mark.parametrize("files", [[APPIMAGE], ["demo-1.0.dmg"]], ids=["beside an AppImage", "the only way to install"])
+@pytest.mark.parametrize("changed", [None, *A_CARD_THAT_CHANGED], ids=["nothing changed", *A_CARD_THAT_CHANGED])
+def test_a_saved_channel_is_installed_unasked_only_for_the_card_it_was_chosen_from(be, a_flatpak_link, monkeypatch, files, changed):
+    import reqdocs
+    from appkata_core import install
+    fp, ends = a_flatpak_link
+    fp.remotes[False].append("vendor")
+    fp.offer("org.example.Other", "9.0", "d0" * 32)
+    source(be, release("1.0", *files))
+    be.db.x("UPDATE sources SET settings=? WHERE url=?", (json.dumps({"flatpak": "org.example.Demo"}), URL))
+    be.reload()
+    plans, toasts, from_a_release = [], [], []
+    be.installPlan.connect(lambda plan: plans.append(dict(plan)))
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    monkeypatch.setattr(install, "install", lambda *a, **k: from_a_release.append(a[2].name))
+    settled = lambda: not be.busy and not be._install_lock.locked()           # noqa: E731
+
+    # the first Install: the dialog asks, the user picks the Flatpak, and its install fails
+    be.install(URL)
+    assert wait(lambda: plans)
+    card = next(c for c in plans[0]["cards"] if c["channel"] == "flatpak")
+    ends[:] = ["failed"]
+    be.installWith(URL, {"channel": "flatpak", "label": card["label"], "option": card, "updates": "", "install": True})
+    assert wait(lambda: any(kind == "error" for kind, _ in toasts) and settled()), toasts
+    choice = be._app(URL)["installChoice"]
+    assert (choice["channel"], choice["value"], choice["remote"]) == ("flatpak", "org.example.Demo", "flathub")     # the card, not its kind alone
+    assert fp.ran("install") == [FLATPAK_INSTALL]
+
+    if changed:
+        link, (value, remote, state) = A_CARD_THAT_CHANGED[changed]
+        be.db.x("UPDATE sources SET settings=? WHERE url=?", (json.dumps({"flatpak": link}), URL))
+        if state == "mismatch":
+            be.db.x("INSERT INTO channel_checks(url, kind, value, state, detail) VALUES(?,?,?,?,?)",
+                    (URL, "flatpak", "org.example.Demo", "mismatch", "its build comes from github.com/someone/fork"))
+        be.reload()
+    be.install(URL)
+    if not changed:
+        assert wait(lambda: bool((be._app(URL) or {}).get("installed")) and settled())
+        assert fp.ran("install") == [FLATPAK_INSTALL] * 2 and len(plans) == 1
+    else:
+        # decided as a first install: the dialog, with the card as it is now, and nothing installed
+        assert wait(lambda: len(plans) == 2 and settled()), (plans, toasts)
+        assert not wait(lambda: len(fp.ran("install")) > 1, 0.3) and not (be._app(URL) or {}).get("installed")
+        now_offered = next(c for c in plans[1]["cards"] if c["channel"] == "flatpak")
+        assert (now_offered["value"], now_offered["remote"], now_offered["state"]) == (value, remote, state)
+        assert plans[1]["chosen"] == 0                    # the dialog's pick is a first install's: the first card
+    assert from_a_release == []
+    text = " ".join(reqdocs.item("R16.3.3").split())
+    assert "A channel is saved as the card it was chosen from: the Flatpak's app ID and remote, or the package's name." in text
+    assert "only while the card offered now has the same ones and its link check (R16.1.4) hasn't failed" in text
+
+
 # ---------------------------------------------------------------- Add and install (R7.2; CR1, #463)
 
 def test_add_and_install_installs_once_the_source_is_synced(be, installs, monkeypatch):

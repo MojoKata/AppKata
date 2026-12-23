@@ -183,6 +183,11 @@ or was cancelled, "Add Flathub?" was dismissed, or the app was uninstalled since
 goes through that channel again without asking; where the channel is no longer offered, the
 install is decided as a first one.
 
+A channel is saved as the card it was chosen from: the Flatpak's app ID and remote, or the
+package's name. **Install** goes through it without asking only while the card offered now has the
+same ones and its link check (R16.1.4) hasn't failed. Otherwise the install is decided as a first
+one, so the dialog shows the card as it is now, with its warning.
+
 R16.3.4. **Installing a Flatpak.** Per user, with no elevation, from the remote its link names
 (R16.1.3), which is Flathub where the link names none:
 

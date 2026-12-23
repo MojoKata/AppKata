@@ -761,7 +761,12 @@ class Backend(QObject):
         the channel offers now. It took the release's road, which knows files only: the release's
         file was installed with no dialog, or an app with only a channel had "no download for this
         computer" (CR1.8-41). Where the channel is no longer offered, the install is decided as a
-        first one."""
+        first one.
+
+        And so it is where the card offered now isn't the one the choice was made of, or failed
+        its link check since (`_saved_card`): the choice was kept as "flatpak" or "package" alone,
+        so whatever card of that kind a changed link offered later was installed with no dialog,
+        another app ID, another remote or a build its check warns of (pr-review of #779, P1-3)."""
         a = self._app(url)
         if not a:
             return
@@ -772,7 +777,7 @@ class Backend(QObject):
             return
         def work():
             plan = self._plan(url, a["version"])
-            card = next((c for c in plan.get("cards") or [] if channel and c.get("channel") == channel and not c.get("unavailable")), None)
+            card = self._saved_card(saved, plan.get("cards") or [])
             if card is not None:
                 self._planned.emit({"url": url, "channel": card, "updates": saved.get("updates", "")})
             elif plan.get("error") or not plan["ask"]:
@@ -783,6 +788,18 @@ class Backend(QObject):
             else:
                 self.installPlan.emit(plan)
         threading.Thread(target=work, daemon=True).start()
+
+    @staticmethod
+    def _saved_card(saved: dict, cards: list, installed: bool = False) -> dict | None:
+        """The card, of those offered now, that the saved choice of a channel was made of (R16.3.3):
+        the same channel with the same app ID and remote, or the same package, that can be
+        installed (R16.3.4) and whose link check didn't fail (R16.1.4). None where there is no such
+        card. `installed`: the card of the copy that is installed, whatever its check says now."""
+        from appkata_core.channels import MISMATCH
+        return next((c for c in cards if saved.get("channel") and c.get("channel") == saved["channel"] and not c.get("unavailable")
+                     and c.get("value") == saved.get("value")
+                     and (saved["channel"] != "flatpak" or (c.get("remote") or "") == (saved.get("remote") or ""))
+                     and (installed or c.get("state") != MISMATCH)), None)
 
     def _install_planned(self, info) -> None:
         info = dict(_plain(info))
@@ -842,10 +859,12 @@ class Backend(QObject):
         if any(c["channel"] != "release" for c in out["cards"]):
             out["reasons"].append("channels")      # R16.3.3
         out["ask"] = bool(out["reasons"])
-        want, want_ch, file = saved.get("kind"), saved.get("channel"), saved.get("file") or ""
-        # never a card that can't be installed (R16.3.4): the saved channel's remote may be gone since
-        out["chosen"] = next((i for i, c in enumerate(out["cards"])
-                              if want_ch and c["channel"] == want_ch and not c.get("unavailable")), None)
+        want, file = saved.get("kind"), saved.get("file") or ""
+        # never a card that can't be installed (R16.3.4): the saved channel's remote may be gone
+        # since. Nor one that isn't the card the choice was made of, or that failed its check
+        # since: the dialog then opens as a first install's does (R16.3.3; P1-3)
+        of_choice = self._saved_card(saved, out["cards"], bool(a.get("installed")))
+        out["chosen"] = next((i for i, c in enumerate(out["cards"]) if c is of_choice), None)
         if out["chosen"] is None:
             # the card of the saved answer's file, which is the file an install takes (R4.9.3). By
             # its kind alone, Install options… of an app installed from the installer .exe opened
@@ -903,7 +922,9 @@ class Backend(QObject):
     # `file` is the name of the picked card's file: the install takes that file, and an update the
     # later release's file of its card, where the kind alone names the first of two .exe cards (CR1 #792)
     _PORTABLE_KEYS = ("kind", "file", "exeKind", "appMenu", "commandLink", "stableName", "autoUpdate", "scope", "motw", "cliKind")
-    _CHANNEL_KEYS = ("channel", "updates")
+    # `value` and `remote` are the picked channel card's own: the Flatpak's app ID and remote, or the
+    # package's name. A later Install goes through the channel unasked only for that card (R16.3.3; P1-3)
+    _CHANNEL_KEYS = ("channel", "updates", "value", "remote")
 
     def _answer_install_dialog(self, url: str, answer: dict) -> None:
         """Replace the install dialog's keys in the app's settings row with this answer, keeping the
@@ -970,7 +991,9 @@ class Backend(QObject):
     def _choose_channel(self, url: str, c: dict) -> None:
         a = self._app(url)
         opt = dict(c.get("option") or {})
-        saved = {"channel": c["channel"], **({"updates": c["updates"]} if c.get("updates") else {})}
+        saved = {"channel": c["channel"], "value": opt.get("value") or "",
+                 **({"remote": opt["remote"]} if c["channel"] == "flatpak" and opt.get("remote") else {}),
+                 **({"updates": c["updates"]} if c.get("updates") else {})}
         self._answer_install_dialog(url, saved)
         self._audit("you", "app", "chose how to install", a["name"] if a else url, url,
                     {"as": c.get("label") or c["channel"], **({"updates": c["updates"]} if c.get("updates") else {})})
