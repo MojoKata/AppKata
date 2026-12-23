@@ -129,7 +129,10 @@ The `Sandbox*` lines are Linux-only; on other platforms they're ignored.
 - A **Download filter** is written in backticks so Markdown leaves its `\`, `*` and `_` alone. It
   is RE2 syntax, as every download filter is (R2.6.4): one that isn't valid there, such as one
   with a back-reference or a lookaround, is ignored, with a parse warning that gives the filter
-  and RE2's reason. An unknown forge is ignored. So is a **Sandbox MPRIS name**
+  and RE2's reason. The Download filters of one file may hold 16,384 characters in all, where a
+  filter the file gives more than once counts once: the first that would take them past that,
+  and every new filter after it, is ignored, with one parse warning that gives that first filter.
+  An unknown forge is ignored. So is a **Sandbox MPRIS name**
   that isn't one name below `org.mpris.MediaPlayer2` (the prefix alone with `.*`, which is every
   player's name, is none).
 - **Recommended Source settings** apply to an app on this platform unless you set your own in

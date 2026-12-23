@@ -101,11 +101,13 @@ hash of its link.
 R2.6.4. **Download filter.** A regex for each OS and architecture that overrides automatic asset
 selection (R4.2). The dialog edits the filter for the current platform and keeps the others.
 A filter is [RE2 syntax](https://github.com/google/re2/wiki/Syntax), and every filter runs on RE2,
-yours and one a Trust recommends (R10.3.1) alike: the time it takes grows only with the length of
-a file's name, whatever the filter is. A filter RE2 doesn't take isn't valid: one with a
-back-reference or a lookaround, which RE2 leaves out to keep that promise, and one too large for
-the 1 MiB of memory a filter may use. A filter that isn't valid is never kept: the dialog doesn't
-save one (R2.6.7), and an import leaves it out (R11.2).
+yours and one a Trust recommends (R10.3.1) alike: the time it takes to search a file's name grows
+only with the name's length, whatever the filter is. A filter RE2 doesn't take isn't valid: one
+with a back-reference or a lookaround, which RE2 leaves out to keep that promise, and one too
+large for the 64 KiB of memory a filter may use. A filter that isn't valid is never kept: the
+dialog doesn't save one (R2.6.7), and an import leaves it out (R11.2). Reading a filter before it
+is run takes time too, which grows with the filter and not with a name: AppKata reads each
+filter once while it runs, and a Trust's file has room for only so much of them (R10.3.1).
 
 R2.6.5. **Forge type override**, used when detection (R2.4.2) gets it wrong.
 

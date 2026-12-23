@@ -563,7 +563,7 @@ def test_the_largest_filter_re2_takes_still_ends_at_once():
     name = ("ab" * 128)[:255]
     import time
     taken = None
-    for n in (64, 128, 256, 512):
+    for n in (1, 2, 4, 8, 16, 32, 64):
         pattern = "|".join(f"{unit}c{i}" for i in range(n))
         try:
             matches = assets.name_filter(pattern)
@@ -575,7 +575,7 @@ def test_the_largest_filter_re2_takes_still_ends_at_once():
         taken = time.perf_counter() - start
     else:
         pytest.fail("no pattern was too large: is FILTER_MEMORY still RE2's max_mem?")
-    assert taken is not None and taken < 2, taken       # about 10 ms, measured; 2 s is a machine under load
+    assert taken is not None and taken < 2, taken       # about 1 ms, measured; 2 s is a machine under load
 
 
 # How it slipped past: the test above gives RE2 its largest pattern with no group in it, and what a
@@ -603,6 +603,134 @@ def test_a_filter_of_capture_groups_ends_at_once_however_many_it_has(memory, mon
         assert taken < 0.5, (n, taken)      # under a millisecond, measured; 6.6 s at 8000 groups before
         tried = n
     assert tried >= 2000, tried
+
+
+# ---------------------------------------------------------------- what compiling a filter costs (R2.6.4, R10.3.1; PR #781's review, B1-1)
+# How it slipped past: R2.6.4 promised the search and the tests timed the search. Compiling was
+# taken as free, as it nearly is on `re`; RE2 builds a pattern until its memory is used up before it
+# calls one too large, and nothing counted how often AppKata asks it to. The class: work a file
+# from outside has AppKata do for each of its lines, at a cost the line's length doesn't show.
+# `compiles` is the count: every pattern RE2 is given, by whatever road (a file's parse, the check
+# that keeps a filter, the choice of an app's file, the catalog's build).
+@pytest.fixture
+def compiles(monkeypatch):
+    import re2
+    given, real = [], re2.compile
+    monkeypatch.setattr(re2, "compile", lambda pattern, options=None: (given.append(pattern), real(pattern, options))[1])
+    return given
+
+
+@pytest.fixture
+def fresh():
+    """A text no other filter of this process has, so what is counted is this test's own."""
+    import uuid
+    return "t" + uuid.uuid4().hex[:12]
+
+
+TABLE = trustfile.HEADER + "\n"
+
+
+def _trust_file(filters, option="Download filter"):
+    """A Trust's file with one app for each filter, the filter in that app's Settings."""
+    rows = "".join(f"| App{i} | https://github.com/o/r{i} | | 3 | 3 |\n" for i in range(len(filters)))
+    return TABLE + rows + "".join(f"\n# App{i}\n\n## App{i}::Settings\n\n- {option}: `{f}`\n" for i, f in enumerate(filters))
+
+
+def test_a_filter_is_compiled_once_in_a_process_valid_or_not(compiles, fresh):
+    from appkata_core import catalog
+    # one that isn't valid: checked, and named in its warning, at each of its lines, and parsed again
+    bad = fresh + "(?=x)"
+    sec = f"## Zettlr::Settings\n\n- Download filter: `{bad}`\n- Download filter (linux): `{bad}`\n- Download filter (windows): `{bad}`\n"
+    for _ in range(2):
+        assert len(trustfile.parse_section("Zettlr", sec)[1]) == 3
+        assert assets.filter_fault(bad) == "invalid perl operator: (?="
+    assert compiles == [bad]
+    # a valid one: checked where it is kept, then run for the app's file each time the catalog is built
+    rel = A("Tool-1.0-linux-x86_64.AppImage", "Tool-1.0-linux-x86_64.tar.gz")
+    good = fresh + r"|\.tar\.gz$"
+    del compiles[:]
+    for _ in range(3):
+        assert assets.filter_fault(good) == "" and assets.choose(rel, "linux", "x86_64", override=good).asset is rel[1]
+    assert compiles == [good]
+    # and more of them than RE2's binding keeps (128, and no refusal): every app's, as a reload asks
+    many = [f"{fresh}{i}|AppImage" for i in range(300)] + [f"{fresh}{i}(?!x)" for i in range(300)]
+    del compiles[:]
+    for _ in range(2):
+        for pattern in many:
+            got = catalog.choose_with({"assetFilter": pattern, "by": {"assetFilter": "foss-picks"}}, rel, "linux", "x86_64", "")
+            assert got.asset is rel[0]
+    assert compiles == many
+    # a stored value that is no text is refused as it was, and never kept
+    for stored in (5, ["x"], {"x": 1}, None):
+        with pytest.raises(assets.FilterError, match="not text"):
+            assets.name_filter(stored)
+
+
+HEAVY = [r"[\p{Greek}\p{Cyrillic}]{%d}x|AppImage", r"\pL{%d}", r"(?i)(\pL|\pN){%d}"]      # the finding's lines, N from 300 up
+
+
+def test_a_filter_may_use_64_kib_and_the_findings_lines_are_too_large_for_it():
+    import time
+    assert assets.FILTER_MEMORY == 64 << 10
+    with open(os.path.join(ROOT, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        r2 = " ".join(f.read().split())
+    said = r2.split("R2.6.4.")[1].split("R2.6.5.")[0]
+    assert f"one too large for the {assets.FILTER_MEMORY >> 10} KiB of memory a filter may use" in said
+    assert "to search a file's name" in said and "grows only with the name's length" in said
+    # a line of 38 characters cost up to 11 ms at 1 MiB, valid or not; here it is too large at once
+    for line in HEAVY:
+        assert assets.filter_fault(line % 300) == "pattern too large - compile failed", line
+    # Unicode classes, and repetition as long as a name, are filters still
+    for pattern in (r"\pL+-\pL+", r"[\pL\pN]+-[\pL\pN]+-[\pL\pN]+\.AppImage$", r"\p{Han}+-\p{Hiragana}+", r"^.{1,100}-linux-.{1,100}$",
+                    r"^[^/]{1,200}$", r"^(\w+)-(\d+\.\d+\.\d+)-(linux|win|mac)-(x64|arm64)\.(zip|tar\.gz|AppImage)$"):
+        assert assets.filter_fault(pattern) == "", pattern
+    # the finding's file: 300 such lines in one app's Settings took 2 s to parse (2 ms on `re`)
+    text = _trust_file(["x"]).replace("- Download filter: `x`\n", "".join(f"- Download filter: `{HEAVY[i % 3] % (300 + i)}`\n" for i in range(300)))
+    start = time.perf_counter()
+    tf = trustfile.parse(text)
+    taken = time.perf_counter() - start
+    assert len(tf.warnings) == 300 and tf.settings == {}
+    assert taken < 1, taken          # about 60 ms, measured
+
+
+def test_the_download_filters_of_one_file_have_room_for_so_many_characters(compiles, fresh):
+    room = 16384
+    filters = [f"{fresh}-{i:04d}-".ljust(64, "x") for i in range(300)]          # 64 characters each, no two alike
+    assert all(len(f) == 64 for f in filters) and len(set(filters)) == 300
+    tf = trustfile.parse(_trust_file(filters))
+    # 256 of them fill the room: the next is said, once, and it and the 43 after it are ignored and never compiled
+    assert [tf.settings.get(f"App{i}") for i in range(300)] == [{"assetFilter": f} for f in filters[:256]] + [None] * 44
+    assert tf.warnings == [f"App256::Settings: the Download filter “{filters[256]}” is past the 16,384 characters a file's "
+                           "Download filters may hold in all; it and every new filter after it are ignored."]
+    assert compiles == filters[:256]
+    assert trustfile.FILTER_ROOM == room
+    with open(os.path.join(ROOT, "docs", "requirements", "R10-trust-and-the-appkata-md-file.md"), encoding="utf-8") as f:
+        r10 = " ".join(f.read().split())
+    assert f"may hold {room:,} characters in all" in r10.split("R10.3.1.")[1].split("R10.3.2.")[0]
+    # a filter the file gives again takes no room again: one filter for 2000 apps, on each platform's line too
+    same = fresh + r"x86_64\.AppImage$"
+    text = _trust_file([same] * 2000).replace(f"- Download filter: `{same}`\n", f"- Download filter: `{same}`\n- Download filter (linux): `{same}`\n")
+    del compiles[:]
+    tf = trustfile.parse(text)
+    assert tf.warnings == [] and len(tf.settings) == 2000 and compiles == [same]
+    assert tf.settings["App1999"] == {"assetFilter": same, "platforms": {"LINUX": {"assetFilter": same}}}
+    # after the room is closed, one given before it closed is still read; a smaller new one is not, and no line is said twice
+    small = fresh + "s"
+    tf = trustfile.parse(_trust_file(filters[:257] + [filters[0], small, filters[255]]))
+    assert tf.warnings == [f"App256::Settings: the Download filter “{filters[256]}” is past the 16,384 characters a file's "
+                           "Download filters may hold in all; it and every new filter after it are ignored."]
+    assert [tf.settings.get(f"App{i}") for i in (255, 256, 257, 258, 259)] == [
+        {"assetFilter": filters[255]}, None, {"assetFilter": filters[0]}, None, {"assetFilter": filters[255]}]
+    # a platform's line is named in the warning as an invalid one's is, and a version review's lines share the file's room
+    big = fresh + "[" + "b" * (room - len(fresh) - 2) + "]"         # the whole room, and small enough for RE2: one class
+    sec = (f"## Zettlr::Settings\n\n- Download filter: `{big}`\n- Forge: gitlab\n\n## Zettlr[3.5.1]\n\nFine.\n\n"
+           f"### Zettlr[3.5.1]::Settings\n\n- Download filter (linux): `{small}`\n- Download filter: `{big}`\n")
+    parsed, warns = trustfile.parse_section("Zettlr", sec)
+    assert parsed["opts"] == {"assetFilter": big, "forge": "gitlab"} and parsed["versions"][0]["opts"] == {"assetFilter": big}
+    assert warns == [f"Zettlr[3.5.1]::Settings: the Download filter (linux) “{small}” is past the 16,384 characters a file's "
+                     "Download filters may hold in all; it and every new filter after it are ignored."]
+    # and a section read alone, as each test of one above is, has a file's room each time
+    assert trustfile.parse_section("Zettlr", sec) == (parsed, warns)
 
 
 @pytest.mark.parametrize("pattern,why", NOT_RE2)

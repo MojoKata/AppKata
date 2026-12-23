@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 import shutil
 from collections.abc import Callable
@@ -56,42 +57,65 @@ OTHER_OS = re.compile(r"android|\.apk$|\.aab$|(?<![a-z0-9])ios(?![a-z0-9])|\.ipa
 # whatever the pattern is. Python's `re` backtracks, and nothing can stop it: `^(.|.|.)+!$` takes
 # 3^28 steps there on a name of 28 characters, each time AppKata picks that app's file (CR1 #249).
 # RE2 has no back-references and no lookarounds, so a filter with one isn't valid. FILTER_MEMORY is
-# what one filter may use, RE2's `max_mem`: a pattern too large for it isn't valid either (the
-# largest it takes searches a name of 255 characters in about 10 ms; 80 ms at RE2's own 8 MiB), and
-# a search that outgrows it goes on in RE2's slower way, still in proportion to the name.
+# what one filter may use, RE2's `max_mem`: a pattern too large for it isn't valid either, and a
+# search that outgrows it goes on in RE2's slower way, still in proportion to the name (the largest
+# pattern it takes searches a name of 255 characters in about 4 ms).
 # RE2 comes with its Python binding, google-re2 (the `re2` module), which every release carries and
 # nothing stands in for: without it no filter runs.
-FILTER_MEMORY = 1 << 20
+#
+# The search is in proportion to the name; compiling a filter is not. RE2 builds a pattern until
+# its memory is used up before it calls one too large, so at the 1 MiB this was a line of 38
+# characters in a Trust's file cost up to 11 ms, valid or not: 300 such lines 2 s, where `re` took
+# 2 ms. A line that wasn't valid was compiled twice, once to check it and once for its warning.
+# And the binding keeps the last 128 patterns that compiled and no refusal, so with more filters
+# than that every catalog build compiled each of them again, in the window's own thread
+# (PR #781's review, B1-1). So the memory is 64 KiB: those lines are too large for it, at a tenth
+# of the time or less, and every filter of the requirements, the demo data and the tests is as
+# valid as it was. And a filter is compiled once in a process, valid or not (:func:`_compiled`),
+# which keeps the last FILTERS_KEPT of them: as many as one file can have of the dearest kind
+# found (a Unicode class and one character more, trustfile.FILTER_ROOM), which is 55 MiB kept.
+FILTER_MEMORY = 1 << 16
+FILTERS_KEPT = 4096
 
 
 class FilterError(ValueError):
     """A Download filter that isn't valid RE2 syntax: its text is what RE2 says of it."""
 
 
-def name_filter(pattern: str) -> Callable[[str], bool]:
-    """A Download filter (R2.6.4) as a test of a file's name: found anywhere in it, whatever its
-    case. The one place a filter is compiled and run, on RE2; FilterError when it isn't valid there."""
+@functools.lru_cache(maxsize=FILTERS_KEPT)
+def _compiled(pattern: str, memory: int) -> tuple:
+    """A filter compiled on RE2 with this much memory, as (it, ""), or (None, why it isn't valid, in
+    RE2's words). Kept: the same filter is asked for by the check that keeps it, by the message
+    about it, and for every app that has it each time the catalog is built."""
     # imported here, where it is used: the core's modules load on the standard library alone, which
     # the scripts run on a system's own python3 count on (scripts/sandbox/, scripts/channels_e2e.py)
     import re2
-    if not isinstance(pattern, str):    # a stored value of another type, as a file from outside can give one
-        raise FilterError("not text")
     options = re2.Options()
     options.case_sensitive = False
     options.log_errors = False          # RE2 writes each pattern it refuses to stderr otherwise
-    options.max_mem = FILTER_MEMORY
+    options.max_mem = memory
     # Only a yes or no is asked of a filter, so its groups capture nothing. Left to capture, RE2 is
     # asked for the span of every group at each search, and can't answer from its fast path: the
     # time was the name's length times the pattern's size times its groups, 19 s for a name of 255
     # characters with 8000 groups, where `re` took 3.4 s (PR #781's review, P1-1).
     options.never_capture = True
     try:
-        rx = re2.compile(pattern, options)
+        return re2.compile(pattern, options), ""
     except re2.error as e:              # RE2's words, which the binding gives as bytes
         said = e.args[0] if e.args else ""
-        raise FilterError(said.decode("utf-8", "replace") if isinstance(said, bytes) else str(said)) from None
+        return None, said.decode("utf-8", "replace") if isinstance(said, bytes) else str(said)
     except UnicodeEncodeError:          # half of a surrogate pair, as JSON can carry one
-        raise FilterError("a character that isn't valid Unicode") from None
+        return None, "a character that isn't valid Unicode"
+
+
+def name_filter(pattern: str) -> Callable[[str], bool]:
+    """A Download filter (R2.6.4) as a test of a file's name: found anywhere in it, whatever its
+    case. The one place a filter is compiled and run, on RE2; FilterError when it isn't valid there."""
+    if not isinstance(pattern, str):    # a stored value of another type, as a file from outside can give one
+        raise FilterError("not text")
+    rx, why = _compiled(pattern, FILTER_MEMORY)
+    if rx is None:
+        raise FilterError(why)
     # the name as bytes: a name with half a surrogate pair is still a name to choose among
     return lambda name: rx.search(name.encode("utf-8", "replace")) is not None
 
