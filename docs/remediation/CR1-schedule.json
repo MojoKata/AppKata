@@ -1133,7 +1133,8 @@
     649,
     822,
     825,
-    826
+    826,
+    833
    ],
    "files": [
     "docs/requirements/R15-windows.md",
@@ -13138,6 +13139,17 @@
    "size": "small",
    "proof": "tests/test_backend.py: a Trust's filter that matches nothing, and one kept unread, each give AppKata's choice with its note.",
    "note": "Filed from the one read of #815's round 2, under the owner's stopping rule (cycle 5 of 5)."
+  },
+  {
+   "finding": 833,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "tests/test_windows.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_windows.py: a stand-in NtOpenFile giving a success status above 0 has its handle closed and the folder allowed.",
+   "note": "Filed from the one read of #815's last round, under the owner's stopping rule."
   }
  ],
  "shared_files": [
