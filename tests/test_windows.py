@@ -2404,6 +2404,45 @@ def test_every_account_installs_for_everyone_into_a_folder_that_administrators_o
     assert os.path.isdir(os.path.join(tool, "2.0")) and len(folders["started"]) == 1 and folders["acl"][str(programs)] == _as_protected(True)
 
 
+# How it slipped past (CR1, #225): R4.3.1 and R15.4 each say when a portable app takes administrator
+# rights, and the document checks hold a reference to an item that exists, never two items to one
+# another. R4.3.1 said of both folders "Neither needs administrator rights. No elevation is
+# needed", while R15.4.2 and the code had the all-users shortcut behind UAC, and since #343 the
+# Everyone folder too. The class is one fact of the code said in two requirements: here R4.3.1's
+# sentence is read beside R15.4.2's cells, and both beside what the road asks Windows to elevate.
+def test_r4_says_when_a_portable_app_takes_administrator_rights_as_r15_does_and_as_the_road_asks_for_them(folders, env, server, tmp_path):
+    import re
+    import reqdocs
+    from appkata_core import install
+    r4, r15 = (re.sub(r"\s+", " ", reqdocs.item(item)) for item in ("R4.3.1", "R15.4.2"))
+    assert ("An app for Just me needs no administrator rights. For Everyone, Windows asks for them (a UAC prompt, R15.2) when `C:\\Programs` is "
+            "made, at the first install for everyone on a computer, or has to be set right (R15.4.3), and for the app's shortcut in the "
+            "all-users Start menu, when it is added and when it is deleted (R15.4.2, R15.5).") in r4
+    assert "Neither needs administrator rights" not in r4 and "No elevation is needed" not in r4 and "On Linux no elevation is needed." in r4
+    assert "UAC when `C:\\Programs` is made or set right" in r15 and "The all-users Start menu; UAC at install and uninstall only" in r15
+    root, base = server
+    a1 = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    a2 = Asset(_plain_zip(root, "2.0"), f"{base}/tool-2.0-win-x64.zip")
+    tool, other = {**APP, "name": "Tool"}, {**APP, "name": "Other Tool", "url": APP["url"] + "-other", "repo": "demo/other"}
+
+    def asked(action):
+        """What Windows was asked to run with administrator rights for one action: "folder" or "shortcut", in order."""
+        before = len(folders["elevated"])
+        action()
+        assert folders["started"] == folders["elevated"]        # and nothing else was started
+        return ["folder" if "folder" in _said(step["args"]) else "shortcut" for step in folders["elevated"][before:]]
+    me = install.Portable(folder=str(tmp_path / "apps"), scope="me", app_menu=True, command_dir="")
+    assert asked(lambda: install.install(env, {**tool, "installVersion": "1.0"}, a1, "zip", [a1], portable=me)) == []
+    assert asked(lambda: install.install(env, {**tool, "installVersion": "2.0"}, a2, "zip", [a2], portable=me)) == []
+    assert asked(lambda: install.uninstall(env, tool["url"])) == []
+    p = install.Portable(folder_everyone=str(tmp_path / "Programs"), scope="everyone", app_menu=True, command_dir="")
+    assert asked(lambda: install.install(env, {**tool, "installVersion": "1.0"}, a1, "zip", [a1], portable=p)) == ["folder", "shortcut"]
+    assert asked(lambda: install.install(env, {**other, "installVersion": "1.0"}, a1, "zip", [a1], portable=p)) == ["shortcut"]
+    assert asked(lambda: install.uninstall(env, other["url"])) == ["shortcut"]
+    assert asked(lambda: install.uninstall(env, tool["url"])) == ["shortcut"]
+    assert os.listdir(tmp_path / "Programs") == [] and os.listdir(w.start_menu("everyone")) == []
+
+
 @pytest.mark.parametrize("ending, error", [("declined", "cancelled"), ("failed", "couldn't make or set right {folder}, the folder for everyone's apps, "
                                                                                   "with administrator rights")])
 @pytest.mark.parametrize("found", ["missing", "the user's own"])

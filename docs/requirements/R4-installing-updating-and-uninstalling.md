@@ -69,17 +69,21 @@ The install folder is a setting (R11.1.4); by default it is:
 - `~/bin/apps` on Linux, with command links (R4.3.1.3) directly in `~/bin`. Ubuntu, Debian and
   Mint put `~/bin` on the PATH at login when it exists.
 - On Windows, by who the app is for (R15.4): `%LOCALAPPDATA%\Programs` for **Just me** (the
-  default), `C:\Programs` for **Everyone**. Neither needs administrator rights.
+  default), `C:\Programs` for **Everyone**. An app for Just me needs no administrator rights.
+  For Everyone, Windows asks for them (a UAC prompt, R15.2) when `C:\Programs` is made, at the
+  first install for everyone on a computer, or has to be set right (R15.4.3), and for the app's
+  shortcut in the all-users Start menu, when it is added and when it is deleted (R15.4.2,
+  R15.5).
 
 The install folder and the command links folder (R4.3.1.3) are read the same way: a leading `~`
 is the user's home folder, and environment variables are filled in (`$HOME/bin`; on Windows
 `%LOCALAPPDATA%\Programs` too).
 
-No elevation is needed. Changing the install folder applies to new installs: an app already
-installed stays in the folder it is in through its updates, and is uninstalled from there. It goes
-to the new folder only when it is uninstalled and installed again. Install options (R4.9.5) shows
-that folder as the one it installs to; on Windows, a move to the other of Just me and Everyone
-(R15.4.1) is a new install, which goes to that one's install folder in Settings.
+On Linux no elevation is needed. Changing the install folder applies to new installs: an app
+already installed stays in the folder it is in through its updates, and is uninstalled from there.
+It goes to the new folder only when it is uninstalled and installed again. Install options
+(R4.9.5) shows that folder as the one it installs to; on Windows, a move to the other of Just me
+and Everyone (R15.4.1) is a new install, which goes to that one's install folder in Settings.
 
 R4.3.1.1. **App menu.** When on (the default), AppKata adds a launcher: a `.desktop` entry on
 Linux, a Start-menu shortcut on Windows (R15.5). On Linux, an app its download shows to be a
