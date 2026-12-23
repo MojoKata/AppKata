@@ -805,6 +805,123 @@ def test_a_new_versions_packaging_is_judged_from_nothing_of_the_version_before_i
                                                                 f"46.{n}-1.fc40")
 
 
+GEDIT_ID = "org.gnome.gedit"
+FLAG_AT = f"https://flathub.org/api/v2/verification/{GEDIT_ID}/status"
+MANIFEST_AT = [f"https://raw.githubusercontent.com/flathub/{GEDIT_ID}/HEAD/{GEDIT_ID}.{ext}" for ext in ("yml", "yaml", "json")]
+DEBIAN_API, DEBIAN_FILE = "https://sources.debian.org/api/src/gedit/", "https://sources.debian.org/data/main/g/gedit/46.2-2/debian/upstream/metadata"
+FEDORA_SPEC = "https://src.fedoraproject.org/rpms/gedit/raw/rawhide/f/gedit.spec"
+DEBIAN_VERSIONS = json.dumps({"versions": [{"version": "46.2-2"}]})
+OUTAGES = {"answered 503": (503, "", {}), "said to come back later": (429, "", {"Retry-After": "600"}), "couldn't be reached": OSError("down")}
+
+
+def _asks(routes, asked):
+    """An Http for one sync, as `fake_http`'s, whose routes can also be an OSError (the host can't
+    be reached) and whose failing answers have their headers."""
+    def open_(req, timeout=0):
+        asked.append((req.full_url, req.headers.get("If-none-match")))
+        for prefix, r in routes.items():
+            if req.full_url.startswith(prefix):
+                if isinstance(r, OSError):
+                    raise r
+                status, body, hdr = r if isinstance(r, tuple) else (200, r, {})
+                if status != 200:
+                    raise urllib.error.HTTPError(req.full_url, status, "x", hdr, None)
+                return Resp(req.full_url, body, hdr)
+        raise urllib.error.HTTPError(req.full_url, 404, "x", {}, None)
+    return Http(opener=open_)
+
+
+@pytest.fixture
+def no_waiting(monkeypatch):
+    from appkata_core import http as http_module
+    monkeypatch.setattr(http_module.time, "sleep", lambda seconds: None)          # an outage is asked for again, after a wait
+
+
+@pytest.mark.parametrize("commit", ["c1", ""], ids=["the remote gives a commit", "no commit is known"])
+def test_a_flatpak_with_no_manifest_isnt_asked_about_again_until_its_next_build(db, commit):
+    """R16.1.5 (CR1.6-12): "there is no such file" was handled as "unreachable", so the commit
+    seen wasn't kept and the three names of a manifest were asked for at every sync for good. How
+    it slipped past: no test made the same check twice against a file that isn't there."""
+    import reqdocs
+    asked = []
+    for sync in range(3):
+        asked.clear()
+        c = channels.check_flatpak(db, _asks({FLAG_AT: '{"verified": false}'}, asked), GEDIT, GEDIT_ID, commit)
+        assert [u for u, _ in asked] == [FLAG_AT, *(MANIFEST_AT if sync == 0 else [])], sync
+        assert (c["state"], c["verified"], c["commit_seen"]) == ("unchecked", 0, commit or "unknown")
+    if commit:                                                # the next build: asked once more, and it has one now
+        manifest = {MANIFEST_AT[2]: json.dumps({"modules": [{"name": "gedit", "sources": [{"type": "git", "url": GEDIT, "tag": "47.0"}]}]})}
+        for sync in range(2):
+            asked.clear()
+            c = channels.check_flatpak(db, _asks({FLAG_AT: '{"verified": false}', **manifest}, asked), GEDIT, GEDIT_ID, "c2")
+            assert [u for u, _ in asked] == [FLAG_AT, *(MANIFEST_AT if sync == 0 else [])], sync
+            assert (c["state"], c["built_from"], c["commit_seen"]) == ("matches", "47.0", "c2")
+        asked.clear()                                         # and a build after it with none again: nothing of the last is kept
+        c = channels.check_flatpak(db, _asks({FLAG_AT: '{"verified": false}'}, asked), GEDIT, GEDIT_ID, "c3")
+        assert (c["state"], c["built_from"], c["commit_seen"]) == ("unchecked", "", "c3")
+    said = " ".join(reqdocs.item("R16.1.5").split())
+    assert "A file that isn't there is an answer too" in said and "is asked again at the next sync" in said
+
+
+@pytest.mark.parametrize("commit", ["c1", ""], ids=["the remote gives a commit", "no commit is known"])
+@pytest.mark.parametrize("outage", list(OUTAGES))
+def test_a_manifest_that_couldnt_be_asked_for_is_asked_for_at_the_next_sync(db, no_waiting, outage, commit):
+    """R16.1.5 (CR1.6-12): only an outage leaves the question open. Where the remote gives no
+    commit it didn't: the one try was counted whatever became of it, and the link stayed Unchecked
+    for good."""
+    asked, manifest = [], _manifest_of(GEDIT_ID, ITS_OWN_SOURCE)
+    for sync in range(2):
+        asked.clear()
+        c = channels.check_flatpak(db, _asks({FLAG_AT: '{"verified": false}', MANIFEST_AT[0]: OUTAGES[outage]}, asked), GEDIT, GEDIT_ID, commit)
+        assert MANIFEST_AT[0] in [u for u, _ in asked] and (c["state"], c["commit_seen"]) == ("unchecked", ""), sync
+    for sync in range(2):
+        asked.clear()
+        c = channels.check_flatpak(db, _asks({FLAG_AT: '{"verified": false}', MANIFEST_AT[0]: manifest}, asked), GEDIT, GEDIT_ID, commit)
+        assert [u for u, _ in asked] == [FLAG_AT, *([MANIFEST_AT[0]] if sync == 0 else [])], sync
+        assert (c["state"], c["built_from"], c["commit_seen"]) == ("matches", "46.2", commit or "unknown")
+
+
+NO_SUCH_FILE = {
+    "Debian has no such source package": ("apt", {}, [DEBIAN_API]),
+    "Debian lists no version of it": ("apt", {DEBIAN_API: '{"versions": []}'}, [DEBIAN_API]),
+    "the package has no debian/upstream/metadata": ("apt", {DEBIAN_API: DEBIAN_VERSIONS}, [DEBIAN_API, DEBIAN_FILE]),
+    "Fedora has no such spec": ("dnf", {}, [FEDORA_SPEC]),
+}
+
+
+@pytest.mark.parametrize("case", list(NO_SUCH_FILE))
+def test_a_package_with_no_metadata_file_isnt_asked_about_again_until_its_next_version(db, monkeypatch, case):
+    """R16.1.5 (CR1.6-12): most Debian packages have no debian/upstream/metadata, and each cost a
+    request or two to sources.debian.org at every sync for good."""
+    mgr, routes, first = NO_SUCH_FILE[case]
+    monkeypatch.setattr(channels, "_deb_source", lambda pkg: pkg)
+    asked = []
+    for sync in range(3):
+        asked.clear()
+        c = channels.check_package(db, _asks(routes, asked), GEDIT, "gedit", "46.2-2", None, mgr)
+        assert [u for u, _ in asked] == (first if sync == 0 else []), sync
+        assert (c["state"], c["version_seen"]) == ("unchecked", "46.2-2")
+    asked.clear()
+    channels.check_package(db, _asks(routes, asked), GEDIT, "gedit", "47.0-1", None, mgr)             # the next version: asked once more
+    assert [u for u, _ in asked] == first
+
+
+@pytest.mark.parametrize("mgr, at, answer", [("apt", DEBIAN_FILE, f"Repository: {GEDIT}.git\n"), ("dnf", FEDORA_SPEC, f"Name: gedit\nURL: {GEDIT}\n")],
+                         ids=["Debian's metadata", "Fedora's spec"])
+@pytest.mark.parametrize("outage", list(OUTAGES))
+def test_a_packages_metadata_that_couldnt_be_asked_for_is_asked_for_at_the_next_sync(db, monkeypatch, no_waiting, outage, mgr, at, answer):
+    monkeypatch.setattr(channels, "_deb_source", lambda pkg: pkg)
+    asked = []
+    for sync in range(2):
+        asked.clear()
+        c = channels.check_package(db, _asks({DEBIAN_API: DEBIAN_VERSIONS, at: OUTAGES[outage]}, asked), GEDIT, "gedit", "46.2-2", None, mgr)
+        assert at in [u for u, _ in asked] and (c["state"], c["version_seen"]) == ("unchecked", ""), sync
+    for sync in range(2):
+        asked.clear()
+        c = channels.check_package(db, _asks({DEBIAN_API: DEBIAN_VERSIONS, at: answer}, asked), GEDIT, "gedit", "46.2-2", None, mgr)
+        assert (at in [u for u, _ in asked]) == (sync == 0) and (c["state"], c["version_seen"]) == ("matches", "46.2-2"), sync
+
+
 SPECS = {
     "a home page and a download host name no project":
         ("URL: https://gedit-technology.github.io/apps/gedit/\nSource0: https://download.gnome.org/sources/%{name}/46/%{name}-46.2.tar.xz\n",

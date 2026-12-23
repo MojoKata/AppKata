@@ -172,6 +172,7 @@ def _save_check(db: DB, c: dict) -> dict:
 _FORGES = ("github.com", "gitlab.com", "codeberg.org", "gitlab.gnome.org", "invent.kde.org", "gitlab.freedesktop.org",
            "git.sr.ht", "salsa.debian.org", "bitbucket.org")
 SAME_ID = "same ID as the project's metainfo"
+NO_COMMIT = "unknown"       # a check's commit_seen for a manifest read where the remote gave no commit
 
 
 def _forge(host: str) -> bool:
@@ -393,10 +394,20 @@ def check_flatpak(db: DB, http: Http, url: str, app_id: str, remote_commit: str 
     again = c["state"] == MATCHES and c["detail"] == SAME_ID and not first and (bool(was_verified) or not own_id)
     if again:
         c["state"], c["detail"], c["commit_seen"] = UNCHECKED, "", ""
-    need_manifest = again or (remote_commit and remote_commit != c.get("commit_seen")) or (not remote_commit and not c.get("checked_at"))
-    if need_manifest:
+    # The manifest is read once for each build: when the remote's commit isn't the one seen, and,
+    # where no commit is known (no flatpak here, or no such remote), once. What is seen is kept
+    # only when the question was answered, and "there is no manifest" is an answer (CR1.6-12): a
+    # 404 was an error like an outage, so the three names were asked for again at every sync for
+    # good. Only an outage or a rate limit leaves the question for the next sync. Where no commit
+    # is known that wasn't so: the one try was counted whatever became of it.
+    seen = c.get("commit_seen") or ""
+    if again or (remote_commit != seen if remote_commit else not seen):
         try:
-            srcs = parse_manifest(_manifest(http, app_id))
+            try:
+                text = _manifest(http, app_id)
+            except NotFound:
+                text = ""                                     # no manifest: nothing to judge
+            srcs = parse_manifest(text)
             hit, others = _judge(url, [s["url"] for s in srcs])
             others = [p for p in others if not p.startswith("https://github.com/flathub/")]
             # A newly read manifest is judged from nothing. What the build before it gave was kept
@@ -410,9 +421,9 @@ def check_flatpak(db: DB, http: Http, url: str, app_id: str, remote_commit: str 
                 c["built_from"] = srcs[hit].get("tag") or (srcs[hit].get("commit") or "")[:10]
             elif others:
                 c["state"], c["detail"] = MISMATCH, f"its build comes from {others[-1].split('://', 1)[1]}"
-            c["commit_seen"] = remote_commit or c.get("commit_seen", "")
+            c["commit_seen"] = remote_commit or seen or NO_COMMIT
         except SourceError:
-            pass                   # Flathub or GitHub unreachable: keep what we knew (UNCHECKED at first)
+            pass                   # GitHub unreachable: keep what we knew (UNCHECKED at first), and ask at the next sync
     if own_id and c["state"] != MATCHES and (first or c["state"] == UNCHECKED):
         c["state"], c["detail"] = MATCHES, SAME_ID
     return _save_check(db, c)
@@ -474,11 +485,16 @@ def check_package(db: DB, http: Http, url: str, name: str, version: str, catalog
     if c.get("version_seen") == version and c.get("checked_at"):
         return c
     try:
-        if mgr == "apt":
-            text = _debian_metadata(http, _deb_source(name))
-            found = [m.group(1) for m in re.finditer(r"^Repository(?:-Browse)?:\s*(\S+)", text, re.M)]
-        else:
-            found = spec_urls(_fedora_spec(http, name))
+        try:
+            if mgr == "apt":
+                text = _debian_metadata(http, _deb_source(name))
+                found = [m.group(1) for m in re.finditer(r"^Repository(?:-Browse)?:\s*(\S+)", text, re.M)]
+            else:
+                found = spec_urls(_fedora_spec(http, name))
+        except NotFound:
+            # no such file, as for most Debian packages: nothing to judge, and nothing to ask for
+            # again until the next version. It was asked for at every sync for good (CR1.6-12).
+            found = []
         # as for a Flatpak's sources (CR1.6-7): a home page or a download host names no project,
         # and was a warning, "its packaging points to wiki.gnome.org/Apps/Gedit"
         hit, others = _judge(url, found)

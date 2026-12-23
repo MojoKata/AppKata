@@ -85,6 +85,11 @@ R16.1.5. **When the checks run.** Each check runs when its answer can change:
 - **Distribution packaging metadata:** when the package's version in the repositories changes,
   and judged afresh like a new build's manifest.
 
+A file that isn't there is an answer too: a Flatpak with no manifest in `github.com/flathub/<id>`,
+or a package with no such metadata, is **Unchecked**, and the file isn't asked for again until the
+commit or the version changes. Only a host that couldn't be reached, or that said to come back
+later (R9.2.1), is asked again at the next sync.
+
 R16.2. **Finding apps.**
 
 R16.2.1. Channels don't add apps to the Catalog (R10.5): the Catalog is still the Sources and the
