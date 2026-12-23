@@ -72,9 +72,11 @@ R15.5. **Shortcuts and the stable name** (R4.3.1.1, R4.3.1.2).
 - For Everyone (R15.4.2) the shortcut is in the all-users Start menu, which only administrators
   can change. AppKata asks Windows to elevate Windows PowerShell (the one of R15.7.5) with a
   script that adds the shortcut at install and deletes it at uninstall, so the UAC prompt names
-  Windows PowerShell. The app's name is never part of a command line, and the shortcut's file
-  name keeps the name's letters, digits and spaces, `.`, `-` and `_`, with `_` for each other
-  character ("Notepad++" is "Notepad__" there).
+  Windows PowerShell. The script makes the shortcut itself, from the program's path and the
+  description: it is handed no file from a folder the user's other programs can change. The
+  app's name is never part of a command line, and the shortcut's file name keeps the name's
+  letters, digits and spaces, `.`, `-` and `_`, with `_` for each other character ("Notepad++"
+  is "Notepad__" there).
 
 R15.6. **Command links** (R4.3.1.3) are `<app>.cmd` files: a first line `@rem made by AppKata`, then
 `@"<install folder>\<app>\current\<Program>.exe" %*`. The default command links folder is

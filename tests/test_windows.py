@@ -557,7 +557,7 @@ def _elevated_values(args: str) -> dict:
     return {**said, "msi": re.search(r"\$msi = \$(true|false)", script).group(1) == "true", "script": script}
 
 
-SYSTEM_FOLDER = w.system_folder
+SYSTEM_FOLDER, SHELL_EXECUTE, POWERSHELL = w.system_folder, w.shell_execute, w.powershell
 
 
 @pytest.fixture(autouse=True)
@@ -1002,11 +1002,10 @@ def _said(args: str) -> dict:
 @pytest.fixture
 def everyone_road(winenv, monkeypatch):
     """The road of a portable app for everyone on any OS, with the shortcut functions the code's own.
-    Windows' part is a stand-in: `powershell` (the user's own, which makes a .lnk) writes a file
-    where it is told to, the folders' permissions are taken as right, and what is started with
+    Windows' part is a stand-in: `powershell` (the user's own, which makes the user's own .lnk) writes
+    a file where it is told to, the folders' permissions are taken as right, and what is started with
     administrator rights is kept in `elevated` and answered with `code` after doing what its
-    script's values say: a shortcut copied to the all-users Start menu, or deleted from it."""
-    import shutil
+    script's values say: a shortcut made in the all-users Start menu, or deleted from it."""
     from appkata_core import install
     road = {"elevated": [], "started": [], "powershell": [], "code": 0}
 
@@ -1026,9 +1025,10 @@ def everyone_road(winenv, monkeypatch):
         if road["code"] or "-EncodedCommand " not in args:
             return road["code"]
         v = _said(args)
-        if v.get("src"):
+        if v.get("target"):
             os.makedirs(os.path.dirname(v["dest"]), exist_ok=True)
-            shutil.copyfile(v["src"], v["dest"])
+            with open(v["dest"], "w", encoding="utf-8") as f:
+                f.write(v["target"])
         elif os.path.exists(v["dest"]):
             os.remove(v["dest"])
         return 0
@@ -1131,7 +1131,8 @@ def test_the_all_users_shortcut_is_named_by_the_apps_letters_digits_and_a_few_mo
 # How it slipped past (CR1, #359): nothing made an all-users shortcut off Windows (above), and on
 # Windows the test looks at the Start menu, never at the folder the shortcut was built in. The
 # class is what a step leaves behind when it ends, however it ends: asked here of every ending.
-@pytest.mark.parametrize("ending", ["done", "failed", "declined", "the shortcut couldn't be made"])
+# (Since #370 the shortcut is made by the step with administrator rights, and no folder is made.)
+@pytest.mark.parametrize("ending", ["done", "failed", "declined"])
 def test_an_all_users_shortcut_leaves_nothing_in_the_temporary_folder(everyone_road, tmp_path, monkeypatch, ending):
     import tempfile
     temp = tmp_path / "temp"
@@ -1139,11 +1140,6 @@ def test_an_all_users_shortcut_leaves_nothing_in_the_temporary_folder(everyone_r
     monkeypatch.setattr(tempfile, "tempdir", str(temp))
     lnk, target = os.path.join(w.start_menu("everyone"), "Tool.lnk"), str(tmp_path / "Programs" / "tool" / "current" / "tool.exe")
     everyone_road["code"] = {"failed": 1, "declined": 1223}.get(ending, 0)
-    if ending == "the shortcut couldn't be made":
-        def powershell(script, env=None, timeout=120):
-            raise OSError(1, "PowerShell failed")
-        monkeypatch.setattr(w, "powershell", powershell)
-        everyone_road["code"] = 1
     if ending == "done":
         w.make_shortcut(lnk, target, elevate=True, description="A tool")
         with open(lnk, encoding="utf-8") as f:
@@ -1153,3 +1149,65 @@ def test_an_all_users_shortcut_leaves_nothing_in_the_temporary_folder(everyone_r
             w.make_shortcut(lnk, target, elevate=True, description="A tool")
         assert not os.path.exists(lnk) and (ending != "declined" or e.value.errno == 1223)
     assert os.listdir(temp) == []
+
+
+# How it slipped past (CR1, #370): as #337's, nothing asked what the step with administrator rights
+# is handed. It was a .lnk in the user's temp folder, which any program of the user's can replace
+# while the UAC prompt waits, and the step copied whatever was there to every account's Start menu.
+# The class is a file the user's programs can change that a step with administrator rights takes on
+# trust (R15.7.5's, for an installer): here the step is handed no file at all.
+def test_the_all_users_shortcut_is_made_by_the_step_with_administrator_rights_from_values_and_no_file(everyone_road, tmp_path, monkeypatch):
+    """On any system: what make_shortcut hands the step, and what the script's text does with it.
+    On Windows itself (the test VM's session has administrator rights, so UAC doesn't ask) the
+    script is run, and the shortcut it made is read back."""
+    import json
+    import re
+    import tempfile
+    import reqdocs
+    assert ("The script makes the shortcut itself, from the program's path and the description: it is handed no file from a folder the user's "
+            "other programs can change.") in re.sub(r"\s+", " ", reqdocs.item("R15.5"))
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    program = os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32", "PING.EXE") if os.name == "nt" else str(tmp_path / "tool.exe")
+    lnk, about = os.path.join(w.start_menu("everyone"), "Demo Tool.lnk"), "It's a “tool” & more: 100% $(x) `y` " + "z" * 300
+    seen = []
+
+    def shell_execute(program, args="", **how):
+        seen.append(sorted(os.listdir(temp)))                    # what is in the temp folder as Windows is asked
+        return stand_in(program, args, **how)
+    stand_in = w.shell_execute
+    monkeypatch.setattr(w, "shell_execute", shell_execute)
+    w.make_shortcut(lnk, program, elevate=True, description=about)
+    (made,) = everyone_road["elevated"]
+    v = _held(made)
+    assert {k: v[k] for k in v if k not in ("script", "text")} == {"dest": lnk, "target": program, "desc": about[:250]}
+    assert seen == [[]] and os.listdir(temp) == [] and not everyone_road["powershell"]      # no file made for it, by anything of the user's
+    script = v["script"]
+    assert "::Copy(" not in script and "::Move(" not in script and "$src" not in script
+    steps = [script.index(step) for step in ("[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))",
+                                             "if ([IO.File]::Exists($dest)) { [IO.File]::Delete($dest) }",
+                                             "[Activator]::CreateInstance([Type]::GetTypeFromProgID('WScript.Shell', $true))",
+                                             "$s = $shell.CreateShortcut($dest)", "$s.TargetPath = $target",
+                                             "$s.WorkingDirectory = [IO.Path]::GetDirectoryName($target)", "$s.IconLocation = $target + ',0'",
+                                             "$s.Description = $desc", "$s.Save()", "$code = 0")]
+    assert steps == sorted(steps)
+    # to delete, it is told the shortcut's path and nothing else
+    w.remove_shortcut(lnk, elevate=True)
+    v = _held(everyone_road["elevated"][1])
+    assert {k: v[k] for k in v if k not in ("script", "text")} == {"dest": lnk, "target": "", "desc": ""} and not os.path.exists(lnk)
+    if os.name != "nt":
+        return
+    monkeypatch.setattr(w, "shell_execute", SHELL_EXECUTE)       # Windows itself, from here
+    monkeypatch.setattr(w, "powershell", POWERSHELL)
+    menu = tmp_path / "all users" / "Programs"
+    lnk = str(menu / "Demo Tool.lnk")
+    read = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:AK_LNK); @{t=$s.TargetPath; w=$s.WorkingDirectory; d=$s.Description;"
+            " a=$s.Arguments; i=$s.IconLocation} | ConvertTo-Json -Compress")
+    for description in (about, ""):                              # the second time over the first one's shortcut
+        w.make_shortcut(lnk, program, elevate=True, description=description)
+        d = json.loads(w.powershell(read, {"AK_LNK": lnk}))
+        assert d["t"].lower() == program.lower() and d["w"].lower() == os.path.dirname(program).lower() and d["a"] == ""
+        assert d["d"] == description[:250] and d["i"].lower() == (program + ",0").lower()
+    w.remove_shortcut(lnk, elevate=True)
+    assert os.listdir(menu) == []
