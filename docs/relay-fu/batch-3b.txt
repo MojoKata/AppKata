@@ -1,6 +1,0 @@
-# Batch 3b of the relay for CR1's follow-ups (U51): batch 3's three items left, now that U10's last round is below.
-# One line an item, in the order to take them: its id, where its record is, what it is.
-
-#793  |  gh issue view 793 (the owner's comment); decision 5  |  the elevated step only makes the Everyone folder: the existing-folder branch of eb8359d's _EVERYONE_FOLDER comes out
-decision 6  |  docs/relay-fu/decisions.md, item 6  |  the leftover app folder's message (on 4774260's refusal)
-K1-1  |  /home/dev/kata/AppKata/review/pr-780/unit-03-check.md, K1-1  |  switch_to doesn't store a renamed app's name, so f9cf2f4's take-back names the shortcut wrong

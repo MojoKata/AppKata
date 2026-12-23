@@ -1,8 +1,0 @@
-# Batch 1 of the relay for CR1's follow-ups (U51)
-# One line an item, in the order to take them: its id, where its record is, what it is.
-
-B1-1  |  /home/dev/kata/AppKata/review/pr-779/unit-02-blind.md, B1-1, with its Opus checker's verdict; decision 2  |  High: a bundle's runtime-repo added quietly as a user remote can take Flathub's name
-P1-3  |  /home/dev/kata/AppKata/review/pr-779/pass-1.json (question, with B1-4 joined); decision 3  |  a saved channel installs whatever card of its kind is offered now
-P2-2  |  /home/dev/kata/AppKata/review/pr-779/unit-03-discovery-2.md, P2-2; decision 4  |  the ID rule's reach over a source the check doesn't count
-P2-6  |  /home/dev/kata/AppKata/review/pr-779/pass-2.json  |  the user's LC_MESSAGES language isn't fetched
-F4-1  |  /home/dev/kata/AppKata/review/pr-779/pass-2.json  |  a flaky test reading the clock twice (tests/test_channels.py:2875, :2881)
