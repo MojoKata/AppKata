@@ -1209,7 +1209,7 @@ def _activate_windows(rec: dict, app: dict, portable: "Portable", target: str) -
         rec["files"].insert(0, target)
     want = []
     if portable.app_menu:
-        lnk = os.path.join(windows.start_menu(portable.scope), windows.safe_name(app["name"]) + ".lnk")
+        lnk = os.path.join(windows.start_menu(portable.scope), windows.shortcut_name(app["name"], portable.scope) + ".lnk")
         elevated = portable.scope == "everyone"
         old = next((x for x in rec.get("shortcuts", []) if x["path"] == lnk), None)
         if not old or old.get("target") != run or not os.path.exists(lnk):

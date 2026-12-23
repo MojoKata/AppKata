@@ -9,7 +9,8 @@ uninstaller through the shell (`ShellExecuteEx`), as Explorer does, and waits fo
 an installer whose manifest needs administrator rights then gets the UAC prompt, and with the
 Mark of the Web (R15.11.1) SmartScreen checks it. When AppKata itself asks for administrator rights
 (R15.4, R15.7, R15.8), it uses the `runas` verb; for a downloaded installer, on the script of
-R15.7.5 and not on the download. Declining the prompt cancels the action.
+R15.7.5 and not on the download, and for the all-users shortcut on the script of R15.5. Declining
+the prompt cancels the action.
 AppKata never starts a per-machine installer through `CreateProcess`, where it would fail (error
 740), or for a silent `.msi`, fail without asking.
 
@@ -68,6 +69,12 @@ R15.5. **Shortcuts and the stable name** (R4.3.1.1, R4.3.1.2).
   itself would break pinning and grouping on the taskbar.
 - An app that updates itself (R4.10.2) has an `app` folder and no junction; its shortcut points
   into that folder.
+- For Everyone (R15.4.2) the shortcut is in the all-users Start menu, which only administrators
+  can change. AppKata asks Windows to elevate Windows PowerShell (the one of R15.7.5) with a
+  script that adds the shortcut at install and deletes it at uninstall, so the UAC prompt names
+  Windows PowerShell. The app's name is never part of a command line, and the shortcut's file
+  name keeps the name's letters, digits and spaces, `.`, `-` and `_`, with `_` for each other
+  character ("Notepad++" is "Notepad__" there).
 
 R15.6. **Command links** (R4.3.1.3) are `<app>.cmd` files: a first line `@rem made by AppKata`, then
 `@"<install folder>\<app>\current\<Program>.exe" %*`. The default command links folder is

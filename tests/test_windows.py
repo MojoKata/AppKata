@@ -274,6 +274,17 @@ def test_portable_zip_for_everyone(winenv, server, tmp_path):
     assert w.acl_problem(acl, me, False) == ""
     install.uninstall(winenv, APP["url"])
     assert not os.path.exists(lnk) and not os.path.exists(rec["target"])
+    # an app its project named as cmd.exe would read more than a name (CR1, #337): its shortcut is added and
+    # deleted all the same, under a name of shortcut_name()'s few characters, and no command of the name's ran
+    crafted = "x&mkdir %PUBLIC%_appkata_marker&%CMDCMDLINE%"
+    marker = os.environ.get("PUBLIC", "C:\\Users\\Public") + "_appkata_marker"
+    n = _tool_zip(root, "2.1")
+    a = Asset(n, f"{base}/{n}")
+    rec = install.install(winenv, {**APP, "name": crafted, "installVersion": "2.1"}, a, "zip", [a], portable=p)
+    lnk = os.path.join(w.start_menu("everyone"), "x_mkdir _PUBLIC__appkata_marker__CMDCMDLINE_.lnk")
+    assert rec["shortcuts"][0]["path"] == lnk and os.path.exists(lnk)
+    install.uninstall(winenv, APP["url"])
+    assert not os.path.exists(lnk) and not os.path.exists(rec["target"]) and not os.path.exists(marker)
 
 
 @on_windows
@@ -945,3 +956,149 @@ def test_on_windows_the_elevated_program_is_windows_own_whatever_the_environment
     got = w.system_powershell()
     assert os.path.normcase(got) == os.path.normcase(os.path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"))
     assert os.path.isfile(got) and os.path.getsize(got) > 2
+
+
+# ---------------------------------------------------------------- the all-users Start menu's shortcut (R15.4.2, R15.5; CR1, #337)
+# How it slipped past: every test of the Windows road on another system replaces make_shortcut whole
+# (windows_road), and the one test that makes an all-users shortcut for real runs only on Windows,
+# for an app named Tool. So nothing asked what Windows is handed, with administrator rights, for a
+# name the app's own project chose. The class is text of the project's choosing that reaches a
+# command line run with those rights: `everyone_road` keeps every program started on the road of a
+# portable app for everyone, and the tests hold each one started elevated, whatever it is for.
+def _said(args: str) -> dict:
+    """What a script Windows is asked to elevate holds: its values, read back from its own text,
+    and its text with those values taken out."""
+    import base64
+    import re
+    script = base64.b64decode(args.split("-EncodedCommand ")[1]).decode("utf-16-le")
+    said = {name: base64.b64decode(value).decode("utf-8") for name, value in re.findall(r"\$(\w+) = V '([A-Za-z0-9+/=]*)'", script)}
+    return {**said, "script": script, "text": re.sub(r"V '[A-Za-z0-9+/=]*'", "V ''", script)}
+
+
+@pytest.fixture
+def everyone_road(winenv, monkeypatch):
+    """The road of a portable app for everyone on any OS, with the shortcut functions the code's own.
+    Windows' part is a stand-in: `powershell` (the user's own, which makes a .lnk) writes a file
+    where it is told to, the folders' permissions are taken as right, and what is started with
+    administrator rights is kept in `elevated` and answered with `code` after doing what its
+    script's values say: a shortcut copied to the all-users Start menu, or deleted from it."""
+    import shutil
+    from appkata_core import install
+    road = {"elevated": [], "started": [], "powershell": [], "code": 0}
+
+    def powershell(script, env=None, timeout=120):
+        road["powershell"].append({"script": script, "env": dict(env or {})})
+        if (env or {}).get("AK_LNK"):
+            with open(env["AK_LNK"], "w", encoding="utf-8") as f:
+                f.write(env["AK_T"])
+        return ""
+
+    def shell_execute(program, args="", elevate=False, wait=True, cwd="", show=1, timeout=3600):
+        step = {"program": program, "args": args, "elevate": elevate, "show": show}
+        road["started"].append(step)
+        if not elevate:
+            return 0
+        road["elevated"].append(step)
+        if road["code"] or "-EncodedCommand " not in args:
+            return road["code"]
+        v = _said(args)
+        if v.get("src"):
+            os.makedirs(os.path.dirname(v["dest"]), exist_ok=True)
+            shutil.copyfile(v["src"], v["dest"])
+        elif os.path.exists(v["dest"]):
+            os.remove(v["dest"])
+        return 0
+
+    def make_junction(target, link):
+        if os.path.islink(link):
+            os.remove(link)
+        os.symlink(target, link)
+
+    monkeypatch.setattr(w, "powershell", powershell)
+    monkeypatch.setattr(w, "shell_execute", shell_execute)
+    monkeypatch.setattr(w, "secure_folder", lambda path, root: None)
+    monkeypatch.setattr(w, "processes_in", lambda folder: [])
+    if os.name != "nt":
+        monkeypatch.setattr(install, "OS", "windows")
+        monkeypatch.setattr(w, "make_junction", make_junction)
+    return road
+
+
+def _held(step: dict) -> dict:
+    """A program started with administrator rights for the all-users Start menu is Windows' own
+    PowerShell by its full path, and its command line is the same few words and one base64 text
+    whatever the app is named: no cmd.exe, and no character of a name. Returns what its script holds."""
+    import ntpath
+    import re
+    assert step["elevate"] and step["show"] == 0
+    assert step["program"] == w.system_powershell() and ntpath.isabs(step["program"])
+    assert ntpath.basename(step["program"]).lower() == "powershell.exe" and "cmd" not in step["program"].lower()
+    assert re.fullmatch(r"-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand [A-Za-z0-9+/=]+", step["args"])
+    v = _said(step["args"])
+    assert v["text"] == w.all_users_script("")                      # the script's text is one text: only its base64 values differ
+    assert "cmd" not in v["text"].lower() and "%" not in v["text"] and "$env:" not in v["text"]
+    assert not re.search(r"\b[A-Z][a-z]+-[A-Z][A-Za-z]+\b", v["text"])            # no cmdlet: .NET alone, as R15.7.5's script
+    return v
+
+
+CRAFTED = ["Tool&calc&%CMDCMDLINE%", "a^b(c)!d"]              # #337's: cmd.exe expands %...% before it reads a quote
+
+
+@pytest.mark.parametrize("name, shortcut", list(zip(CRAFTED, ["Tool_calc__CMDCMDLINE_", "a_b_c__d"])))
+def test_an_apps_name_is_no_part_of_a_command_line_run_with_administrator_rights(everyone_road, env, server, tmp_path, name, shortcut):
+    """A portable app for everyone, with a Start-menu entry, named by its project as cmd.exe would
+    read more than a name: the all-users shortcut is added at install and deleted at uninstall by
+    a script whose text holds no name, under a name of shortcut_name()'s few characters."""
+    import re
+    from appkata_core import install
+    root, base = server
+    a = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    p = install.Portable(folder_everyone=str(tmp_path / "Programs"), scope="everyone", app_menu=True, command_dir="")
+    rec = install.install(env, {**APP, "name": name, "installVersion": "1.0"}, a, "zip", [a], portable=p)
+    lnk = os.path.join(w.start_menu("everyone"), shortcut + ".lnk")
+    assert rec["shortcuts"] == [{"path": lnk, "elevated": True, "target": rec["exec"]}]
+    with open(lnk, encoding="utf-8") as f:
+        assert f.read() == rec["exec"]
+    assert re.fullmatch(r"[A-Za-z0-9 ._-]+\.lnk", os.path.basename(lnk)) and w.shortcut_name(name, "everyone") == shortcut
+    install.uninstall(env, APP["url"])
+    assert not os.path.exists(lnk) and not os.path.lexists(rec["target"])
+    added, removed = everyone_road["elevated"]                 # all that was started with administrator rights
+    assert _held(added)["dest"] == lnk == _held(removed)["dest"]
+    assert everyone_road["started"] == everyone_road["elevated"]
+
+
+@pytest.mark.parametrize("name", CRAFTED + ["x' & calc & '", "a\u202eexe.txt", "50%"])
+def test_the_elevated_step_takes_a_path_of_any_name_as_a_value_and_adds_only_a_name_of_the_few_characters(everyone_road, tmp_path, name):
+    """The two functions themselves. A shortcut to delete is whatever path the record names, so the
+    path is a value of the script's like any other. A shortcut to add under a name that isn't
+    shortcut_name()'s for everyone is refused before anything is made or Windows is asked."""
+    menu = tmp_path / "menu"
+    menu.mkdir()
+    lnk = str(menu / (name + ".lnk"))
+    with open(lnk, "w") as f:
+        f.write("a shortcut")
+    w.remove_shortcut(lnk, elevate=True)
+    (removed,) = everyone_road["elevated"]
+    assert _held(removed)["dest"] == lnk and not os.path.exists(lnk)
+    w.remove_shortcut(lnk, elevate=True)                         # none there: Windows isn't asked
+    assert len(everyone_road["elevated"]) == 1
+    with pytest.raises(ValueError, match="not a name for a shortcut in the all-users Start menu"):
+        w.make_shortcut(lnk, str(tmp_path / "tool.exe"), elevate=True)
+    with pytest.raises(ValueError):
+        w.make_shortcut(str(menu / name), str(tmp_path / "tool.exe"), elevate=True)        # no .lnk at all
+    assert len(everyone_road["elevated"]) == 1 and not everyone_road["powershell"] and os.listdir(menu) == []
+
+
+def test_the_all_users_shortcut_is_named_by_the_apps_letters_digits_and_a_few_more():
+    """R15.5's rule for the all-users Start menu, and that the user's own menu keeps the name."""
+    import re
+    import reqdocs
+    said = re.sub(r"\s+", " ", reqdocs.item("R15.5"))
+    assert "keeps the name's letters, digits and spaces, `.`, `-` and `_`, with `_` for each other character (\"Notepad++\" is \"Notepad__\" there)" in said
+    for name, everyone in [("Notepad++", "Notepad__"), ("Demo Tool 2.0_x-y", "Demo Tool 2.0_x-y"), ("C# (beta) & co!", "C_ _beta_ _ co_"),
+                           ("日本語アプリ", "日本語アプリ"), ("Приложение 2", "Приложение 2"), ("हिन्दी", "हिन्दी"), ("Cafe\u0301", "Cafe\u0301"),
+                           ("a\u202eexe.txt", "a_exe.txt"), ("a\u00a0b\tc", "a_b_c"), ('a<b>:c"d|e?f*', "a_b__c_d_e_f_"), ("50%", "50_"),
+                           ("con", "_con"), ("NUL.txt", "_NUL.txt"), ("app.", "app_"), ("app ", "app_"), ("", "_"), ("..", "_"), ("/\\", "__")]:
+        assert w.shortcut_name(name, "everyone") == everyone, name
+        assert w.shortcut_name(everyone, "everyone") == everyone             # and a name it gives is one it keeps
+        assert w.shortcut_name(name, "me") == w.shortcut_name(name) == w.safe_name(name)

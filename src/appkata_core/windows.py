@@ -70,6 +70,20 @@ def safe_name(name: str) -> str:
     return name
 
 
+def shortcut_name(name: str, scope: str = "me") -> str:
+    """The file name of an app's Start-menu shortcut, without its `.lnk` (R15.5): the app's name as
+    Windows accepts it (safe_name). In the all-users Start menu ("everyone") it is the name's
+    letters, digits and spaces, `.`, `-` and `_` alone, with `_` for each other character: that
+    name is handed to a step that runs with administrator rights (all_users_script), and the app's
+    own project chooses the app's name. Letters and digits are any script's (日本語アプリ stays as it
+    is), with the marks that belong to them; a character that only directs how text is laid out is
+    none of them."""
+    if scope == "everyone":
+        import unicodedata
+        name = "".join(c if c in " .-_" or unicodedata.category(c)[0] in "LMN" else "_" for c in name or "")
+    return safe_name(name)
+
+
 def long_path(path: str) -> str:
     """Prefix a long path with \\\\?\\ so it works without Windows' long-path setting."""
     if not IS_WINDOWS or path.startswith("\\\\?\\") or len(path) < 240:
@@ -541,29 +555,69 @@ def remove_link(path: str) -> None:
         os.remove(path)
 
 
+# The all-users Start menu is Administrators' to change, so its shortcut is put there and taken
+# away with administrator rights (R15.4.2): by a script, run as R15.7.5's is (run_script_elevated:
+# Windows' own PowerShell by its full path), that calls .NET alone and gets its values as base64.
+# It was a cmd.exe command line with the shortcut's path pasted in, and that path ends in the app's
+# name, which the app's own project chooses: cmd.exe expands `%...%` before it reads a quote, so a
+# name such as `Tool&calc&%CMDCMDLINE%` ran a command of its own with administrator rights (CR1,
+# #337). No command line is made from a name now, and the name that reaches the step is held to
+# shortcut_name()'s few characters besides.
+_ALL_USERS = r"""$ErrorActionPreference = 'Stop'
+function V([string]$b) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) }
+$dest = V '@DEST@'; $src = V '@SRC@'
+$code = 1
+try {
+    if ($src) {
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
+        [IO.File]::Copy($src, $dest, $true)
+    } elseif ([IO.File]::Exists($dest)) {
+        [IO.File]::SetAttributes($dest, [IO.FileAttributes]::Normal)
+        [IO.File]::Delete($dest)
+    }
+    $code = 0
+} catch { }
+exit $code
+"""
+
+
+def all_users_script(dest: str, src: str = "") -> str:
+    """The script that runs with administrator rights for the all-users Start menu: it copies the
+    shortcut `src` to `dest`, or with no `src` deletes the shortcut `dest`. Exits with 0 when done."""
+    values = {"DEST": _b64(dest), "SRC": _b64(src)}
+    return re.sub(r"@([A-Z_]+)@", lambda m: values[m.group(1)], _ALL_USERS)
+
+
 def make_shortcut(lnk: str, target: str, elevate: bool = False, description: str = "") -> None:
-    """A Start-menu .lnk with the program's own icon and folder (R15.5). For the
-    all-users Start menu, it's made in a temporary folder and copied there with administrator rights."""
+    """A Start-menu .lnk with the program's own icon and folder (R15.5). For the all-users Start
+    menu it's made in a temporary folder, under a name of AppKata's own, and copied there by the
+    script that runs with administrator rights (all_users_script). `lnk`'s name is then one
+    shortcut_name() gives for everyone: a ValueError for any other, before anything is made or
+    Windows is asked."""
     dest = lnk
     if elevate:
-        lnk = os.path.join(tempfile.mkdtemp(prefix="appkata-lnk-"), os.path.basename(dest))
+        stem, ext = os.path.splitext(os.path.basename(dest))
+        if ext != ".lnk" or shortcut_name(stem, "everyone") != stem:
+            raise ValueError(f"not a name for a shortcut in the all-users Start menu: {os.path.basename(dest)!r}")
+        lnk = os.path.join(tempfile.mkdtemp(prefix="appkata-lnk-"), "shortcut.lnk")
     else:
         os.makedirs(os.path.dirname(lnk), exist_ok=True)
     powershell("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:AK_LNK); $s.TargetPath=$env:AK_T;"
                "$s.WorkingDirectory=$env:AK_W; $s.IconLocation=$env:AK_T + ',0'; $s.Description=$env:AK_D; $s.Save()",
                {"AK_LNK": lnk, "AK_T": target, "AK_W": os.path.dirname(target), "AK_D": description[:250]})
     if elevate:
-        folder = os.path.dirname(dest)
-        code = shell_execute("cmd.exe", f'/c (if not exist "{folder}" mkdir "{folder}") & copy /y "{lnk}" "{dest}"', elevate=True, show=0)
+        code = run_script_elevated(all_users_script(dest, lnk))
         if code:
             raise OSError(code, "couldn't add the shortcut to the all-users Start menu" if code != 1223 else "cancelled")
 
 
 def remove_shortcut(lnk: str, elevate: bool = False) -> None:
+    """Remove a Start-menu shortcut; one in the all-users Start menu by the script that runs with
+    administrator rights, which is handed its path as a value (all_users_script)."""
     if not os.path.exists(lnk):
         return
     if elevate:
-        shell_execute("cmd.exe", f'/c del /f /q "{lnk}"', elevate=True, show=0)
+        run_script_elevated(all_users_script(lnk))
     else:
         os.remove(lnk)
 
