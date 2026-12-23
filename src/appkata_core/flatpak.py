@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from . import applog, dbus
 
@@ -25,8 +26,15 @@ def available() -> bool:
     return shutil.which("flatpak") is not None
 
 
+def _env() -> dict:
+    """flatpak's own words, untranslated: `parse_info` and `parse_log` read its labels ("Commit:",
+    "Date:"), and `uninstall` and `unmask` its errors, and flatpak translates them all. Under
+    another language a record got no commit, and a pending build no date (R16.5.7)."""
+    return {**os.environ, "LC_ALL": "C.UTF-8"}
+
+
 def run(args: list[str], **kw) -> subprocess.CompletedProcess:
-    return applog.run(["flatpak", *args], **kw)
+    return applog.run(["flatpak", *args], **{"env": _env(), **kw})
 
 
 def _err(p: subprocess.CompletedProcess, what: str) -> FlatpakError:
@@ -98,18 +106,30 @@ class Installed:
     branch: str = "stable"
 
 
-def installed() -> dict[str, Installed]:
-    """Every installed app, user installs first (R4.5, R16.4.1)."""
+def listed(system: bool = False) -> dict[str, Installed] | None:
+    """One installation's apps, or None when flatpak couldn't list them: the command failed, which
+    says nothing of what is installed. A caller that removes what it doesn't find asks this one
+    (CR1.2-10)."""
+    scope = _scope(system)
+    p = run(["list", "--app", scope, "--columns=application,version,origin,branch,active"])
+    if p.returncode:
+        return None
     out: dict[str, Installed] = {}
-    for scope in ("--user", "--system"):
-        p = run(["list", "--app", scope, "--columns=application,version,origin,branch,active"])
-        if p.returncode:
-            continue
-        for line in p.stdout.splitlines():
-            parts = line.split("\t")
-            if len(parts) >= 1 and parts[0].strip() and parts[0] not in out:
-                g = parts + [""] * 5
-                out[parts[0]] = Installed(parts[0], g[1], g[2], scope[2:], g[4], g[3] or "stable")
+    for line in p.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 1 and parts[0].strip() and parts[0] not in out:
+            g = parts + [""] * 5
+            out[parts[0]] = Installed(parts[0], g[1], g[2], scope[2:], g[4], g[3] or "stable")
+    return out
+
+
+def installed() -> dict[str, Installed]:
+    """Every installed app, user installs first (R4.5, R16.4.1). An installation that couldn't be
+    listed adds nothing, so this can't tell "not installed" from "couldn't ask": `listed` can."""
+    out: dict[str, Installed] = {}
+    for system in (False, True):
+        for app_id, i in (listed(system) or {}).items():
+            out.setdefault(app_id, i)
     return out
 
 
@@ -134,6 +154,16 @@ def remote_info(app_id: str, remote: str = FLATHUB, system: bool = False) -> dic
     installation that has the remote (remote_scope)."""
     p = run(["remote-info", _scope(system), remote, app_id])
     return parse_info(p.stdout) if p.returncode == 0 else {}
+
+
+def build_date(info: dict) -> str:
+    """When the build `remote_info` describes was made, as an ISO 8601 date, or "" where flatpak
+    gave none it can be read from. flatpak prints a commit's date as "2026-09-24 10:00:00 +0000".
+    Minimum age counts from it (R16.5.7, R9.5.2)."""
+    try:
+        return datetime.strptime(info.get("date", ""), "%Y-%m-%d %H:%M:%S %z").isoformat()
+    except ValueError:
+        return ""
 
 
 def parse_log(text: str) -> list[dict]:
@@ -261,7 +291,7 @@ def _stream(args: list[str], progress=None, cancel=None) -> subprocess.Completed
     """Run a long flatpak command, reporting its percentage to progress(done, total)."""
     if progress is None and cancel is None:
         return run(args, timeout=3600)
-    p = subprocess.Popen(["flatpak", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+    p = subprocess.Popen(["flatpak", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1, env=_env())
     out = []
     for line in iter(p.stdout.readline, ""):
         out.append(line)

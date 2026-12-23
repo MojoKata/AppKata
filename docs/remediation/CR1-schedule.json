@@ -272,7 +272,8 @@
     738,
     782,
     785,
-    790
+    790,
+    794
    ],
    "files": [
     "docs/requirements/R16-package-channels.md",
@@ -298,7 +299,7 @@
     "tests/test_install_review.py",
     "tests/test_backend.py"
    ],
-   "oversize": "22 findings, two over unit_size: 19 from the review, and three its own batches found in its own files (#782 in flatpak.py and sync.py, #785 in backend.py's first install, #790 in channels.py's package check), which are cheapest fixed while the unit is in them."
+   "oversize": "23 findings, three over unit_size: 19 from the review, and four its own batches found in its own files (#782 in flatpak.py and sync.py, #785 in backend.py's first install, #790 in channels.py's package check, #794 in flatpak.run, fixed in #622's commit), which are cheapest fixed while the unit is in them."
   },
   {
    "id": "U07",
@@ -482,7 +483,9 @@
     302,
     303,
     333,
-    788
+    788,
+    792,
+    791
    ],
    "files": [
     "DEVELOP.md",
@@ -517,7 +520,8 @@
     "packaging/licenses/re2.txt",
     "scripts/demo_data.py",
     "src/appkata_core/__init__.py",
-    "docs/requirements/R11-settings.md"
+    "docs/requirements/R11-settings.md",
+    "src/appkata_core/catalog.py"
    ],
    "depends_on": [
     "U01"
@@ -1265,7 +1269,9 @@
     754,
     763,
     764,
-    765
+    765,
+    795,
+    796
    ],
    "files": [
     "docs/requirements/R16-package-channels.md",
@@ -12492,6 +12498,83 @@
    "size": "medium",
    "proof": "tests/test_windows.py: the elevated script is handed a name alone, a name with a path is refused, and the folder is Windows' CommonPrograms; the Windows VM run at the unit's end.",
    "note": "Filed by U10's relay batch 1 (#780); in U10's own files, so U10 takes it, in batch 3 beside #768 (the elevated step's paths)."
+  },
+  {
+   "finding": 794,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/flatpak.py",
+    "tests/test_channels.py"
+   ],
+   "related": [
+    622
+   ],
+   "size": "small",
+   "proof": "tests/test_channels.py: run sets LC_ALL=C.UTF-8 for every flatpak command.",
+   "note": "Filed by U06's relay batch 4 (#779) and fixed there, in #622's commit (934b093), which changes flatpak.run."
+  },
+  {
+   "finding": 795,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/sync.py",
+    "src/appkata_core/flatpak.py",
+    "src/appkata_core/pkgbackend.py",
+    "tests/test_channels.py"
+   ],
+   "related": [
+    270,
+    654
+   ],
+   "size": "small",
+   "proof": "tests/test_channels.py: each of the three update listings failing leaves every record's pending as it was.",
+   "note": "Filed by U06's relay batch 4 (#779); #270's class for the pending update, in the loop U27's #654 changes."
+  },
+  {
+   "finding": 796,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/pkgbackend.py",
+    "tests/test_channels.py"
+   ],
+   "related": [
+    270
+   ],
+   "size": "small",
+   "proof": "tests/test_channels.py: a failed query, an unpacked package and pending triggers through installed_version.",
+   "note": "Filed by U06's relay batch 4 (#779); the reader Sync left behind with #270's fix."
+  },
+  {
+   "finding": 792,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "src/appkata_core/catalog.py",
+    "src/appkata_core/assets.py",
+    "tests/test_backend.py",
+    "tests/test_core.py"
+   ],
+   "related": [
+    788
+   ],
+   "size": "small",
+   "proof": "tests/test_backend.py: for every card a plan shows, installing it downloads that card's file.",
+   "note": "Filed by U11's relay batch 3 (#781); its batch 4."
+  },
+  {
+   "finding": 791,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/assets.py",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md",
+    "tests/test_core.py"
+   ],
+   "related": [
+    302
+   ],
+   "size": "small",
+   "proof": "tests/test_core.py: 386, arm, armv6 on an x86_64 computer, with and without an amd64 file.",
+   "note": "Filed by U11's relay batch 3 (#781); its batch 4."
   }
  ],
  "shared_files": [
@@ -12598,5 +12681,10 @@
   "tests/skips/tier1.txt",
   "tests/skips/windows.txt"
  ],
- "set_aside": []
+ "set_aside": [
+  {
+   "finding": 793,
+   "why": "refine: the owner's choice (does the elevated step ever change a folder that is already there?), kept for the walk thru when U06, U10 and U11's pull requests are ready; found in U10's batch 3 (#780), in U10's files."
+  }
+ ]
 }

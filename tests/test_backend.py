@@ -867,6 +867,31 @@ def test_same_file_is_said_only_of_a_reviewers_whole_sha256(be, written, same, i
     assert be.detail(URL)["sameFileAs"] == (["Desk"] if same else [])
 
 
+# ---------------------------------------------------------------- a Flatpak updated outside AppKata (R10.3.4; CR1.6-31)
+def test_a_flatpak_updated_outside_appkata_is_the_same_file_as_the_commit_a_reviewer_had(be, monkeypatch):
+    """Sync kept the commit as `flatpak list` shows it, 12 digits, and "Same file as … reviewed" is
+    said only of a whole commit (#466): after an update made elsewhere the pill could never show."""
+    from appkata_core import flatpak
+    was, there_now = "b" * 64, "c" * 64
+    source(be, published("1.0"))
+    installed_as(be, "1.0", {**FLATPAK, "remote": "flathub", "commit": was, "perms": [], "verified": "signed", "signer": "Flathub"})
+    a_review_of(be.db, "1.0", [["Commit", there_now]])
+    be.reload()
+    assert be.detail(URL)["sameFileAs"] == []
+    monkeypatch.setattr(channels, "manager", lambda: "")
+    monkeypatch.setattr(flatpak, "available", lambda: True)
+    monkeypatch.setattr(flatpak, "listed", lambda system=False: {} if system else {
+        "org.example.Demo": flatpak.Installed("org.example.Demo", "1.0", "flathub", "user", there_now[:12])})
+    monkeypatch.setattr(flatpak, "info", lambda app_id, system=False: {"commit": there_now, "version": "1.0", "origin": "flathub"})
+    monkeypatch.setattr(flatpak, "updates", lambda system=False: {})
+    monkeypatch.setattr(flatpak, "history", lambda since="": [])
+    monkeypatch.setattr(flatpak, "remote_options", lambda system=False: {"flathub": set()})
+    sync.track_channel_installs(be.db)
+    be.reload()
+    assert [r["action"] for r in be.db.all("SELECT action FROM audit WHERE actor='system'")] == ["was updated outside AppKata"]
+    assert be.detail(URL)["sameFileAs"] == ["Desk"]
+
+
 # ---------------------------------------------------------------- AppKata's own folders and the sandbox (R17.3.1; CR1, #632)
 # The sandbox module reads no Settings and no install record: whoever asks it about a folder tells
 # it the app's install folder and AppKata's other folders (sandbox.Own). The backend told it the
