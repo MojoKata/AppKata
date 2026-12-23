@@ -7,10 +7,11 @@ import json
 import os
 import re
 import urllib.error
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from appkata_core import appstream, autoupdate, channels, dbus, flatpak, foreign, install, pkgbackend, sync
+from appkata_core import appstream, autoupdate, catalog, channels, dbus, flatpak, foreign, install, pkgbackend, sync
 from appkata_core.db import DB
 from appkata_core.http import Http
 
@@ -1571,6 +1572,7 @@ def test_tracking(db, monkeypatch, fake_pkgs, remotes):
     monkeypatch.setattr(flatpak, "listed", lambda system=False: {} if system else {"org.a.A": flatpak.Installed("org.a.A", "2.0", "flathub", "user", "bbbbbbbbbbbb")})
     monkeypatch.setattr(flatpak, "updates", lambda system=False: {} if system else {"org.a.A": {"version": "2.1", "commit": "ccc"}})
     monkeypatch.setattr(flatpak, "metadata", lambda *a, **k: "[Context]\nshared=network;\nfilesystems=home;\n")
+    monkeypatch.setattr(flatpak, "remote_info", lambda *a, **k: {"commit": "c" * 64, "date": "2026-09-24 10:00:00 +0000"})
     monkeypatch.setattr(flatpak, "history", lambda since="": [flatpak.Change("Oct 3", "update", "org.a.A", tool="gnome-software")])
     monkeypatch.setattr(pkgbackend, "pending_updates", lambda names, manager=None: {})
     monkeypatch.setattr(autoupdate, "_out", lambda cmd: "")
@@ -1584,7 +1586,7 @@ def test_tracking(db, monkeypatch, fake_pkgs, remotes):
     a = db.one("SELECT * FROM installs WHERE url='https://github.com/a/a'")
     rec = json.loads(a["record"])
     assert a["version"] == "2.0" and rec["updatedBy"] == "GNOME Software"
-    assert rec["pending"] == {"version": "2.1", "commit": "ccc", "addedPerms": ["Home folder"]}
+    assert rec["pending"] == {"version": "2.1", "commit": "ccc", "date": "2026-09-24T10:00:00+00:00", "addedPerms": ["Home folder"]}
     assert not db.one("SELECT 1 FROM installs WHERE url='https://github.com/b/b'")
     acts = [r["action"] for r in db.all("SELECT action, actor FROM audit WHERE actor='system'")]
     assert acts == ["was updated outside AppKata", "was removed outside AppKata"]
@@ -1677,6 +1679,9 @@ def test_a_flatpak_changed_outside_appkata_is_recorded_as_what_checked_the_copy_
 # remote that only one installation has: Flathub as Linux Mint ships it, set up for all users alone.
 # The class is "a command told of the wrong installation", and its harness is the stub below, which
 # keeps the two apart as flatpak does and refuses a command that names the other one.
+BUILT_LONG_AGO = ("2026-09-24 10:00:00 +0000", "2026-09-24T10:00:00+00:00")      # a commit's date as flatpak prints it, and as AppKata keeps it
+
+
 class TwoInstallations:
     """A stand-in for `flatpak.run` that holds the user's and the system's remotes and apps apart."""
     META = "[Application]\nname={app}\n\n[Context]\nshared=network;\n{more}"
@@ -1691,8 +1696,8 @@ class TwoInstallations:
         self.broken: set = set()                         # (a command, the system's installation?) that fails before it reads anything
         self.calls: list = []
 
-    def offer(self, app, version, commit, more=""):
-        self.offers[app] = {"version": version, "commit": commit, "meta": self.META.format(app=app, more=more)}
+    def offer(self, app, version, commit, more="", date=BUILT_LONG_AGO[0]):
+        self.offers[app] = {"version": version, "commit": commit, "date": date, "meta": self.META.format(app=app, more=more)}
 
     def put(self, app, system, remote="flathub"):
         """Installed from the remote's newest build, outside AppKata."""
@@ -1742,7 +1747,8 @@ class TwoInstallations:
                 return answer(o["meta"])
             if "--log" in flags:
                 return answer(f"        Commit: {o['commit']}\n       Subject: Update to {o['version']}\n          Date: 2026-09-24 10:00:00 +0000\n")
-            return answer(f"        ID: {words[1]}\n   Version: {o['version']}\n    Commit: {o['commit']}\n  Download: 2.0 MB\n")
+            return answer(f"        ID: {words[1]}\n   Version: {o['version']}\n  Download: 2.0 MB\n\n    Commit: {o['commit']}\n"
+                          f"   Subject: Update to {o['version']}\n" + (f"      Date: {o['date']}\n" if o["date"] else ""))
         if verb == "install":
             o, no = offered(*words)
             if no:
@@ -1847,8 +1853,9 @@ def test_an_update_of_a_flatpak_installed_for_all_users_says_what_more_it_asks_f
     fp.offer("org.a.B", "2.1", "c" * 64, "filesystems=home;\n")
     sync.track_channel_installs(db)
     rec = json.loads(db.one("SELECT record FROM installs WHERE url=?", (KEEPASSXC,))["record"])
-    assert rec["pending"] == {"version": "2.1", "commit": "c" * 12, "addedPerms": ["Home folder"]}
-    assert fp.ran("remote-info") == [["remote-info", "--system", "--show-metadata", "flathub", "org.a.B"]]
+    assert rec["pending"] == {"version": "2.1", "commit": "c" * 12, "date": BUILT_LONG_AGO[1], "addedPerms": ["Home folder"]}
+    assert fp.ran("remote-info") == [["remote-info", "--system", "--show-metadata", "flathub", "org.a.B"],
+                                     ["remote-info", "--system", "flathub", "org.a.B"]]      # its date (R16.5.7), asked of the same installation
 
 
 # R16.4.3, R16.5.5, R16.5.6 (CR1.11-53): a Flatpak installed for all users can be adopted (R16.4.2),
@@ -2197,6 +2204,133 @@ def test_sync_removes_an_install_only_when_it_was_told_the_copy_is_gone(db, monk
     assert set(asked) <= {"C"}                           # the package manager's words are read, so they are asked for untranslated
     text = " ".join(reqdocs.item("R16.4.1").split())
     assert "`flatpak list`" in text and "A check that couldn't be made removes nothing" in text
+
+
+# R16.5.7 (CR1.7-31): minimum age (R9.5.2) holds a Flatpak's update, counted from the date of the
+# pending build's commit. How it slipped past: minimum age was applied where a release is chosen,
+# and a channel install never goes there; no test had a channel install and a minimum age together.
+# The class is "a safeguard one road has and another road to the same thing doesn't": the cases
+# hold every channel's pending update to what R16.5.7 says of minimum age, the package's "doesn't
+# apply" too.
+class Later(datetime):
+    """The clock of the Apps view, moved on."""
+    by = timedelta(0)
+
+    @classmethod
+    def now(cls, tz=None):
+        return datetime.now(tz) + cls.by
+
+
+def _printed(age: timedelta) -> str:
+    return (datetime.now(timezone.utc) - age).strftime("%Y-%m-%d %H:%M:%S +0000")           # as `flatpak remote-info` prints a commit's date
+
+
+def _apps_row(db, url=KEEPASSXC) -> tuple:
+    row = next(a for a in catalog.build(db, "linux") if a["url"] == url)
+    return row["state"], row["held"], row["updateTo"]
+
+
+def _a_flatpak_with_a_newer_build(db, monkeypatch, fp, min_age, date):
+    """A Flatpak AppKata installed and updates, at 2.0, whose remote has 2.1, made at `date`."""
+    monkeypatch.setattr(channels, "manager", lambda: "")
+    monkeypatch.setattr(catalog, "datetime", Later)
+    monkeypatch.setattr(Later, "by", timedelta(0))
+    fp.remotes[False].append("flathub")
+    fp.put("org.a.B", system=False)
+    fp.offer("org.a.B", "2.1", "c" * 64, date=date)
+    db.put("min_age_default", min_age)
+    db.x("INSERT INTO sources(url, settings) VALUES(?,?)", (KEEPASSXC, "{}"))
+    db.x("INSERT INTO installs(url, name, version, kind, record) VALUES(?,?,?,?,?)", (KEEPASSXC, "KeePassXC", "2.0", "flatpak", json.dumps(
+        {"channel": "flatpak", "flatpak": "org.a.B", "remote": "flathub", "installation": "user", "commit": "b" * 64, "perms": ["Network"],
+         "updates": "appkata"})))
+
+
+PENDING_BUILDS = {
+    # the minimum age, and how old the pending build is (None: flatpak gives no date) → the Apps row's state and note
+    "made just now": (7, timedelta(0), ("held", "Held · 7 days left", "")),
+    "five days and an hour old": (7, timedelta(days=5, hours=1), ("held", "Held · 2 days left", "")),
+    "an hour short of old enough": (7, timedelta(days=6, hours=23), ("held", "Held · 1 day left", "")),
+    "old enough by a minute": (7, timedelta(days=7, minutes=1), ("update", "", "2.1")),
+    "of no date flatpak gives": (7, None, ("held", "Held · 7 days left", "")),
+    "made just now, with no minimum age": (0, timedelta(0), ("update", "", "2.1")),
+    "of no date flatpak gives, with no minimum age": (0, None, ("update", "", "2.1")),
+}
+
+
+@pytest.mark.parametrize("case", list(PENDING_BUILDS))
+def test_a_flatpaks_update_is_held_until_its_build_is_the_minimum_age_old(db, monkeypatch, two_installations, case):
+    import reqdocs
+    min_age, age, shown = PENDING_BUILDS[case]
+    _a_flatpak_with_a_newer_build(db, monkeypatch, two_installations, min_age, _printed(age) if age is not None else "")
+    sync.track_channel_installs(db)
+    assert _apps_row(db) == shown
+    assert "minimum age (R9.5.2) uses the commit's date" in " ".join(reqdocs.item("R16.5.7").split())
+    assert '"Held · 3 days left" note instead of an Update button' in " ".join(reqdocs.item("R6.3").split())
+
+
+def test_a_held_flatpak_update_is_offered_once_old_enough_and_its_date_is_asked_for_once_a_build(db, monkeypatch, two_installations):
+    fp = two_installations
+    _a_flatpak_with_a_newer_build(db, monkeypatch, fp, 7, _printed(timedelta(hours=2)))
+    dates = lambda: [c for c in fp.ran("remote-info") if "--show-metadata" not in c]
+
+    def pending():
+        return json.loads(db.one("SELECT record FROM installs WHERE url=?", (KEEPASSXC,))["record"]).get("pending")
+    sync.track_channel_installs(db)
+    assert _apps_row(db) == ("held", "Held · 7 days left", "") and dates() == [["remote-info", "--user", "flathub", "org.a.B"]]
+    made = pending()["date"]
+    assert datetime.fromisoformat(made).utcoffset() == timedelta(0) and pending()["commit"] == "c" * 12
+    # the days go by with no Sync at all: the note counts down, and the update is offered when the build is old enough
+    monkeypatch.setattr(Later, "by", timedelta(days=3))
+    assert _apps_row(db) == ("held", "Held · 4 days left", "")
+    monkeypatch.setattr(Later, "by", timedelta(days=6, hours=23))
+    assert _apps_row(db) == ("update", "", "2.1")
+    # a Sync that finds the same build pending asks nothing more about it
+    sync.track_channel_installs(db)
+    assert pending()["date"] == made and len(dates()) == 1 and _apps_row(db) == ("update", "", "2.1")
+    # the next build is another commit: its date is asked for, and the hold starts over
+    fp.offer("org.a.B", "2.2", "d" * 64, date=_printed(timedelta(days=-6, hours=-22)))       # made an hour ago by the moved clock
+    sync.track_channel_installs(db)
+    assert len(dates()) == 2 and pending()["commit"] == "d" * 12 and pending()["date"] != made
+    assert _apps_row(db) == ("held", "Held · 7 days left", "")
+    # a date flatpak couldn't give is asked for again at the next Sync
+    fp.offer("org.a.B", "2.3", "e" * 64, date="")
+    sync.track_channel_installs(db)
+    assert pending()["date"] == "" and len(dates()) == 3 and _apps_row(db) == ("held", "Held · 7 days left", "")
+    fp.offer("org.a.B", "2.3", "e" * 64, date=_printed(timedelta(days=9)))
+    sync.track_channel_installs(db)
+    assert len(dates()) == 4 and _apps_row(db) == ("update", "", "2.3")
+
+
+def test_minimum_age_doesnt_hold_a_packages_update_nor_one_the_system_makes(db, monkeypatch, fake_pkgs, two_installations):
+    """R16.5.7: "For a package … minimum age doesn't apply", and R16.5.1: an app the system updates
+    is the system's to update, when it does."""
+    fp = two_installations
+    _a_flatpak_with_a_newer_build(db, monkeypatch, fp, 7, _printed(timedelta(0)))
+    rec = json.loads(db.one("SELECT record FROM installs WHERE url=?", (KEEPASSXC,))["record"])
+    rec.pop("updates")                                   # nobody chose who updates it: the system does, GNOME Software here
+    db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(rec), KEEPASSXC))
+    db.put("autoupdate", {"flatpak": ["GNOME Software"]})
+    monkeypatch.setattr(channels, "manager", lambda: "apt")
+    monkeypatch.setattr(pkgbackend, "pending_updates", lambda names, manager=None: {"gedit": "47.0-1"})
+    monkeypatch.setattr(autoupdate, "_out", lambda cmd: "")
+    fake_pkgs.installed["gedit"] = "46.2-1"
+    db.x("INSERT INTO sources(url, settings) VALUES(?,?)", (GEDIT, "{}"))
+    db.x("INSERT INTO installs(url, name, version, kind, record) VALUES(?,?,?,?,?)", (GEDIT, "gedit", "46.2", "apt", json.dumps(
+        {"channel": "package", "package": "gedit", "manager": "apt", "pkgVersion": "46.2-1", "updates": "appkata"})))
+    sync.track_channel_installs(db)
+    assert _apps_row(db, GEDIT) == ("update", "", "47.0")
+    assert _apps_row(db) == ("system", "", "")
+
+
+def test_flatpak_is_asked_in_its_own_untranslated_words(monkeypatch):
+    """What `parse_info` reads are flatpak's labels, which it translates: "Datum:" is no date."""
+    import subprocess
+    seen = []
+    monkeypatch.setattr(flatpak.applog, "run", lambda cmd, **kw: seen.append(kw["env"]["LC_ALL"]) or subprocess.CompletedProcess(cmd, 0, "", ""))
+    flatpak.remote_info("org.a.B")
+    assert seen == ["C.UTF-8"]
+    assert flatpak.build_date(flatpak.parse_info("    Commit: abc\n   Subject: Update (Date: none)\n      Date: 2026-09-24 10:00:00 +0000\n")) == BUILT_LONG_AGO[1]
+    assert [flatpak.build_date(i) for i in ({}, {"date": "?"}, {"date": "24 Sep 2026"})] == ["", "", ""]
 
 
 @pytest.mark.skipif(not os.path.exists(dbus.SYSTEM_BUS), reason="no system bus")

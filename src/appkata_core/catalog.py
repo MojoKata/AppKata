@@ -125,6 +125,21 @@ def eligible_release(releases: list[dict], settings: dict, include_pre: bool = F
     return newest, ""
 
 
+def channel_hold(rec: dict, min_age) -> str:
+    """Why a Flatpak channel's pending update isn't offered yet, or "": minimum age counts from the
+    date of the pending build's commit (R16.5.7, R9.5.2), with the note a held release gets
+    (R6.3). A build whose date isn't known is held the whole minimum age, as a release without a
+    date is. Not for a package: its distribution already decides when a version is ready."""
+    min_age = int(min_age or 0)
+    if min_age <= 0 or rec.get("channel") != "flatpak":
+        return ""
+    made = _parse_date((rec.get("pending") or {}).get("date", ""))
+    if made and made.tzinfo and made <= datetime.now(timezone.utc) - timedelta(days=min_age):
+        return ""
+    left = _days_left(made if made and made.tzinfo else None, min_age)
+    return f"Held · {left} day{'s' if left != 1 else ''} left"
+
+
 def channel_view(rec: dict, version: str, releases: list[dict], det, check: dict | None = None) -> dict:
     """What the Apps row and App Detail panel show about an app installed from a package channel
     (R16.5.1, R16.6, R16.7.2): its channel and publisher, who updates it, and its pending
@@ -244,7 +259,13 @@ def build(db: DB, os_name: str = OS, cpu: str | None = None,
             elif chv["updates"] == "system":
                 state = "system"         # tracked, updated by the system (R16.5.1)
             elif chv["updates"] != "held" and chv["pending"]:
-                state, update_to = "update", {"version": chv["pending"], "date": ""}
+                # minimum age holds a Flatpak's update too (R16.5.7): it was never applied to a
+                # channel, so the newest build was offered the day it appeared (CR1.7-31)
+                held = channel_hold(irec, pin_min["min_age"])
+                if held:
+                    state = "held"
+                else:
+                    state, update_to = "update", {"version": chv["pending"], "date": ""}
         elif inst and auto and not is_self and not sandboxed:
             state = "selfupdating"       # AppKata tracks it but doesn't update it (R4.10.1) -- unless it runs
                                          # sandboxed, where it can't update itself and AppKata does (R17.12)

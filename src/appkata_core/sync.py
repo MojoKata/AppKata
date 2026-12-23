@@ -568,9 +568,16 @@ def track_channel_installs(db: DB, http: Http | None = None) -> None:
             if up:
                 # asked of the copy's own installation: the user's doesn't have the remote of a copy
                 # installed for all users, so "Asks for more" could never show for one (CR1.6-11)
-                new_perms = flatpak.permissions(flatpak.metadata(rec["flatpak"], rec.get("remote") or flatpak.FLATHUB,
-                                                                 system=rec.get("installation") == "system"))
-                rec["pending"] = {"version": up.get("version", ""), "commit": up.get("commit", ""),
+                remote, system = rec.get("remote") or flatpak.FLATHUB, rec.get("installation") == "system"
+                new_perms = flatpak.permissions(flatpak.metadata(rec["flatpak"], remote, system=system))
+                # When the pending build was made: minimum age counts from it (R16.5.7), and
+                # `remote-ls --updates` doesn't say. No date was ever read, so a build published
+                # today was offered today whatever the setting (CR1.7-31). Asked once for each
+                # build; a date that couldn't be read is asked for again at the next sync.
+                was = rec.get("pending") or {}
+                date = was.get("date", "") if up.get("commit") and was.get("commit") == up["commit"] else ""
+                date = date or flatpak.build_date(flatpak.remote_info(rec["flatpak"], remote, system))
+                rec["pending"] = {"version": up.get("version", ""), "commit": up.get("commit", ""), "date": date,
                                   "addedPerms": flatpak.added_permissions(rec.get("perms") or [], new_perms) if new_perms else []}
             else:
                 rec.pop("pending", None)
