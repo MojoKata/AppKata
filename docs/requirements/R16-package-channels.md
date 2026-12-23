@@ -72,12 +72,21 @@ fetched may be a project's. Where a Flatpak's sources name no project and one of
 address, the link is **Unchecked** and the ID alone doesn't make it match.
 
 A source of the app's own project counts by what it names to build, because a forge serves under a
-project's address what was never the project's: a commit of one of its forks, or a pull request
-the project never took. A release's file counts, and so does a git source that names nothing (it
-builds the default branch). Any other name is settled by asking the project's forge what it is,
-never by how it looks: a git source's `branch`, `tag` or `commit`, and the name in the address of
-an archive or a file (`archive/<name>.tar.gz`, `raw/<name>/...`; what follows the name there is a
-file inside it, and is not read), with its percent escapes read as the forge reads them.
+project's address what was never the project's: a commit of one of its forks, a pull request the
+project never took, or a file anyone attached to its tracker. Only a forge's own ways of serving a
+project's code count: the repository itself (a git source), a release's file
+(`releases/download/...`, GitLab's `-/releases/<tag>/downloads/...`), and the archive or a file of
+a tag, a branch or a commit (`archive/...`, `tarball/...`, `zipball/...`, `raw/...`, `blob/...`,
+GitLab's `-/archive/...` and `-/raw/...`, and `tar.gz/...` and `zip/...` on GitHub's host for
+archives). Any other address under the project's doesn't count: a file attached to an issue or a
+comment (`attachments/...` on Forgejo and Gitea, `files/...` and `assets/...` on GitHub,
+`uploads/...` on GitLab), a patch of a pull request, a commit or a comparison, a wiki's page.
+
+A release's file counts as it is, and so does a git source that names nothing (it builds the
+default branch). Any other name is settled by asking the project's forge what it is, never by how
+it looks: a git source's `branch`, `tag` or `commit`, and the name in the address of an archive or
+a file (`archive/<name>.tar.gz`, `raw/<name>/...`; what follows the name there is a file inside
+it, and is not read), with its percent escapes read as the forge reads them.
 
 - **A tag or a branch** counts when the forge says the project has one of that name, written by
   its name or as `refs/heads/...` or `refs/tags/...`, so a tag `2024` is a tag.

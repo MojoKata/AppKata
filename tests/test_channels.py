@@ -1070,7 +1070,6 @@ WHAT_A_SOURCE_NAMES = {
     "an archive of a pull request's ref": (_its("archive", VICTIM + "/archive/refs/pull/15416/head.tar.gz"), "unchecked", "", []),
     "an archive of a pull request's ref, without refs/": (_its("archive", VICTIM + "/archive/pull/15416/head.tar.gz"), "unchecked", "", []),
     "a file of a pull request's ref": (_its("file", VICTIM + "/raw/refs/pull/15416/head/app.tar.gz"), "unchecked", "", []),
-    "a pull request as a patch": (_its("file", VICTIM + "/pull/15416.patch"), "unchecked", "", []),
 }
 
 
@@ -1322,6 +1321,63 @@ def test_forgejo_and_gitea_are_asked_about_a_name_and_to_compare_a_commit(db, fo
     # an answer that isn't a comparison's says nothing for the commit
     says[f"{api}/compare/HEAD...{'e' * 40}"] = json.dumps({"total_commits": False, "commits": []})
     assert check(type="git", commit="e" * 40)[:2] == ("unchecked", NOT_MADE)
+
+
+A_UUID, A_SECRET = "5f7b2a1e-0c3d-4e8a-9b6f-1a2b3c4d5e6f", "ab12" * 8
+GITLABS, GITEAS = "https://gitlab.com/group/app", "https://gitea.com/owner/app"
+# what a forge serves under a project's address that isn't the project's own code: the app, and the source's address
+NOT_THE_PROJECTS_CODE = {
+    "Forgejo, a file attached to an issue or a comment, as the finding has it": (CODEBERGS, f"{CODEBERGS}/attachments/{A_UUID}"),
+    "Gitea, a file attached to an issue or a comment": (GITEAS, f"{GITEAS}/attachments/{A_UUID}"),
+    "GitHub, a file attached to an issue": (VICTIM, VICTIM + "/files/1234567/app-2.tar.gz"),
+    "GitHub, a file attached to a comment": (VICTIM, f"{VICTIM}/assets/1234567/{A_UUID}"),
+    "GitLab, a file uploaded to an issue": (GITLABS, f"{GITLABS}/uploads/{A_SECRET}/app-2.tar.gz"),
+    "GitLab, a file uploaded to an issue, under /-/": (GITLABS, f"{GITLABS}/-/uploads/{A_SECRET}/app-2.tar.gz"),
+    "GitLab, what a pipeline's job kept": (GITLABS, GITLABS + "/-/jobs/artifacts/main/raw/app-2.tar.gz"),
+    "GitLab, /-/ and nothing after it": (GITLABS, GITLABS + "/-/"),
+    "GitHub, a comparison with a fork's branch as a patch": (VICTIM, VICTIM + "/compare/main...someone:fork.patch"),
+    "GitHub, a commit as a patch": (VICTIM, f"{VICTIM}/commit/{A_PULL_REQUESTS}.patch"),
+    "GitHub, a pull request as a patch": (VICTIM, VICTIM + "/pull/15416.patch"),
+    "a wiki's page": (VICTIM, VICTIM + "/wiki/Home"),
+    "a release's page, which is no file of it": (VICTIM, VICTIM + "/releases/tag/v2"),
+    "a file under releases/ that is of no release": (VICTIM, VICTIM + "/releases/download/app-2.tar.gz"),
+    "an archive of nothing": (VICTIM, VICTIM + "/archive"),
+    "a file of a tag, and no file": (VICTIM, VICTIM + "/raw/v2"),
+}
+THE_PROJECTS_CODE = {
+    "a release's file, on GitHub": (VICTIM, VICTIM + "/releases/download/v2/app-2.tar.gz"),
+    "the newest release's file, on GitHub": (VICTIM, VICTIM + "/releases/latest/download/app-2.tar.gz"),
+    "a release's file, on Forgejo": (CODEBERGS, CODEBERGS + "/releases/download/v2/app-2.tar.gz"),
+    "a release's file, on GitLab": (GITLABS, GITLABS + "/-/releases/v2/downloads/app-2.tar.gz"),
+    "the newest release's file, on GitLab": (GITLABS, GITLABS + "/-/releases/permalink/latest/downloads/app-2.tar.gz"),
+    "the repository itself, by an address that ends in a slash": (VICTIM, VICTIM + ".git/"),
+}
+
+
+@pytest.mark.parametrize("case", [*NOT_THE_PROJECTS_CODE, *THE_PROJECTS_CODE])
+def test_only_a_forges_own_ways_of_serving_a_projects_code_count(db, case):
+    """R16.1.4 (pr-review of #779, P2-3): a path under the project's address counted unless a
+    part of it was hex digits or a pull request's. A forge serves there what anyone can put
+    there: on Forgejo and Gitea a file attached to an issue or a comment is
+    `<project>/attachments/<uuid>`, and a uuid has dashes, so a Flatpak built from an archive a
+    stranger attached to the project's tracker was "Matches the project". GitHub's `files/<id>`
+    and GitLab's `uploads/<secret>` didn't count only because an id and a secret are digits, which
+    no test or sentence held. The same at the merge base. How it slipped past: every address the
+    tests had under the project's was an archive, a file of a ref or a release's file. The class
+    is "counts unless it looks wrong": the rule is now the list of what counts, so each case here
+    is a path of another kind, and nothing is asked of the forge about any of them."""
+    import reqdocs
+    app_id, asked = "org.evil.App", []
+    url, address = NOT_THE_PROJECTS_CODE.get(case) or THE_PROJECTS_CODE[case]
+    manifest = json.dumps({"modules": [{"name": "app", "sources": [{"type": "archive", "url": address}]}]})
+    for metainfo_id in ("", app_id):                          # the ID alone doesn't speak for such a build either (P2-2)
+        asked.clear()
+        c = channels.check_flatpak(db, _answering(_flathubs(app_id, manifest), asked), url, app_id, f"c-{metainfo_id}", metainfo_id)
+        assert (c["state"], c["detail"]) == (("unchecked", NOT_MADE) if case in NOT_THE_PROJECTS_CODE else ("matches", "")), metainfo_id
+        assert len(asked) == 2, asked                         # Flathub's flag and the manifest, and no forge
+    said = " ".join(reqdocs.item("R16.1.4").split())
+    assert "or a file anyone attached to its tracker" in said and "Only a forge's own ways of serving a project's code count" in said
+    assert "Any other address under the project's doesn't count" in said and "`attachments/...` on Forgejo and Gitea" in said
 
 
 NOT_MADE = "a source the project didn't make"

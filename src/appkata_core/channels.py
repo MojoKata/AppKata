@@ -296,10 +296,7 @@ def _judge(url: str, addresses: list[str], counts=None) -> tuple[int | None, lis
     return hit, others, doubt
 
 
-_HEX = re.compile(r"[0-9a-f]+", re.I)
 _WHOLE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}", re.I)       # a commit given whole: SHA-1's digits, or SHA-256's
-_PACKED = re.compile(r"\.(?:tar(?:\.\w+)?|tgz|tbz2?|txz|zip|patch|diff)$", re.I)
-_A_COMMITS_FILE = re.compile(r"([0-9a-f]{7,64})\.[\w.+-]+", re.I)      # `<commit>.<any extension>`: seven digits are a commit to a forge
 _ARCHIVED = re.compile(r"\.(?:tar(?:\.\w+)?|tgz|tbz2?|tb2|txz|zip|bundle|gz|bz2)$", re.I)      # the endings a forge gives the archive of a name
 _NAMED_WHOLE = ("tarball", "zipball", "tar.gz", "zip", "legacy.tar.gz", "legacy.zip")      # GitHub's, and its host for archives': `<form>/<name>`
 _ASKS = 10          # the most requests to the app's forge about one build's sources (R16.1.5)
@@ -363,13 +360,23 @@ def _in_a_path(tail: list[str], kind: str) -> list[Reading | None]:
     return [_asked_as(f"refs/{under}/" + "/".join(parts[:n])) for n in range(1, len(parts))]
 
 
+def _a_releases_file(tail: list[str]) -> bool:
+    """Whether a path after `releases/` is a file of one of the project's releases, which only
+    the project can put there: `download/<tag>/<file>` (GitHub, Forgejo, Gitea),
+    `latest/download/<file>` (GitHub), `<tag>/downloads/<file>` and
+    `permalink/latest/downloads/<file>` (GitLab)."""
+    return len(tail) >= 3 and (tail[0] == "download" or tail[:2] == ["latest", "download"] or tail[1] == "downloads"
+                               or (tail[:3] == ["permalink", "latest", "downloads"] and len(tail) >= 4))
+
+
 def _names(src: dict, rest: list[str], kind: str = "") -> list[list[Reading]] | None:
     """What a source of the app's own project names to build (R16.1.4), as what its forge is to be
     asked: one entry for each name the source gives, the entry that name's readings, and the name
     is the project's when the forge says one of them is. [] for a source that names nothing (the
     default branch, a release's file); None for one with a name that has no reading (another's
-    ref, a commit given by its first digits). `rest` is the address's path after the project's,
-    `kind` the forge's type.
+    ref, a commit given by its first digits), and for an address that is none of a forge's ways
+    of serving a project's own code. `rest` is the address's path after the project's, `kind` the
+    forge's type.
 
     A name is never judged by how it looks (the owner's decision 12 on pr-review of #779). It
     was: a name with no `/` that wasn't all hex digits was "the project's own tag or branch",
@@ -389,6 +396,14 @@ def _names(src: dict, rest: list[str], kind: str = "") -> list[list[Reading]] | 
     that name's tree, and is not read. Both are asked of every source, whatever type it says it
     is: neither may be got round by the other.
 
+    Those, the repository itself and a release's file are the addresses that count. Any other
+    path under the project's doesn't (pr-review of #779, P2-3): it counted unless a part of it
+    was hex digits or a pull request's, and a forge serves under a project's address what anyone
+    can put there. On Forgejo and Gitea a file attached to an issue or a comment is
+    `<project>/attachments/<uuid>`, so a Flatpak built from an archive a stranger attached to the
+    project's tracker was "Matches the project"; GitHub's `files/<id>/...` and GitLab's
+    `uploads/<secret>/...` didn't count only because their ids are digits.
+
     The path is read as the forge reads it, its percent escapes decoded: `%5E0` is `^0`, and
     `%38%36...` the digits of a commit (P2-1). A part that isn't UTF-8 once decoded names nothing
     this reader can ask about."""
@@ -403,25 +418,19 @@ def _names(src: dict, rest: list[str], kind: str = "") -> list[list[Reading]] | 
         readings.append([_asked_as(name, "heads" if src.get("branch") else "tags")])
     elif commit:
         readings.append([_asked_as(commit) if _WHOLE.fullmatch(commit) else None])
-    gitlab = kind == "gitlab" or rest[:1] == ["-"]                # GitLab's `/-/archive/...`
-    rest = rest[1:] if rest[:1] == ["-"] else rest
+    dashed = rest[:1] == ["-"]                                    # GitLab's `/-/archive/...`
+    gitlab, rest = kind == "gitlab" or dashed, rest[1:] if dashed else rest
     form, tail = (rest[0], rest[1:]) if rest else ("", [])
-    if form == "archive" and tail:
+    if (not rest and not dashed) or (form == "releases" and _a_releases_file(tail)):
+        pass                                                      # the repository itself, or a release's file: nothing more is named
+    elif form == "archive" and tail:
         readings.append([_asked_as("/".join(tail[:-1]) if gitlab and len(tail) > 1 else _ARCHIVED.sub("", "/".join(tail)))])
     elif form in _NAMED_WHOLE and tail:
         readings.append([_asked_as("/".join(tail))])
     elif form in ("raw", "blob") and tail:
         readings.append(_in_a_path(tail, kind))
-    elif form and form != "releases":
-        # Any other path is read as it was: a part that is all hex digits once an archive's or a
-        # patch's ending is off, or that starts with seven or more before a dot, is a commit, and
-        # a pull request's path is another's.
-        stems = [m.group(1) if (m := _A_COMMITS_FILE.fullmatch(part)) else _PACKED.sub("", part) for part in rest]
-        if any(stem.lower() in ("pull", "pulls", "merge_requests", "merge-requests") for stem in stems):
-            return None
-        digits = next((stem for stem in stems if _HEX.fullmatch(stem)), "")
-        if digits:
-            readings.append([_asked_as(digits) if _WHOLE.fullmatch(digits) else None])
+    else:
+        return None
     names = [[reading for reading in of_one if reading] for of_one in readings]
     return names if all(names) else None
 
