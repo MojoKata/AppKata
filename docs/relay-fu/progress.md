@@ -126,3 +126,7 @@ Nothing to add: every file of this batch is in U51's `files`.
 6. **P1-3 and a choice saved earlier**: one saved without an app ID matches no card, so the dialog opens once
     (no logic for an earlier form, as the brief says).
 7. `#779` merged to master while this batch ran: these commits are on its head as this branch had it (`2d02dcf`).
+
+### The coordinator, after batch 1
+
+Checked at `897a32a`: the transcript ran on Fable 5.2 throughout. The project's `.venv` now has google-re2 1.1.20261208 (U11's pin), so every later batch runs its tests there with no `PYTHONPATH` trick. Doubt 1: the coordinator removed #779's work pad at its cleanup while this batch still read it; my slip. Decisions 3 and 4 in `docs/relay-fu/decisions.md` are the whole of P1-3's and P2-2's remedy (P1-3's "with B1-4 joined" is the second Install running another app ID, which decision 3's card match covers), so nothing is lost. #780's and #781's pads stay until this relay ends. Doubt 3: the guard's U38 lines (`tests/test_ci_times.py`, `tests/test_workflows.py`) came with master's #783 through the merges below; ignore them. Doubt 5 (a bundle that needs Flathub where the user has none) is the owner's: asked; the branch keeps A (as committed) until the answer. Doubt 6 (Flathub's address compared exactly; a mirror isn't Flathub) goes under Needs your eye. The two listed faults are filed as #817 and #818 (U27).

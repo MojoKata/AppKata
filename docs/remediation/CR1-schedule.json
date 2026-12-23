@@ -1350,7 +1350,9 @@
     765,
     795,
     796,
-    803
+    803,
+    817,
+    818
    ],
    "files": [
     "docs/requirements/R16-package-channels.md",
@@ -1369,8 +1371,12 @@
     "tests/test_trust.py",
     "src/appkata/backend.py",
     "tests/test_backend.py",
-    "docs/requirements/R4-installing-updating-and-uninstalling.md"
-   ]
+    "docs/requirements/R4-installing-updating-and-uninstalling.md",
+    "src/appkata_core/foreign.py",
+    "tests/test_install_review.py",
+    "scripts/channels_e2e.py"
+   ],
+   "oversize": "22 findings: 19 from the review and the stack's runs, and #817, #818 filed by #815's relay, in the same package-channel files."
   },
   {
    "id": "U28",
@@ -12920,6 +12926,31 @@
    "size": "large",
    "proof": "the corpus test reports the accuracy; the refresh script's dry run.",
    "note": "Filed from the owner's walk thru of 2026-12-23 (item 9): the gate for any later file-name rule."
+  },
+  {
+   "finding": 817,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/catalog.py",
+    "src/appkata_core/foreign.py",
+    "src/appkata_core/sync.py",
+    "tests/test_channels.py"
+   ],
+   "size": "small",
+   "proof": "its issue's test; the channels containers in CI where named.",
+   "note": "Filed by the follow-ups' relay batch 1 (#815)."
+  },
+  {
+   "finding": 818,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "tests/test_install_review.py",
+    "scripts/channels_e2e.py"
+   ],
+   "size": "small",
+   "proof": "its issue's test; the channels containers in CI where named.",
+   "note": "Filed by the follow-ups' relay batch 1 (#815); its proof needs the channels containers (CI)."
   }
  ],
  "shared_files": [
