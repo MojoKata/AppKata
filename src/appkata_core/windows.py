@@ -1166,15 +1166,28 @@ def drive_problem(path: str) -> str:
 # which every account can make folders: #793's harm one level down, for a program that reads
 # the folders in its own. above_refusal passes such a folder above: it is Administrators', and
 # nobody else can put another in its place. So the nearest folder above that is there has to
-# give the user "create folders" (make_refusal, asked before the prompt): where it does, the
+# let the user make a folder in it (make_refusal, asked before the prompt): where it does, the
 # user could have made a folder there with no prompt, and the script's opens nothing that was
 # closed. No folder is named in the rule. Windows' own folders and an installer's are refused
 # by what they grant, and the root of the system drive as Windows sets it up passes. The script
-# asks the same before the first folder it makes, of the folder it holds open then, whose
-# permissions it reads from that open folder (`Given`): one that became another's while the
-# prompt waited is refused there. It is told whose "create folders" to look for, the SIDs
-# AppKata's own session has (`$who`, from Windows and never from a setting), compares them with
-# the SIDs the folder's grants name, and sets nothing by them.
+# asks before the first folder it makes, of the folder it holds open then, whose permissions it
+# reads from that open folder (`Given`): one that became another's while the prompt waited is
+# refused there. It is told whose "create folders" to look for, the SIDs AppKata's own session
+# has (`$who`, and in `$only` those of the groups that only take rights away from the user;
+# from Windows and never from a setting), compares them with the SIDs the folder's entries
+# name, and sets nothing by them.
+#
+# Before the prompt the question is Windows' own to answer (lets_make_folders; read 3 of #815,
+# R3-4 and R3-5). It was AppKata's reading of the permissions alone, in which a denial of
+# "create folders" refused whoever it named, since the groups .NET tells of leave out those
+# that only take rights away: a folder that gives the user the right and denies it to Guests, or
+# to one other account, was refused, though the user could make a folder there. And a reading
+# of the plain entries sees neither a folder's label nor an entry with a condition, so a folder
+# Windows lets the user write nothing in passed. The script can't ask Windows so: it has
+# administrator rights. It reads the entries in their order, as Windows does, the first that
+# settles the right deciding, and counts a denial only where it names the user's (makes_folders
+# is the same rule, which AppKata asks too before the prompt, so the prompt is never followed
+# by the script's own refusal of a folder that didn't change).
 EVERYONE_SDDL = "O:BAG:BAD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICIIO;FA;;;CO)(A;OICI;0x1200a9;;;BU)(A;;0x4;;;BU)"     # R15.4.3's item 1
 ABOVE_SDDL = "O:BAG:BAD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;BU)"
 _EVERYONE_FOLDER = r"""$ErrorActionPreference = 'Stop'
@@ -1182,6 +1195,7 @@ function V([string]$b) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64St
 @FIXED@
 $folder = V '@FOLDER@'
 $who = V '@WHO@'
+$only = V '@ONLY@'
 $code = 1
 try {
     if (-not (Fixed $folder)) { throw 'no fixed drive' }
@@ -1247,21 +1261,23 @@ try {
     }
     function Given($h) {
         # Whether the folder that is held open gives the user "create folders" in it (4), by its permissions as they are now,
-        # read from the open folder and never by a path. A grant counts when it is for the folder itself (8 marks one that is
-        # only for what is made in it) and names one of the user's SIDs; a denial of it counts whoever it names.
+        # read from the open folder and never by a path, in their order: the first entry that settles it does, as Windows reads
+        # them. An entry counts when it is for the folder itself (8 marks one that is only for what is made in it): a grant
+        # that names one of the user's SIDs gives it, and a denial takes it away that names one of those or a group that only
+        # takes rights away from the user ($only).
         $size = 0x11000                                                         # more than permissions can take
         $sd = $mem::AllocHGlobal($size)
         if ($k::NtQuerySecurityObject($h, 4, $sd, $size, $mem::AllocHGlobal(4)) -ne 0) { throw 'not read' }
         $bytes = [byte[]]::new($size)
         $mem::Copy($sd, $bytes, 0, $size)
         $sids = $who.Split(',')
-        $given = $false
+        $takes = $sids + $only.Split(',')
         foreach ($a in [Security.AccessControl.RawSecurityDescriptor]::new($bytes, 0).DiscretionaryAcl) {
             if (($a -isnot [Security.AccessControl.CommonAce]) -or $a.IsCallback -or (([int]$a.AceFlags -band 8) -ne 0)) { continue }
-            if (([int]$a.AceQualifier -eq 1) -and (($a.AccessMask -band 0x50000004) -ne 0)) { return $false }
-            if (([int]$a.AceQualifier -eq 0) -and (($a.AccessMask -band 4) -ne 0) -and ($sids -contains $a.SecurityIdentifier.Value)) { $given = $true }
+            if (([int]$a.AceQualifier -eq 1) -and (($a.AccessMask -band 0x50000004) -ne 0) -and ($takes -contains $a.SecurityIdentifier.Value)) { return $false }
+            if (([int]$a.AceQualifier -eq 0) -and (($a.AccessMask -band 4) -ne 0) -and ($sids -contains $a.SecurityIdentifier.Value)) { return $true }
         }
-        $given
+        $false
     }
     $in = Opened ([IntPtr]::Zero) ('\??\' + $folder.Substring(0, 3)) 7 $null
     if (-not $in) { throw 'no drive' }
@@ -1287,23 +1303,27 @@ class Declined(Exception):
     """The user declined Windows' prompt for administrator rights (R15.2): the action is cancelled."""
 
 
-def everyone_folder_script(path: str, who: list[str]) -> str:
+def everyone_folder_script(path: str, who: list[str], deny_only: list[str] | tuple[str, ...] = ()) -> str:
     """The script that runs with administrator rights for the Programs folder for everyone's apps
     (R15.4.3): it makes `path`, Administrators', with item 1's permissions, and the folders above
     it that aren't there. It changes no folder that is there, `path` least of all: with anything
     at that name it makes nothing. And it makes nothing where the folder it would make the first
-    one in doesn't give "create folders" to `who`, the user's SIDs (user_sids). Exits with 0
-    when the folder was made."""
-    values = {"FOLDER": _b64(os.path.abspath(path)), "WHO": _b64(",".join(who)), "SDDL": EVERYONE_SDDL, "ABOVE": ABOVE_SDDL, "FIXED": _FIXED}
+    one in doesn't give "create folders" to `who`, the user's SIDs (user_sids), or denies it to
+    one of them or of `deny_only`, the groups that only take rights away from the user
+    (deny_only_sids), before it gives it (makes_folders is its rule). Exits with 0 when the
+    folder was made."""
+    values = {"FOLDER": _b64(os.path.abspath(path)), "WHO": _b64(",".join(who)), "ONLY": _b64(",".join(deny_only)), "SDDL": EVERYONE_SDDL,
+              "ABOVE": ABOVE_SDDL, "FIXED": _FIXED}
     return re.sub(r"@([A-Z_]+)@", lambda m: values[m.group(1)], _EVERYONE_FOLDER)
 
 
-def make_everyone_folder(path: str, who: list[str]) -> None:
+def make_everyone_folder(path: str, who: list[str], deny_only: list[str] | tuple[str, ...] = ()) -> None:
     """Have Windows (UAC) make the Programs folder for everyone's apps, which isn't there, for
-    the user whose SIDs `who` are. Declined when the prompt is; an OSError when the script
-    couldn't, as when something is at `path` by the time it runs, or the folder it is to be made
-    in no longer gives the user "create folders"."""
-    code = run_script_elevated(everyone_folder_script(path, who))
+    the user whose SIDs `who` are, with `deny_only` those of the groups that only take rights
+    away from the user. Declined when the prompt is; an OSError when the script couldn't, as when
+    something is at `path` by the time it runs, or the folder it is to be made in no longer gives
+    the user "create folders"."""
+    code = run_script_elevated(everyone_folder_script(path, who, deny_only))
     if code == 1223:
         raise Declined()
     if code:
@@ -1404,47 +1424,161 @@ def user_sids(acl: dict, me: str) -> list[str]:
     return sorted({me, *(acl.get("groups") or [])} - {""})
 
 
-def makes_folders(acl: dict, who) -> bool:
+def makes_folders(acl: dict, who, deny_only=()) -> bool:
     """Whether a folder's permissions give "create folders" in it to the user whose SIDs `who`
-    are (R15.4.3; user_sids). `acl` is what read_acl() returns. A grant gives it when it names
-    one of those SIDs and is for the folder itself: one only for what is made in it later
-    (inherit-only) says nothing of the folder. A denial of it takes it away whoever it names:
-    the groups that only take rights away from the user aren't among `who`, so none is read as
-    somebody else's. The script with administrator rights asks the same of the folder it holds
-    open (`Given` in everyone_folder_script), by the same rule."""
-    who, given = set(who), False
+    are (R15.4.3; user_sids), with `deny_only` those of the groups that only take rights away
+    from the user (deny_only_sids). `acl` is what read_acl() returns. Its entries are read in
+    their order, as Windows reads them, and the first that settles the right does. A grant gives
+    it when it names one of `who` and is for the folder itself: one only for what is made in it
+    later (inherit-only) says nothing of the folder. A denial of it takes it away when it names
+    one of `who` or of `deny_only`: one that names another account says nothing of the user. It
+    refused whoever it named, and wherever it stood, so a folder open to the user and closed to
+    Guests was refused (read 3 of #815, R3-4).
+
+    This is the rule of the script with administrator rights, which asks it of the folder it
+    holds open (`Given` in everyone_folder_script). Whether the user could make a folder is
+    Windows' to say (lets_make_folders), and AppKata asks both before the prompt."""
+    who = set(who)
+    takes = who | set(deny_only)
     for r in acl.get("rules", []):
         if r.get("prop", 0) & 2:
             continue
-        rights = int(r.get("rights") or 0)
-        if r.get("type") == "Deny" and rights & _DENIES_FOLDERS:
+        rights, sid = int(r.get("rights") or 0), r.get("sid")
+        if r.get("type") == "Deny" and rights & _DENIES_FOLDERS and sid in takes:
             return False
-        if r.get("type") == "Allow" and rights & APPEND_DATA and r.get("sid") in who:
-            given = True
-    return given
+        if r.get("type") == "Allow" and rights & APPEND_DATA and sid in who:
+            return True
+    return False
 
 
-def make_refusal(path: str) -> tuple[str, list[str]]:
+def lets_make_folders(folder: str) -> bool:
+    """Whether Windows lets this session make a folder in `folder`, which is there (R15.4.3;
+    read 3 of #815, R3-4 and R3-5): asked of Windows itself, by opening the folder for the right
+    to add a folder to it ("create folders", FILE_ADD_SUBDIRECTORY) and for nothing else. So
+    every rule Windows applies is counted, by Windows: a denial to the user or to a group that
+    only takes rights away from the user and none to another account, the order of the entries,
+    a label the session is below, an entry with a condition. Nothing is made or changed: the
+    folder is opened and closed.
+
+    It is opened by NtOpenFile, as a folder and as what it is (a link is never followed), shared
+    with every other use of it. CreateFileW would ask for more than the one right (to wait on
+    the folder and to read its attributes), and opens a folder only "for backup", which lets a
+    session that holds the backup and restore privileges in at any folder. False where Windows
+    says access is denied; an OSError for any other answer, with Windows' words for it."""
+    import ctypes
+
+    class UnicodeString(ctypes.Structure):
+        _fields_ = [("Length", ctypes.c_ushort), ("MaximumLength", ctypes.c_ushort), ("Buffer", ctypes.c_wchar_p)]
+
+    class ObjectAttributes(ctypes.Structure):
+        _fields_ = [("Length", ctypes.c_ulong), ("RootDirectory", ctypes.c_void_p), ("ObjectName", ctypes.POINTER(UnicodeString)),
+                    ("Attributes", ctypes.c_ulong), ("SecurityDescriptor", ctypes.c_void_p), ("SecurityQualityOfService", ctypes.c_void_p)]
+
+    class IoStatusBlock(ctypes.Structure):
+        _fields_ = [("Status", ctypes.c_void_p), ("Information", ctypes.c_void_p)]
+
+    ntdll = ctypes.WinDLL("ntdll")
+    ntdll.NtOpenFile.restype = ctypes.c_long
+    ntdll.NtOpenFile.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_ulong, ctypes.POINTER(ObjectAttributes),
+                                 ctypes.POINTER(IoStatusBlock), ctypes.c_ulong, ctypes.c_ulong]
+    ntdll.NtClose.argtypes = [ctypes.c_void_p]
+    ntdll.RtlNtStatusToDosError.restype = ctypes.c_ulong
+    ntdll.RtlNtStatusToDosError.argtypes = [ctypes.c_long]
+    name = "\\??\\" + os.path.abspath(folder)                  # the folder by its NT name, as the script names the drive's root
+    size = len(name.encode("utf-16-le"))
+    text = UnicodeString(size, size + 2, name)
+    attributes = ObjectAttributes(ctypes.sizeof(ObjectAttributes), None, ctypes.pointer(text), 0x40, None, None)       # OBJ_CASE_INSENSITIVE
+    handle, io = ctypes.c_void_p(), IoStatusBlock()
+    # share: read, write and delete (7); a directory (1), as what it is (FILE_OPEN_REPARSE_POINT, 0x200000)
+    status = ntdll.NtOpenFile(ctypes.byref(handle), APPEND_DATA, ctypes.byref(attributes), ctypes.byref(io), 7, 0x200001)
+    if status == 0:
+        ntdll.NtClose(handle)
+        return True
+    if (status & 0xFFFFFFFF) == 0xC0000022:                     # STATUS_ACCESS_DENIED
+        return False
+    raise ctypes.WinError(ntdll.RtlNtStatusToDosError(status))
+
+
+SE_GROUP_USE_FOR_DENY_ONLY = 0x10           # a group of a token's that only takes rights away: a denial that names it counts, a grant doesn't
+
+
+def deny_only_sids() -> list[str]:
+    """The SIDs of the groups that only take rights away from this session, read from its own
+    token (TokenGroups). Administrators is such a group for an administrator who has answered no
+    UAC prompt. read_acl()'s `groups` are .NET's, which leaves these out; the script with
+    administrator rights is told them too, so a denial that names one counts there as it does
+    for Windows (everyone_folder_script)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class SidAndAttributes(ctypes.Structure):
+        _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wintypes.DWORD)]
+
+    class TokenGroups(ctypes.Structure):
+        _fields_ = [("GroupCount", wintypes.DWORD), ("Groups", SidAndAttributes * 1)]
+
+    advapi32, kernel32 = ctypes.WinDLL("advapi32", use_last_error=True), ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    token = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):      # TOKEN_QUERY
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        size = wintypes.DWORD(0)
+        advapi32.GetTokenInformation(token, 2, None, 0, ctypes.byref(size))                         # TokenGroups: how much it takes
+        held = ctypes.create_string_buffer(max(size.value, ctypes.sizeof(TokenGroups)))
+        if not advapi32.GetTokenInformation(token, 2, held, len(held), ctypes.byref(size)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        count = TokenGroups.from_buffer(held).GroupCount
+        out = []
+        for group in (SidAndAttributes * count).from_buffer(held, TokenGroups.Groups.offset):
+            if not group.Attributes & SE_GROUP_USE_FOR_DENY_ONLY:
+                continue
+            text = ctypes.c_void_p()
+            if not advapi32.ConvertSidToStringSidW(group.Sid, ctypes.byref(text)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            out.append(ctypes.wstring_at(text.value))
+            kernel32.LocalFree(text)
+        return sorted(set(out))
+    finally:
+        kernel32.CloseHandle(token)
+
+
+def make_refusal(path: str) -> tuple[str, list[str], list[str]]:
     """Why the Programs folder for everyone's apps, which isn't there, isn't made at `path`, or
-    "", and the user's SIDs, which the script that makes it is told (R15.4.3; #815's review,
-    P1-1). The script makes a folder in which every account can make folders, wherever the
-    setting names one. So the nearest folder above that is there, which the first folder the
-    script makes goes into, has to give the user "create folders": then the user could have made
-    a folder there with no prompt, and nothing that was closed to other accounts is opened by
-    the user's own UAC prompt. No folder is named here: `C:\\Program Files`, `C:\\Windows` and
-    a folder an installer made are refused by what they grant. Asked only of a folder that is to
-    be made: one that is there, and as the script makes it, was made already."""
+    "", and what the script that makes it is told of the user: the user's SIDs, and those of
+    the groups that only take rights away from the user (R15.4.3; #815's review, P1-1). The
+    script makes a folder in which every account can make folders, wherever the setting names
+    one. So the nearest folder above that is there, which the first folder the script makes goes
+    into, has to let the user make a folder in it: then the user could have made a folder there
+    with no prompt, and nothing that was closed to other accounts is opened by the user's own
+    UAC prompt. No folder is named here: `C:\\Program Files`, `C:\\Windows` and a folder an
+    installer made are refused by what they grant. Asked only of a folder that is to be made:
+    one that is there, and as the script makes it, was made already.
+
+    Windows is asked first, and says whether the user could (lets_make_folders; read 3 of #815,
+    R3-4 and R3-5). Then the folder's permissions are read as the script will read them
+    (makes_folders): where that reading refuses a folder Windows allows, the script would refuse
+    it after the prompt, so it is refused here, before one, in the same words."""
     for above in folders_above(path):
         if os.path.isdir(above):
             break
     else:
-        return "no folder above it is there", []
+        return "no folder above it is there", [], []
+    refused = f"the folder {above} above it {NOT_YOURS_TO_MAKE_IN}"
     try:
+        if not lets_make_folders(above):
+            return refused, [], []
         acl, me = read_acl(above)
+        deny_only = deny_only_sids()
     except OSError as e:
-        return f"the folder {above} above it can't be checked ({e.strerror or e})", []
+        return f"the folder {above} above it can't be checked ({e.strerror or e})", [], []
     who = user_sids(acl, me)
-    return ("" if makes_folders(acl, who) else f"the folder {above} above it {NOT_YOURS_TO_MAKE_IN}"), who
+    return ("" if makes_folders(acl, who, deny_only) else refused), who, deny_only
 
 
 # What the refusal of an app's folder that was there before the app's first install says (R15.4.3).
@@ -1505,7 +1639,8 @@ def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
     The Programs folder is Administrators' (acl_problem): one that isn't there is made, by the
     script that runs with administrator rights (make_everyone_folder), never from here, and only
     where the user could make a folder too (:func:`make_refusal`): inside a folder that doesn't
-    give the user "create folders" it is refused, with no prompt (#815's review, P1-1). Declined
+    let the user make a folder, by Windows' own answer, it is refused, with no prompt (#815's
+    review, P1-1; read 3 of #815, R3-4 and R3-5). Declined
     when the user declines that script's prompt. One that is there is used as it is or refused,
     and never changed, by AppKata or by that script, which isn't asked: the user's own, another
     account's, or Administrators' with permissions that were loosened, each is refused with what
@@ -1536,10 +1671,10 @@ def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
             # followed by "couldn't make <folder>" (CR1, #821).
             if os.path.lexists(path):
                 raise refuse(f"{NOT_A_FOLDER}; {NEVER_CHANGED}")
-            why, who = make_refusal(path)
+            why, who, deny_only = make_refusal(path)
             if why:
                 raise refuse(why)
-            make_everyone_folder(path, who)
+            make_everyone_folder(path, who, deny_only)
             if why := link_problem(path):   # once it is there: where its path ends
                 raise refuse(why)
         acl, me = read_acl(path)
