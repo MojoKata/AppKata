@@ -338,3 +338,9 @@ routes can be an `OSError` and whose failing answers keep their headers (`fake_h
     `contrib` or `non-free` gets a 404, is Unchecked, and is now asked about once a version.
 8. Each new test's cases that only R16's text fails are counted apart in the table; the rest
     fail on the code.
+
+### The coordinator, after batch 3
+
+Checked at `bee32cb`: the transcript ran on Fable 5.2 throughout; the guard names only `docs/relay/`; `tests/test_channels.py`, `tests/test_channel_ui.py`, `tests/test_docs_facts.py`, `tests/test_requirements_trace.py` and the four document checks pass (364). Pushed; CI runs tier 1.
+The manifest reader against eight real Flathub manifests (batch 3's command, run by the coordinator): seven are read (gedit, LocalSend, Kate, Flatseal, GIMP, Inkscape, mpv; mpv's has no source of its own at the top). **org.keepassxc.KeePassXC's is refused** (`_read_manifest` gives None, so the link is Unchecked): its `finish-args` list has comment lines indented deeper than the list's items (`    # X11 + XShm access` above `  - --share=ipc`). That is ordinary YAML, and batch 4 takes it as #418's follow-up: comments anywhere are skipped, with a test from that manifest's shape, and the eight-manifest command run again (it needs `raw.githubusercontent.com`; it's light, run it).
+The new fault is filed as #790 and joins batch 4. Doubts 1–6 stand as written; the reader that is no YAML parser, #411's reading of "first", the Community chip on a 404, the changes in the same lines, and R16.1.5's sentences go under Needs your eye.
