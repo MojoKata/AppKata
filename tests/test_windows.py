@@ -3222,6 +3222,49 @@ def test_r4_says_when_a_portable_app_takes_administrator_rights_as_r15_does_and_
     assert os.listdir(tmp_path / "Programs") == [] and os.listdir(w.start_menu("everyone")) == []
 
 
+# ---------------------------------------------------------------- a file where the Everyone folder goes (R15.4.3; CR1, #821)
+# How it slipped past: #793's tests put each kind of folder at the name the setting gives, and
+# "isn't there" was asked as "is no folder", so a file at the name went the road of a folder to
+# make: Windows' prompt for administrator rights, and then the script's failure, which is the
+# only way it could end since #793 (the script makes nothing at a name that is taken). The class:
+# asking Windows to elevate a step whose outcome is already known. Here the same question as the
+# stand-in's and the script's own is asked first: is anything at the name.
+def test_a_file_where_the_everyone_folder_goes_is_refused_with_no_prompt(folders, env, server, tmp_path):
+    from appkata_core import install
+    said = _r15_4_3()
+    assert "So is a file at that name, where the script could only fail after its prompt." in said
+    root, base = server
+    programs = tmp_path / "Programs"
+    programs.write_bytes(b"not a folder")
+    refusal = f"{programs} isn't safe for apps for everyone: what is at its path is a file and no folder; {NEVER_CHANGED}"
+    assert w.NOT_A_FOLDER == "what is at its path is a file and no folder"
+
+    def nothing_done():
+        return (folders["asked"], folders["elevated"], folders["started"], folders["acl"], programs.read_bytes()) == ([], [], [], {}, b"not a folder")
+    with pytest.raises(PermissionError) as refused:
+        w.secure_folder(str(programs), root=True)
+    assert str(refused.value) == refusal and type(refused.value) is PermissionError and nothing_done()
+    # through the install: its own error, nothing placed, and Windows asked for nothing
+    app = {**APP, "name": "Tool", "installVersion": "1.0"}
+    a = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
+    p = install.Portable(folder_everyone=str(programs), scope="everyone", app_menu=True, command_dir="")
+    with pytest.raises(install.InstallError) as stopped:
+        install.install(env, app, a, "zip", [a], portable=p)
+    assert str(stopped.value) == refusal and nothing_done()
+    assert env.all("SELECT url FROM installs") == [] and not os.path.exists(w.start_menu("everyone"))
+    # the script, were it asked all the same, makes nothing at a name that is taken: what the prompt would have led to
+    with pytest.raises(OSError) as couldnt:
+        w.make_everyone_folder(str(programs))
+    assert str(couldnt.value) == f"couldn't make {programs}, the folder for everyone's apps, with administrator rights"
+    assert programs.read_bytes() == b"not a folder" and len(folders["elevated"]) == 1
+    del folders["asked"][:], folders["started"][:], folders["elevated"][:]
+    # removed, as the error says: the folder is made, with the one prompt
+    programs.unlink()
+    rec = install.install(env, app, a, "zip", [a], portable=install.Portable(folder_everyone=str(programs), scope="everyone", app_menu=False, command_dir=""))
+    assert os.path.dirname(rec["target"]) == str(programs) and folders["asked"][:2] == [("elevated", str(programs)), ("read", str(programs))]
+    assert len(folders["elevated"]) == 1 and folders["acl"][str(programs)] == _as_protected(True)
+
+
 @pytest.mark.parametrize("ending, error", [("declined", "cancelled"), ("failed", "couldn't make {folder}, the folder for everyone's apps, "
                                                                                   "with administrator rights")])
 def test_an_everyone_folder_that_isnt_made_stops_the_install_before_anything_is_placed(folders, env, server, tmp_path, ending, error):

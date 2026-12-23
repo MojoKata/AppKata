@@ -96,7 +96,8 @@ everyone, by any account, find the folder as it should be and have no prompt for
      is refused. The script of item 1 only makes `C:\Programs`: it changes no folder that is
      already there, and with anything at that name it makes nothing. So a `C:\Programs` that is
      there and isn't as item 1 makes it (the user's own, or Administrators' with permissions
-     that were loosened) is refused too, with no UAC prompt, and never set right. `C:\Programs`
+     that were loosened) is refused too, with no UAC prompt, and never set right. So is a file
+     at that name, where the script could only fail after its prompt. `C:\Programs`
      is a setting: a script that set right whatever folder the setting names would give every
      account "create folders" in an Administrators' folder of the setting's choosing, by the
      user's own UAC prompt. The error says to remove the folder, or to choose another folder

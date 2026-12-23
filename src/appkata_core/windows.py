@@ -1262,6 +1262,8 @@ def make_everyone_folder(path: str) -> None:
 NOT_SET_RIGHT = "setting it right would keep whatever was put in it meanwhile, so uninstall the app and install it again"
 # and that of a Programs folder for everyone's apps that is there and isn't as AppKata makes one (R15.4.3; CR1, #793)
 NEVER_CHANGED = "AppKata changes no folder that is already there, so remove it, or choose another folder for everyone's apps in Settings"
+# and that of something at that folder's name that is no folder, before the same words (CR1, #821)
+NOT_A_FOLDER = "what is at its path is a file and no folder"
 
 
 def link_problem(path: str) -> str:
@@ -1397,7 +1399,8 @@ def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
     when the user declines that script's prompt. One that is there is used as it is or refused,
     and never changed, by AppKata or by that script, which isn't asked: the user's own, another
     account's, or Administrators' with permissions that were loosened, each is refused with what
-    is wrong with it and what to do (NEVER_CHANGED). The folder is a setting, and a step with
+    is wrong with it and what to do (NEVER_CHANGED), and so is a file at its name (NOT_A_FOLDER),
+    where the script could only fail (CR1, #821). The folder is a setting, and a step with
     administrator rights that set right whatever folder the setting named gave an Administrators'
     folder of the setting's choosing to every account to make folders in (CR1, #793).
 
@@ -1417,6 +1420,12 @@ def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
         if why := above_refusal(path):
             raise refuse(why)
         if not os.path.isdir(path):
+            # A file at the folder's name is refused here, as a folder that is there and isn't right
+            # is, with nothing asked of Windows. The script makes nothing at a name that is taken,
+            # so the user was asked for administrator rights by a prompt that could only be
+            # followed by "couldn't make <folder>" (CR1, #821).
+            if os.path.lexists(path):
+                raise refuse(f"{NOT_A_FOLDER}; {NEVER_CHANGED}")
             make_everyone_folder(path)
             if why := link_problem(path):   # once it is there: where its path ends
                 raise refuse(why)
