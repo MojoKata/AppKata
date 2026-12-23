@@ -172,8 +172,9 @@ boot without the restriction ([`testing.md`](testing.md#what-each-environment-bo
 `launcher` job lifts it on its runner first, and prints what the runner had; the restriction is
 `launcher-vm`'s to test, on Ubuntu's own kernel in a VM.
 
-The images are the distributions' own, taken by tag on each run ("What the builds take from
-outside"), and nothing of a run but the Python's tarball is cached. GitHub's runner has some 14 GB
+The images are the distributions' own, pinned by digest like every other input (`NOBLE_IMAGE`,
+`MINT_IMAGE`, `LMDE_IMAGE`; "What the builds take from outside"), so a run that goes red has a
+commit behind it; nothing of a run but the Python's tarball is cached. GitHub's runner has some 14 GB
 of disk free; each run takes a small part of it, so no run frees the runner's preinstalled
 toolchains, and none runs on the development machine instead.
 
@@ -358,20 +359,30 @@ installs every package with `--no-deps` and its version, dependencies included. 
 actions are pinned by commit SHA, and the repository refuses an action named any other way
 (GENESIS.md, step 5). A pin changes only by a commit, so a release built twice from one
 commit takes the same inputs, and a changed input shows in a diff. The container runs CI makes of
-the distributions themselves (`channels` and `launcher`, "The container runs") take each distribution's image by
-its tag, on purpose: they test it as its users have it today, as the local tiers do
-(`.coworker/deps.json`), and ship nothing; so a distribution's update can fail them without a commit.
+the distributions themselves (`channels` and `launcher`, "The container runs") take each distribution's
+image by its digest too (the owner, 2026-12-23): a distribution's update reaches them only by the
+commit that moves its pin, so a run that goes red always has a commit behind it.
 
-`tests/test_pinned_inputs.py`, in tier 1, reads every file the builds and CI run, but the container
-runs' scripts, and fails on an input named by something that moves: a URL through `latest` or
+`tests/test_pinned_inputs.py`, in tier 1, reads every file the builds and CI run, the container
+runs' scripts among them, and the local desktop tiers' (`test-appimage.sh`, `test-desktop-vm.sh`, which
+take the same digests), and fails on an input named by something that moves: a URL through `latest` or
 `continuous`, an image without its digest, a pip install that leaves a version or a dependency open,
-a download pin without its SHA-256, appimagetool without `--runtime-file` (without it, it downloads
-the newest runtime into the AppImage), an action without its SHA. When it was written it found twelve, all since pinned.
+a download pin without its SHA-256 or fetched without a check against it, appimagetool without
+`--runtime-file` (without it, it downloads the newest runtime into the AppImage), an action without
+its SHA. When it was written it found twelve, all since pinned. Reading the container runs' scripts
+too (2026-12-23), it found two more, pinned the same day: the Neovim and Obsidian AppImages that
+`test-sandbox.sh`'s `probe`, `gui` and `session` runs (local, the sandboxing experiment's) download
+were the newest of the day, and are a fixed release each (`NVIM_URL`, `OBSIDIAN_URL`), checked against
+its SHA-256 when it is downloaded and each time it is used; a file that isn't the pinned one stops
+the run. Its list of what is still to pin is empty.
 
 To move a pin: a release's asset SHA-256 is in GitHub's API (`gh api
 repos/OWNER/NAME/releases/tags/TAG --jq '.assets[] | .name + " " + .digest'`); an image's digest is
-`docker image inspect --format '{{index .RepoDigests 0}}' IMAGE` after a pull; an action's SHA is
-`gh api repos/OWNER/NAME/commits/TAG --jq .sha`. Then run the builds and their tests, as for any
+the registry's `Docker-Content-Digest` for its tag (or a dated tag `pins-newest.py` chose), read
+without a pull: an anonymous token from `auth.docker.io`, then a `HEAD` of
+`registry-1.docker.io/v2/REPO/manifests/TAG` that accepts a manifest list. A multi-platform image is
+pinned by its list's digest, from which `docker run` takes linux/amd64 on CI's runner; the
+`linuxmintd` images are one amd64 image each. An action's SHA is `gh api repos/OWNER/NAME/commits/TAG --jq .sha`. Then run the builds and their tests, as for any
 change to them.
 
 ## Caches

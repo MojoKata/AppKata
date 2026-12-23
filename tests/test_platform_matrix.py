@@ -65,19 +65,29 @@ def tiers(script: str | None = None) -> dict[str, set[str]]:
     out = {}
     for modes, body in re.findall(r'if (\[ "\$\{1:-\}" = launcher[\w-]* \](?: \|\| \[ "\$\{1:-\}" = launcher[\w-]* \])*); then\n(.*?)\nfi\n',
                                   script, re.S):
-        img = re.search(r"FROM ([^\\\s]+)", body)
-        bases = re.findall(r"BASE=([^\s;]+)", body)       # one block, several images: FROM %s, a BASE each
-        branches = re.findall(r'(?:if \[ "\$1" = ([\w-]+) \]; then|else) IMG=\S+ BASE=(\S+?);?(?:\s|$)', body)
+        img = re.search(r"FROM ([^\\\s\"]+)", body)
+        # one block, several images: a BASE each (the Dockerfile FROM $BASE)
+        branches = re.findall(r'(?:if \[ "\$1" = ([\w-]+) \]; then|else) NAME=\S+ BASE=(\S+?);?(?:\s|$)', body)
         named = {m for m, _ in branches if m}
         for mode in re.findall(r"= (launcher[\w-]*) \]", modes):
             if mode in VMS:                    # a VM: the image built there only runs the QEMU
                 out[mode] = VMS[mode]
-            elif img and img.group(1) == "%s":
+            elif branches:
                 base = next((b for m, b in branches if m == mode or (not m and mode not in named)), None)
-                out[mode] = IMAGES.get(base, {f"unknown image for {mode}"})
+                out[mode] = IMAGES.get(_image(base), {f"unknown image for {mode}"})
             elif img:
-                out[mode] = IMAGES.get(img.group(1), {f"unknown image {img.group(1)}"})
+                out[mode] = IMAGES.get(_image(img.group(1)), {f"unknown image {img.group(1)}"})
     return out
+
+
+def _image(ref):
+    """The repository an image reference names: a variable read from packaging/versions.env (where the
+    images are pinned), without its tag or digest."""
+    m = re.fullmatch(r"\$\{?(\w+)\}?", ref or "")
+    if m:
+        pin = re.search(rf"^{m.group(1)}=(\S+)", _read("packaging/versions.env"), re.M)
+        ref = pin.group(1) if pin else ref
+    return re.sub(r":[\w.-]+$", "", (ref or "").split("@")[0])
 
 
 def _untested(script: str | None = None) -> set[str]:
