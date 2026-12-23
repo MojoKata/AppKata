@@ -118,9 +118,12 @@ by commit SHA. They live in [`packaging/versions.env`](../packaging/versions.env
 dependencies) and [`scripts/test-windows-vm.sh`](../scripts/test-windows-vm.sh) (colorama), and in
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). A pin changes only by a commit;
 `tests/test_pinned_inputs.py` fails on an input named by something that moves. The distributions'
-images the container tiers test on, CI's among them, are taken by tag on purpose
-([`github-workflows.md`](github-workflows.md#what-the-builds-take-from-outside)): they test each
-distribution as its users have it today, and ship nothing.
+images CI's container runs test on (the package channels' and the sandbox's, `scripts/test-channels.sh`
+and `scripts/test-sandbox.sh`) are pinned by digest too, here and in CI alike, so a run that goes red
+always has a commit behind it (the owner, 2026-12-23;
+[`github-workflows.md`](github-workflows.md#what-the-builds-take-from-outside)). Only the local
+desktop tiers' (`scripts/test-appimage.sh`, `scripts/test-desktop-vm.sh`) still take each
+distribution by its tag.
 
 **The cooldown: a pin moves only to a release at least 14 days old** on the day it is pinned (the
 owner, 2026-11-07). A bad release (yanked, broken or malicious) is mostly found and pulled within

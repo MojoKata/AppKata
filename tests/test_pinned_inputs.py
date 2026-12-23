@@ -17,20 +17,27 @@ import shlex
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
-# the files the builds and CI run (the local tiers' scripts aren't release inputs, nor are those of
-# the container runs CI makes of the distributions themselves, scripts/test-channels.sh and
-# test-sandbox.sh's launcher runs, whose Python is python-standalone.sh, read here: they take
-# each distribution's image by its tag on purpose, to test it as its users have it today, as
-# .coworker/deps.json says of the local tiers' images; docs/github-workflows.md, "The container runs")
+# the files the builds and CI run (the local tiers' scripts aren't release inputs, but the container
+# runs CI makes of the distributions are: scripts/test-channels.sh and test-sandbox.sh take each
+# distribution's image by its digest, so a red run always has a commit behind it, the owner,
+# 2026-12-23; docs/github-workflows.md, "The container runs")
 FILES = ["packaging/versions.env", "scripts/build-appimage.sh", "scripts/build-windows.sh", "scripts/lib-python.sh",
          "scripts/python-standalone.sh", "scripts/lib-tier1.sh", "scripts/test-tier1.sh", "scripts/test-mutate.sh",
          # CI's tour job: the demo data, the tour, and the screenshot text check (its tesseract image is
          # built FROM NOBLE_IMAGE, pinned like tier 1's)
-         "scripts/tour-data.sh", "scripts/test-layout.sh", "scripts/test-screenshot-text.sh"]
+         "scripts/tour-data.sh", "scripts/test-layout.sh", "scripts/test-screenshot-text.sh",
+         # CI's channels and launcher jobs (and test-sandbox.sh's other runs, local, on the same images)
+         "scripts/test-channels.sh", "scripts/test-sandbox.sh"]
 
 # what the test found when it was written, each to be pinned (item 7); the test fails on anything
 # new, and on a listed item that is gone, so the list only shrinks
 STILL_UNPINNED = {
+    # the app-sandboxing experiment's probe and gui runs (local only, docs/architecture/A1-app-sandboxing/),
+    # read here since test-sandbox.sh joined FILES on 2026-12-23: the newest Neovim and Obsidian AppImages
+    "scripts/test-sandbox.sh": [
+        "moving URL https://github.com/neovim/neovim/releases/latest/download/nvim-linux-x86_64.appimage",
+        "moving URL https://github.com/obsidianmd/obsidian-releases/releases/latest",
+    ],
 }
 
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}(?![0-9a-z])")
@@ -60,16 +67,24 @@ def _assigned(text, var):
     return re.split(r"\s+#", m.group(1))[0].strip() if m else None
 
 
-def _image_pinned(image, text):
+def _assignments(text, var):
+    """Every value text gives var, wherever it is (`case` branches, `if ...; then A=1 B=2`), or []."""
+    values = re.findall(rf'(?<![\w$.-]){var}=("[^"\n]*"|\'[^\'\n]*\'|[^\s;]+)', text)
+    return [v.strip("\"'") for v in values]
+
+
+def _image_pinned(image, text, depth=0):
+    """An image is pinned by its digest, or by a variable whose every value is (in text, else in
+    packaging/versions.env): a variable a `case` sets to a pin in one branch and a tag in another isn't."""
     if DIGEST.search(image):
         return True
     m = re.fullmatch(r"\$\{?(\w+)\}?", image)
-    if not m:
+    if not m or depth > 3:
         return False
     if m.group(1) == "IMG":                    # an image built here, FROM a pinned one (checked on its own)
         return True
-    value = _assigned(text, m.group(1)) or _assigned(_read("packaging/versions.env"), m.group(1))
-    return bool(value and DIGEST.search(value))
+    values = _assignments(text, m.group(1)) or _assignments(_read("packaging/versions.env"), m.group(1))
+    return bool(values) and all(_image_pinned(v, text, depth + 1) for v in values)
 
 
 def _specs_pinned(specs, text):
@@ -92,6 +107,8 @@ def unpinned(text):
         for w in words:
             if w in DOCKER_VALUED:
                 next(words, None)
+            elif re.fullmatch(r"\$\{?\w+\}?", w) and (_assigned(text, w.strip("${}")) or "").startswith("-"):
+                continue                       # options held in a variable (test-sandbox.sh's $OPEN)
             elif not w.startswith("-"):
                 if not _image_pinned(w, text):
                     found.append(f"image {w}")
@@ -172,6 +189,15 @@ def test_the_check_finds_each_way_an_input_moves():
         "      - uses: actions/checkout@v4": "action actions/checkout@v4",
         '"$APPIMAGETOOL" --appimage-extract-and-run --no-appstream "$APPDIR" "$OUT"': "appimagetool without --runtime-file",
         "    container: quay.io/pypa/manylinux2014_x86_64": "image quay.io/pypa/manylinux2014_x86_64",
+        # a variable pinned in one branch and a tag in another (test-channels.sh's image=)
+        'case $r in a) image=$NOBLE_IMAGE;; b) image=linuxmintd/mint22.3-amd64;; esac\ndocker run --rm "$image" sh':
+            "image $image",
+        # options in a variable don't hide the image after them (test-sandbox.sh's $OPEN)
+        'OPEN="--security-opt seccomp=unconfined"\ndocker run --rm $OPEN -v "$OUT:/x:ro" linuxmintd/mint22.3-amd64 bash':
+            "image linuxmintd/mint22.3-amd64",
+        # a Dockerfile FROM a variable that holds a tag (test-sandbox.sh's BASE=)
+        'if [ "$1" = a ]; then NAME=x BASE=linuxmintd/lmde7-amd64\nelse NAME=y BASE=$MINT_IMAGE; fi\nbuild "$NAME" "FROM $BASE"':
+            "image $BASE",
     }
     for text, what in bad.items():
         assert any(what in f for f in unpinned(text)), (text, unpinned(text))
@@ -188,6 +214,9 @@ def test_the_check_finds_each_way_an_input_moves():
         f"JAMMY_IMAGE=ubuntu:22.04{d}      # builds the AppImage\n_df=\"FROM $JAMMY_IMAGE\"",
         "      - uses: actions/checkout@" + "1" * 40 + "  # v5.0.0",
         "      - uses: ./.github/actions/local",
+        f'OPEN="--security-opt seccomp=unconfined"\ncase $r in a) image=$NOBLE_IMAGE;; b) image=ubuntu:24.04{d};; esac\n'
+        'docker run --rm $OPEN --privileged -v "$HERE:/src:ro" "$image" sh -c "',
+        'if [ "$1" = a ]; then NAME=x BASE=$LMDE_IMAGE\nelse NAME=y BASE=$MINT_IMAGE; fi\nbuild "$NAME" "FROM $BASE"',
     ]
     for text in good:
         assert unpinned(text) == [], (text, unpinned(text))
@@ -243,7 +272,7 @@ def test_the_image_pins_in_versions_env_are_the_ones_deps_json_declares():
     that changes one and not the other fails here."""
     import json
     with open(os.path.join(ROOT, "packaging", "versions.env")) as f:
-        env = dict(re.findall(r"^([A-Z]+_IMAGE)=(\S+)", f.read(), re.M))
+        env = dict(re.findall(r"^(\w+_IMAGE)=(\S+)", f.read(), re.M))
     with open(os.path.join(ROOT, ".coworker", "deps.json")) as f:
         declared = json.load(f).get("container_images", [])
     named = {e["image"] for e in declared} | {b for e in declared for b in e.get("from", [])}
@@ -253,3 +282,19 @@ def test_the_image_pins_in_versions_env_are_the_ones_deps_json_declares():
     assert not missing, f"pinned in versions.env, not declared in deps.json's container_images: {missing}"
     extra = pinned - set(env.values())
     assert not extra, f"pinned in deps.json's container_images, not in versions.env: {sorted(extra)}"
+
+
+def test_the_images_the_pinned_scripts_build_are_built_from_digests():
+    """An image a script in FILES builds (deps.json's container_images, with `built`) names a digest for
+    each base, as its Dockerfile takes it (the owner, 2026-12-23): the sandbox's images were declared
+    from linuxmintd/...:latest, "on purpose", when test-sandbox.sh joined FILES, and a run could go red
+    with no commit behind it."""
+    import json
+    with open(os.path.join(ROOT, ".coworker", "deps.json")) as f:
+        declared = json.load(f).get("container_images", [])
+    built = {e["image"]: e for e in declared if e.get("built") in FILES}
+    assert {"appkata-sandbox-mint22.3", "appkata-sandbox-lmde7", "appkata-qvm"} <= set(built), sorted(built)
+    by_tag = {name: [b for b in e["from"] if not DIGEST.search(b)] for name, e in built.items()}
+    assert not any(by_tag.values()), f"built from a tag, not a digest: {by_tag}"
+    said = [name for name, e in built.items() if "not a digest" in e["why"]]
+    assert not said, f"deps.json says these are taken by tag: {said}"

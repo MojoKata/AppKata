@@ -222,7 +222,7 @@
     },
     {
       "image": "ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852",
-      "why": "tier 1: the release's Python and PySide6 on Ubuntu 24.04 (packaging/versions.env)"
+      "why": "tier 1: the release's Python and PySide6 on Ubuntu 24.04; and the apt channels' runs (test-channels.sh ubuntu, ubuntu-pk: CI's channels job) (packaging/versions.env)"
     },
     {
       "image": "debian:12@sha256:854dd8ab51d62866dbd8f5431d15ce77b12983a2a4a1e1fe43a2395dc7ef9f61",
@@ -235,6 +235,14 @@
     {
       "image": "amake/innosetup@sha256:e003376ba818547275fe10c95e2a29be0f2d12d45e9eb8f205b6672dc5685bb1",
       "why": "the Windows build: Inno Setup 6 under Wine makes the installer (packaging/versions.env)"
+    },
+    {
+      "image": "linuxmintd/mint22.3-amd64@sha256:304bbf7ec2a61252962c5210467d231a141661490e8962f52fd4df7688370369",
+      "why": "Linux Mint 22.3, the current release: CI's channels mint and launcher runs (test-channels.sh, test-sandbox.sh), and test-sandbox.sh's other Mint runs; pinned, so a red run has a commit behind it (packaging/versions.env)"
+    },
+    {
+      "image": "linuxmintd/lmde7-amd64@sha256:c9a7c5c147487db008a46f3b646e6a01fac64c6596490931496486c0f66f0232",
+      "why": "LMDE 7, Mint's Debian edition: CI's launcher-lmde7 run (test-sandbox.sh) and its other LMDE runs; pinned, so a red run has a commit behind it (packaging/versions.env)"
     },
     {
       "image": "appkata-build-jammy",
@@ -272,9 +280,9 @@
       "image": "appkata-qvm",
       "built": "scripts/test-sandbox.sh",
       "from": [
-        "ubuntu:24.04"
+        "ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852"
       ],
-      "why": "QEMU for the launcher VMs (test-sandbox.sh launcher-vm, launcher-vm26); from its base's tag, not a digest, on purpose: a test image, never shipped, it tests the distribution as users have it today"
+      "why": "QEMU for the launcher VMs (test-sandbox.sh launcher-vm, launcher-vm26); from NOBLE_IMAGE, by its digest (packaging/versions.env): it changes only when the pin moves"
     },
     {
       "image": "appkata-desktop-ubuntu22.04",
@@ -312,73 +320,73 @@
       "image": "appkata-sandbox-mint22.3",
       "built": "scripts/test-sandbox.sh",
       "from": [
-        "linuxmintd/mint22.3-amd64:latest"
+        "linuxmintd/mint22.3-amd64@sha256:304bbf7ec2a61252962c5210467d231a141661490e8962f52fd4df7688370369"
       ],
-      "why": "the sandbox launcher's tests on Linux Mint 22.3; from its base's tag, not a digest, on purpose: a test image, never shipped, it tests the distribution as users have it today"
+      "why": "the sandbox launcher's tests on Linux Mint 22.3; from MINT_IMAGE, by its digest (packaging/versions.env): it changes only when the pin moves"
     },
     {
       "image": "appkata-sandbox-lmde7",
       "built": "scripts/test-sandbox.sh",
       "from": [
-        "linuxmintd/lmde7-amd64:latest"
+        "linuxmintd/lmde7-amd64@sha256:c9a7c5c147487db008a46f3b646e6a01fac64c6596490931496486c0f66f0232"
       ],
-      "why": "the sandbox launcher's tests on LMDE 7; from its base's tag, not a digest, on purpose: a test image, never shipped, it tests the distribution as users have it today"
+      "why": "the sandbox launcher's tests on LMDE 7; from LMDE_IMAGE, by its digest (packaging/versions.env): it changes only when the pin moves"
     },
     {
       "image": "appkata-sandbox-session-mint22.3",
       "built": "scripts/test-sandbox.sh",
       "from": [
-        "linuxmintd/mint22.3-amd64:latest"
+        "linuxmintd/mint22.3-amd64@sha256:304bbf7ec2a61252962c5210467d231a141661490e8962f52fd4df7688370369"
       ],
-      "why": "a sandboxed app's desktop session on Linux Mint 22.3; from its base's tag, not a digest, on purpose: a test image, never shipped, it tests the distribution as users have it today"
+      "why": "a sandboxed app's desktop session on Linux Mint 22.3; from MINT_IMAGE, by its digest (packaging/versions.env): it changes only when the pin moves"
     },
     {
       "image": "appkata-sandbox-kwin-mint22.3",
       "built": "scripts/test-sandbox.sh",
       "from": [
-        "linuxmintd/mint22.3-amd64:latest"
+        "linuxmintd/mint22.3-amd64@sha256:304bbf7ec2a61252962c5210467d231a141661490e8962f52fd4df7688370369"
       ],
-      "why": "the sandbox under KWin on Wayland, Linux Mint 22.3; from its base's tag, not a digest, on purpose: a test image, never shipped, it tests the distribution as users have it today"
+      "why": "the sandbox under KWin on Wayland, Linux Mint 22.3; from MINT_IMAGE, by its digest (packaging/versions.env): it changes only when the pin moves"
     },
     {
       "image": "appkata-sandbox-kwin-lmde7",
       "built": "scripts/test-sandbox.sh",
       "from": [
-        "linuxmintd/lmde7-amd64:latest"
+        "linuxmintd/lmde7-amd64@sha256:c9a7c5c147487db008a46f3b646e6a01fac64c6596490931496486c0f66f0232"
       ],
-      "why": "the sandbox under KWin on Wayland, LMDE 7; from its base's tag, not a digest, on purpose: a test image, never shipped, it tests the distribution as users have it today"
+      "why": "the sandbox under KWin on Wayland, LMDE 7; from LMDE_IMAGE, by its digest (packaging/versions.env): it changes only when the pin moves"
     },
     {
       "image": "appkata-sandbox-im-mint22.3",
       "built": "scripts/test-sandbox.sh",
       "from": [
-        "appkata-sandbox-mint22.3:latest"
+        "linuxmintd/mint22.3-amd64@sha256:304bbf7ec2a61252962c5210467d231a141661490e8962f52fd4df7688370369"
       ],
-      "why": "input methods (ibus, fcitx5) in the sandbox; from its base's tag, not a digest, on purpose: a test image, never shipped, it tests the distribution as users have it today"
+      "why": "input methods (ibus, fcitx5) in the sandbox; from MINT_IMAGE, by its digest (packaging/versions.env): it changes only when the pin moves"
     },
     {
       "image": "appkata-sandbox-dialogs-mint22.3",
       "built": "scripts/test-sandbox.sh",
       "from": [
-        "linuxmintd/mint22.3-amd64:latest"
+        "linuxmintd/mint22.3-amd64@sha256:304bbf7ec2a61252962c5210467d231a141661490e8962f52fd4df7688370369"
       ],
-      "why": "the GTK and Qt file dialogs through the portal, Linux Mint 22.3; from its base's tag, not a digest, on purpose: a test image, never shipped, it tests the distribution as users have it today"
+      "why": "the GTK and Qt file dialogs through the portal, Linux Mint 22.3; from MINT_IMAGE, by its digest (packaging/versions.env): it changes only when the pin moves"
     },
     {
       "image": "appkata-sandbox-dialogs-lmde7",
       "built": "scripts/test-sandbox.sh",
       "from": [
-        "linuxmintd/lmde7-amd64:latest"
+        "linuxmintd/lmde7-amd64@sha256:c9a7c5c147487db008a46f3b646e6a01fac64c6596490931496486c0f66f0232"
       ],
-      "why": "the GTK and Qt file dialogs through the portal, LMDE 7; from its base's tag, not a digest, on purpose: a test image, never shipped, it tests the distribution as users have it today"
+      "why": "the GTK and Qt file dialogs through the portal, LMDE 7; from LMDE_IMAGE, by its digest (packaging/versions.env): it changes only when the pin moves"
     },
     {
       "image": "appkata-sandbox-consumers-mint22.3",
       "built": "scripts/test-sandbox.sh",
       "from": [
-        "linuxmintd/mint22.3-amd64:latest"
+        "linuxmintd/mint22.3-amd64@sha256:304bbf7ec2a61252962c5210467d231a141661490e8962f52fd4df7688370369"
       ],
-      "why": "the portal's consumers in the sandbox, Linux Mint 22.3; from its base's tag, not a digest, on purpose: a test image, never shipped, it tests the distribution as users have it today"
+      "why": "the portal's consumers in the sandbox, Linux Mint 22.3; from MINT_IMAGE, by its digest (packaging/versions.env): it changes only when the pin moves"
     }
   ],
   "vms": {

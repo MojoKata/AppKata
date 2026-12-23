@@ -35,7 +35,12 @@ resolver before it skips.
 ## Environments
 
 Run times are measured where a number is given plainly, and estimated where it says "est.".
-Containers run on the test machine's kernel; the VMs on their own.
+Containers run on the test machine's kernel; the VMs on their own. The package channels' and the
+sandbox's containers (`scripts/test-channels.sh`, `scripts/test-sandbox.sh`) run each distribution's
+image pinned by digest in `packaging/versions.env` (`NOBLE_IMAGE`, `MINT_IMAGE`, `LMDE_IMAGE`), on
+the development machine and in CI alike, so a run that goes red has a commit behind it; an image they
+build is tagged by its Dockerfile's hash, so a pin that moves builds it afresh. The desktop tiers'
+(`scripts/test-appimage.sh`, `scripts/test-desktop-vm.sh`) take each distribution by its tag.
 
 | # | Environment | Tier | Run time | Disk | Uses: tier, and notes |
 |---|---|---|---|---|---|
