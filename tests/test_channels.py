@@ -3014,13 +3014,14 @@ def test_a_pending_builds_date_and_permissions_are_those_of_the_copys_own_branch
     _a_flatpak_with_a_newer_build(db, monkeypatch, fp, 7, BUILT_LONG_AGO[0])        # the copy AppKata tracks, and `stable` at 2.1, built long ago
     fp.put("org.a.B", system=False, branch="beta")                                  # the copy is on `beta`
     age = timedelta(days=8) if "old enough" in case else timedelta(0)
-    fp.offer("org.a.B", "3.1-beta", "f" * 64, "filesystems=home;\n", date=_printed(age), branch="beta")
+    printed = _printed(age)             # read once: a second that ends between two reads made the expected date another (F4-1)
+    fp.offer("org.a.B", "3.1-beta", "f" * 64, "filesystems=home;\n", date=printed, branch="beta")
     sync.track_channel_installs(db)
     rec = json.loads(db.one("SELECT record FROM installs WHERE url=?", (KEEPASSXC,))["record"])
     assert (rec["pending"]["version"], rec["pending"]["commit"]) == ("3.1-beta", "f" * 12)
     assert fp.ran("remote-info") == [["remote-info", "--user", "--show-metadata", "flathub", "org.a.B//beta"],
                                      ["remote-info", "--user", "flathub", "org.a.B//beta"]]
-    assert datetime.fromisoformat(rec["pending"]["date"]) == datetime.strptime(_printed(age), "%Y-%m-%d %H:%M:%S %z")
+    assert datetime.fromisoformat(rec["pending"]["date"]) == datetime.strptime(printed, "%Y-%m-%d %H:%M:%S %z")
     assert rec["pending"]["addedPerms"] == ["Home folder"]                           # what `beta`'s build asks for, not `stable`'s
     assert _apps_row(db) == shown
     assert "on the branch the installed copy is on (`flatpak remote-info <remote> <app ID>//<branch>`)" in " ".join(reqdocs.item("R16.5.7").split())
