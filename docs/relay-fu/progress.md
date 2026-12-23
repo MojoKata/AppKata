@@ -416,3 +416,7 @@ merges below).
 8. `open_held` leaves out `os.O_BINARY`: Python's own `open()` reads a descriptor as bytes on Windows
     (it sets the mode itself, as `subprocess` relies on), and the flag doesn't exist off Windows, where the
     stand-in test runs the same lines.
+
+### The coordinator, after batch 3
+
+Checked at `2c7438f`: the transcript ran on Fable 5.2 throughout; `tests/test_windows.py` and the four document checks pass. B1-2 is fixed (`6ddd1af`); #793, decision 6 and K1-1 were left because this branch held #780 only as of `ed585c3`: the coordinator's slip, set right now. #780's head (`091904f`) is merged in: its six conflicts were in files U10 never touched, where this branch's side already held #779's final change, and what came in is exactly U10's last round (`ed585c3..fa6e1ce`, patch-ids equal). So batch 3b takes the three left items now, on top of `eb8359d`'s rewritten `_EVERYONE_FOLDER`, `4774260`'s refusal and `f9cf2f4`'s take-back. The new fault (a junction already in the downloads path, pointed elsewhere while the file is held) is filed for U19. Doubts 1–5 stand: 2 and 3 (every unelevated installer is held, an `.msi` for Just me too; no retry when another program has the download open) go under Needs your eye; 1 and 4 are the Windows VM run's.
