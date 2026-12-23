@@ -13,8 +13,11 @@ together; Fedora, RHEL and its rebuilds come back if RPM packaging is taken up a
 | 3 | in parallel, "just to be sure" | slower or specialised environments, side by side (about 15 minutes; the two Ubuntu VMs one after the other, since they share files) |
 
 CI ([`github-workflows.md`](github-workflows.md)) runs tier 1 (in 3 parts, measured by coverage.py),
-the Linux screenshot tour with its layout and text checks, the AppImage build and the installer build
-on GitHub's runners; its `ci` check gates merging. The rest of tiers 2 and 3 needs
+the package channels' containers, the sandbox's `launcher` and `launcher-lmde7` containers, the
+Linux screenshot tour with its layout and text checks, the AppImage build and the installer build
+on GitHub's runners; its `ci` check gates merging. The package channels' and the launchers'
+container runs aren't made by hand before a push: the development machine has no room for heavy
+test runs (the owner, 2026-12-22), and CI's run stands for them. The rest of tiers 2 and 3 needs
 KVM, a desktop or the shared Windows VM, and runs on the development machine.
 
 ### What each run may skip
@@ -23,8 +26,8 @@ Every pytest run a tier makes names its list of the tests it may skip, and why:
 `tests/skips/<name>.txt` (`tests/conftest.py`; the walk thru of 2026-10-30, item 2). A skip the list
 doesn't name is a failure, and so is a listed test that ran (take it off the list), so a run's
 summary line counts both. The lists: `tier1` (CI's too), `launcher-mint22.3` and `launcher-lmde7`
-(the containers), `launcher-vm-24.04` and `launcher-vm-26.04`, `desktop-mint22.3` and `desktop-lmde7`,
-and `windows` (`test-windows-vm.sh --tests`). A run by hand, without `APPKATA_SKIPS`, checks nothing.
+(the containers, CI's too), `launcher-vm-24.04` and `launcher-vm-26.04`, `desktop-mint22.3` and
+`desktop-lmde7`, and `windows` (`test-windows-vm.sh --tests`). A run by hand, without `APPKATA_SKIPS`, checks nothing.
 A skip that comes and goes with the machine (a VM that can't resolve names, a tool missing from an
 image) is a fault of the run, not an entry for the list: the DNS test waits a minute for the
 resolver before it skips.
@@ -36,10 +39,10 @@ Containers run on the test machine's kernel; the VMs on their own.
 
 | # | Environment | Tier | Run time | Disk | Uses: tier, and notes |
 |---|---|---|---|---|---|
-| 1 | Ubuntu 24.04 LTS | 1, 2, 3 | 2 · 12 · 4 · 4 · 1 · 3 est. min | ~6 GB | **1:** the suite, `scripts/test-tier1.sh` (container, the release's Python and PySide6) · **1:** the suite at the times and in the zones where a test that reads the clock goes wrong, `scripts/test-clock.sh` (seven runs of tier 1, [issue #13](reviews/issue-13-clock.md)) · **2:** the screenshot tour and its checks, `scripts/test-layout.sh` (CI's `tour` job too) · **2:** `scripts/test-sandbox.sh launcher-vm` (a VM: Ubuntu's kernel and user-namespace restriction, AppKata's AppArmor profile) · **3:** the AppImage started on X11 and Wayland (`scripts/test-appimage.sh`, desktops) · **3:** package channels, apt and Flatpak (`scripts/test-channels.sh ubuntu ubuntu-pk`) |
-| 2 | Linux Mint 22.3, the current release | 2, 3 | 3 · 3 · 4 · 5 · 1 est. min | ~45 GB | **2:** `scripts/test-sandbox.sh launcher` (container, with what a stock install has that changes what a sandboxed app meets: dbus-x11, gnome-keyring, Firefox, a display) · **2:** the AppImage tour, `--install-self`, host libraries and desktop start (`scripts/test-appimage.sh`) · **3:** a VM installed from the official ISO, `scripts/test-desktop-vm.sh run mint22.3`: in its Cinnamon session, logged in as a user, the stock system reported, the AppImage started as a user starts it, the launcher tests, the field test (`scripts/sandbox/field-test.sh --non-interactive`), screenshots of the session (`build mint22.3` once: 3 min, 8 GB) · **3:** `wayland`, `kwin`, `inputmethod`, `filedialogs`, `consumers` (containers) · **3:** package channels, apt (`scripts/test-channels.sh mint`) |
+| 1 | Ubuntu 24.04 LTS | 1, 2, 3 | 2 · 12 · 4 · 4 · 1 · 3 est. min | ~6 GB | **1:** the suite, `scripts/test-tier1.sh` (container, the release's Python and PySide6) · **1:** the suite at the times and in the zones where a test that reads the clock goes wrong, `scripts/test-clock.sh` (seven runs of tier 1, [issue #13](reviews/issue-13-clock.md)) · **2:** the screenshot tour and its checks, `scripts/test-layout.sh` (CI's `tour` job too) · **2:** `scripts/test-sandbox.sh launcher-vm` (a VM: Ubuntu's kernel and user-namespace restriction, AppKata's AppArmor profile) · **3:** the AppImage started on X11 and Wayland (`scripts/test-appimage.sh`, desktops) · **3:** package channels, apt and Flatpak (`scripts/test-channels.sh ubuntu ubuntu-pk`, CI's `channels` job too) |
+| 2 | Linux Mint 22.3, the current release | 2, 3 | 3 · 3 · 4 · 5 · 1 est. min | ~45 GB | **2:** `scripts/test-sandbox.sh launcher` (container, with what a stock install has that changes what a sandboxed app meets: dbus-x11, gnome-keyring, Firefox, a display; CI's `launcher` job too) · **2:** the AppImage tour, `--install-self`, host libraries and desktop start (`scripts/test-appimage.sh`) · **3:** a VM installed from the official ISO, `scripts/test-desktop-vm.sh run mint22.3`: in its Cinnamon session, logged in as a user, the stock system reported, the AppImage started as a user starts it, the launcher tests, the field test (`scripts/sandbox/field-test.sh --non-interactive`), screenshots of the session (`build mint22.3` once: 3 min, 8 GB) · **3:** `wayland`, `kwin`, `inputmethod`, `filedialogs`, `consumers` (containers) · **3:** package channels, apt (`scripts/test-channels.sh mint`, CI's `channels` job too) |
 | 3 | Ubuntu 22.04 LTS | 2, 3 | 1 · 1 min | ~3 GB | **2:** the AppImage build (`scripts/build-appimage.sh`), on the oldest glibc R1.1 supports (2.35) · **3:** the AppImage started on X11 and Wayland. The sandbox isn't tested here (R1.1) |
-| 4 | LMDE 7, the current release | 3 | 4 · 2 · 1 · 2 · 1 min | ~35 GB | **3:** a VM installed from the official ISO, `scripts/test-desktop-vm.sh run lmde7`: the same as Mint's (`build lmde7` once: 2 min, 8 GB) · **3:** `scripts/test-sandbox.sh launcher-lmde7` · **3:** the AppImage started on X11 and Wayland · **3:** `filedialogs-lmde7` (Qt 6.8, GTK 4.18) · **3:** `kwin-lmde7` (Plasma 6) |
+| 4 | LMDE 7, the current release | 3 | 4 · 2 · 1 · 2 · 1 min | ~35 GB | **3:** a VM installed from the official ISO, `scripts/test-desktop-vm.sh run lmde7`: the same as Mint's (`build lmde7` once: 2 min, 8 GB) · **3:** `scripts/test-sandbox.sh launcher-lmde7` (CI's `launcher` job too) · **3:** the AppImage started on X11 and Wayland · **3:** `filedialogs-lmde7` (Qt 6.8, GTK 4.18) · **3:** `kwin-lmde7` (Plasma 6) |
 | 5 | Windows 10 22H2 | 3 | 2 · 7 min | ~40 GB | **3:** the installer build (`scripts/build-windows.sh`, Wine in a container) · **3:** the VM (`scripts/test-windows-vm.sh --tests --e2e --shots`): install, the suite, end to end, the tour, uninstall. The VM can be shared with the machine's other projects (the coworker protocol, `vms`) |
 | 6 | Ubuntu 26.04 LTS | 3 | 3 min | ~1 GB | **3:** `scripts/test-sandbox.sh launcher-vm26`: the newest sandbox versions (bwrap 0.11.1, portal 1.21), under the system's own bwrap profile |
 

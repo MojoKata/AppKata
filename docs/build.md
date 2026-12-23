@@ -46,7 +46,9 @@ The sandbox's own runs are in containers and VMs (`scripts/test-sandbox.sh`; wha
 verdict harness prints `EXPECTED: ok` or exits 1.
 Run the launcher tiers after any change to `src/appkata_core/sandbox.py` or `install.py`, and the
 verdict harnesses after a change to the proxy rules, the shim, the marker or the launcher's
-environment words.
+environment words. CI's `launcher` job runs `launcher` and `launcher-lmde7` on every pull request
+([`github-workflows.md`](github-workflows.md#the-container-runs)); the VMs and the harnesses stay on
+the development machine.
 
 `--tour DIR` drives the real UI through every screen of the mockups (`src/appkata/tour.py`) and
 saves `DIR/{dark,light}/<screen>.png`. It runs offscreen, so it works over SSH and in
@@ -115,7 +117,10 @@ by commit SHA. They live in [`packaging/versions.env`](../packaging/versions.env
 [`scripts/build-windows.sh`](../scripts/build-windows.sh) (PyInstaller, truststore and PyInstaller's
 dependencies) and [`scripts/test-windows-vm.sh`](../scripts/test-windows-vm.sh) (colorama), and in
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). A pin changes only by a commit;
-`tests/test_pinned_inputs.py` fails on an input named by something that moves.
+`tests/test_pinned_inputs.py` fails on an input named by something that moves. The distributions'
+images the container tiers test on, CI's among them, are taken by tag on purpose
+([`github-workflows.md`](github-workflows.md#what-the-builds-take-from-outside)): they test each
+distribution as its users have it today, and ship nothing.
 
 **The cooldown: a pin moves only to a release at least 14 days old** on the day it is pinned (the
 owner, 2026-11-07). A bad release (yanked, broken or malicious) is mostly found and pulled within
@@ -245,7 +250,8 @@ scripts/test-channels.sh ubuntu mint     # some of them
 
 Each run starts a disposable container with `--privileged` (flatpak's bubblewrap needs to make
 namespaces) and runs `scripts/channels_e2e.py` as root against local repositories only, so no test
-needs Flathub:
+needs Flathub. CI's `channels` job runs each on every pull request
+([`github-workflows.md`](github-workflows.md#the-container-runs)):
 
 | Run | Image | Covers |
 |---|---|---|
