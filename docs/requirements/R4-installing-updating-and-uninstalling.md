@@ -29,12 +29,14 @@ R4.2. **Choosing an asset.** For the current OS and architecture:
 
 A release's side files are never the download, with a filter or without one: a checksum, a
 signature or a list, by its extension (`.sha256`, `.asc`, `.sig`, `.txt`, `.json`, `.yml`,
-`.zsync`, `.blockmap`, `.pdb` and the like), and debug symbols, the source code or the checksums
-in an archive, by a word of the file's name after its first, between `-`, `_` or `.`: `debug`,
-`debuginfo`, `debugsource`, `dbgsym`, `symbols`, `src`, `source`, `sources`, `checksum`,
-`checksums` or `sha256sums` and its like, `sha512sum` (`name-debug.AppImage`, `name-1.0-src.zip`,
-`name-1.0-checksums.zip`), or by an archive named for nothing else (`source.zip`,
-`symbols-1.2.tar.gz`, `checksums.zip`, `sha256sums.zip`). An app whose own name holds such a word
+`.zsync`, `.blockmap`, `.pdb` and the like); debug symbols or the source code, by a word of the
+file's name after its first, between `-`, `_` or `.`: `debug`, `debuginfo`, `debugsource`,
+`dbgsym`, `symbols`, `src`, `source` or `sources` (`name-debug.AppImage`, `name-1.0-src.zip`);
+an archive of checksums (zip, tgz or tar), by such a word of its name: `checksum`, `checksums`
+or `sha256sums` and its like, `sha512sum` (`name-1.0-checksums.zip`); and an archive named for
+nothing but one of these words (`source.zip`, `symbols-1.2.tar.gz`, `checksums.zip`,
+`sha256sums.zip`). A checksum word in a file of any other kind is part of the app's name
+(`File-Checksum-Tool-1.0-x86_64.AppImage`), and an app whose own name holds one of the words
 (`sourcegit`, `Debugtron`, `symbols-viewer`, `Checksum-Tool`) is chosen like any other.
 
 Format order on Linux:

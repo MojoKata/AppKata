@@ -295,6 +295,7 @@ def test_r4_2_gives_gos_names_and_when_they_name_no_cpu():
 # word that marks a side file, searched for anywhere in a name. The first test takes every word
 # through the names an app can have and the names a side file has; the rest are the finding's own.
 SIDE_WORDS = ["debug", "debuginfo", "debugsource", "dbgsym", "symbols", "src", "source", "sources", "checksum", "checksums", "sha256sums"]
+SUMS_WORDS = ["checksum", "checksums", "sha256sums", "sha512sum"]          # side-file words in an archive only (R4.2)
 
 
 @pytest.mark.parametrize("word", SIDE_WORDS + ["sha512sum"])
@@ -311,8 +312,10 @@ def test_an_app_whose_own_name_holds_a_side_files_word_gets_its_download(word):
 def test_a_side_file_is_never_the_download_by_a_word_of_its_name_after_the_first(word):
     app, win = "name-1.0-x86_64.AppImage", "name-1.0-win64.zip"
     for sep in "-_.":
-        for side in (f"name{sep}{word}.AppImage", f"name-1.0-x86_64{sep}{word}.AppImage", f"name{sep}{word}{sep}1.0-x86_64.AppImage",
-                     f"name{sep}{word.capitalize()}{sep}linux-x86_64.tar.gz", f"name{sep}{word}_1.0_amd64.deb"):
+        # a checksum word is a side file's in an archive only: test_a_checksum_word_marks_a_side_file_in_an_archive_only
+        any_kind = () if word in SUMS_WORDS else (f"name{sep}{word}.AppImage", f"name-1.0-x86_64{sep}{word}.AppImage",
+                                                  f"name{sep}{word}{sep}1.0-x86_64.AppImage", f"name{sep}{word}_1.0_amd64.deb")
+        for side in (*any_kind, f"name{sep}{word.capitalize()}{sep}linux-x86_64.tar.gz", f"name-1.0-linux-x86_64{sep}{word}.tar.xz"):
             assert assets.choose(A(side), "linux", "x86_64", "debian").reason == "no download for Linux x86_64", side
             assert assets.choose(A(side, app), "linux", "x86_64", "debian").asset.name == app
             assert [c.asset.name for c in assets.candidates(A(side, app), "linux", "x86_64", "debian")] == [app]
@@ -361,6 +364,51 @@ def test_the_findings_checksum_archives_are_passed_over_and_the_installer_is_the
     assert assets.choose(rel, "linux", "x86_64").asset is rel[0]
 
 
+# How it slipped past: round 1 put the checksum words back for archives, B1-3's files, in the one
+# list of words that every kind of file is read by, and added them to the test above, which asks
+# that `name-checksum.AppImage` be passed over: the test held the code to the code. R4.2 says "the
+# checksums in an archive", and no checksum comes as an AppImage, a package or an installer. The
+# class: a word that marks a side file in one kind of file, read in every kind. Each checksum word
+# is taken through every kind of file there is, as a later word of the name: an archive is passed
+# over, and any other kind is the app's own (PR #781's review, B2-4).
+ARCHIVES = (".zip", ".tgz", ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst")
+OTHER_KINDS = {"linux": ("-x86_64.AppImage", "_amd64.deb", "-1.x86_64.rpm", "-x86_64.flatpak"),
+               "windows": ("-x64-setup.exe", "-x64.msi", "-x64.msix"), "macos": ("-arm64.dmg", "-arm64.pkg")}
+
+
+@pytest.mark.parametrize("word", SUMS_WORDS + ["sha1sums", "SHA256SUMS", "Checksums"])
+def test_a_checksum_word_marks_a_side_file_in_an_archive_only(word, tools):
+    tools("dpkg-deb", "apt-get", "rpm", "dnf")
+    cpu = {"linux": "x86_64", "windows": "x86_64", "macos": "arm64"}
+    for os_name, ends in OTHER_KINDS.items():
+        for end in ends:
+            for name in (f"File-{word}-Tool-1.0{end}", f"Hash_{word}_Calculator_1.0{end}", f"Quick-{word}-1.0{end}", f"quick.{word}{end}"):
+                for family in ("debian", "fedora") if os_name == "linux" else ("",):
+                    if end.endswith((".deb", ".rpm")) and (family == "debian") != end.endswith(".deb"):
+                        continue        # another family's package is no download without a filter (R4.2)
+                    assert assets.choose(A(name), os_name, cpu[os_name], family).asset.name == name, name
+    setup = "tool-1.0-setup-x64.exe"
+    for end in ARCHIVES:
+        for side in (f"tool-1.0-{word}{end}", f"tool_{word}_1.0_x64{end}", f"tool-1.0-win-x64.{word}{end}", f"{word}{end}", f"{word}-1.0{end}"):
+            assert assets.choose(A(side, setup), "windows", "x86_64").asset.name == setup, side
+            assert assets.choose(A(side), "windows", "x86_64").asset is None and assets.choose(A(side), "linux", "x86_64").asset is None, side
+
+
+def test_the_findings_apps_named_for_checksums_get_their_downloads(tools):
+    tools("dpkg-deb", "apt-get")
+    for name, os_name, cpu in (("File-Checksum-Tool-1.0-x86_64.AppImage", "linux", "x86_64"), ("Hash_Checksum_Calculator_1.0_amd64.deb", "linux", "x86_64"),
+                               ("Hash-Checksum-Calculator-1.0-win64-setup.exe", "windows", "x86_64"), ("Quick-Checksums-1.0-x64.msi", "windows", "x86_64"),
+                               ("Quick-Checksum-1.0-macos-arm64.dmg", "macos", "arm64")):
+        assert assets.choose(A(name), os_name, cpu, "debian" if os_name == "linux" else "").asset.name == name      # each its release's only file
+    # the finding's controls: the app named by the word first, as before, and the archive beside an installer
+    assert assets.choose(A("Checksum-Tool-1.0-x86_64.AppImage"), "linux", "x86_64").asset
+    rel = A("Tool-1.0-win64-checksums.zip", "Tool-1.0-win64-setup.exe")
+    assert assets.choose(rel, "windows", "x86_64").asset is rel[1]
+    # debug symbols and the source code come in every kind of file, and are passed over in every kind
+    for side in ("name-debug.AppImage", "name-dbgsym_1.0_amd64.deb", "name-debuginfo-1.0-1.x86_64.rpm", "name-1.0-src.zip"):
+        assert assets.SKIP.search(side), side
+
+
 def test_the_findings_own_apps_get_their_downloads_and_real_side_files_stay_passed_over():
     for name in ("sourcegit-8.30.linux-amd64.AppImage", "sourcegit_8.30-1_amd64.deb", "Debugtron-0.5.0-x86_64.AppImage",
                  "Debugger-1.0-x86_64.AppImage", "PixelDebug-2.1-linux-x86_64.AppImage", "symbols-viewer-1.0-x86_64.AppImage",
@@ -390,6 +438,9 @@ def test_r4_2_says_which_files_are_side_files():
     assert "sha512sum" in ticked and assets.SKIP.search("name-1.0-sha512sum.zip")      # "and its like"
     for name in ("sourcegit", "Debugtron", "symbols-viewer", "Checksum-Tool"):
         assert name in ticked and not assets.SKIP.search(name + "-1.0-x86_64.AppImage")
+    # a checksum word marks an archive only (PR #781's review, B2-4)
+    assert "an archive of checksums (zip, tgz or tar), by such a word of its name" in " ".join(said.split())
+    assert "File-Checksum-Tool-1.0-x86_64.AppImage" in ticked and not assets.SKIP.search("File-Checksum-Tool-1.0-x86_64.AppImage")
 
 
 # ---------------------------------------------------------------- a filter and another family's package (R4.2, R2.6.4; CR1 #333)

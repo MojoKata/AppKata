@@ -31,20 +31,27 @@ ARCH_WORDS = {
 OTHER_ARCH = (r"(?<![a-z0-9])(i[3-6]86|(?<!\d\.)386(?!\.\d)|x86(?![_-]?64)|win32|(?<!^)arm|armhf|armv[5-7]l?|armel"
               r"|ppc64(?:le|el)?|s390x|riscv64|loong64|mips(?:64)?(?:r6)?(?:el|le)?)(?![a-z0-9])")
 # A release's side files (R4.2), which are never the download, by what they are: a checksum, a
-# signature or a list, by its extension; debug symbols, the source code or the checksums in a file
-# of an installable kind, by a word of the name after its first, or as all an archive is named
-# for (source.zip, symbols-1.2.tar.gz, checksums.zip). The words were searched for anywhere in
-# the name, so an app whose own name holds one had no download: sourcegit, Debugtron, PixelDebug,
-# symbols-viewer, Checksum-Tool (CR1 #303). That fix took the checksum words out whole, since a
-# checksum file has no installable extension; an archive of checksums has one, and a .zip comes
-# first on Windows, so checksums.zip was the download before the installer beside it, and its
-# install found no program in it (PR #781's review, B1-3). The words are one list for both
-# places: an archive named for nothing else had its own, shorter one, so debuginfo.zip,
-# debugsource-1.0.zip and dbgsym.zip were downloads too.
-SIDE_WORD = r"debug|debuginfo|debugsource|dbgsym|symbols|src|sources?|checksums?|sha\d+sums?"
+# signature or a list, by its extension; debug symbols or the source code, by a word of the name
+# after its first, in a file of any installable kind; the checksums in an archive, by such a word
+# of the archive's name; and an archive named for nothing but one of these words (source.zip,
+# symbols-1.2.tar.gz, checksums.zip). The words were searched for anywhere in the name, so an app
+# whose own name holds one had no download: sourcegit, Debugtron, PixelDebug, symbols-viewer,
+# Checksum-Tool (CR1 #303). That fix took the checksum words out whole, since a checksum file has
+# no installable extension; an archive of checksums has one, and a .zip comes first on Windows,
+# so checksums.zip was the download before the installer beside it, and its install found no
+# program in it (PR #781's review, B1-3). An archive named for nothing else had its own, shorter
+# list of words, so debuginfo.zip, debugsource-1.0.zip and dbgsym.zip were downloads too: it has
+# every word now. The checksum words came back in the one list every kind of file is read by,
+# though: debug symbols come as an AppImage or a package and checksums don't, so
+# File-Checksum-Tool-1.0-x86_64.AppImage, an app, had no download (B2-4). They are read in an
+# archive only.
+SIDE_WORD = r"debug|debuginfo|debugsource|dbgsym|symbols|src|sources?"
+SUMS_WORD = r"checksums?|sha\d+sums?"
+_ARCHIVE = r"\.(?:zip|tgz|tar\.[a-z0-9]+)$"
 SKIP = re.compile(r"\.(sha\d+|sha256sum|md5|asc|sig|minisig|sbom|spdx|json|txt|blockmap|yml|yaml|zsync|sym|pdb|dsym)$"
                   rf"|[-_.]({SIDE_WORD})([-_.]|$)"
-                  rf"|^({SIDE_WORD})([-_.]code)?([-_.]v?\d[\d.]*)?\.(zip|tgz|tar\.[a-z0-9]+)$", re.I)
+                  rf"|[-_.]({SUMS_WORD})(?=(?:[-_.].*)?{_ARCHIVE})"
+                  rf"|^({SIDE_WORD}|{SUMS_WORD})([-_.]code)?([-_.]v?\d[\d.]*)?{_ARCHIVE}", re.I)
 UNIVERSAL = re.compile(r"universal|all[-_.]?arch|noarch", re.I)
 # A word of a file's name starts with no letter before it and ends with none after, and a capital
 # after a small letter starts one too ("ToolWin64", "macOS"). `win` and `mac` are in other words:
