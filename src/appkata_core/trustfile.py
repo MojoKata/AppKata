@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from functools import cmp_to_key
 
 from . import versions
-from .assets import filter_fault
+from .assets import FILTER_LENGTH, filter_fault
 from .urls import try_normalize
 
 COLUMNS = ["app", "source", "tags", "trust", "rating"]
@@ -107,6 +107,8 @@ class _FilterRoom:
         that is free while the cache of compiled filters still has the filter
         (assets.FILTERS_KEPT). The room holds more filters than that cache: a file of 4190, each
         given six times, had every line compiled, 10 s for 0.65 MB (PR #781's review, P2-1)."""
+        if len(rx) > FILTER_LENGTH:         # not valid for its length alone, and never compiled: it takes no room
+            return filter_fault(rx)
         if rx in self.found:
             return self.found[rx]
         if self.full or len(rx) > self.left:

@@ -85,12 +85,27 @@ OTHER_OS = re.compile(r"android|\.apk$|\.aab$|(?<![a-z0-9])ios(?![a-z0-9])|\.ipa
 # a filter and 65 MiB kept; a filter of three such classes keeps 47 KiB, 186 MiB when every one
 # kept is such a filter. Nothing may count on a filter still being here: a file has room for
 # more filters than this keeps, and knows itself which it has had checked (trustfile._FilterRoom).
+#
+# The memory bounds what RE2 keeps of a filter, not what it uses to read one. It reads the whole
+# text first, and a class such as `\PL` is spread out into its ranges of characters, in every case
+# of each letter, before any limit is looked at: about 10 KiB and 45 microseconds for each
+# character of a filter that is all such classes, and then "pattern too large". A Trust's file has
+# a room for its filters; nothing bounded one filter from an import's file, the Source settings
+# dialog or Add source. A filter of 128 KiB took 1.4 GB and 6.5 s there, one of 1 MiB about 11 GB,
+# and RE2 holds the interpreter's lock while it reads, so every thread waited (PR #781's review,
+# B2-2). So a filter has a length, FILTER_LENGTH, and a longer one isn't valid and is never given
+# to RE2: at 256 characters the dearest filter found takes 11 ms and 2.5 MiB to read. A file's
+# name has 255 at most, and no example filter of the requirements or the demo data is a quarter
+# as long. What that leaves: a megabyte of such filters in an import's file still takes 40 s to
+# check, on the import's own thread, 10 ms at a time.
 FILTER_MEMORY = 1 << 16
+FILTER_LENGTH = 256
 FILTERS_KEPT = 4096
 
 
 class FilterError(ValueError):
-    """A Download filter that isn't valid RE2 syntax: its text is what RE2 says of it."""
+    """A Download filter that isn't valid: its text is what RE2 says of it, or why it wasn't given
+    to RE2."""
 
 
 @functools.lru_cache(maxsize=FILTERS_KEPT)
@@ -191,22 +206,35 @@ def name_filter(pattern: str) -> Callable[[str], bool]:
     Whether it is valid, and what it answers for a name, is asked of RE2 once (:class:`_Asked`)."""
     if not isinstance(pattern, str):    # a stored value of another type, as a file from outside can give one
         raise FilterError("not text")
+    if len(pattern) > FILTER_LENGTH:    # before anything is done with its text, or kept of it
+        raise FilterError(f"longer than the {FILTER_LENGTH} characters a filter may have")
     memory = FILTER_MEMORY
-    why = _asked.kept((memory, pattern), lambda: _built(pattern, memory)[1])
+
+    def built() -> tuple:
+        # A filter RE2 has no memory to read isn't valid for now, and that is not kept: asked again,
+        # it is read again. The error went past everything that checks a filter, each of which
+        # expects a FilterError, and ended the import's thread with nothing said (B2-2).
+        try:
+            return _built(pattern, memory)
+        except MemoryError:
+            raise FilterError("not enough memory to read it") from None
+
+    why = _asked.kept((memory, pattern), lambda: built()[1])
     if why:
         raise FilterError(why)
 
     def found(name: str) -> bool:
         # the name as bytes: a name with half a surrogate pair is still a name to choose among
-        return _built(pattern, memory)[0].search(name.encode("utf-8", "replace")) is not None
+        return built()[0].search(name.encode("utf-8", "replace")) is not None
     return lambda name: _asked.kept((memory, pattern, name), lambda: found(name))
 
 
 def filter_fault(pattern: str) -> str:
-    """Why a Download filter isn't valid, in RE2's words, or "": what everything that keeps a filter
-    asks first (Source settings, Add source, an import, a Trust's file), so none is kept that can't
-    run. RE2 quotes the part it stopped at, which can be the whole pattern: the answer is a line of
-    200 characters at most, since it goes into a toast, a parse warning and the App log."""
+    """Why a Download filter isn't valid, in RE2's words or AppKata's own (its length), or "": what
+    everything that keeps a filter asks first (Source settings, Add source, an import, a Trust's
+    file), so none is kept that can't run. RE2 quotes the part it stopped at, which can be the whole
+    pattern: the answer is a line of 200 characters at most, since it goes into a toast, a parse
+    warning and the App log."""
     try:
         name_filter(pattern)
     except FilterError as e:
@@ -349,9 +377,9 @@ def offered(assets: list[Asset], os_name: str, arch: str, family: str = "", over
         # reload and every later start (CR1 #479).
         try:
             matches = name_filter(override)
+            assets = [a for a in assets if matches(a.name) != invert]
         except FilterError:
             return [], "the download filter isn't valid RE2 syntax"
-        assets = [a for a in assets if matches(a.name) != invert]
         if not assets:
             return [], "the download filter matches nothing"
     order = preference(os_name, family)

@@ -620,6 +620,9 @@ def test_a_filter_of_capture_groups_ends_at_once_however_many_it_has(memory, mon
     import time
     if memory:
         monkeypatch.setattr(assets, "FILTER_MEMORY", memory)
+    # a filter's length is out of the way here: it bounds the groups to about 50 now, and what is
+    # held is that a search costs the same however many there are, whatever length a filter may have
+    monkeypatch.setattr(assets, "FILTER_LENGTH", 1 << 20)
     name = ("ab" * 128)[:255]
     tried = 0
     for n in (500, 2000, 8000, 32000):
@@ -696,6 +699,98 @@ def test_a_filter_is_compiled_once_in_a_process_valid_or_not(compiles, fresh):
     for stored in (5, ["x"], {"x": 1}, None):
         with pytest.raises(assets.FilterError, match="not text"):
             assets.name_filter(stored)
+
+
+# ---------------------------------------------------------------- what reading one filter costs (R2.6.4, R10.3.1, R11.2; PR #781's review, B2-2)
+# How it slipped past: round 1's finding came by a Trust's file, and its bound, the file's room,
+# was put on that road. A filter comes in by four more (an import's file, the Source settings
+# dialog, Add source, and the database as it is), each to the one place that reads it, and what
+# RE2 uses to read a filter goes by the filter's text, not by the memory it may keep. The class: a
+# bound on one road to a place of work, where the place itself has none. So the bound is in the
+# place (assets.name_filter), and the tests take each road to it.
+def _read_as_valid(pattern, tmp_path):
+    """Whether each road a filter comes in by takes this one as valid: the check, the choice of a
+    file, a Trust's file, an import's Source settings. One answer, or the test fails."""
+    from appkata_core import catalog, transfer
+    rel = A("Tool-1.0-linux-x86_64.AppImage")
+    answers = {
+        "the check": assets.filter_fault(pattern) == "",
+        "a file's choice": assets.choose(rel, "linux", "x86_64", override=pattern).reason != "the download filter isn't valid RE2 syntax",
+        "the catalog's choice": catalog.choose_with({"assetFilter": pattern, "by": {"assetFilter": "you"}}, rel, "linux", "x86_64", "").reason
+        != "the download filter isn't valid RE2 syntax",
+        "a Trust's file": trustfile.parse_section("Zettlr", f"## Zettlr::Settings\n\n- Download filter: `{pattern}`\n")[0]["opts"] == {"assetFilter": pattern},
+        "an import": transfer._valid_filters({"asset_filters": {"linux-x86_64": pattern}, "asset_filter": pattern}, "https://github.com/o/r", [])
+        == {"asset_filters": {"linux-x86_64": pattern}, "asset_filter": pattern},
+    }
+    assert len(set(answers.values())) == 1, answers
+    return answers["the check"]
+
+
+def test_a_filter_longer_than_256_characters_is_not_valid_by_any_road_and_is_never_given_to_re2(compiles, fresh, tmp_path):
+    import time
+    from appkata_core import transfer
+    assert assets.FILTER_LENGTH == 256
+    why = "longer than the 256 characters a filter may have"
+    longest = (fresh + r"-linux-x86_64\.AppImage$|").ljust(256, "x")
+    assert len(longest) == 256 and _read_as_valid(longest, tmp_path) and compiles == [longest]
+    assert not _read_as_valid(longest + "x", tmp_path) and assets.filter_fault(longest + "x") == why and compiles == [longest]
+    with pytest.raises(assets.FilterError, match=why):
+        assets.name_filter(longest + "x")
+    # the finding's filters, all `\PL`: 128 KiB took 6.5 s and 1.4 GB to be called too large, and 1 MiB is past this test's memory
+    del compiles[:]
+    start = time.perf_counter()
+    for size in (8, 32, 64, 128, 1024):
+        heavy = (r"\PL" * (size * 342))[:size * 1024 - 1] + fresh
+        assert assets.filter_fault(heavy) == why and not _read_as_valid(heavy, tmp_path)
+    assert time.perf_counter() - start < 1 and compiles == []           # 10 ms, measured
+    # and nothing is kept of a text that long
+    assert not [key for key in list(assets._asked.now) + list(assets._asked.before) if fresh in key[1] and len(key[1]) > assets.FILTER_LENGTH]
+    # an import's file: 20 Sources with a filter of 15 KB each stopped every other thread for 12.6 s
+    problems, kept = [], []
+    start = time.perf_counter()
+    for i in range(20):
+        heavy = (r"\PL" * 5000) + f"{fresh}{i}"
+        kept.append(transfer._valid_filters({"forge": "github", "asset_filters": {"linux-x86_64": heavy, "windows-x86_64": longest}},
+                                            f"https://github.com/o/r{i}", problems))
+    assert time.perf_counter() - start < 1 and compiles == []
+    assert kept == [{"forge": "github", "asset_filters": {"windows-x86_64": longest}}] * 20
+    assert problems == [f"https://github.com/o/r{i}: the download filter (linux-x86_64) “" + r"\PL" * 26 + r"\P" + f"…” isn't valid RE2 syntax ({why}); it's left out"
+                        for i in range(20)]
+    # a Trust's file: each such line is said, with why, and takes none of the room its other filters have
+    lines = "".join(f"- Download filter: `{'x' * 300}{i}`\n" for i in range(100)) + f"- Download filter (linux): `{longest}`\n"
+    parsed, warns = trustfile.parse_section("Zettlr", f"## Zettlr::Settings\n\n{lines}")
+    assert parsed["opts"] == {"platforms": {"LINUX": {"assetFilter": longest}}}
+    assert warns == ["Zettlr::Settings: the Download filter “" + "x" * 80 + f"…” isn't valid RE2 syntax ({why}); it's ignored."] * 100
+    with open(os.path.join(ROOT, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        said = " ".join(f.read().split()).split("R2.6.4.")[1].split("R2.6.5.")[0]
+    assert "one longer than 256 characters" in said
+    with open(os.path.join(ROOT, "docs", "requirements", "R10-trust-and-the-appkata-md-file.md"), encoding="utf-8") as f:
+        said = " ".join(f.read().split()).split("R10.3.1.")[1].split("R10.3.2.")[0]
+    assert "one longer than a filter may be" in said and "takes none of them" in said
+
+
+def test_a_filter_re2_has_no_memory_to_read_is_not_valid_for_now_and_raises_nothing(monkeypatch, fresh, tmp_path):
+    import re2
+    pattern, real = fresh + r"|x86_64\.AppImage$", re2.compile
+
+    def no_memory(pattern, options=None):
+        raise MemoryError()
+    monkeypatch.setattr(re2, "compile", no_memory)
+    assert assets.filter_fault(pattern) == "not enough memory to read it" and not _read_as_valid(pattern, tmp_path)
+    with pytest.raises(assets.FilterError, match="not enough memory to read it"):
+        assets.name_filter(pattern)
+    # that is not kept: once there is memory, the filter is as valid as it is
+    monkeypatch.setattr(re2, "compile", real)
+    assert _read_as_valid(pattern, tmp_path)
+    # nor is a search that has to read the filter again (the cache of compiled filters let it go)
+    matches = assets.name_filter(pattern)
+    assets._compiled.cache_clear()
+    monkeypatch.setattr(re2, "compile", no_memory)
+    with pytest.raises(assets.FilterError, match="not enough memory to read it"):
+        matches("Another-1.0-x86_64.AppImage")
+    assert assets.choose(A("Other-1.0-x86_64.AppImage"), "linux", "x86_64", override=pattern).reason == "the download filter isn't valid RE2 syntax"
+    monkeypatch.setattr(re2, "compile", real)
+    assert matches("Another-1.0-x86_64.AppImage") is True
 
 
 # ---------------------------------------------------------------- what a catalog build asks of the filters (R2.6.4; PR #781's review, P2-1 and B2-1)
@@ -870,11 +965,13 @@ def test_the_download_filters_of_one_file_have_room_for_so_many_characters(compi
     assert [tf.settings.get(f"App{i}") for i in (255, 256, 257, 258, 259)] == [
         {"assetFilter": filters[255]}, None, {"assetFilter": filters[0]}, None, {"assetFilter": filters[255]}]
     # a platform's line is named in the warning as an invalid one's is, and a version review's lines share the file's room
-    big = fresh + "[" + "b" * (room - len(fresh) - 2) + "]"         # the whole room, and small enough for RE2: one class
-    sec = (f"## Zettlr::Settings\n\n- Download filter: `{big}`\n- Forge: gitlab\n\n## Zettlr[3.5.1]\n\nFine.\n\n"
-           f"### Zettlr[3.5.1]::Settings\n\n- Download filter (linux): `{small}`\n- Download filter: `{big}`\n")
+    full = [f"{fresh}-{i:02d}-[".ljust(255, "b") + "]" for i in range(64)]         # the whole room: 64 of the longest a filter may be
+    assert sum(map(len, full)) == room and {len(f) for f in full} == {assets.FILTER_LENGTH}
+    listed = "".join(f"- Download filter: `{f}`\n" for f in full)
+    sec = (f"## Zettlr::Settings\n\n{listed}- Forge: gitlab\n\n## Zettlr[3.5.1]\n\nFine.\n\n"
+           f"### Zettlr[3.5.1]::Settings\n\n- Download filter (linux): `{small}`\n- Download filter: `{full[0]}`\n")
     parsed, warns = trustfile.parse_section("Zettlr", sec)
-    assert parsed["opts"] == {"assetFilter": big, "forge": "gitlab"} and parsed["versions"][0]["opts"] == {"assetFilter": big}
+    assert parsed["opts"] == {"assetFilter": full[-1], "forge": "gitlab"} and parsed["versions"][0]["opts"] == {"assetFilter": full[0]}
     assert warns == [f"Zettlr[3.5.1]::Settings: the Download filter (linux) “{small}” is past the 16,384 characters a file's "
                      "Download filters may hold in all; it and every new filter after it are ignored."]
     # and a section read alone, as each test of one above is, has a file's room each time
@@ -944,7 +1041,7 @@ def test_every_download_filter_is_compiled_and_run_on_re2():
         assert assets.filter_fault(pattern) == why
     assert issubclass(assets.FilterError, ValueError) and assets.filter_fault(r"x86_64\.AppImage$") == ""
     # RE2 quotes the part of a filter it stopped at: what a message says of one is one line, and not a long one
-    assert assets.filter_fault("(" * 100_000) == "missing ): " + "(" * 189 + "…"
+    assert assets.filter_fault("(" * 256) == "missing ): " + "(" * 189 + "…"
     assert assets.filter_fault("(\nSecond line") == "missing ): (?Second line"
     # RE2 reads a name and a pattern as UTF-8: half a surrogate pair, which JSON can carry, is no error
     # in a name, and no valid filter
@@ -1003,6 +1100,8 @@ def test_every_example_filter_is_valid_re2_and_matches_what_it_matched():
     for pattern in sorted(examples):
         matches = assets.name_filter(pattern)
         assert [n for n in NAMES if matches(n)] == [n for n in NAMES if re.search(pattern, n, re.I)], pattern
+    # and none is near the length a filter may have (PR #781's review, B2-2)
+    assert max(map(len, examples)) * 4 <= assets.FILTER_LENGTH, max(examples, key=len)
 
 
 # `re` is for the code's own patterns. One whose text comes from outside (a Trust's file, a setting,

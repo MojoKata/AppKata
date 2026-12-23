@@ -269,7 +269,8 @@ def test_an_import_leaves_out_each_download_filter_that_isnt_valid_and_says_whic
             "linux-x86_64": "(", "windows-x86_64": r"setup.*\.exe$", "macos-arm64": back_reference, "linux-arm64": 5}}},
         {"url": "https://github.com/a/all", "settings": {"asset_filters": {"linux-x86_64": long}, "asset_filter": "(?<=a)b"}},
         {"url": "https://github.com/a/shape", "settings": {"prereleases": True, "asset_filters": ["("]}},
-        {"url": "https://github.com/a/lines", "settings": {"asset_filters": {"linux-x86_64": "(\nimport: all is well", "x\ny": "(" * 100_000}}},
+        {"url": "https://github.com/a/lines", "settings": {"asset_filters": {"linux-x86_64": "(\nimport: all is well", "x\ny": "(" * 256,
+                                                                             "linux-arm64": "(" * 100_000}}},
         {"url": "https://github.com/a/none"}]}
     db = DB(str(tmp_path / "a.db"))
     res = transfer.apply(db, Http(), theirs)
@@ -287,7 +288,10 @@ def test_an_import_leaves_out_each_download_filter_that_isnt_valid_and_says_whic
         "https://github.com/a/lines: the download filter (linux-x86_64) “(?import: all is well” isn't valid RE2 syntax "
         "(missing ): (?import: all is well); it's left out",
         "https://github.com/a/lines: the download filter (x?y) “" + "(" * 80 + "…” isn't valid RE2 syntax "
-        "(missing ): " + "(" * 189 + "…); it's left out"]
+        "(missing ): " + "(" * 189 + "…); it's left out",
+        # and one longer than a filter may be is never given to RE2 (PR #781's review, B2-2)
+        "https://github.com/a/lines: the download filter (linux-arm64) “" + "(" * 80 + "…” isn't valid RE2 syntax "
+        "(longer than the 256 characters a filter may have); it's left out"]
     kept = {r["url"].rsplit("/", 1)[1]: json.loads(r["settings"]) for r in db.all("SELECT url, settings FROM sources")}
     assert kept == {"valid": theirs["sources"][0]["settings"],
                     "some": {"track_only": True, "asset_filters": {"windows-x86_64": r"setup.*\.exe$"}},

@@ -832,6 +832,60 @@ def test_an_import_adds_a_source_without_its_filter_that_isnt_valid_and_says_so(
     assert file_chosen({a["url"]: a for a in be._apps}) == APPIMAGE and file_chosen(next_start(be)) == APPIMAGE
 
 
+# A filter has a length, and one RE2 has no memory to read is not valid for now (R2.6.4; PR #781's
+# review, B2-2). tests/test_core.py has how it slipped past and the bound itself; this takes each
+# road of the application to it: the dialog's preview, Save, Add source, Import… on its thread, and
+# a start on a database that has such a filter all the same. A filter of 128 KiB took RE2 6.5 s and
+# 1.4 GB to call too large, with every other thread waiting, and a `MemoryError` ended the import's
+# thread: no toast, and no sync after it.
+@pytest.mark.parametrize("case", ["too-long", "no-memory"])
+def test_a_filter_too_long_or_one_re2_has_no_memory_to_read_is_refused_by_every_road_and_ends_no_thread(be, monkeypatch, tmp_path, caplog, case):
+    import re2
+    given, real = [], re2.compile
+    if case == "too-long":
+        typed, why = r"\PL" * 43690, "longer than the 256 characters a filter may have"
+        monkeypatch.setattr(re2, "compile", lambda pattern, options=None: (given.append(pattern), real(pattern, options))[1])
+    else:
+        typed, why = r"(no-memory-for-this-one-)?x86_64\.AppImage$", "not enough memory to read it"
+
+        def no_memory(pattern, options=None):
+            raise MemoryError()
+        monkeypatch.setattr(re2, "compile", no_memory)
+    said = f"the download filter isn't valid RE2 syntax ({why})"
+    monkeypatch.setattr(sync, "sync_all", lambda db, http: synced(db, release("1.0", APPIMAGE)))
+    asked = []
+    monkeypatch.setattr(sync, "sync_app", lambda db, http, url: asked.append(url))
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    started = time.monotonic()
+    assert be.previewAssetFilter(URL, typed) == {"file": "", "note": f"Not valid RE2 syntax: {why}", "bad": True}
+    be.addSourceWith(URL, False, {"assetFilter": typed})
+    assert toasts == [("error", f"Not added: {said}.")] and kept(be) is None
+    theirs = tmp_path / "theirs.json"
+    theirs.write_text(json.dumps({"format": "appkata-export", "version": 1, "sources": [
+        {"url": URL, "settings": {"prereleases": True, "asset_filters": {this_platform(): typed}}}]}), encoding="utf-8")
+    be.importFrom(str(theirs))
+    assert wait(lambda: len(toasts) == 2 and (be._app(URL) or {}).get("version") == "1.0"), "the import, or the sync and the reload after it, never ended"
+    assert toasts[1] == ("error", "Imported 1 sources and 0 trusts; 1 problems (see the app log)")
+    assert [m for m in caplog.messages if m.startswith("import: ")] == [
+        f"import: {URL}: the download filter ({this_platform()}) “{typed[:80]}{'…' if len(typed) > 80 else ''}” isn't valid RE2 syntax ({why}); it's left out"]
+    assert kept(be) == {"prereleases": True} and file_chosen({a["url"]: a for a in be._apps}) == APPIMAGE
+    be.setSourceSettings(URL, {"assetFilter": typed})
+    assert toasts[2:] == [("error", f"Not saved: {said}.")] and kept(be) == {"prereleases": True}
+    # and in the database all the same: its one app has no file, at this start and the next, and nothing stops
+    be.db.x("UPDATE sources SET settings=? WHERE url=?", (json.dumps({"asset_filters": {this_platform(): typed}}), URL))
+    be.reload()
+    assert file_chosen({a["url"]: a for a in be._apps}) == "" and file_chosen(next_start(be)) == ""
+    assert not asked and given == []
+    if case == "too-long":
+        assert time.monotonic() - started < 3           # 0.2 s, measured, the import's thread and two starts in it
+    else:
+        monkeypatch.setattr(re2, "compile", real)       # with memory again the filter is the valid one it is: nothing was kept
+        be.reload()
+        assert file_chosen({a["url"]: a for a in be._apps}) == APPIMAGE
+        assert be.previewAssetFilter(URL, typed) == {"file": APPIMAGE, "note": "", "kind": "appimage"}
+
+
 @pytest.mark.parametrize("stored", [BAD, r"(\w+)-\1\.AppImage$", 5], ids=["unclosed", "back-reference", "a-number"])
 def test_a_filter_in_the_database_that_isnt_valid_leaves_its_one_app_with_no_file_and_stops_nothing(be, monkeypatch, stored):
     """However it got there (the database edited by hand, a way to keep one that has no check yet):
