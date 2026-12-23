@@ -3001,11 +3001,12 @@ def test_the_everyone_folders_script_follows_no_link_on_its_way_and_makes_a_fold
     apps.mkdir()
     folders["racing"] = lambda folder: _link(theirs, folder) if folder == str(apps / "x") else None
     refused(apps / "x" / "Programs")
-    assert os.listdir(theirs) == [] and _tree(apps) == {"x": "-> " + str(theirs)}
+    assert os.listdir(theirs) == [] and os.listdir(apps) == ["x"] and os.path.realpath(apps / "x") == os.path.realpath(theirs)
     # ... and the Everyone folder itself
     folders["racing"] = lambda folder: _link(theirs, folder) if folder == str(apps / "y" / "Programs") else None
     refused(apps / "y" / "Programs")
-    assert os.listdir(theirs) == [] and _tree(apps / "y") == {"Programs": "-> " + str(theirs)}
+    assert os.listdir(theirs) == [] and os.listdir(apps / "y") == ["Programs"]
+    assert os.path.realpath(apps / "y" / "Programs") == os.path.realpath(theirs)
     assert folders["acl"] == {str(others / "Programs"): was, str(apps / "y"): _as_made_above()}       # `y` was made, Administrators', and nothing else
     # with nothing in its way the same script makes them all
     folders["racing"] = lambda folder: None
