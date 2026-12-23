@@ -12,7 +12,14 @@ ARCH_WORDS = {
     "x86_64": r"x86[_-]?64|amd64|x64|win64|64bit",
     "arm64": r"aarch64|arm64|armv8",
 }
-OTHER_ARCH = r"\b(i[3-6]86|x86(?![_-]?64)|win32|armhf|armv7l?|armel|ppc64le|s390x|riscv64|loong64|mips)\b"
+# Another CPU's name (R4.2) as a word of a file's name: no letter or digit before it and none after,
+# so `_` ends a word as `-` and `.` do. `\b` sees no edge between `_` and a letter, and `_` is how
+# Debian names every package (name_version_arch.deb) and how many projects name their files:
+# foo_1.0_i386.deb, foo_1.0_armhf.deb and tool_1.0_linux_armv7.tar.gz were offered to an x86_64
+# computer, and foo_1.0_win32.zip to Windows (CR1 #302). `mips` takes its longer names (mipsel,
+# mips64el, mips64le), and ppc64le its Debian spelling, ppc64el.
+OTHER_ARCH = (r"(?<![a-z0-9])(i[3-6]86|x86(?![_-]?64)|win32|armhf|armv7l?|armel|ppc64(?:le|el)|s390x|riscv64|loong64"
+              r"|mips(?:64)?(?:r6)?(?:el|le)?)(?![a-z0-9])")
 SKIP = re.compile(r"(\.(sha\d+|sha256sum|md5|asc|sig|minisig|sbom|spdx|json|txt|blockmap|yml|yaml|zsync|sym|pdb|dsym)$)|"
                   r"(^sha\d+sums?|checksums?|^source|[-_.](src|sources?)[-_.]|debug|dbgsym|symbols)", re.I)
 UNIVERSAL = re.compile(r"universal|all[-_.]?arch|noarch", re.I)
@@ -28,7 +35,7 @@ OS_WORDS = {
     "windows": re.compile(rf"{_START}win(?:dows|x)?{_END}|\.exe$|\.msi$|\.msix$", re.I),      # winx64, as win64
     "macos": re.compile(rf"{_START}mac(?:osx?)?{_END}|darwin|osx|\.dmg$|\.pkg$", re.I),
 }
-OTHER_OS = re.compile(r"android|\.apk$|\.aab$|\bios\b|\.ipa$|freebsd|openbsd|netbsd|haiku", re.I)
+OTHER_OS = re.compile(r"android|\.apk$|\.aab$|(?<![a-z0-9])ios(?![a-z0-9])|\.ipa$|freebsd|openbsd|netbsd|haiku", re.I)
 
 # A Download filter (R2.6.4, R10.3.1) is a pattern from outside: a Trust's AppKata.md recommends one,
 # for apps you never installed too. It runs on RE2, whose search takes time in proportion to the name

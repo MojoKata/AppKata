@@ -145,6 +145,57 @@ def test_a_file_with_mac_inside_a_word_of_its_name_is_still_chosen(name):
     assert assets.choose(A(zipped, name.replace("-x", "-macos-x").replace("-amd", "-macos-amd")), "windows", "x86_64").asset.name == zipped
 
 
+# ---------------------------------------------------------------- a file named for another CPU (R4.2; CR1 #302)
+# How it slipped past: no test named a file for another CPU but arm64, which is read anywhere in a
+# name, and one win32 after a hyphen. `\b` has no edge between `_` and a letter, so every name that
+# writes its CPU after an underscore, as each Debian package does, was offered to an x86_64 computer.
+# The class: a word of a file's name looked for with `\b`, which `_` is no end of. The first test
+# takes every CPU R4.2 lists through every separator, and holds the list to R4.2's.
+OTHER_CPUS = ["i386", "i486", "i586", "i686", "x86", "win32", "armhf", "armv7", "armv7l", "armel", "ppc64le", "ppc64el", "s390x",
+              "riscv64", "loong64", "mips", "mipsel", "mipsle", "mips64", "mips64el", "mips64le", "mips64r6el"]
+
+
+@pytest.mark.parametrize("sep", ["_", "-", "."])
+@pytest.mark.parametrize("cpu", OTHER_CPUS)
+def test_a_file_named_for_another_cpu_is_passed_over_whatever_separates_its_name(cpu, sep):
+    linux = [f"foo{sep}1.0{sep}{cpu}.deb", f"Foo{sep}1.0{sep}{cpu}.AppImage", f"tool{sep}1.0{sep}linux{sep}{cpu}.tar.gz",
+             f"tool{sep}{cpu}{sep}linux.tar.gz", f"{cpu}{sep}foo.AppImage", f"foo{sep}{cpu.upper()}.AppImage"]
+    windows = [f"foo{sep}1.0{sep}{cpu}.zip", f"foo{sep}setup{sep}{cpu}.exe", f"foo{sep}{cpu}.msi"]
+    for os_name, family, names, mine in (("linux", "debian", linux, f"foo{sep}1.0{sep}amd64.deb"), ("windows", "", windows, f"foo{sep}1.0{sep}x64.msi")):
+        for name in names:
+            assert assets.choose(A(name), os_name, "x86_64", family).reason == f"no download for {assets.pretty(os_name)} x86_64", name
+            assert assets.candidates(A(name), os_name, "x86_64", family) == [], name
+            assert assets.choose(A(name, mine), os_name, "x86_64", family).asset.name == mine       # this computer's, beside it
+            both = f"x64{sep}{name}"                            # "unless its name also gives this computer's" (VSCodium-win32-x64)
+            assert assets.choose(A(both), os_name, "x86_64", family).asset.name == both
+
+
+def test_the_other_cpus_are_the_ones_r4_2_lists():
+    with open(os.path.join(ROOT, "docs", "requirements", "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
+        said = re.search(r"A file named for another architecture is passed over.*?\(`foo_1\.0_i386\.deb`\)\.", f.read(), re.S).group(0)
+    listed = set(re.findall(r"`([^`]+)`", said)) - {"aarch64", "arm64", "armv8", "foo_1.0_i386.deb"}      # those three are arm64's own words
+    assert listed == {"i386", "i686", "x86", "win32", "armhf", "armv7", "armel", "ppc64le", "ppc64el", "s390x", "riscv64", "loong64",
+                      "mips", "mips64el"}
+    assert listed <= set(OTHER_CPUS)                # each one R4.2 gives is tried above, in every form
+
+
+@pytest.mark.parametrize("name,os_name", [
+    ("foo_1.0_i386.deb", "linux"), ("foo_1.0_armhf.deb", "linux"), ("app_1.0_s390x.deb", "linux"), ("app_1.0_riscv64.deb", "linux"),
+    ("app_1.0_ppc64le.deb", "linux"), ("Foo_1.0_i686.AppImage", "linux"), ("Foo_1.0_armv7l.AppImage", "linux"),
+    ("tool_1.0_linux_armv7.tar.gz", "linux"), ("foo_mips64el.AppImage", "linux"), ("foo-mipsel.AppImage", "linux"),
+    ("codium_1.126.04524_ppc64el.deb", "linux"), ("foo_1.0_win32.zip", "windows"), ("foo_setup_x86.exe", "windows")])
+def test_the_findings_own_names_are_no_download_for_an_x86_64_computer(name, os_name):
+    assert assets.choose(A(name), os_name, "x86_64", "debian").asset is None
+
+
+def test_a_cpus_name_inside_another_word_passes_no_file_over():
+    for name in ("mipster-1.0.AppImage", "Karmelade-2.0.AppImage", "helios_1.0_amd64.deb", "bios-tool_1.0_amd64.deb", "radios-1.0.AppImage"):
+        assert assets.choose(A(name), "linux", "x86_64", "debian").asset.name == name
+    # iOS is a word of the name too, after an underscore as after a hyphen: this was `\bios\b`
+    for name in ("tool_ios.zip", "tool-ios.zip", "tool_iOS_1.0.zip"):
+        assert assets.choose(A(name), "windows", "x86_64").asset is None, name
+
+
 # ---------------------------------------------------------------- download filters run on RE2 (R2.6.4, R10.3.1; CR1 #249)
 # How it slipped past: every test of a filter asked what it matches, none what it costs, and a
 # Trust's filter was checked as a setting (does it compile?) where it is a program from outside
