@@ -13227,5 +13227,10 @@
   "tests/skips/tier1.txt",
   "tests/skips/windows.txt"
  ],
- "set_aside": []
+ "set_aside": [
+  {
+   "finding": 832,
+   "why": "The owner's walk thru of 2026-12-23 (item 5, B): left as recorded. Compiled filters and their answers are kept for the run, so only a starved start or sync is left, where the next allocation of anything fails too."
+  }
+ ]
 }
