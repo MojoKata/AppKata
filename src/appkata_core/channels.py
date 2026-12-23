@@ -340,10 +340,13 @@ def parse_manifest(text: str) -> list[dict]:
 
 def _verified_flag(http: Http, app_id: str, etag: str) -> tuple[bool | None, str]:
     """Flathub's verified flag as a conditional request: (flag, etag); flag None when unchanged or
-    unreachable (R16.1.5)."""
+    unreachable (R16.1.5). An app Flathub doesn't have (it left, or its ID changed) is not verified:
+    its 404 was taken for an outage, and the flag it had was kept for good (CR1.6-13)."""
     try:
         data, hdr, _ = http.request(f"{FLATHUB_API}/verification/{app_id}/status",
                                     headers={"If-None-Match": etag} if etag else None)
+    except NotFound:
+        return False, ""
     except SourceError:            # unreachable, or 304 Not Modified: keep what we knew
         return None, etag
     try:
@@ -396,13 +399,17 @@ def check_flatpak(db: DB, http: Http, url: str, app_id: str, remote_commit: str 
             srcs = parse_manifest(_manifest(http, app_id))
             hit, others = _judge(url, [s["url"] for s in srcs])
             others = [p for p in others if not p.startswith("https://github.com/flathub/")]
+            # A newly read manifest is judged from nothing. What the build before it gave was kept
+            # wherever this one didn't say otherwise: a manifest with no source to judge left
+            # "Matches the project · Built by Flathub from v1" standing for a build that no longer
+            # says so, and a mismatch kept the tag of the build before it (CR1.6-13).
+            c["state"], c["detail"], c["tag"], c["built_from"] = UNCHECKED, "", "", ""
             if hit is not None:
-                c["state"], c["detail"] = MATCHES, ""
+                c["state"] = MATCHES
                 c["tag"] = srcs[hit].get("tag") or ""
                 c["built_from"] = srcs[hit].get("tag") or (srcs[hit].get("commit") or "")[:10]
-            elif srcs:
-                c["state"] = MISMATCH if others else UNCHECKED
-                c["detail"] = f"its build comes from {others[-1].split('://', 1)[1]}" if others else ""
+            elif others:
+                c["state"], c["detail"] = MISMATCH, f"its build comes from {others[-1].split('://', 1)[1]}"
             c["commit_seen"] = remote_commit or c.get("commit_seen", "")
         except SourceError:
             pass                   # Flathub or GitHub unreachable: keep what we knew (UNCHECKED at first)
@@ -475,8 +482,9 @@ def check_package(db: DB, http: Http, url: str, name: str, version: str, catalog
         # as for a Flatpak's sources (CR1.6-7): a home page or a download host names no project,
         # and was a warning, "its packaging points to wiki.gnome.org/Apps/Gedit"
         hit, others = _judge(url, found)
+        c["state"], c["detail"] = UNCHECKED, ""       # a new version's packaging is judged from nothing, as a new build's manifest is (CR1.6-13)
         if hit is not None:
-            c["state"], c["detail"] = MATCHES, ""
+            c["state"] = MATCHES
         elif others:
             c["state"], c["detail"] = MISMATCH, f"its packaging points to {others[0].split('://', 1)[1]}"
         c["version_seen"] = version

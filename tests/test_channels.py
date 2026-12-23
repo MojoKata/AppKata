@@ -730,6 +730,81 @@ def test_a_flatpaks_manifest_matches_only_by_a_source_of_the_apps_own_module(db,
     assert "The manifest is read as YAML or JSON, not searched as text" in said and "(`x-checker-data`) are not sources of the app" in said
 
 
+ITS_OWN_SOURCE = ("gedit", ("git", GEDIT + ".git", "46.2"))
+NO_SOURCE_TO_JUDGE = "app-id: org.gnome.gedit\nmodules:\n  - name: gedit\n    sources:\n      - type: dir\n        path: .\n"
+# what the next build's manifest is, and what is left of "Matches the project · Built by Flathub from 46.2"
+NEXT_BUILDS = {
+    "a manifest with no source to judge": (NO_SOURCE_TO_JUDGE, ("unchecked", "", "", "")),
+    "a manifest that can't be read": ("modules: [\n", ("unchecked", "", "", "")),
+    "its own tarball on a download host": (_manifest_of("org.gnome.gedit", ITS_TARBALL), ("unchecked", "", "", "")),
+    "another forge project": (_manifest_of("org.gnome.gedit", A_FORK), ("mismatch", FROM_A_FORK, "", "")),
+    "its own project at the next tag": (_manifest_of("org.gnome.gedit", ("gedit", ("git", GEDIT, "47.0"))), ("matches", "", "47.0", "47.0")),
+    "its own project by a release's file": (_manifest_of("org.gnome.gedit", ("gedit", ("archive", GEDIT + "/-/archive/47.0/gedit-47.0.tar.gz"))),
+                                            ("matches", "", "", "")),
+}
+
+
+@pytest.mark.parametrize("case", list(NEXT_BUILDS))
+def test_a_new_builds_manifest_is_judged_from_nothing_of_the_build_before_it(db, case):
+    """R16.1.4, R16.1.5 (CR1.6-13): the answer was changed only where the new manifest said
+    something, so a build whose manifest names no source kept the last one's match and its
+    "Built by Flathub from <tag>", and a mismatch kept the tag. How it slipped past: every check a
+    test made twice got a manifest that named a project both times, and none read the tag."""
+    app_id = "org.gnome.gedit"
+    import reqdocs
+    manifest, left = NEXT_BUILDS[case]
+    c = channels.check_flatpak(db, _flathub(app_id, _manifest_of(app_id, ITS_OWN_SOURCE), True), GEDIT, app_id, "c1")
+    assert (c["state"], c["detail"], c["tag"], c["built_from"], c["commit_seen"]) == ("matches", "", "46.2", "46.2", "c1")
+    c = channels.check_flatpak(db, _flathub(app_id, manifest, True), GEDIT, app_id, "c2")
+    assert (c["state"], c["detail"], c["tag"], c["built_from"]) == left and c["commit_seen"] == "c2"
+    assert channels.get_check(db, GEDIT, "flatpak", app_id, "flathub") == c
+    # and where the ID and the verified flag come first (CR1.6-7), a match that is theirs shows
+    # nothing of a build that isn't the manifest's own project
+    c = channels.check_flatpak(db, _flathub(app_id, manifest, True), GEDIT, app_id, "c2", metainfo_id=app_id)
+    assert (c["state"], c["detail"], c["tag"], c["built_from"]) == (("matches", BY_ITS_ID, "", "") if left[0] != "matches" else left)
+    said = " ".join(reqdocs.item("R16.1.5").split())
+    assert "A new build's manifest is judged afresh" in said and "judged afresh like a new build's manifest" in said
+
+
+@pytest.mark.parametrize("answer, flag", [((404, "", {}), 0), ((200, '{"verified": false}', {}), 0), ((304, "", {}), 1), ((503, "", {}), 1),
+                                          ((200, "<html>", {}), 1), (OSError("down"), 1)],
+                         ids=["Flathub has no such app", "not verified any more", "not modified", "an outage", "no JSON", "unreachable"])
+def test_a_flatpak_flathub_no_longer_has_is_not_verified_and_an_outage_keeps_the_flag(db, monkeypatch, answer, flag):
+    """R16.1.5, "Losing verification shows at the next sync" (CR1.6-13): a 404 from the
+    verification status was an error like any outage, so the flag stayed 1. How it slipped past:
+    the tests' Flathub answered 200 or 304, or nothing at all."""
+    import reqdocs
+    from appkata_core import http as http_module
+    monkeypatch.setattr(http_module.time, "sleep", lambda seconds: None)         # an outage is asked for again, after a wait
+    app_id = "org.gnome.gedit"
+    status = f"https://flathub.org/api/v2/verification/{app_id}/status"
+    manifest = {f"https://raw.githubusercontent.com/flathub/{app_id}/HEAD/{app_id}.yml": _manifest_of(app_id, ITS_OWN_SOURCE)}
+    c = channels.check_flatpak(db, fake_http({status: (200, '{"verified": true}', {"ETag": '"e1"'}), **manifest}, []), GEDIT, app_id, "c1")
+    assert (c["verified"], c["etag"], c["state"]) == (1, '"e1"', "matches")
+    asked = []
+    http = fake_http({status: answer, **manifest}, asked)
+    if isinstance(answer, OSError):
+        http = Http(opener=lambda req, timeout=0: (_ for _ in ()).throw(answer))
+    c = channels.check_flatpak(db, http, GEDIT, app_id, "c1")
+    assert (c["verified"], c["state"], c["built_from"]) == (flag, "matches", "46.2")           # the manifest's answer is the build's, and stays
+    assert c["etag"] == ('"e1"' if flag else "")
+    assert {u for u, _ in asked} == (set() if isinstance(answer, OSError) else {status})        # the same build: its manifest isn't read again
+    cards = channels.options(db, GEDIT, [{"kind": "appimage"}], {"flatpak": channels.Link("flatpak", app_id)}, {"flatpak": c})
+    assert [card["channel"] for card in cards] == (["flatpak", "release"] if flag else ["release", "flatpak"])
+    assert "an app Flathub no longer has is not verified" in " ".join(reqdocs.item("R16.1.5").split())
+
+
+def test_a_new_versions_packaging_is_judged_from_nothing_of_the_version_before_it(db):
+    """R16.1.4 (CR1.6-13's fault, for a package): a version whose spec names no project kept the
+    match, or the warning, of the version before it."""
+    at = "https://src.fedoraproject.org/rpms/gedit/raw/rawhide/f/gedit.spec"
+    own, fork, nothing = (f"Name: gedit\nURL: {u}\n" for u in (GEDIT, "https://github.com/someone/fork", "https://gedit-technology.github.io/apps/gedit/"))
+    for n, (spec, verdict) in enumerate([(own, "matches"), (nothing, "unchecked"), (fork, "mismatch"), (nothing, "unchecked"), (own, "matches")]):
+        c = channels.check_package(db, fake_http({at: spec}, []), GEDIT, "gedit", f"46.{n}-1.fc40", None, "dnf")
+        assert (c["state"], c["detail"], c["version_seen"]) == (verdict, "its packaging points to github.com/someone/fork" if verdict == "mismatch" else "",
+                                                                f"46.{n}-1.fc40")
+
+
 SPECS = {
     "a home page and a download host name no project":
         ("URL: https://gedit-technology.github.io/apps/gedit/\nSource0: https://download.gnome.org/sources/%{name}/46/%{name}-46.2.tar.xz\n",

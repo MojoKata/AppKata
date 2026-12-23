@@ -74,12 +74,16 @@ Flathub nothing about it, and what Flathub says of the same app ID is never show
 R16.1.5. **When the checks run.** Each check runs when its answer can change:
 
 - **Flathub's verified flag:** every sync (R9.2), as a conditional request (`If-None-Match`), so an
-  unchanged answer costs almost nothing. Losing verification shows at the next sync.
+  unchanged answer costs almost nothing. Losing verification shows at the next sync, and an app
+  Flathub no longer has is not verified.
 - **The build manifest:** only when the Flatpak's newest commit on the remote changes, that is,
   when Flathub publishes a new build; between builds the manifest that made it can't change. It is
   read as a raw file (`raw.githubusercontent.com`), not through GitHub's API, so it doesn't use up
-  the API's rate limit (R2.4.1).
-- **Distribution packaging metadata:** when the package's version in the repositories changes.
+  the API's rate limit (R2.4.1). A new build's manifest is judged afresh: the match, the warning
+  and the "Built by Flathub from <tag>" of the build before it go unless the new manifest says
+  the same.
+- **Distribution packaging metadata:** when the package's version in the repositories changes,
+  and judged afresh like a new build's manifest.
 
 R16.2. **Finding apps.**
 
