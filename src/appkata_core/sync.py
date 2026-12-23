@@ -561,7 +561,12 @@ def track_channel_installs(db: DB, http: Http | None = None) -> None:
                 who = flatpak.tool_name(ch.tool) if ch else ""
                 _changed_elsewhere(db, r, rec, i.version, channels.project_version("flatpak", i.version), who,
                                    ch.time if ch else "", det, "flatpak")
-                rec["commit"] = i.commit
+                # The whole commit, as an install or an update by AppKata records it. `flatpak list`
+                # shows its first 12 digits, and those were kept: a reviewer's commit (R10.3.4) is
+                # compared whole, so after an update made elsewhere App Detail could never say
+                # "Same file as … reviewed" (CR1.6-31).
+                whole = flatpak.info(rec["flatpak"], i.installation == "system").get("commit", "")
+                rec["commit"] = whole if whole.startswith(i.commit) else i.commit
                 rec["remote"] = i.origin
                 rec.update(install.channel_verdict(rec))
             up = fp_updates.get(rec["flatpak"])

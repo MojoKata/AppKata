@@ -1573,6 +1573,7 @@ def test_tracking(db, monkeypatch, fake_pkgs, remotes):
     monkeypatch.setattr(flatpak, "updates", lambda system=False: {} if system else {"org.a.A": {"version": "2.1", "commit": "ccc"}})
     monkeypatch.setattr(flatpak, "metadata", lambda *a, **k: "[Context]\nshared=network;\nfilesystems=home;\n")
     monkeypatch.setattr(flatpak, "remote_info", lambda *a, **k: {"commit": "c" * 64, "date": "2026-09-24 10:00:00 +0000"})
+    monkeypatch.setattr(flatpak, "info", lambda app_id, system=False: {"commit": "b" * 64})
     monkeypatch.setattr(flatpak, "history", lambda since="": [flatpak.Change("Oct 3", "update", "org.a.A", tool="gnome-software")])
     monkeypatch.setattr(pkgbackend, "pending_updates", lambda names, manager=None: {})
     monkeypatch.setattr(autoupdate, "_out", lambda cmd: "")
@@ -1585,7 +1586,7 @@ def test_tracking(db, monkeypatch, fake_pkgs, remotes):
     sync.track_channel_installs(db)
     a = db.one("SELECT * FROM installs WHERE url='https://github.com/a/a'")
     rec = json.loads(a["record"])
-    assert a["version"] == "2.0" and rec["updatedBy"] == "GNOME Software"
+    assert a["version"] == "2.0" and rec["updatedBy"] == "GNOME Software" and rec["commit"] == "b" * 64
     assert rec["pending"] == {"version": "2.1", "commit": "ccc", "date": "2026-09-24T10:00:00+00:00", "addedPerms": ["Home folder"]}
     assert not db.one("SELECT 1 FROM installs WHERE url='https://github.com/b/b'")
     acts = [r["action"] for r in db.all("SELECT action, actor FROM audit WHERE actor='system'")]
@@ -1665,8 +1666,9 @@ def test_a_flatpak_changed_outside_appkata_is_recorded_as_what_checked_the_copy_
     after = _tracked(db, monkeypatch, {"channel": "flatpak", "flatpak": "org.a.B", "installation": "user", "commit": "a" * 64, "perms": [], **was})
     monkeypatch.setattr(flatpak, "available", lambda: True)
     monkeypatch.setattr(flatpak, "listed", lambda system=False: {} if system else {"org.a.B": flatpak.Installed("org.a.B", "2.0", origin, "user", commit)})
+    monkeypatch.setattr(flatpak, "info", lambda app_id, system=False: {"commit": commit[0] * 64})
     rec = after()
-    assert (rec["remote"], rec["verified"], rec["signer"]) == verdict
+    assert (rec["remote"], rec["verified"], rec["signer"]) == verdict and rec["commit"] == commit[0] * 64
     said = [r["action"] for r in db.all("SELECT action FROM audit WHERE actor='system'")]
     assert said == ([] if commit.startswith("a") else ["was updated outside AppKata"])
     assert after() == rec
@@ -2331,6 +2333,35 @@ def test_flatpak_is_asked_in_its_own_untranslated_words(monkeypatch):
     assert seen == ["C.UTF-8"]
     assert flatpak.build_date(flatpak.parse_info("    Commit: abc\n   Subject: Update (Date: none)\n      Date: 2026-09-24 10:00:00 +0000\n")) == BUILT_LONG_AGO[1]
     assert [flatpak.build_date(i) for i in ({}, {"date": "?"}, {"date": "24 Sep 2026"})] == ["", "", ""]
+
+
+# R10.3.4 (CR1.6-31): a Flatpak's record holds the whole commit, whoever updated it. How it slipped
+# past: every test of an update made elsewhere gave Sync a commit of 12 digits and read only what
+# became of the verdict; none read the commit kept. tests/test_backend.py has the App Detail side.
+@pytest.mark.parametrize("system", [False, True], ids=["the user's own", "installed for all users"])
+def test_the_commit_kept_after_an_update_made_outside_appkata_is_the_whole_commit(db, monkeypatch, two_installations, system):
+    fp = two_installations
+    fp.remotes[False].append("flathub")
+    fp.put("org.a.B", system)
+    monkeypatch.setattr(channels, "manager", lambda: "")
+    db.x("INSERT INTO installs(url, name, version, kind, record) VALUES(?,?,?,?,?)", (KEEPASSXC, "KeePassXC", "2.0", "flatpak", json.dumps(
+        {"channel": "flatpak", "flatpak": "org.a.B", "remote": "flathub", "installation": "system" if system else "user", "commit": "b" * 64, "perms": []})))
+
+    def after_a_sync():
+        sync.track_channel_installs(db)
+        return (json.loads(db.one("SELECT record FROM installs WHERE url=?", (KEEPASSXC,))["record"])["commit"],
+                [r["action"] for r in db.all("SELECT action FROM audit")])
+    assert after_a_sync() == ("b" * 64, [])
+    fp.offer("org.a.B", "2.1", "c" * 64)
+    fp.apps[system]["org.a.B"].update(fp.offers["org.a.B"])                 # GNOME Software updates it
+    assert after_a_sync() == ("c" * 64, ["was updated outside AppKata"])
+    assert fp.ran("info")[-1] == ["info", "--system" if system else "--user", "org.a.B"]
+    assert after_a_sync() == ("c" * 64, ["was updated outside AppKata"])    # the next Sync knows the copy by it
+    # where `flatpak info` can't say, what `flatpak list` showed is still kept
+    fp.offer("org.a.B", "2.2", "d" * 64)
+    fp.apps[system]["org.a.B"].update(fp.offers["org.a.B"])
+    fp.broken = {("info", system)}
+    assert after_a_sync() == ("d" * 12, ["was updated outside AppKata"] * 2)
 
 
 @pytest.mark.skipif(not os.path.exists(dbus.SYSTEM_BUS), reason="no system bus")
