@@ -3542,7 +3542,8 @@ def test_the_everyone_folder_is_made_by_a_script_with_administrator_rights_that_
     assert w.makes_folders(mine, who, only) and w.lets_make_folders(str(tmp_path)) is True
     with pytest.raises(OSError):
         w.lets_make_folders(str(tmp_path / "not there"))           # no folder to ask Windows of: no answer, and never a yes
-    above = [(w.ADMINS, "full control", ALL), (w.SYSTEM, "full control", ALL), (w.USERS, "read and run", ALL)]
+    # (in _grants' own order, which is sorted: written in another, this list failed the first run on Windows that got this far)
+    above = sorted([(w.ADMINS, "full control", ALL), (w.SYSTEM, "full control", ALL), (w.USERS, "read and run", ALL)])
     w.make_everyone_folder(programs, who, only)                      # neither it nor the folder above it is there
     for folder, grants, is_root in ((programs, _granted(True, me), True), (os.path.dirname(programs), above, False)):
         acl, _ = w.read_acl(folder)
