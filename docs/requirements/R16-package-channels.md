@@ -184,8 +184,9 @@ foreign.
 
 R16.4.3. **Uninstalling** (R4.7):
 
-- **Flatpak:** `flatpak uninstall --user --noninteractive <app ID>`. The app's data in
-  `~/.var/app/<app ID>` is kept, like other user data.
+- **Flatpak:** `flatpak uninstall --user --noninteractive <app ID>`, with `--system` in place of
+  `--user` for one installed for all users (R16.4.2). The app's data in `~/.var/app/<app ID>` is
+  kept, like other user data.
 - **Package:** a dry run first. When it would remove anything but the package itself, the
   confirmation lists what else goes and the user must confirm; the refusals of R16.3.5 apply. This
   applies to `.deb` and `.rpm` files installed from releases (R4.3.3) too. Packages left unneeded are
@@ -236,15 +237,16 @@ R16.5.5. **Finding and installing updates.**
 
 | Channel | New versions | Update |
 |---|---|---|
-| Flatpak | `flatpak remote-ls --updates --user` | `flatpak update --user --noninteractive <app ID>` |
+| Flatpak | `flatpak remote-ls --updates --user`, and with `--system` in place of `--user` for the Flatpaks installed for all users (R16.4.2) | `flatpak update --user --noninteractive <app ID>`, with `--system` in place of `--user` for one installed for all users |
 | apt | The repositories' lists as they are (`apt list --upgradable`); refreshed when AppKata updates something, through the backend | `apt-get install --only-upgrade <package>`, after a dry run (R16.3.5) |
 | dnf | `dnf check-update <package>`, which needs no administrator rights | `dnf upgrade <package>`, after a dry run |
 
-R16.5.6. **Pinning** (R9.5). A Flatpak is pinned with `flatpak mask --user <app ID>`, which also stops
-GNOME Software and Discover from updating it; unpinning removes the mask. Packages can't be pinned
-from AppKata (it would take `apt-mark hold` or `dnf versionlock`, which change the whole system):
-**Pin** is disabled with that explanation. A package already held that way shows **Held by the
-system** and gets no Update button.
+R16.5.6. **Pinning** (R9.5). A Flatpak is pinned with `flatpak mask --user <app ID>` (`--system` in
+place of `--user` for one installed for all users, R16.4.2), which also stops GNOME Software and
+Discover from updating it; unpinning removes the mask. Packages can't be pinned from AppKata (it
+would take `apt-mark hold` or `dnf versionlock`, which change the whole system): **Pin** is disabled
+with that explanation. A package already held that way shows **Held by the system** and gets no
+Update button.
 
 R16.5.7. **Versions and minimum age.** For a Flatpak, the Versions list (R5.7.5.1) comes from
 `flatpak remote-info --log`, an older version installs with `flatpak update --commit=<commit>` and

@@ -1306,7 +1306,17 @@ class TwoInstallations:
             return no or answer(i["meta"] if "--show-metadata" in flags else
                                 f"         Ref: app/{words[0]}/x86_64/stable\n      Branch: stable\n     Version: {i['version']}\n"
                                 f"      Origin: {i['origin']}\nInstallation: {where}\n      Commit: {i['commit']}\n")
-        raise AssertionError(f"a command the stub doesn't know: {args}")
+        if no:
+            return no
+        if verb == "uninstall":
+            del self.apps[system][words[0]]
+        elif verb == "update":
+            i.update(self.offers[words[0]])
+        elif verb == "mask":
+            (self.masked[system].discard if "--remove" in flags else self.masked[system].add)(words[0])
+        else:
+            raise AssertionError(f"a command the stub doesn't know: {args}")
+        return answer()
 
 
 @pytest.fixture
@@ -1378,6 +1388,57 @@ def test_an_update_of_a_flatpak_installed_for_all_users_says_what_more_it_asks_f
     rec = json.loads(db.one("SELECT record FROM installs WHERE url=?", (KEEPASSXC,))["record"])
     assert rec["pending"] == {"version": "2.1", "commit": "c" * 12, "addedPerms": ["Home folder"]}
     assert fp.ran("remote-info") == [["remote-info", "--system", "--show-metadata", "flathub", "org.a.B"]]
+
+
+# R16.4.3, R16.5.5, R16.5.6 (CR1.11-53): a Flatpak installed for all users can be adopted (R16.4.2),
+# and the commands the requirements gave for uninstalling, updating and pinning one were the user's
+# alone. The code already named the copy's own installation; nothing held the requirement's command
+# to the one that runs. The class is "a command a requirement gives isn't the command run": each
+# case below runs the road, and holds what flatpak was told to the requirement's own words.
+R16_COMMANDS = {       # the road → the requirement's item, and the command it gives for the user's copy
+    "uninstall": ("R16.4.3", "flatpak uninstall --user --noninteractive <app ID>"),
+    "find updates": ("R16.5.5", "flatpak remote-ls --updates --user"),
+    "update": ("R16.5.5", "flatpak update --user --noninteractive <app ID>"),
+    "pin": ("R16.5.6", "flatpak mask --user <app ID>"),
+}
+
+
+@pytest.mark.parametrize("system", [False, True], ids=["the user's own", "installed for all users"])
+@pytest.mark.parametrize("road", list(R16_COMMANDS))
+def test_a_flatpak_is_changed_in_its_own_installation_by_the_command_the_requirement_gives(db, monkeypatch, two_installations, road, system):
+    import reqdocs
+    fp = two_installations
+    fp.remotes[False].append("flathub")
+    for both in (False, True):                          # a copy in each, so one told of the wrong installation changes the other
+        fp.put("org.a.B", both)
+    monkeypatch.setattr(channels, "manager", lambda: "")
+    db.x("INSERT INTO installs(url, name, version, kind, record) VALUES(?,?,?,?,?)", (KEEPASSXC, "KeePassXC", "2.0", "flatpak", json.dumps(
+        {"channel": "flatpak", "flatpak": "org.a.B", "remote": "flathub", "installation": "system" if system else "user",
+         "commit": "b" * 64, "perms": ["Network"]})))
+    fp.offer("org.a.B", "2.1", "c" * 64)
+    fp.calls.clear()
+    if road == "uninstall":
+        install.uninstall(db, KEEPASSXC)
+        assert list(fp.apps[system]) == [] and list(fp.apps[not system]) == ["org.a.B"]
+    elif road == "find updates":
+        sync.track_channel_installs(db)
+        assert json.loads(db.one("SELECT record FROM installs")["record"])["pending"]["version"] == "2.1"
+    elif road == "update":
+        assert install.update_channel(db, KEEPASSXC)["commit"] == "c" * 64
+        assert (fp.apps[system]["org.a.B"]["version"], fp.apps[not system]["org.a.B"]["version"]) == ("2.1", "2.0")
+    else:
+        install.set_pinned(db, KEEPASSXC, True)
+        assert fp.masked == {system: {"org.a.B"}, (not system): set()}
+        install.set_pinned(db, KEEPASSXC, False)
+        assert fp.masked == {False: set(), True: set()}
+    item, command = R16_COMMANDS[road]
+    text = " ".join(reqdocs.item(item).split())
+    assert f"`{command}`" in text and "`--system` in place of `--user`" in text and "installed for all users" in text
+    given = command.replace("<app ID>", "org.a.B").replace("--user", "--system" if system else "--user").split()[1:]
+    ran = [c for c in fp.ran(given[0]) if ("--system" in c) is system]
+    assert ran and all(set(given) <= set(c) for c in ran), (given, fp.calls)
+    if road != "find updates":                          # both installations' updates are read; every other road names one
+        assert ran == fp.ran(given[0])
 
 
 @pytest.mark.skipif(not os.path.exists(dbus.SYSTEM_BUS), reason="no system bus")
