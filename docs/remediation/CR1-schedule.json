@@ -594,7 +594,8 @@
     "src/appkata_core/__init__.py",
     "docs/requirements/R11-settings.md",
     "src/appkata_core/forges.py",
-    "tests/test_forges.py"
+    "tests/test_forges.py",
+    "src/appkata/qml/ConfirmDialog.qml"
    ]
   },
   {
