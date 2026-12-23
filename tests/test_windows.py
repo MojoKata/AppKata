@@ -1126,3 +1126,30 @@ def test_the_all_users_shortcut_is_named_by_the_apps_letters_digits_and_a_few_mo
         assert w.shortcut_name(name, "everyone") == everyone, name
         assert w.shortcut_name(everyone, "everyone") == everyone             # and a name it gives is one it keeps
         assert w.shortcut_name(name, "me") == w.shortcut_name(name) == w.safe_name(name)
+
+
+# How it slipped past (CR1, #359): nothing made an all-users shortcut off Windows (above), and on
+# Windows the test looks at the Start menu, never at the folder the shortcut was built in. The
+# class is what a step leaves behind when it ends, however it ends: asked here of every ending.
+@pytest.mark.parametrize("ending", ["done", "failed", "declined", "the shortcut couldn't be made"])
+def test_an_all_users_shortcut_leaves_nothing_in_the_temporary_folder(everyone_road, tmp_path, monkeypatch, ending):
+    import tempfile
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    lnk, target = os.path.join(w.start_menu("everyone"), "Tool.lnk"), str(tmp_path / "Programs" / "tool" / "current" / "tool.exe")
+    everyone_road["code"] = {"failed": 1, "declined": 1223}.get(ending, 0)
+    if ending == "the shortcut couldn't be made":
+        def powershell(script, env=None, timeout=120):
+            raise OSError(1, "PowerShell failed")
+        monkeypatch.setattr(w, "powershell", powershell)
+        everyone_road["code"] = 1
+    if ending == "done":
+        w.make_shortcut(lnk, target, elevate=True, description="A tool")
+        with open(lnk, encoding="utf-8") as f:
+            assert f.read() == target
+    else:
+        with pytest.raises(OSError) as e:
+            w.make_shortcut(lnk, target, elevate=True, description="A tool")
+        assert not os.path.exists(lnk) and (ending != "declined" or e.value.errno == 1223)
+    assert os.listdir(temp) == []

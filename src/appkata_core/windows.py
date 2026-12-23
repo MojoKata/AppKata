@@ -596,22 +596,29 @@ def make_shortcut(lnk: str, target: str, elevate: bool = False, description: str
     menu it's made in a temporary folder, under a name of AppKata's own, and copied there by the
     script that runs with administrator rights (all_users_script). `lnk`'s name is then one
     shortcut_name() gives for everyone: a ValueError for any other, before anything is made or
-    Windows is asked."""
-    dest = lnk
+    Windows is asked. The temporary folder is gone when this returns, however it ends: one was
+    left in the user's temp folder for every all-users shortcut made (CR1, #359)."""
+    dest, temp = lnk, ""
     if elevate:
         stem, ext = os.path.splitext(os.path.basename(dest))
         if ext != ".lnk" or shortcut_name(stem, "everyone") != stem:
             raise ValueError(f"not a name for a shortcut in the all-users Start menu: {os.path.basename(dest)!r}")
-        lnk = os.path.join(tempfile.mkdtemp(prefix="appkata-lnk-"), "shortcut.lnk")
+        temp = tempfile.mkdtemp(prefix="appkata-lnk-")
+        lnk = os.path.join(temp, "shortcut.lnk")
     else:
         os.makedirs(os.path.dirname(lnk), exist_ok=True)
-    powershell("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:AK_LNK); $s.TargetPath=$env:AK_T;"
-               "$s.WorkingDirectory=$env:AK_W; $s.IconLocation=$env:AK_T + ',0'; $s.Description=$env:AK_D; $s.Save()",
-               {"AK_LNK": lnk, "AK_T": target, "AK_W": os.path.dirname(target), "AK_D": description[:250]})
-    if elevate:
-        code = run_script_elevated(all_users_script(dest, lnk))
-        if code:
-            raise OSError(code, "couldn't add the shortcut to the all-users Start menu" if code != 1223 else "cancelled")
+    try:
+        powershell("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:AK_LNK); $s.TargetPath=$env:AK_T;"
+                   "$s.WorkingDirectory=$env:AK_W; $s.IconLocation=$env:AK_T + ',0'; $s.Description=$env:AK_D; $s.Save()",
+                   {"AK_LNK": lnk, "AK_T": target, "AK_W": os.path.dirname(target), "AK_D": description[:250]})
+        if elevate:
+            code = run_script_elevated(all_users_script(dest, lnk))
+            if code:
+                raise OSError(code, "couldn't add the shortcut to the all-users Start menu" if code != 1223 else "cancelled")
+    finally:
+        if temp:
+            import shutil
+            shutil.rmtree(temp, ignore_errors=True)
 
 
 def remove_shortcut(lnk: str, elevate: bool = False) -> None:
