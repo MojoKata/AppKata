@@ -407,21 +407,21 @@ def test_the_release_job_attaches_the_five_files_publish_verifies_from_the_three
 def test_ci_holds_a_merge_for_every_job_it_needs_and_each_log_has_its_tail():
     ci = workflows()["ci.yml"]
     assert gate_faults(ci) == []
-    assert set(needs(jobs(ci)["ci"])) >= {"tier1", "coverage", "channels", "appimage", "windows"}
+    assert set(needs(jobs(ci)["ci"])) >= {"tier1", "coverage", "channels", "launcher", "appimage", "windows"}
     for name, text in workflows().items():
         assert untailed_logs(text) == [], name
     # what each check finds: a job needed and not in RESULTS, a success too few, the echo behind,
     # `ci` skipped when a job it needs fails, and a log whose tail step is gone or names another
-    needs_line = "    needs: [tier1, coverage, channels, appimage, windows]\n"
+    needs_line = "    needs: [tier1, coverage, channels, launcher, appimage, windows]\n"
     more = _changed(ci, needs_line, needs_line.replace("windows]", "windows, tour]"))
     assert gate_faults(more) == [
         "RESULTS isn't ${{ needs.tier1.result }} ${{ needs.coverage.result }} ${{ needs.channels.result }} "
-        "${{ needs.appimage.result }} ${{ needs.windows.result }} ${{ needs.tour.result }}",
-        "its echo doesn't name tier1, coverage, channels, appimage, windows, tour",
-        "its test doesn't want 6 successes"]
+        "${{ needs.launcher.result }} ${{ needs.appimage.result }} ${{ needs.windows.result }} ${{ needs.tour.result }}",
+        "its echo doesn't name tier1, coverage, channels, launcher, appimage, windows, tour",
+        "its test doesn't want 7 successes"]
     fewer = re.sub(r'(test "\$RESULTS" = ")success ', r"\1", ci)
-    assert fewer != ci and gate_faults(fewer) == ["its test doesn't want 5 successes"]
-    assert gate_faults(_changed(ci, "    needs: [tier1, coverage, channels, appimage, windows]\n    if: always()\n",
+    assert fewer != ci and gate_faults(fewer) == ["its test doesn't want 6 successes"]
+    assert gate_faults(_changed(ci, needs_line + "    if: always()\n",
                                 needs_line)) == ["it doesn't run when a job it needs fails"]
     tail = '        run: sh scripts/ci-tail.sh build/ci-channels.log "test-channels.sh ${{ matrix.run }}"\n'
     assert untailed_logs(_changed(ci, tail, tail.replace("ci-channels", "ci-other"))) == ["channels: build/ci-channels.log"]

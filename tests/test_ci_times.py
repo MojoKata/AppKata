@@ -33,7 +33,8 @@ def test_a_part_past_the_budget_fails_and_parts_too_uneven_warn():
     assert warn == ["tier1: parts from 3m00s to 5m01s, more than 1.4:1"]
     assert any(line.endswith("tier1 1 of 2  ⚠ over budget") for line in lines)
     # a job that isn't a part has no budget here, a matrix's that names no part included
-    assert ct.report([job("windows", "00:00", "09:00"), job("channels ubuntu-pk", "00:00", "09:00")])[1] == []
+    assert ct.report([job("windows", "00:00", "09:00"), job("channels ubuntu-pk", "00:00", "09:00"),
+                      job("launcher-lmde7", "00:00", "09:00")])[1] == []
 
 
 def test_a_job_still_running_is_left_out():

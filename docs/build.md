@@ -46,7 +46,9 @@ The sandbox's own runs are in containers and VMs (`scripts/test-sandbox.sh`; wha
 verdict harness prints `EXPECTED: ok` or exits 1.
 Run the launcher tiers after any change to `src/appkata_core/sandbox.py` or `install.py`, and the
 verdict harnesses after a change to the proxy rules, the shim, the marker or the launcher's
-environment words.
+environment words. CI's `launcher` job runs `launcher` and `launcher-lmde7` on every pull request
+([`github-workflows.md`](github-workflows.md#the-container-runs)); the VMs and the harnesses stay on
+the development machine.
 
 `--tour DIR` drives the real UI through every screen of the mockups (`src/appkata/tour.py`) and
 saves `DIR/{dark,light}/<screen>.png`. It runs offscreen, so it works over SSH and in
