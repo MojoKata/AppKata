@@ -2350,8 +2350,9 @@ def test_a_folder_for_everyone_that_is_a_link_or_reached_through_one_is_refused_
 def test_an_app_for_everyone_is_never_installed_into_a_folder_that_was_there_before_its_first_install(folders, env, server, tmp_path, planted):
     """`C:\\Programs` lets every account make folders in it, and an app's folder has the name anyone
     can work out. Whatever another account put there first stops the install, with the folder's
-    name: nothing of it is read, set, adopted or unpacked into. Once it is gone the app installs
-    into a folder AppKata makes, and its update goes into that one."""
+    name: nothing of it is set, adopted or unpacked into, and only its owner is read, for the
+    error's words (a link's not even that). Once it is gone the app installs into a folder
+    AppKata makes, and its update goes into that one."""
     from appkata_core import install
     assert ("A first install makes the app's folder itself. An app folder that is already there, with no app AppKata installed in it, is "
             "refused and never adopted.") in _r15_4_3()
@@ -2385,8 +2386,10 @@ def test_an_app_for_everyone_is_never_installed_into_a_folder_that_was_there_bef
         "it is a junction or another kind of link, which whoever made it can point at another folder" if link
         else "it is already there, and no app AppKata installed is in it")
     assert (_tree(tmp_path / "Programs"), mine.exists() and _tree(mine)) == before          # nothing placed, nothing removed
-    assert folders["asked"] == [("read", str(programs))]        # the Everyone folder's alone: nothing was read or set at the app's
+    # the Everyone folder's, and of what is at the app's place only whose it is, unless it is a link: nothing was set there
+    assert folders["asked"] == [("read", str(programs))] + [("read", str(target))] * (not link)
     assert env.all("SELECT url FROM installs") == [] and folders["started"] == [] and not os.path.exists(w.start_menu("everyone"))
+    del folders["asked"][:]
 
     if link or planted == "a file":
         w.remove_link(str(target))
@@ -2395,12 +2398,12 @@ def test_an_app_for_everyone_is_never_installed_into_a_folder_that_was_there_bef
         shutil.rmtree(target)
     rec = install.install(env, {**app, "installVersion": "1.0"}, a, "zip", [a], portable=p)
     assert rec["target"] == str(target) and os.path.isdir(target) and not os.path.islink(target)
-    assert folders["asked"][1:] == [("read", str(programs)), ("read", str(target)), ("set", str(target)), ("read", str(target))]
+    assert folders["asked"] == [("read", str(programs)), ("read", str(target)), ("set", str(target)), ("read", str(target))]
     with open(rec["exec"]) as f:
         assert f.read() == "MZ, and not a program"
     a2 = Asset(_plain_zip(root, "2.0"), f"{base}/tool-2.0-win-x64.zip")
     rec = install.install(env, {**app, "installVersion": "2.0"}, a2, "zip", [a2], portable=p)        # its update: the folder its record names
-    assert rec["target"] == str(target) and os.path.isdir(target / "2.0") and folders["asked"][5:] == [("read", str(programs)), ("read", str(target))]
+    assert rec["target"] == str(target) and os.path.isdir(target / "2.0") and folders["asked"][4:] == [("read", str(programs)), ("read", str(target))]
     install.uninstall(env, APP["url"])
     assert os.listdir(programs) == []
 
@@ -2528,6 +2531,7 @@ def test_an_update_stops_at_an_app_folder_that_was_loosened_and_uninstalling_rem
 # and the test after it is each refusal through an install.
 OTHER = "S-1-5-21-9-9-9-1002"                # another account of this computer
 ALREADY_THERE = "it is already there, and no app AppKata installed is in it"
+ANOTHERS_THERE = "it is already there and belongs to another account, which may have installed an app in it"
 ANOTHERS = "it belongs to another account"
 LOOSE = f"another account ({w.AUTH_USERS}) can change it"
 
@@ -2548,8 +2552,13 @@ LOOSE = f"another account ({w.AUTH_USERS}) can change it"
     (True, "there", OTHER, True, ANOTHERS),
     # an app's folder: made by its first install, and from then on used as it is found or refused
     (False, "missing", ME, False, "set right"),
+    # one that is there and in no record of this account is refused whoever owns it, in the words for whose it is (#780's review, P1-6)
     (False, "there", ME, False, ALREADY_THERE),
-    (False, "there", OTHER, True, ALREADY_THERE),
+    (False, "there", ME, True, ALREADY_THERE),
+    (False, "there", w.ADMINS, False, ALREADY_THERE),
+    (False, "there", w.SYSTEM, False, ALREADY_THERE),
+    (False, "there", OTHER, False, ANOTHERS_THERE),
+    (False, "there", OTHER, True, ANOTHERS_THERE),
     (False, "in a record, and missing", ME, False, "set right"),
     (False, "in a record", ME, False, "used"),
     (False, "in a record", w.ADMINS, False, "used"),
@@ -2591,7 +2600,7 @@ def test_which_folder_for_everyone_is_used_which_is_set_right_and_which_is_refus
         with pytest.raises(PermissionError) as refused:
             secure()
         assert str(refused.value) == f"{path} isn't safe for apps for everyone: {outcome}"         # the error names the folder
-        assert folders["asked"] == ([] if outcome == ALREADY_THERE else [("read", path)])          # and nothing set it
+        assert folders["asked"] == [("read", path)]             # its owner and permissions were read, once, and nothing set it
         assert folders["acl"][path] is was and os.listdir(path) == []
     assert len(folders["elevated"]) == (root and outcome == "set right")        # no prompt for a folder that is used as it is, or refused
 
@@ -2697,6 +2706,45 @@ def test_every_account_installs_for_everyone_into_a_folder_that_administrators_o
     folders["me"] = ME
     install.install(env, {**mine, "installVersion": "2.0"}, a2, "zip", [a2], portable=p)
     assert os.path.isdir(os.path.join(tool, "2.0")) and len(folders["started"]) == 1 and folders["acl"][str(programs)] == _as_protected(True)
+
+
+# How it slipped past (#780's review, P1-6; found by reading): the table above had the row, an app's
+# folder that is there and another account's, with the words the code gave it, "no app AppKata
+# installed is in it": the table was written from the code, and its one install by a second
+# account (the test above) is of another app, in the first account's own database. The class is a
+# refusal whose words say more than was read. So the row is held to what is so (whose the folder
+# is, read before the words are chosen), and the case is run as it happens: two accounts, each
+# with a database of its own, and one app.
+def test_a_second_accounts_install_for_everyone_of_an_app_another_account_has_says_whose_the_folder_is(folders, env, server, tmp_path):
+    """One account installs Tool for everyone, with no Start-menu shortcut. To another account's
+    AppKata that app is unknown, and its own install of Tool goes by the same id into the same
+    folder: it is refused, as R15.4.3 has it, and the error says that the folder is another
+    account's, never that no app AppKata installed is in it. Nothing of the first account's app
+    is changed, and the first account still updates it."""
+    from appkata_core import install
+    assert ("An app folder that is already there, with no app AppKata installed in it, is refused and never adopted. When another account "
+            "owns it, the error says so: that account may have installed an app of the same name for everyone.") in _r15_4_3()
+    root, base = server
+    programs = tmp_path / "Programs"
+    p = install.Portable(folder_everyone=str(programs), scope="everyone", app_menu=False, command_dir="")
+    app = {**APP, "name": "Tool"}
+    a1, a2 = (Asset(_plain_zip(root, v), f"{base}/tool-{v}-win-x64.zip") for v in ("1.0", "2.0"))
+    rec = install.install(env, {**app, "installVersion": "1.0"}, a1, "zip", [a1], portable=p)
+    tool, row = rec["target"], dict(env.one("SELECT * FROM installs"))
+    before = _tree(programs), dict(folders["acl"])
+    env.x("DELETE FROM installs")                               # another account, with a database of its own: no install of Tool in it
+    folders["me"] = OTHER
+    del folders["asked"][:]
+    with pytest.raises(install.InstallError) as refused:
+        install.install(env, {**app, "installVersion": "1.0"}, a1, "zip", [a1], portable=p)
+    assert str(refused.value) == f"{tool} isn't safe for apps for everyone: {ANOTHERS_THERE}"
+    assert (w.ALREADY_THERE, w.ANOTHERS_THERE) == (ALREADY_THERE, ANOTHERS_THERE)
+    assert folders["asked"] == [("read", str(programs)), ("read", tool)] and len(folders["started"]) == 1         # whose it is, and no prompt
+    assert (_tree(programs), folders["acl"]) == before and env.all("SELECT url FROM installs") == []
+    folders["me"] = ME                                          # the first account again: the app is its own, and its update goes in
+    env.x("INSERT INTO installs(%s) VALUES(%s)" % (", ".join(row), ", ".join("?" * len(row))), tuple(row.values()))
+    rec = install.install(env, {**app, "installVersion": "2.0"}, a2, "zip", [a2], portable=p)
+    assert rec["target"] == tool and os.path.isdir(os.path.join(tool, "2.0"))
 
 
 # How it slipped past (CR1, #225): R4.3.1 and R15.4 each say when a portable app takes administrator

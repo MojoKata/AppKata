@@ -86,8 +86,9 @@ everyone, by any account, find the folder as it should be and have no prompt for
      make things in it: the root of the system drive as Windows sets it up passes. A folder
      above that isn't there yet is made by the script of item 1.
    - A first install makes the app's folder itself. An app folder that is already there, with
-     no app AppKata installed in it, is refused and never adopted. A first install that fails
-     or is cancelled removes the app folder it made.
+     no app AppKata installed in it, is refused and never adopted. When another account owns
+     it, the error says so: that account may have installed an app of the same name for
+     everyone. A first install that fails or is cancelled removes the app folder it made.
    - Then both folders' owner and permissions are checked. A folder owned by another account
      is refused. `C:\Programs` that the user owns, or that Administrators own with permissions
      that were loosened, is set right by the script of item 1, which makes it Administrators'

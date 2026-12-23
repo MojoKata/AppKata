@@ -1287,6 +1287,27 @@ def above_refusal(path: str) -> str:
     return ""
 
 
+# what the refusal of an app's folder that was there before the app's first install says (R15.4.3)
+ALREADY_THERE = "it is already there, and no app AppKata installed is in it"
+ANOTHERS_THERE = "it is already there and belongs to another account, which may have installed an app in it"
+
+
+def already_there(path: str) -> str:
+    """Why an app's folder that no record names is refused when something is at its path
+    (R15.4.3), in the words for whose it is. "No record" is this account's: an app's folder is
+    named by an id that is unique in one account's installs, so another account's app of the
+    same name, installed for everyone, is in the folder this account's would go into. The
+    refusal said "no app AppKata installed is in it" of that folder too, without reading whose
+    it is, which sent the user to look for a planted folder (#780's review, P1-6). Its owner
+    is read for these words alone, of a folder that is no link (the caller asks): nothing of
+    it is set, and it is refused whoever owns it."""
+    try:
+        acl, me = read_acl(path)
+    except (OSError, ValueError):
+        return ALREADY_THERE
+    return ALREADY_THERE if acl.get("owner") in (me, ADMINS, SYSTEM, TRUSTED_INSTALLER) else ANOTHERS_THERE
+
+
 def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
     """Create a folder for everyone's apps, or check one, so no other account can change what's in
     it (R15.4.3). `root` is the Programs folder itself; of an app's folder, `recorded` says an
@@ -1305,7 +1326,8 @@ def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
 
     An app's folder that no record names is made here, by a call that fails when anything is
     already at its path, so the folder a first install goes into is one AppKata made a moment ago:
-    one already there is refused, never adopted (#338).
+    one already there is refused, never adopted (#338), in the words for whose it is
+    (:func:`already_there`).
 
     No folder above the Programs folder is one that another account can rename or put another
     in the place of (:func:`above_refusal`): asked with the Programs folder, before it is read,
@@ -1347,7 +1369,7 @@ def secure_folder(path: str, root: bool, recorded: bool = False) -> None:
         created = True
     except FileExistsError:
         if not recorded:
-            raise refuse("it is already there, and no app AppKata installed is in it") from None
+            raise refuse(link_problem(path) or already_there(path)) from None
         created = False
     if why := link_problem(path):       # once it is there: where its path ends
         raise refuse(why)
