@@ -1,7 +1,10 @@
 # AppKata's CI (docs/github-workflows.md). Every PR and push to master: tier 1 in parts, its
-# coverage and times, the Linux tour, the Pages site, and both builds, whose files (unsigned, each with
-# its .sha256) are kept with the run. A push to master publishes the site, with its tour. A v* tag: the same, built without the caches, then (once the owner approves) the
+# coverage and times, the package channels' and the sandbox launchers' containers, the Linux tour,
+# the Pages site, and both builds, whose files (unsigned, each with its .sha256) are kept with the run. A push to master publishes the site, with its tour. A v* tag: the same, built without the caches, then (once the owner approves) the
 # AppImage signed and a draft release made.
+# A pull request's run whose tree a passing run tested already (main merged into a stacked pull
+# request, an empty commit) skips the work and passes `ci` at once: the pr-stack skill's CI shortcut
+# (docs/github-workflows.md, "The CI shortcut"). Pushes and tags always run in full.
 # Each action is pinned by its commit SHA (tests/test_pinned_inputs.py), as the repository requires
 # (docs/GENESIS.md, step 5).
 name: CI
@@ -20,10 +23,40 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # whether a passing run tested this run's tree already (agents/skills/pr-stack/same_tree.py, which
+  # never fails the run: any doubt answers false); on a push or a tag, never. Every job that does the
+  # work waits for it and is skipped when it answers true.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read        # the runs of the head and its parents, and their tested-tree artifacts
+    outputs:
+      tree: ${{ steps.tested.outputs.tree }}
+      tested: ${{ steps.tested.outputs.tested }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 3        # the merge commit, its parents and the head's: same_tree.py reads the head's parents
+          submodules: true      # agents/, which holds same_tree.py
+      - id: tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          tree=$(git rev-parse 'HEAD^{tree}')
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then echo "tested=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          python3 agents/skills/pr-stack/same_tree.py "$tree" "$HEAD_SHA" "$GITHUB_OUTPUT" --workflow .github/workflows/ci.yml
+
   # tier 1 in three parts side by side, split by measured time (tests/parts.py), each measured by
   # coverage.py and timed test by test (docs/github-workflows.md, "Tier 1's parts", "Coverage")
   tier1:
     name: tier1 ${{ matrix.part }} of 3
+    needs: [changes]
+    if: needs.changes.outputs.tested != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -70,7 +103,8 @@ jobs:
   # the parts' coverage together: totals by area against tests/coverage-floor.json, and the changed
   # lines no test reaches, as notices on them (scripts/coverage_report.py)
   coverage:
-    needs: [tier1]
+    needs: [changes, tier1]
+    if: needs.changes.outputs.tested != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -107,8 +141,8 @@ jobs:
   # repository's issues and the screenshots (this run's tour as master's, and each published release's
   # from its tag's run), kept as the `site` artifact; `pages` publishes master's
   site:
-    needs: [coverage, tour]
-    if: ${{ !github.event.repository.fork }}   # a fork's push builds no site: it would carry the fork's name
+    needs: [changes, coverage, tour]
+    if: ${{ needs.changes.outputs.tested != 'true' && !github.event.repository.fork }}   # a fork's push builds no site: it would carry the fork's name
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -149,6 +183,8 @@ jobs:
   # the `tour` artifact, which `site` publishes for master. Run from ~/kata/AppKata, a link to the
   # checkout, so the paths the screens show read as on a development machine.
   tour:
+    needs: [changes]
+    if: needs.changes.outputs.tested != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -209,8 +245,8 @@ jobs:
 
   # tier 1's parts against their budget, and against each other (scripts/ci_times.py)
   ci-times:
-    needs: [tier1]
-    if: ${{ !cancelled() }}
+    needs: [changes, tier1]
+    if: ${{ !cancelled() && needs.changes.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -224,6 +260,8 @@ jobs:
         run: python3 scripts/ci_times.py "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
 
   appimage:
+    needs: [changes]
+    if: needs.changes.outputs.tested != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -248,6 +286,8 @@ jobs:
           if-no-files-found: error
 
   windows:
+    needs: [changes]
+    if: needs.changes.outputs.tested != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -271,19 +311,92 @@ jobs:
           path: releases/AppKata-*-setup.exe*
           if-no-files-found: error
 
-  # the one check the master ruleset requires: it passes only when tier 1's parts, the coverage and
-  # both builds did (ci-times reports beside it, and doesn't hold a merge)
+  # package channels end to end (docs/github-workflows.md, "The container runs"): each of
+  # scripts/test-channels.sh's runs in a job of its own, a --privileged container against local
+  # repositories only
+  channels:
+    name: channels ${{ matrix.run }}
+    needs: [changes]
+    if: needs.changes.outputs.tested != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [ubuntu, ubuntu-pk, mint]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true      # coworker/
+      - run: COWORKER_UNATTENDED=1 coworker/bin/coworker status --no-network   # the coworker protocol (the coworker/ submodule): installed here, unattended
+      - run: mkdir -p build && sh scripts/test-channels.sh ${{ matrix.run }} 2>&1 | tee build/ci-channels.log
+      - if: failure()
+        run: sh scripts/ci-tail.sh build/ci-channels.log "test-channels.sh ${{ matrix.run }}"
+
+  # the generated sandbox launchers, run (docs/github-workflows.md, "The container runs"):
+  # scripts/test-sandbox.sh launcher (Linux Mint 22.3) and launcher-lmde7 (LMDE 7), a job each, on the
+  # release's Python (fetched into build/, its tarball cached like the builds')
+  launcher:
+    name: ${{ matrix.run }}
+    needs: [changes]
+    if: needs.changes.outputs.tested != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [launcher, launcher-lmde7]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true      # coworker/
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        if: github.ref_type != 'tag'
+        with:
+          path: build/appimage-cache
+          key: launcher-${{ hashFiles('packaging/versions.env') }}
+      - run: COWORKER_UNATTENDED=1 coworker/bin/coworker status --no-network   # the coworker protocol (the coworker/ submodule): installed here, unattended
+      # the kernel as Mint 22.3 and LMDE 7 boot it (docs/testing.md, "What each environment boots
+      # with"): unprivileged user namespaces allowed. The runner's Ubuntu 24.04 restricts them, and
+      # the containers share its kernel; the restriction is launcher-vm's to test, in its own VM.
+      - run: |
+          f=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          echo "the runner's restriction: $(cat "$f" 2>/dev/null || echo absent)"
+          [ ! -e "$f" ] || sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: mkdir -p build && sh scripts/test-sandbox.sh ${{ matrix.run }} 2>&1 | tee build/ci-launcher.log
+      - if: failure()
+        run: sh scripts/ci-tail.sh build/ci-launcher.log "test-sandbox.sh ${{ matrix.run }}"
+
+  # the one check the master ruleset requires: it passes at once when `changes` found this tree
+  # tested, and otherwise only when tier 1's parts, the coverage, the package channels' and the
+  # launchers' runs and both builds did (ci-times reports beside it, and doesn't hold a merge). A
+  # pull request's run that passes keeps the tree it tested, as tested-tree, for the shortcut.
   ci:
-    needs: [tier1, coverage, appimage, windows]
+    needs: [changes, tier1, coverage, channels, launcher, appimage, windows]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - env:
-          RESULTS: ${{ needs.tier1.result }} ${{ needs.coverage.result }} ${{ needs.appimage.result }} ${{ needs.windows.result }}
+          TESTED: ${{ needs.changes.result }} ${{ needs.changes.outputs.tested }}
+          RESULTS: ${{ needs.changes.result }} ${{ needs.tier1.result }} ${{ needs.coverage.result }} ${{ needs.channels.result }} ${{ needs.launcher.result }} ${{ needs.appimage.result }} ${{ needs.windows.result }}
         run: |
-          echo "tier1, coverage, appimage, windows: $RESULTS"
-          test "$RESULTS" = "success success success success"
+          if [ "$TESTED" = "success true" ]; then echo "this tree passed already (changes names the run): nothing to run"; exit 0; fi
+          echo "changes, tier1, coverage, channels, launcher, appimage, windows: $RESULTS"
+          test "$RESULTS" = "success success success success success success success"
+      - if: github.event_name == 'pull_request'
+        env:
+          TREE: ${{ needs.changes.outputs.tree }}
+        run: mkdir -p "$RUNNER_TEMP/tested" && echo "$TREE" > "$RUNNER_TEMP/tested/tree"
+      - if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: tested-tree
+          path: ${{ runner.temp }}/tested/tree
+          if-no-files-found: error
+          retention-days: 30
 
   # a push to master only, once `ci` passes: the site to the repository's GitHub Pages; the github-pages
   # environment takes deployments from master alone

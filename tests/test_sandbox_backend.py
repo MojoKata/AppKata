@@ -56,12 +56,20 @@ def test_no_backend_a_test_builds_runs_appkatas_start_up_pass_on_its_own(tmp_pat
     import ast
     folder = os.path.dirname(os.path.abspath(__file__))
     healing = []
+    def stubs_the_pass(fn):
+        # A test that replaces the pass itself (setattr(Backend, "_heal_launchers_at_startup", ...))
+        # starts no thread whatever it passes as heal: #423's test builds the normal run's Backend so.
+        return any(isinstance(c, ast.Call) and any(isinstance(a, ast.Constant) and a.value == "_heal_launchers_at_startup"
+                                                   for a in c.args) for c in ast.walk(fn))
     for name in sorted(os.listdir(folder)):
         if name.endswith(".py"):
             with open(os.path.join(folder, name), encoding="utf-8") as f:
                 tree = ast.parse(f.read())
+            stubbed = {id(c) for fn in ast.walk(tree) if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+                       and stubs_the_pass(fn) for c in ast.walk(fn)}
             for call in ast.walk(tree):
                 if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "Backend"
+                        and id(call) not in stubbed
                         and not any(k.arg == "heal" and isinstance(k.value, ast.Constant) and k.value.value is False
                                     for k in call.keywords)):
                     healing.append(f"{name}:{call.lineno}")

@@ -21,6 +21,22 @@ does. The checks read every workflow for it:
 What no test here shows is the job running: that takes a tag (docs/github-workflows.md, "The draft,
 and publishing it").
 
+Two more of the workflows' own rules are read here, each by what it guards against:
+
+- `ci`, the one check the master ruleset requires, holds a merge only for the jobs its RESULTS line
+  names: a job added to its `needs` and not there, or a success too few in its test, would let that
+  job fail and the check pass; and without `if: always()` a failed job skips `ci`, which a ruleset
+  counts as passed;
+- a step that tees a script's output to `build/ci-*.log` is followed by `scripts/ci-tail.sh` on that
+  log when it fails, so the reason shows on the Checks page (docs/github-workflows.md, "When a job
+  fails");
+- the CI shortcut (agents/skills/pr-stack/SKILL.md, docs/github-workflows.md, "The CI shortcut"):
+  `changes` looks the run's tree up in this workflow's own runs (same_tree.py's default is another
+  file's), every job a pull request runs waits for it and is skipped when it found the tree tested
+  (a job without the condition would run, or ci-times report, for nothing; one that does the work
+  and isn't skipped is what the shortcut saves), and `ci` needs it, passes at once on it, and keeps
+  a passing pull request's tree.
+
 The reader below reads the workflows as this repository writes them (two-space YAML: a job's
 `needs`, its steps, a step's values, its `with` and `env`, its `|` blocks) and refuses a shape it
 doesn't know. A check of a workflow's triggers, its other permissions, its environments or its
@@ -321,6 +337,96 @@ def release_faults(text, publish):
     return list(dict.fromkeys(faults))
 
 
+def gate_faults(text):
+    """What is wrong with ci.yml's `ci` job: nothing, when it runs whatever came before it (`if:
+    always()`), its RESULTS holds the result of each job its `needs` names, in that order, its echo
+    names them, and its test wants a success for each."""
+    lines = jobs(text)["ci"]
+    named, faults = needs(lines), []
+    if "    if: always()" not in lines:
+        faults.append("it doesn't run when a job it needs fails")
+    step = steps(lines)[0]          # the check; the steps after it keep the tree (shortcut_faults)
+    results = " ".join(f"${{{{ needs.{job}.result }}}}" for job in named)
+    if step.get("env", {}).get("RESULTS") != results:
+        faults.append(f"RESULTS isn't {results}")
+    run = step.get("run", "").splitlines()
+    if f'echo "{", ".join(named)}: $RESULTS"' not in run:
+        faults.append(f"its echo doesn't name {', '.join(named)}")
+    if f'test "$RESULTS" = "{" ".join(["success"] * len(named))}"' not in run:
+        faults.append(f"its test doesn't want {len(named)} successes")
+    return faults
+
+
+TEED = re.compile(r"\|\s*tee\s+(?:-a\s+)?(build/ci-[\w.-]+\.log)")
+
+
+def untailed_logs(text):
+    """The logs a step tees a script's output to, `job: log`, with no `if: failure()` step after it
+    in its job that runs scripts/ci-tail.sh on that log."""
+    found = []
+    for job, lines in jobs(text).items():
+        found_steps = steps(lines)
+        for at, step in enumerate(found_steps):
+            for log in TEED.findall(step.get("run", "")):
+                tail = re.compile(rf"sh scripts/ci-tail\.sh {re.escape(log)}\s")
+                if not any(s.get("if") == "failure()" and tail.match(s.get("run", "") + " ") for s in found_steps[at + 1:]):
+                    found.append(f"{job}: {log}")
+    return list(dict.fromkeys(found))
+
+
+SKIPPED = "needs.changes.outputs.tested != 'true'"
+OFF_PULL_REQUESTS = ("github.ref_type == 'tag'", "github.event_name == 'push'")
+
+
+def _job_value(lines, key):
+    """A job's own `key: value`, as written, or None."""
+    for line in lines:
+        m = re.fullmatch(rf"    {key}:\s*(.*)", line)
+        if m:
+            return _scalar(m.group(1))
+    return None
+
+
+def shortcut_faults(text, path=".github/workflows/ci.yml"):
+    """What is wrong with a workflow's CI shortcut: nothing, when `changes` only reads (`contents`
+    and `actions`), fetches the head's parents and the submodules, and runs same_tree.py on this
+    workflow's own runs; every job but it and `ci` that a pull request runs (an `if` that keeps it to
+    a tag or a push runs on none) needs `changes` and is skipped when it found the tree tested; and
+    `ci` needs `changes`, passes at once on it, and keeps a pull request's tree as `tested-tree`."""
+    found, faults = jobs(text), []
+    changes = found.get("changes")
+    if changes is None:
+        return ["there is no changes job"]
+    if _permissions(changes, 4) != {"contents": "read", "actions": "read"}:
+        faults.append(f"changes may {_permissions(changes, 4)}")
+    first = steps(changes)
+    checkout = first[0].get("with", {}) if first and first[0].get("uses", "").startswith("actions/checkout@") else {}
+    if (checkout.get("fetch-depth"), checkout.get("submodules")) != ("3", "true"):
+        faults.append("changes doesn't check out the head's parents and the submodules")
+    runs = [line for st in first for line in st.get("run", "").splitlines() if "same_tree.py" in line]
+    if not any(f"--workflow {path}" in line.split("#")[0] for line in runs):
+        faults.append(f"changes doesn't look in {path}'s runs")
+    for job, lines in found.items():
+        if job in ("changes", "ci"):
+            continue
+        condition = _job_value(lines, "if") or ""
+        if any(off in condition for off in OFF_PULL_REQUESTS):
+            continue
+        if "changes" not in needs(lines) or SKIPPED not in condition:
+            faults.append(f"{job} isn't skipped when the tree was tested")
+    ci = found["ci"]
+    if "changes" not in needs(ci):
+        faults.append("ci doesn't need changes")
+    first, *rest = steps(ci)
+    if first.get("env", {}).get("TESTED") != "${{ needs.changes.result }} ${{ needs.changes.outputs.tested }}" \
+            or not first.get("run", "").startswith('if [ "$TESTED" = "success true" ]; then'):
+        faults.append("ci doesn't pass at once on a tested tree")
+    kept = [st for st in rest if _uses(st, UPLOAD) and st["with"].get("name") == "tested-tree"]
+    if not (kept and kept[0].get("if") == "github.event_name == 'pull_request'"):
+        faults.append("ci doesn't keep a pull request's tree")
+    return faults
+
+
 # --- the workflows --------------------------------------------------------------------------------
 
 
@@ -336,7 +442,7 @@ def test_the_reader_reads_every_job_and_every_artifact_step():
     assert ("tour", "tour.html", "build/tour.html") in uploads(ci)                  # the one kept unzipped
     assert ("tier1", "coverage-data-${{ matrix.part }}", "build/tier1/coverage/") in uploads(ci)
     assert ("coverage", {"pattern": "coverage-data-*", "path": "build/coverage-data", "merge-multiple": "true"}) in downloads(ci)
-    assert needs(jobs(ci)["release"]) == ["sign"] and needs(jobs(ci)["tour"]) == []
+    assert needs(jobs(ci)["release"]) == ["sign"] and needs(jobs(ci)["tour"]) == ["changes"]
     assert waits_for(ci)["release"] >= {"sign", "version", "ci", "appimage", "windows", "tier1"}
     assert needs(jobs(found["mutate.yml"])["mutate"]) == ["plan"]
     cache = steps(jobs(ci)["tier1"])[1]
@@ -355,6 +461,64 @@ def test_the_release_job_attaches_the_five_files_publish_verifies_from_the_three
     for name, text in found.items():
         assert release_changers(text) == (["release"] if name == "ci.yml" else []), name
         assert contents_writers(text) == (["release"] if name == "ci.yml" else []), name
+
+
+def test_ci_holds_a_merge_for_every_job_it_needs_and_each_log_has_its_tail():
+    ci = workflows()["ci.yml"]
+    assert gate_faults(ci) == []
+    assert set(needs(jobs(ci)["ci"])) >= {"changes", "tier1", "coverage", "channels", "launcher", "appimage", "windows"}
+    for name, text in workflows().items():
+        assert untailed_logs(text) == [], name
+    # what each check finds: a job needed and not in RESULTS, a success too few, the echo behind,
+    # `ci` skipped when a job it needs fails, and a log whose tail step is gone or names another
+    needs_line = "    needs: [changes, tier1, coverage, channels, launcher, appimage, windows]\n"
+    more = _changed(ci, needs_line, needs_line.replace("windows]", "windows, tour]"))
+    assert gate_faults(more) == [
+        "RESULTS isn't ${{ needs.changes.result }} ${{ needs.tier1.result }} ${{ needs.coverage.result }} "
+        "${{ needs.channels.result }} ${{ needs.launcher.result }} ${{ needs.appimage.result }} ${{ needs.windows.result }} "
+        "${{ needs.tour.result }}",
+        "its echo doesn't name changes, tier1, coverage, channels, launcher, appimage, windows, tour",
+        "its test doesn't want 8 successes"]
+    fewer = re.sub(r'(test "\$RESULTS" = ")success ', r"\1", ci)
+    assert fewer != ci and gate_faults(fewer) == ["its test doesn't want 7 successes"]
+    assert gate_faults(_changed(ci, needs_line + "    if: always()\n",
+                                needs_line)) == ["it doesn't run when a job it needs fails"]
+    tail = '        run: sh scripts/ci-tail.sh build/ci-channels.log "test-channels.sh ${{ matrix.run }}"\n'
+    assert untailed_logs(_changed(ci, tail, tail.replace("ci-channels", "ci-other"))) == ["channels: build/ci-channels.log"]
+    assert untailed_logs(_changed(ci, "      - if: failure()\n" + tail, "")) == ["channels: build/ci-channels.log"]
+
+
+def test_every_job_a_pull_request_runs_is_skipped_when_its_tree_was_tested():
+    ci = workflows()["ci.yml"]
+    assert shortcut_faults(ci) == []
+    # what it finds: a job without the condition, or not waiting for changes; ci not needing it, or
+    # not passing on it, or keeping no tree; changes looking in the default workflow's runs, or
+    # fetching too little, or writing
+    skip = "    needs: [changes]\n    if: needs.changes.outputs.tested != 'true'\n"
+    assert ci.count(skip) == 6
+    loose = _changed(ci, "    name: channels ${{ matrix.run }}\n" + skip, "    name: channels ${{ matrix.run }}\n    needs: [changes]\n")
+    assert shortcut_faults(loose) == ["channels isn't skipped when the tree was tested"]
+    alone = _changed(ci, "    name: ${{ matrix.run }}\n" + skip, "    name: ${{ matrix.run }}\n    if: needs.changes.outputs.tested != 'true'\n")
+    assert shortcut_faults(alone) == ["launcher isn't skipped when the tree was tested"]
+    times = _changed(ci, "    if: ${{ !cancelled() && needs.changes.outputs.tested != 'true' }}\n", "    if: ${{ !cancelled() }}\n")
+    assert shortcut_faults(times) == ["ci-times isn't skipped when the tree was tested"]
+    ungated = _changed(ci, "    needs: [changes, tier1, coverage, channels, launcher, appimage, windows]\n",
+                       "    needs: [tier1, coverage, channels, launcher, appimage, windows]\n")
+    assert "ci doesn't need changes" in shortcut_faults(ungated)
+    assert shortcut_faults(_changed(ci, 'if [ "$TESTED" = "success true" ]; then', 'if false; then')) == [
+        "ci doesn't pass at once on a tested tree"]
+    assert shortcut_faults(_changed(ci, "          name: tested-tree\n", "          name: tree\n")) == [
+        "ci doesn't keep a pull request's tree"]
+    assert shortcut_faults(_changed(ci, ' --workflow .github/workflows/ci.yml\n', "\n")) == [
+        "changes doesn't look in .github/workflows/ci.yml's runs"]
+    assert shortcut_faults(_changed(ci, "          fetch-depth: 3 ", "          fetch-depth: 1 ")) == [
+        "changes doesn't check out the head's parents and the submodules"]
+    assert shortcut_faults(_changed(ci, "      actions: read        # the runs", "      actions: write        # the runs")) == [
+        "changes may {'contents': 'read', 'actions': 'write'}"]
+    # the jobs no pull request runs need nothing of it
+    assert {"pages", "version", "sign", "release"}.isdisjoint(
+        j for j, lines in jobs(ci).items() if "changes" in needs(lines))
+    assert shortcut_faults(workflows()["mutate.yml"]) == ["there is no changes job"]
 
 
 # the release job as it was until CR1's #592: every artifact of the run, and every file of the folder
@@ -420,7 +584,7 @@ def test_the_checks_find_each_fault():
     assert "appimage doesn't hold AppKata-1.2.3-x86_64.AppImage" in faults(renamed)
     assert out_of_reach(_changed(ci, "    needs: [sign]\n", "    needs: [version]\n")) == [
         "release: appimage", "release: windows", "release: signature"]
-    assert out_of_reach(_changed(ci, "    needs: [coverage, tour]\n", "    needs: [coverage]\n")) == ["site: tour"]
+    assert out_of_reach(_changed(ci, "    needs: [changes, coverage, tour]\n", "    needs: [changes, coverage]\n")) == ["site: tour"]
     # a fourth artifact beside the three, and a download into another folder
     fourth = _changed(ci, "          name: signature\n          path: out\n",
                       "          name: signature\n          path: out\n"
