@@ -32,7 +32,7 @@ R15.4.2. What each means:
 | | Just me | Everyone |
 |---|---|---|
 | Portable apps | `%LOCALAPPDATA%\Programs\<app>\` | `C:\Programs\<app>\` (R15.4.3); UAC when `C:\Programs` is made or set right |
-| Start-menu shortcut | The user's Start menu | The all-users Start menu; UAC at install and uninstall only |
+| Start-menu shortcut | The user's Start menu | The all-users Start menu; UAC at install and uninstall, and when a version's program has another file name (R15.5) |
 | Installers | The per-user arguments (R15.7.2) | The per-machine arguments, elevated |
 | `.msix` | Always | Not offered |
 | Command links (R15.6) | The user's | Still only the installing user's; others use the Start menu |
@@ -71,7 +71,13 @@ everyone, by any account, find the folder as it should be and have no prompt for
    - Neither folder may be a junction or another kind of link, or have a path that leads through
      one. Whoever made a link can point it at another folder, and Windows reads and sets the
      owner and the permissions of the folder it leads to, never the link's own. So this is
-     asked before either is read or set, and such a folder is refused.
+     asked before either is read or set, and such a folder is refused. The script of item 1
+     runs after the UAC prompt, so it asks again itself, as it goes: from the drive's root down
+     it opens each folder above `C:\Programs` by that folder's own name, inside the folder
+     before it, which it keeps open, and it follows no link: a folder above that is one stops
+     it. A folder that isn't there it makes inside the folder it holds open, as a new folder or
+     not at all: one that is at the name by then, a link too, stops it, and nothing is made
+     through it.
    - `C:\Programs` is a setting, so it can be anywhere. Every folder above it, up to the root of
      its drive, is checked at each install for everyone: one that belongs to another account, or
      that another account may rename, delete, delete from, or set the permissions of, is refused,
@@ -80,8 +86,9 @@ everyone, by any account, find the folder as it should be and have no prompt for
      make things in it: the root of the system drive as Windows sets it up passes. A folder
      above that isn't there yet is made by the script of item 1.
    - A first install makes the app's folder itself. An app folder that is already there, with
-     no app AppKata installed in it, is refused and never adopted. A first install that fails
-     or is cancelled removes the app folder it made.
+     no app AppKata installed in it, is refused and never adopted. When another account owns
+     it, the error says so: that account may have installed an app of the same name for
+     everyone. A first install that fails or is cancelled removes the app folder it made.
    - Then both folders' owner and permissions are checked. A folder owned by another account
      is refused. `C:\Programs` that the user owns, or that Administrators own with permissions
      that were loosened, is set right by the script of item 1, which makes it Administrators'
@@ -145,9 +152,11 @@ R15.5. **Shortcuts and the stable name** (R4.3.1.1, R4.3.1.2).
   shortcut or its folder. The program's path and the app's folder are each held to a disk
   fixed in this computer by the script too (R15.4.3, item 3): it makes no shortcut to a program
   anywhere else, and leaves one whose app's folder is anywhere else. Declining the prompt at
-  install cancels the install, and what it had placed is removed. At uninstall the shortcut is
-  deleted before anything else, so declining that prompt, or a shortcut Windows wouldn't
-  delete, leaves the app installed as it was.
+  install cancels the install, and what it had placed is removed. Declining a prompt at an
+  update cancels the update, and the app keeps the shortcut its record names: AppKata then
+  asks for administrator rights only to delete a shortcut the cancelled update had made. At
+  uninstall the shortcut is deleted before anything else, so declining that prompt, or a
+  shortcut Windows wouldn't delete, leaves the app installed as it was.
 
 R15.6. **Command links** (R4.3.1.3) are `<app>.cmd` files: a first line `@rem made by AppKata`, then
 `@"<install folder>\<app>\current\<Program>.exe" %*`. The default command links folder is

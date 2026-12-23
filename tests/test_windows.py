@@ -1262,7 +1262,10 @@ def everyone_road(winenv, monkeypatch):
     `for_everyone` answers: here any folder that is there and no link, and by its owner and
     permissions on the `folders` road below. Any other is left, and the answer is NOT_OURS. The
     script for the Everyone folder (R15.4.3) is answered by `folder_step`, which `folders` below
-    fills in. `code` is one exit code for every step, or one for each: {"folder": 5, "shortcut": 0}.
+    fills in. `code` is one exit code for every step, or one for each: {"folder": 5, "shortcut": 0},
+    or a list, the answers of the steps to come in turn (it is emptied, and a step after its last is answered 0).
+    `waiting` is called while a script's UAC prompt waits, before the script does anything: what
+    a program of the user's does meanwhile is a test's to give.
 
     Each script holds a path it is told to a disk fixed in the computer before anything else
     (`Fixed`; CR1, #800), and so do the stand-ins (`fixed`), by what Windows says of the drive:
@@ -1270,7 +1273,7 @@ def everyone_road(winenv, monkeypatch):
     and any other drive is Windows' own answer, off Windows a fixed disk. Off Windows the test's
     folders have no drive: each counts as on `C:\\`, and a path Windows writes is read as it is."""
     from appkata_core import install
-    road = {"elevated": [], "started": [], "powershell": [], "code": 0, "folder_step": lambda v: 0, "drives": {},
+    road = {"elevated": [], "started": [], "powershell": [], "code": 0, "folder_step": lambda v: 0, "drives": {}, "waiting": lambda: None,
             "for_everyone": lambda top: os.path.isdir(top) and not os.path.islink(top) and not w.is_junction(top)}
 
     def drive_root(path):
@@ -1300,7 +1303,11 @@ def everyone_road(winenv, monkeypatch):
         if "-EncodedCommand " not in args:
             return road["code"]
         v = _said(args)
-        code = road["code"].get("folder" if "folder" in v else "shortcut", 0) if isinstance(road["code"], dict) else road["code"]
+        road["waiting"]()
+        if isinstance(road["code"], list):
+            code = road["code"].pop(0) if road["code"] else 0
+        else:
+            code = road["code"].get("folder" if "folder" in v else "shortcut", 0) if isinstance(road["code"], dict) else road["code"]
         if code:
             return code
         if "folder" in v:
@@ -1778,9 +1785,10 @@ def test_the_all_users_shortcuts_prompt_declined_cancels_and_its_step_failing_is
     import reqdocs
     from appkata_core import install
     from test_install_review import _changed, _left
-    assert ("Declining the prompt at install cancels the install, and what it had placed is removed. At uninstall the shortcut is deleted before "
-            "anything else, so declining that prompt, or a shortcut Windows wouldn't delete, leaves the app installed as it was."
-            ) in re.sub(r"\s+", " ", reqdocs.item("R15.5"))
+    said = re.sub(r"\s+", " ", reqdocs.item("R15.5"))
+    assert "Declining the prompt at install cancels the install, and what it had placed is removed." in said
+    assert ("At uninstall the shortcut is deleted before anything else, so declining that prompt, or a shortcut Windows wouldn't delete, leaves "
+            "the app installed as it was.") in said
     root, base = server
     programs, mine = tmp_path / "Programs", tmp_path / "apps"
     p = install.Portable(folder_everyone=str(programs), scope="everyone", app_menu=True, stable_name=False, command_dir="")
@@ -1821,6 +1829,65 @@ def test_the_all_users_shortcuts_prompt_declined_cancels_and_its_step_failing_is
     assert _held(step)["target"] == "" and os.path.isfile(rec["exec"]) and os.path.exists(lnk)
     assert install.uninstall(env, APP["url"]) == []             # and with the prompt answered, it is uninstalled whole
     assert not os.path.lexists(programs / "tool") and not os.path.exists(lnk) and env.all("SELECT url FROM installs") == []
+
+
+# ---------------------------------------------------------------- a prompt declined at an update that had made a shortcut (R15.2, R15.5; #780's review, P1-5)
+# How it slipped past (found by a scratch run, in #780's review): the test above answers every step
+# of an action alike (`code` was one number, or one for each kind of step), and each of its actions
+# has one prompt. So no action was stopped between two steps with administrator rights, and
+# nothing asked what the take-back does, and asks, once the user has said no. The class is an
+# action of more than one such step, cancelled part of the way: what its earlier steps made has
+# to be in the record that is taken back, and the take-back is the stored record's own, under
+# nothing of the cancelled action's. `code` takes the answers in turn now, and the one action
+# found with two prompts (an update under a new name of the app, #811) is stopped at each.
+@pytest.mark.parametrize("answers, asked, left", [
+    # the prompt to make the shortcut under the new name, declined: nothing was made, and nothing more is asked
+    ([1223], ["make Tool Pro.lnk"], ["Tool.lnk"]),
+    # made, then the prompt to delete the old one declined: Windows is asked once more, to delete the one the update made
+    ([0, 1223], ["make Tool Pro.lnk", "delete Tool.lnk", "delete Tool Pro.lnk"], ["Tool.lnk"]),
+    # ... and that prompt declined too: the take-back's own answer is dropped, which is #812's, and it asks nothing after it
+    ([0, 1223, 1223], ["make Tool Pro.lnk", "delete Tool.lnk", "delete Tool Pro.lnk"], ["Tool Pro.lnk", "Tool.lnk"]),
+])
+def test_a_prompt_declined_at_an_update_leaves_the_shortcut_the_app_had_and_asks_only_to_delete_one_the_update_made(everyone_road, env, server, tmp_path,
+                                                                                                                 answers, asked, left):
+    """An app for everyone is updated to a version under another name of the app, the program's
+    file name the same: one prompt for the shortcut of the new name, one to delete the old one.
+    Each is declined in turn. The update is cancelled, the app is the version it was with the
+    shortcut its record names, which the user declined to have deleted, and after a "no" Windows
+    is asked for administrator rights only to delete the shortcut the update had made."""
+    import json
+    import re
+    import reqdocs
+    from appkata_core import install
+    assert ("Declining a prompt at an update cancels the update, and the app keeps the shortcut its record names: AppKata then asks for "
+            "administrator rights only to delete a shortcut the cancelled update had made.") in re.sub(r"\s+", " ", reqdocs.item("R15.5"))
+    assert "Declining the prompt cancels the action." in re.sub(r"\s+", " ", reqdocs.item("R15.2"))
+    root, base = server
+    programs, menu = tmp_path / "Programs", w.start_menu("everyone")
+    p = install.Portable(folder_everyone=str(programs), scope="everyone", app_menu=True, command_dir="")
+    a1, a2 = (Asset(_plain_zip(root, v), f"{base}/tool-{v}-win-x64.zip") for v in ("1.0", "2.0"))
+    rec = install.install(env, {**APP, "name": "Tool", "installVersion": "1.0"}, a1, "zip", [a1], portable=p)
+    lnk = os.path.join(menu, "Tool.lnk")
+    had = [{"path": lnk, "elevated": True, "target": _through_run(rec)}]
+    assert rec["shortcuts"] == had and os.listdir(menu) == ["Tool.lnk"]
+    before = len(everyone_road["elevated"])
+    everyone_road["code"] = list(answers)
+    with pytest.raises(install.Cancelled):
+        install.install(env, {**APP, "name": "Tool Pro", "installVersion": "2.0"}, a2, "zip", [a2], portable=p)
+    steps = [_held(step) for step in everyone_road["elevated"][before:]]
+    assert [("make " if v["target"] else "delete ") + v["name"] for v in steps] == asked and everyone_road["code"] == []
+    assert everyone_road["started"] == everyone_road["elevated"]
+    row = env.one("SELECT name, version, record FROM installs")
+    stored = json.loads(row["record"])
+    assert (row["name"], row["version"]) == ("Tool", "1.0") and stored["shortcuts"] == had and stored["current"] == rec["current"]
+    assert sorted(os.listdir(menu)) == left and not os.path.lexists(programs / "tool" / "2.0")
+    with open(lnk, encoding="utf-8") as f:                      # the shortcut the app had: there, and starting the version that is installed
+        assert f.read() == _through_run(rec) and "1.0" in os.path.realpath(_through_run(rec))
+    # with every prompt answered the same update goes through: the shortcut of the new name is the app's, and the old one is gone
+    everyone_road["code"] = 0
+    rec = install.install(env, {**APP, "name": "Tool Pro", "installVersion": "2.0"}, a2, "zip", [a2], portable=p)
+    assert os.listdir(menu) == ["Tool Pro.lnk"] and [x["path"] for x in rec["shortcuts"]] == [os.path.join(menu, "Tool Pro.lnk")]
+    assert install.uninstall(env, APP["url"]) == [] and os.listdir(menu) == []
 
 
 # How it slipped past (CR1, #320): every test of Windows' road installs one app, into a Start menu
@@ -2129,12 +2196,17 @@ def folders(everyone_road, monkeypatch):
     folder, and the script with administrator rights is answered by doing what it does: the
     Everyone folder made, with the folders above it that aren't there, or one that is `me`'s or
     Administrators' made Administrators' with item 1's permissions, and no other folder touched.
+    It goes as the script goes (CR1, #807; #780's review, B1-C1): from the drive's root down, each
+    folder above by its own name, a link among them stopping it, and a folder that isn't there
+    made by a call that fails when anything is at its name. `racing` is called with such a folder
+    between the script's look at it and its making it: what a program of the user's puts there
+    in that moment is a test's to give.
     `asked` is every folder whose owner and permissions were read ("read"), set by AppKata
     ("set") or handed to that script ("elevated"), in order; the reads of the folders above the
     Everyone folder are kept apart, in `above`. `me` is the account AppKata runs as. The folders
     themselves are real, and so are the links among them (_link)."""
     road = everyone_road
-    road.update(acl={}, asked=[], above=[], me=ME, root="")
+    road.update(acl={}, asked=[], above=[], me=ME, root="", racing=lambda folder: None)
 
     def known(path):
         for gone in [p for p in road["acl"] if not os.path.isdir(p)]:
@@ -2158,16 +2230,30 @@ def folders(everyone_road, monkeypatch):
     def folder_step(v):
         path = v["folder"]
         road["asked"].append(("elevated", path))
+
+        def made(folder):
+            road["racing"](folder)
+            try:
+                os.mkdir(folder)                                # a new folder, or none: whatever is at the name by now stops the script
+            except FileExistsError:
+                return False
+            return True
+        for above in _above(path)[-2::-1]:                      # each folder above, from the drive's root down, by its own name
+            if os.path.islink(above) or w.is_junction(above):
+                return 1                                        # a link is opened as what it is and never followed: it stops the script
+            if not os.path.lexists(above):
+                if not made(above):
+                    return 1
+                road["acl"][above] = _as_made_above()
+            elif not os.path.isdir(above):
+                return 1
         if os.path.lexists(path):
             if os.path.islink(path) or w.is_junction(path) or not os.path.isdir(path):
                 return 1
             if (known(path) or _as_made(road["me"]))["owner"] not in (w.ADMINS, v["me"] or w.ADMINS):
                 return 1
-        else:
-            above = os.path.dirname(path)
-            while not os.path.isdir(above):
-                road["acl"][above], above = _as_made_above(), os.path.dirname(above)
-            os.makedirs(path)
+        elif not made(path):
+            return 1
         road["acl"][path] = _as_protected(True)
         return 0
 
@@ -2264,8 +2350,9 @@ def test_a_folder_for_everyone_that_is_a_link_or_reached_through_one_is_refused_
 def test_an_app_for_everyone_is_never_installed_into_a_folder_that_was_there_before_its_first_install(folders, env, server, tmp_path, planted):
     """`C:\\Programs` lets every account make folders in it, and an app's folder has the name anyone
     can work out. Whatever another account put there first stops the install, with the folder's
-    name: nothing of it is read, set, adopted or unpacked into. Once it is gone the app installs
-    into a folder AppKata makes, and its update goes into that one."""
+    name: nothing of it is set, adopted or unpacked into, and only its owner is read, for the
+    error's words (a link's not even that). Once it is gone the app installs into a folder
+    AppKata makes, and its update goes into that one."""
     from appkata_core import install
     assert ("A first install makes the app's folder itself. An app folder that is already there, with no app AppKata installed in it, is "
             "refused and never adopted.") in _r15_4_3()
@@ -2299,8 +2386,10 @@ def test_an_app_for_everyone_is_never_installed_into_a_folder_that_was_there_bef
         "it is a junction or another kind of link, which whoever made it can point at another folder" if link
         else "it is already there, and no app AppKata installed is in it")
     assert (_tree(tmp_path / "Programs"), mine.exists() and _tree(mine)) == before          # nothing placed, nothing removed
-    assert folders["asked"] == [("read", str(programs))]        # the Everyone folder's alone: nothing was read or set at the app's
+    # the Everyone folder's, and of what is at the app's place only whose it is, unless it is a link: nothing was set there
+    assert folders["asked"] == [("read", str(programs))] + [("read", str(target))] * (not link)
     assert env.all("SELECT url FROM installs") == [] and folders["started"] == [] and not os.path.exists(w.start_menu("everyone"))
+    del folders["asked"][:]
 
     if link or planted == "a file":
         w.remove_link(str(target))
@@ -2309,12 +2398,12 @@ def test_an_app_for_everyone_is_never_installed_into_a_folder_that_was_there_bef
         shutil.rmtree(target)
     rec = install.install(env, {**app, "installVersion": "1.0"}, a, "zip", [a], portable=p)
     assert rec["target"] == str(target) and os.path.isdir(target) and not os.path.islink(target)
-    assert folders["asked"][1:] == [("read", str(programs)), ("read", str(target)), ("set", str(target)), ("read", str(target))]
+    assert folders["asked"] == [("read", str(programs)), ("read", str(target)), ("set", str(target)), ("read", str(target))]
     with open(rec["exec"]) as f:
         assert f.read() == "MZ, and not a program"
     a2 = Asset(_plain_zip(root, "2.0"), f"{base}/tool-2.0-win-x64.zip")
     rec = install.install(env, {**app, "installVersion": "2.0"}, a2, "zip", [a2], portable=p)        # its update: the folder its record names
-    assert rec["target"] == str(target) and os.path.isdir(target / "2.0") and folders["asked"][5:] == [("read", str(programs)), ("read", str(target))]
+    assert rec["target"] == str(target) and os.path.isdir(target / "2.0") and folders["asked"][4:] == [("read", str(programs)), ("read", str(target))]
     install.uninstall(env, APP["url"])
     assert os.listdir(programs) == []
 
@@ -2442,6 +2531,7 @@ def test_an_update_stops_at_an_app_folder_that_was_loosened_and_uninstalling_rem
 # and the test after it is each refusal through an install.
 OTHER = "S-1-5-21-9-9-9-1002"                # another account of this computer
 ALREADY_THERE = "it is already there, and no app AppKata installed is in it"
+ANOTHERS_THERE = "it is already there and belongs to another account, which may have installed an app in it"
 ANOTHERS = "it belongs to another account"
 LOOSE = f"another account ({w.AUTH_USERS}) can change it"
 
@@ -2462,8 +2552,13 @@ LOOSE = f"another account ({w.AUTH_USERS}) can change it"
     (True, "there", OTHER, True, ANOTHERS),
     # an app's folder: made by its first install, and from then on used as it is found or refused
     (False, "missing", ME, False, "set right"),
+    # one that is there and in no record of this account is refused whoever owns it, in the words for whose it is (#780's review, P1-6)
     (False, "there", ME, False, ALREADY_THERE),
-    (False, "there", OTHER, True, ALREADY_THERE),
+    (False, "there", ME, True, ALREADY_THERE),
+    (False, "there", w.ADMINS, False, ALREADY_THERE),
+    (False, "there", w.SYSTEM, False, ALREADY_THERE),
+    (False, "there", OTHER, False, ANOTHERS_THERE),
+    (False, "there", OTHER, True, ANOTHERS_THERE),
     (False, "in a record, and missing", ME, False, "set right"),
     (False, "in a record", ME, False, "used"),
     (False, "in a record", w.ADMINS, False, "used"),
@@ -2505,7 +2600,7 @@ def test_which_folder_for_everyone_is_used_which_is_set_right_and_which_is_refus
         with pytest.raises(PermissionError) as refused:
             secure()
         assert str(refused.value) == f"{path} isn't safe for apps for everyone: {outcome}"         # the error names the folder
-        assert folders["asked"] == ([] if outcome == ALREADY_THERE else [("read", path)])          # and nothing set it
+        assert folders["asked"] == [("read", path)]             # its owner and permissions were read, once, and nothing set it
         assert folders["acl"][path] is was and os.listdir(path) == []
     assert len(folders["elevated"]) == (root and outcome == "set right")        # no prompt for a folder that is used as it is, or refused
 
@@ -2613,12 +2708,56 @@ def test_every_account_installs_for_everyone_into_a_folder_that_administrators_o
     assert os.path.isdir(os.path.join(tool, "2.0")) and len(folders["started"]) == 1 and folders["acl"][str(programs)] == _as_protected(True)
 
 
+# How it slipped past (#780's review, P1-6; found by reading): the table above had the row, an app's
+# folder that is there and another account's, with the words the code gave it, "no app AppKata
+# installed is in it": the table was written from the code, and its one install by a second
+# account (the test above) is of another app, in the first account's own database. The class is a
+# refusal whose words say more than was read. So the row is held to what is so (whose the folder
+# is, read before the words are chosen), and the case is run as it happens: two accounts, each
+# with a database of its own, and one app.
+def test_a_second_accounts_install_for_everyone_of_an_app_another_account_has_says_whose_the_folder_is(folders, env, server, tmp_path):
+    """One account installs Tool for everyone, with no Start-menu shortcut. To another account's
+    AppKata that app is unknown, and its own install of Tool goes by the same id into the same
+    folder: it is refused, as R15.4.3 has it, and the error says that the folder is another
+    account's, never that no app AppKata installed is in it. Nothing of the first account's app
+    is changed, and the first account still updates it."""
+    from appkata_core import install
+    assert ("An app folder that is already there, with no app AppKata installed in it, is refused and never adopted. When another account "
+            "owns it, the error says so: that account may have installed an app of the same name for everyone.") in _r15_4_3()
+    root, base = server
+    programs = tmp_path / "Programs"
+    p = install.Portable(folder_everyone=str(programs), scope="everyone", app_menu=False, command_dir="")
+    app = {**APP, "name": "Tool"}
+    a1, a2 = (Asset(_plain_zip(root, v), f"{base}/tool-{v}-win-x64.zip") for v in ("1.0", "2.0"))
+    rec = install.install(env, {**app, "installVersion": "1.0"}, a1, "zip", [a1], portable=p)
+    tool, row = rec["target"], dict(env.one("SELECT * FROM installs"))
+    before = _tree(programs), dict(folders["acl"])
+    env.x("DELETE FROM installs")                               # another account, with a database of its own: no install of Tool in it
+    folders["me"] = OTHER
+    del folders["asked"][:]
+    with pytest.raises(install.InstallError) as refused:
+        install.install(env, {**app, "installVersion": "1.0"}, a1, "zip", [a1], portable=p)
+    assert str(refused.value) == f"{tool} isn't safe for apps for everyone: {ANOTHERS_THERE}"
+    assert (w.ALREADY_THERE, w.ANOTHERS_THERE) == (ALREADY_THERE, ANOTHERS_THERE)
+    assert folders["asked"] == [("read", str(programs)), ("read", tool)] and len(folders["started"]) == 1         # whose it is, and no prompt
+    assert (_tree(programs), folders["acl"]) == before and env.all("SELECT url FROM installs") == []
+    folders["me"] = ME                                          # the first account again: the app is its own, and its update goes in
+    env.x("INSERT INTO installs(%s) VALUES(%s)" % (", ".join(row), ", ".join("?" * len(row))), tuple(row.values()))
+    rec = install.install(env, {**app, "installVersion": "2.0"}, a2, "zip", [a2], portable=p)
+    assert rec["target"] == tool and os.path.isdir(os.path.join(tool, "2.0"))
+
+
 # How it slipped past (CR1, #225): R4.3.1 and R15.4 each say when a portable app takes administrator
 # rights, and the document checks hold a reference to an item that exists, never two items to one
 # another. R4.3.1 said of both folders "Neither needs administrator rights. No elevation is
 # needed", while R15.4.2 and the code had the all-users shortcut behind UAC, and since #343 the
 # Everyone folder too. The class is one fact of the code said in two requirements: here R4.3.1's
 # sentence is read beside R15.4.2's cells, and both beside what the road asks Windows to elevate.
+# The same class again (#780's last round): #799 left one update that asks, for a version whose
+# program has another file name, and said so in R15.5, while the cell went on saying "UAC at
+# install and uninstall only" and R4.3.1 "when it is added and when it is deleted": the test of
+# #799 asked for the cell's old words beside the update that contradicts them. The road here was
+# asked an install and an uninstall and never an update: it is asked one of each kind now.
 def test_r4_says_when_a_portable_app_takes_administrator_rights_as_r15_does_and_as_the_road_asks_for_them(folders, env, server, tmp_path):
     import re
     import reqdocs
@@ -2626,12 +2765,16 @@ def test_r4_says_when_a_portable_app_takes_administrator_rights_as_r15_does_and_
     r4, r15 = (re.sub(r"\s+", " ", reqdocs.item(item)) for item in ("R4.3.1", "R15.4.2"))
     assert ("An app for Just me needs no administrator rights. For Everyone, Windows asks for them (a UAC prompt, R15.2) when `C:\\Programs` is "
             "made, at the first install for everyone on a computer, or has to be set right (R15.4.3), and for the app's shortcut in the "
-            "all-users Start menu, when it is added and when it is deleted (R15.4.2, R15.5).") in r4
+            "all-users Start menu: when it is added, when it is deleted, and when a version whose program has another file name has it made "
+            "again (R15.4.2, R15.5).") in r4
     assert "Neither needs administrator rights" not in r4 and "No elevation is needed" not in r4 and "On Linux no elevation is needed." in r4
-    assert "UAC when `C:\\Programs` is made or set right" in r15 and "The all-users Start menu; UAC at install and uninstall only" in r15
+    assert "UAC when `C:\\Programs` is made or set right" in r15 and "install and uninstall only" not in r15
+    assert "| The all-users Start menu; UAC at install and uninstall, and when a version's program has another file name (R15.5) |" in r15
+    assert "Only a version whose program has another file name has the shortcut made again, with a prompt." in re.sub(r"\s+", " ", reqdocs.item("R15.5"))
     root, base = server
     a1 = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
     a2 = Asset(_plain_zip(root, "2.0"), f"{base}/tool-2.0-win-x64.zip")
+    a3 = Asset(_plain_zip(root, "3.0", "tool3.exe"), f"{base}/tool-3.0-win-x64.zip")
     tool, other = {**APP, "name": "Tool"}, {**APP, "name": "Other Tool", "url": APP["url"] + "-other", "repo": "demo/other"}
 
     def asked(action):
@@ -2643,10 +2786,14 @@ def test_r4_says_when_a_portable_app_takes_administrator_rights_as_r15_does_and_
     me = install.Portable(folder=str(tmp_path / "apps"), scope="me", app_menu=True, command_dir="")
     assert asked(lambda: install.install(env, {**tool, "installVersion": "1.0"}, a1, "zip", [a1], portable=me)) == []
     assert asked(lambda: install.install(env, {**tool, "installVersion": "2.0"}, a2, "zip", [a2], portable=me)) == []
+    assert asked(lambda: install.install(env, {**tool, "installVersion": "3.0"}, a3, "zip", [a3], portable=me)) == []
     assert asked(lambda: install.uninstall(env, tool["url"])) == []
     p = install.Portable(folder_everyone=str(tmp_path / "Programs"), scope="everyone", app_menu=True, command_dir="")
     assert asked(lambda: install.install(env, {**tool, "installVersion": "1.0"}, a1, "zip", [a1], portable=p)) == ["folder", "shortcut"]
     assert asked(lambda: install.install(env, {**other, "installVersion": "1.0"}, a1, "zip", [a1], portable=p)) == ["shortcut"]
+    # an update asks for nothing, but for the one whose program has another file name: its shortcut is made again
+    assert asked(lambda: install.install(env, {**tool, "installVersion": "2.0"}, a2, "zip", [a2], portable=p)) == []
+    assert asked(lambda: install.install(env, {**tool, "installVersion": "3.0"}, a3, "zip", [a3], portable=p)) == ["shortcut"]
     assert asked(lambda: install.uninstall(env, other["url"])) == ["shortcut"]
     assert asked(lambda: install.uninstall(env, tool["url"])) == ["shortcut"]
     assert os.listdir(tmp_path / "Programs") == [] and os.listdir(w.start_menu("everyone")) == []
@@ -2714,13 +2861,18 @@ def test_the_everyone_folder_is_made_and_set_right_by_a_script_with_administrato
     assert _grants(_as_protected(True)) == _granted(True, ME) and w.acl_problem(_as_protected(True), OTHER, True) == ""
     steps = [script.index(step) for step in (
         "if (-not (Fixed $folder)) { throw 'no fixed drive' }",     # on a disk fixed in the computer, before anything is opened (#800)
-        f"$own.SetSecurityDescriptorSddlForm('{w.EVERYONE_SDDL}', $parts)", "$at = [IO.DirectoryInfo]::new($folder)", "if ($at.Exists) {",
+        "$names = $folder.Substring(3).Split('\\')", "{ throw 'no name' }",
+        f"$own.SetSecurityDescriptorSddlForm('{w.EVERYONE_SDDL}', $parts)", f"$above.SetSecurityDescriptorSddlForm('{w.ABOVE_SDDL}', $parts)",
+        # the way to it (#807; #780's review, B1-C1): the drive's root, then each folder above by its own name inside the one before,
+        # opened as what it is, and one that isn't there made there, for Administrators and SYSTEM to change and Users to read
+        "$in = Opened ([IntPtr]::Zero) ('\\??\\' + $folder.Substring(0, 3)) 7 $null", "$next = Opened ($in.DangerousGetHandle()) ($names[$i]) 3 $null",
+        "if (-not $next) { $next = Opened ($in.DangerousGetHandle()) ($names[$i]) 3 $above }", "$in = $next",
+        "$at = [IO.DirectoryInfo]::new($folder)", "if ($at.Exists) {",
         # one that is there: no link, and the user's or Administrators' already, or it is left as it is
         "if (([int]$at.Attributes -band 0x400) -ne 0) { throw 'a link' }", ".GetOwner([Security.Principal.SecurityIdentifier]).Value",
         f"if ($whose -ne '{w.ADMINS}' -and (-not $me -or $whose -ne $me)) {{ throw 'owner' }}", "$at.SetAccessControl($own)", "} else {",
-        # one that isn't: the folders above it that aren't there either, then the folder, each with its owner and permissions as it is made
-        "if ([IO.File]::Exists($folder)) { throw 'a file' }", f"$above.SetSecurityDescriptorSddlForm('{w.ABOVE_SDDL}', $parts)",
-        "foreach ($d in $missing) { [void][IO.Directory]::CreateDirectory($d, $above) }", "[void][IO.Directory]::CreateDirectory($folder, $own)",
+        # one that isn't: made inside the folder above it, which is held open, with its owner and permissions as it is made
+        "[void](Opened ($in.DangerousGetHandle()) ($names[-1]) 3 $own)",
         "$code = 0", "} catch { }", "exit $code")]
     assert steps == sorted(steps) and script.count("SetAccessControl") == 1 and script.count("$code = ") == 2
     for code, error in ((1223, w.Declined), (1, OSError)):      # declined at the prompt, and a script that couldn't
@@ -2761,7 +2913,105 @@ def test_the_everyone_folder_is_made_and_set_right_by_a_script_with_administrato
         with pytest.raises(OSError):
             w.make_everyone_folder(path, me)
     assert w.read_acl(str(theirs))[0] == before and w.is_junction(link) and file.read_text() == "a file"
+    # a junction where a folder above goes, as one put there while the prompt waited (#807), and a file there: nothing is opened,
+    # made or set right through either, whether the folders beyond are there or not (#780's review, B1-C1)
+    for path in (os.path.join(link, "Programs"), os.path.join(link, "deeper", "Programs"), os.path.join(str(file), "Programs")):
+        with pytest.raises(OSError):
+            w.make_everyone_folder(path, me)
+    assert os.listdir(theirs) == [] and w.read_acl(str(theirs))[0] == before and file.read_text() == "a file"
+    os.mkdir(theirs / "Programs")                               # one that is there beyond the junction, the user's own: not set right
+    inside = w.read_acl(str(theirs / "Programs"))[0]
+    with pytest.raises(OSError):
+        w.make_everyone_folder(os.path.join(link, "Programs"), me)
+    assert w.read_acl(str(theirs / "Programs"))[0] == inside and os.listdir(theirs) == ["Programs"]
     w.remove_link(link)
+
+
+# ---------------------------------------------------------------- the script's own way to the Everyone folder (R15.4.3; CR1, #807; #780's review, B1-C1)
+# How it slipped past: every refusal of a link was AppKata's own, asked before the prompt
+# (link_problem), and the tests of the script gave it a link only where the folder itself goes.
+# Nothing asked what the script meets on the way when the way has changed since AppKata looked:
+# while the prompt waits (#807, found by reading), or between two of the script's own statements
+# (B1-C1, found by reading in #780's review). The class is a script with administrator rights
+# that does something at a path which it, or AppKata, looked at earlier: what was looked at has
+# to be what is used. So the stand-in is given what a program of the user's does in each of
+# those two moments (`waiting`, `racing`), the script's text is held to going by open folders
+# alone (each use of the path it is told is listed, and no call that takes a path opens or
+# makes a folder), and on Windows the script itself is run against a junction on the way
+# (test_the_everyone_folder_is_made_and_set_right_by_a_script_with_administrator_rights).
+def test_the_everyone_folders_script_follows_no_link_on_its_way_and_makes_a_folder_only_inside_one_it_holds_open(folders, tmp_path):
+    """What the script is, by its text, and what comes of a link on its way, with the stand-in
+    going as the script goes: a folder above swapped for a link while the prompt waits, whether
+    the Everyone folder is there or not, and a link put where a folder is about to be made."""
+    import shutil
+    assert ("The script of item 1 runs after the UAC prompt, so it asks again itself, as it goes: from the drive's root down it opens each "
+            "folder above `C:\\Programs` by that folder's own name, inside the folder before it, which it keeps open, and it follows no "
+            "link: a folder above that is one stops it. A folder that isn't there it makes inside the folder it holds open, as a new "
+            "folder or not at all: one that is at the name by then, a link too, stops it, and nothing is made through it.") in _r15_4_3()
+    script = w.everyone_folder_script("C:\\Apps\\For everyone\\Programs", ME)
+    body = script[script.index("\n$code = "):]
+    # every use of the path it is told: the hold, the folders' names, the drive's root, and the folder itself once the way to it is held open
+    assert [line.strip() for line in body.splitlines() if "$folder" in line] == [
+        "if (-not (Fixed $folder)) { throw 'no fixed drive' }", "$names = $folder.Substring(3).Split('\\')",
+        "$in = Opened ([IntPtr]::Zero) ('\\??\\' + $folder.Substring(0, 3)) 7 $null", "$at = [IO.DirectoryInfo]::new($folder)"]
+    # nothing else takes a path: no folder is opened, asked for or made by one, and what is made is made by the call below alone
+    assert "CreateDirectory" not in script and "[IO.Directory]::" not in script and "[IO.File]::" not in script and script.count("[IO.Path]::") == 1
+    # a name is one folder's own: not empty, `.` or `..`, not one Windows would cut the end of, with no separator and no stream's colon in it
+    assert "if ((-not $n) -or ($n.TrimEnd('. ') -cne $n) -or ($n.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0)) { throw 'no name' }" in script
+    # Opened: inside the folder it is handed (RootDirectory), what is there (FILE_OPEN, 1) or, to make, only what isn't (FILE_CREATE, 2),
+    # a directory (1) as what it is (FILE_OPEN_REPARSE_POINT, 0x200000); the link's mark is read from the open folder; and all are kept open
+    assert script.count("NtCreateFile(") == 1 and "$mem::WriteIntPtr($oa, $word, $in)" in script
+    assert "$st = $k::NtCreateFile([ref]$got, 0x1000A1, $oa, $io, [IntPtr]::Zero, 0x80, $share, $new, 0x204021, [IntPtr]::Zero, 0)" in script
+    assert 0x204021 & 0x200000 and 0x204021 & 1 and "$new = 1 " in script and "if ($make) { $new = 2 }" in script and "$new = 3" not in script
+    assert "if (-not $k::GetFileInformationByHandle($h, $info)) { throw 'not read' }" in script
+    assert "if (($mem::ReadInt32($info) -band 0x400) -ne 0) { throw 'a link' }" in script and "$held.Add($h)" in script
+    # and it is still Windows' own PowerShell calling .NET alone, with no cmdlet and nothing of the environment (_held)
+    _held({"program": w.system_powershell(), "args": "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand "
+           + _encoded(script), "elevate": True, "show": 0}, folder=True)
+
+    def refused(path):
+        """The install's check stops at the script, which did nothing: no folder it was to make is there."""
+        del folders["asked"][:], folders["elevated"][:]
+        with pytest.raises(OSError, match="couldn't make or set right .*, the folder for everyone's apps, with administrator rights"):
+            w.secure_folder(str(path), root=True)
+        assert len(folders["elevated"]) == 1 and ("elevated", str(path)) in folders["asked"] and folders["asked"][-1] == ("elevated", str(path))
+
+    def swapped(folder, target):
+        """What a program of the user's does to a folder of the user's own: another one, by a link, in its place."""
+        def swap():
+            shutil.rmtree(folder)
+            _link(target, folder)
+        return swap
+    # while the prompt waits, a folder above becomes a link (#807): the Everyone folder isn't there yet, and nothing is made beyond the link
+    theirs, shared = tmp_path / "theirs", tmp_path / "shared"
+    theirs.mkdir(), shared.mkdir()
+    folders["waiting"] = swapped(shared, theirs)
+    refused(shared / "Programs")
+    assert os.listdir(theirs) == [] and os.path.realpath(shared) == os.path.realpath(theirs)
+    # ... and with the Everyone folder there, the user's own, to be set right: the folder of that name beyond the link is left as it is
+    others, mine = tmp_path / "others", tmp_path / "mine"
+    (others / "Programs").mkdir(parents=True), (mine / "Programs").mkdir(parents=True)
+    folders["acl"][str(others / "Programs")] = was = _as_made(OTHER)
+    folders["waiting"] = swapped(mine, others)
+    refused(mine / "Programs")
+    assert folders["acl"] == {str(others / "Programs"): was} and _tree(others) == {"Programs": "a folder"}
+    folders["waiting"] = lambda: None
+    # between the script's look at a folder that isn't there and its making it, a link is put at the name (B1-C1): a folder above ...
+    apps = tmp_path / "apps"
+    apps.mkdir()
+    folders["racing"] = lambda folder: _link(theirs, folder) if folder == str(apps / "x") else None
+    refused(apps / "x" / "Programs")
+    assert os.listdir(theirs) == [] and os.listdir(apps) == ["x"] and os.path.realpath(apps / "x") == os.path.realpath(theirs)
+    # ... and the Everyone folder itself
+    folders["racing"] = lambda folder: _link(theirs, folder) if folder == str(apps / "y" / "Programs") else None
+    refused(apps / "y" / "Programs")
+    assert os.listdir(theirs) == [] and os.listdir(apps / "y") == ["Programs"]
+    assert os.path.realpath(apps / "y" / "Programs") == os.path.realpath(theirs)
+    assert folders["acl"] == {str(others / "Programs"): was, str(apps / "y"): _as_made_above()}       # `y` was made, Administrators', and nothing else
+    # with nothing in its way the same script makes them all
+    folders["racing"] = lambda folder: None
+    w.secure_folder(str(apps / "z" / "deeper" / "Programs"), root=True)
+    assert folders["acl"][str(apps / "z" / "deeper" / "Programs")] == _as_protected(True) and folders["acl"][str(apps / "z")] == _as_made_above()
 
 
 # ---------------------------------------------------------------- the folders above the Everyone folder (R15.4.3; CR1, #340)
@@ -3211,7 +3461,8 @@ def test_an_update_leaves_the_all_users_shortcut_as_it_is_and_asks_for_no_admini
             "name has the shortcut made again, with a prompt.") in said
     assert ("It is made at install. The all-users shortcut doesn't change on updates (below). The user's own is written again, which takes "
             "no rights, when an update changes the program's path") in said
-    assert "The all-users Start menu; UAC at install and uninstall only" in re.sub(r"\s+", " ", reqdocs.item("R15.4.2"))
+    assert ("The all-users Start menu; UAC at install and uninstall, and when a version's program has another file name (R15.5)"
+            ) in re.sub(r"\s+", " ", reqdocs.item("R15.4.2"))
     assert "and on Windows the link the shortcut of an app for Everyone starts it through, R15.5" in re.sub(r"\s+", " ", reqdocs.item("R4.3.1"))
     root, base = server
     programs = tmp_path / "Programs"

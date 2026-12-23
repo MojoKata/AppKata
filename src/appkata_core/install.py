@@ -1225,10 +1225,15 @@ def _activate_windows(rec: dict, app: dict, portable: "Portable", target: str) -
             except OSError as e:
                 raise InstallError(f"couldn't add the Start-menu shortcut: {e}") from None
         want.append({"path": lnk, "elevated": elevated, "target": start})
-    for x in rec.get("shortcuts", []):
-        if x["path"] not in [w["path"] for w in want]:
-            _remove_shortcut(x, target)
-    rec["shortcuts"] = want
+    # The record names what is in the Start menu at every step: the shortcut made above, and each old one until it is
+    # removed. A removal can stop here (its prompt declined, R15.2), and the take-back goes by this list: it named the
+    # old shortcuts alone until all were removed, so one the stopped update had made, with administrator rights, was
+    # in no record and no take-back or uninstall removed it (#780's review, P1-5).
+    old = [x for x in rec.get("shortcuts", []) if x["path"] not in [w["path"] for w in want]]
+    rec["shortcuts"] = want + old
+    for x in old:
+        _remove_shortcut(x, target)
+        rec["shortcuts"] = [y for y in rec["shortcuts"] if y is not x]
     shims = []
     if portable.command_dir:
         try:
@@ -1252,10 +1257,11 @@ def _start_link(rec: dict, target: str) -> str:
     changes with the version whenever the archive's own folder is named after it
     (`current\\tool-1.0\\tool.exe`, then `current\\tool-2.0\\tool.exe`) and at every update
     with the stable name off, which has no `current`: each such update made the shortcut again,
-    with a UAC prompt, where R15.4.2 says "UAC at install and uninstall only" (CR1, #799). The
+    with a UAC prompt, where R15.4.2 said "UAC at install and uninstall only" (CR1, #799). The
     junction is the user's to point anew, as `current` is, in a folder only the user and
     administrators can change (R15.4.3); it is one of the record's links, and goes and comes
-    with them. What is left to change the shortcut is the program's own file name."""
+    with them. What is left to change the shortcut is the program's own file name, and R15.4.2
+    names it."""
     from . import windows
     program = os.path.join(target, rec["current"]["exec"])
     link = os.path.join(target, "run")          # no version's folder has that name (_KEPT_NAMES)
@@ -1552,7 +1558,16 @@ def _undo_portable(db: DB, app: dict, rec: dict, prev: dict, portable: "Portable
                 if os.path.lexists(moved) and not os.path.lexists(back):
                     os.replace(moved, back)
             again = json.loads(json.dumps(prev))
-            _activate(again, {**app, "sandbox": prev.get("sandbox")}, _options_of(prev, portable), target)
+            as_stored = {**app, "sandbox": prev.get("sandbox")}
+            if OS == "windows":
+                # The stored record's shortcut is where the app's name put it when the record was stored, and it is
+                # made again there, which asks for nothing while it is there. Under the name the app has now (its
+                # project renamed it, and this was that update) the take-back made a shortcut of the new name and
+                # deleted the recorded one, each with a prompt, for a user who had just declined one (#780's review,
+                # P1-5): after "No", the old shortcut was deleted anyway.
+                stored = db.one("SELECT name FROM installs WHERE url=?", (app["url"],))
+                as_stored["name"] = stored["name"] if stored else app["name"]
+            _activate(again, as_stored, _options_of(prev, portable), target)
             if OS == "linux" and was.get("home") is False and not prev.get("launcher"):
                 sandbox.remove_sandbox_home(app_id)         # made by the attempt's launcher, with its owner
             db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(again), app["url"]))
