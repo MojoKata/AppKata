@@ -551,3 +551,204 @@ x86_64 in 1.0" where it leaves none.
 
 Checked at `7881a12`: the transcript ran on Fable 5.2 throughout; the guard's one file (`src/appkata_core/catalog.py`, shared) is added to U11's files on U06's branch. The touched test files, `tests/test_backend.py` and the four document checks pass in batch 1's venv (1054).
 The two new faults are filed as #791 and #792 and make batch 4: they are in this unit's own files and its own subject. Take #792 first (Med). Doubts 1–7 stand as written. Doubt 1: no R2.6.4 sentence for #333, since `.rpm` isn't supported and R1.1 says so. Doubts 3–5 (R4.2's rewrite, `ppc64el` and `\bios\b`, the `source.zip` rule, #301's wider words) go under Needs your eye. The Windows VM run and the install dialog on screen are made once at the unit's end; `scripts/test-channels.sh` now runs in CI.
+
+## Batch 4
+
+Two findings, each fixed in its own commit: #792 `635aae0`, #791 `6d236e4`. Nothing uncommitted
+was found in the worktree at the start. Neither has a record in the schedule: its files and proof
+are the issue's.
+
+**Files touched** (8): `src/appkata_core/assets.py`, `src/appkata_core/catalog.py`,
+`src/appkata/backend.py`, `src/appkata/qml/InstallDialog.qml` (see **guard**), R4,
+`tests/test_core.py`, `tests/test_backend.py`, `tests/test_dialog_contract.py` (see **guard**).
+
+**Counts**: fixed 2, no defect 0, remedy changed 0, set aside 0, still left 0, new 2.
+
+Each "before" below is the earlier commit's tree exported with `git archive`, the touched test
+files as the fix's commit has them put over it, and those files run there whole.
+
+### #792: fixed, `635aae0`
+
+The remedy as stated: the install takes the file of the card that was picked, by its name.
+
+- **The dialog sends the card's file** (`file: c.name`, one line of `InstallDialog.qml`). Nothing
+  else it sends tells a release's two `.exe` cards apart: both have the kind `exe`.
+- **`assets.best` takes it as `picked`**: that file when the release has it; else, in another
+  release, the best file of the same card (`assets.same_card`: one kind, where a portable `.exe`
+  and an installer `.exe` are two); else the preferred one. A kind alone, with no file named,
+  chooses as it did. The install, the catalog (`catalog.py:279`, the finding's other line) and the
+  card the dialog opens on all read it.
+- **It is saved** with the answer (`file`, a new key of `app_settings.install`), and written again
+  after each install, so an update takes the later release's file of the card that was installed.
+- **What the answer says an `.exe` is goes with its card's file only** (`assets.exe_kind_saved`).
+  It was read for whichever `.exe` was chosen. The finding's other half, in the same two lines:
+  where a later release lacked the installed card's file, the other `.exe` was taken and run as
+  what the first one was.
+
+How it slipped past: every test of an install's choice had one card of each kind, and #788's test
+of the class held a card to the first card of its kind, which is what the code did.
+
+Tests, on the tree at `8447595`: 71 failed, 392 passed (`tests/test_core.py`,
+`tests/test_backend.py`, `tests/test_dialog_contract.py`).
+
+| Test | File | On the code before |
+|---|---|---|
+| `test_installing_a_card_of_the_plan_downloads_that_cards_file_and_the_update_after_it_too` (the three cards of the finding's release, on a Backend made a Windows computer: the dialog's answer, the install, the catalog, the next start, the dialog opened again, the update) | `tests/test_backend.py` | the installer's card: the install was handed `tool-1.0-portable.exe` as `inno`, the finding itself; the other two were handed their file and failed where no `file` is saved |
+| `test_an_update_whose_release_lacks_the_installed_cards_file_takes_the_preferred_one_as_what_it_is` | `tests/test_backend.py` | no `file` saved; with that line taken out (a scratch run), the catalog and the install gave `tool-1.1-portable.exe` as `inno`, a system package |
+| `test_the_install_dialog_sends_the_file_of_the_card_that_is_chosen` (3 cards, the real dialog) | `tests/test_dialog_contract.py` | the dialog sent no `file` |
+| `test_the_install_plans_files_and_the_installs_file_come_from_one_list` (#788's, 13 filters × 4 platforms: now the class, every card of every plan installed by its file, here and in the next release) | `tests/test_core.py` | all 52: `choose_with` took no `picked` |
+| `test_each_card_of_a_release_with_a_portable_and_an_installer_exe_installs_its_own_file`, `test_an_update_takes_the_later_releases_file_of_the_card_that_was_installed` (9), `test_what_the_saved_answer_says_an_exe_is_goes_with_its_cards_file_alone` | `tests/test_core.py` | no `picked`, no `exe_kind_saved` |
+| `test_r4_9_says_that_a_picked_card_installs_its_own_file_and_what_an_update_takes` | `tests/test_core.py` | R4.9 had no such sentence |
+| `test_every_card_of_a_linux_plan_installs_its_own_file` | `tests/test_backend.py` | passes on both: on Linux no two cards share a kind |
+
+Most of the core tests fail on the earlier code for the argument they pass, not for a wrong file:
+the earlier code had no way to be told which card. The first backend test is the one that shows the
+fault.
+
+### #791: fixed, `6d236e4`
+
+`OTHER_ARCH` and R4.2's list gain Go's names: `386`, `arm` alone, `armv5` and `armv6` (`armv7` was
+there; each also with the `l` that `armv7l` had), and `ppc64` alone. Two are words of other things
+and are read with a limit, which R4.2 states:
+
+- `386` is a part of a version where a digit and a dot are beside it (`Tool-1.386.0.AppImage`,
+  `tool-120.0.6099.386.exe`).
+- `arm` alone is no CPU as the first word of the name, which is the app's own
+  (`arm-none-eabi-gdb-13.2-linux.tar.gz`): #303's kind of fault, not made again.
+
+In the same line, found when the bare `arm` failed `test_choose_linux_appimage_first`: `arm-64` and
+`arm_64` (LocalSend's files, beside `x86-64`) were no CPU's name at all. Such a file was the
+download for an x86_64 computer when alone. They are arm64's words now (`ARCH_WORDS`, and R4.2).
+
+How it slipped past: #302's test took every CPU R4.2 lists through every separator, and held the
+list to R4.2's, which was short of a naming scheme.
+
+Tests (`tests/test_core.py`), on the tree at `635aae0`: 28 failed, 309 passed.
+
+| Test | On the code before |
+|---|---|
+| `test_a_file_named_for_another_cpu_is_passed_over_whatever_separates_its_name` (#302's class, with `386`, `arm`, `armv5`, `armv6`, `armv6l` and `ppc64` added: 6 names × 3 separators) | all 18 new cases: each name was chosen |
+| `test_a_file_with_gos_name_for_another_cpu_is_no_download_for_an_x86_64_computer` (6 names, on Linux and Windows, with and without an amd64 file) | 5 failed: chosen when alone; `armv7` passes on both |
+| `test_the_findings_own_files_are_no_download_for_an_x86_64_linux_computer` | `tool_1.0_linux_386.tar.gz` was chosen |
+| `test_arm_64_written_with_a_separator_is_arm64_and_no_bare_arm` (2) | chosen for an x86_64 computer |
+| `test_the_other_cpus_are_the_ones_r4_2_lists`, `test_r4_2_gives_gos_names_and_when_they_name_no_cpu` | R4.2 had neither the names nor the sentence |
+| `test_gos_words_inside_a_version_or_an_apps_own_name_pass_no_file_over` (19 names) | passes on both: what the fix must keep |
+
+A scratch run over the demo catalog (`tests/data/demo/catalog.json`), before against after: of its
+2087 file names on five platforms, 25 (name, platform) pairs are no longer a download when alone,
+19 names, each one Syncthing's `386` or `arm` file or LocalSend's `arm-64` file; the file chosen
+and the cards of each of its 113 releases are the same on every platform.
+
+**The runs**, all in batch 1's environment (`scratchpad/u11-batch-1/venv`, left in place), nothing
+installed anywhere. At `6d236e4`: `tests/test_core.py`, `tests/test_backend.py` and
+`tests/test_dialog_contract.py` whole, 510 passed (37 s); `tests/test_qml_slots.py` with them at
+`635aae0`, 469 passed. The four document checks on the project's `.venv`: 26 passed (33 with
+`tests/test_docs_facts.py`). The guard passes (exit 0). This batch's scratch folder,
+`scratchpad/u11-batch-4`, is removed.
+
+### new
+
+- **An installer whose own name holds "portable" or "standalone" is a portable program by its
+  name**: `src/appkata_core/assets.py:191` (`exe_hint` searches the words anywhere in the name,
+  and "portable" before "setup"). Case, run: `PortableTool-1.0-setup.exe` and
+  `Deportable-Setup-1.0.exe` each give `exe_hint` "portable" and `exe_type` "portable" (no markers
+  read), and the file is the portable `.exe`'s card, first and Recommended before the `.msi`.
+  Where the probe finds no installer's markers, R4.2.1's "its name decides" installs the installer
+  as a portable program. #303's kind of fault, for R4.2.1's words.
+- **A download filter can't choose a file that is passed over for its CPU's or its platform's
+  name**: `src/appkata_core/assets.py:310-319` (`_scored` passes such a file over with a filter as
+  without one), against R2.6.4's "overrides automatic asset selection". Case, run: the filter
+  `win32` on `foo-1.0-win32.zip` and `foo-1.0-arm64.zip`, on Windows x86_64: "no download for
+  Windows x86_64"; the filter `386` on `tool_1.0_linux_386.tar.gz`: the same. It is older than
+  this unit for the names that were read (arm64 on x86_64); #302 and #791 add theirs, so a filter
+  that chose `foo_1.0_i386.deb` or a Go `386` file no longer does. It may be what is wanted
+  ("Only x64 files are chosen", R4.2): then R2.6.4 should say so.
+
+### needs your eye
+
+`635aae0` (#792) changes what the user sees and what R4.9 says:
+
+- **R4.9.2**, first bullet: "One card per kind of file, in order of preference, the first marked
+  **Recommended**; on Windows a portable `.exe` and an installer `.exe` are two kinds (R15.3)."
+  and, at its end, "**Install** takes the file of the card that is chosen."
+- **R4.9.3**: "The answer is saved with the app (the kind of file and the file's name, what an
+  `.exe` is, …) and recorded in the Audit. Updates use it without asking: an update takes the
+  later release's file of that name, else its file of that kind. If a later release lacks that
+  kind of file, the preferred one is used; if that is an `.exe`, it is probed again for what it is
+  (R4.2.1)."
+- **On Windows**: the installer's card installs the installer; its updates take the installer;
+  Install options… opens on its card (it opened on the portable one, and Save kept that).
+- **An update whose release lacks the installed card's file** takes the preferred file, as R4.9.3
+  read already: after the portable `.exe`, a release with only `setup.exe` and an `.msi` gives the
+  `.msi` (it gave `setup.exe`, placed as a portable program); after `setup.exe`, a release with
+  only a portable `.exe` and an `.msi` gives the portable `.exe` as a portable program (it ran it
+  with Inno Setup's arguments).
+- **A release that names its files alike each time** (`tool-setup.exe`) keeps to the file of that
+  name at an update, where another file of the same card would now rank first.
+- **The catalog's `exeKind` of a file that is no `.exe`** is empty, where it was one left over
+  from an earlier `.exe` of the app. Nothing on screen reads it for such a file.
+
+`6d236e4` (#791) changes which file is chosen and what R4.2 says:
+
+- **R4.2**, step 3: "`aarch64`, `arm64`, `arm-64` or `armv8` anywhere in the name; `i386` to
+  `i686`, a 32-bit `x86` or `win32`, `armhf`, `armv5` to `armv7`, `armel`, `ppc64`, `ppc64le` or
+  `ppc64el`, … (`foo_1.0_i386.deb`). Go's names for two of them are words of the name too: `386`,
+  unless it is a part of a version, with a digit and a dot beside it (`Tool-1.386.0.AppImage`),
+  and `arm` alone, after the name's first word (`tool_1.0_linux_arm.tar.gz`), since the first word
+  is the app's own name (`arm-tool-1.0.AppImage`)."
+- **No download** where a release has only such a file: Go's `386`, `arm`, `armv5`, `armv6` or
+  `ppc64` file, or an `arm-64` file, on an x86_64 computer; a 32-bit `arm` file on an arm64 one.
+  A download filter doesn't bring one back (the second item under **new**).
+- **On an arm64 computer** an `arm-64` file is now named for this computer's CPU, so it comes
+  before a file that names none.
+
+### needs a run
+
+- CI on the push: tier 1 (the whole suite) and both builds. Not run here, and they read the saved
+  answer, the dialog or the choice: `tests/test_windows.py`, `tests/test_layout.py`,
+  `tests/test_sandbox_backend.py` and the other `tests/test_sandbox_*.py`,
+  `tests/test_demo_promises.py`, `tests/test_tour_rules.py`.
+- `scripts/test-windows-vm.sh --tests --e2e`: `tests/test_core.py` on Windows, and
+  `scripts/windows_e2e.py`, which chooses its files with `choose`. `tests/test_backend.py`'s tests
+  of #792 run on a Backend told it is a Windows computer (the `windows` fixture), on Linux only.
+- The dialog on screen, on Windows, which no test here drives: Install on a release with a
+  portable and an installer `.exe`, the installer's card picked; then Install options…, which
+  should open on that card.
+
+### guard
+
+- `src/appkata/qml/InstallDialog.qml` (a shared file): add it to U11's files. The dialog is what
+  names the picked card.
+- `tests/test_dialog_contract.py` (a shared file): add it to U11's files. It holds what the real
+  dialog sends.
+
+### doubts
+
+1. **`file` is a new key** of what the dialog sends and of the saved answer (`app_settings.install`),
+   beside `kind`, which stays: the plan, the sandbox and R4.9.4 read it. The other way was to tell
+   the two `.exe` cards apart by `exeKind`, with no new key; it fails where a file's name and its
+   contents disagree, or the user said what an unclassified `.exe` is.
+2. **Where a file is named, `prefer` is not read**: a release with no file of the picked card gives
+   the preferred one, never "another file of that kind". For every kind but `exe` the two are the
+   same thing.
+3. **An app with no saved answer keeps to its kind alone** (R4.9.4, `inst["kind"]`). The installs
+   row has the file's name (`asset`), which could be `picked` there. Not done: every install saves
+   its answer, so only a row written by hand or by the demo data comes that way.
+4. **An install that needs no dialog** hands the plan's card over as the choice
+   (`backend.py:757`), which has `name` and no `file`: it is taken by its kind, and it is the
+   plan's first card, which that gives.
+5. **The Audit's "chose how to install"** says `.exe` for either `.exe` card: it records the card's
+   label. The install's own entry names the file.
+6. **#791's limits are mine, not the remedy's**, which says "as words": `386` beside a version's
+   dot, and `arm` as the first word. Still read as the CPU: `386` as a build number after a hyphen
+   (`tool-1.0-386.exe`), and `arm` as a later word of an app's own name
+   (`gcc-arm-none-eabi-10-linux.tar.bz2`, where the name gives no CPU of this computer).
+7. **`ppc64` alone and `arm-64` are beyond the issue's list**, each said in the commit. Not added:
+   `wasm`, `sparc64`, `armv6hf`, `arm32`, `ppc` and `s390` alone.
+8. **#791's commit message says "of the demo catalog's 2087 file names, 25 are no longer a
+   download when alone"**: it is 25 (name, platform) pairs, 19 names. The figures above are right.
+9. **R4.9.3's "probed again"** is what `_install` does for an `.exe` with no saved answer of its
+   own; where the probe and the name say nothing, the installer runs interactively (R4.3.3), with
+   no dialog to ask, as before.
+10. **The mutation baseline** of `assets.py`, `catalog.py` and `backend.py` is older than these
+    changes, as batch 1's doubt 11.
