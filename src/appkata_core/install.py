@@ -1748,7 +1748,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
         elif kind in ("exe", "msi"):
             raise InstallError("installers run only on Windows")
         elif kind == "flatpak":
-            rec["flatpak"], said = _install_bundle(file, bool(app.get("addFlathub")))
+            rec["flatpak"], said = _install_bundle(file, bool(app.get("addFlathub")), bool(prev.get("flatpak")))
             if said:                    # an update flatpak had made before AppKata could refuse the bundle (R4.3.2)
                 rec["note"] = said
                 log.warning("%s: %s", app["name"], said)
@@ -1806,11 +1806,11 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             _drop(file)                         # complete but bad (checksum, install): don't resume it
 
 
-def _install_bundle(file: str, add_flathub: bool = False) -> tuple[str, str]:
+def _install_bundle(file: str, add_flathub: bool = False, had_it: bool = False) -> tuple[str, str]:
     """Install a Flatpak bundle for the user and give its app's ID (R4.3.2), with no remote left
     behind that the bundle brought (R16.1.2). With the ID, what the install has to say besides:
     "" but for an update that is kept, below. `add_flathub` is the user's answer to "Add
-    Flathub?", further below.
+    Flathub?", further below, and `had_it` whether AppKata had installed the app before.
 
     A bundle can name a repository for its runtime (`flatpak build-bundle --runtime-repo=<URL>`),
     and `flatpak install` sets that up as a remote of the user's before it installs anything: told
@@ -1857,7 +1857,16 @@ def _install_bundle(file: str, add_flathub: bool = False) -> tuple[str, str]:
     remotes, a user whose `flathub` is another repository (adding Flathub adds nothing while the
     name is taken, R16.3.4), a remote that couldn't be taken out, and an update, which is kept as
     above. How it slipped past: B1-1's tests gave a bundle's remote every name and one address,
-    somewhere else's, never the repository AppKata itself adds."""
+    somewhere else's, never the repository AppKata itself adds.
+
+    The question is asked only where the answer can change the outcome (read 3 of #815, R3-1):
+    flatpak installed the bundle, and AppKata had not installed its app before (`had_it`). It
+    was asked whatever flatpak's install had said: an update that failed ("Unable to connect")
+    ended in "Add Flathub?", though an update is never asked, and so did a first install that
+    failed, whose own error then came only after the Yes, from the install made again. An install
+    that failed says its own error at once now, flatpak's first and then what became of the
+    remote, for any remote: the remote's words alone had hidden why nothing was installed. How it
+    slipped past: every case of a bundle that brings Flathub was an install flatpak made."""
     if add_flathub and not flatpak.has_remote():
         try:
             flatpak.add_flathub()
@@ -1919,14 +1928,18 @@ def _install_bundle(file: str, add_flathub: bool = False) -> tuple[str, str]:
         return app_id, (f"This Flatpak bundle set up a remote of its own on this computer, {what}. AppKata took the remote "
                         f"out again. {kept}{with_it if refs else ''}")
     left = still + theirs()
+    own_error = f"{str(failed).rstrip('.')}. " if failed else ""       # why flatpak's install failed, before what the bundle left
     if left:
-        raise InstallError(f"This Flatpak bundle set up a remote of its own on this computer, {what}, and AppKata couldn't "
-                           f"take all of it out again: {', '.join(shown(one) for one in left)} is still there. "
+        raise InstallError(f"{own_error}This Flatpak bundle set up a remote of its own on this computer, {what}, and AppKata "
+                           f"couldn't take all of it out again: {', '.join(shown(one) for one in left)} is still there. "
                            "The app was not installed")
-    refusal = (f"This Flatpak bundle set up a remote of its own on this computer, {what}. AppKata took it out again, "
+    refusal = (f"{own_error}This Flatpak bundle set up a remote of its own on this computer, {what}. AppKata took it out again, "
                "with what was installed from it, and didn't install the app")
-    if not add_flathub and flatpak.FLATHUB not in before and all(flatpak.is_flathub(url) for url in added.values()):
-        raise NeedsFlathub(refusal)         # Flathub's own repository, and the user has no Flathub: "Add Flathub?" (R16.3.4)
+    # Flathub's own repository, and the user has no Flathub: "Add Flathub?" (R16.3.4), where adding it is what the install
+    # lacks. That is an install flatpak made, of an app AppKata hadn't installed before, and one not yet made again.
+    asks = failed is None and not had_it and not add_flathub
+    if asks and flatpak.FLATHUB not in before and all(flatpak.is_flathub(url) for url in added.values()):
+        raise NeedsFlathub(refusal)
     raise InstallError(refusal)
 
 

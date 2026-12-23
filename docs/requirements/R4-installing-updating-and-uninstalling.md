@@ -189,8 +189,9 @@ the user's without asking. AppKata adds no remote but Flathub (R16.1.2), and a b
 either: a remote that is there after the install and wasn't before it is taken out again, with
 everything installed from it, and the install fails with "This Flatpak bundle set up a remote of
 its own on this computer, <remote> (<address>). AppKata took it out again, with what was installed
-from it, and didn't install the app". The one remote that stays is the one flatpak keeps the
-bundle's own app under. A bundle that names a repository the user already has adds nothing, and
+from it, and didn't install the app". Where flatpak's install failed as well, the error gives
+flatpak's own error first. The one remote that stays is the one flatpak keeps the bundle's own app
+under. A bundle that names a repository the user already has adds nothing, and
 installs.
 
 One remote a bundle sets up is asked about: Flathub's. Where the remote fetches from Flathub's own
@@ -199,9 +200,10 @@ with everything installed from it, and asks "Add Flathub?" (R16.3.4). On **Add F
 Flathub as it does there and installs the bundle again, once: a remote that is there after that
 install is refused as above, and nothing more is asked. On any other answer the install ends with
 the error above, which names the remote. Nothing is asked where the name `flathub` is another
-repository's, where the bundle set up another remote besides Flathub's, or where the remote
-couldn't be taken out again: each is refused as above. An update isn't asked either: it is kept,
-as below.
+repository's, where the bundle set up another remote besides Flathub's, where the remote couldn't
+be taken out again, or where flatpak didn't install the bundle: each is refused as above. Nor is
+anything asked for an app AppKata had installed before: an update flatpak made is kept, as below,
+and any other end is refused as above.
 
 An update can't fail so: where the bundle's app was installed before, flatpak has updated it by the
 time the remote is there to see, and nothing takes that back. The remote alone is taken out again.
