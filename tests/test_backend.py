@@ -1237,6 +1237,74 @@ def test_the_install_notice_says_what_an_install_that_went_through_has_to_say_be
     assert wait(lambda: len(toasts) == 2 and not be.busy) and toasts[1] == ("info", "Demo 1.0 installed.")      # and nothing where there is no note
 
 
+# ---------------------------------------------------------------- "Add Flathub?" for a release's Flatpak bundle (R4.3.2, R16.3.4; B1-1's follow-on)
+# The owner's decision of 2026-12-23: a bundle that brings the real Flathub, for a user who has none, is asked about and not
+# refused. tests/test_install_review.py holds which bundle that is and what the install does; these take it through the
+# application: the question (the dialog a Flatpak on Flathub has), each answer, and that it is asked once. How it slipped
+# past: the question was the channel's alone, and no install of a release's file had it to ask.
+BUNDLE = "demo-1.0-x86_64.flatpak"
+BROUGHT_FLATHUB = ("This Flatpak bundle set up a remote of its own on this computer, flathub (https://dl.flathub.org/repo/). AppKata took it "
+                   "out again, with what was installed from it, and didn't install the app")
+
+
+@pytest.fixture
+def a_bundle_of_flathubs(be, monkeypatch):
+    """A release's Flatpak bundle that gets its runtime from Flathub, on the road of an install that places nothing: for a
+    user without Flathub it ends in the question, and told the user's Yes it goes through (`still`: or asks all the same).
+    Returns what each install was told."""
+    from appkata_core import install
+
+    class Told(list):
+        still = False
+    told = Told()
+
+    def bundle(db, app, asset, kind, *a, **k):
+        told.append((asset.name, kind, bool(app.get("addFlathub"))))
+        if told.still or not app.get("addFlathub"):
+            raise install.NeedsFlathub(BROUGHT_FLATHUB)
+        return {"flatpak": "org.example.Demo"}
+    monkeypatch.setattr(install, "install", bundle)
+    source(be, release("1.0", BUNDLE))
+    return told
+
+
+@linux_files
+@pytest.mark.parametrize("answered", ["Add Flathub", "closed", "Add Flathub, and the bundle sets a remote up all the same"])
+def test_a_bundle_that_brings_flathub_asks_add_flathub_once_and_each_answer_ends_as_r4_3_2_says(be, a_bundle_of_flathubs, answered):
+    told = a_bundle_of_flathubs
+    asked, toasts = [], []
+    be.flathubNeeded.connect(lambda info: asked.append(json.loads(json.dumps(dict(info)))))
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    settled = lambda: not be.busy and not be._install_lock.locked()           # noqa: E731
+    card = next(c for c in be._plan(URL, "1.0")["cards"] if c["name"] == BUNDLE)
+    choice = answer(card)
+    be.installWith(URL, choice)
+    assert wait(lambda: asked and settled()), (told, toasts)
+    # the question, with what the dialog shows and hands back: the app, and for its answer the install as it was asked
+    (info,) = asked
+    assert (info["url"], info["name"], info["updates"]) == (URL, "Demo", "") and told == [(BUNDLE, "flatpak", False)]
+    option = info["option"]
+    assert (option["release"], option["version"], option["pin"], option["refusal"]) == (True, "", True, BROUGHT_FLATHUB)
+    assert option["choice"]["file"] == BUNDLE and toasts == [] and not be._app(URL)["installed"]
+    assert audit.page(be.db, kind="app") == [] or audit.page(be.db, kind="app")[0]["action"] != "installed"
+    if answered == "closed":
+        be.flathubDeclined(URL, option)                         # the dialog, closed any way but by Add Flathub
+        assert toasts == [("error", f"Demo: {BROUGHT_FLATHUB}")] and told == [(BUNDLE, "flatpak", False)] and settled()
+        be.flathubDeclined(URL, {"channel": "flatpak", "value": "org.example.Demo"})       # a Flatpak on Flathub's: nothing is said
+        assert len(toasts) == 1 and len(asked) == 1
+        return
+    told.still = answered.endswith("all the same")
+    be.addFlathubAndInstall(URL, option, "")                    # the dialog's Add Flathub
+    assert wait(lambda: toasts and settled()), told
+    assert told == [(BUNDLE, "flatpak", False), (BUNDLE, "flatpak", True)] and len(asked) == 1          # the same file, and asked once
+    if told.still:
+        assert toasts == [("error", f"Demo: {BROUGHT_FLATHUB}")]
+    else:
+        assert toasts == [("info", "Demo 1.0 installed.")]
+        logged = audit.page(be.db, kind="app")[0]
+        assert (logged["action"], json.loads(logged["detail"])["file"]) == ("installed", BUNDLE)
+
+
 # ---------------------------------------------------------------- a close call asks (R4.9.1 to R4.9.3; PR #781's review, P1-2, P2-2 and P2-3)
 # The owner's decision of 2026-12-23: a name ranks a release's file and doesn't decide. Where the
 # file an install would take has others of its kind that rank the same, the shorter name was

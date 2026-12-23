@@ -1020,8 +1020,26 @@ class Backend(QObject):
 
     @Slot(str, "QVariant", str)
     def addFlathubAndInstall(self, url: str, option, updates: str) -> None:
-        """The answer to "Add Flathub?" (R16.3.4)."""
-        self._install_channel(url, dict(_plain(option)), updates, add_flathub=True)
+        """The answer to "Add Flathub?" (R16.3.4). Asked for a release's Flatpak bundle (R4.3.2),
+        whose `option` says so, it adds Flathub and installs the bundle again, with what the
+        install was asked the first time."""
+        option = dict(_plain(option))
+        if option.get("release"):
+            self._install(url, option.get("version") or "", option.get("choice") or None, option.get("pin", True), asked=True,
+                          add_flathub=True)
+            return
+        self._install_channel(url, option, updates, add_flathub=True)
+
+    @Slot(str, "QVariant")
+    def flathubDeclined(self, url: str, option) -> None:
+        """ "Add Flathub?" was closed without its answer. For a Flatpak on Flathub nothing was done
+        and nothing is said (R16.3.4). For a release's Flatpak bundle (R4.3.2) the install had
+        ended already, as it does for any remote a bundle sets up: its error is said now."""
+        option = dict(_plain(option) or {})
+        if option.get("release") and option.get("refusal"):
+            name = (self._app(url) or {}).get("name") or url
+            log.warning("install %s failed: %s", name, option["refusal"])
+            self.toast.emit("error", f"{name}: {option['refusal']}")
 
     @Slot(str, "QVariant", str)
     def installChannelConfirmed(self, url: str, option, updates: str) -> None:
@@ -1128,7 +1146,7 @@ class Backend(QObject):
         self._install(url, "", None, confirmed=True)
 
     def _install(self, url: str, version: str, choice=None, pin: bool = True, confirmed: bool = False,
-                 asked: bool = False) -> None:
+                 asked: bool = False, add_flathub: bool = False) -> None:
         a = self._app(url)
         if not a or url in self._busy:
             return
@@ -1210,7 +1228,7 @@ class Backend(QObject):
                     ck = self._install_settings(url).get("cliKind")
                     rec = install.install(self.db, {**a, "date": rel["date"], "installVersion": target, "exeKind": ek,
                                                     "autoUpdate": self._updates_itself(a, sbx), "selfSetup": bool(a.get("self")),
-                                                    "sandbox": sbx, "confirmed": confirmed,
+                                                    "sandbox": sbx, "confirmed": confirmed, "addFlathub": add_flathub,
                                                     "sandbox_for_kind": lambda is_cli, k=ch.kind: self._sandbox_for_install(url, kind=k, is_cli=is_cli),
                                                     "menuFromDefault": self._menu_from_default(url, choice, a),
                                                     **({"cliKind": ck} if ck in ("cli", "gui") else {})},
@@ -1245,6 +1263,17 @@ class Backend(QObject):
                 self._planConfirm.emit({"url": url, "name": a["name"], "action": "install-release", "lines": list(e.lines)})
             except PackageRefused as e:
                 self._planConfirm.emit({"url": url, "name": a["name"], "action": "install-release", "lines": [str(e)], "refused": True})
+            except install.NeedsFlathub as e:
+                # A Flatpak bundle that gets its runtime from Flathub, for a user without Flathub (R4.3.2): "Add Flathub?" is
+                # asked, once, with what this install was asked, and its error's words for an answer that isn't Yes. After
+                # the Yes the same answer from the install is its error: the question never comes again (CR1.3-38's class).
+                if add_flathub:
+                    log.warning("install %s %s failed: %s", a["name"], target, e)
+                    self._toast.emit("error", f"{a['name']}: {e}")
+                else:
+                    log.info("install %s %s asks to add Flathub: %s", a["name"], target, e)
+                    self._flathubNeeded.emit({"url": url, "name": a["name"], "updates": "", "option": {
+                        "release": True, "version": version, "choice": dict(choice or {}), "pin": pin, "refusal": str(e)}})
             except install.Cancelled:
                 log.info("install %s %s cancelled", a["name"], target)
                 self._toast.emit("info", f"{a['name']}: cancelled.")

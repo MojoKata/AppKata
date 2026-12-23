@@ -1057,3 +1057,78 @@ def test_app_detail_says_a_flatpak_bundle_is_a_per_user_package(ui, be, d, says)
         assert note == (says if "asset" in d else "")
     finally:
         detail.deleteLater()
+
+
+# ---------------------------------------------------------------- "Add Flathub?" for a release's Flatpak bundle (R4.3.2, R16.3.4; B1-1's follow-on)
+# The owner's decision of 2026-12-23: a release's Flatpak bundle that brings the real Flathub, for a user who has none, is
+# asked "Add Flathub?", in the dialog a Flatpak on Flathub has and in its words. How it slipped past: the dialog had one
+# answer to send, Add Flathub, and its Cancel told the backend nothing, which a Flatpak on Flathub never needed: nothing
+# had been done yet. A bundle's install has ended by then, with an error that an answer of no still owes the user. The
+# class is a question whose "no" is an answer too: the real dialog is closed each way it can be, for both askers.
+CONFIRM = """import QtQuick
+import QtQuick.Controls.Basic
+import "../../src/appkata/qml"
+ApplicationWindow {
+    width: 1920; height: 1040; visible: true
+    ConfirmDialog { objectName: "confirm" }
+}
+"""
+BROUGHT_FLATHUB = ("This Flatpak bundle set up a remote of its own on this computer, flathub (https://dl.flathub.org/repo/). AppKata took it "
+                   "out again, with what was installed from it, and didn't install the app")
+
+
+@pytest.fixture
+def confirm(qapp, be):
+    """The real ConfirmDialog in a window, with the real Backend as `backend`: the dialog, and its window."""
+    from PySide6.QtCore import QCoreApplication, QEvent, QUrl
+    from PySide6.QtQml import QQmlApplicationEngine
+    engine = QQmlApplicationEngine()
+    for name, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", False), ("platformOs", "linux")):
+        engine.rootContext().setContextProperty(name, value)
+    engine.loadData(CONFIRM.encode(), QUrl.fromLocalFile(HARNESS))         # beside the harness: the same way to the dialogs
+    assert engine.rootObjects(), "the confirm dialog did not load"
+    root = engine.rootObjects()[0]
+    yield _dialog(root, "confirm"), root
+    root.deleteLater()
+    engine.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+@pytest.mark.parametrize("closed_by", ["Add Flathub", "Cancel", "the x", "Esc"])
+@pytest.mark.parametrize("asker", ["a release's Flatpak bundle", "a Flatpak on Flathub"])
+def test_add_flathub_sends_each_askers_answer_and_a_bundles_no_ends_with_its_installs_error(confirm, be, monkeypatch, asker, closed_by):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from test_sandbox_ui_surfaces import _items, _seen
+    confirm, window = confirm
+    releases, channels_, toasts = [], [], []
+    monkeypatch.setattr(be, "_install", lambda *a, **k: releases.append((a, k)))
+    monkeypatch.setattr(be, "_install_channel", lambda *a, **k: channels_.append((a, k)))
+    monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": ""})
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    bundle = asker == "a release's Flatpak bundle"
+    option = {"release": True, "version": "", "choice": {"kind": "flatpak", "file": BUNDLE}, "pin": True, "refusal": BROUGHT_FLATHUB} \
+        if bundle else {"channel": "flatpak", "value": "org.example.Demo"}
+    _call(confirm, "ask", "flathub", {"url": URL, "name": "Demo", "option": option, "updates": ""})
+    assert running(lambda: confirm.property("opened"), 5)[0]
+    # the same dialog, and its words (R16.3.4), whoever asks
+    assert confirm.property("title") == "Add Flathub?" and "Add Flathub" in _seen(confirm) and "Cancel" in _seen(confirm)
+    assert ("Demo comes from Flathub, which isn't set up for your account yet. AppKata adds it for you only (flatpak remote-add --user "
+            "flathub), then installs. No admin password is needed.") in _seen(confirm)
+    if closed_by == "Esc":
+        QTest.keyClick(window, Qt.Key.Key_Escape)
+    else:
+        kind, named = ("IconButton", {"icon": "x"}) if closed_by == "the x" else ("FButton", {"text": closed_by})
+        buttons = [o for o in _items(confirm) if o.property("visible") is True and o.metaObject().className().startswith(kind)
+                   and all(o.property(k) == v for k, v in named.items())]
+        assert len(buttons) == 1, [b.metaObject().className() for b in buttons]
+        buttons[0].clicked.emit()
+    assert running(lambda: not confirm.property("opened") and not confirm.property("visible"), 5)[0], closed_by
+    running(lambda: False, 0.1)                                    # and whatever its closing sends
+    if closed_by == "Add Flathub" and bundle:                    # the bundle's install again, as it was asked, told to add Flathub
+        assert releases == [((URL, "", {"kind": "flatpak", "file": BUNDLE}, True), {"asked": True, "add_flathub": True})]
+        assert channels_ == [] and toasts == []
+    elif closed_by == "Add Flathub":
+        assert channels_ == [((URL, option, ""), {"add_flathub": True})] and releases == [] and toasts == []
+    else:                                                       # no: a bundle's install ends with its error, a channel's had not begun
+        assert releases == [] and channels_ == [] and toasts == ([("error", f"Demo: {BROUGHT_FLATHUB}")] if bundle else [])

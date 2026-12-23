@@ -193,6 +193,16 @@ from it, and didn't install the app". The one remote that stays is the one flatp
 bundle's own app under. A bundle that names a repository the user already has adds nothing, and
 installs.
 
+One remote a bundle sets up is asked about: Flathub's. Where the remote fetches from Flathub's own
+repository (R16.1.2) and the user has no remote named `flathub`, AppKata takes it out as above,
+with everything installed from it, and asks "Add Flathub?" (R16.3.4). On **Add Flathub** it adds
+Flathub as it does there and installs the bundle again, once: a remote that is there after that
+install is refused as above, and nothing more is asked. On any other answer the install ends with
+the error above, which names the remote. Nothing is asked where the name `flathub` is another
+repository's, where the bundle set up another remote besides Flathub's, or where the remote
+couldn't be taken out again: each is refused as above. An update isn't asked either: it is kept,
+as below.
+
 An update can't fail so: where the bundle's app was installed before, flatpak has updated it by the
 time the remote is there to see, and nothing takes that back. The remote alone is taken out again.
 The app stays as flatpak updated it, with what flatpak installed for it from that remote, which

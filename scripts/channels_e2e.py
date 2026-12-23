@@ -450,6 +450,7 @@ def flatpaks(db: DB) -> None:
     another_remote(db, repo)
     bundle_from_a_release(db, repo)
     a_bundle_that_brings_a_remote(db, repo)
+    a_bundle_that_brings_flathub(db, repo)
     flathub_for_all_users_alone(db, repo)
     sh("flatpak uninstall --user -y --noninteractive --all >/dev/null 2>&1", check=False)
 
@@ -563,6 +564,60 @@ def a_bundle_that_brings_a_remote(db: DB, repo: str) -> None:
                and "org.appkata.Hello" not in flatpak.installed()
                and db.one("SELECT 1 FROM installs WHERE url=?", (a["url"],)) is None, (e, flatpak.remote_facts()))
     finally:
+        clean()
+
+
+def a_bundle_that_brings_flathub(db: DB, repo: str) -> None:
+    """A release's bundle whose runtime's repository is Flathub's own, for a user who has no Flathub
+    (R4.3.2, R16.3.4; B1-1's follow-on, the owner's decision of 2026-12-23). flatpak sets it up as
+    the user's remote, asking nobody. AppKata takes it out like any other and asks "Add Flathub?"
+    (install.NeedsFlathub); after the Yes it adds Flathub its own way and installs the bundle again,
+    and flatpak, which finds the repository among the user's remotes now, sets none up. The real
+    Flathub has neither this app nor its runtime, so for this part a local repository's address
+    stands in for Flathub's own, by which AppKata knows Flathub (R16.1.2), and the answer adds that
+    repository, as in flathub_for_all_users_alone."""
+    rel, files, flathubs = tempfile.mkdtemp(), tempfile.mkdtemp(), tempfile.mkdtemp() + "/repo"
+    shutil.copytree(repo, flathubs, symlinks=True)               # a repository of its own address, with the same builds
+    with open(f"{files}/flathub.flatpakrepo", "w") as f:
+        f.write(f"[Flatpak Repo]\nTitle=Flathub\nUrl=file://{flathubs}\n")
+    name = "Hello-4.0-x86_64.flatpak"
+    sh(f"flatpak build-bundle --runtime-repo={serve(files)}/flathub.flatpakrepo {repo} {rel}/{name} org.appkata.Hello stable")
+    a = {**app(db, "HelloWithFlathub", {}), "installVersion": "4.0", "version": "4.0"}
+    asset = Asset(name, serve(rel) + "/" + name)
+
+    def clean() -> None:
+        sh("flatpak uninstall --user -y --noninteractive org.appkata.Hello >/dev/null 2>&1", check=False)
+        sh("flatpak remote-delete --user --force flathub >/dev/null 2>&1", check=False)
+
+    def recorded() -> bool:
+        return db.one("SELECT 1 FROM installs WHERE url=?", (a["url"],)) is not None
+    real, add_flathub = flatpak.FLATHUB_URL, flatpak.add_flathub
+    flatpak.FLATHUB_URL = f"file://{flathubs}"
+    flatpak.add_flathub = lambda: sh(f"flatpak remote-add --user --no-gpg-verify --if-not-exists flathub file://{flathubs}")
+    try:
+        clean()
+        ok("before it, neither installation has a remote named flathub",
+           "flathub" not in flatpak.remotes() and "flathub" not in flatpak.remotes(True), (flatpak.remotes(), flatpak.remotes(True)))
+        what = '"Add Flathub?" is asked for a bundle that brings Flathub: its remote is taken out, and nothing is installed (R4.3.2)'
+        try:
+            install.install(db, a, asset, "flatpak", [asset])
+            ok(what, False, "it installed")
+        except install.NeedsFlathub as e:
+            ok(what, "flathub (file://" in e.refusal and str(e) == e.refusal and "flathub" not in flatpak.remotes()
+               and "org.appkata.Hello" not in flatpak.installed() and not recorded(), (e, flatpak.remote_facts()))
+        except install.InstallError as e:
+            ok(what, False, e)
+        what = "after Add Flathub the bundle is installed again, and the user's flathub is the one AppKata added (R16.3.4)"
+        try:
+            rec = install.install(db, {**a, "addFlathub": True}, asset, "flatpak", [asset])
+            ok(what, rec.get("flatpak") == "org.appkata.Hello" and "note" not in rec and flatpak.has_remote() and recorded()
+               and "org.appkata.Hello" in flatpak.installed()
+               and [n for n in flatpak.remotes() if n.startswith("flathub")] == ["flathub"], (rec, flatpak.remote_facts()))
+            install.uninstall(db, a["url"])
+        except install.InstallError as e:
+            ok(what, False, (e, flatpak.remote_facts()))
+    finally:
+        flatpak.FLATHUB_URL, flatpak.add_flathub = real, add_flathub
         clean()
 
 

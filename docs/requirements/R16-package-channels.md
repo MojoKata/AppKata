@@ -240,6 +240,10 @@ R16.3.4. **Installing a Flatpak.** Per user, with no elevation, from the remote 
 2. `flatpak install --user --noninteractive <remote> <app ID>`, with its progress shown as in R4.8.
 3. The record (R4.1) holds the remote, the ref and the commit.
 
+The same question is asked for a release's Flatpak bundle that gets its runtime from Flathub, where
+the user has no remote named `flathub` (R4.3.2): on **Add Flathub**, AppKata runs the command of
+step 1 and installs the bundle again.
+
 A remote other than Flathub is never added (R16.1.2), and "Add Flathub?" isn't asked for it. When the
 user doesn't have that remote, the Flatpak's card (R16.3.1) is still shown, dimmed, and can't be
 chosen. It says why: "The <remote> Flatpak remote isn't set up on this computer", or, where the

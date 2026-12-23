@@ -1748,7 +1748,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
         elif kind in ("exe", "msi"):
             raise InstallError("installers run only on Windows")
         elif kind == "flatpak":
-            rec["flatpak"], said = _install_bundle(file)
+            rec["flatpak"], said = _install_bundle(file, bool(app.get("addFlathub")))
             if said:                    # an update flatpak had made before AppKata could refuse the bundle (R4.3.2)
                 rec["note"] = said
                 log.warning("%s: %s", app["name"], said)
@@ -1806,10 +1806,11 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             _drop(file)                         # complete but bad (checksum, install): don't resume it
 
 
-def _install_bundle(file: str) -> tuple[str, str]:
+def _install_bundle(file: str, add_flathub: bool = False) -> tuple[str, str]:
     """Install a Flatpak bundle for the user and give its app's ID (R4.3.2), with no remote left
     behind that the bundle brought (R16.1.2). With the ID, what the install has to say besides:
-    "" but for an update that is kept, below.
+    "" but for an update that is kept, below. `add_flathub` is the user's answer to "Add
+    Flathub?", further below.
 
     A bundle can name a repository for its runtime (`flatpak build-bundle --runtime-repo=<URL>`),
     and `flatpak install` sets that up as a remote of the user's before it installs anything: told
@@ -1838,7 +1839,30 @@ def _install_bundle(file: str) -> tuple[str, str]:
     an update the remote alone is taken out. The app stays as flatpak updated it, with what
     flatpak installed for it, the install is recorded as the update it was, and what happened is
     said with it. How it slipped past: the update's case in the test asked that the app was still
-    there, and not what version AppKata held it at or what the error said of it."""
+    there, and not what version AppKata held it at or what the error said of it.
+
+    One remote is asked about (R4.3.2, R16.3.4; B1-1's follow-on, the owner's decision of
+    2026-12-23): Flathub's. A bundle whose runtime is Flathub's names Flathub's own repository,
+    and for a user without Flathub flatpak sets that up like any other. It was refused like any
+    other too, by an error that called Flathub "a remote of its own", though Flathub is the one
+    remote AppKata adds itself, when the user says so. So where every remote the bundle brought
+    fetches from Flathub's own repository (`flatpak.is_flathub`: by its address, whatever it is
+    named) and the user had no remote named `flathub`, the remote is taken out as any other, with
+    what came from it, and the install ends in NeedsFlathub, which carries the refusal's words:
+    the question is asked, as for a Flatpak on Flathub. On Yes the install comes here again with
+    `add_flathub`: Flathub is added AppKata's own way first (`flatpak.add_flathub`), and the
+    bundle installed again, once. flatpak then finds the repository among the user's remotes and
+    sets none up; a remote that is there afterwards all the same is refused as any other, with
+    nothing asked. Not asked about: Flathub's name at another address, Flathub among other
+    remotes, a user whose `flathub` is another repository (adding Flathub adds nothing while the
+    name is taken, R16.3.4), a remote that couldn't be taken out, and an update, which is kept as
+    above. How it slipped past: B1-1's tests gave a bundle's remote every name and one address,
+    somewhere else's, never the repository AppKata itself adds."""
+    if add_flathub and not flatpak.has_remote():
+        try:
+            flatpak.add_flathub()
+        except flatpak.FlatpakError as e:
+            raise InstallError(str(e)) from None
     before, had = flatpak.remote_facts(), flatpak.listed()
     if before is None or had is None:
         raise InstallError("flatpak couldn't list your remotes and apps, so AppKata can't tell what a bundle would add to "
@@ -1899,8 +1923,11 @@ def _install_bundle(file: str) -> tuple[str, str]:
         raise InstallError(f"This Flatpak bundle set up a remote of its own on this computer, {what}, and AppKata couldn't "
                            f"take all of it out again: {', '.join(shown(one) for one in left)} is still there. "
                            "The app was not installed")
-    raise InstallError(f"This Flatpak bundle set up a remote of its own on this computer, {what}. AppKata took it out again, "
-                       "with what was installed from it, and didn't install the app")
+    refusal = (f"This Flatpak bundle set up a remote of its own on this computer, {what}. AppKata took it out again, "
+               "with what was installed from it, and didn't install the app")
+    if not add_flathub and flatpak.FLATHUB not in before and all(flatpak.is_flathub(url) for url in added.values()):
+        raise NeedsFlathub(refusal)         # Flathub's own repository, and the user has no Flathub: "Add Flathub?" (R16.3.4)
+    raise InstallError(refusal)
 
 
 def _bundle_refs(printed: str) -> list[str]:
@@ -2779,9 +2806,14 @@ def _launch_windows(name: str, rec: dict) -> None:
 
 # ---------------------------------------------------------------- package channels (R16)
 class NeedsFlathub(InstallError):
-    """The Flathub remote isn't configured for this user: ask "Add Flathub?" first (R16.3.4)."""
-    def __init__(self):
-        super().__init__("Flathub isn't set up on this computer")
+    """The Flathub remote isn't configured for this user: ask "Add Flathub?" first (R16.3.4).
+
+    For a release's Flatpak bundle that gets its runtime from Flathub (R4.3.2), `refusal` is what
+    the install ends with when the answer isn't Yes, and what the error says to a caller that
+    asks nobody: the words of any remote a bundle brings (:func:`_install_bundle`)."""
+    def __init__(self, refusal: str = ""):
+        super().__init__(refusal or "Flathub isn't set up on this computer")
+        self.refusal = refusal
 
 
 def _apply(be, action: str, names: list[str], confirmed: bool, progress, cancel, on_wait) -> None:
