@@ -2586,6 +2586,44 @@ def test_with_an_app_in_both_installations_sync_holds_a_record_against_its_own_c
     assert "what happens to the other copy (an update, a removal, a newer build waiting) changes nothing" in " ".join(reqdocs.item("R16.4.1").split())
 
 
+# ---------------------------------------------------------------- the end-to-end script's own verdict (CR1.10-44)
+
+@pytest.mark.skipif(os.name == "nt", reason="the channels containers are Linux's")
+@pytest.mark.parametrize("args, has_flatpak, ran, verdict", [
+    ([], True, ["packages", "flatpaks", "detection"], (0, "all passed")),
+    ([], False, ["packages", "detection"], (1, "FAILED: flatpak is here")),
+    (["--no-flatpak"], False, ["packages", "detection"], (0, "all passed")),
+    (["--no-flatpak"], True, ["packages", "detection"], (0, "all passed")),
+], ids=["with flatpak", "flatpak missing", "left out where it is missing", "left out where it is there"])
+def test_the_end_to_end_run_fails_where_its_flatpak_half_was_asked_for_and_flatpak_isnt_there(monkeypatch, tmp_path, capsys, args,
+                                                                                            has_flatpak, ran, verdict):
+    # scripts/channels_e2e.py, run by scripts/test-channels.sh in a container, is what shows R16.3.4,
+    # R16.5.6, R16.5.7 and R16.6.3 against a real flatpak (docs/testing.md, "Environments"). Its
+    # Flatpak half ran only "if not a.no_flatpak and flatpak.available()": without `flatpak` on the
+    # PATH the half was skipped without a word and the run still ended "all passed", exit 0. Only
+    # --no-flatpak leaves the half out; asked for and missing, it is a failed check.
+    # How it slipped past: no test read the script, and its verdict is its own.
+    import importlib.util
+    import sys
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))                 # the script sets one by default, for the whole process
+    monkeypatch.setattr(sys, "path", list(sys.path))                  # and puts the container's /src/src first
+    monkeypatch.setattr(sys, "argv", ["channels_e2e.py", "--manager", "dnf", *args])
+    spec = importlib.util.spec_from_file_location("channels_e2e_under_test", os.path.join(os.path.dirname(__file__), "..", "scripts",
+                                                                                        "channels_e2e.py"))
+    e2e = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(e2e)
+    halves = []
+    monkeypatch.setattr(channels, "enabled", lambda: True)
+    monkeypatch.setattr(channels, "manager", lambda: "dnf")
+    monkeypatch.setattr(flatpak, "available", lambda: has_flatpak)
+    for half in ("packages", "flatpaks", "detection"):
+        monkeypatch.setattr(e2e, half, lambda *a, half=half: halves.append(half))
+    code = e2e.main()
+    last = capsys.readouterr().out.strip().splitlines()[-1]
+    assert (halves, code, last) == (ran, verdict[0], "== " + verdict[1])
+    assert ("flatpak is here" in e2e.FAIL) is (not has_flatpak and not args)
+
+
 @pytest.mark.skipif(not os.path.exists(dbus.SYSTEM_BUS), reason="no system bus")
 def test_system_bus():
     with dbus.Connection() as c:

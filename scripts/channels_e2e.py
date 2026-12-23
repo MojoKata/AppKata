@@ -596,8 +596,12 @@ def main() -> int:
         other = other_package()
         release_file(db, a.manager, other)
         release_file_as_a_user(a.manager, other)
-    if not a.no_flatpak and flatpak.available():
-        flatpaks(db)
+    if not a.no_flatpak:
+        # The Flatpak half was skipped without a word where `flatpak` wasn't on the PATH, and the run
+        # still ended "all passed" (CR1.10-44). A run that leaves it out says so with --no-flatpak.
+        ok("flatpak is here", flatpak.available(), "not on the PATH; a run without the Flatpak half passes --no-flatpak")
+        if flatpak.available():
+            flatpaks(db)
     detection(a.manager)
     print(f"== {'FAILED: ' + ', '.join(FAIL) if FAIL else 'all passed'}")
     return 1 if FAIL else 0
