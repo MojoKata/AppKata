@@ -2543,6 +2543,147 @@ def test_the_requirement_and_the_window_say_what_else_quitting_finishes():
     assert "if (backend.quitAsks) {" in window and "backend.installing" not in window
 
 
+# ---------------------------------------------------------------- one thing at a time for an app (R1.7; CR1, #862)
+# How it slipped past: #848's tests ask what a quit makes of an uninstall that runs, and the tests of
+# installs ask what a second install of an app does (nothing: it is in the busy list). No test started
+# an action on an app while another kind of work ran for it, and the uninstall was in a list only
+# quitting reads. The class is an action on an app that already has work running, so every slot that
+# installs, uninstalls or removes something of an app is asked here, against each of the two.
+_ON_AN_APP = {
+    "Uninstall": lambda be: be.uninstall(URL),
+    "Uninstall, confirmed": lambda be: be.uninstallConfirmed(URL),
+    "Uninstall with its sandbox home": lambda be: be.uninstallSandbox(URL, True),
+    "Remove the Source and uninstall": lambda be: be.removeSource(URL, True),
+    "Remove a kept version": lambda be: be.removeVersion(URL, "0.9"),
+    "Install": lambda be: be.install(URL),
+    "Update": lambda be: be.update(URL),
+    "Update, with more permissions": lambda be: be.updateWithPermissions(URL),
+    "Install a version": lambda be: be.installVersion(URL, "1.0"),
+    "Install, its packages confirmed": lambda be: be.installReleaseConfirmed(URL),
+    "Install, its plan made": lambda be: be._install_planned({"url": URL}),
+    "Install by a channel, confirmed": lambda be: be.installChannelConfirmed(URL, {"channel": "flatpak", "value": "org.example.Demo"}, ""),
+    "Update by its channel, confirmed": lambda be: be.updateChannelConfirmed(URL),
+    "Install, the sandbox's setup answered": lambda be: be.answerSandboxSetup({"url": URL, "name": "Demo"}, False),
+}
+_INSTALLS = [k for k in _ON_AN_APP if k.startswith(("Install", "Update"))]
+
+
+@pytest.fixture
+def acted(be, slow, monkeypatch):
+    """Demo as an installed app whose uninstall is a package manager's (so it runs on its thread, on
+    Linux too) and stops where the test holds it: `uninstalls` is each one that started, `go()` lets them
+    end, `ends` is how the next ones end (an exception to raise, or nothing). `removed` is each kept
+    version removed, `channel` each package install begun. With `slow`'s installs and toasts."""
+    from appkata_core import install
+    w = types.SimpleNamespace(gate=threading.Event(), uninstalls=[], removed=[], channel=[], ends=None, thread=True)
+    w.go = w.gate.set
+    real = be._app
+
+    def app(url):
+        a = real(url)
+        return {**a, "installed": "1.0", **({"installKind": "deb"} if w.thread else {})} if a and url == URL else a
+    monkeypatch.setattr(be, "_app", app)
+
+    def uninstall(db, url, **k):
+        w.uninstalls.append("running")
+        assert w.gate.wait(20)
+        w.uninstalls[-1] = "ended"
+        if w.ends:
+            raise w.ends
+        return []
+    monkeypatch.setattr(install, "uninstall", uninstall)
+    monkeypatch.setattr(install, "remove_version", lambda db, url, version: w.removed.append(version))
+    for name in ("install_channel", "update_channel"):
+        monkeypatch.setattr(install, name, lambda *a, **k: w.channel.append(a) or (_ for _ in ()).throw(install.InstallError("ended by the test")))
+    yield w
+    w.go()
+
+
+def _nothing_begun(be, slow, acted, uninstalls):
+    """No install of Demo was queued or begun, no second uninstall, no version removed, its Source kept."""
+    assert not wait(lambda: be.busy or slow.at(URL) or acted.channel or acted.removed or len(acted.uninstalls) != uninstalls, 0.3), \
+        (be.busy, slow.at(URL), acted.channel, acted.removed, acted.uninstalls)
+    assert be.db.one("SELECT url FROM sources WHERE url=?", (URL,))
+
+
+@pytest.mark.parametrize("action", list(_ON_AN_APP))
+def test_nothing_else_is_begun_for_an_app_while_its_uninstall_runs_and_it_says_why(be, slow, acted, action):
+    be.uninstall(URL)
+    assert wait(lambda: acted.uninstalls == ["running"]) and be.finishing == ["Demo (Uninstalling…)"]
+    _ON_AN_APP[action](be)
+    _nothing_begun(be, slow, acted, 1)
+    assert slow.toasts == [("info", "Demo is being uninstalled.")]
+    assert be.finishing == ["Demo (Uninstalling…)"]         # one uninstall, listed once
+    be._install(OTHER, "")                                  # another app's install isn't held by it
+    assert wait(lambda: slow.at(OTHER) == "downloading")
+    acted.go()
+    slow.let(OTHER, "downloaded"), slow.let(OTHER, "placed")
+    assert wait(lambda: acted.uninstalls == ["ended"] and be.finishing == [] and settled(be))
+
+
+@pytest.mark.parametrize("action", [k for k in _ON_AN_APP if k not in _INSTALLS])
+@pytest.mark.parametrize("phase", ["downloading", "installing"])
+def test_nothing_is_uninstalled_or_removed_of_an_app_while_its_install_runs_and_it_says_why(be, slow, acted, action, phase):
+    acted.thread = phase == "installing"                    # an uninstall on its thread, and one on the main thread
+    be._install(URL, "")
+    assert wait(lambda: slow.at(URL) == "downloading")
+    if phase == "installing":
+        slow.let(URL, "downloaded")
+        assert wait(lambda: slow.at(URL) == "installing")
+    acted.go()                                              # an uninstall that did start would end, and be seen
+    _ON_AN_APP[action](be)
+    assert not wait(lambda: acted.uninstalls or acted.removed or be.finishing, 0.3), (acted.uninstalls, acted.removed)
+    assert be.db.one("SELECT url FROM sources WHERE url=?", (URL,))
+    assert slow.toasts == [("info", "Demo has an install running or waiting: cancel it, or wait for it to end.")]
+    assert slow.at(URL) == phase and URL in be.busy         # the install goes on as it was
+    slow.let(URL, "downloaded"), slow.let(URL, "placed")
+    assert wait(lambda: settled(be))
+
+
+@pytest.mark.parametrize("action", _INSTALLS)
+def test_a_second_install_of_an_app_that_has_one_is_still_begun_by_nothing_and_says_nothing(be, slow, acted, action):
+    be._install(URL, "")
+    assert wait(lambda: slow.at(URL) == "downloading")
+    was = dict(be.busy[URL])
+    _ON_AN_APP[action](be)
+    assert not wait(lambda: acted.channel or be.busy[URL].get("phase") != was["phase"], 0.3)
+    assert slow.toasts == [] and list(be.busy) == [URL]
+    slow.let(URL, "downloaded"), slow.let(URL, "placed")
+    assert wait(lambda: settled(be))
+
+
+_ENDS = ["removed", "an error", "in use", "a plan to confirm", "cancelled"]
+
+
+@pytest.mark.parametrize("thread, ends", [(True, e) for e in _ENDS + ["refused: AppKata is quitting"]] + [(False, e) for e in _ENDS],
+                         ids=lambda v: {True: "on its thread", False: "on the main thread"}.get(v, v))
+def test_an_uninstall_that_has_ended_holds_the_app_no_longer_however_it_ended(be, slow, acted, thread, ends):
+    from appkata_core import install
+    from appkata_core.pkgbackend import NeedsConfirmation
+    acted.thread = thread
+    acted.ends = {"an error": install.InstallError("ended by the test"), "in use": install.InUse("Demo", ["/x/demo"]),
+                  "a plan to confirm": NeedsConfirmation(["removes: other"], None), "cancelled": install.Cancelled()}.get(ends)
+    acted.go()
+    if ends.startswith("refused"):      # only an uninstall on its thread can be: the main thread's has run by then
+        be._closing = True
+        be.uninstall(URL)
+        be._closing = False
+        assert acted.uninstalls == []
+    else:
+        be.uninstall(URL)
+        assert wait(lambda: acted.uninstalls == ["ended"] and be.finishing == [])
+    assert be._uninstalling == set()
+    acted.ends = None
+    slow.toasts.clear()
+    be.uninstall(URL)                                       # ...so it can be uninstalled again,
+    assert wait(lambda: acted.uninstalls[-1:] == ["ended"] and len(acted.uninstalls) == (1 if ends.startswith("refused") else 2) and be.finishing == [])
+    assert wait(lambda: ("info", "Demo uninstalled.") in slow.toasts)
+    be._install(URL, "")                                    # and installed
+    assert wait(lambda: slow.at(URL) == "downloading")
+    slow.let(URL, "downloaded"), slow.let(URL, "placed")
+    assert wait(lambda: settled(be))
+
+
 # ---------------------------------------------------------------- AppKata's downloaded setup, at the next start (R2.11.5; CR1, #846)
 # How it slipped past: the tests of Restart AppKata end at the quit. None started AppKata again over the
 # record the restart leaves, so nothing asked what a start makes of a setup that has been run, or of one

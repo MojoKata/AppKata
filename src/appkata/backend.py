@@ -154,6 +154,7 @@ class Backend(QObject):
         # what is at work that is no install and can't be stopped either (_start_held): (what it is, as a
         # sentence names it; how "Quit while installing?" lists it)
         self._work: list[tuple[str, str]] = []
+        self._uninstalling: set[str] = set()    # the apps an uninstall is running for (_taken)
         self._preview_assets: dict[str, list] = {}
         self._sync = sync.Progress()
         self._syncing = False
@@ -299,6 +300,24 @@ class Backend(QObject):
     def quitAsks(self) -> bool:
         """Whether Quit asks first (R1.7.3): an install is running or queued, or held work is running."""
         return bool(self._busy or self._work)
+
+    def _taken(self, url: str, say_install: bool = True) -> bool:
+        """Whether this app has an uninstall running, or an install running or queued: the one question
+        every action that installs, uninstalls or removes something of an app asks before it starts
+        (R1.7), and it says which. An install is in the busy list, where the window sees it and hides the
+        app's buttons; an uninstall was in no list an app's actions read, so a second Uninstall ran a
+        second uninstaller beside the first, and an Install went ahead under it (CR1, #862).
+        `say_install`: an install asking about an install says nothing, as it never did."""
+        a = self._app(url)
+        name = a["name"] if a else "The app"
+        if url in self._uninstalling:
+            self.toast.emit("info", f"{name} is being uninstalled.")
+            return True
+        if url in self._busy:
+            if say_install:
+                self.toast.emit("info", f"{name} has an install running or waiting: cancel it, or wait for it to end.")
+            return True
+        return False
 
     def _to_installing(self, url: str, **more) -> None:
         """A worker's step into its Installing phase, on its own thread. Not while AppKata is closing: the
@@ -968,7 +987,7 @@ class Backend(QObject):
         so whatever card of that kind a changed link offered later was installed with no dialog,
         another app ID, another remote or a build its check warns of (pr-review of #779, P1-3)."""
         a = self._app(url)
-        if not a:
+        if not a or self._taken(url, say_install=False):
             return
         saved = a.get("installChoice") or {}
         channel = "" if a["installed"] else saved.get("channel") or ""
@@ -1252,7 +1271,7 @@ class Backend(QObject):
                          update: bool = False) -> None:
         from appkata_core.pkgbackend import NeedsConfirmation, PackageError, Refused
         a = self._app(url)
-        if not a or url in self._busy or self._closing:
+        if not a or self._closing or self._taken(url, say_install=False):
             return
         self._cancel.discard(url)
         self._busy[url] = {"phase": "Waiting", "progress": 0.0, "got": 0, "total": 0, "speed": 0}
@@ -1360,7 +1379,7 @@ class Backend(QObject):
     def _install(self, url: str, version: str, choice=None, pin: bool = True, confirmed: bool = False,
                  asked: bool = False, add_flathub: bool = False) -> None:
         a = self._app(url)
-        if not a or url in self._busy or self._closing:
+        if not a or self._closing or self._taken(url, say_install=False):
             return
         if not asked and self._setup_prompt_needed(url, choice):     # the first need: ask before installing (R17.10)
             self.sandboxSetupNeeded.emit({"url": url, "name": a["name"], "version": version, "choice": choice or {},
@@ -1582,6 +1601,9 @@ class Backend(QObject):
         if url == APPKATA_REPO:
             self.toast.emit("error", "AppKata can't uninstall itself.")
             return
+        if self._taken(url):        # its uninstall already runs, or an install of it does (CR1, #862)
+            return
+        self._uninstalling.add(url)
         def work():
             try:
                 ver = a["installed"] if a else ""
@@ -1601,12 +1623,15 @@ class Backend(QObject):
                                   "programs": [os.path.basename(x) for x in e.programs]})
             except install.InstallError as e:
                 self._toast.emit("error", str(e))
+            finally:
+                self._uninstalling.discard(url)
             self._refresh.emit()
         from appkata_core.platform import OS
         if OS == "windows" or (a and (a.get("ch") or a.get("installKind") in ("deb", "rpm"))):
             # installers, UAC and package managers take a while: on a thread, which a quit waits for (R1.7.3)
             name = a["name"] if a else "an app"
-            self._start_held(f"the uninstall of {name}", f"{name} (Uninstalling…)", work)
+            if not self._start_held(f"the uninstall of {name}", f"{name} (Uninstalling…)", work):
+                self._uninstalling.discard(url)     # AppKata is quitting: it never started
         else:
             work()
 
@@ -1816,6 +1841,8 @@ class Backend(QObject):
             return
         left = []
         if and_uninstall:
+            if self._taken(url):    # no second uninstall beside one that runs, and none under an install (CR1, #862)
+                return
             try:
                 left = install.uninstall(self.db, url)
             except (install.InstallError, PackageRefused) as e:     # a refused plan is said here as it was: no dialog on this road
@@ -3108,6 +3135,8 @@ class Backend(QObject):
     @Slot(str, str)
     def removeVersion(self, url: str, version: str) -> None:
         a = self._app(url)
+        if self._taken(url):
+            return
         try:
             install.remove_version(self.db, url, version)
         except install.InUse as e:
