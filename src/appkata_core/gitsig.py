@@ -449,6 +449,12 @@ def _main_keys(listing: bytes) -> list[str]:
     return mains
 
 
+# The most keys `_one_key` names in one `gpg --delete-keys` run. A command line holds only so much: Windows'
+# is 32,767 characters, and a fingerprint with its space is 41, so 500 of them are 20,500 and leave room for
+# the program's path and its options. The tests set it lower to reach a second run (#839's review, B4-1).
+_DELETE_RUN = 500
+
+
 def _one_key(gpg: str, want: str, copy: str, packets: bytes = b"") -> str:
     """The key with the main fingerprint `want` out of one armored block, alone; "" when it isn't in it.
     `packets` are more of the same home's reading: keys as gpg exports them without armor."""
@@ -461,11 +467,11 @@ def _one_key(gpg: str, want: str, copy: str, packets: bytes = b"") -> str:
         mains = _main_keys(_gpg(gpg, home, "--with-colons", "--list-keys").stdout)
         if want not in mains:
             return ""
-        # The others go in as few runs as a command line holds (Windows' is 32,767 characters), not in a run
-        # each: a file may hold thousands of small keys within the folder's limits (#839's review, P3-1).
+        # The others go in as few runs as a command line holds (_DELETE_RUN), not in a run each: a file may
+        # hold thousands of small keys within the folder's limits (#839's review, P3-1).
         others = [other for other in mains if other != want]
-        for at in range(0, len(others), 500):
-            if _gpg(gpg, home, "--yes", "--delete-keys", *others[at:at + 500]).returncode != 0:
+        for at in range(0, len(others), _DELETE_RUN):
+            if _gpg(gpg, home, "--yes", "--delete-keys", *others[at:at + _DELETE_RUN]).returncode != 0:
                 return ""
         # export-clean, not export-minimal: minimal leaves an expired subkey out whole, and with it the
         # end date its owner gave it (see gpg_key_of)

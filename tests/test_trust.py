@@ -2038,6 +2038,15 @@ def test_a_signers_key_in_files_of_many_keys_costs_its_lookup_a_few_gpg_runs_a_f
     assert [[arg for arg in cmd if arg.startswith("--") and arg not in ("--batch", "--quiet", "--no-autostart")][-1] for cmd in seen] == \
         ["--import", "--list-keys", "--delete-keys", "--export"]
     assert len(seen[2]) - seen[2].index("--delete-keys") - 1 == crowd - 1
+    # #839's review, B4-1: a run holds only so many keys (a command line's length), and no test reached a second
+    # run, so a slip past the first one passed. With runs of 10: three of them, each other key named once
+    monkeypatch.setattr(gitsig, "_DELETE_RUN", 10)
+    del seen[:]
+    assert key_states(gnupg, gitsig._one_key(gitsig.gpg_program(), jo, every)) == {jo: "-"}
+    deleted = [cmd[cmd.index("--delete-keys") + 1:] for cmd in seen if "--delete-keys" in cmd]
+    assert [len(run) for run in deleted] == [10, 10, 3], deleted
+    assert sorted(fpr for run in deleted for fpr in run) == sorted(fpr for fpr, _ in made if fpr != jo)
+    assert len(seen) == 6 and "--export" in seen[-1]                         # import, list, the three, export
 
 
 @needs_gpg
