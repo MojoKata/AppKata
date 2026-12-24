@@ -154,3 +154,169 @@ Nothing: every changed file is U12's (only `docs/relay-u12/` is named, as expect
     none is there (as `_render_png` does for `--install-self`); it passed run alone (no application
     yet) and after `tests/test_backend.py` in one run (its `QApplication` already there), but the
     whole suite's order is CI's to show.
+
+## Batch 2
+
+Fable 5.2, high effort. Nothing was taken over: the worktree was clean at the start.
+
+**Files touched:** `packaging/windows/appkata.iss`, `src/appkata/app.py`, `src/appkata/backend.py`,
+`src/appkata/qml/Main.qml`, `src/appkata/qml/ConfirmDialog.qml`, `src/appkata_core/install.py` (a word list),
+`docs/requirements/R1-platform-and-architecture.md`, `docs/requirements/R2-apps-and-sources.md`,
+`docs/requirements/R15-windows.md`, `docs/build.md`, `tests/test_backend.py`, `tests/test_docs_facts.py`.
+
+**Counts:** fixed 4 (#671's setup half unrun: see *needs a run* 1 and 2), no defect 0, remedy changed 0
+(two remedies kept with a detail changed: *doubts* 1 and 4), set aside 0, still left 0, new 3.
+
+| Finding | Outcome | Commit | Tests | Shown failing |
+|---|---|---|---|---|
+| #671 | fixed; what Setup does is unrun | `ed4ca65` | `tests/test_backend.py`: `test_the_setup_asks_before_it_changes_anything_whether_appkata_is_open_in_another_account`, `test_appkata_takes_no_reason_for_a_stopped_setup_that_it_doesnt_know`, `test_appkata_started_again_by_its_stopped_setup_says_why_and_the_setup_still_waits` | `git archive a9009b6` with the test file over it: the 3 failed, 178 passed |
+| #486 | fixed | `f55c04d` | `tests/test_backend.py`: `test_quitting_lets_the_install_that_cant_be_stopped_end_with_the_window_closed_and_starts_none`, `test_quitting_while_downloading_quits_at_once_and_that_install_places_nothing`, `test_every_quit_waits_for_the_install_that_cant_be_stopped`, `test_an_install_stays_one_that_cant_be_stopped_whatever_its_progress_says`, `test_restart_appkata_asks_quit_while_installing_and_restarts_once_the_install_has_ended` (2), `test_a_restart_that_didnt_start_leaves_appkata_open_for_installs_again`, `test_install_appkata_asks_quit_while_installing_before_it_installs_and_quits`, `test_a_package_install_taken_out_of_the_queue_isnt_run_when_its_turn_comes`, `test_the_requirement_and_the_dialog_say_what_quitting_finishes` | `git archive ed4ca65` with the test file over it: 1 failed and 9 errors, the errors being the fixture's (the backend had no `hideWindow`). With those two lines of the fixture made to pass over a missing signal, in the scratch copy alone: all 10 failed, each on its own assertion (the queue's: the package install ran) |
+| #658 | fixed | `d4db8db` | `tests/test_docs_facts.py`: the fact "the processors Setup installs on, and the one R15.10 says it does" in `test_every_fact_the_documents_state_is_what_the_code_says_but_the_listed`, and `test_the_harness_catches_setup_installing_on_a_processor_the_documents_say_it_refuses` (4) | `git archive f55c04d` with the test file over it: 5 failed, 6 passed |
+| #846 | fixed | `5d695ef` | `tests/test_backend.py`: `test_after_its_own_update_appkata_keeps_nothing_of_the_setup_that_installed_it`, `test_a_downloaded_setup_that_hasnt_been_run_waits_for_restart_appkata_over_a_start`, `test_a_downloaded_setup_that_is_no_update_any_more_is_forgotten_with_its_file` (2) | `git archive d4db8db` with the test file over it: 3 failed; `[its file gone]` passed (it holds what was already right) |
+
+The checks before each commit: `tests/test_backend.py` whole with `APPKATA_SKIPS=tier1` (181 passed at #671,
+191 at #486, 195 at #846), `tests/test_docs_facts.py` whole (11 passed at #658), the four document tests with
+`tests/test_docs_facts.py` (33, then 37 passed), and the guard (nothing but `docs/relay-u12/`). One run more
+than the brief's list, for the QML I changed: `tests/test_dialog_contract.py -k takes_the_place` (16 passed, 13 s),
+which opens the real `ConfirmDialog.qml` and asks it "quit".
+
+**What each fix is**
+
+1. #671: `appkata.iss` gains `PrepareToInstall`, which asks WMI for every `appkata.exe` whose path is
+    `{app}\appkata.exe` and whose session isn't Setup's own (`ProcessIdToSessionId`). One found: it returns
+    its message (a silent Setup then ends with exit code 7, nothing changed), and with `/RELAUNCH=1` first
+    starts the installed AppKata as the user with `--setup-stopped=other-account`. `app.py` takes the
+    argument (its reasons are `install.SETUP_STOPPED`) and gives it to `backend.setupStopped` once the
+    window is up, or hands it to an AppKata already running; the slot toasts. The record is untouched.
+2. #486: a worker's step into its Installing phase goes through `Backend._to_installing`, under a lock the
+    quit takes too, and marks its busy entry `committed`. `_close_then(then)` sets `_closing` (no install
+    starts, a queued one ends at its turn, one reaching that step ends as cancelled with nothing placed) and
+    calls `then` once nothing is committed. `quitConfirmed` is the dialog's answer, for Quit (window hidden
+    while it waits), Restart AppKata and Install AppKata (window stays, a toast). `restartSelf` and
+    `installSelf` emit `quitConfirm` while anything is busy. `finish_installs`, called by `app.py` from
+    `aboutToQuit` with window and tray hidden, waits on the main thread for a committed install: the rule
+    for a quit nothing asked about.
+3. #658: both architecture lines are `x64os`; R15.10 names the refusal; `test_docs_facts.py` holds them together.
+4. #846: `_adopt_windows_setup` classifies a downloaded setup at each start: the one that installed the
+    running version (file deleted, three fields out), a newer version's still there (waits), anything else
+    (forgotten with the adoption, file deleted).
+
+**new**
+
+1. `src/appkata/backend.py`, `uninstall` (its `threading.Thread(target=work, daemon=True)` for Windows and
+    package uninstalls), `installMsvcrt` and `_run_setup` (the sandbox's one-time setup): daemon workers
+    that are in no `_busy` entry. Quitting cuts them wherever they are, "Quit while installing?" isn't asked
+    for them, and Restart AppKata starts the setup under them. #486's class (a worker cut at quit) for what
+    isn't an install; #486 and its decision speak of installs only, so nothing was changed. The fix would be
+    the same mark: these workers counted by `_installing_now`.
+2. `packaging/windows/appkata.iss`: an `appkata.exe` in Setup's **own** session that Restart Manager fails
+    to close (one that doesn't answer, or under `/VERYSILENT` one that refuses) still ends in #671's state:
+    `[InstallDelete]` runs, the first file in use is answered Abort. `PrepareToInstall` can't count it: it
+    runs before Restart Manager's pass, when that AppKata is legitimately still open. Inno Setup has no
+    `[Code]` step between the pass and `[InstallDelete]`; the ways I see are a `Check:` on the
+    `[InstallDelete]` line that raises (unrun, and how Setup ends then is undocumented), or closing AppKata
+    from `PrepareToInstall` itself (a named mutex or the single-instance socket) and then counting every
+    session. Needs the VM to choose.
+3. `docs/requirements/R5-main-window.md:145` (R5.8's table, not U12's file): "Quit while installing (R1.7.3)
+    | ⋮, tray, Alt+Q | The installs that will stop". Since #486 the dialog is also asked by Restart AppKata
+    and Install AppKata, and says which install is finished first. The row isn't wrong, only short.
+
+Fixed in the commits, same functions (each said in its commit):
+- `f55c04d`: a queued channel install taken out of the queue ("Remove from queue") ran all the same when
+    its turn came (`_install_channel` asked nothing before starting the package manager, which isn't
+    interrupted); and a `.deb`/`.rpm` install's progress wrote its phase back to "Downloading".
+- `5d695ef`: the first start after a download that wasn't followed by Restart AppKata adopted the running
+    version over the record: the button went, the update was offered as new, the setup file stayed unnamed.
+
+**needs your eye**
+
+1. `ed4ca65` (#671), R2.11.5: "The setup changes nothing while AppKata is open in another account
+    (R15.4.4), whose AppKata it can't close: it asks before it replaces or deletes a file, ends with the
+    installed version as it was, and starts that AppKata again (`appkata.exe --setup-stopped=other-account`)
+    for the user who pressed the button, where it says "AppKata is open in another account" and the setup
+    waits for the next restart. Run by hand, the setup says the same and installs nothing."
+    New command-line argument: `--setup-stopped WHY` (one reason, `other-account`). New toast: "AppKata is
+    open in another account, so the update wasn't installed. Quit AppKata in that account, then Restart
+    AppKata to try again." Setup's own message (its Preparing page when run by hand): "AppKata is open in
+    another account on this computer, so it can't be replaced. Quit AppKata in that account (or sign that
+    account out), then run this setup again." `docs/build.md` gains the step's bullet.
+2. `f55c04d` (#486), R1.7.3: "...listing the installs; so do **Restart AppKata** (R2.11.3) and **Install** in
+    AppKata's own install dialog (R2.11.3.1), which quit it. Quitting stops them; a partial download is kept
+    and resumed next time (R4.8.2). An install that has reached its Installing phase can't be stopped
+    (R4.8.3): the window closes, that install runs to its end, and only then does AppKata exit, or restart;
+    no queued install starts in the meantime."
+    The dialog's text: "A download is stopped, and picks up where it left off the next time you install or
+    update. An install that has already started can't be stopped: it is finished first, with the window
+    closed, and AppKata quits when it ends." (for a restart: "...it is finished first, and AppKata restarts
+    when it ends."). Its button: "Quit AppKata", "Restart AppKata" or "Install and restart". New toast, when
+    a restart waits: "AppKata restarts as soon as the install that is running has finished." A `.deb` or
+    `.rpm` shows "Installing" while its package manager runs, not "Downloading".
+3. `d4db8db` (#658), R15.10: "It refuses Windows on arm64 (`ArchitecturesAllowed=x64os`, R1.1), Windows 11's
+    included, which could run the x64 AppKata by emulation."
+4. `5d695ef` (#846), R2.11.5: "A downloaded setup that hasn't been run waits for **Restart AppKata** over a
+    quit and the next start of AppKata; once the version it installs is the one running, AppKata deletes the
+    setup and keeps nothing of it." What the user sees: Restart AppKata is still there after AppKata was
+    quit and started again without it (before, the update was offered as new and downloaded again).
+
+**needs a run**
+
+1. CI's Windows build (Inno Setup under Wine, `scripts/build-windows.sh`): it compiles `appkata.iss`, whose
+    new `[Code]` (two `external` declarations, the WMI calls, `PrepareToInstall`) nothing here compiled.
+2. #671 on the Windows VM, the finding's own run: install for Everyone from an elevated shell, open AppKata
+    in the console session, sign a second account in (RDP from a container), open AppKata there, then in
+    the first session quit AppKata and run, **unelevated** as the button now does (#593),
+    `AppKata-<v>-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS /RELAUNCH=1 /LOG=...`. It must show:
+    - Setup's exit code 7, its log with "AppKata is open in another account: ... runs in session 2", and
+        `C:\Program Files\AppKata` still holding its 1862 files;
+    - AppKata running again in session 1, unelevated, its window up with the toast; with `pendingSetup` in
+        its record (a real downloaded update), Restart AppKata still shown;
+    - the second session's AppKata untouched; after it quits, the same command installs and starts the new version;
+    - with one account only, for Just me and for Everyone: the update installs as before (the WMI query
+        answers and counts nothing, also unelevated);
+    - run by hand without `/VERYSILENT`: the Preparing page shows the message and nothing is installed.
+3. #658: the usual `scripts/test-windows-vm.sh` on the 22H2 VM, that Setup built with `x64os` still installs
+    on x64. The refusal on arm64 can't be run (no arm64 Windows).
+4. #486, by hand on a desktop (no script does it): start an install that takes a while in its Installing
+    phase (a `.deb` through the package manager, or a Windows installer), choose Quit and confirm: the
+    window and the tray icon go, the `appkata` process stays until the install has ended, and the app shows
+    as installed by AppKata at the next start. The same with Restart AppKata while an update of AppKata waits.
+5. CI's whole suite for the QML (`tests/test_dialog_contract.py`, `tests/test_qml_slots.py`, the tour): I ran
+    only the one selection named above.
+
+**guard**
+
+Nothing: every changed file is U12's (only `docs/relay-u12/` is named, as expected).
+
+**Doubts**
+
+1. #671, where the check sits: the decision says "after Restart Manager's pass"; it is in
+    `PrepareToInstall`, before it, and counts other sessions only. Inno Setup documents `PrepareToInstall`
+    as called before it looks for files in use, and has no step between the pass and `[InstallDelete]`; the
+    pass closes nothing in another session whenever it runs, so for the finding's case the answer is the
+    same. What "after the pass" would add, a same-session AppKata the pass failed to close, is *new* 2. All
+    of this is from Inno Setup's documentation as I remember it, and none of the Pascal Script was run:
+    `Found.ItemIndex(I)`, `VarIsNull`, the two `external` lines and exit code 7 are the parts to watch.
+2. #671, Just me: without administrator rights WMI gives no path for another account's process, so none is
+    counted. Another account can't normally run an install in this user's profile, so I left it.
+3. #671: the AppKata that Setup starts again finds no running AppKata only because the one that pressed the
+    button has quit. For Everyone a UAC prompt lies between; for Just me (where the check finds nothing
+    anyway) it doesn't. Were batch 1's *new* 1 taken its way A (AppKata waits for Setup instead of
+    quitting), the relaunch reaches the running AppKata through the single-instance hand-over, which
+    `app.py` now passes the reason through.
+4. #486, the remedy's "set the cancel flag of every busy app": no flag is set. Cancel deletes the partial
+    download (`install.download`, R4.8.3), and R1.7.3 and the decision keep it. A download ends with the
+    process, as before; what is new is that nothing can step from there into Installing once AppKata is
+    closing. The schedule's proof line ("every busy app's cancel flag is set") is not what the tests show.
+5. #486: `finish_installs` waits without a limit, on the main thread, as the decision says ("runs to its
+    end"). An installer that waits for a person (a UAC or password prompt) holds AppKata's exit until it is
+    answered; at a Windows sign-out that is a program that doesn't end. A quit that isn't Qt's (SIGINT, a
+    kill) is not covered.
+6. #486: with Restart AppKata confirmed while an install runs, the window stays open and shows a toast
+    until the install ends; nothing else on screen says a restart is pending, and there is no way to call
+    it off but to wait. I thought it small; it is the owner's to see.
+7. #846's second case changes more than the finding asked (the update is no longer forgotten at the next
+    start). I took it as the same lines and the same leftover, and because #638's and #671's "the setup
+    waits for the next restart" were otherwise true only until AppKata was started again.
+8. `tests/skips/windows.txt` lists `tests/test_backend.py::*` (no PySide6 in the Windows test run), so no
+    test of this file, batch 1's or mine, runs on the VM: batch 1's *needs a run* 1 holds for
+    `tests/test_windows.py` alone.
