@@ -1005,7 +1005,7 @@ class Advance:
 
 
 def advance(repo: str, tip: str, path: str, since: str, authorities: list[Authority], took=None,
-            accepted: dict[str, Check] | None = None) -> Advance:
+            accepted: dict[str, Check] | None = None, fresh=None) -> Advance:
     """Walk the commits that changed the Trust's file at `path` or its keys folder after `since`
     (`commits_touching` of `signed_paths`: merged branches and
     merges too), accepting them while each is signed by an enabled Authority. The first that isn't
@@ -1043,7 +1043,15 @@ def advance(repo: str, tip: str, path: str, since: str, authorities: list[Author
     `accepted` is what the earlier walks of the same sync accepted, {commit: its check}, and is added to:
     a sync walks again from the same `since` once it has found a key for the commit a walk stopped at,
     and a commit is checked once, with the keys as they were when the walk first came to it, and after
-    that only as the first point above says."""
+    that only as the first point above says.
+
+    `fresh(fingerprint)` is called before a commit that an enabled OpenPGP Authority's key signed is accepted:
+    it brings that key up to date from outside the repository (the key server's copy, R10.7.4) and says whether
+    the key the `authorities` carry changed by it. The commit is then checked again, and it is that check that
+    counts: a key revoked there signs no change that isn't applied yet. Whoever can push chooses the history a
+    follower sees, so a force push that dropped the commit publishing a revocation kept the key good for every
+    follower who hadn't synced it (#839's review, FWC-1). It is the caller's to ask once for a key however
+    many commits it signed."""
     if since and not is_ancestor(repo, since, tip):
         return Advance(verified=since, problem="rewritten")
     enabled = {same_key(a.kind, a.fingerprint) for a in authorities if a.enabled and not a.pending}
@@ -1071,6 +1079,9 @@ def advance(repo: str, tip: str, path: str, since: str, authorities: list[Author
         if c in accepted:
             continue
         chk = check_commit(repo, c, keys())
+        if (fresh and chk.status == "good" and chk.signer.kind == "gpg" and chk.signer.fingerprint.upper() in enabled
+                and fresh(chk.signer.fingerprint)):
+            chk = check_commit(repo, c, keys())
         if not (chk.status == "good" and same_key(chk.signer.kind, chk.signer.fingerprint) in enabled):
             res.stopped, res.problem, refused = chk, problem(chk), [c]
             break

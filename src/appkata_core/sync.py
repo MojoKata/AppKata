@@ -460,8 +460,24 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None) -> None:
         found: dict[str, str] = {}        # new signers' keys, by fingerprint
         tried: set[tuple[str, str]] = set()
         accepted: dict[str, gitsig.Check] = {}
+        asked: set[str] = set()           # the Authorities whose key this sync has asked the key server for
+
+        def fresh(fingerprint: str) -> bool:
+            """The key server's copy of an enabled OpenPGP Authority's key, taken into the stored one before the
+            first change of this sync that the key signed is accepted (R10.7.4); True when the stored key changed.
+            Asked once a sync for a key, and never for a key no new change is signed with. The repository was
+            the only place a revocation was read from, in a history that whoever can push chooses: a force push
+            that dropped the commit publishing it left the key good (#839's review, FWC-1). A key server that
+            can't be reached, or has no copy, leaves the stored copy as it is."""
+            a = next((a for a in auths if a.kind == "gpg" and a.key and a.enabled and not a.pending
+                      and a.fingerprint.upper() == fingerprint.upper()), None)
+            if a is None or a.fingerprint.upper() in asked:
+                return False
+            asked.add(a.fingerprint.upper())
+            copy = _key_server(http, a.fingerprint)
+            return bool(copy) and _take_key(db, tid, a, [copy])
         while True:
-            adv = gitsig.advance(dest, tip, t["path"], since, auths, took, accepted)
+            adv = gitsig.advance(dest, tip, t["path"], since, auths, took, accepted, fresh)
             s = adv.stopped
             if not (s and s.signer and s.signer.kind == "gpg") or (s.status, s.commit) in tried:
                 break
@@ -480,7 +496,9 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None) -> None:
             elif s.reason == gitsig.EXPIRED:
                 a = next((a for a in auths if a.kind == "gpg" and a.key and a.enabled and not a.pending
                           and a.fingerprint.upper() == s.signer.fingerprint.upper()), None)
-                if not (a and _take_key(db, tid, a, [_key_server(http, a.fingerprint)])):
+                # (once a sync: the key server's copy may be in the stored one already, taken before a change
+                # the key signed while it was in its dates, `fresh`)
+                if not (a and a.fingerprint.upper() not in asked and fresh(a.fingerprint)):
                     break
             else:
                 break

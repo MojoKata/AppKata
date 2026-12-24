@@ -362,7 +362,8 @@ key, by a fingerprint, so AppKata looks for that key, in two places and in this 
    request says: not the Trust, its URL or the commit. As with any request, the key server also
    learns the address it came from and when. It is asked when a Trust is added, and at each Sync
    for as long as a change of a Trust is signed by a key that hasn't been found (R10.8); R10.7.4
-   has the one other time it is asked. What the signer's own commit has in its keys folder, a
+   has the other times it is asked, each about an Authority's own key. What the signer's own
+   commit has in its keys folder, a
    folder over its limits too, is not read and decides nothing here: the key server is asked, and
    the key found there makes its owner a new signer to confirm (R10.8).
 
@@ -426,10 +427,21 @@ whatever name it carries. Only what the key's owner signed with that key is adde
 ever taken away: an older copy doesn't undo a revocation or bring an earlier expiry date back. That
 holds for each of the key's subkeys too: a signing subkey its owner retired, by revoking it or by
 giving it an end date that has passed, stays retired, and stays in AppKata's copy as such, whatever
-older copy is published afterwards. When
-a change is signed by an enabled Authority's key that has expired, and the repository had no newer
-copy, AppKata asks keys.openpgp.org for the key by its fingerprint and takes that copy in the same
-way; the key server is not asked about an Authority's key at any other time. A change signed by a
+older copy is published afterwards.
+
+The key server is asked as well (R10.7.1). Before a change signed by an enabled Authority's
+OpenPGP key is applied, AppKata asks keys.openpgp.org for that key, by the Authority's
+fingerprint, and takes its copy in the same way: once in a sync for a key, and only in a sync
+that has a change by that key that isn't applied yet. The history a follower is given is chosen
+by whoever can push to the Trust's repository, who can leave out the commit that publishes a
+revocation; the key server's copy is not theirs to choose. What is found there has no commit it
+counts from: it counts for every change by that key that isn't applied yet, so a key revoked
+there signs no such change, the commit in which the key's owner publishes that revocation
+neither. When the key server can't be reached or has no copy of the key, the copy AppKata has is
+the one used, and the sync goes on. When a change is signed by an enabled Authority's key that
+has expired, and the repository had no newer copy, the key server is asked in that same way,
+unless this sync has asked it for that key already. The key server is not asked about an
+Authority's key at any other time. A change signed by a
 key or a subkey that has expired or was revoked, as the copy then stands, counts as one whose
 signature doesn't verify (R10.8).
 
