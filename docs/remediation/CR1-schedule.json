@@ -699,7 +699,10 @@
     ".github/workflows/ci.yml",
     "tests/parts.py",
     "scripts/ci_times.py",
-    "docs/github-workflows.md"
+    "docs/github-workflows.md",
+    "tests/test_workflows.py",
+    "docs/testing.md",
+    "tests/test_skip_lists.py"
    ],
    "depends_on": [
     "U01"
@@ -730,7 +733,9 @@
    "id": "U55",
    "name": "A Trust's sync judges each file by its owner",
    "findings": [
-    899
+    899,
+    902,
+    903
    ],
    "files": [
     "src/appkata_core/gitsig.py",
@@ -1039,7 +1044,10 @@
     806,
     834,
     853,
-    854
+    854,
+    904,
+    905,
+    907
    ],
    "files": [
     "DEVELOP.md",
@@ -1060,7 +1068,8 @@
     "tests/test_install_review.py",
     "tests/test_platform_matrix.py",
     "tests/test_core.py",
-    "tests/skips/windows.txt"
+    "tests/skips/windows.txt",
+    "src/appkata_core/http.py"
    ]
   },
   {
@@ -1085,7 +1094,8 @@
     797,
     809,
     812,
-    820
+    820,
+    908
    ],
    "files": [
     "docs/requirements/R15-windows.md",
@@ -1096,7 +1106,8 @@
     "src/appkata_core/windows.py",
     "tests/test_windows.py",
     "src/appkata_core/assets.py",
-    "tests/test_core.py"
+    "tests/test_core.py",
+    "tests/test_backend.py"
    ]
   },
   {
@@ -1966,7 +1977,8 @@
     613,
     727,
     836,
-    844
+    844,
+    906
    ],
    "files": [
     ".github/workflows/ci.yml",
@@ -14033,7 +14045,9 @@
     ".github/workflows/ci.yml",
     "tests/parts.py",
     "scripts/ci_times.py",
-    "docs/github-workflows.md"
+    "docs/github-workflows.md",
+    "tests/test_workflows.py",
+    "docs/testing.md"
    ],
    "size": "small",
    "proof": "A CI run with five parts, each under the budget",
@@ -14049,6 +14063,83 @@
    "size": "small",
    "proof": "A VM run with WMI's service stopped",
    "note": "Pass 1's F1; filed while away (Dec 24)."
+  },
+  {
+   "finding": 902,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/sync.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test: a pending signer's Last signed is their own commit",
+   "note": "Found by #845's or #881's round, Dec 24."
+  },
+  {
+   "finding": 903,
+   "readiness": "ready",
+   "files": [
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "The test passes 50 of 50 runs",
+   "note": "Found by #845's or #881's round, Dec 24."
+  },
+  {
+   "finding": 904,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "src/appkata_core/http.py"
+   ],
+   "size": "small",
+   "proof": "A test of the public helper",
+   "note": "Found by #845's or #881's round, Dec 24."
+  },
+  {
+   "finding": 905,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md",
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "A test of a redirect to a host in another script",
+   "note": "Found by #845's or #881's round, Dec 24."
+  },
+  {
+   "finding": 907,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md",
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "A test of an address with a user part",
+   "note": "Found by #845's or #881's round, Dec 24."
+  },
+  {
+   "finding": 906,
+   "readiness": "ready",
+   "files": [
+    "docs/github-workflows.md"
+   ],
+   "size": "small",
+   "proof": "The docs checks",
+   "note": "Found by #845's or #881's round, Dec 24."
+  },
+  {
+   "finding": 908,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "A test: Keep AppKata open with a kept note",
+   "note": "Found by #845's or #881's round, Dec 24."
   }
  ],
  "shared_files": [
