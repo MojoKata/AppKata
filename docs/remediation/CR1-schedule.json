@@ -681,13 +681,16 @@
     873,
     874,
     875,
-    876
+    876,
+    878,
+    879
    ],
    "files": [
     "src/appkata_core/gitsig.py",
     "src/appkata_core/sync.py",
     "tests/test_trust.py",
-    "docs/requirements/R10-trust-and-the-appkata-md-file.md"
+    "docs/requirements/R10-trust-and-the-appkata-md-file.md",
+    "src/appkata_core/transfer.py"
    ]
   },
   {
@@ -1555,7 +1558,8 @@
     841,
     847,
     850,
-    851
+    851,
+    880
    ],
    "files": [
     "docs/requirements/R10-trust-and-the-appkata-md-file.md",
@@ -1591,7 +1595,8 @@
    "depends_on": [
     "U01",
     "U28"
-   ]
+   ],
+   "oversize": "21 findings, one over unit_size: #880 (found by U54's agent) turns on the same walk as U29's sync findings"
   },
   {
    "id": "U30",
@@ -13686,6 +13691,43 @@
    "size": "small",
    "proof": "The script run in a checkout with no build folder gets past the source zip",
    "note": "Seen at #839's VM run."
+  },
+  {
+   "finding": 878,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "docs/requirements/R10-trust-and-the-appkata-md-file.md"
+   ],
+   "size": "small",
+   "proof": "test_trust.py: the stolen key's change under an unsigned commit beside the revocation is not applied, both parent orders",
+   "note": "Found by U54 while fixing #873; fixed in U54's 104c84e."
+  },
+  {
+   "finding": 879,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "docs/requirements/R10-trust-and-the-appkata-md-file.md",
+    "src/appkata_core/sync.py"
+   ],
+   "size": "small",
+   "proof": "test_trust.py: a walk made again keeps what the walk before it accepted",
+   "note": "Found by U54 while fixing #873; fixed in U54's 104c84e."
+  },
+  {
+   "finding": 880,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "docs/requirements/R10-trust-and-the-appkata-md-file.md"
+   ],
+   "size": "small",
+   "proof": "test_trust.py: two branches revoking each other's keys give the same result in both parent orders",
+   "note": "Found by U54's agent from reading the code; not probed."
   }
  ],
  "shared_files": [
