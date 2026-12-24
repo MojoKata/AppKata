@@ -76,17 +76,29 @@ _URL = re.compile(r"^(?:https?|ssh|git)://[^\s/-]\S*$", re.I)
 _SCP = re.compile(r"^(?:[\w.][\w.-]*@)?\w[\w.-]*:(?!//|:)\S+$")
 NOT_AN_ADDRESS = ("that isn't a repository's address: a Trust is a folder or a file on this computer, "
                   "or an https, http, ssh or git URL")
+NETWORK_PATH = "that is a network path or a device's, which an imported file's Trust can't be"
+WINDOWS = os.name == "nt"
 
 
-def locate(url: str) -> Location:
+def locate(url: str, by_user: bool = False) -> Location:
     """A Trust URL is a repository or a file in one (R7.6.1): a path that exists on this computer, or
     a URL git is given to clone. Anything else is refused with a GitError before git sees it: the
     text comes from the Add trust box or from an imported file somebody else wrote, and one that
     starts with "-" was read by `git clone` as an option (`--upload-pack=<command>` runs the command:
-    CR1 #228)."""
+    CR1 #228).
+
+    `by_user` says the address is the user's own: typed in the Add trust box, or a Trust added from
+    it. Any other (an imported file's) is refused when it is a Windows path that starts with two
+    separators, before the file system is asked anything about it: a network path (`\\\\host\\share`,
+    `//host/share`, `\\\\host@SSL\\share`, `\\\\?\\UNC\\...`) or a device's (`\\\\?\\`, `\\\\.\\`). Looking whether such a
+    path exists makes Windows connect to its host and sign the user in there, so the file's writer
+    got the user's name and a response to their password to crack or pass on, and the lookup came
+    before every check here (#839's review, P1-4)."""
     u = url.strip() if isinstance(url, str) else ""
     if u.startswith("file://"):
         u = u[7:]
+    if WINDOWS and not by_user and u[:1] in ("\\", "/") and u[1:2] in ("\\", "/"):
+        raise GitError(NETWORK_PATH)
     if u and os.path.exists(os.path.expanduser(u)):
         p = os.path.abspath(os.path.expanduser(u))
         if os.path.isfile(p):

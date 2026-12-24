@@ -260,7 +260,7 @@ def _take_key(db: DB, tid: int, a: gitsig.Authority, copies: list[str]) -> bool:
 
 def preview_trust(http: Http, url: str, root: str | None = None) -> Preview:
     try:
-        loc = gitsig.locate(url)
+        loc = gitsig.locate(url, by_user=True)
     except gitsig.GitError as e:         # no address git may be given (CR1 #228)
         return Preview(url, "", "", "", "", error=str(e)[:1].upper() + str(e)[1:] + ".")
     if not loc.clone_url:
@@ -356,7 +356,7 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None) -> None:
         return sync_own(db, tid)
     dest = trust_dir(t["url"], root)
     try:
-        tip = gitsig.fetch(gitsig.locate(t["url"]), dest)
+        tip = gitsig.fetch(gitsig.locate(t["url"], by_user=True), dest)      # an import refused what a file may not name
         auths = authorities_for(db, tid)
         # each sync takes in what the Trust now publishes of its Authorities' OpenPGP keys (R10.7.4)
         gpg_auths = [a for a in auths if a.kind == "gpg" and a.key]

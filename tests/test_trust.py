@@ -1583,6 +1583,59 @@ def test_a_sync_of_a_trust_with_a_refused_address_shows_it_as_unreachable(env, t
     assert (t["problem"], t["problem_detail"]) == ("unreachable", gitsig.NOT_AN_ADDRESS) and not (tmp_path / "marker").exists()
 
 
+# ---------------------------------------------------------------- an address that is another computer's (#839's review, P1-4)
+# On Windows, looking whether a path exists opens a connection to the host a network path names, and signs the
+# user in to it. `locate` looked first and judged the address afterwards, and an imported file's address is
+# somebody else's. How it slipped past: #228 asked what git does with an address, not what looking at one does.
+# The class is "an address acted on before it is judged", so the test holds that nothing is asked of the file
+# system, by any of the names Windows gives such a path.
+NETWORK_PATHS = [r"\\host\share\reviews", "//host/share/reviews", r"\/host\share", r"file://\\host\share\reviews", "file:////host/share/reviews",
+                 r"\\host@SSL\share\reviews", r"\\?\UNC\host\share\reviews", r"\\?\C:\share\reviews", r"\\.\pipe\share", r"  \\host\share "]
+
+
+@pytest.fixture
+def looked(monkeypatch):
+    """Every path the file system is asked about (os.path.exists, isfile and isdir all end in os.stat)."""
+    real, seen = os.stat, []
+    monkeypatch.setattr(os, "stat", lambda path, *args, **kw: (seen.append(str(path)), real(path, *args, **kw))[1])
+    return seen
+
+
+@pytest.mark.parametrize("url", NETWORK_PATHS)
+def test_a_network_path_in_an_imported_file_is_refused_before_anything_looks_at_it(url, env, monkeypatch, looked, no_clone):
+    from appkata_core import transfer
+    repo, db, root = env
+    monkeypatch.setattr(gitsig, "WINDOWS", True, raising=False)
+    data = {"sources": [], "trusts": [{"url": url, "name": "Reviews", "authorities": [{"kind": "ssh", "fingerprint": "SHA256:x"}]}]}
+    out = transfer.apply(db, Http(), data, root)
+    assert out["trusts"] == 0 and out["problems"] == ["Reviews: that is a network path or a device's, which an imported file's Trust can't be"]
+    assert not [path for path in looked if "share" in path] and not db.all("SELECT 1 FROM trusts")
+    with pytest.raises(gitsig.GitError) as e:
+        gitsig.locate(url)
+    assert str(e.value) == gitsig.NETWORK_PATH and not [path for path in looked if "share" in path]
+    r = " ".join(reqdocs.item("R7.6.1").split())
+    assert "A Windows network path (`\\\\host\\share`) or device path (`\\\\?\\`, `\\\\.\\`) in an imported file is refused before AppKata looks at it" in r
+
+
+def test_a_path_that_starts_with_two_slashes_is_this_computers_where_it_is_not_windows(env, monkeypatch):
+    repo, db, root = env
+    monkeypatch.setattr(gitsig, "WINDOWS", False, raising=False)
+    assert gitsig.locate("/" + repo) == gitsig.Location(os.path.abspath("/" + repo), "")
+    with pytest.raises(gitsig.GitError, match="no folder or file at that path"):
+        gitsig.locate("//host/share/reviews")
+
+
+def test_a_network_path_the_user_gives_is_still_looked_at(env, monkeypatch, looked):
+    # Add trust's box, and a Trust added from it: as it was. Whether it stays is the owner's question (#839, P1-4)
+    repo, db, root = env
+    monkeypatch.setattr(gitsig, "WINDOWS", True, raising=False)
+    assert sync.preview_trust(Http(), "//host/share/reviews").error == "There is no folder or file at that path."
+    assert "//host/share/reviews" in looked
+    tid = db.x("INSERT INTO trusts(url, name, path, enabled, verified_commit, added_at) VALUES(?,?,?,?,?,?)",
+               ("//host/share/reviews", "r", "AppKata.md", 1, "", "2026-01-01")).lastrowid
+    assert synced(env, tid)["problem_detail"] == "there is no folder or file at that path"
+
+
 def test_export_includes_trust_score(tmp_path):
     from appkata_core import transfer
     from appkata_core.db import DB, now
