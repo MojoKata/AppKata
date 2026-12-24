@@ -43,6 +43,8 @@ ApplicationWindow {
         function onPermsNeeded(url) { win.show(); win.raise(); confirm.ask("perms", url) }      // R16.6.3
         function onPlanConfirm(info) { win.show(); win.raise(); confirm.ask("plan", info) }       // R16.3.5, R16.4.3
         function onSandboxSetupNeeded(info) { win.show(); win.raise(); confirm.ask("sandboxSetup", info) }  // R17.10
+        function onQuitConfirm(info) { win.show(); win.raise(); confirm.ask("quit", info) }     // R1.7.3: Restart AppKata, Install AppKata
+        function onHideWindow() { win.hide() }      // R1.7.3: quitting waits, with the window closed, for the install that can't be stopped
     }
     function closeWindow() { if (hasTray) win.hide(); else requestQuit() }    // R1.7.1
     function requestQuit() {        // R1.7.3: ask first while something installs

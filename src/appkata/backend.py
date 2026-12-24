@@ -112,6 +112,8 @@ class Backend(QObject):
     planConfirm = Signal("QVariant")             # {url, name, action, lines, refused, ...}: a package plan to confirm (R16.3.5, R16.4.3)
     permsNeeded = Signal(str)                    # url: its update asks for more permissions (R16.6.3)
     sandboxSetupNeeded = Signal("QVariant")      # {url, name, version, choice, ...}: "Set up the sandbox?" (R17.10)
+    quitConfirm = Signal("QVariant")             # {then}: "Quit while installing?", asked by Restart AppKata and Install AppKata (R1.7.3)
+    hideWindow = Signal()                        # quitting waits for an install to end: the window closes now (R1.7.3)
     _setupThenInstall = Signal("QVariant")
     _planned = Signal("QVariant")                # {url, choice}: a first install with nothing to ask, from its plan's worker (R4.9.1);
                                                  # or {url, channel, updates}: one through the channel saved as the app's choice (R16.3.3)
@@ -140,6 +142,12 @@ class Backend(QObject):
         self._busy: dict[str, dict] = {}
         self._install_lock = threading.Lock()      # one install at a time; the rest wait (R4.8.1)
         self._cancel: set[str] = set()
+        # Quitting, or restarting (R1.7.3): no install starts and none enters its Installing phase, and the
+        # one that is in it runs to its end before AppKata goes (_close_then, finish_installs). The lock makes
+        # "is anything installing?" and a worker's step into that phase one question (_to_installing).
+        self._closing = False
+        self._closing_lock = threading.Lock()
+        self._then = None           # what follows the install that is finishing: quit, restart, install AppKata
         self._preview_assets: dict[str, list] = {}
         self._sync = sync.Progress()
         self._syncing = False
@@ -158,6 +166,7 @@ class Backend(QObject):
         self._setupThenInstall.connect(self._install_after_prompt)
         self._planned.connect(self._install_planned)
         self._added.connect(self.install)
+        self.busyChanged.connect(self._settle)      # from a worker's thread it is queued: _settle runs on this one
         self.ch = Channels(self.db, os.path.dirname(os.path.abspath(db_path)) if db_path else self.root)
         self._ensure_own_trust()
         self._ensure_self()
@@ -211,18 +220,99 @@ class Backend(QObject):
 
     @Slot(bool)
     def installSelf(self, delete_download: bool) -> None:
+        if self._busy:          # it quits this AppKata: ask as Quit does (R1.7.3; CR1, #486)
+            self.quitConfirm.emit({"then": "installSelf", "deleteDownload": bool(delete_download)})
+            return
+        self._install_self(delete_download)
+
+    def _install_self(self, delete_download: bool) -> bool:
+        """Install AppKata, start that one and quit this one. True when this AppKata quits."""
         p = self.portable()
         try:
             rec = selfinstall.install_self(self.db, p.root, delete_download=delete_download,
                                            options={"appMenu": True, "commandLink": False, "stableName": True})
         except OSError as e:
             self.toast.emit("error", f"Couldn't install AppKata: {e}")
-            return
+            return False
         self.auditChanged.emit()
         log.info("installed itself to %s", rec["exec"])
         selfinstall.launch(rec)
+        return self._quit()
+
+    # ---------------------------------------------------------------- quitting (R1.7.3; CR1, #486)
+    # Every worker is a daemon thread, which dies wherever it is when the process ends. For a download that
+    # is what R1.7.3 asks: its partial file stays, and is resumed. For an install in its Installing phase it
+    # was a version folder half placed that no record names, or a package manager or installer left to
+    # finish with no record of what it installed. So quitting closes the window and lets that one install
+    # end: nothing new starts, nothing else reaches its Installing phase, and only then does AppKata go.
+
+    def _installing_now(self) -> list[str]:
+        """The apps whose install can no longer be stopped (R4.8.3): at most one (R4.8.1). By the mark
+        _to_installing leaves and not by the phase's name: a package install that then waits for another
+        package manager to finish shows as Waiting again, and is no less begun."""
+        return [url for url, b in self._busy.copy().items() if b.get("committed")]
+
+    def _to_installing(self, url: str, **more) -> None:
+        """A worker's step into its Installing phase, on its own thread. Not while AppKata is closing: the
+        install ends here as a cancelled one, with nothing placed. Under the lock _close_then and
+        finish_installs take, so an install is either seen as Installing by them or never gets there."""
+        with self._closing_lock:
+            if self._closing:
+                log.info("%s: not installed, AppKata is quitting", url)
+                raise install.Cancelled()
+            self._busy[url] = {**self._busy.get(url, {}), "phase": "Installing", "committed": True, **more}
+
+    def _quit(self) -> bool:
         from PySide6.QtWidgets import QApplication
         QApplication.quit()
+        return True
+
+    def _close_then(self, then) -> None:
+        """Stop what can be stopped, and call `then` once nothing is in its Installing phase: now, when
+        nothing is. `then` says whether AppKata quits; when it doesn't (the restart couldn't start), installs
+        are open again."""
+        with self._closing_lock:
+            self._closing = True
+        self._then = then
+        self._settle()
+
+    @Slot()
+    def _settle(self) -> None:
+        if self._then is None or self._installing_now():
+            return
+        then, self._then = self._then, None
+        if not then():
+            with self._closing_lock:
+                self._closing = False
+
+    @Slot("QVariant")
+    def quitConfirmed(self, how) -> None:
+        """Quit AppKata in "Quit while installing?": what was asked for goes on once the install that can't
+        be stopped has ended. For Quit the window closes at once; for a restart it stays, and says so."""
+        how = dict(_plain(how) or {})
+        waits = self._installing_now()
+        if how.get("then") in ("restart", "installSelf"):
+            if waits:
+                self.toast.emit("info", "AppKata restarts as soon as the install that is running has finished.")
+            delete = bool(how.get("deleteDownload"))
+            self._close_then(self._restart_self if how["then"] == "restart" else lambda: self._install_self(delete))
+            return
+        if waits:
+            log.info("quitting once %s is installed", ", ".join(waits))
+            self.hideWindow.emit()
+        self._close_then(self._quit)
+
+    def finish_installs(self) -> None:
+        """Every quit ends here, whatever asked for it (app.py, aboutToQuit): wait, on the main thread and
+        with the window closed, for an install in its Installing phase. Most often there is none: Quit and
+        Restart AppKata have waited for it already (_close_then)."""
+        with self._closing_lock:
+            self._closing = True
+        waits = self._installing_now()
+        if waits:
+            log.info("waiting for %s to be installed before quitting", ", ".join(waits))
+        while self._installing_now():
+            time.sleep(0.05)
 
     @Slot()
     def declineSelfInstall(self) -> None:
@@ -273,6 +363,13 @@ class Backend(QObject):
     @Slot()
     def restartSelf(self) -> None:
         """Start the newly installed AppKata and quit this one (R2.11.3)."""
+        if self._busy:          # it quits this AppKata: ask as Quit does (R1.7.3; CR1, #486)
+            self.quitConfirm.emit({"then": "restart"})
+            return
+        self._restart_self()
+
+    def _restart_self(self) -> bool:
+        """True when this AppKata quits."""
         row = self.db.one("SELECT record FROM installs WHERE url=?", (APPKATA_REPO,))
         rec = json.loads(row["record"] or "{}") if row else {}
         if rec.get("pendingSetup"):         # Windows: run the new setup silently; it starts AppKata again (R2.11.5)
@@ -285,10 +382,10 @@ class Backend(QObject):
             except install.SetupChanged as e:
                 self._forget_pending_setup(rec)
                 self.toast.emit("error", str(e))
-                return
+                return False
             except OSError as e:
                 self.toast.emit("error", f"Couldn't start the AppKata setup: {e}")
-                return
+                return False
             if code == 1223:
                 # Windows asked about the setup and was told no: it started nothing, and says so by its answer and
                 # not by an error. The answer went unread, so AppKata quit with no update and nothing to start it
@@ -296,19 +393,16 @@ class Backend(QObject):
                 log.info("Windows' prompt for AppKata's setup was declined; not restarting")
                 self.toast.emit("error", "Windows' prompt for the AppKata setup was declined, so the update wasn't installed. "
                                          "Restart AppKata to try again.")
-                return
-            from PySide6.QtWidgets import QApplication
-            QApplication.quit()
-            return
+                return False
+            return self._quit()
         exe = rec.get("exec", "")
         if not exe or not os.path.exists(exe):
             self.toast.emit("error", "Couldn't find the new AppKata to start.")
-            return
+            return False
         import subprocess
         log.info("restarting into %s", exe)
         subprocess.Popen([exe], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        from PySide6.QtWidgets import QApplication
-        QApplication.quit()
+        return self._quit()
 
     @Slot(str)
     def setupStopped(self, why: str) -> None:
@@ -1084,7 +1178,7 @@ class Backend(QObject):
                          update: bool = False) -> None:
         from appkata_core.pkgbackend import NeedsConfirmation, PackageError, Refused
         a = self._app(url)
-        if not a or url in self._busy:
+        if not a or url in self._busy or self._closing:
             return
         self._cancel.discard(url)
         self._busy[url] = {"phase": "Waiting", "progress": 0.0, "got": 0, "total": 0, "speed": 0}
@@ -1096,7 +1190,10 @@ class Backend(QObject):
             self.busyChanged.emit()
 
         def phase(name):
-            self._busy[url] = {**self._busy.get(url, {}), "phase": name}
+            if name == "Installing":
+                self._to_installing(url)
+            else:
+                self._busy[url] = {**self._busy.get(url, {}), "phase": name}
             self.busyChanged.emit()
 
         def waiting(holder):
@@ -1107,8 +1204,15 @@ class Backend(QObject):
             self._install_lock.acquire()
             was = a["installed"]
             try:
-                cancel = lambda: url in self._cancel
+                # taken out of the queue while it waited its turn (R4.8.3), or AppKata is quitting (R1.7.3). The
+                # package manager isn't interrupted once it runs, so a queued install that was cancelled went on
+                # and installed: nothing asked here, as _install does
+                if url in self._cancel or self._closing:
+                    raise install.Cancelled()
+                # ...and while it waits for another package manager to finish, quitting is a cancel too
+                cancel = lambda: url in self._cancel or (self._closing and self._busy.get(url, {}).get("phase") == "Waiting")
                 if update:
+                    self._to_installing(url)        # update_channel names no phase: it is one from its start
                     rec = install.update_channel(self.db, url, prog, cancel, waiting, confirmed)
                 else:
                     rec = install.install_channel(self.db, a, option, prog, cancel, phase, waiting, confirmed, add_flathub)
@@ -1182,7 +1286,7 @@ class Backend(QObject):
     def _install(self, url: str, version: str, choice=None, pin: bool = True, confirmed: bool = False,
                  asked: bool = False, add_flathub: bool = False) -> None:
         a = self._app(url)
-        if not a or url in self._busy:
+        if not a or url in self._busy or self._closing:
             return
         if not asked and self._setup_prompt_needed(url, choice):     # the first need: ask before installing (R17.10)
             self.sandboxSetupNeeded.emit({"url": url, "name": a["name"], "version": version, "choice": choice or {},
@@ -1211,6 +1315,10 @@ class Backend(QObject):
         def prog(got, total):
             t = time.monotonic()
             b = self._busy.get(url, {})
+            if b.get("committed"):      # a package manager's progress, once installing (a .deb, an .rpm): no download's,
+                self._busy[url] = {**b, "progress": got / total if total else b.get("progress", 1.0)}   # and it stays Installing
+                self.busyChanged.emit()
+                return
             speed = b.get("speed", 0)
             if t - started[0] >= 0.5:
                 speed = (got - started[1]) / (t - started[0]) if started[0] else 0
@@ -1220,13 +1328,16 @@ class Backend(QObject):
             self.busyChanged.emit()
 
         def phase(name):
-            self._busy[url] = {**self._busy.get(url, {}), "phase": name, "progress": 1.0}
+            if name == "Installing":
+                self._to_installing(url, progress=1.0)
+            else:
+                self._busy[url] = {**self._busy.get(url, {}), "phase": name, "progress": 1.0}
             self.busyChanged.emit()
 
         def work():
             self._install_lock.acquire()
             try:
-                if url in self._cancel:
+                if url in self._cancel or self._closing:
                     raise install.Cancelled()
                 started[0] = time.monotonic()
                 self._busy[url] = {**self._busy[url], "phase": "Downloading"}

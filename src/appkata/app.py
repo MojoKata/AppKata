@@ -151,6 +151,13 @@ def main(argv: list[str] | None = None) -> int:
         app.setQuitOnLastWindowClosed(True)          # no tray: closing the window quits
     win.setProperty("hasTray", tray is not None)
 
+    def closing() -> None:      # every quit: an install that can't be stopped ends first, with the window closed (R1.7.3)
+        win.hide()
+        if tray is not None:
+            tray.hide()
+        backend.finish_installs()
+    app.aboutToQuit.connect(closing)
+
     if a.tour:
         from .tour import Tour
         tour = Tour(win, backend, a.tour, only=a.tour_only)

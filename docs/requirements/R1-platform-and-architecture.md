@@ -68,7 +68,11 @@ item that opens the Apps view, and **Quit AppKata**.
 
 R1.7.3. Quitting stops all background work. While an install is running or queued, **Quit**
 (from ⋮, the tray, or the shortcut, R5.4) first asks "Quit while installing?" (R5.8), listing
-the installs. Quitting stops them; a partial download is kept and resumed next time (R4.8.2).
+the installs; so do **Restart AppKata** (R2.11.3) and **Install** in AppKata's own install dialog
+(R2.11.3.1), which quit it. Quitting stops them; a partial download is kept and resumed next time
+(R4.8.2). An install that has reached its Installing phase can't be stopped (R4.8.3): the window
+closes, that install runs to its end, and only then does AppKata exit, or restart; no queued
+install starts in the meantime.
 
 R1.7.4. A setting starts AppKata in the tray at login (R11.1.1). It is off by default.
 

@@ -2205,3 +2205,215 @@ def test_appkata_started_again_by_its_stopped_setup_says_why_and_the_setup_still
     assert next(a for a in be._apps if a.get("self"))["restartNeeded"]
     be.restartSelf()
     assert [(s["bytes"], s["args"]) for s in did.started] == [(SETUP_BYTES, SETUP_ARGS.format("/ALLUSERS"))] and did.quits == [1]
+
+
+# ---------------------------------------------------------------- quitting while installing (R1.7.3, R4.8.3; CR1, #486)
+# How it slipped past: nothing in the backend knew AppKata was quitting. Its workers are daemon threads,
+# and no test ended the process, or asked for the end, while one was at work: every test waits for its
+# workers. The class is an install cut wherever it is, so these tests hold an install at each of its
+# phases, on its real thread, and ask for each of the three ends (Quit, Restart AppKata, Install AppKata)
+# and for the quit nothing asked about (app.py's aboutToQuit).
+
+OTHER = "https://github.com/example/other"
+
+
+@pytest.fixture
+def slow(be, monkeypatch):
+    """Demo and Other, each with a release, and an install that stops where the test holds it: `at(url)`
+    is how far it got ("downloading", "installing", "placed", or "cancelled" before anything was placed),
+    `let(url, step)` lets it go on. With every quit, hidden window, question and toast of the backend's."""
+    from PySide6.QtWidgets import QApplication
+    from appkata_core import install
+    for url, name in ((URL, "Demo"), (OTHER, "Other")):
+        be.db.x("INSERT INTO sources(url, settings, added_at) VALUES(?,?,?)", (url, "{}", now()))
+        rel = release("1.0", APPIMAGE)
+        be.db.x("INSERT OR REPLACE INTO apps(url, name, releases) VALUES(?,?,?)", (url, name, json.dumps([rel])))
+    be.reload()
+    s = types.SimpleNamespace(got={}, gates={u: {"downloaded": threading.Event(), "placed": threading.Event()} for u in (URL, OTHER)},
+                              quits=[], hidden=[], asked=[], toasts=[])
+    s.at = lambda url: s.got.get(url, "")
+    s.let = lambda url, step: s.gates[url][step].set()
+
+    def install_(db, app, asset, kind, assets, progress=None, cancel=None, portable=None, phase=None):
+        url = app["url"]
+        s.got[url] = "downloading"
+        progress(1, 2)
+        assert s.gates[url]["downloaded"].wait(20)
+        phase("Verifying")
+        try:
+            phase("Installing")
+        except install.Cancelled:
+            s.got[url] = "cancelled"
+            raise
+        s.got[url] = "installing"
+        progress(1, 2)                          # as a package manager reports while it installs a .deb
+        assert s.gates[url]["placed"].wait(20)
+        s.got[url] = "placed"
+        raise install.InstallError("ended by the test")
+    monkeypatch.setattr(install, "install", install_)
+    monkeypatch.setattr(QApplication, "quit", staticmethod(lambda: s.quits.append(dict(s.got))))
+    be.hideWindow.connect(lambda: s.hidden.append(1))
+    be.quitConfirm.connect(lambda how: s.asked.append(dict(how)))
+    be.toast.connect(lambda kind, text: s.toasts.append((kind, text)))
+    yield s
+    for gates in s.gates.values():
+        for gate in gates.values():
+            gate.set()
+
+
+def settled(be):
+    return not be.busy and not be._install_lock.locked()
+
+
+def test_quitting_lets_the_install_that_cant_be_stopped_end_with_the_window_closed_and_starts_none(be, slow):
+    be._install(URL, "")
+    assert wait(lambda: slow.at(URL) == "downloading")
+    be._install(OTHER, "")                                  # queued behind it (R4.8.1)
+    slow.let(URL, "downloaded")
+    assert wait(lambda: slow.at(URL) == "installing" and be.busy[URL]["phase"] == "Installing"), be.busy
+    assert be.busy[OTHER]["phase"] == "Waiting"
+    be.quitConfirmed({})                                    # Quit AppKata, in "Quit while installing?"
+    assert slow.hidden == [1] and slow.quits == []          # the window closes; AppKata is still there
+    assert not wait(lambda: slow.quits, 0.3)
+    be._install(OTHER, "")                                  # ...and takes no install on, a background update's say
+    slow.let(URL, "placed")
+    assert wait(lambda: slow.quits)
+    assert slow.quits == [{URL: "placed"}]                  # only then, and Other's download never began
+    slow.let(OTHER, "downloaded")
+    assert wait(lambda: settled(be)) and slow.at(OTHER) == "" and len(slow.quits) == 1
+
+
+def test_quitting_while_downloading_quits_at_once_and_that_install_places_nothing(be, slow):
+    be._install(URL, "")
+    assert wait(lambda: slow.at(URL) == "downloading")
+    be.quitConfirmed({})
+    assert slow.quits == [{URL: "downloading"}] and slow.hidden == []
+    # the process ends there, and the download with it, its partial file kept (R4.8.2). The worker, were it
+    # to get as far as its Installing phase on the way out, is told no
+    slow.let(URL, "downloaded")
+    assert wait(lambda: settled(be)) and slow.at(URL) == "cancelled"
+
+
+def test_every_quit_waits_for_the_install_that_cant_be_stopped(be, slow):
+    # app.py calls this from aboutToQuit, whatever asked for the quit: the main thread waits
+    be._install(URL, "")
+    assert wait(lambda: slow.at(URL) == "downloading")
+    be._install(OTHER, "")
+    began = time.monotonic()
+    be.finish_installs()                                    # a download holds no quit
+    assert time.monotonic() - began < 2 and slow.at(URL) == "downloading"
+    with be._closing_lock:
+        be._closing = False
+    slow.let(URL, "downloaded")
+    assert wait(lambda: slow.at(URL) == "installing")
+    threading.Timer(0.4, lambda: slow.let(URL, "placed")).start()
+    be.finish_installs()
+    assert slow.at(URL) == "placed"                         # it came back only once the install had ended
+    slow.let(OTHER, "downloaded")
+    assert wait(lambda: settled(be)) and slow.at(OTHER) == ""
+
+
+def test_an_install_stays_one_that_cant_be_stopped_whatever_its_progress_says(be, slow):
+    # a package's install reports through the download's progress, which wrote the phase back to Downloading
+    be._install(URL, "")
+    slow.let(URL, "downloaded")
+    assert wait(lambda: slow.at(URL) == "installing")
+    assert wait(lambda: be.busy[URL].get("progress") == 0.5)
+    assert be.busy[URL]["phase"] == "Installing" and be._installing_now() == [URL]
+
+
+@pytest.mark.parametrize("phase", ["downloading", "installing"])
+def test_restart_appkata_asks_quit_while_installing_and_restarts_once_the_install_has_ended(be, slow, pending, phase):
+    did = pending("me")
+    be._install(URL, "")
+    if phase == "installing":
+        slow.let(URL, "downloaded")
+    assert wait(lambda: slow.at(URL) == phase)
+    be.restartSelf()
+    assert slow.asked == [{"then": "restart"}] and did.started == [] and did.quits == []       # asked first, as Quit asks
+    be.quitConfirmed({"then": "restart"})
+    if phase == "installing":
+        # the setup replaces AppKata's files: it isn't started under an install that is still running
+        assert did.started == [] and did.quits == [] and slow.hidden == []
+        assert slow.toasts == [("info", "AppKata restarts as soon as the install that is running has finished.")]
+        assert not wait(lambda: did.started, 0.3)
+        slow.let(URL, "placed")
+        assert wait(lambda: did.quits)
+        assert slow.at(URL) == "placed"
+    assert len(did.started) == 1 and did.started[0]["args"] == SETUP_ARGS.format("/CURRENTUSER") and did.quits == [1]
+    slow.let(URL, "downloaded")
+    slow.let(URL, "placed")
+    assert wait(lambda: settled(be))
+
+
+def test_a_restart_that_didnt_start_leaves_appkata_open_for_installs_again(be, slow, pending):
+    did = pending("me")
+    did.answer = 1223                                       # Windows' prompt for the setup, declined (R15.2)
+    be._install(URL, "")
+    assert wait(lambda: slow.at(URL) == "downloading")
+    be.restartSelf()
+    be.quitConfirmed(slow.asked[0])
+    assert len(did.started) == 1 and did.quits == [] and not be._closing
+    slow.let(URL, "downloaded")
+    assert wait(lambda: slow.at(URL) == "installing")       # the install that was running goes on
+    be._install(OTHER, "")
+    slow.let(URL, "placed")
+    slow.let(OTHER, "downloaded")
+    assert wait(lambda: slow.at(OTHER) == "installing")     # ...and so does a new one
+    slow.let(OTHER, "placed")
+    assert wait(lambda: settled(be))
+
+
+def test_install_appkata_asks_quit_while_installing_before_it_installs_and_quits(be, slow, monkeypatch):
+    from appkata_core import selfinstall
+    done = []
+    monkeypatch.setattr(selfinstall, "install_self", lambda db, root, **k: done.append(("installed", k["delete_download"])) or {"exec": "/x/appkata"})
+    monkeypatch.setattr(selfinstall, "launch", lambda rec: done.append(("started", rec["exec"])))
+    be._install(URL, "")
+    slow.let(URL, "downloaded")
+    assert wait(lambda: slow.at(URL) == "installing")
+    be.installSelf(True)
+    assert slow.asked == [{"then": "installSelf", "deleteDownload": True}] and done == [] and slow.quits == []
+    be.quitConfirmed(slow.asked[0])
+    assert done == [] and slow.quits == []                  # not under the install that is running
+    slow.let(URL, "placed")
+    assert wait(lambda: slow.quits)
+    assert done == [("installed", True), ("started", "/x/appkata")] and slow.quits == [{URL: "placed"}]
+    # with nothing installing it asks nothing
+    assert wait(lambda: settled(be))
+    with be._closing_lock:
+        be._closing = False
+    del done[:], slow.asked[:], slow.quits[:]
+    be.installSelf(False)
+    assert slow.asked == [] and done == [("installed", False), ("started", "/x/appkata")] and len(slow.quits) == 1
+
+
+def test_a_package_install_taken_out_of_the_queue_isnt_run_when_its_turn_comes(be, slow, monkeypatch):
+    # in the function this fix changes: the package manager isn't interrupted once it runs, and nothing
+    # asked before it was started, so "Remove from queue" left a queued package install to run (R4.8.3)
+    from appkata_core import install
+    ran = []
+    monkeypatch.setattr(install, "install_channel", lambda *a, **k: ran.append(a[1]["url"]) or {})
+    be._install(URL, "")
+    assert wait(lambda: slow.at(URL) == "downloading")
+    be._install_channel(OTHER, {"channel": "package", "value": "other"}, "")
+    assert be.busy[OTHER]["phase"] == "Waiting"
+    be.cancelInstall(OTHER)
+    slow.let(URL, "downloaded")
+    slow.let(URL, "placed")
+    assert wait(lambda: settled(be))
+    assert ran == [] and ("info", "Other: cancelled.") in slow.toasts
+
+
+def test_the_requirement_and_the_dialog_say_what_quitting_finishes():
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
+        req = f.read()
+    said = " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
+    assert ("An install that has reached its Installing phase can't be stopped (R4.8.3): the window closes, that install runs "
+            "to its end, and only then does AppKata exit, or restart") in said
+    with open(os.path.join(here, "src", "appkata", "qml", "ConfirmDialog.qml"), encoding="utf-8") as f:
+        dialog = f.read()
+    assert 'else if (root.kind === "quit") backend.quitConfirmed(x)' in dialog and "Qt.quit()" not in dialog
+    with open(os.path.join(here, "src", "appkata", "app.py"), encoding="utf-8") as f:
+        assert "app.aboutToQuit.connect(closing)" in f.read()
