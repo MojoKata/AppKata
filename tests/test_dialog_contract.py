@@ -951,6 +951,85 @@ def test_the_card_of_a_flatpak_bundle_says_it_is_a_per_user_package_installed_fo
     assert [(c["kind"], c["category"]) for c in sent] == [("flatpak", "peruser")]
 
 
+# ---------------------------------------------------------------- a close call (R4.9.1, R4.9.2; PR #781's review, P1-2, P2-2 and P2-3)
+
+@pytest.mark.parametrize("files, os_name, heading", [
+    (["OBS-Studio-32.2.2-Windows-x64.zip", "OBS-Studio-32.2.2-Windows-x64-PDBs.zip"], "windows", "close"),
+    (["tool-1.0-win64.zip", "symbols-win64.zip"], "windows", "close"),
+    (["Demo-1.0-x86_64.AppImage", "Demo-1.0-x86_64-qt6.AppImage", "Demo-1.0-linux-x86_64.tar.gz"], "linux", "close"),
+    (["demo_1.0-ubuntu24.04_amd64.deb", "demo_1.0-ubuntu26.04_amd64.deb", "Demo-1.0-linux-x86_64.tar.gz"], "linux", "kinds"),
+], ids=["a zip and its PDBs", "P2-2's symbols", "two AppImages", "two packages beside a tarball"])
+def test_the_dialog_of_a_close_call_shows_a_card_for_each_file_and_installs_the_one_chosen(ui, be, monkeypatch, files, os_name, heading):
+    # The owner's decision of 2026-12-23: a name ranks a file and doesn't decide. Of two files of one
+    # kind that rank the same the shorter name was installed with nothing asked, and the other had no
+    # card. The plan asks, the dialog says why and shows both by their names, and Install takes the
+    # file of the card that is chosen. How it slipped past: no plan in a test had two such files.
+    from appkata_core import install, platform
+    from test_sandbox_backend import _plan_with
+    from test_sandbox_ui_surfaces import _items, _seen
+    monkeypatch.setattr(sb, "have_tools", lambda: True)
+    monkeypatch.setattr(sb, "support_status", lambda: {"status": "ok"})
+    monkeypatch.setattr(platform, "OS", os_name)
+    monkeypatch.setattr(platform, "arch", lambda: "x86_64")
+    monkeypatch.setattr(platform, "linux_family", lambda: "debian")
+    monkeypatch.setattr(install, "head_bytes", lambda url: b"MZ")
+    plan = _plan_with(be, monkeypatch, files)
+    close = [c["name"] for c in plan["cards"] if c["close"]]
+    assert len(close) == 2 and set(close) <= set(files) and plan["ask"] and "close" in plan["reasons"] and plan["chosen"] == 0
+    sent = []
+    monkeypatch.setattr(be, "installWith", lambda *a: sent.append(_plain(a[1])))
+    dlg = _dialog(ui, "install")
+    _call(dlg, "openWith", plan, False)
+    seen = _seen(dlg)
+    says = (f"AppKata can't tell by their names which of this release's files for {plan['os']} is the one to install. "
+            "Choose one; AppKata keeps to it for updates.")
+    if heading == "close":
+        assert says in seen, seen
+    else:           # asked about R4.2.1's kinds too: that is what the dialog says, and the close files still have their cards
+        assert "This release can be installed three ways on Linux x86_64. Choose one; AppKata keeps to it for updates." in seen and says not in seen
+    shown = [_prop(a.parentItem(), "c")["name"] for a in _items(dlg) if a.objectName() == "cardArea"]
+    assert sorted(shown) == sorted(c["name"] for c in plan["cards"]) and all(name in seen for name in files)        # a card each, by its file's name
+    assert "Recommended" not in seen
+    r4 = open(os.path.join(os.path.dirname(HARNESS), "..", "..", "docs", "requirements", "R4-installing-updating-and-uninstalling.md"),
+              encoding="utf-8").read()
+    assert '"' + says.replace(plan["os"], "<OS> <arch>") + '"' in " ".join(r4[r4.index("R4.9.2. "):r4.index("R4.9.3. ")].split())
+    for i, name in enumerate(close):            # the first of them is the one chosen as the dialog opens; either is sent as its own file
+        dlg.setProperty("sel", plan["cards"].index(next(c for c in plan["cards"] if c["name"] == name)))
+        assert _prop(dlg, "cur")["name"] == name
+        _press(dlg, "save")
+        assert len(sent) == i + 1 and (sent[-1]["file"], sent[-1]["kind"]) == (name, plan["cards"][0]["kind"])
+        _call(dlg, "openWith", plan, False)
+    _call(dlg, "close")
+
+
+CANT_TELL_WHICH = "AppKata can't tell by their names which of this release's files for Linux x86_64 is the one to install. Choose one; AppKata keeps to it for updates."
+CANT_TELL_WHAT = "AppKata couldn't tell whether this download is a portable program or an installer."
+TWO_WAYS = "This release can be installed two ways on Linux x86_64. Choose one; AppKata keeps to it for updates."
+
+
+@pytest.mark.parametrize("reasons, says", [([], ""), (["exe"], CANT_TELL_WHAT), (["close"], CANT_TELL_WHICH), (["close", "exe"], CANT_TELL_WHICH),
+                                           (["both"], TWO_WAYS), (["both", "close"], TWO_WAYS), (["both", "exe", "close"], TWO_WAYS),
+                                           (["channels", "close"], "Demo can be installed two ways on Linux x86_64. Choose one; AppKata keeps to it for updates.")],
+                         ids=lambda v: "+".join(v) or "nothing to ask" if isinstance(v, list) else None)
+def test_the_install_dialog_says_why_it_asks_and_nothing_when_it_has_nothing_to_ask(ui, be, reasons, says):
+    # With no reason to ask, which is how Install options… opens for most apps, the dialog's first
+    # line was the unclassified .exe's: "AppKata couldn't tell whether this download is a portable
+    # program or an installer", of an AppImage. Found while a close call got its own line (R4.9.2).
+    # How it slipped past: no test read the line with nothing to ask.
+    from PySide6.QtCore import QObject
+    from test_sandbox_ui_surfaces import _seen
+    card = {"channel": "release", "category": "portable", "kind": "appimage", "label": "AppImage", "close": "close" in reasons}
+    plan = {**_plan(be), "reasons": reasons, "os": "Linux x86_64",
+            "cards": [{**card, "name": "Demo-1.0-x86_64.AppImage"}, {**card, "name": "Demo-1.0-x86_64-qt6.AppImage"}]}
+    dlg = _dialog(ui, "install")
+    for changing in (False, True):              # a first install's dialog, and Install options…
+        _call(dlg, "openWith", plan, changing)
+        why = dlg.findChild(QObject, "why")
+        assert (why.property("visible"), why.property("text")) == (bool(says), says)
+        assert [t for t in _seen(dlg) if t in (CANT_TELL_WHICH, CANT_TELL_WHAT, TWO_WAYS) or " ways on " in t] == [says] * bool(says)
+        _call(dlg, "close")
+
+
 def _plain(v):
     return v.toVariant() if hasattr(v, "toVariant") else v
 
@@ -978,3 +1057,165 @@ def test_app_detail_says_a_flatpak_bundle_is_a_per_user_package(ui, be, d, says)
         assert note == (says if "asset" in d else "")
     finally:
         detail.deleteLater()
+
+
+# ---------------------------------------------------------------- "Add Flathub?" for a release's Flatpak bundle (R4.3.2, R16.3.4; B1-1's follow-on)
+# The owner's decision of 2026-12-23: a release's Flatpak bundle that brings the real Flathub, for a user who has none, is
+# asked "Add Flathub?", in the dialog a Flatpak on Flathub has and in its words. How it slipped past: the dialog had one
+# answer to send, Add Flathub, and its Cancel told the backend nothing, which a Flatpak on Flathub never needed: nothing
+# had been done yet. A bundle's install has ended by then, with an error that an answer of no still owes the user. The
+# class is a question whose "no" is an answer too: the real dialog is closed each way it can be, for both askers.
+CONFIRM = """import QtQuick
+import QtQuick.Controls.Basic
+import "../../src/appkata/qml"
+ApplicationWindow {
+    width: 1920; height: 1040; visible: true
+    ConfirmDialog { objectName: "confirm" }
+}
+"""
+BROUGHT_FLATHUB = ("This Flatpak bundle set up a remote of its own on this computer, flathub (https://dl.flathub.org/repo/). AppKata took it "
+                   "out again, with what was installed from it, and didn't install the app")
+
+
+@pytest.fixture
+def confirm(qapp, be):
+    """The real ConfirmDialog in a window, with the real Backend as `backend`: the dialog, and its window."""
+    from PySide6.QtCore import QCoreApplication, QEvent, QUrl
+    from PySide6.QtQml import QQmlApplicationEngine
+    engine = QQmlApplicationEngine()
+    for name, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", False), ("platformOs", "linux")):
+        engine.rootContext().setContextProperty(name, value)
+    engine.loadData(CONFIRM.encode(), QUrl.fromLocalFile(HARNESS))         # beside the harness: the same way to the dialogs
+    assert engine.rootObjects(), "the confirm dialog did not load"
+    root = engine.rootObjects()[0]
+    yield _dialog(root, "confirm"), root
+    root.deleteLater()
+    engine.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+@pytest.mark.parametrize("closed_by", ["Add Flathub", "Cancel", "the x", "Esc"])
+@pytest.mark.parametrize("asker", ["a release's Flatpak bundle", "a Flatpak on Flathub"])
+def test_add_flathub_sends_each_askers_answer_and_a_bundles_no_ends_with_its_installs_error(confirm, be, monkeypatch, asker, closed_by):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from test_sandbox_ui_surfaces import _items, _seen
+    confirm, window = confirm
+    releases, channels_, toasts = [], [], []
+    monkeypatch.setattr(be, "_install", lambda *a, **k: releases.append((a, k)))
+    monkeypatch.setattr(be, "_install_channel", lambda *a, **k: channels_.append((a, k)))
+    monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": ""})
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    bundle = asker == "a release's Flatpak bundle"
+    option = {"release": True, "version": "", "choice": {"kind": "flatpak", "file": BUNDLE}, "pin": True, "refusal": BROUGHT_FLATHUB} \
+        if bundle else {"channel": "flatpak", "value": "org.example.Demo"}
+    _call(confirm, "ask", "flathub", {"url": URL, "name": "Demo", "option": option, "updates": ""})
+    assert running(lambda: confirm.property("opened"), 5)[0]
+    # the same dialog, and its words (R16.3.4), whoever asks
+    assert confirm.property("title") == "Add Flathub?" and "Add Flathub" in _seen(confirm) and "Cancel" in _seen(confirm)
+    assert ("Demo comes from Flathub, which isn't set up for your account yet. AppKata adds it for you only (flatpak remote-add --user "
+            "flathub), then installs. No admin password is needed.") in _seen(confirm)
+    if closed_by == "Esc":
+        QTest.keyClick(window, Qt.Key.Key_Escape)
+    else:
+        kind, named = ("IconButton", {"icon": "x"}) if closed_by == "the x" else ("FButton", {"text": closed_by})
+        buttons = [o for o in _items(confirm) if o.property("visible") is True and o.metaObject().className().startswith(kind)
+                   and all(o.property(k) == v for k, v in named.items())]
+        assert len(buttons) == 1, [b.metaObject().className() for b in buttons]
+        buttons[0].clicked.emit()
+    assert running(lambda: not confirm.property("opened") and not confirm.property("visible"), 5)[0], closed_by
+    running(lambda: False, 0.1)                                    # and whatever its closing sends
+    if closed_by == "Add Flathub" and bundle:                    # the bundle's install again, as it was asked, told to add Flathub
+        assert releases == [((URL, "", {"kind": "flatpak", "file": BUNDLE}, True), {"asked": True, "add_flathub": True})]
+        assert channels_ == [] and toasts == []
+    elif closed_by == "Add Flathub":
+        assert channels_ == [((URL, option, ""), {"add_flathub": True})] and releases == [] and toasts == []
+    else:                                                       # no: a bundle's install ends with its error, a channel's had not begun
+        assert releases == [] and channels_ == [] and toasts == ([("error", f"Demo: {BROUGHT_FLATHUB}")] if bundle else [])
+
+
+# Read 3 of #815, R3-2: the bundle's refusal was said only when "Add Flathub?" closed. The window has one confirm dialog, and a
+# question that comes while another is up takes its place without closing it (`ask()` sets the dialog's kind and calls open() on a
+# dialog that is open): the dialog never said `closed`, so the bundle's install ended with nothing said. How it slipped past: the test
+# above closes the dialog each way a user can, and no test asked another question of a dialog that was up. The class is an answer
+# owed on every way a question ends, where one of the ways is no event of the dialog's: each kind of question that can come from
+# outside the dialog while it is up takes the place of both askers' "Add Flathub?", and the refusal is said then, once.
+OTHER_URL = "https://example.com/other/app"
+OTHERS_REFUSAL = BROUGHT_FLATHUB.replace("flathub (", "mirror (")
+TAKES_ITS_PLACE = {
+    # the question that comes, as Main.qml asks it → its title, and the button that closes it without its answer
+    "another bundle's Add Flathub?": ("flathub", {"url": OTHER_URL, "name": "Other", "updates": "", "option": {
+        "release": True, "version": "", "choice": {"kind": "flatpak", "file": "other.flatpak"}, "pin": True, "refusal": OTHERS_REFUSAL}},
+        "Add Flathub?", "Cancel"),
+    "a Flatpak on Flathub's Add Flathub?": ("flathub", {"url": OTHER_URL, "name": "Other", "updates": "",
+                                                        "option": {"channel": "flatpak", "value": "org.example.Other"}}, "Add Flathub?", "Cancel"),
+    "a plan": ("plan", {"url": OTHER_URL, "name": "Other", "action": "install", "lines": ["Remove: libfoo"]}, "Install Other?", "Cancel"),
+    "a refused plan": ("plan", {"url": OTHER_URL, "name": "Other", "action": "install", "lines": ["Remove: sudo"], "refused": True},
+                       "Can't install Other", "Close"),
+    "a running app": ("inUse", {"url": OTHER_URL, "name": "Other", "action": "install", "version": "", "programs": ["other.exe"]},
+                      "Close Other to continue", "Cancel"),
+    "the sandbox's setup": ("sandboxSetup", {"url": OTHER_URL, "name": "Other", "version": "", "choice": {}}, "Set up the sandbox?", "Cancel"),
+    "the quit prompt": ("quit", {}, "Quit while installing?", "Cancel"),
+    "a question of the user's own": ("removeToken", {"host": "example.com"}, "Remove the token for example.com?", "Cancel"),
+}
+
+
+@pytest.mark.parametrize("taken_by", list(TAKES_ITS_PLACE))
+@pytest.mark.parametrize("asker", ["a release's Flatpak bundle", "a Flatpak on Flathub"])
+def test_add_flathub_that_another_question_takes_the_place_of_ends_as_one_that_is_closed(confirm, be, monkeypatch, asker, taken_by):
+    from test_sandbox_ui_surfaces import _items, _seen
+    confirm, window = confirm
+    releases, channels_, toasts, declined = [], [], [], []
+    monkeypatch.setattr(be, "_install", lambda *a, **k: releases.append((a, k)))
+    monkeypatch.setattr(be, "_install_channel", lambda *a, **k: channels_.append((a, k)))
+    monkeypatch.setattr(be, "_app", lambda url: {"url": url, "name": "Demo" if url == URL else "Other", "installed": ""})
+    monkeypatch.setattr(be, "answerSandboxSetup", lambda *a: None, raising=False)
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    bundle = asker == "a release's Flatpak bundle"
+    option = {"release": True, "version": "", "choice": {"kind": "flatpak", "file": BUNDLE}, "pin": True, "refusal": BROUGHT_FLATHUB} \
+        if bundle else {"channel": "flatpak", "value": "org.example.Demo"}
+    its_error = [("error", f"Demo: {BROUGHT_FLATHUB}")] if bundle else []
+    _call(confirm, "ask", "flathub", {"url": URL, "name": "Demo", "option": option, "updates": ""})
+    assert running(lambda: confirm.property("opened"), 5)[0] and toasts == []
+    kind, args, title, closes = TAKES_ITS_PLACE[taken_by]
+    _call(confirm, "ask", kind, args)                           # as Main.qml does for a signal of the backend's, or for a click
+    running(lambda: False, 0.1)
+    assert toasts == its_error, taken_by                        # said at once, as when it is closed: the install had ended already
+    assert confirm.property("title") == title and confirm.property("visible") is True and closes in _seen(confirm)
+    # the question that took its place is its own: closed without its answer, it says what it owes and nothing of the one before
+    buttons = [o for o in _items(confirm) if o.property("visible") is True and o.metaObject().className().startswith("FButton")
+               and o.property("text") == closes]
+    assert len(buttons) == 1, _seen(confirm)
+    buttons[0].clicked.emit()
+    assert running(lambda: not confirm.property("opened") and not confirm.property("visible"), 5)[0]
+    running(lambda: False, 0.1)
+    assert toasts == its_error + ([("error", f"Other: {OTHERS_REFUSAL}")] if taken_by == "another bundle's Add Flathub?" else [])
+    # and a question asked of the closed dialog finds nothing left to say for either
+    said = list(toasts)
+    _call(confirm, "ask", "quit", {})
+    assert running(lambda: confirm.property("opened"), 5)[0]
+    running(lambda: False, 0.1)
+    assert toasts == said and releases == [] and channels_ == []
+    import reqdocs
+    assert ("On any other answer the install ends with the error above, which names the remote. Another question that takes the dialog's "
+            "place before it is answered is such an answer.") in " ".join(reqdocs.item("R4.3.2").split())
+
+
+def test_add_flathub_closed_and_asked_again_says_each_refusal_once(confirm, be, monkeypatch):
+    # the same bundle's question twice, each closed by Cancel: the first is not said again when the second comes or goes
+    from test_sandbox_ui_surfaces import _items
+    confirm, window = confirm
+    toasts = []
+    monkeypatch.setattr(be, "_app", lambda url: {"url": URL, "name": "Demo", "installed": ""})
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    option = {"release": True, "version": "", "choice": {"kind": "flatpak", "file": BUNDLE}, "pin": True, "refusal": BROUGHT_FLATHUB}
+    for nth in (1, 2):
+        _call(confirm, "ask", "flathub", {"url": URL, "name": "Demo", "option": option, "updates": ""})
+        assert running(lambda: confirm.property("opened"), 5)[0] and len(toasts) == nth - 1
+        cancel = [o for o in _items(confirm) if o.property("visible") is True and o.metaObject().className().startswith("FButton")
+                  and o.property("text") == "Cancel"]
+        cancel[0].clicked.emit()
+        assert running(lambda: not confirm.property("opened") and not confirm.property("visible"), 5)[0]
+        running(lambda: False, 0.1)
+        assert toasts == [("error", f"Demo: {BROUGHT_FLATHUB}")] * nth
+

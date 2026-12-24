@@ -234,6 +234,72 @@ def test_a_saved_channel_that_is_no_longer_offered_is_decided_as_a_first_install
     assert installs == [(True, (URL, "", plan["candidates"][0]))] and fp.ran("install") == []
 
 
+# R16.3.3 (pr-review of #779, P1-3, as the owner decided it): the choice was saved as "flatpak" or
+# "package" alone, so a later Install went through whatever card of that kind was offered then:
+# another app ID or remote after a link changed, or a build whose link check has failed since,
+# with no dialog and no warning. How it slipped past: the test above presses Install twice with
+# the link as it was. The class is "a saved answer used for something it wasn't an answer about",
+# and each case below changes what the channel offers between the two presses.
+A_CARD_THAT_CHANGED = {       # what changed since the choice → the Source's link then, and the card the dialog shows
+    "the link names another app": ("org.example.Other", ("org.example.Other", "flathub", "unchecked")),
+    "the link names another remote": ("vendor org.example.Demo", ("org.example.Demo", "vendor", "unchecked")),
+    "its link check has failed since": ("org.example.Demo", ("org.example.Demo", "flathub", "mismatch")),
+}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="package channels are Linux's (R16)")
+@pytest.mark.parametrize("files", [[APPIMAGE], ["demo-1.0.dmg"]], ids=["beside an AppImage", "the only way to install"])
+@pytest.mark.parametrize("changed", [None, *A_CARD_THAT_CHANGED], ids=["nothing changed", *A_CARD_THAT_CHANGED])
+def test_a_saved_channel_is_installed_unasked_only_for_the_card_it_was_chosen_from(be, a_flatpak_link, monkeypatch, files, changed):
+    import reqdocs
+    from appkata_core import install
+    fp, ends = a_flatpak_link
+    fp.remotes[False].append("vendor")
+    fp.offer("org.example.Other", "9.0", "d0" * 32)
+    source(be, release("1.0", *files))
+    be.db.x("UPDATE sources SET settings=? WHERE url=?", (json.dumps({"flatpak": "org.example.Demo"}), URL))
+    be.reload()
+    plans, toasts, from_a_release = [], [], []
+    be.installPlan.connect(lambda plan: plans.append(dict(plan)))
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    monkeypatch.setattr(install, "install", lambda *a, **k: from_a_release.append(a[2].name))
+    settled = lambda: not be.busy and not be._install_lock.locked()           # noqa: E731
+
+    # the first Install: the dialog asks, the user picks the Flatpak, and its install fails
+    be.install(URL)
+    assert wait(lambda: plans)
+    card = next(c for c in plans[0]["cards"] if c["channel"] == "flatpak")
+    ends[:] = ["failed"]
+    be.installWith(URL, {"channel": "flatpak", "label": card["label"], "option": card, "updates": "", "install": True})
+    assert wait(lambda: any(kind == "error" for kind, _ in toasts) and settled()), toasts
+    choice = be._app(URL)["installChoice"]
+    assert (choice["channel"], choice["value"], choice["remote"]) == ("flatpak", "org.example.Demo", "flathub")     # the card, not its kind alone
+    assert fp.ran("install") == [FLATPAK_INSTALL]
+
+    if changed:
+        link, (value, remote, state) = A_CARD_THAT_CHANGED[changed]
+        be.db.x("UPDATE sources SET settings=? WHERE url=?", (json.dumps({"flatpak": link}), URL))
+        if state == "mismatch":
+            be.db.x("INSERT INTO channel_checks(url, kind, value, state, detail) VALUES(?,?,?,?,?)",
+                    (URL, "flatpak", "org.example.Demo", "mismatch", "its build comes from github.com/someone/fork"))
+        be.reload()
+    be.install(URL)
+    if not changed:
+        assert wait(lambda: bool((be._app(URL) or {}).get("installed")) and settled())
+        assert fp.ran("install") == [FLATPAK_INSTALL] * 2 and len(plans) == 1
+    else:
+        # decided as a first install: the dialog, with the card as it is now, and nothing installed
+        assert wait(lambda: len(plans) == 2 and settled()), (plans, toasts)
+        assert not wait(lambda: len(fp.ran("install")) > 1, 0.3) and not (be._app(URL) or {}).get("installed")
+        now_offered = next(c for c in plans[1]["cards"] if c["channel"] == "flatpak")
+        assert (now_offered["value"], now_offered["remote"], now_offered["state"]) == (value, remote, state)
+        assert plans[1]["chosen"] == 0                    # the dialog's pick is a first install's: the first card
+    assert from_a_release == []
+    text = " ".join(reqdocs.item("R16.3.3").split())
+    assert "A channel is saved as the card it was chosen from: the Flatpak's app ID and remote, or the package's name." in text
+    assert "only while the card offered now has the same ones and its link check (R16.1.4) hasn't failed" in text
+
+
 # ---------------------------------------------------------------- Add and install (R7.2; CR1, #463)
 
 def test_add_and_install_installs_once_the_source_is_synced(be, installs, monkeypatch):
@@ -832,25 +898,16 @@ def test_an_import_adds_a_source_without_its_filter_that_isnt_valid_and_says_so(
     assert file_chosen({a["url"]: a for a in be._apps}) == APPIMAGE and file_chosen(next_start(be)) == APPIMAGE
 
 
-# A filter has a length, and one RE2 has no memory to read is not valid for now (R2.6.4; PR #781's
-# review, B2-2). tests/test_core.py has how it slipped past and the bound itself; this takes each
-# road of the application to it: the dialog's preview, Save, Add source, Import… on its thread, and
-# a start on a database that has such a filter all the same. A filter of 128 KiB took RE2 6.5 s and
-# 1.4 GB to call too large, with every other thread waiting, and a `MemoryError` ended the import's
-# thread: no toast, and no sync after it.
-@pytest.mark.parametrize("case", ["too-long", "no-memory"])
-def test_a_filter_too_long_or_one_re2_has_no_memory_to_read_is_refused_by_every_road_and_ends_no_thread(be, monkeypatch, tmp_path, caplog, case):
+# A filter has a length (R2.6.4; PR #781's review, B2-2). tests/test_core.py has how it slipped
+# past and the bound itself; this takes each road of the application to it: the dialog's preview,
+# Save, Add source, Import… on its thread, and a start on a database that has such a filter all
+# the same. A filter of 128 KiB took RE2 6.5 s and 1.4 GB to call too large, with every other
+# thread waiting.
+def test_a_filter_too_long_is_refused_by_every_road_and_ends_no_thread(be, monkeypatch, tmp_path, caplog):
     import re2
     given, real = [], re2.compile
-    if case == "too-long":
-        typed, why = r"\PL" * 43690, "longer than the 256 characters a filter may have"
-        monkeypatch.setattr(re2, "compile", lambda pattern, options=None: (given.append(pattern), real(pattern, options))[1])
-    else:
-        typed, why = r"(no-memory-for-this-one-)?x86_64\.AppImage$", "not enough memory to read it"
-
-        def no_memory(pattern, options=None):
-            raise MemoryError()
-        monkeypatch.setattr(re2, "compile", no_memory)
+    typed, why = r"\PL" * 43690, "longer than the 256 characters a filter may have"
+    monkeypatch.setattr(re2, "compile", lambda pattern, options=None: (given.append(pattern), real(pattern, options))[1])
     said = f"the download filter isn't valid RE2 syntax ({why})"
     monkeypatch.setattr(sync, "sync_all", lambda db, http: synced(db, release("1.0", APPIMAGE)))
     asked = []
@@ -868,7 +925,7 @@ def test_a_filter_too_long_or_one_re2_has_no_memory_to_read_is_refused_by_every_
     assert wait(lambda: len(toasts) == 2 and (be._app(URL) or {}).get("version") == "1.0"), "the import, or the sync and the reload after it, never ended"
     assert toasts[1] == ("error", "Imported 1 sources and 0 trusts; 1 problems (see the app log)")
     assert [m for m in caplog.messages if m.startswith("import: ")] == [
-        f"import: {URL}: the download filter ({this_platform()}) “{typed[:80]}{'…' if len(typed) > 80 else ''}” isn't valid RE2 syntax ({why}); it's left out"]
+        f"import: {URL}: the download filter ({this_platform()}) “{typed[:80]}…” isn't valid RE2 syntax ({why}); it's left out"]
     assert kept(be) == {"prereleases": True} and file_chosen({a["url"]: a for a in be._apps}) == APPIMAGE
     be.setSourceSettings(URL, {"assetFilter": typed})
     assert toasts[2:] == [("error", f"Not saved: {said}.")] and kept(be) == {"prereleases": True}
@@ -877,13 +934,75 @@ def test_a_filter_too_long_or_one_re2_has_no_memory_to_read_is_refused_by_every_
     be.reload()
     assert file_chosen({a["url"]: a for a in be._apps}) == "" and file_chosen(next_start(be)) == ""
     assert not asked and given == []
-    if case == "too-long":
-        assert time.monotonic() - started < 3           # 0.2 s, measured, the import's thread and two starts in it
-    else:
-        monkeypatch.setattr(re2, "compile", real)       # with memory again the filter is the valid one it is: nothing was kept
-        be.reload()
-        assert file_chosen({a["url"]: a for a in be._apps}) == APPIMAGE
-        assert be.previewAssetFilter(URL, typed) == {"file": APPIMAGE, "note": "", "kind": "appimage"}
+    assert time.monotonic() - started < 3           # 0.2 s, measured, the import's thread and two starts in it
+
+
+# A filter RE2 has no memory to read (R2.6.4; PR #781's review, B2-2 and B3-4): a `MemoryError`
+# ended the import's thread, with no toast and no sync after it, and RE2 ends the program after
+# some 30 readings that failed, so it is given such a filter once, by all the roads together,
+# until AppKata is started again. That answer was then said and acted on as "not valid RE2 syntax"
+# (PR #815's review, P2-3; tests/test_core.py has how it slipped past): no word of the restart;
+# the dialog, which opens on the Source's own filter, wouldn't save any other setting of the
+# Source; and an import left the filter out for good. Each road here: a new filter isn't kept, and
+# is told why; one that is given to keep is kept; the Source's own doesn't stand in Save's way.
+def test_a_filter_re2_has_no_memory_to_read_is_said_as_that_by_every_road_and_none_loses_it(be, monkeypatch, tmp_path, caplog):
+    import functools
+    import uuid
+    import re2
+    from appkata_core import assets
+    # texts no other filter of this process has: what is kept of them is this test's own
+    typed, other = (rf"(no-memory-{uuid.uuid4().hex[:12]}-)?x86_64\.AppImage$" for _ in range(2))
+    why, tried, real = assets.NO_MEMORY, [], re2.compile
+    assert "memory" in why and "restart AppKata" in why and "syntax" not in why
+    not_read = {"file": "", "note": f"Not read: {why}"}
+
+    def no_memory(pattern, options=None):
+        tried.append(pattern)
+        raise MemoryError()
+    monkeypatch.setattr(re2, "compile", no_memory)
+    monkeypatch.setattr(sync, "sync_all", lambda db, http: synced(db, release("1.0", APPIMAGE)))
+    asked = []
+    monkeypatch.setattr(sync, "sync_app", lambda db, http, url: asked.append(url))
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    # a new filter, typed into the dialog or given with Add source: not kept, and told as the memory and the restart
+    assert be.previewAssetFilter(URL, typed) == {**not_read, "bad": True}
+    be.addSourceWith(URL, False, {"assetFilter": typed})
+    assert toasts == [("error", f"Not added: the download filter wasn't read ({why}).")] and kept(be) is None
+    # an import keeps it as written with the Source's other settings, and says so
+    theirs = tmp_path / "theirs.json"
+    theirs.write_text(json.dumps({"format": "appkata-export", "version": 1, "sources": [
+        {"url": URL, "settings": {"prereleases": True, "asset_filters": {this_platform(): typed}}}]}), encoding="utf-8")
+    be.importFrom(str(theirs))
+    assert wait(lambda: len(toasts) == 2 and (be._app(URL) or {}).get("version") == "1.0"), "the import, or the sync and the reload after it, never ended"
+    assert toasts[1] == ("error", "Imported 1 sources and 0 trusts; 1 problems (see the app log)")
+    assert [m for m in caplog.messages if m.startswith("import: ")] == [
+        f"import: {URL}: the download filter ({this_platform()}) “{typed}” wasn't read ({why}); it's kept as written"]
+    assert kept(be) == {"prereleases": True, "asset_filters": {this_platform(): typed}}
+    # until AppKata is started again it chooses no file, at this start and the next, and nothing stops
+    assert file_chosen({a["url"]: a for a in be._apps}) == "" and file_chosen(next_start(be)) == ""
+    # Source settings opens on that filter: Save is on, and saves the other settings beside it
+    assert be.sourceSettings(URL)["assetFilter"] == typed and be.previewAssetFilter(URL, typed) == {**not_read, "bad": False}
+    be.setSourceSettings(URL, {"forge": "", "trackOnly": True, "prereleases": None, "assetFilter": typed})
+    assert wait(lambda: asked == [URL]), "Save didn't check the project again"
+    assert toasts[2:] == [] and kept(be) == {"track_only": True, "asset_filters": {this_platform(): typed}}
+    # another filter that wasn't read doesn't take its place
+    assert be.previewAssetFilter(URL, other) == {**not_read, "bad": True}
+    be.setSourceSettings(URL, {"trackOnly": False, "assetFilter": other})
+    assert toasts[2:] == [("error", f"Not saved: the download filter wasn't read ({why}).")]
+    assert kept(be) == {"track_only": True, "asset_filters": {this_platform(): typed}} and asked == [URL]
+    assert tried == [typed, other]                      # one try each, for every road and the starts
+    # with memory again nothing changes while AppKata runs, and RE2 is not given either again
+    monkeypatch.setattr(re2, "compile", real)
+    be.reload()
+    assert file_chosen({a["url"]: a for a in be._apps}) == "" and file_chosen(next_start(be)) == ""
+    assert be.previewAssetFilter(URL, typed) == {**not_read, "bad": False} and tried == [typed, other]
+    # AppKata started again has kept nothing: the filter that was never lost is read, and chooses its file
+    monkeypatch.setattr(assets, "_asked", assets._Asked())
+    monkeypatch.setattr(assets, "_compiled", functools.lru_cache(maxsize=assets.FILTERS_KEPT)(assets._compiled.__wrapped__))
+    be.reload()
+    assert file_chosen({a["url"]: a for a in be._apps}) == APPIMAGE and file_chosen(next_start(be)) == APPIMAGE
+    assert be.previewAssetFilter(URL, typed) == {"file": APPIMAGE, "note": "", "kind": "appimage"}
 
 
 @pytest.mark.parametrize("stored", [BAD, r"(\w+)-\1\.AppImage$", 5], ids=["unclosed", "back-reference", "a-number"])
@@ -995,18 +1114,19 @@ def windows(monkeypatch):
 @pytest.fixture
 def handed(monkeypatch):
     """What each install is handed, (the file's name, its kind, what an .exe is), by an install
-    that places nothing: it stops there, or with `handed.ends = True` ends as one that went well."""
+    that places nothing: it stops there, or with `handed.ends = True` ends as one that went well,
+    whose record is `handed.rec`."""
     from appkata_core import install
 
     class Handed(list):
-        ends = False
+        ends, rec = False, {}
     got = Handed()
 
     def stop(db, app, asset, kind, *a, **k):
         got.append((asset.name, kind, app.get("exeKind", "")))
         if not got.ends:
             raise install.InstallError("stopped by the test")
-        return {}
+        return dict(got.rec)
     monkeypatch.setattr(install, "install", stop)
     return got
 
@@ -1093,6 +1213,224 @@ def test_every_card_of_a_linux_plan_installs_its_own_file(be, handed):
         assert wait(lambda: handed and not be.busy)
         assert handed == [(card["name"], card["kind"], "")]
         assert file_chosen({a["url"]: a for a in be._apps}) == card["name"] and be.planFor(URL)["chosen"] == i
+
+
+@linux_files
+def test_the_install_notice_says_what_an_install_that_went_through_has_to_say_besides(be, handed):
+    """R4.3.2 (pr-review of #815, P1-3): an update through a Flatpak bundle that set up a remote is
+    kept and recorded, and the record's note is what happened to the remote. It is an update like
+    any other to the application: its notice, with the note after "installed", and its line in the
+    audit log (R13), which an install that failed has none of."""
+    note = ("This Flatpak bundle set up a remote of its own on this computer, flathub (https://elsewhere.example/repo/). "
+            "AppKata took the remote out again. The update is kept: the app was installed before, and flatpak had updated it by then")
+    source(be, release("1.0", APPIMAGE))
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    handed.ends, handed.rec = True, {"note": note}
+    be.installWith(URL, answer(be._plan(URL, "1.0")["cards"][0]))
+    assert wait(lambda: handed and toasts and not be.busy), "the install never got to its file"
+    assert toasts == [("info", f"Demo 1.0 installed. {note}.")]
+    logged = audit.page(be.db, kind="app")[0]
+    assert (logged["action"], logged["subject"], json.loads(logged["detail"])["version"]) == ("installed", "Demo", "1.0")
+    handed.rec = {}
+    be.installWith(URL, answer(be._plan(URL, "1.0")["cards"][0]))
+    assert wait(lambda: len(toasts) == 2 and not be.busy) and toasts[1] == ("info", "Demo 1.0 installed.")      # and nothing where there is no note
+
+
+# ---------------------------------------------------------------- "Add Flathub?" for a release's Flatpak bundle (R4.3.2, R16.3.4; B1-1's follow-on)
+# The owner's decision of 2026-12-23: a bundle that brings the real Flathub, for a user who has none, is asked about and not
+# refused. tests/test_install_review.py holds which bundle that is and what the install does; these take it through the
+# application: the question (the dialog a Flatpak on Flathub has), each answer, and that it is asked once. How it slipped
+# past: the question was the channel's alone, and no install of a release's file had it to ask.
+BUNDLE = "demo-1.0-x86_64.flatpak"
+BROUGHT_FLATHUB = ("This Flatpak bundle set up a remote of its own on this computer, flathub (https://dl.flathub.org/repo/). AppKata took it "
+                   "out again, with what was installed from it, and didn't install the app")
+
+
+@pytest.fixture
+def a_bundle_of_flathubs(be, monkeypatch):
+    """A release's Flatpak bundle that gets its runtime from Flathub, on the road of an install that places nothing: for a
+    user without Flathub it ends in the question, and told the user's Yes it goes through (`still`: or asks all the same).
+    Returns what each install was told."""
+    from appkata_core import install
+
+    class Told(list):
+        still = False
+    told = Told()
+
+    def bundle(db, app, asset, kind, *a, **k):
+        told.append((asset.name, kind, bool(app.get("addFlathub"))))
+        if told.still or not app.get("addFlathub"):
+            raise install.NeedsFlathub(BROUGHT_FLATHUB)
+        return {"flatpak": "org.example.Demo"}
+    monkeypatch.setattr(install, "install", bundle)
+    source(be, release("1.0", BUNDLE))
+    return told
+
+
+@linux_files
+@pytest.mark.parametrize("answered", ["Add Flathub", "closed", "Add Flathub, and the bundle sets a remote up all the same"])
+def test_a_bundle_that_brings_flathub_asks_add_flathub_once_and_each_answer_ends_as_r4_3_2_says(be, a_bundle_of_flathubs, answered):
+    told = a_bundle_of_flathubs
+    asked, toasts = [], []
+    be.flathubNeeded.connect(lambda info: asked.append(json.loads(json.dumps(dict(info)))))
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    settled = lambda: not be.busy and not be._install_lock.locked()           # noqa: E731
+    card = next(c for c in be._plan(URL, "1.0")["cards"] if c["name"] == BUNDLE)
+    choice = answer(card)
+    be.installWith(URL, choice)
+    assert wait(lambda: asked and settled()), (told, toasts)
+    # the question, with what the dialog shows and hands back: the app, and for its answer the install as it was asked
+    (info,) = asked
+    assert (info["url"], info["name"], info["updates"]) == (URL, "Demo", "") and told == [(BUNDLE, "flatpak", False)]
+    option = info["option"]
+    assert (option["release"], option["version"], option["pin"], option["refusal"]) == (True, "", True, BROUGHT_FLATHUB)
+    assert option["choice"]["file"] == BUNDLE and toasts == [] and not be._app(URL)["installed"]
+    assert audit.page(be.db, kind="app") == [] or audit.page(be.db, kind="app")[0]["action"] != "installed"
+    if answered == "closed":
+        be.flathubDeclined(URL, option)                         # the dialog, closed any way but by Add Flathub
+        assert toasts == [("error", f"Demo: {BROUGHT_FLATHUB}")] and told == [(BUNDLE, "flatpak", False)] and settled()
+        be.flathubDeclined(URL, {"channel": "flatpak", "value": "org.example.Demo"})       # a Flatpak on Flathub's: nothing is said
+        assert len(toasts) == 1 and len(asked) == 1
+        return
+    told.still = answered.endswith("all the same")
+    be.addFlathubAndInstall(URL, option, "")                    # the dialog's Add Flathub
+    assert wait(lambda: toasts and settled()), told
+    assert told == [(BUNDLE, "flatpak", False), (BUNDLE, "flatpak", True)] and len(asked) == 1          # the same file, and asked once
+    if told.still:
+        assert toasts == [("error", f"Demo: {BROUGHT_FLATHUB}")]
+    else:
+        assert toasts == [("info", "Demo 1.0 installed.")]
+        logged = audit.page(be.db, kind="app")[0]
+        assert (logged["action"], json.loads(logged["detail"])["file"]) == ("installed", BUNDLE)
+
+
+@linux_files
+@pytest.mark.parametrize("ends", ["closed", "never answered"])
+def test_a_bundles_refusal_is_a_warning_in_the_app_log_when_the_install_ends_whatever_becomes_of_the_question(be, a_bundle_of_flathubs, caplog, ends):
+    # R14.1, R14.2 (read 3 of #815, R3-2): the install had ended with its refusal when the question was asked, and the App log held
+    # only an `info` line for it. The warning was written when the dialog said it was closed, so a dialog that never did (another
+    # question took its place, or AppKata was closed) left the log without the error. How it slipped past: the test above asked
+    # what each answer says to the user, and nothing of the log. Now the refusal is logged where the install ends, as every
+    # other refusal of an install is, and once: the answer that isn't Yes says it to the user and logs nothing more.
+    import logging
+    asked, toasts = [], []
+    be.flathubNeeded.connect(lambda info: asked.append(json.loads(json.dumps(dict(info)))))
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    caplog.set_level(logging.INFO, logger="appkata.gui")
+    card = next(c for c in be._plan(URL, "1.0")["cards"] if c["name"] == BUNDLE)
+    be.installWith(URL, answer(card))
+    assert wait(lambda: asked and not be.busy and not be._install_lock.locked())
+
+    def warned():
+        return [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and BROUGHT_FLATHUB in r.getMessage()]
+    assert warned() == [f"install Demo 1.0 failed: {BROUGHT_FLATHUB}; asking \"Add Flathub?\""] and toasts == []
+    if ends == "closed":
+        be.flathubDeclined(URL, asked[0]["option"])
+        assert toasts == [("error", f"Demo: {BROUGHT_FLATHUB}")]
+    assert len(warned()) == 1                                    # the one error, logged once
+    import reqdocs
+    assert "The App log (R14.1) has the error from when the question is asked, whatever its answer." in " ".join(reqdocs.item("R4.3.2").split())
+
+
+# ---------------------------------------------------------------- a close call asks (R4.9.1 to R4.9.3; PR #781's review, P1-2, P2-2 and P2-3)
+# The owner's decision of 2026-12-23: a name ranks a release's file and doesn't decide. Where the
+# file an install would take has others of its kind that rank the same, the shorter name was
+# installed with nothing asked and the other file had no card. tests/test_core.py holds which files
+# are close and which file each card and each update takes; these take such a release through the
+# application: the first Install, the dialog's answer, the catalog, the dialog again, the update.
+# How it slipped past: no release in a test of a plan had two files of one kind that rank the same.
+QT6 = "demo-1.0-x86_64-qt6.AppImage"            # ranks the same as APPIMAGE: nothing reads `qt6`
+
+
+@linux_files
+@pytest.mark.parametrize("picked", [0, 1], ids=["the-shorter-name", "the-other-file"])
+def test_a_first_install_between_two_files_that_rank_the_same_asks_and_keeps_to_the_one_picked(be, handed, picked):
+    files = (APPIMAGE, QT6, TARBALL)
+    source(be, release("1.0", *files))
+    plans, toasts = [], []
+    be.installPlan.connect(lambda plan: plans.append(dict(plan)))
+    be.toast.connect(lambda kind, text: toasts.append(text))
+    plan = be._plan(URL, "1.0")
+    assert [(c["name"], c["close"]) for c in plan["cards"]] == [(APPIMAGE, True), (QT6, True), (TARBALL, False)]
+    assert plan["ask"] and plan["reasons"] == ["close"] and plan["chosen"] == 0
+    assert not any(c.get("recommended") for c in plan["cards"])
+    handed.ends = True
+    be.install(URL)                                     # the first Install: the dialog, and nothing installed meanwhile
+    assert wait(lambda: plans), "an install between two files that rank the same showed no dialog"
+    assert not wait(lambda: handed, 0.3) and [c["name"] for c in plans[0]["cards"]] == list(files)
+    card = plan["cards"][picked]
+    be.installWith(URL, {"kind": card["kind"], "label": card["label"], "category": card["category"], "file": card["name"],
+                         "exeKind": "", "appMenu": True, "commandLink": True, "stableName": True, "autoUpdate": False, "install": True})
+    assert wait(lambda: handed and toasts and not be.busy), "the install never got to its file"
+    assert handed == [(card["name"], "appimage", "")] and toasts == ["Demo 1.0 installed."]
+    assert be._install_settings(URL)["file"] == card["name"]                        # R4.9.3: saved with the app
+    for apps in ({a["url"]: a for a in be._apps}, next_start(be)):                  # the catalog's file, at the next start too
+        assert file_chosen(apps) == card["name"]
+    for again in (be._plan(URL, "1.0"), be.planFor(URL)):                           # Install options… opens on that card
+        assert again["chosen"] == picked and again["cards"][picked]["name"] == card["name"]
+    # the next release, its files in another order: the file most like the one picked, with no dialog
+    synced(be.db, release("1.1", *(n.replace("1.0", "1.1") for n in reversed(files))), release("1.0", *files))
+    be.reload()
+    later = card["name"].replace("1.0", "1.1")
+    assert file_chosen({a["url"]: a for a in be._apps}) == later
+    del handed[:]
+    be.install(URL)
+    assert wait(lambda: handed and len(toasts) == 2 and not be.busy)
+    assert handed == [(later, "appimage", "")] and len(plans) == 1 and be._install_settings(URL)["file"] == later
+    again = be.planFor(URL)
+    assert again["cards"][again["chosen"]]["name"] == later
+
+
+@linux_files
+def test_files_that_rank_the_same_and_arent_the_first_cards_ask_nothing(be, installs):
+    musl = "demo-1.0-linux-x86_64-musl.tar.gz"
+    source(be, release("1.0", APPIMAGE, TARBALL, musl))
+    plan = be._plan(URL, "1.0")                 # the AppImage is what an install takes, and nothing ranks the same as it
+    assert [(c["name"], c["close"]) for c in plan["cards"]] == [(APPIMAGE, False), (TARBALL, False)]
+    assert not plan["ask"] and plan["reasons"] == [] and plan["chosen"] == 0
+    be.install(URL)
+    assert wait(lambda: installs)
+    assert installs == [(True, (URL, "", plan["candidates"][0]))]
+    filtered(be, "tar")                         # with a filter that leaves the two tarballs, the call is close
+    plan = be._plan(URL, "1.0")
+    assert [(c["name"], c["close"]) for c in plan["cards"]] == [(TARBALL, True), (musl, True)] and plan["reasons"] == ["close"]
+    filtered(be, "musl")                        # and a filter of your own that leaves one made the call: one card, nothing to ask
+    plan = be._plan(URL, "1.0")
+    assert [(c["name"], c["close"]) for c in plan["cards"]] == [(musl, False)] and not plan["ask"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="package channels are Linux's (R16)")
+def test_no_card_of_a_close_call_is_recommended(be, a_flatpak_link):
+    """R4.9.2: the first card is Recommended (with a channel beside it, R16.3.2), unless it is one
+    of the files that rank the same: nothing says which of those it should be."""
+    def cards(*files):
+        synced(be.db, release("1.0", *files))
+        be.db.x("INSERT OR REPLACE INTO sources(url, settings, added_at) VALUES(?,?,?)", (URL, json.dumps({"flatpak": "org.example.Demo"}), now()))
+        be.reload()
+        plan = be._plan(URL, "1.0")
+        return [(c.get("name") or c["channel"], bool(c.get("close")), c["recommended"]) for c in plan["cards"]], plan["reasons"], plan["chosen"]
+    assert cards(APPIMAGE, TARBALL) == ([(APPIMAGE, False, True), (TARBALL, False, False), ("flatpak", False, False)], ["channels"], 0)
+    assert cards(APPIMAGE, QT6, TARBALL) == ([(APPIMAGE, True, False), (QT6, True, False), (TARBALL, False, False), ("flatpak", False, False)],
+                                             ["channels", "close"], 0)
+
+
+@linux_files
+def test_the_findings_archives_on_windows_each_have_a_card_and_the_plan_asks(be, windows):
+    """P1-2's and P2-2's archives beside the app's own zip, where the names' lengths chose."""
+    for own, side in (("MyApp-1.0-win-x64.zip", "MyApp-1.0-win-x64-DebugSymbols.zip"), ("tool-1.0-win64.zip", "symbols-win64.zip")):
+        synced(be.db, release("1.0", own, side))
+        be.db.x("INSERT OR IGNORE INTO sources(url, settings, added_at) VALUES(?,?,?)", (URL, "{}", now()))
+        be.reload()
+        plan = be._plan(URL, "1.0")
+        assert sorted((c["name"], c["kind"], c["close"]) for c in plan["cards"]) == sorted([(own, "zip", True), (side, "zip", True)])
+        assert plan["ask"] and plan["reasons"] == ["close"]
+    # beside an installer the dialog asked already, for the two kinds (R4.2.1): as it was
+    synced(be.db, release("1.0", "MyApp-1.0-win-x64-setup.exe", "MyApp-1.0-win-x64-DebugSymbols.zip"))
+    be.reload()
+    plan = be._plan(URL, "1.0")
+    assert [(c["name"], c["close"]) for c in plan["cards"]] == [("MyApp-1.0-win-x64-DebugSymbols.zip", False), ("MyApp-1.0-win-x64-setup.exe", False)]
+    assert plan["ask"] and plan["reasons"] == ["both"]
 
 
 # ---------------------------------------------------------------- a Source that is to be asked again later (R2.10; CR1, #277)
@@ -1373,6 +1711,7 @@ def test_a_flatpak_updated_outside_appkata_is_the_same_file_as_the_commit_a_revi
     monkeypatch.setattr(flatpak, "updates", lambda system=False: {})
     monkeypatch.setattr(flatpak, "history", lambda since="": [])
     monkeypatch.setattr(flatpak, "remote_options", lambda system=False: {"flathub": set()})
+    monkeypatch.setattr(flatpak, "remote_urls", lambda system=False: {"flathub": flatpak.FLATHUB_URL})      # Flathub by its address (B1-1)
     sync.track_channel_installs(be.db)
     be.reload()
     assert [r["action"] for r in be.db.all("SELECT action FROM audit WHERE actor='system'")] == ["was updated outside AppKata"]

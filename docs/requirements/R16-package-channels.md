@@ -22,7 +22,11 @@ An app may have all three. Channels exist on Linux only.
 
 R16.1.2. A channel that comes from a repository AppKata didn't add (a PPA, a vendor's apt
 repository, a Flatpak remote other than Flathub) is shown with that repository's name. AppKata
-never adds repositories itself, except Flathub (R16.3.4).
+never adds repositories itself, except Flathub (R16.3.4), and nothing it installs adds one
+(R4.3.2). Flathub is the remote named `flathub` that fetches from Flathub's own repository,
+`https://dl.flathub.org/repo/`. A remote of that name with any other address is not Flathub:
+nothing is read or installed from it as Flathub's (R16.3.4), and nothing is shown as signed by
+Flathub for it (R16.3.6).
 
 R16.1.3. **Linking a channel to an app.** The first that applies:
 
@@ -65,18 +69,51 @@ Unchecked Flatpak match and takes no warning away, and neither does the verified
 An address AppKata can't place is not one that counts for nothing: one it can't read, or one on a
 forge's host under another name or port (`gist.github.com`, `github.com:8443`), where what is
 fetched may be a project's. Where a Flatpak's sources name no project and one of them is such an
-address, the link is **Unchecked** and the ID alone doesn't make it match.
+address, the link is **Unchecked** and the ID alone doesn't make it match. An address can't be
+read when its host or its path has an encoded or a backward slash (`%2F`, `%5C`, `\`), which hosts
+read differently, or when there is white space anywhere in it. What follows a `?` or a `#` is no
+part of the host or the project, and a slash there doesn't matter: a download host's
+`...tar.gz?r=https%3A%2F%2F...` counts for nothing, like any other of its addresses.
 
 A source of the app's own project counts by what it names to build, because a forge serves under a
-project's address what was never the project's: a commit of one of its forks, or a pull request
-the project never took. It counts when it names one of the project's own branches or tags (by its
-name, or as `refs/heads/...` or `refs/tags/...`) or a release's file. One that names a commit
-counts when the commit is given whole and the forge says it is on the project's default branch
-(GitHub) or on one of its branches or tags (GitLab). Anything else doesn't count: a pull request's
-ref (`refs/pull/7/head`), a branch or tag whose name is all hex digits or has a `/` in it and
-isn't written under `heads/` or `tags/`, a commit given by its first digits, a commit on a forge
-AppKata can't ask. With no other source of the project the link is **Unchecked**, with no "Built
-by" line.
+project's address what was never the project's: a commit of one of its forks, a pull request the
+project never took, or a file anyone attached to its tracker. Only a forge's own ways of serving a
+project's code count: the repository itself (a git source), a release's file
+(`releases/download/...`, GitLab's `-/releases/<tag>/downloads/...`), and the archive or a file of
+a tag, a branch or a commit (`archive/...`, `tarball/...`, `zipball/...`, `raw/...`, `blob/...`,
+GitLab's `-/archive/...` and `-/raw/...`, and `tar.gz/...` and `zip/...` on GitHub's host for
+archives). Any other address under the project's doesn't count: a file attached to an issue or a
+comment (`attachments/...` on Forgejo and Gitea, `files/...` and `assets/...` on GitHub,
+`uploads/...` on GitLab), a patch of a pull request, a commit or a comparison, a wiki's page.
+
+A release's file counts as it is, and so does a git source that names nothing (it builds the
+default branch). Any other name is settled by asking the project's forge what it is, never by how
+it looks: a git source's `branch`, `tag` or `commit`, and the name in the address of an archive or
+a file (`archive/<name>.tar.gz`, `raw/<name>/...`; what follows the name there is a file inside
+it, and is not read), with its percent escapes read as the forge reads them.
+
+- **A tag or a branch** counts when the forge says the project has one of that name, written by
+  its name or as `refs/heads/...` or `refs/tags/...`, so a tag `2024` is a tag. The tag of a
+  release is one the forge has said already, when the release was fetched (R16.1.5).
+- **A commit** given whole (40 or 64 hex digits) counts when the forge says one of the project's
+  own branches or tags holds it. GitLab is asked which of them do. GitHub, Forgejo and Gitea are
+  asked to compare it with the default branch, then with the tags of the project's three newest
+  releases, then with each of its branches. A comparison the forge has no answer for is passed
+  over, and the next is asked: a commit on a branch that has no history in common with the default
+  branch (one the project keeps apart, for its packaging or its pages) gets no answer there, as a
+  commit the forge doesn't have gets none, and counts when that branch or a tag holds it.
+- **Anything else doesn't count:** a pull request's ref (`refs/pull/7/head`), a name the forge
+  says is no tag and no branch of the project (a commit given by its first digits is one), a name
+  git lets no tag or branch have, which a git revision is (`<commit>~0`, `<commit>^0`, `main@{0}`)
+  and about which nobody is asked, a name with a `/` in it that isn't written under `heads/` or
+  `tags/`, and any name on a forge AppKata can't ask.
+
+At most ten requests are made to the forge for one build, and a name they haven't settled doesn't
+count. With no other source of the project the link is **Unchecked**, with no "Built by" line, and
+its detail is "a source the project didn't make": like an address that can't be placed, such a
+source isn't one that counts for nothing, and the ID alone doesn't make the link match. Where the
+forge couldn't be asked about a name (an outage), nothing is said of the build yet, and what the ID
+said before stays until the forge answers (R16.1.5).
 
 The manifest is read as YAML or JSON, not searched as text. Only the sources of its last module
 are the app's: flatpak-builder builds that module last, on top of the others. What another module
@@ -99,8 +136,16 @@ R16.1.5. **When the checks run.** Each check runs when its answer can change:
   read as a raw file (`raw.githubusercontent.com`), not through GitHub's API, so it doesn't use up
   the API's rate limit (R2.4.1). A new build's manifest is judged afresh: the match, the warning
   and the "Built by Flathub from <tag>" of the build before it go unless the new manifest says
-  the same. Whose a commit is (R16.1.4) is asked of the app's forge with it: one request to the
-  forge's API for a build whose source of the project names a commit, and none for any other.
+  the same. What a source of the project names (R16.1.4) is asked of the app's forge with it,
+  through the forge's API: a request or two for a tag or a branch and more for a commit, ten at
+  most for one build, each asked once, and none for a build whose sources name nothing to ask about.
+  Nor is the forge asked what it has already said. A tag of a release the last fetch kept (R2.4)
+  is the project's with nothing asked: the forge gave it with the release. That the project has a
+  tag, and that one of its branches or tags holds a commit, is kept for good, so a new build of
+  the same sources asks nothing. Any other answer is asked for again at the next build, since it
+  can change (a tag is made later, a commit merged, a branch removed), and is kept meanwhile for
+  the build it was asked about: a sync after an outage asks only what the forge hadn't answered
+  about that build, and the ten requests are the build's across those syncs.
 - **The AppStream URLs:** every sync, from the distribution's AppStream data on this computer, which
   costs no request. A match they no longer give goes at the next sync, and the packaging metadata
   is judged in its place.
@@ -110,7 +155,7 @@ R16.1.5. **When the checks run.** Each check runs when its answer can change:
 A file that isn't there is an answer too: a Flatpak with no manifest in `github.com/flathub/<id>`,
 or a package with no such metadata, is **Unchecked**, and the file isn't asked for again until the
 commit or the version changes. Only a host that couldn't be reached, or that said to come back
-later (R9.2.1), is asked again at the next sync: the manifest's, or the forge asked about a commit.
+later (R9.2.1), is asked again at the next sync: the manifest's, or the forge asked about a name.
 
 R16.2. **Finding apps.**
 
@@ -179,6 +224,11 @@ or was cancelled, "Add Flathub?" was dismissed, or the app was uninstalled since
 goes through that channel again without asking; where the channel is no longer offered, the
 install is decided as a first one.
 
+A channel is saved as the card it was chosen from: the Flatpak's app ID and remote, or the
+package's name. **Install** goes through it without asking only while the card offered now has the
+same ones and its link check (R16.1.4) hasn't failed. Otherwise the install is decided as a first
+one, so the dialog shows the card as it is now, with its warning.
+
 R16.3.4. **Installing a Flatpak.** Per user, with no elevation, from the remote its link names
 (R16.1.3), which is Flathub where the link names none:
 
@@ -190,6 +240,10 @@ R16.3.4. **Installing a Flatpak.** Per user, with no elevation, from the remote 
 2. `flatpak install --user --noninteractive <remote> <app ID>`, with its progress shown as in R4.8.
 3. The record (R4.1) holds the remote, the ref and the commit.
 
+The same question is asked for a release's Flatpak bundle that gets its runtime from Flathub, where
+the user has no remote named `flathub` (R4.3.2): on **Add Flathub**, AppKata runs the command of
+step 1 and installs the bundle again.
+
 A remote other than Flathub is never added (R16.1.2), and "Add Flathub?" isn't asked for it. When the
 user doesn't have that remote, the Flatpak's card (R16.3.1) is still shown, dimmed, and can't be
 chosen. It says why: "The <remote> Flatpak remote isn't set up on this computer", or, where the
@@ -197,6 +251,12 @@ remote is set up for all users only, "The <remote> Flatpak remote is set up for 
 for you". Like a channel that failed its link check, the card comes last and is never
 **Recommended** (R16.3.2). Should the remote go while the dialog is open, the install fails with
 the same words and installs nothing.
+
+A remote of the user's named `flathub` that isn't Flathub (R16.1.2) is treated the same way: the
+card of a Flatpak on Flathub is dimmed and says "Your flathub Flatpak remote isn't Flathub: it
+fetches from <address>", "Add Flathub?" isn't asked, since the name is taken, and nothing is
+installed. What a card shows and the commit the link check goes by (step 1) are never read from
+such a remote, the user's or the system's.
 
 R16.3.5. **Installing a package.** Through the package backend (R16.8):
 
@@ -219,7 +279,9 @@ remote's or the repository's own name, as R16.1.2 shows it; "Signed by its repos
 gives none):
 
 - A Flatpak, when signature checking is on for the remote it came from. A remote added with
-  `--no-gpg-verify`, and the one a bundle installed from a file leaves behind, have it off.
+  `--no-gpg-verify`, and the one a bundle installed from a file leaves behind, have it off. A
+  remote named `flathub` that isn't Flathub (R16.1.2) counts as having it off: whose key it checks
+  against, nobody can say.
 - A package, when a repository whose key the package manager checks offers the installed version.
   A version no repository offers (one installed from a file, or one its repository has since
   replaced) was checked against nothing AppKata can tell. Nor was a package of a repository that

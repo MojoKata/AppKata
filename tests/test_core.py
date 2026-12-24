@@ -443,6 +443,296 @@ def test_r4_2_says_which_files_are_side_files():
     assert "File-Checksum-Tool-1.0-x86_64.AppImage" in ticked and not assets.SKIP.search("File-Checksum-Tool-1.0-x86_64.AppImage")
 
 
+# ---------------------------------------------------------------- what reading a file's name costs (R4.2; PR #781's review, P3-1)
+# How it slipped past: round 2 timed what a filter costs on a long input, on RE2, and not the
+# pattern of AppKata's own that the same round wrote beside it, which runs on Python's `re`; and
+# B2-4's tests take each checksum word through each kind of file once, in names of 40 characters.
+# The class: a pattern of the code's own with a scan inside a try that is made again at every word,
+# run on a name a forge gives, which had no length AppKata bounded (it has 255 bytes at most since
+# PR #815's B2-2, forges.NAME_BYTES; what is timed here is held whoever gives the name). So every pattern assets.py runs
+# on a name is timed on names of 64,000 characters, each of them one word over and over: the words
+# the patterns read, a part of one, and the marks a word ends at. The second test holds the first
+# to the code: a pattern the module keeps is found by looking, and every call that runs one is on
+# a line the first test's roads run. Of them all only the checksum words were slow.
+#
+# That second test listed the functions that run a pattern and asked for a road named as each. It
+# read `def`s alone, so a pattern in a lambda kept by the module was none of its business; and it
+# took the Download filter's functions out by their names, RE2's and whatever else they hold, so
+# Python's `re` inside one was RE2's to it. P3-1's own pattern put back either way passed all
+# three tests, at 2.5 s a name (PR #815's review, P2-2). How it slipped past: the guard was written
+# to the code as it stood, where every pattern is run in a `def` and the filter's functions run
+# RE2 alone, and nothing changed the code under it to see what it holds. The class: a guard that
+# reads the source for what it knows the look of. So it counts every call that compiles or runs
+# a pattern, wherever it is written, leaves RE2's out by the call, and asks of each not for a
+# name but that the timed roads run its line; and a test changes the module under it both ways.
+LONG_NAME = 64000
+NAME_UNITS = ["-checksum", ".checksums", "_sha256sum", "-sha", ".sha256", "-debug", "_src", ".tar.", ".", "-v1.2.3",
+              ".symbols", "-code", "1.", "-", "_", ".zip", "-linux", "-win", "Win", "-macos", "Mac", "-android", "-ios", ".exe",
+              "-x86", "-x86_64", "-arm", "-arm64", "-386", ".386.", "-mips64r6el", "-universal", "-setup", "-portable", "-no-install",
+              "sha256sums.txt", "aB", "a", "9", "\n"]
+ARCHIVE_UNITS = NAME_UNITS[:10]             # what the side files' pattern reads to its end, which asks of an archive what it asks of no other file
+PATTERN_CALLS = ("compile", "search", "match", "fullmatch", "sub", "subn", "split", "findall", "finditer")
+A_FILTER = "tool"           # a Download filter that every timed name matches: its own search is RE2's, timed where RE2 is (CR1 #249)
+
+
+def _name_patterns(mod=assets):
+    """Every pattern assets.py keeps in the module, by its name there: a compiled one, and a text,
+    which is a pattern (OTHER_ARCH, ARCH_WORDS) or a part of one (SIDE_WORD) and is read as one."""
+    found = {}
+    for name, value in vars(mod).items():
+        if not name.startswith("__"):
+            for key, one in value.items() if isinstance(value, dict) else [("", value)]:
+                if isinstance(one, (str, re.Pattern)):
+                    found[f"{name}[{key!r}]" if key else name] = one if isinstance(one, re.Pattern) else re.compile(one, re.I)
+    return found
+
+
+def _name_roads(name, os_name="linux", mod=assets):
+    """Each road to what assets.py runs on a file's name, as a call on this name: to a pattern of
+    its own, and to work on a name that is no pattern (the likeness of names that rank the same)."""
+    one = A(name)
+    return {"the choice": lambda: mod.choose(one, os_name, "x86_64", "debian"),
+            "the choice by a filter": lambda: mod.choose(one, os_name, "x86_64", "debian", override=A_FILTER),
+            "the cards": lambda: mod.candidates(one, os_name, "x86_64", "debian"),
+            "exe_hint": lambda: mod.exe_hint(name), "exe_type": lambda: mod.exe_type(name, b"", [name]),
+            "exe_type in a Squirrel release": lambda: mod.exe_type(name, b"", [name, "RELEASES"]),
+            "checksums_for": lambda: mod.checksums_for(one[0], one),
+            # two files that rank the same beside a saved name, told apart by the names' words and their ends (R4.9.3)
+            "names that rank the same": lambda: mod._of_card([(0, 0, a, "") for a in A("2" + name, "3" + name)], "1" + name)}
+
+
+def _timed_names(length=LONG_NAME):
+    """The names the timing runs on, each with the platform it is a file for: "Tool", one unit
+    over and over up to this length, and an ending a platform installs. An archive is a download
+    on Windows (.zip) and on Linux (.tar.gz)."""
+    for unit in NAME_UNITS:
+        for end, os_name in ((".AppImage", "linux"), (".zip", "windows"), (".tar.gz", "linux")) if unit in ARCHIVE_UNITS else ((".AppImage", "linux"),):
+            yield ("Tool" + unit * (length // len(unit) + 1))[:length] + end, os_name
+
+
+def _pattern_calls(source):
+    """Every call in assets.py's source that compiles or runs a pattern, as (where, the call):
+    where is the `def` or `lambda` the call is written in, the innermost, as (its name, its first
+    line), and None for a call made as the module is read. The call is known by its name
+    (PATTERN_CALLS), whatever it is called on. RE2's are none of them: `re2.compile`, and a search
+    by the filter that `_built` gave, as the first of the two it returns. They are left out call
+    by call, so a pattern of Python's `re` beside one counts."""
+    found = []
+
+    def walk(node, where, re2s):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            where = (getattr(node, "name", "<lambda>"), min([node.lineno] + [d.lineno for d in getattr(node, "decorator_list", [])]))
+            re2s = re2s | {n.targets[0].elts[0].id for n in ast.walk(node)
+                           if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call) and isinstance(n.value.func, ast.Name)
+                           and n.value.func.id == "_built" and isinstance(n.targets[0], ast.Tuple) and isinstance(n.targets[0].elts[0], ast.Name)}
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in PATTERN_CALLS:
+            on = node.func.value
+            if not (isinstance(on, ast.Name) and (on.id == "re2" or on.id in re2s)):
+                found.append((where, node))
+        for child in ast.iter_child_nodes(node):
+            walk(child, where, re2s)
+    walk(ast.parse(source), None, frozenset())
+    return found
+
+
+def _lines_run(mod, calls):
+    """The lines of this module that these calls run, each as (where, the line): where is the
+    `def` or `lambda` whose line it is, as (its name, its first line), and None for a line run by
+    a comprehension of one. Read by `sys.monitoring` under a tool of its own, so it runs beside
+    whatever measures coverage and leaves it be. A `lambda` written on one line has no line of
+    its own to come to, so the start of each is taken as its first line run."""
+    monitoring, ran, path = sys.monitoring, set(), mod.__file__
+    tool = next(i for i in (3, 4, monitoring.PROFILER_ID) if monitoring.get_tool(i) is None)
+
+    def line(code, number):
+        if code.co_filename != path:
+            return monitoring.DISABLE           # not this module's: it isn't told of again
+        ran.add((None if code.co_name in ("<genexpr>", "<listcomp>", "<setcomp>", "<dictcomp>") else (code.co_name, code.co_firstlineno), number))
+
+    def start(code, offset):
+        return line(code, code.co_firstlineno)
+
+    monitoring.use_tool_id(tool, "the lines assets.py's timed roads run")
+    try:
+        monitoring.register_callback(tool, monitoring.events.LINE, line)
+        monitoring.register_callback(tool, monitoring.events.PY_START, start)
+        monitoring.set_events(tool, monitoring.events.LINE | monitoring.events.PY_START)
+        for call in calls:
+            call()
+    finally:
+        monitoring.set_events(tool, 0)
+        monitoring.register_callback(tool, monitoring.events.LINE, None)
+        monitoring.register_callback(tool, monitoring.events.PY_START, None)
+        monitoring.free_tool_id(tool)
+    return ran
+
+
+def _not_timed(mod, without=()):
+    """The calls of this module that run a pattern in a `def` or a `lambda` and are on no line the
+    timed roads run, as (where, the line): the roads of every timed name, at a length that takes no
+    time, since which lines a name runs is its words' doing and not its length's. `without`: the
+    roads left out, to see what each one holds."""
+    with open(mod.__file__, encoding="utf-8") as f:
+        calls = [(where, call) for where, call in _pattern_calls(f.read()) if where is not None]
+    ran = _lines_run(mod, [road for name, os_name in _timed_names(60)
+                           for what, road in _name_roads(name, os_name, mod).items() if what not in without])
+    return sorted({(where, call.lineno) for where, call in calls
+                   if not any((by, line) in ran for by in (where, None) for line in range(call.lineno, call.end_lineno + 1))})
+
+
+# Names of 255 characters that rank the same, as a saved name and the files of a later release:
+# the shapes the review found dearest to tell apart (PR #815's review, P2-1), and one letter repeated
+TIED_SHAPES = [("a", "ab"), ("ab", "a"), ("abc", "cba"), ("aaab", "ab"), ("abab", "aabb"), ("x", "x")]
+
+
+def test_tied_names_are_told_apart_at_once_however_many_and_however_long_they_are():
+    # Decision 9's road (e79e182): files that rank the same beside a saved answer were told apart by
+    # difflib.SequenceMatcher over the whole names, 7.1 s for three names of 8,000 characters. Its
+    # answer was a cut at 255 characters and a test of one letter repeated, which is the cheap shape:
+    # two letters by turns beside one cost up to 105 ms a pair at that length, for every file that
+    # ranks the same, 3.6 s for 50 of them and 55 s for 1,000 (P2-1). How it slipped past: the test
+    # bounded the length the finding named and timed one shape and three files. The class: work on
+    # a release's names that grows faster than their text. So what tells names apart is timed on the
+    # shapes that were dearest, on as many files as a release holds, and on names of any length.
+    import time
+
+    def timed(cands, why, picked, what):
+        start = time.perf_counter()
+        c = assets.best(cands, why, picked=picked)
+        took = time.perf_counter() - start
+        # 5 to 10 ms, measured; the finding's took 55 s
+        assert c.asset is not None and took < 0.25, f"telling {what} apart took {took:.2f} s"
+
+    for saved, theirs in TIED_SHAPES:
+        picked = "Win-" + (saved * 255)[:247] + ".zip"
+        rel = A(*("Win-" + (theirs * 255)[:243] + f"{i:04d}.zip" for i in range(1000)))
+        cands, why = assets.offered(rel, "windows", "x86_64")
+        assert len(picked) == 255 and {len(c[2].name) for c in cands} == {255}
+        assert len(cands) == 1000 and len({c[0] for c in cands}) == 1, "the files rank the same, every one"
+        timed(cands, why, picked, f"1,000 names of 255 characters ({saved!r} beside {theirs!r})")
+    long = "x" * 8000
+    rel = A(f"Tool-1.0-win64-{long}-a.zip", f"Tool-1.0-win64-{long}-b.zip", f"Tool-1.0-win64-{long}-c.zip")
+    timed(*assets.offered(rel, "windows", "x86_64"), f"Tool-0.9-win64-{long}-b.zip", "three names of 8,000 characters")
+    # and the likeness still picks the file most like the saved one (R4.9.3)
+    short = A("Tool-2.0-win64-legacy.zip", "Tool-2.0-win64.zip")
+    assert assets.choose(short, "windows", "x86_64", picked="Tool-1.0-win64-legacy.zip").asset.name == "Tool-2.0-win64-legacy.zip"
+    # The whole names are judged, whatever their length (P2-4). 8f54395 cut them at 255 characters,
+    # after lowering: names that differ past the cut were one name to it, and so were two of 253
+    # characters that are 263 in lower case (U+0130 is two characters there), and the first by
+    # rank was taken, whichever the saved file was. A forge's file has a name of 255 bytes at most
+    # now (forges.NAME_BYTES), and what tells names apart needs no cut.
+    for middle, said in (("x" * 250, "over 255 characters"), ("\u0130" * 10 + "x" * 222, "longer in lower case")):
+        files = [f"Tool-2.0-{middle}-win64-a.zip", f"Tool-2.0-{middle}-win64-b.zip"]
+        assert said != "longer in lower case" or (len(files[0]) == 253 and len(files[0].lower()) == 263)
+        for order in (files, files[::-1]):
+            for mine in files:
+                taken = assets.choose(A(*order), "windows", "x86_64", picked=mine.replace("2.0", "1.0")).asset.name
+                assert taken == mine, f"names {said}: …{taken[-12:]} after …{mine[-12:]}"
+
+
+def test_every_pattern_run_on_a_files_name_ends_at_once_on_a_name_of_64_000_characters(monkeypatch):
+    import time
+
+    def timed(what, call, name):
+        start = time.perf_counter()
+        call()
+        taken = time.perf_counter() - start
+        # 37 ms at most, measured (the choice of a file, by a filter and for the cards too, for a name of dots; 10 ms to tell
+        # names that rank the same apart); the finding's names took 2.5 s
+        assert taken < 0.5, f"{what} took {taken:.2f} s on a name of {len(name)} characters, {name[:40]!r}… to …{name[-12:]!r}"
+
+    patterns = _name_patterns()
+    monkeypatch.setattr(assets, "_asked", assets._Asked())          # what the filter answered for these names isn't kept past this test
+    for name, os_name in _timed_names():
+        for what, call in _name_roads(name, os_name).items():
+            timed(what, call, name)
+        for what, pattern in patterns.items() if name.endswith(".AppImage") else [("SKIP", assets.SKIP)]:
+            timed(what, lambda: pattern.search(name), name)
+    # the finding's own name is the app's download, as its short one is, and the archive of that name is passed over
+    name = "Tool" + "-checksum" * 7111 + "-x86_64.AppImage"
+    assert len(name) > LONG_NAME and assets.choose(A(name), "linux", "x86_64").asset.name == name
+    assert assets.choose(A(name[:-9] + ".tar.gz", "Tool-x86_64.AppImage"), "linux", "x86_64").asset.name == "Tool-x86_64.AppImage"
+    # a line break in a name is a character like any other: the ending asked about is the name's, whatever is before it
+    assert assets.SKIP.search("tool-checksums-\n1.0.zip") and not assets.SKIP.search("tool-checksums-\n1.0.AppImage")
+
+
+def test_the_patterns_timed_are_all_that_assets_py_runs_on_a_name():
+    with open(assets.__file__, encoding="utf-8") as f:
+        source = f.read()
+    tree, calls = ast.parse(source), _pattern_calls(source)
+    # as the module is read a pattern is compiled and no more, each into a value the module keeps under a name:
+    # those are the patterns the timing finds by looking, whatever they are named
+    at_module = [(call.func.attr, call.lineno) for where, call in calls if where is None]
+    kept_at = {(c.func.attr, c.lineno): t.id for n in tree.body if isinstance(n, ast.Assign) for c in ast.walk(n.value)
+               if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) for t in n.targets if isinstance(t, ast.Name)}
+    assert at_module and all(what == "compile" and (what, line) in kept_at for what, line in at_module), at_module
+    kept = set(_name_patterns())
+    assert {"SKIP", "UNIVERSAL", "OTHER_OS", "OTHER_ARCH", "OS_WORDS['linux']", "OS_WORDS['windows']", "OS_WORDS['macos']",
+            "ARCH_WORDS['x86_64']", "ARCH_WORDS['arm64']", "_WORD"} <= kept, kept
+    compiled = {kept_at[one] for one in at_module}
+    assert all(any(k == name or k.startswith(name + "[") for k in kept) for name in compiled), compiled - kept
+    # every other one is run in a def or a lambda, on a line the timed roads run: in each function that reads a name, and no fewer
+    inside = {where[0] for where, _ in calls if where is not None}
+    assert inside == {"_scored", "exe_hint", "exe_type", "checksums_for", "_words"}, inside
+    assert _not_timed(assets) == [], "a pattern assets.py runs on a name, on a line no timed road runs: time it in _name_roads"
+
+
+def _changed(tmp_path, monkeypatch, name, *changes):
+    """assets.py with these changes to its text, each (old, new), loaded as a module beside it."""
+    import importlib.util
+    with open(assets.__file__, encoding="utf-8") as f:
+        source = f.read()
+    for old, new in changes:
+        assert source.count(old) == 1, old
+        source = source.replace(old, new)
+    path = tmp_path / f"{name}.py"
+    path.write_text(source, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location(f"appkata_core.{name}", path)
+    mod = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, mod)        # as a dataclass looks its module up
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# P3-1's own pattern (#781's pass 3), which costs the square of a name's length, as the review put it back (P2-2)
+SLOW_AGAIN = r'r"[-_.](checksums?|sha\d+sums?)(?=(?:[-_.].*)?\.(?:zip|tgz|tar\.[a-z0-9]+)$)"'
+CHANGED = {
+    # in a lambda the module keeps, which the cards use to drop files: no `def`, no kept pattern
+    "in_a_lambda": ("the cards", ("<lambda>", "of_each_kind"), [
+        ("def of_each_kind(cands: list) -> list[Choice]:",
+         f"_sums_archive = lambda n: re.search({SLOW_AGAIN}, n, re.I)\n\n\ndef of_each_kind(cands: list) -> list[Choice]:"),
+        ("    for score, _, a, k in cands:\n        key = order_key(k, a.name)\n",
+         "    for score, _, a, k in cands:\n        if _sums_archive(a.name):\n            continue\n        key = order_key(k, a.name)\n")]),
+    # on Python's `re`, inside the function that runs the filter's search on RE2
+    "beside_re2": ("the choice by a filter", ("found",), [
+        ("        # the name as bytes: a name with half a surrogate pair is still a name to choose among\n",
+         f"        if re.search({SLOW_AGAIN}, name, re.I):\n            return False\n"
+         "        # the name as bytes: a name with half a surrogate pair is still a name to choose among\n")]),
+}
+
+
+@pytest.mark.parametrize("how", CHANGED)
+def test_a_slow_pattern_put_back_where_the_guard_didnt_look_is_counted_and_timed(how, tmp_path, monkeypatch):
+    road, where, changes = CHANGED[how]
+    mod = _changed(tmp_path, monkeypatch, f"assets_{how}", *changes)
+    with open(mod.__file__, encoding="utf-8") as f:
+        new = [(by, call) for by, call in _pattern_calls(f.read()) if by is not None and by[0] == where[0] and call.func.attr == "search"]
+    assert len(new) == 1, "the pattern's call is counted, where it is written"
+    # the timed roads run it: one road does, and without that road the guard says which line no road runs
+    assert _not_timed(mod) == []
+    assert _not_timed(mod, without=(road,)) == [(new[0][0], new[0][1].lineno)]
+    # and what that road takes on the finding's name shows it, at half the timed length: 0.6 s against 10 ms
+    name = "Tool" + "-checksum" * 3556 + "-x86_64.AppImage"
+
+    def taken(module):
+        import time
+        start = time.perf_counter()
+        _name_roads(name, mod=module)[road]()
+        return time.perf_counter() - start
+    slow, usual = taken(mod), max(taken(assets), 0.001)
+    assert slow > 10 * usual, f"{road}: {slow * 1000:.0f} ms with the pattern put back, {usual * 1000:.0f} ms without"
+
+
 # ---------------------------------------------------------------- a filter and another family's package (R4.2, R2.6.4; CR1 #333)
 # How it slipped past: the one test of a filter that picks a native package of another family asked
 # that it be chosen, on a computer of no family, and no test installed what such a choice gives. So
@@ -480,6 +770,81 @@ def test_a_native_package_needs_its_reader_and_its_package_manager(tools):
         assert assets.tools_missing(kind) == []
 
 
+# ---------------------------------------------------------------- a filter chooses among the files this computer can run (R2.6.4, R4.2; CR1 #798)
+# How it slipped past: R2.6.4 said a filter "overrides automatic asset selection", and nothing held
+# that sentence to the code, where a filter narrows the release's files first and R4.2's rules then
+# pass over what this computer can't run. Each fix of a CPU's or a platform's name (CR1 #301, #302,
+# #791) took a file out of a filter's reach too, and its tests chose without a filter. The owner's
+# decision (2026-12-23): the code is right, and the sentence was wrong. The class: a rule of R4.2
+# that a filter is said to set aside. Each kind of file R4.2 passes over is asked for by a filter
+# that names it alone, beside a file this computer can run, on each platform.
+NOT_THIS_COMPUTERS = [
+    # (the file a filter names, the file this computer can run, the platform, the CPU, the family, the filter)
+    ("foo-1.0-win32.zip", "foo-1.0-win64.zip", "windows", "x86_64", "", "win32"),                      # the finding's two
+    ("tool_1.0_linux_386.tar.gz", "tool_1.0_linux_amd64.tar.gz", "linux", "x86_64", "", "386"),
+    ("foo-1.0-arm64.zip", "foo-1.0-x64.zip", "windows", "x86_64", "", "arm64"),                        # another CPU's name
+    ("foo_1.0_i386.deb", "foo_1.0_amd64.deb", "linux", "x86_64", "debian", "i386"),
+    ("foo-1.0-1.aarch64.rpm", "foo-1.0-1.x86_64.rpm", "linux", "x86_64", "fedora", "aarch64"),
+    ("Tool-1.0-aarch64.AppImage", "Tool-1.0-x86_64.AppImage", "linux", "x86_64", "", "aarch64"),
+    ("Tool-1.0-x86_64.AppImage", "Tool-1.0-aarch64.AppImage", "linux", "arm64", "", "x86_64"),
+    ("tool_1.0_linux_armv7.tar.gz", "tool_1.0_linux_arm64.tar.gz", "linux", "arm64", "", "armv7"),
+    ("Tool-1.0-x64.dmg", "Tool-1.0-arm64.dmg", "macos", "arm64", "", "x64"),
+    ("Tool-1.0.dmg", "Tool-1.0-x86_64.AppImage", "linux", "x86_64", "", r"\.dmg$"),                    # another platform's file
+    ("Tool-Setup-1.0.exe", "Tool-1.0-x86_64.AppImage", "linux", "x86_64", "", r"\.exe$"),
+    ("tool-darwin-amd64.tar.gz", "tool-linux-amd64.tar.gz", "linux", "x86_64", "", "darwin"),
+    ("tool-windows-amd64.zip", "tool-linux-amd64.tar.gz", "linux", "x86_64", "", "windows"),
+    ("tool-freebsd-amd64.tar.gz", "tool-linux-amd64.tar.gz", "linux", "x86_64", "", "freebsd"),
+    ("Tool-1.0-android.apk", "Tool-1.0-x86_64.AppImage", "linux", "x86_64", "", r"\.apk$"),
+    ("tool-linux-amd64.tar.gz", "tool-windows-amd64.zip", "windows", "x86_64", "", "linux"),
+    ("tool-macos-x64.zip", "tool-windows-x64.zip", "windows", "x86_64", "", "macos"),
+    ("Tool-1.0-x86_64.AppImage", "Tool-1.0-x64-setup.exe", "windows", "x86_64", "", "AppImage"),
+    ("Tool-1.0-x64-setup.exe", "Tool-1.0-arm64.dmg", "macos", "arm64", "", "setup")]
+
+
+@pytest.mark.parametrize("named,runs,os_name,cpu,family,picks", NOT_THIS_COMPUTERS, ids=[f"{c[0]} on {c[2]} {c[3]}" for c in NOT_THIS_COMPUTERS])
+def test_a_filter_that_names_another_cpus_or_platforms_file_gives_no_download(tools, named, runs, os_name, cpu, family, picks):
+    from appkata_core import catalog
+    tools("dpkg-deb", "apt-get", "rpm", "dnf")              # every package tool is here: none of these is passed over for want of one
+    nothing = (None, "", f"no download for {assets.pretty(os_name)} {cpu}")
+    chosen = lambda rel, **how: (lambda c: (c.asset.name if c.asset else None, c.kind, c.reason))(      # noqa: E731
+        assets.choose(rel, os_name, cpu, family, **how))
+    assert re.search(picks, named, re.I) and not re.search(picks, runs, re.I)                           # the filter names that file alone
+    for rel in (A(named), A(named, runs), A(runs, named)):
+        assert chosen(rel, override=picks) == nothing                       # alone, and beside the file this computer runs
+        assert assets.candidates(rel, os_name, cpu, family, override=picks) == []               # the plan has no card for it
+        assert assets.offered(rel, os_name, cpu, family, picks) == ([], nothing[2])
+        # your own filter is never set aside for it, and so the catalog has no file (R2.6.4)
+        yours = {"assetFilter": picks, "by": {"assetFilter": "you"}}
+        assert catalog.choose_with(yours, rel, os_name, cpu, family).asset is None
+        assert catalog.choose_with(yours, rel, os_name, cpu, family, picked=named).asset is None       # nor does a saved answer bring it in
+    # without the filter, and with one that leaves both, the file this computer runs is the download
+    assert chosen(A(named, runs))[0] == chosen(A(named, runs), override=".")[0] == runs
+    assert chosen(A(named, runs), override=picks, invert=True)[0] == runs
+    assert chosen(A(named)) == chosen(A(named), override=".") == nothing
+    # a Trust's recommended filter that names such a file "matches no file here", and is ignored (R4.2, R10.3.1)
+    theirs = {"assetFilter": picks, "by": {"assetFilter": "foss-picks"}}
+    assert catalog.choose_with(theirs, A(named, runs), os_name, cpu, family).asset.name == runs
+
+
+def test_r2_6_4_says_a_filter_chooses_among_the_files_this_computer_can_run():
+    import reqdocs
+    said = " ".join(reqdocs.item("R2.6.4").split())
+    assert "overrides" not in said                         # what it said, and the code never did
+    assert said.startswith("**Download filter.** A regex for each OS and architecture that chooses the download in place of "
+                           "AppKata's own choice (R4.2), among the files of the release this computer can run and no others.")
+    assert "one of another platform, one named for another CPU" in said and "or a release's side file" in said
+    assert "with a filter as without one" in said
+    # the two messages, as the choice gives them
+    assert '"no download for <OS> <arch>"' in said and '"the download filter matches nothing"' in said
+    assert assets.choose(A("foo-1.0-win32.zip"), "windows", "x86_64", override="win32").reason == "no download for Windows x86_64"
+    assert assets.choose(A("foo-1.0-win32.zip"), "windows", "x86_64", override="win64").reason == "the download filter matches nothing"
+    # what a filter adds: the other family's package, where its tools are (CR1 #333; the test above this section)
+    assert "the other family's package" in said and "`rpm` and `dnf`, `dpkg-deb` and `apt-get`" in said
+    assert assets.PACKAGE_TOOLS == {"deb": ("dpkg-deb", "apt-get"), "rpm": ("rpm", "dnf")}
+    # and R4.2 still says which files are chosen on Windows
+    assert "Only x64 files are chosen." in " ".join(reqdocs.item("R4.2").split())
+
+
 # ---------------------------------------------------------------- one list for the catalog, the plan and the install (R4.2, R4.9; CR1 #788)
 # How it slipped past: the install plan took a release's files from candidates(), which had no
 # filter to take, while the catalog and the install chose with the Source's; and no test of a plan
@@ -498,14 +863,23 @@ def _with_filters(yours, recommended, os_name):
     return catalog.effective_source(ss, rec, by, os_name, "x86_64", False)
 
 
+# The same release with a second file beside each kind's that ranks the same as it. Those of the
+# first card's kind have cards of their own (R4.9.1), and what holds of a plan's cards holds of
+# them too (the close calls, below); a later kind's second file has none, and no card names it.
+WITH_CLOSE_FILES = ONE_RELEASE + ["Tool-1.0-x86_64-qt6.AppImage", "Tool-1.0-linux-x86_64-musl.tar.gz", "tool_1.0_amd64-noble.deb",
+                                  "tool-1.0-1.fc43.x86_64.rpm", "Tool-1.0-win64-PDBs.zip", "Tool-1.0-standalone.exe",
+                                  "Tool-Installer-1.0.exe", "Tool-1.0-x64-legacy.msi"]
+
+
+@pytest.mark.parametrize("names", [ONE_RELEASE, WITH_CLOSE_FILES], ids=["one file of each kind", "with close files"])
 @pytest.mark.parametrize("os_name,family", [("linux", "debian"), ("linux", "fedora"), ("linux", ""), ("windows", "")])
 @pytest.mark.parametrize("yours,recommended", [("", ""), (r"\.tar\.gz$", ""), (r"\.(deb|rpm|msi)$", ""), ("nomatch", ""), ("(", ""),
                                                ("sha256", ""), ("aarch64", ""), ("", r"\.tar\.gz$"), ("", r"\.(deb|rpm|msi)$"),
                                                ("", "nomatch"), ("", "("), ("portable|Setup", "nomatch"), ("nomatch", "portable")])
-def test_the_install_plans_files_and_the_installs_file_come_from_one_list(tools, os_name, family, yours, recommended):
+def test_the_install_plans_files_and_the_installs_file_come_from_one_list(tools, os_name, family, yours, recommended, names):
     from appkata_core import catalog
     tools("rpm", "dnf", "dpkg-deb", "apt-get")
-    eff, rel = _with_filters(yours, recommended, os_name), A(*ONE_RELEASE)
+    eff, rel = _with_filters(yours, recommended, os_name), A(*names)
     cards = catalog.candidates_with(eff, rel, os_name, "x86_64", family)
     name = lambda choice: choice.asset.name if choice.asset else None       # noqa: E731
     # the card the dialog preselects is the catalog's file, and no card when the catalog has no file
@@ -513,13 +887,14 @@ def test_the_install_plans_files_and_the_installs_file_come_from_one_list(tools,
     for card in cards:              # installing a card downloads that card's own file (CR1 #792), here and at each update
         assert name(catalog.choose_with(eff, rel, os_name, "x86_64", family, prefer=card.kind, picked=name(card))) == name(card)
         later = name(card).replace("1.0", "1.1")                # the same card of the next release, whose files have other names
-        assert name(catalog.choose_with(eff, A(*(n.replace("1.0", "1.1") for n in ONE_RELEASE)), os_name, "x86_64", family,
-                                        prefer=card.kind, picked=name(card))) == later
+        for order in (names, names[::-1]):                      # whatever order the forge gives that release's files in
+            assert name(catalog.choose_with(eff, A(*(n.replace("1.0", "1.1") for n in order)), os_name, "x86_64", family,
+                                            prefer=card.kind, picked=name(card))) == later
         first = next(c for c in cards if c.kind == card.kind)   # a kind alone, with no file named, is the first card of that kind
         assert name(catalog.choose_with(eff, rel, os_name, "x86_64", family, prefer=card.kind)) == name(first)
     for prefer in KINDS:            # and whatever is preferred or picked, the install takes a file the plan has a card for
         assert name(catalog.choose_with(eff, rel, os_name, "x86_64", family, prefer=prefer)) in ([name(c) for c in cards] or [None])
-        for picked in ONE_RELEASE + ["Tool-0.9-portable.exe", "Tool-0.9.pkg", "nothing"]:
+        for picked in ONE_RELEASE + [name(c) for c in cards] + ["Tool-0.9-portable.exe", "Tool-0.9.pkg", "nothing"]:
             assert name(catalog.choose_with(eff, rel, os_name, "x86_64", family, prefer=prefer, picked=picked)) in ([name(c) for c in cards] or [None])
     if yours and yours != "(":      # every card is a file your filter leaves
         assert all(re.search(yours, name(c)) for c in cards)
@@ -608,6 +983,172 @@ def test_r4_9_says_that_a_picked_card_installs_its_own_file_and_what_an_update_t
     assert "**Install** takes the file of the card that is chosen" in r4
     assert "a portable `.exe` and an installer `.exe` are two kinds" in r4
     assert "the file's name" in r4.split("R4.9.3.")[1].split("R4.9.4.")[0]
+
+
+# ---------------------------------------------------------------- a close call is the user's (R4.2, R4.9.1 to R4.9.3; PR #781's review, P1-2, P2-2 and P2-3)
+# The owner's decision of 2026-12-23 on the three: a name ranks a file and doesn't decide. No new
+# rule reads a run-together word (DebugSymbols) or an archive's first word (symbols-win64.zip):
+# R4.2 says what isn't read, and where files of one kind rank the same, each has a card and the
+# plan asks, where the shorter name was the download and the other had no card at all.
+# How it slipped past: every release in these tests had one file of a kind, or two that a rule
+# tells apart, so nothing showed that between two it ranks the same the choice was made by the
+# length of a name. The class: a call a rank can't make, made all the same. The first test holds
+# every such pair to a card each; the class test above (the plan's files and the install's) takes
+# a release with a close file beside every kind's through each card, each filter and the update.
+CLOSE_CALLS = [
+    # (the release's files, the platform, the family, the cards in order: (the file, whether it is close))
+    (["MyApp-1.0-win-x64.zip", "MyApp-1.0-win-x64-DebugSymbols.zip", "MyApp-1.0-win-x64-setup.exe"], "windows", "",     # P1-2's word
+     [("MyApp-1.0-win-x64.zip", True), ("MyApp-1.0-win-x64-DebugSymbols.zip", True), ("MyApp-1.0-win-x64-setup.exe", False)]),
+    (["symbols-win64.zip", "tool-1.0-win64.zip"], "windows", "", [("symbols-win64.zip", True), ("tool-1.0-win64.zip", True)]),   # P2-2's
+    (["checksums-1.0-windows.zip", "tool-1.0-windows.zip"], "windows", "", [("tool-1.0-windows.zip", True), ("checksums-1.0-windows.zip", True)]),
+    # three real releases of the demo catalog: OBS Studio 32.2.2's and KeePassXC 2.7.12's
+    (["OBS-Studio-32.2.2-Windows-x64.zip", "OBS-Studio-32.2.2-Windows-x64-PDBs.zip", "OBS-Studio-32.2.2-Windows-x64-Installer.exe"], "windows", "",
+     [("OBS-Studio-32.2.2-Windows-x64.zip", True), ("OBS-Studio-32.2.2-Windows-x64-PDBs.zip", True),
+      ("OBS-Studio-32.2.2-Windows-x64-Installer.exe", False)]),
+    (["KeePassXC-2.7.12-Win64.zip", "KeePassXC-2.7.12-Win64-LegacyWindows.zip", "KeePassXC-2.7.12-Win64.msi",
+      "KeePassXC-2.7.12-Win64-LegacyWindows.msi"], "windows", "",      # the two .msi too rank the same: not the first card's, so one card
+     [("KeePassXC-2.7.12-Win64.zip", True), ("KeePassXC-2.7.12-Win64-LegacyWindows.zip", True), ("KeePassXC-2.7.12-Win64.msi", False)]),
+    (["OBS-Studio-32.2.2-Ubuntu-24.04-x86_64.deb", "OBS-Studio-32.2.2-Ubuntu-26.04-x86_64.deb"], "linux", "debian",
+     [("OBS-Studio-32.2.2-Ubuntu-24.04-x86_64.deb", True), ("OBS-Studio-32.2.2-Ubuntu-26.04-x86_64.deb", True)]),
+    # a kind that isn't the first has its one card, as before: only the file an install takes unasked is a call to ask about
+    (["tool-x86_64.AppImage", "tool-linux-x86_64-gnu.tar.gz", "tool-linux-x86_64-musl.tar.gz"], "linux", "",
+     [("tool-x86_64.AppImage", False), ("tool-linux-x86_64-gnu.tar.gz", False)]),
+    (["tool-linux-x86_64-gnu.tar.gz", "tool-linux-x86_64-musl.tar.gz"], "linux", "",                   # and with no AppImage, it is
+     [("tool-linux-x86_64-gnu.tar.gz", True), ("tool-linux-x86_64-musl.tar.gz", True)]),
+    (["a-x64.zip", "b-x64.zip", "c-x64.zip"], "windows", "", [("a-x64.zip", True), ("b-x64.zip", True), ("c-x64.zip", True)]),
+    (["Tool-1.0-portable.exe", "Tool-1.0-standalone.exe", "Tool-Setup-1.0.exe"], "windows", "",          # R15.3's two kinds of .exe, each its own
+     [("Tool-1.0-portable.exe", True), ("Tool-1.0-standalone.exe", True), ("Tool-Setup-1.0.exe", False)]),
+    # no close call, where R4.2 ranks one file before the other: by its CPU's name, `universal`, or this platform's name
+    (["Tool-x86_64.AppImage", "Tool-universal.AppImage", "Tool.AppImage"], "linux", "", [("Tool-x86_64.AppImage", False)]),
+    (["syncthing-linux-amd64-v2.1.6.tar.gz", "syncthing-illumos-amd64-v2.1.6.tar.gz"], "linux", "", [("syncthing-linux-amd64-v2.1.6.tar.gz", False)]),
+    (["tool-1.0-x64.zip", "tool-1.0.zip", "tool-1.0-x64-setup.exe", "tool-1.0-setup.exe"], "windows", "",
+     [("tool-1.0-x64.zip", False), ("tool-1.0-x64-setup.exe", False)]),
+    # nor between two kinds, which R4.2's order of preference ranks; a side file has no card, close or not
+    (["Tool-1.0-x86_64.AppImage", "Tool-1.0-linux-x86_64.tar.gz", "Tool-1.0-x86_64-debug.AppImage", "Tool-1.0-x86_64.AppImage.zsync"], "linux", "",
+     [("Tool-1.0-x86_64.AppImage", False), ("Tool-1.0-linux-x86_64.tar.gz", False)])]
+
+
+@pytest.mark.parametrize("names,os_name,family,cards", CLOSE_CALLS, ids=[c[0][1] for c in CLOSE_CALLS])
+def test_files_of_one_kind_that_rank_the_same_each_have_a_card_and_are_marked_close(tools, names, os_name, family, cards):
+    tools("dpkg-deb", "apt-get")
+    shown = lambda rel, **how: [(c.asset.name, c.close) for c in assets.candidates(rel, os_name, "x86_64", family, **how)]      # noqa: E731
+    kinds = lambda got: list(dict.fromkeys(assets.order_key(assets.kind_of(n), n) for n, _ in got))                              # noqa: E731
+    assert shown(A(*names)) == cards
+    for order in (names[::-1], sorted(names), sorted(names, reverse=True)):         # the release's files in any order
+        got = shown(A(*order))
+        # names of one length that rank the same come in the release's own order; each kind's cards stay together
+        assert sorted(got) == sorted(cards) and kinds(got) == kinds(cards), order
+    rel = A(*names)
+    assert assets.choose(rel, os_name, "x86_64", family).asset.name == cards[0][0]     # the catalog's file is the first card's
+    for name, _ in cards:               # each card installs its own file (CR1 #792), a close one too
+        assert assets.choose(rel, os_name, "x86_64", family, picked=name).asset.name == name
+    # a filter of your own that leaves one of them made the call: one card, and nothing close about it
+    for name, close in cards:
+        if close:
+            assert shown(rel, override="^" + re.escape(name) + "$") == [(name, False)]
+
+
+def test_the_findings_side_files_are_cards_beside_the_apps_own_file_and_never_the_only_card():
+    """P1-2 and P2-2 as the review ran them, on Windows. Beside an installer the archive was the
+    first card and the plan asked already (two of R4.2.1's kinds): unchanged. Beside the app's own
+    archive it was a coin toss on the names' lengths, with one card."""
+    cards = lambda *names: [(c.asset.name, c.kind, c.close) for c in assets.candidates(A(*names), "windows", "x86_64")]      # noqa: E731
+    assert cards("MyApp-1.0-win-x64-setup.exe", "MyApp-1.0-win-x64-DebugSymbols.zip") == [
+        ("MyApp-1.0-win-x64-DebugSymbols.zip", "zip", False), ("MyApp-1.0-win-x64-setup.exe", "exe", False)]
+    for side, own in (("symbols-win64.zip", "tool-1.0-win64.zip"), ("debug-x64.zip", "tool-1.0-x64.zip"),         # P2-2's
+                      ("dbgsym-win64.zip", "tool-1.0-win64.zip"), ("sha256sums-x64.zip", "tool-1.0-x64.zip")):
+        assert cards(side, "tool-1.0-x64-setup.exe") == [(side, "zip", False), ("tool-1.0-x64-setup.exe", "exe", False)], side
+        both = sorted([(side, "zip", True), (own, "zip", True)], key=lambda c: len(c[0]))               # the shorter name first, as it ranked
+        assert cards(side, own) == cards(own, side) == both, side
+    for side in ("MyApp-1.0-win-x64-DebugSymbols.zip", "MyApp-1.0-win-x64-debugsymbols.zip", "MyApp-1.0-win-x64-withdebug.zip"):
+        assert cards(side, "MyApp-1.0-win-x64.zip") == [("MyApp-1.0-win-x64.zip", "zip", True), (side, "zip", True)], side
+
+
+@pytest.mark.parametrize("picked,later,taken", [
+    # the answer picked one of two files that rank the same: the update takes the later release's file most like it
+    ("KeePassXC-2.7.12-Win64-LegacyWindows.zip", ["KeePassXC-2.8.0-Win64.zip", "KeePassXC-2.8.0-Win64-LegacyWindows.zip",
+                                                  "KeePassXC-2.8.0-Win64.msi", "KeePassXC-2.8.0-Win64-LegacyWindows.msi"],
+     "KeePassXC-2.8.0-Win64-LegacyWindows.zip"),
+    ("KeePassXC-2.7.12-Win64.zip", ["KeePassXC-2.8.0-Win64.zip", "KeePassXC-2.8.0-Win64-LegacyWindows.zip",
+                                    "KeePassXC-2.8.0-Win64-LegacyWindows.msi", "KeePassXC-2.8.0-Win64.msi"], "KeePassXC-2.8.0-Win64.zip"),
+    ("KeePassXC-2.7.12-Win64-LegacyWindows.msi", ["KeePassXC-2.8.0-Win64.zip", "KeePassXC-2.8.0-Win64-LegacyWindows.zip",
+                                                  "KeePassXC-2.8.0-Win64.msi", "KeePassXC-2.8.0-Win64-LegacyWindows.msi"],
+     "KeePassXC-2.8.0-Win64-LegacyWindows.msi"),
+    ("OBS-Studio-32.2.2-Windows-x64-PDBs.zip", ["OBS-Studio-33.0.0-Windows-x64.zip", "OBS-Studio-33.0.0-Windows-x64-PDBs.zip"],
+     "OBS-Studio-33.0.0-Windows-x64-PDBs.zip"),
+    ("tool-1.0-win64.zip", ["symbols-win64.zip", "tool-1.1-win64.zip"], "tool-1.1-win64.zip"),            # never the shorter name for being shorter
+    ("b-x64.zip", ["a-x64.zip", "b-x64.zip", "c-x64.zip"], "b-x64.zip"),                                  # the file of that name, as before
+    # the word that tells the files apart, wherever it stands: before a part that changes too, in the middle, before the version
+    ("Tool-1.0-legacy-build5-win64.zip", ["Tool-1.1-modern-build6-win64.zip", "Tool-1.1-legacy-build6-win64.zip"], "Tool-1.1-legacy-build6-win64.zip"),
+    ("Tool-1.0-cuda-0a1b2c3-win64.zip", ["Tool-1.1-cpu-4d5e6f7-win64.zip", "Tool-1.1-cuda-4d5e6f7-win64.zip"], "Tool-1.1-cuda-4d5e6f7-win64.zip"),
+    ("Tool-1.0-win64.zip", ["Tool-1.1-win64.zip", "Tool-1.1-legacy-win64.zip"], "Tool-1.1-win64.zip"),
+    ("Tool-1.0-legacy-win64.zip", ["Tool-1.1-win64.zip", "Tool-1.1-legacy-win64.zip"], "Tool-1.1-legacy-win64.zip"),
+    ("Tool-win64-legacy-1.0.zip", ["Tool-win64-1.1.zip", "Tool-win64-legacy-1.1.zip"], "Tool-win64-legacy-1.1.zip"),
+    ("tool_1.0_win64_legacy.zip", ["Tool-1.1-win64-full.zip", "Tool-1.1-win64-legacy.zip"], "Tool-1.1-win64-legacy.zip"),     # whatever the marks and the case
+    # a number that tells them apart counts where it stands, and a version's numbers count nowhere else
+    ("tool-1.0-py3.10-win64.zip", ["tool-1.10-py3.11-win64.zip", "tool-1.10-py3.10-win64.zip"], "tool-1.10-py3.10-win64.zip"),
+    ("Tool-26.1-win64-qt-24.04.zip", ["Tool-24.2-win64-qt-26.04.zip", "Tool-24.2-win64-qt-24.04.zip"], "Tool-24.2-win64-qt-24.04.zip"),
+    ("Tool-1.0-win64-qt5.zip", ["Tool-5.0-win64-qt6.zip", "Tool-5.0-win64-qt5.zip"], "Tool-5.0-win64-qt5.zip"),
+    ("Tool-25.32-win64.zip", ["Tool-26.04-13.6-win64.zip", "Tool-13.6-win64.zip"], "Tool-13.6-win64.zip"),      # a longer name is less like it for its length
+    # a later release with one file of that kind, or one R4.2 ranks first: that one, as before
+    ("KeePassXC-2.7.12-Win64-LegacyWindows.zip", ["KeePassXC-2.8.0-Win64.zip", "KeePassXC-2.8.0-Win64.msi"], "KeePassXC-2.8.0-Win64.zip"),
+    ("tool-1.0-legacy.zip", ["tool-1.1-x64.zip", "tool-1.1-legacy.zip"], "tool-1.1-x64.zip"),
+    # and with none of that kind, the preferred one (R4.9.3), which may be a close call that was never the user's: the first by rank
+    ("tool-1.0-x64.msi", ["tool-1.1-x64.zip", "tool-1.1-x64-PDBs.zip"], "tool-1.1-x64.zip")])
+def test_an_update_takes_of_the_files_that_rank_the_same_the_one_most_like_the_file_that_was_picked(picked, later, taken):
+    kind = assets.kind_of(picked)
+    for order in (later, later[::-1]):
+        assert assets.choose(A(*order), "windows", "x86_64", prefer=kind, picked=picked).asset.name == taken
+
+
+def test_an_ubuntu_releases_package_is_kept_at_each_update(tools):
+    tools("dpkg-deb", "apt-get")
+    debs = lambda version: [f"OBS-Studio-{version}-Ubuntu-24.04-x86_64.deb", f"OBS-Studio-{version}-Ubuntu-26.04-x86_64.deb"]      # noqa: E731
+    for mine in (0, 1):
+        file = debs("32.2.2")[mine]
+        for version in ("32.2.3", "32.3.0", "33.0.0", "40.24.04"):          # each update saves its own file's name (R4.9.3)
+            for order in (debs(version), debs(version)[::-1]):
+                assert assets.choose(A(*order), "linux", "x86_64", "debian", prefer="deb", picked=file).asset.name == debs(version)[mine]
+            file = debs(version)[mine]
+
+
+def test_r4_2_says_what_a_name_holds_that_isnt_read_and_r4_9_that_a_close_call_is_asked():
+    import reqdocs
+    r42, r491, r492, r493 = (" ".join(reqdocs.item(i).split()) for i in ("R4.2", "R4.9.1", "R4.9.2", "R4.9.3"))
+    said = r42[r42.index("Two things a name can hold are not read."):r42.index("Format order on Linux:")]
+    ticked = re.findall(r"`([^`]+)`", said)
+    # a word that runs into another marks no side file: its examples are downloads, as R4.2's own words have it
+    assert "A side file's word that runs into another word" in said and "marks no side file" in said
+    for name in ("name-1.0-DebugSymbols.zip", "name-debugsymbols.zip", "name-withdebug.AppImage"):
+        assert name in ticked and not assets.SKIP.search(name)
+        os_name = "linux" if name.endswith(".AppImage") else "windows"
+        assert assets.choose(A(name), os_name, "x86_64").asset.name == name
+    # the first word is the app's own: an archive that goes on past a version is a download, one that doesn't is a side file
+    assert "the first word of a name is the app's own" in said
+    for name in ("symbols-win64.zip", "checksums-1.0-windows.zip"):
+        assert name in ticked and assets.choose(A(name), "windows", "x86_64").asset.name == name
+    assert "Checksum-1.6.zip" in ticked and "has no download" in said
+    assert assets.choose(A("Checksum-1.6.zip"), "windows", "x86_64").reason == "no download for Windows x86_64"
+    assert "A file's name ranks it and doesn't settle what it is" in said and "the install dialog asks (R4.9.1)" in said
+    # when it asks, with its two examples
+    assert "or the call between its files is close" in r491 and "AppKata picks none of them by itself" in r491
+    for pair, os_name, family in ((["Tool-1.0-win64.zip", "Tool-1.0-win64-PDBs.zip"], "windows", ""),
+                                  (["tool_1.0-ubuntu24.04_amd64.deb", "tool_1.0-ubuntu26.04_amd64.deb"], "linux", "debian")):
+        assert [c.close for c in assets.candidates(A(*pair), os_name, "x86_64", family)] == [True, True]
+    assert "`Tool-1.0-win64.zip` and `Tool-1.0-win64-PDBs.zip`" in r491 and "a `.deb` for each of two Ubuntu releases" in r491
+    # the cards, and what an update takes
+    assert "each file that ranks the same as the first card's has a card of its own, right after it, and none of those cards is Recommended" in r492
+    assert "the one of them whose name is most like the saved file's" in r493
+    # how "most like" is judged: the words, numbers apart, then the names' ends (PR #815's review, P2-1)
+    assert ("first by the words the two names share, whatever their case and numbers apart" in r493
+            and "by how much of the two names is the same from the start and from the end" in r493)
+    assert assets.choose(A("Tool-1.1-win64.zip", "Tool-1.1-win64-PDBs.zip"), "windows", "x86_64", picked="Tool-1.0-win64-PDBs.zip").asset.name \
+        == "Tool-1.1-win64-PDBs.zip"                    # R4.9.3's own example
+    # a tarball that names no platform is the source code (the rule was in the code alone)
+    assert "A tarball is a download only when its name gives Linux, this computer's architecture or `universal`" in r42
+    assert "`name-1.2.tar.xz`" in r42 and assets.choose(A("name-1.2.tar.xz"), "linux", "x86_64").asset is None
+    for name in ("name-1.2-linux.tar.xz", "name-1.2-x86_64.tar.xz", "name-1.2-universal.tar.xz"):
+        assert assets.choose(A(name), "linux", "x86_64").asset.name == name
 
 
 # ---------------------------------------------------------------- download filters run on RE2 (R2.6.4, R10.3.1; CR1 #249)
@@ -777,6 +1318,29 @@ def _read_as_valid(pattern, tmp_path):
     return answers["the check"]
 
 
+def _kept_but_not_read(pattern):
+    """Whether each road a filter comes in by takes this one as a filter RE2 had no memory to read
+    (R2.6.4): it chooses no file, the reason is the memory and says the restart, and what was
+    given it to keep keeps it as written. One answer, or the test fails."""
+    from appkata_core import catalog, transfer
+    rel, why, problems = A("Tool-1.0-linux-x86_64.AppImage"), assets.NO_MEMORY, []
+    section, warns = trustfile.parse_section("Zettlr", f"## Zettlr::Settings\n\n- Download filter: `{pattern}`\n")
+    settings = {"asset_filters": {"linux-x86_64": pattern}, "asset_filter": pattern}
+    yours = catalog.choose_with({"assetFilter": pattern, "by": {"assetFilter": "you"}}, rel, "linux", "x86_64", "")
+    answers = {
+        "the check": assets.filter_fault(pattern) == why,
+        "a file's choice": assets.choose(rel, "linux", "x86_64", override=pattern).reason == assets.NOT_READ,
+        "the catalog's choice": (yours.asset, yours.reason) == (None, assets.NOT_READ),
+        "a Trust's file": section["opts"] == {"assetFilter": pattern}
+        and warns == [f"Zettlr::Settings: the Download filter “{pattern}” wasn't read ({why}); it's kept, and not used until then."],
+        "an import": transfer._valid_filters(settings, "https://github.com/o/r", problems) == settings
+        and problems == [f"https://github.com/o/r: the download filter{on} “{pattern}” wasn't read ({why}); it's kept as written"
+                         for on in (" (linux-x86_64)", "")],
+    }
+    assert len(set(answers.values())) == 1, answers
+    return answers["the check"]
+
+
 def test_a_filter_longer_than_256_characters_is_not_valid_by_any_road_and_is_never_given_to_re2(compiles, fresh, tmp_path):
     import time
     from appkata_core import transfer
@@ -820,28 +1384,98 @@ def test_a_filter_longer_than_256_characters_is_not_valid_by_any_road_and_is_nev
     assert "one longer than a filter may be" in said and "takes none of them" in said
 
 
-def test_a_filter_re2_has_no_memory_to_read_is_not_valid_for_now_and_raises_nothing(monkeypatch, fresh, tmp_path):
+# How it slipped past (PR #781's review, B3-4): B2-2's fix took a `MemoryError` for a state of the
+# computer that passes, so it kept nothing and read the filter again at the next ask, and its test
+# asked that it be so; what RE2 itself does after a failed reading was never run, under a limit on
+# memory or otherwise: about the 30th in a process ends the process. The class: a failure of a
+# library taken as one that can be tried again at no cost, at a place that is asked for every app
+# of every build. The stand-in counts what RE2 is given: one try for a filter, by whatever road
+# and however often, with the cache of compiled filters or without it.
+#
+# What that fix left (PR #815's review, P2-3, B2-3 joined): the kept answer was said and acted on
+# as every other reason a filter isn't valid is, "not valid RE2 syntax", by every road that keeps
+# a filter, though it is the computer's state and ends at a restart that nothing named. How it
+# slipped past: B3-4's tests asked each road for "not valid", which is what the roads did; none
+# asked what becomes of a filter that is valid and wasn't read. The class: one answer for "this
+# is wrong" and "this couldn't be looked at", where what follows from the two differs. So each
+# road is asked for both (_read_as_valid, _kept_but_not_read): not read is said as memory and a
+# restart, chooses no file, and loses no filter.
+def test_a_filter_re2_has_no_memory_to_read_is_not_valid_until_appkata_starts_again_and_is_tried_once(monkeypatch, fresh, tmp_path):
+    import functools
     import re2
-    pattern, real = fresh + r"|x86_64\.AppImage$", re2.compile
+    from appkata_core import catalog
+    why, real, tried = assets.NO_MEMORY, re2.compile, []
+    assert why == "AppKata had no memory to read it; restart AppKata to have it read"
+    assert assets.NOT_READ == "the download filter wasn't read: " + why and "RE2 syntax" not in assets.NOT_READ
 
     def no_memory(pattern, options=None):
+        tried.append(pattern)
         raise MemoryError()
+
+    def a_process_that_kept_nothing():
+        monkeypatch.setattr(assets, "_asked", assets._Asked())
+        monkeypatch.setattr(assets, "_compiled", functools.lru_cache(maxsize=assets.FILTERS_KEPT)(assets._compiled.__wrapped__))
+
+    def builds(pattern):
+        """Three builds of a catalog with 40 apps that have this filter: the file each app is left with."""
+        rel, chosen = A("Tool-1.0-linux-x86_64.AppImage", "Tool-1.0-linux-x86_64.tar.gz"), set()
+        for _ in range(3):
+            with assets.catalog_build():
+                chosen |= {catalog.choose_with({"assetFilter": pattern, "by": {"assetFilter": "foss-picks"}}, rel, "linux", "x86_64", "").asset.name
+                           for _ in range(40)}
+        return chosen
+
+    pattern, ours = fresh + r"|x86_64\.tar\.gz$", {"Tool-1.0-linux-x86_64.AppImage"}       # a Trust's filter that isn't valid chooses nothing: AppKata's own choice
     monkeypatch.setattr(re2, "compile", no_memory)
-    assert assets.filter_fault(pattern) == "not enough memory to read it" and not _read_as_valid(pattern, tmp_path)
-    with pytest.raises(assets.FilterError, match="not enough memory to read it"):
+    # every road a filter comes in by, the check twice, and three builds for 40 apps: not valid, and RE2 was given it once
+    assert assets.filter_fault(pattern) == why and _kept_but_not_read(pattern) and assets.filter_fault(pattern) == why
+    with pytest.raises(assets.FilterError, match=why):
         assets.name_filter(pattern)
-    # that is not kept: once there is memory, the filter is as valid as it is
+    assert builds(pattern) == ours and tried == [pattern]
+    # with memory again it is still not valid, and RE2 is not given it: that is kept while AppKata runs
     monkeypatch.setattr(re2, "compile", real)
-    assert _read_as_valid(pattern, tmp_path)
-    # nor is a search that has to read the filter again (the cache of compiled filters let it go)
+    assert assets.filter_fault(pattern) == why and _kept_but_not_read(pattern) and builds(pattern) == ours
+    assert tried == [pattern]
+    # AppKata started again has kept nothing, and the filter is the valid one it is
+    a_process_that_kept_nothing()
+    assert _read_as_valid(pattern, tmp_path) and builds(pattern) == {"Tool-1.0-linux-x86_64.tar.gz"}
+    # A filter that was read, and that the cache of compiled filters has let go: a search has RE2
+    # read it again, and with no memory for that the filter isn't valid from then on, for whoever
+    # asks. One try again.
     matches = assets.name_filter(pattern)
-    assets._compiled.cache_clear()
+    assert matches("Tool-1.0-x86_64.tar.gz") is True
+    monkeypatch.setattr(assets, "_compiled", functools.lru_cache(maxsize=assets.FILTERS_KEPT)(assets._compiled.__wrapped__))
     monkeypatch.setattr(re2, "compile", no_memory)
-    with pytest.raises(assets.FilterError, match="not enough memory to read it"):
-        matches("Another-1.0-x86_64.AppImage")
-    assert assets.choose(A("Other-1.0-x86_64.AppImage"), "linux", "x86_64", override=pattern).reason == "the download filter isn't valid RE2 syntax"
+    del tried[:]
+    with pytest.raises(assets.FilterError, match=why):
+        matches("Another-1.0-x86_64.tar.gz")
+    assert assets.choose(A("Other-1.0-x86_64.AppImage"), "linux", "x86_64", override=pattern).reason == assets.NOT_READ
+    assert assets.filter_fault(pattern) == why and builds(pattern) == ours
     monkeypatch.setattr(re2, "compile", real)
-    assert matches("Another-1.0-x86_64.AppImage") is True
+    with pytest.raises(assets.FilterError, match=why):
+        matches("Another-1.0-x86_64.tar.gz")
+    assert assets.filter_fault(pattern) == why and tried == [pattern]
+    # And where the cache of compiled filters keeps nothing, as it has none of a catalog with more
+    # filters than it has places: the answer is one of those every build finds from the build before.
+    other = fresh + r"-other|x86_64\.tar\.gz$"
+    monkeypatch.setattr(assets, "_compiled", functools.lru_cache(maxsize=0)(assets._compiled.__wrapped__))
+    monkeypatch.setattr(re2, "compile", no_memory)
+    assert builds(other) == ours
+    monkeypatch.setattr(re2, "compile", real)
+    assert builds(other) == ours and tried == [pattern, other]
+    with open(os.path.join(ROOT, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        said = " ".join(f.read().split()).split("R2.6.4.")[1].split("R2.6.5.")[0]
+    assert "A filter RE2 had no memory to read isn't valid either, until AppKata is started again" in said
+    assert "doesn't have RE2 read it a second time" in said
+    # what is said of it and what becomes of it (P2-3)
+    import reqdocs
+    assert f'"{why}"' in said and "and loses no filter for it" in said
+    assert "an import keeps one as written (R11.2), and so does a Trust's file (R10.3.1)" in said
+    assert "an app with such a filter of your own has no download, and one with a Trust's has AppKata's choice" in said
+    r267, r112, r1031 = (" ".join(reqdocs.item(i).split()) for i in ("R2.6.7", "R11.2", "R10.3.1"))
+    assert "shows \"Not read\" with that reason, and disables **Save** only when it isn't the filter the Source already has" in r267
+    assert "One AppKata had no memory to read is kept as written (R2.6.4), and the App log says that too" in r112
+    assert "One AppKata had no memory to read (R2.6.4) is kept, with a parse warning that says so" in r1031
 
 
 # ---------------------------------------------------------------- what a catalog build asks of the filters (R2.6.4; PR #781's review, P2-1 and B2-1)

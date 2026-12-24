@@ -459,8 +459,9 @@ def choose_with(eff: dict, assets: list, os_name: str, cpu: str, family: str, pr
 
 
 def candidates_with(eff: dict, assets: list, os_name: str, cpu: str, family: str) -> list:
-    """The best file of each kind, with the Source's download filter: the install plan's cards
-    (R4.9.2). Each is the file :func:`choose_with` gives when it is the one picked."""
+    """The best file of each kind, and the files that rank the same as the first (assets.of_each_kind),
+    with the Source's download filter: the install plan's cards (R4.9.2). Each is the file
+    :func:`choose_with` gives when it is the one picked."""
     return of_each_kind(offered_with(eff, assets, os_name, cpu, family)[0])
 
 

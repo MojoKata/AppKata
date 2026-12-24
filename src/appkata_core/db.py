@@ -48,6 +48,10 @@ CREATE TABLE IF NOT EXISTS channel_checks(
     url TEXT, kind TEXT, value TEXT, state TEXT DEFAULT 'unchecked', detail TEXT DEFAULT '', verified INTEGER,
     etag TEXT DEFAULT '', commit_seen TEXT DEFAULT '', version_seen TEXT DEFAULT '', tag TEXT DEFAULT '',
     built_from TEXT DEFAULT '', checked_at TEXT, PRIMARY KEY(url, kind, value));
+-- what an app's forge said of a name in a build's sources (R16.1.5): `kept` for good, else for the
+-- one build it was asked about; `build` is that build while it isn't judged yet, and NULL after
+CREATE TABLE IF NOT EXISTS forge_answers(
+    url TEXT, asked TEXT, answer TEXT, build TEXT, kept INTEGER DEFAULT 0, asked_at TEXT, PRIMARY KEY(url, asked));
 """
 
 

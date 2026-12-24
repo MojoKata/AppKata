@@ -6,6 +6,7 @@ import contextlib
 import functools
 import re
 import shutil
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -45,13 +46,23 @@ OTHER_ARCH = (r"(?<![a-z0-9])(i[3-6]86|(?<!\d\.)386(?!\.\d)|x86(?![_-]?64)|win32
 # though: debug symbols come as an AppImage or a package and checksums don't, so
 # File-Checksum-Tool-1.0-x86_64.AppImage, an app, had no download (B2-4). They are read in an
 # archive only.
+#
+# Whether the name is an archive's is asked once, from the name's start, and then the word is
+# looked for. It was asked after each checksum word the name has, by a lookahead that ran to the
+# name's end, on Python's `re`: a name of many such words that is no archive cost the square of
+# its length, 2.5 s for one of 64,000 characters, each time the catalog was built, in the
+# window's own thread. A forge gives a file any name: on GitLab a file linked from a release's
+# notes is named by the notes' own text (PR #781's review, P3-1). `.` is any character here, a
+# line break too, so a name is read the same whatever it holds. A name of more than 255 bytes is
+# no file of a release since (forges.NAME_BYTES; PR #815's review, B2-2); what reads a name here
+# stays in proportion to it all the same, whoever gives it one.
 SIDE_WORD = r"debug|debuginfo|debugsource|dbgsym|symbols|src|sources?"
 SUMS_WORD = r"checksums?|sha\d+sums?"
 _ARCHIVE = r"\.(?:zip|tgz|tar\.[a-z0-9]+)$"
 SKIP = re.compile(r"\.(sha\d+|sha256sum|md5|asc|sig|minisig|sbom|spdx|json|txt|blockmap|yml|yaml|zsync|sym|pdb|dsym)$"
                   rf"|[-_.]({SIDE_WORD})([-_.]|$)"
-                  rf"|[-_.]({SUMS_WORD})(?=(?:[-_.].*)?{_ARCHIVE})"
-                  rf"|^({SIDE_WORD}|{SUMS_WORD})([-_.]code)?([-_.]v?\d[\d.]*)?{_ARCHIVE}", re.I)
+                  rf"|^(?=.*{_ARCHIVE}).*?[-_.]({SUMS_WORD})[-_.]"
+                  rf"|^({SIDE_WORD}|{SUMS_WORD})([-_.]code)?([-_.]v?\d[\d.]*)?{_ARCHIVE}", re.I | re.S)
 UNIVERSAL = re.compile(r"universal|all[-_.]?arch|noarch", re.I)
 # A word of a file's name starts with no letter before it and ends with none after, and a capital
 # after a small letter starts one too ("ToolWin64", "macOS"). `win` and `mac` are in other words:
@@ -105,9 +116,33 @@ OTHER_OS = re.compile(r"android|\.apk$|\.aab$|(?<![a-z0-9])ios(?![a-z0-9])|\.ipa
 # name has 255 at most, and no example filter of the requirements or the demo data is a quarter
 # as long. What that leaves: a megabyte of such filters in an import's file still takes 40 s to
 # check, on the import's own thread, 10 ms at a time.
+#
+# A filter RE2 has no memory to read isn't valid either (NO_MEMORY), and that is an answer kept
+# like any other, until AppKata is started again. It was not kept, so that the filter would be
+# read again once there was memory. But RE2 doesn't live through many such readings: after 27 to
+# 37 that failed in a process (measured, under a limit on its memory), whatever the filter, the
+# next ends the process in `std::terminate`, with no traceback and nothing said. As the review
+# read it in the binding, RE2 writes an error of its own as a failed reading unwinds ("Stack not
+# empty", which `log_errors` doesn't silence), and ends where there is no memory for that
+# either. A catalog build asked again for each app that has the filter, and the next build
+# again, so a computer short of memory got there within one build (PR #781's review, B3-4). Each
+# filter has one try now. What that leaves: as many filters as that, no two alike and none read
+# before, each failing its one try.
+#
+# That answer is the computer's state at one moment and no fault of the filter's, and it was said
+# and acted on as a fault: "not valid RE2 syntax (not enough memory to read it)", which names no
+# way out, where the way out is to start AppKata again; the Source settings dialog, which opens on
+# the Source's own filter, had Save off for every other setting too; an import left the filter
+# out for good, and a Trust's file was read without it at every sync until the restart (PR #815's
+# review, P2-3). So it has its own words, which say the restart (NO_MEMORY, NOT_READ), and nothing
+# that keeps a filter drops one for it: what asks `filter_fault` tells this answer from the
+# others. Until the restart it still chooses no file.
 FILTER_MEMORY = 1 << 16
 FILTER_LENGTH = 256
 FILTERS_KEPT = 4096
+NO_MEMORY = "AppKata had no memory to read it; restart AppKata to have it read"
+NOT_VALID = "the download filter isn't valid RE2 syntax"        # why a release has no file, with a filter that isn't valid
+NOT_READ = f"the download filter wasn't read: {NO_MEMORY}"      # and with one RE2 had no memory to read
 
 
 class FilterError(ValueError):
@@ -118,8 +153,9 @@ class FilterError(ValueError):
 @functools.lru_cache(maxsize=FILTERS_KEPT)
 def _compiled(pattern: str, memory: int) -> tuple:
     """A filter compiled on RE2 with this much memory, as (it, ""), or (None, why it isn't valid, in
-    RE2's words). Kept: the same filter is asked for by the check that keeps it, by the message
-    about it, and for every app that has it each time the catalog is built."""
+    RE2's words, or NO_MEMORY where RE2 had none to read it). Kept, whichever it is: the same
+    filter is asked for by the check that keeps it, by the message about it, and for every app
+    that has it each time the catalog is built."""
     # imported here, where it is used: the core's modules load on the standard library alone, which
     # the scripts run on a system's own python3 count on (scripts/sandbox/, scripts/channels_e2e.py)
     import re2
@@ -139,6 +175,8 @@ def _compiled(pattern: str, memory: int) -> tuple:
         return None, said.decode("utf-8", "replace") if isinstance(said, bytes) else str(said)
     except UnicodeEncodeError:          # half of a surrogate pair, as JSON can carry one
         return None, "a character that isn't valid Unicode"
+    except MemoryError:                 # RE2's own: it is not asked to read this filter again (B3-4)
+        return None, NO_MEMORY
 
 
 class _Asked:
@@ -216,23 +254,22 @@ def name_filter(pattern: str) -> Callable[[str], bool]:
     if len(pattern) > FILTER_LENGTH:    # before anything is done with its text, or kept of it
         raise FilterError(f"longer than the {FILTER_LENGTH} characters a filter may have")
     memory = FILTER_MEMORY
-
-    def built() -> tuple:
-        # A filter RE2 has no memory to read isn't valid for now, and that is not kept: asked again,
-        # it is read again. The error went past everything that checks a filter, each of which
-        # expects a FilterError, and ended the import's thread with nothing said (B2-2).
-        try:
-            return _built(pattern, memory)
-        except MemoryError:
-            raise FilterError("not enough memory to read it") from None
-
-    why = _asked.kept((memory, pattern), lambda: built()[1])
+    # A filter RE2 had no memory to read isn't valid, as one it refuses isn't: a `MemoryError` went
+    # past everything that checks a filter, each of which expects a FilterError, and ended the
+    # import's thread with nothing said (B2-2).
+    why = _asked.kept((memory, pattern), lambda: _built(pattern, memory)[1])
     if why:
         raise FilterError(why)
 
     def found(name: str) -> bool:
+        rx, why = _built(pattern, memory)
+        if rx is None:
+            # The cache of compiled filters let this one go, and RE2 had no memory to read it
+            # again: it isn't valid from here on, for whoever asks.
+            _asked.now[memory, pattern] = why
+            raise FilterError(why)
         # the name as bytes: a name with half a surrogate pair is still a name to choose among
-        return built()[0].search(name.encode("utf-8", "replace")) is not None
+        return rx.search(name.encode("utf-8", "replace")) is not None
     return lambda name: _asked.kept((memory, pattern, name), lambda: found(name))
 
 
@@ -241,7 +278,9 @@ def filter_fault(pattern: str) -> str:
     everything that keeps a filter asks first (Source settings, Add source, an import, a Trust's
     file), so none is kept that can't run. RE2 quotes the part it stopped at, which can be the whole
     pattern: the answer is a line of 200 characters at most, since it goes into a toast, a parse
-    warning and the App log."""
+    warning and the App log. NO_MEMORY is the one answer that is no fault of the filter's: it
+    wasn't read, and isn't until AppKata is started again. What asks tells it apart, and loses no
+    filter for it."""
     try:
         name_filter(pattern)
     except FilterError as e:
@@ -261,6 +300,7 @@ class Choice:
     asset: Asset | None
     kind: str            # "appimage" | "flatpak" | "deb" | "rpm" | "tarball" | "zip" | "dmg" | "pkg" | "msi" | "exe" | "msix"
     reason: str = ""
+    close: bool = False  # one of several files of its card that rank the same (R4.9.1): a close call, which is the user's
 
 
 def kind_of(name: str) -> str:
@@ -385,8 +425,8 @@ def offered(assets: list[Asset], os_name: str, arch: str, family: str = "", over
         try:
             matches = name_filter(override)
             assets = [a for a in assets if matches(a.name) != invert]
-        except FilterError:
-            return [], "the download filter isn't valid RE2 syntax"
+        except FilterError as e:
+            return [], NOT_READ if str(e) == NO_MEMORY else NOT_VALID
         if not assets:
             return [], "the download filter matches nothing"
     order = preference(os_name, family)
@@ -412,7 +452,7 @@ def best(cands: list, why: str = "", prefer: str = "", picked: str = "") -> Choi
     installer .exe, two cards of one kind, the kind is the first: picking the installer's card
     downloaded the portable file (CR1 #792)."""
     if picked:
-        cands = [c for c in cands if c[2].name == picked] or [c for c in cands if same_card(picked, c[2].name)] or cands
+        cands = [c for c in cands if c[2].name == picked] or _of_card(cands, picked) or cands
     elif prefer and cands:
         cands = [c for c in cands if c[3] == prefer or category(c[3], exe_type(c[2].name)) == prefer] or cands
     if not cands:
@@ -421,21 +461,107 @@ def best(cands: list, why: str = "", prefer: str = "", picked: str = "") -> Choi
     return Choice(a, k)
 
 
+def _of_card(cands: list, picked: str) -> list:
+    """The files, of those :func:`offered`, of the card the picked file is on (:func:`same_card`),
+    the one to take first: the best of them, and where several rank the same (:func:`of_each_kind`),
+    the one of those whose name is most like the picked file's (:func:`_alike`). A release's
+    `Tool-2.0-win64.zip` and `Tool-2.0-win64-legacy.zip` rank the same, and the answer that picked
+    `Tool-1.0-win64-legacy.zip` is kept at the update (R4.9.3): by the rank alone the update took the
+    shorter name, the other file."""
+    same = [c for c in cands if same_card(picked, c[2].name)]
+    tied = [c for c in same if c[0] == same[0][0]]
+    if len(tied) > 1:
+        # max() gives the first of those that are as much like it, which is the first by rank.
+        # The whole names are judged. They were cut at 255 characters while what judged them grew
+        # faster than they do, and the cut dropped the end of a longer name, which is where files
+        # that rank the same differ, and of a name that is longer in lower case (PR #815's review,
+        # P2-4). The likeness is one pass now, and a release's file has a name of 255 bytes at most
+        # (forges.NAME_BYTES).
+        alike = _alike(picked.lower())
+        like = max(tied, key=lambda c: alike(c[2].name.lower()))
+        same = [like] + [c for c in same if c is not like]
+    return same
+
+
+# A word of a file's name, for telling names apart: letters and digits with no mark between them.
+_WORD = re.compile(r"[^\W_]+")
+
+
+def _words(name: str) -> Counter:
+    """The words of a file's name that aren't numbers, and how often it has each."""
+    return Counter(w for w in _WORD.findall(name) if not w.isdigit())
+
+
+def _alike(picked: str) -> Callable[[str], tuple]:
+    """How much a name is like the picked file's (R4.9.3), as what `max` compares: first the words
+    the two names share, numbers left out, as a share of the words they have; then the characters
+    the names have in common from the start and, in what is left of them, from the end, as a share
+    of their length.
+
+    The words tell `Tool-1.1-win64-PDBs.zip` from `Tool-1.1-win64.zip` after `Tool-1.0-win64-PDBs.zip`
+    wherever the release's version stands in the name, and whatever stands between: the version is
+    a number, and no word of it counts, so a later version that happens to hold a number of the
+    other file's name (`-Ubuntu-24.04` at version 40.24.04) decides nothing. Where the words are
+    the same, a number tells the files apart (an Ubuntu 24.04 and an Ubuntu 26.04 `.deb`), and it
+    counts where it stands: the names agree further from their ends with the file that has it.
+    Both are shares, as SequenceMatcher's ratio was, so a name with a part more is less like it
+    for that part: after `Tool-25.32-win64.zip` it is `Tool-13.6-win64.zip`, not `Tool-26.04-13.6-win64.zip`.
+
+    Each is one pass over the name. This was `difflib.SequenceMatcher`'s ratio, which finds the
+    longest matching runs again and again: 7 s for three names of 8,000 characters, and with
+    the names cut at 255 still up to 105 ms a pair (`abab…` beside `aaaa…`), for each file of the
+    release that ranks the same, at every catalog build: 3.6 s for 50 such files, 55 s for 1,000
+    (PR #815's review, P2-1). A thousand files of 255 characters take 5 to 9 ms now."""
+    words = _words(picked)
+    count = sum(words.values())
+
+    def like(name: str) -> tuple:
+        its = _words(name)
+        both = count + sum(its.values())
+        start = 0
+        for a, b in zip(picked, name):
+            if a != b:
+                break
+            start += 1
+        end = 0
+        for a, b in zip(reversed(picked[start:]), reversed(name[start:])):
+            if a != b:
+                break
+            end += 1
+        length = len(picked) + len(name)
+        return 2 * sum((words & its).values()) / both if both else 0.0, 2 * (start + end) / length if length else 0.0
+    return like
+
+
 def of_each_kind(cands: list) -> list[Choice]:
-    """The best file of each installable kind, of those :func:`offered`, in order of preference:
-    what the install dialog shows a card for (R4.9.2)."""
+    """What the install dialog shows a card for (R4.9.2), of the files :func:`offered`, in order of
+    preference: the best file of each installable kind, and right after the first of them every
+    other file of its kind that ranks the same as it, each of those marked `close`.
+
+    A file's name ranks it (R4.2) and doesn't settle what it is. Two files of one kind with the same
+    score differ by words nothing reads (`Tool-1.0-x64.zip` and `Tool-1.0-x64-PDBs.zip`, an
+    Ubuntu 24.04 and an Ubuntu 26.04 `.deb`, `symbols-win64.zip` and `tool-1.0-win64.zip`), and
+    only the length of their names chose between them: the shorter was the download, with nothing
+    asked, and the other had no card. Such a call is the user's (the owner's decision of
+    2026-12-23, on PR #781's P1-2, P2-2 and P2-3): each of them has a card, and the plan asks
+    (R4.9.1). Only the first card's, the file an install takes when nothing is asked: a later
+    kind's has its one card, as before."""
     seen, out = set(), []
-    for _, _, a, k in cands:
+    for score, _, a, k in cands:
         key = order_key(k, a.name)
         if key not in seen:
             seen.add(key)
             out.append(Choice(a, k))
+        elif len(seen) == 1 and score == cands[0][0]:       # the first kind's files come first in the order, the best of them first
+            out[0].close = True
+            out.append(Choice(a, k, close=True))
     return out
 
 
 def candidates(assets: list[Asset], os_name: str, arch: str, family: str = "", override: str = "",
                invert: bool = False) -> list[Choice]:
-    """The best file of each installable kind for this computer, in order of preference."""
+    """The best file of each installable kind for this computer, in order of preference, with the
+    files that rank the same as the first (:func:`of_each_kind`)."""
     return of_each_kind(offered(assets, os_name, arch, family, override, invert)[0])
 
 

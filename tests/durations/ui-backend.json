@@ -1,4 +1,6 @@
 {
- "short": 0.039,
- "tests": {}
+ "short": 0.056,
+ "tests": {
+  "tests/test_backend.py::test_no_worker_thread_of_the_application_makes_a_timer": 1.4
+ }
 }

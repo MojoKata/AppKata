@@ -16,6 +16,7 @@ from . import applog, dbus
 
 FLATHUB = "flathub"
 FLATHUB_REPO = "https://dl.flathub.org/repo/flathub.flatpakrepo"
+FLATHUB_URL = "https://dl.flathub.org/repo/"      # the repository that file names: what a remote fetches from when it is Flathub
 
 
 class FlatpakError(Exception):
@@ -24,6 +25,12 @@ class FlatpakError(Exception):
 
 def available() -> bool:
     return shutil.which("flatpak") is not None
+
+
+# where a session says its languages, as flatpak asks GLib for them (`flatpak_get_current_locale_langs`),
+# the messages' own first
+_LANGUAGES_FROM = ("LC_MESSAGES", "LANG", "LC_ADDRESS", "LC_COLLATE", "LC_CTYPE", "LC_IDENTIFICATION", "LC_MONETARY",
+                   "LC_MEASUREMENT", "LC_NAME", "LC_NUMERIC", "LC_PAPER", "LC_TELEPHONE", "LC_TIME")
 
 
 def _env() -> dict:
@@ -40,12 +47,24 @@ def _env() -> dict:
     fetches are the languages of the environment's categories and of `LANGUAGE`, and with none it
     fetches every language. So an install or an update made here took them all, where the user's
     own `flatpak` takes one (pr-review of #779, P1-4). `LC_ALL` overrides every category,
-    `LC_MESSAGES` too: the user's own becomes `LANG`, which says the same of the others."""
+    `LC_MESSAGES` too: the user's own becomes `LANG`, which says the same of the others.
+
+    `LC_MESSAGES` is a category flatpak reads languages from as well, and the one an app's own
+    words are shown in: with it set to C, a session whose messages are in another language than
+    `LANG` got the app without that language, and one with no other language got them all again
+    (P2-6). So the user's languages go to flatpak in `LANGUAGE`, the messages' first: GLib reads
+    it before any category, for every one of them, and gettext ignores it while `LC_MESSAGES` is
+    C, so flatpak's own words stay untranslated. A `LANGUAGE` the user set is theirs, and stays."""
     env = dict(os.environ)
     everything = env.pop("LC_ALL", "")
     if everything:
         env = {name: value for name, value in env.items() if not name.startswith("LC_")}
         env["LANG"] = everything
+    if not env.get("LANGUAGE"):
+        theirs = [re.split("[.@]", env.get(name, ""))[0] for name in _LANGUAGES_FROM]      # `de_DE.UTF-8@euro`: `de_DE`
+        theirs = list(dict.fromkeys(locale for locale in theirs if locale not in ("", "C", "POSIX")))
+        if theirs:
+            env["LANGUAGE"] = ":".join(theirs)
     env["LC_MESSAGES"] = "C"
     if not (env.get("LANG") or env.get("LC_CTYPE")):
         env["LC_CTYPE"] = "C.UTF-8"       # no locale at all: names and versions still come as UTF-8, and "C" is no language
@@ -71,12 +90,55 @@ def remotes(system: bool = False) -> list[str]:
     return [l.strip() for l in p.stdout.splitlines() if l.strip()] if p.returncode == 0 else []
 
 
+def remote_facts(system: bool = False) -> dict[str, tuple[str, set[str]]] | None:
+    """An installation's remotes, each with the address it fetches from ("" where it has none, as
+    the remote an unsigned bundle's app is kept under) and its options as `flatpak remotes` words
+    them, or None when flatpak couldn't list them: which says nothing of what remotes there are."""
+    p = run(["remotes", _scope(system), "--columns=name,url,options"])
+    if p.returncode:
+        return None
+    out: dict[str, tuple[str, set[str]]] = {}
+    for line in p.stdout.splitlines():
+        name, url, options = (line.split("\t") + ["", ""])[:3]
+        if name.strip():
+            out[name.strip()] = ("" if url.strip() == "-" else url.strip(), {o.strip() for o in options.split(",") if o.strip()})
+    return out
+
+
+def remote_urls(system: bool = False) -> dict[str, str]:
+    """An installation's remotes, each with the address it fetches from; none where flatpak
+    couldn't list them."""
+    return {name: url for name, (url, _) in (remote_facts(system) or {}).items()}
+
+
+def is_flathub(url: str) -> bool:
+    """Whether a remote's address is Flathub's own repository (R16.1.2). With or without the slash
+    that ends it, as flatpak itself takes two addresses for one; nothing else is read into it."""
+    return bool(url) and url.rstrip("/") == FLATHUB_URL.rstrip("/")
+
+
+def not_flathub(system: bool = False) -> str | None:
+    """The address of this installation's remote named `flathub` where that isn't Flathub's own
+    ("" for a remote with none), or None: there is no such remote, or it is Flathub."""
+    url = remote_urls(system).get(FLATHUB)
+    return None if url is None or is_flathub(url) else url
+
+
 def has_remote(name: str = FLATHUB, system: bool = False) -> bool:
     """Whether this installation has the remote: the user's, where AppKata installs (R16.3.4),
     unless `system`. Each installation has its own remotes, and a command that names one sees only
     that one's. This answered for both at once, so with Flathub set up for all users alone, as
     Linux Mint ships it, "Add Flathub?" was never asked and every `--user` command that followed
-    found no such remote (CR1.6-11)."""
+    found no such remote (CR1.6-11).
+
+    Flathub is the remote named `flathub` that fetches from Flathub's own repository (R16.1.2),
+    and a remote of that name with any other address is not it (`not_flathub`). It was known by
+    its name alone, and a name is anyone's to take: flatpak names the remote a bundle brings after
+    the file its address ends in, so `https://elsewhere.example/flathub.flatpakrepo` became the
+    user's `flathub`, and every Flathub install after it came from there, labelled Flathub's
+    (pr-review of #779, B1-1)."""
+    if name == FLATHUB:
+        return is_flathub(remote_urls(system).get(name, ""))
     return name in remotes(system)
 
 
@@ -102,9 +164,13 @@ def remote_options(system: bool = False) -> dict[str, set[str]]:
 def checks_signatures(remote: str, system: bool = False) -> bool:
     """Whether flatpak checks what it takes from this remote against the remote's key (R16.3.6):
     the installation has the remote, and signature checking isn't off for it (a remote added with
-    `--no-gpg-verify`, or the `<app ID>-origin` remote an unsigned bundle leaves)."""
+    `--no-gpg-verify`, or the `<app ID>-origin` remote an unsigned bundle leaves). A remote named
+    `flathub` that isn't Flathub (`has_remote`) checks against a key nobody can name: what it
+    serves was shown as "Signed by Flathub" (pr-review of #779, B1-1)."""
     options = remote_options(system).get(remote) if remote else None
-    return options is not None and "no-gpg-verify" not in options
+    if options is None or "no-gpg-verify" in options:
+        return False
+    return remote != FLATHUB or has_remote(FLATHUB, system)
 
 
 def add_flathub() -> None:

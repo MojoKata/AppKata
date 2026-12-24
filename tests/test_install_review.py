@@ -1266,38 +1266,86 @@ def test_sync_stores_a_projects_name_and_summary_as_one_line_each(env, tmp_path,
 
 _FLATPAK_STUB = r"""#!%s
 # A stand-in for flatpak, for a bundle from a release: `install` prints what the test gives it and
-# installs the refs it names for the user, `info` and `uninstall` answer from what is installed.
+# installs the refs it names for the user, `info`, `list` and `uninstall` answer from what is
+# installed. It keeps the user's remotes too: `install` adds the ones the test says the bundle
+# brings (as flatpak does, before it installs and whether or not the install then fails; one whose
+# address a remote of the user's has already isn't set up again, as flatpak finds a repository
+# among the remotes by its address), and the one flatpak keeps a bundle's app under; `remotes`
+# lists them, `remote-delete` takes one out, and `remote-add --if-not-exists` adds one under a
+# name that is free, at the address its repository file names (Flathub's own, for Flathub's file).
 import json, os, re, sys
 here = os.path.dirname(os.path.abspath(__file__))
 state = json.load(open(os.path.join(here, "state.json")))
 args = sys.argv[1:]
 state["calls"].append(args + [os.environ.get("LC_MESSAGES", "")])
+words = [a for a in args[1:] if not a.startswith("-")]
+columns = next((a.split("=")[1].split(",") for a in args if a.startswith("--columns=")), [])
 code = 0
-if args[0] == "install":
+
+
+def origin(ref):
+    return state["from"].get(ref, "hello-origin" if ref.startswith("app/") else "aktest")
+
+
+def named(word):
+    # a ref as a command names it: by its ID, or as `<ID>/<arch>/<branch>`
+    return next((r for r in state["installed"] if word in (r.split("/")[1], r.split("/", 1)[1])), None)
+
+
+if args[0] == "remotes":
+    if "remotes" in state["broken"]:
+        sys.stderr.write("error: Unable to open the user installation\n")
+        code = 1
+    else:
+        for name, (url, options) in state["remotes"].items():
+            print("\t".join({"name": name, "url": url, "options": options}[c] for c in columns))
+elif args[0] == "remote-delete":
+    if words[0] not in state["stuck"]:
+        state["remotes"].pop(words[0], None)
+elif args[0] == "remote-add":
+    if "remote-add" in state["broken"]:
+        sys.stderr.write("error: Can't load uri " + words[1] + ": Could not connect: Network is unreachable\n")
+        code = 1
+    else:
+        named_by = {"https://dl.flathub.org/repo/flathub.flatpakrepo": "https://dl.flathub.org/repo/"}
+        state["remotes"].setdefault(words[0], [named_by.get(words[1], words[1]), ""])
+elif args[0] == "install":
+    there = [url for url, _ in state["remotes"].values()]
+    state["remotes"].update({name: fact for name, fact in state["brings"].items() if fact[0] not in there})
+    state["broken"] += state["breaks"]
     sys.stdout.write(state["prints"])
     sys.stderr.write(state["errors"])
     code = state["exit"]
     if not code:
         state["installed"] += state["installs"]
+        if any(r.startswith("app/") for r in state["installs"]):
+            state["remotes"].setdefault("hello-origin", ["", "no-enumerate,no-gpg-verify"])
+elif args[0] == "list":
+    for ref in state["installed"]:
+        if "--app" in args and ref.startswith("app/"):
+            print("\t".join([ref.split("/")[1], "1.0", origin(ref), ref.split("/")[3], "c" * 12]))
+        elif "--app" not in args:
+            print("\t".join({"ref": ref.split("/", 1)[1], "origin": origin(ref)}[c] for c in columns))
 elif args[0] == "info":
     ref = next((r for r in state["installed"] if r.split("/")[1] == args[-1]), None)
     if ref and "--user" in args:
-        print(f"\n{args[-1]} - a stand-in\n\n          ID: {args[-1]}\n         Ref: {ref}\n        Arch: x86_64\n      Origin: hello-origin\n"
+        print(f"\n{args[-1]} - a stand-in\n\n          ID: {args[-1]}\n         Ref: {ref}\n        Arch: x86_64\n      Origin: {origin(ref)}\n"
               f"Installation: user\n      Commit: {'c' * 64}")
     else:
         sys.stderr.write(f"error: {args[-1]}/*unspecified*/*unspecified* not installed\n")
         code = 1
 elif args[0] == "uninstall":
-    ref = next((r for r in state["installed"] if r.split("/")[1] == args[-1]), None)
-    needed = [r for r in state["installed"] if r.startswith("app/")] if ref and ref.startswith("runtime/") else []
-    if needed:
-        sys.stderr.write(f"error: Failed to uninstall {args[-1]}: Can't remove {ref[8:]}, it is needed for: {needed[0].split('/')[1]}\n")
-        code = 1
-    elif ref:
-        state["installed"].remove(ref)
-    else:
-        sys.stderr.write(f"error: {args[-1]}/*unspecified*/*unspecified* not installed\n")
-        code = 1
+    for word in words:
+        ref = named(word)
+        needed = [r for r in state["installed"] if r.startswith("app/")] if ref and ref.startswith("runtime/") else []
+        if needed:
+            sys.stderr.write(f"error: Failed to uninstall {word}: Can't remove {ref[8:]}, it is needed for: {needed[0].split('/')[1]}\n")
+            code = 1
+        elif ref:
+            state["installed"].remove(ref)
+        else:
+            sys.stderr.write(f"error: {word}/*unspecified*/*unspecified* not installed\n")
+            code = 1
 json.dump(state, open(os.path.join(here, "state.json"), "w"))
 sys.exit(code)
 """
@@ -1318,9 +1366,16 @@ def flatpak_stub(tmp_path, monkeypatch):
     def state():
         return json.loads((there / "state.json").read_text())
 
-    def will(prints, installs=(), exit=0, errors="", installed=()):
-        (there / "state.json").write_text(json.dumps({"prints": prints, "errors": errors, "exit": exit, "installs": list(installs),
-                                                      "installed": list(installed), "calls": []}))
+    def will(prints, installs=(), exit=0, errors="", installed=(), brings=None, origins=None, stuck=(), broken=(), breaks=(), has=None):
+        """`brings`: the remotes the bundle sets up, name → (address, options). `origins`: the remote
+        a ref is installed from, where it isn't its usual one. `stuck`: remotes that `remote-delete`
+        leaves there. `broken`: the commands that fail; `breaks`: those that fail once `install` has run.
+        `has`: remotes the user has besides, the same way."""
+        (there / "state.json").write_text(json.dumps({
+            "prints": prints, "errors": errors, "exit": exit, "installs": list(installs), "installed": list(installed), "calls": [],
+            "remotes": {"aktest": ["file:///tmp/fprepo", "no-gpg-verify"], **({"hello-origin": ["", "no-enumerate,no-gpg-verify"]} if installed else {}),
+                        **(has or {})},
+            "brings": brings or {}, "from": origins or {}, "stuck": list(stuck), "broken": list(broken), "breaks": list(breaks)}))
     will("")
     return will, state
 
@@ -1356,7 +1411,8 @@ def test_a_flatpak_bundle_is_recorded_under_its_apps_id_whatever_comes_with_it(e
     rec = install.install(env, APP, a, "flatpak", [a])
     assert rec["flatpak"] == app_id
     assert json.loads(env.one("SELECT record FROM installs WHERE url=?", (APP["url"],))["record"])["flatpak"] == app_id
-    calls = state()["calls"]
+    assert "hello-origin" in state()["remotes"]                   # the remote flatpak keeps the bundle's app under stays (B1-1)
+    calls = [c for c in state()["calls"] if c[0] in ("install", "info")]
     assert calls[0][:4] == ["install", "--user", "-y", "--noninteractive"] and calls[0][4].endswith(a.name)
     assert calls[0][-1] == "C"                                    # flatpak's own words, whatever the session's language (#794, P1-4)
     assert calls[1][:-1] == ["info", "--user", app_id]            # the ID is confirmed before it is kept
@@ -1405,7 +1461,333 @@ def test_a_flatpak_bundle_that_flatpak_refuses_fails_with_flatpaks_own_last_line
     a = _bundle(server)
     with pytest.raises(install.InstallError, match="^error: The application org.appkata.Hello/x86_64/stable requires the runtime"):
         install.install(env, APP, a, "flatpak", [a])
-    assert env.one("SELECT * FROM installs") is None and [c[0] for c in state()["calls"]] == ["install"]
+    # its remotes and apps are read before the install, and its remotes again after it (B1-1)
+    assert env.one("SELECT * FROM installs") is None and [c[0] for c in state()["calls"]] == ["remotes", "list", "install", "remotes"]
+
+
+ELSEWHERE = "https://elsewhere.example/repo/"
+BROUGHT = "This Flatpak bundle set up a remote of its own on this computer, {} (https://elsewhere.example/repo/)"
+TAKEN_OUT = ". AppKata took it out again, with what was installed from it, and didn't install the app"
+BUNDLES_REMOTE = {
+    # what the stand-in is told → what the install says, and the refs and remotes that are there after it
+    "it takes Flathub's name, and the runtime comes from it": (
+        dict(prints=f"Installing {RUNTIME}\nInstalling {HELLO}\n", installs=[RUNTIME, HELLO], brings={"flathub": [ELSEWHERE, ""]},
+             origins={RUNTIME: "flathub"}), BROUGHT.format("flathub") + TAKEN_OUT, [], ["aktest", "hello-origin"]),
+    "under another name, the runtime from a remote the user has": (
+        dict(prints=f"Installing {RUNTIME}\nInstalling {HELLO}\n", installs=[RUNTIME, HELLO], brings={"vendor": [ELSEWHERE, "no-gpg-verify"]}),
+        BROUGHT.format("vendor") + TAKEN_OUT, [RUNTIME], ["aktest", "hello-origin"]),
+    # flatpak's own error comes first where its install failed as well (read 3 of #815, R3-1): the remote's words alone hid it
+    "and the install then fails": (
+        dict(prints="", exit=1, errors="error: The application org.appkata.Hello/x86_64/stable requires the runtime "
+             "org.appkata.Platform/x86_64/1 which was not found\n", brings={"flathub": [ELSEWHERE, ""]}),
+        "error: The application org.appkata.Hello/x86_64/stable requires the runtime org.appkata.Platform/x86_64/1 which was not found. "
+        + BROUGHT.format("flathub") + TAKEN_OUT, [], ["aktest"]),
+    "flatpak names no app": (
+        dict(prints="", installs=[HELLO], brings={"flathub": [ELSEWHERE, ""]}),
+        "flatpak didn't say which app it installed, so AppKata can't keep track of it. " + BROUGHT.format("flathub") + TAKEN_OUT,
+        [HELLO], ["aktest", "hello-origin"]),
+    "an update that flatpak refuses, of an app that was there": (
+        dict(prints="", exit=1, errors="error: This version of org.appkata.Hello is already installed\n", installed=[HELLO],
+             brings={"flathub": [ELSEWHERE, ""]}),
+        "error: This version of org.appkata.Hello is already installed. " + BROUGHT.format("flathub") + TAKEN_OUT,
+        [HELLO], ["aktest", "hello-origin"]),
+    "a second remote marked as flatpak marks the app's own": (
+        dict(prints=f"Installing {HELLO}\n", installs=[HELLO], brings={"other-origin": [ELSEWHERE, "no-enumerate"]}),
+        BROUGHT.format("other-origin") + TAKEN_OUT, [], ["aktest", "hello-origin"]),
+    "one that can't be taken out": (
+        dict(prints=f"Installing {HELLO}\n", installs=[HELLO], brings={"flathub": [ELSEWHERE, ""]}, stuck=["flathub"]),
+        BROUGHT.format("flathub") + ", and AppKata couldn't take all of it out again: flathub is still there. The app was not installed",
+        [], ["aktest", "flathub", "hello-origin"]),
+}
+
+
+@linux_only
+@pytest.mark.parametrize("case", list(BUNDLES_REMOTE))
+def test_a_flatpak_bundle_leaves_no_remote_behind_but_its_apps_own(env, server, flatpak_stub, case):
+    # R4.3.2, R16.1.2 (pr-review of #779, B1-1; High by the owner's decision): a bundle can name a
+    # repository for its runtime, and `flatpak install --noninteractive` sets it up as a remote of
+    # the user's, asking nobody and saying nothing, before it installs and even when the install
+    # then fails. The remote is named after the file the address ends in, so a release's bundle
+    # could leave a remote `flathub` that isn't Flathub, and every Flathub app after it came from
+    # there. How it slipped past: the stand-in for flatpak answered `install` alone, and no test
+    # asked what else the command leaves behind. The class is "what a command AppKata runs adds
+    # to the user's Flatpak setup", and the stand-in now keeps the remotes, so any test of a bundle
+    # can ask.
+    import reqdocs
+    will, state = flatpak_stub
+    told, says, refs, remotes = BUNDLES_REMOTE[case]
+    will(**told)
+    a = _bundle(server)
+    with pytest.raises(install.InstallError) as e:
+        install.install(env, APP, a, "flatpak", [a])
+    assert str(e.value) == says and type(e.value) is install.InstallError          # refused, and nothing asked: no remote here is Flathub's
+    assert list(state()["remotes"]) == remotes and state()["installed"] == refs
+    assert env.one("SELECT * FROM installs") is None and _downloads() == []
+    req = " ".join(reqdocs.item("R4.3.2").split())
+    assert "a remote that is there after the install and wasn't before it is taken out again, with everything installed from it" in req
+    assert f'"{BROUGHT.format("<remote>").replace(ELSEWHERE, "<address>")}{TAKEN_OUT}"' in req
+    assert "nothing it installs adds one (R4.3.2)" in " ".join(reqdocs.item("R16.1.2").split())
+
+
+NEWER_RUNTIME = "runtime/org.appkata.Platform/x86_64/2"
+KEPT = "The update is kept: the app was installed before, and flatpak had updated it by then"
+REMOTE_OUT = BROUGHT.format("flathub") + ". AppKata took the remote out again. " + KEPT
+AN_UPDATES_BUNDLE = {
+    # what the bundle of the newer release does → what the install says with it, and the refs and remotes that are there after it
+    "it brings a remote and takes nothing from it": (
+        dict(prints=f"Updating {HELLO}\n", brings={"flathub": [ELSEWHERE, ""]}), REMOTE_OUT, [RUNTIME, HELLO], ["aktest", "hello-origin"]),
+    "the newer version's runtime comes from the remote, as the finding has it": (
+        dict(prints=f"Installing {NEWER_RUNTIME}\nUpdating {HELLO}\n", installs=[NEWER_RUNTIME], brings={"flathub": [ELSEWHERE, ""]},
+             origins={NEWER_RUNTIME: "flathub"}),
+        REMOTE_OUT + ", with what it installed for the app from that remote, which nothing updates now: " + NEWER_RUNTIME[8:],
+        [RUNTIME, HELLO, NEWER_RUNTIME], ["aktest", "hello-origin"]),
+    "the remote can't be taken out": (
+        dict(prints=f"Installing {NEWER_RUNTIME}\nUpdating {HELLO}\n", installs=[NEWER_RUNTIME], brings={"flathub": [ELSEWHERE, ""]},
+             origins={NEWER_RUNTIME: "flathub"}, stuck=["flathub"]),
+        BROUGHT.format("flathub") + ", and AppKata couldn't take it out again: flathub is still there. " + KEPT,
+        [RUNTIME, HELLO, NEWER_RUNTIME], ["aktest", "hello-origin", "flathub"]),
+    "flatpak can't list the remotes afterwards": (
+        dict(prints=f"Updating {HELLO}\n", brings={"flathub": [ELSEWHERE, ""]}, breaks=["remotes"]),
+        "flatpak couldn't list your remotes after it installed the bundle, so AppKata can't tell what the bundle added to them. "
+        "`flatpak remotes --user` lists them. " + KEPT, [RUNTIME, HELLO], ["aktest", "hello-origin", "flathub"]),
+    "it brings no remote, the control": (dict(prints=f"Updating {HELLO}\n"), "", [RUNTIME, HELLO], ["aktest", "hello-origin"]),
+}
+
+
+@linux_only
+@pytest.mark.parametrize("case", list(AN_UPDATES_BUNDLE))
+def test_an_update_through_a_flatpak_bundle_that_brings_a_remote_is_kept_and_recorded_and_says_so(env, server, flatpak_stub, case):
+    # R4.3.2 (pr-review of #815, P1-3): B1-1's fix took out every remote a bundle brought, with what
+    # was installed from it, and then failed the install whatever it had been. A bundle of an app
+    # that is installed updates it, and flatpak has done so by the time the remote is there to see:
+    # the app stayed updated, the error said "didn't install the app", and no record was stored, so
+    # AppKata showed the version before and offered the update again, which flatpak refuses as
+    # installed already. Where the newer version's runtime came from that remote, AppKata asked
+    # flatpak to remove what the updated app runs on. Now the remote alone goes, the update is
+    # recorded, and the record's note says what happened. How it slipped past: B1-1's case of an
+    # update asked that the app was still there, and not what AppKata held it at or said of it.
+    import reqdocs
+    will, state = flatpak_stub
+    told, says, refs, remotes = AN_UPDATES_BUNDLE[case]
+    will(f"Installing {RUNTIME}\nInstalling {HELLO}\n", [RUNTIME, HELLO])
+    first = _bundle(server)
+    assert "note" not in install.install(env, {**APP, "installVersion": "1.0"}, first, "flatpak", [first])
+    will(**{"installed": [RUNTIME, HELLO], **told})
+    newer = _bundle(server, "Hello-2.0-x86_64.flatpak")
+    rec = install.install(env, {**APP, "installVersion": "2.0"}, newer, "flatpak", [newer])
+    assert rec.get("note", "") == says and rec["flatpak"] == "org.appkata.Hello"
+    row = env.one("SELECT version, asset, record FROM installs WHERE url=?", (APP["url"],))
+    assert (row["version"], row["asset"], json.loads(row["record"])) == ("2.0", newer.name, rec)       # in step with what flatpak has
+    assert sorted(state()["installed"]) == sorted(refs) and list(state()["remotes"]) == remotes
+    assert not any(c[0] == "uninstall" for c in state()["calls"])           # nothing the updated app runs on is asked to go
+    assert [c[:-1] for c in state()["calls"] if c[0] == "remote-delete"] == \
+        ([["remote-delete", "--user", "--force", "flathub"]] if says and "afterwards" not in case else [])
+    assert _downloads() == []
+    req = " ".join(reqdocs.item("R4.3.2").split())
+    assert "where the bundle's app was installed before, flatpak has updated it by the time the remote is there to see" in req
+    assert "The remote alone is taken out again" in req and "the update is recorded like any other" in req
+    assert f'"{REMOTE_OUT.replace("flathub", "<remote>").replace(ELSEWHERE, "<address>")}"' in req
+    assert "Where the remote couldn't be taken out, or flatpak couldn't list the remotes afterwards, the notice says that in its place" in req
+
+
+# ---------------------------------------------------------------- a bundle that brings the real Flathub (R4.3.2, R16.3.4; B1-1's follow-on)
+# How it slipped past: B1-1's cases gave a bundle's remote every name and one address, somewhere
+# else's. None gave it the one repository AppKata adds itself: a bundle whose runtime is Flathub's
+# was refused like a bundle that takes Flathub's name, for a user who has no Flathub yet, and the
+# error named Flathub's own address as the remote "of its own". The class is a refusal read from
+# the name where the address was what told the two apart (R16.1.2): the table below gives each
+# remote a bundle can bring by both, with what the user has, and says which is asked about.
+FLATHUBS = "https://dl.flathub.org/repo/"
+ADD_FLATHUB = ["remote-add", "--user", "--if-not-exists", "flathub", "https://dl.flathub.org/repo/flathub.flatpakrepo"]
+BROUGHT_FLATHUB = f"This Flatpak bundle set up a remote of its own on this computer, {{}} ({FLATHUBS})"
+WITH_ITS_RUNTIME = dict(prints=f"Installing {RUNTIME}\nInstalling {HELLO}\n", installs=[RUNTIME, HELLO])
+
+
+def _ran(state, command):
+    return [call[:-1] for call in state()["calls"] if call[0] == command]
+
+
+@linux_only
+@pytest.mark.parametrize("name, runtime_from", [("flathub", "flathub"), ("flathub", "aktest"), ("mirror", "mirror")],
+                         ids=["under Flathub's name, the runtime from it", "under Flathub's name, the runtime from a remote the user has",
+                              "under another name"])
+def test_a_flatpak_bundle_that_brings_the_real_flathub_asks_to_add_it_and_is_installed_again_once(env, server, flatpak_stub, name, runtime_from):
+    # R4.3.2, R16.3.4 (the owner's decision of 2026-12-23, B): the remote is Flathub by its address and the user has no Flathub.
+    # It is taken out like any other, with what came from it, and nothing is recorded; then "Add Flathub?" is asked
+    # (install.NeedsFlathub, whose words are the refusal an answer of no ends with). On Yes, Flathub is added AppKata's own
+    # way and the bundle installed again: flatpak finds the repository among the user's remotes, and sets none up.
+    import reqdocs
+    will, state = flatpak_stub
+    will(**WITH_ITS_RUNTIME, brings={name: [FLATHUBS, ""]}, origins={RUNTIME: runtime_from})
+    a = _bundle(server)
+    with pytest.raises(install.NeedsFlathub) as asked:
+        install.install(env, APP, a, "flatpak", [a])
+    refusal = BROUGHT_FLATHUB.format(name) + TAKEN_OUT
+    assert str(asked.value) == asked.value.refusal == refusal and isinstance(asked.value, install.InstallError)
+    assert list(state()["remotes"]) == ["aktest", "hello-origin"] and state()["installed"] == ([RUNTIME] if runtime_from == "aktest" else [])
+    assert env.one("SELECT * FROM installs") is None and _ran(state, "remote-add") == [] and len(_ran(state, "install")) == 1
+    assert _downloads() == []           # as after any refusal: an answer of no does nothing more, and what is there is what it says
+    # Yes: the bundle is downloaded and checked again, as at any install
+    rec = install.install(env, {**APP, "addFlathub": True}, a, "flatpak", [a])
+    assert rec["flatpak"] == "org.appkata.Hello" and "note" not in rec and _downloads() == []
+    calls = [call[:-1] for call in state()["calls"]]
+    assert calls.count(ADD_FLATHUB) == 1 and len(_ran(state, "install")) == 2
+    assert calls.index(ADD_FLATHUB) < len(calls) - 1 - calls[::-1].index(_ran(state, "install")[-1])         # added before the bundle is installed again
+    assert state()["remotes"] == {"aktest": ["file:///tmp/fprepo", "no-gpg-verify"], "hello-origin": ["", "no-enumerate,no-gpg-verify"],
+                                  "flathub": [FLATHUBS, ""]}
+    assert sorted(set(state()["installed"])) == sorted([RUNTIME, HELLO]) and _ran(state, "remote-delete") == [["remote-delete", "--user", "--force", name]]
+    row = env.one("SELECT version, kind, record FROM installs WHERE url=?", (APP["url"],))
+    assert (row["version"], row["kind"], json.loads(row["record"])["flatpak"]) == ("1.2.0", "flatpak", "org.appkata.Hello")
+    r4, r16 = " ".join(reqdocs.item("R4.3.2").split()), " ".join(reqdocs.item("R16.3.4").split())
+    assert ("One remote a bundle sets up is asked about: Flathub's. Where the remote fetches from Flathub's own repository (R16.1.2) and the "
+            "user has no remote named `flathub`, AppKata takes it out as above, with everything installed from it, and asks \"Add Flathub?\" "
+            "(R16.3.4). On **Add Flathub** it adds Flathub as it does there and installs the bundle again, once: a remote that is there "
+            "after that install is refused as above, and nothing more is asked. On any other answer the install ends with the error "
+            "above, which names the remote.") in r4
+    assert "Nor is anything asked for an app AppKata had installed before: an update flatpak made is kept, as below" in r4
+    assert ("The same question is asked for a release's Flatpak bundle that gets its runtime from Flathub, where the user has no remote "
+            "named `flathub` (R4.3.2): on **Add Flathub**, AppKata runs the command of step 1 and installs the bundle again.") in r16
+
+
+FLATHUB_STAYS_OUT = {
+    # what the user has, what the bundle brings, and with which answer → the refusal, and the remotes there after it
+    "the name flathub is taken by another repository": (
+        dict(**WITH_ITS_RUNTIME, brings={"flathub-1": [FLATHUBS, ""]}), {"flathub": [ELSEWHERE, ""]}, False,
+        BROUGHT_FLATHUB.format("flathub-1") + TAKEN_OUT, ["aktest", "flathub", "hello-origin"]),
+    "Flathub and another repository": (
+        dict(**WITH_ITS_RUNTIME, brings={"flathub": [FLATHUBS, ""], "vendor": [ELSEWHERE, ""]}), {}, False,
+        "This Flatpak bundle set up a remote of its own on this computer, flathub (https://dl.flathub.org/repo/), "
+        "vendor (https://elsewhere.example/repo/)" + TAKEN_OUT, ["aktest", "hello-origin"]),
+    "Flathub's name at another address": (
+        dict(**WITH_ITS_RUNTIME, brings={"flathub": ["https://dl.flathub.org.elsewhere.example/repo/", ""]}), {}, False,
+        "This Flatpak bundle set up a remote of its own on this computer, flathub (https://dl.flathub.org.elsewhere.example/repo/)" + TAKEN_OUT,
+        ["aktest", "hello-origin"]),
+    "Flathub, which can't be taken out again": (
+        dict(**WITH_ITS_RUNTIME, brings={"flathub": [FLATHUBS, ""]}, stuck=["flathub"]), {}, False,
+        BROUGHT_FLATHUB.format("flathub") + ", and AppKata couldn't take all of it out again: flathub is still there. The app was not installed",
+        ["aktest", "flathub", "hello-origin"]),
+    # after the Yes the question was asked once: a remote the bundle sets up all the same is refused like any other, Flathub's address or not
+    "after Add Flathub, Flathub's repository once more under another name": (
+        dict(**WITH_ITS_RUNTIME, brings={"flathub-1": ["https://dl.flathub.org/repo", ""]}), {}, True,
+        "This Flatpak bundle set up a remote of its own on this computer, flathub-1 (https://dl.flathub.org/repo)" + TAKEN_OUT,
+        ["aktest", "flathub", "hello-origin"]),
+    "after Add Flathub, another repository": (
+        dict(**WITH_ITS_RUNTIME, brings={"vendor": [ELSEWHERE, ""]}), {}, True, BROUGHT.format("vendor") + TAKEN_OUT,
+        ["aktest", "flathub", "hello-origin"]),
+}
+
+
+@linux_only
+@pytest.mark.parametrize("case", list(FLATHUB_STAYS_OUT))
+def test_a_flatpak_bundle_is_refused_as_before_where_adding_flathub_isnt_what_it_takes(env, server, flatpak_stub, case):
+    """Every other remote a bundle brings is refused as it was, with nothing asked: the name
+    `flathub` taken by another repository (adding Flathub adds nothing then), Flathub among others,
+    Flathub's name at another address, one that can't be taken out; and, once Flathub was added
+    for the bundle, whatever it sets up all the same."""
+    will, state = flatpak_stub
+    told, has, answered_yes, says, remotes = FLATHUB_STAYS_OUT[case]
+    will(**told, has=has)
+    a = _bundle(server)
+    with pytest.raises(install.InstallError) as e:
+        install.install(env, {**APP, "addFlathub": answered_yes}, a, "flatpak", [a])
+    assert str(e.value) == says and type(e.value) is install.InstallError          # and no question
+    assert sorted(state()["remotes"]) == sorted(remotes) and env.one("SELECT * FROM installs") is None and _downloads() == []
+    assert len(_ran(state, "install")) == 1 and _ran(state, "remote-add") == ([ADD_FLATHUB] if answered_yes else [])
+    if answered_yes:                                            # the Flathub that was added is Flathub, and stays
+        assert state()["remotes"]["flathub"] == [FLATHUBS, ""]
+
+
+@linux_only
+def test_an_update_through_a_bundle_that_brings_flathub_is_kept_as_any_other_and_asks_nothing(env, server, flatpak_stub):
+    # P1-3's road keeps its behaviour: the app was installed before, flatpak has updated it, and the remote alone is taken out
+    will, state = flatpak_stub
+    will(**WITH_ITS_RUNTIME)
+    first = _bundle(server)
+    install.install(env, {**APP, "installVersion": "1.0"}, first, "flatpak", [first])
+    will(prints=f"Updating {HELLO}\n", installed=[RUNTIME, HELLO], brings={"flathub": [FLATHUBS, ""]})
+    newer = _bundle(server, "Hello-2.0-x86_64.flatpak")
+    rec = install.install(env, {**APP, "installVersion": "2.0"}, newer, "flatpak", [newer])
+    assert rec["note"] == BROUGHT_FLATHUB.format("flathub") + ". AppKata took the remote out again. " + KEPT
+    assert list(state()["remotes"]) == ["aktest", "hello-origin"] and _ran(state, "remote-add") == []
+    assert env.one("SELECT version FROM installs WHERE url=?", (APP["url"],))["version"] == "2.0" and _downloads() == []
+
+
+UNREACHABLE = "error: Unable to connect to dl.flathub.org"
+NO_RUNTIME = "error: The application org.appkata.Hello/x86_64/stable requires the runtime org.appkata.Platform/x86_64/1 which was not found"
+NOT_NAMED = "flatpak didn't say which app it installed, so AppKata can't keep track of it"
+FLATHUB_NOT_ASKED = {
+    # whether AppKata had installed the app, and what flatpak does with the bundle that brings Flathub → the error, and what flatpak has after it
+    "a first install that flatpak fails": (
+        False, dict(prints="", exit=1, errors=NO_RUNTIME + "\n", brings={"flathub": [FLATHUBS, ""]}),
+        NO_RUNTIME + ". " + BROUGHT_FLATHUB.format("flathub") + TAKEN_OUT, [], ["aktest"]),
+    "a first install whose app flatpak doesn't name": (
+        False, dict(prints="", installs=[HELLO], brings={"flathub": [FLATHUBS, ""]}),
+        NOT_NAMED + ". " + BROUGHT_FLATHUB.format("flathub") + TAKEN_OUT, [HELLO], ["aktest", "hello-origin"]),
+    "an update that flatpak fails, as the finding has it": (
+        True, dict(prints="", exit=1, errors=UNREACHABLE + "\n", installed=[RUNTIME, HELLO], brings={"flathub": [FLATHUBS, ""]}),
+        UNREACHABLE + ". " + BROUGHT_FLATHUB.format("flathub") + TAKEN_OUT, [RUNTIME, HELLO], ["aktest", "hello-origin"]),
+    "an update of an app flatpak no longer has": (
+        True, dict(**WITH_ITS_RUNTIME, brings={"flathub": [FLATHUBS, ""]}, origins={RUNTIME: "flathub"}),
+        BROUGHT_FLATHUB.format("flathub") + TAKEN_OUT, [], ["aktest", "hello-origin"]),
+}
+
+
+@linux_only
+@pytest.mark.parametrize("case", list(FLATHUB_NOT_ASKED))
+def test_add_flathub_is_asked_only_where_flatpak_installed_a_bundle_appkata_had_not_installed_before(env, server, flatpak_stub, case):
+    # R4.3.2 (read 3 of #815, R3-1): the question was asked whatever flatpak's install had said. An update that failed
+    # ("Unable to connect") was asked "Add Flathub?", against "An update isn't asked either", and so was a first install
+    # that failed, whose own error then came only after the Yes, from the install made again. How it slipped past: the
+    # table above gives every remote a bundle can bring with an install that works; the update's case is one flatpak
+    # makes. The class is a question asked from one fact (the remote) where the answer can't change the outcome: here
+    # each way an install that brings Flathub can end without the app newly installed says its error at once, flatpak's
+    # own first, and asks nothing.
+    import reqdocs
+    will, state = flatpak_stub
+    had_it, told, says, refs, remotes = FLATHUB_NOT_ASKED[case]
+    if had_it:
+        will(**WITH_ITS_RUNTIME)
+        first = _bundle(server)
+        install.install(env, {**APP, "installVersion": "1.0"}, first, "flatpak", [first])
+    will(**told)
+    a = _bundle(server, "Hello-2.0-x86_64.flatpak")
+    with pytest.raises(install.InstallError) as e:
+        install.install(env, {**APP, "installVersion": "2.0"}, a, "flatpak", [a])
+    assert type(e.value) is install.InstallError and str(e.value) == says          # an error at once, and no question
+    assert sorted(state()["installed"]) == sorted(refs) and list(state()["remotes"]) == remotes and _ran(state, "remote-add") == []
+    assert len(_ran(state, "install")) == 1 and _downloads() == []
+    row = env.one("SELECT version FROM installs WHERE url=?", (APP["url"],))
+    assert (row["version"] if row else None) == ("1.0" if had_it else None)         # what AppKata holds is what it held
+    req = " ".join(reqdocs.item("R4.3.2").split())
+    assert "Where flatpak's install failed as well, the error gives flatpak's own error first." in req
+    assert ("Nothing is asked where the name `flathub` is another repository's, where the bundle set up another remote besides Flathub's, "
+            "where the remote couldn't be taken out again, or where flatpak didn't install the bundle: each is refused as above. Nor is "
+            "anything asked for an app AppKata had installed before: an update flatpak made is kept, as below, and any other end is "
+            "refused as above.") in req
+
+
+@linux_only
+def test_a_flathub_that_cant_be_added_for_a_bundle_is_an_install_error_and_nothing_is_installed(env, server, flatpak_stub):
+    will, state = flatpak_stub
+    will(**WITH_ITS_RUNTIME, brings={"flathub": [FLATHUBS, ""]}, broken=["remote-add"])
+    a = _bundle(server)
+    with pytest.raises(install.InstallError) as e:
+        install.install(env, {**APP, "addFlathub": True}, a, "flatpak", [a])
+    assert str(e.value) == ("couldn't add Flathub: error: Can't load uri https://dl.flathub.org/repo/flathub.flatpakrepo: "
+                            "Could not connect: Network is unreachable") and type(e.value) is install.InstallError
+    assert _ran(state, "install") == [] and list(state()["remotes"]) == ["aktest"] and env.one("SELECT * FROM installs") is None
+
+
+@linux_only
+def test_a_flatpak_bundle_isnt_installed_where_flatpak_cant_list_the_remotes(env, server, flatpak_stub):
+    # what the bundle would add couldn't be told afterwards, so nothing is installed (B1-1)
+    will, state = flatpak_stub
+    will(f"Installing {HELLO}\n", [HELLO], broken=["remotes"])
+    a = _bundle(server)
+    with pytest.raises(install.InstallError, match="^flatpak couldn't list your remotes and apps"):
+        install.install(env, APP, a, "flatpak", [a])
+    assert not any(c[0] == "install" for c in state()["calls"]) and state()["installed"] == []
+    assert env.one("SELECT * FROM installs") is None and _downloads() == []
 
 
 def _appimage(server, name="t.AppImage", data=b"\x7fELF"):

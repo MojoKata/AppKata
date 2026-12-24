@@ -535,6 +535,88 @@
    ]
   },
   {
+   "id": "U51",
+   "name": "Follow-ups to U06, U10 and U11: the owner's walk-thru answers and the stack's open review findings",
+   "findings": [
+    793,
+    798,
+    821
+   ],
+   "files": [
+    "docs/requirements/R16-package-channels.md",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md",
+    "scripts/channels_e2e.py",
+    "scripts/demo_data.py",
+    "src/appkata/backend.py",
+    "src/appkata/channelui.py",
+    "src/appkata/qml/AppDetail.qml",
+    "src/appkata/qml/InstallDialog.qml",
+    "src/appkata_core/assets.py",
+    "src/appkata_core/catalog.py",
+    "src/appkata_core/channels.py",
+    "src/appkata_core/db.py",
+    "src/appkata_core/flatpak.py",
+    "src/appkata_core/install.py",
+    "src/appkata_core/pkgbackend.py",
+    "src/appkata_core/sync.py",
+    "tests/test_channel_ui.py",
+    "tests/test_channels.py",
+    "tests/test_core.py",
+    "tests/test_dialog_contract.py",
+    "tests/test_install_review.py",
+    "tests/test_backend.py",
+    "docs/requirements/R15-windows.md",
+    "src/appkata_core/windows.py",
+    "tests/test_windows.py",
+    "DEVELOP.md",
+    "docs/build.md",
+    "docs/requirements/R1-platform-and-architecture.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file.md",
+    "docs/requirements/R2-apps-and-sources.md",
+    "packaging/licenses/SOURCES",
+    "packaging/versions.env",
+    "packaging/windows/appkata.spec",
+    "pyproject.toml",
+    "scripts/build-appimage.sh",
+    "scripts/build-windows.sh",
+    "scripts/lib-tier1.sh",
+    "scripts/pins-newest.py",
+    "scripts/python-standalone.sh",
+    "scripts/test-windows-vm.sh",
+    "scripts/third_party_notices.py",
+    "src/appkata_core/transfer.py",
+    "src/appkata_core/trustfile.py",
+    "tests/test_audit_log_explore.py",
+    "tests/test_pinned_inputs.py",
+    "tests/test_pins_newest.py",
+    "tests/test_third_party_notices.py",
+    "packaging/licenses/re2.txt",
+    "src/appkata_core/__init__.py",
+    "docs/requirements/R11-settings.md",
+    "src/appkata_core/forges.py",
+    "tests/test_forges.py",
+    "src/appkata/qml/ConfirmDialog.qml",
+    "tests/durations/channels.json",
+    "tests/durations/docs.json",
+    "tests/durations/install.json",
+    "tests/durations/qml.json",
+    "tests/durations/sandbox.json",
+    "tests/durations/scripts.json",
+    "tests/durations/sources.json",
+    "tests/durations/store.json",
+    "tests/durations/tooling.json",
+    "tests/durations/trust.json",
+    "tests/durations/ui-backend.json",
+    "tests/durations/windows.json",
+    ".github/workflows/ci.yml",
+    "docs/github-workflows.md",
+    "docs/testing.md",
+    "tests/test_skip_lists.py",
+    "tests/skips/windows.txt",
+    "tests/skips/tier1.txt"
+   ]
+  },
+  {
    "id": "U12",
    "name": "Windows Setup, AppKata's own update, and quitting",
    "findings": [
@@ -857,7 +939,8 @@
     451,
     758,
     805,
-    806
+    806,
+    834
    ],
    "files": [
     "DEVELOP.md",
@@ -877,7 +960,8 @@
     "tests/test_channels.py",
     "tests/test_install_review.py",
     "tests/test_platform_matrix.py",
-    "tests/test_core.py"
+    "tests/test_core.py",
+    "tests/skips/windows.txt"
    ]
   },
   {
@@ -901,7 +985,8 @@
     700,
     797,
     809,
-    812
+    812,
+    820
    ],
    "files": [
     "docs/requirements/R15-windows.md",
@@ -937,7 +1022,8 @@
     299,
     419,
     708,
-    690
+    690,
+    830
    ],
    "files": [
     "docs/requirements/R2-apps-and-sources.md",
@@ -1048,7 +1134,11 @@
     361,
     375,
     377,
-    649
+    649,
+    822,
+    825,
+    826,
+    833
    ],
    "files": [
     "docs/requirements/R15-windows.md",
@@ -1063,7 +1153,24 @@
     "src/appkata/qml/InstallDialog.qml",
     "src/appkata_core/install.py",
     "src/appkata_core/windows.py",
-    "tests/test_windows.py"
+    "tests/test_windows.py",
+    "src/appkata/channelui.py",
+    "tests/test_backend.py"
+   ]
+  },
+  {
+   "id": "U53",
+   "name": "The elevated step's process: nothing of the user's environment shapes it",
+   "findings": [
+    835,
+    837
+   ],
+   "files": [
+    "src/appkata_core/windows.py",
+    "tests/test_windows.py",
+    "docs/requirements/R15-windows.md",
+    "tests/skips/tier1.txt",
+    "tests/skips/windows.txt"
    ]
   },
   {
@@ -1290,7 +1397,12 @@
     765,
     795,
     796,
-    803
+    803,
+    817,
+    818,
+    819,
+    824,
+    827
    ],
    "files": [
     "docs/requirements/R16-package-channels.md",
@@ -1309,8 +1421,12 @@
     "tests/test_trust.py",
     "src/appkata/backend.py",
     "tests/test_backend.py",
-    "docs/requirements/R4-installing-updating-and-uninstalling.md"
-   ]
+    "docs/requirements/R4-installing-updating-and-uninstalling.md",
+    "src/appkata_core/foreign.py",
+    "tests/test_install_review.py",
+    "scripts/channels_e2e.py"
+   ],
+   "oversize": "25 findings: 20 from the review and the stack's runs, and #817, #818, #819, #824, #827 filed by #815's relay and review, in the same package-channel files."
   },
   {
    "id": "U28",
@@ -1331,7 +1447,8 @@
     447,
     448,
     756,
-    789
+    789,
+    831
    ],
    "files": [
     "docs/requirements/R1-platform-and-architecture.md",
@@ -1513,7 +1630,8 @@
     512,
     630,
     492,
-    627
+    627,
+    828
    ],
    "files": [
     "docs/requirements/R3-app-metadata.md",
@@ -1653,7 +1771,8 @@
     568,
     569,
     570,
-    587
+    587,
+    829
    ],
    "files": [
     ".coworker/deps.json",
@@ -1672,7 +1791,8 @@
     "scripts/test-sandbox.sh",
     "tests/test_sandbox.py",
     "tests/test_sandbox_exposure.py",
-    "tests/test_sandbox_run.py"
+    "tests/test_sandbox_run.py",
+    "tests/test_channels.py"
    ]
   },
   {
@@ -1715,7 +1835,8 @@
     611,
     612,
     613,
-    727
+    727,
+    836
    ],
    "files": [
     ".github/workflows/ci.yml",
@@ -1732,7 +1853,8 @@
     "tests/test_mutate.py",
     "tests/test_parts.py",
     "tests/test_pinned_inputs.py",
-    "tests/test_workflows.py"
+    "tests/test_workflows.py",
+    "tests/skips/windows.txt"
    ]
   },
   {
@@ -2010,6 +2132,22 @@
     "src/appkata_core/windows.py",
     "tests/test_core.py",
     "tests/test_sandbox_exposure.py"
+   ]
+  },
+  {
+   "id": "U52",
+   "name": "A labelled corpus of real releases, the gate for file-name rules",
+   "findings": [
+    813,
+    823
+   ],
+   "files": [
+    "tests/test_core.py",
+    "src/appkata_core/assets.py",
+    "tests/data/release-corpus.json",
+    "scripts/release_corpus.py",
+    "scripts/areas.py",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md"
    ]
   }
  ],
@@ -12809,6 +12947,276 @@
    "related": [
     347
    ]
+  },
+  {
+   "finding": 793,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "tests/test_windows.py",
+    "docs/requirements/R15-windows.md"
+   ],
+   "size": "medium",
+   "proof": "tests/test_windows.py: an Everyone folder already there and not right is refused, a missing one made; the Windows VM run.",
+   "note": "Decided by the owner, walk thru of 2026-12-23 (A): only make the folder. Fixed in U51."
+  },
+  {
+   "finding": 798,
+   "readiness": "ready",
+   "files": [
+    "docs/requirements/R2-apps-and-sources.md",
+    "tests/test_core.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_core.py: a filter naming another CPU's or platform's file gives no download.",
+   "note": "Decided by the owner, walk thru of 2026-12-23 (A): R2.6.4 reworded. Fixed in U51."
+  },
+  {
+   "finding": 813,
+   "readiness": "ready",
+   "files": [
+    "tests/test_core.py",
+    "src/appkata_core/assets.py",
+    "tests/data/release-corpus.json",
+    "scripts/release_corpus.py",
+    "scripts/areas.py"
+   ],
+   "size": "large",
+   "proof": "the corpus test reports the accuracy; the refresh script's dry run.",
+   "note": "Filed from the owner's walk thru of 2026-12-23 (item 9): the gate for any later file-name rule."
+  },
+  {
+   "finding": 817,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/catalog.py",
+    "src/appkata_core/foreign.py",
+    "src/appkata_core/sync.py",
+    "tests/test_channels.py"
+   ],
+   "size": "small",
+   "proof": "its issue's test; the channels containers in CI where named.",
+   "note": "Filed by the follow-ups' relay batch 1 (#815)."
+  },
+  {
+   "finding": 818,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "tests/test_install_review.py",
+    "scripts/channels_e2e.py"
+   ],
+   "size": "small",
+   "proof": "its issue's test; the channels containers in CI where named.",
+   "note": "Filed by the follow-ups' relay batch 1 (#815); its proof needs the channels containers (CI)."
+  },
+  {
+   "finding": 819,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/channels.py",
+    "tests/test_channels.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_channels.py: each forge's API and package forms are never another project.",
+   "note": "Filed by the follow-ups' relay batch 2 (#815)."
+  },
+  {
+   "finding": 820,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "src/appkata_core/windows.py",
+    "tests/test_windows.py"
+   ],
+   "size": "small",
+   "proof": "a stand-in test; the Windows VM run.",
+   "note": "Filed by the follow-ups' relay batch 3 (#815)."
+  },
+  {
+   "finding": 821,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "tests/test_windows.py",
+    "docs/requirements/R15-windows.md"
+   ],
+   "size": "small",
+   "proof": "tests/test_windows.py: a file at the path is refused with no elevation asked.",
+   "note": "Filed by the follow-ups' relay batch 3b (#815); in U51's own files, so batch 4 takes it."
+  },
+  {
+   "finding": 822,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/channelui.py",
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "its issue's test.",
+   "note": "Filed by the follow-ups' relay batch 4 (#815)."
+  },
+  {
+   "finding": 823,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/assets.py",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md",
+    "tests/test_core.py"
+   ],
+   "size": "small",
+   "proof": "its issue's test.",
+   "note": "Filed by the follow-ups' relay batch 4 (#815); decided with #813's corpus (the owner's walk thru of 2026-12-23, item 9)."
+  },
+  {
+   "finding": 825,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "tests/test_windows.py",
+    "src/appkata_core/install.py"
+   ],
+   "size": "small",
+   "proof": "its issue's test; the Windows VM run for U22's.",
+   "note": "Filed from #815's pr-review pass 1 (latent), under the owner's stopping rule."
+  },
+  {
+   "finding": 826,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "tests/test_windows.py"
+   ],
+   "size": "small",
+   "proof": "its issue's test; the Windows VM run for U22's.",
+   "note": "Filed from #815's pr-review pass 1 (latent), under the owner's stopping rule."
+  },
+  {
+   "finding": 824,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "src/appkata_core/sync.py",
+    "tests/test_channels.py"
+   ],
+   "size": "small",
+   "proof": "its issue's test; the Windows VM run for U22's.",
+   "note": "Filed from #815's pr-review pass 1 (latent), under the owner's stopping rule."
+  },
+  {
+   "finding": 827,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/flatpak.py",
+    "tests/test_channels.py"
+   ],
+   "size": "small",
+   "proof": "its issue's test; the Windows VM run for U22's.",
+   "note": "Filed from #815's pr-review pass 1 (latent), under the owner's stopping rule."
+  },
+  {
+   "finding": 828,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "src/appkata/qml/Toast.qml",
+    "src/appkata/qml/AppDetail.qml",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "a test that the note's runtime name is on screen; the tour's screens.",
+   "note": "Filed from the one read of #815's last round, under the owner's stopping rule."
+  },
+  {
+   "finding": 829,
+   "readiness": "ready",
+   "files": [
+    "scripts/test-desktop-vm.sh",
+    "tests/test_channels.py"
+   ],
+   "size": "small",
+   "proof": "the desktop VM run of mint22.3 passes the suite whole.",
+   "note": "Filed from #815's Mint desktop VM run."
+  },
+  {
+   "finding": 830,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/forges.py",
+    "tests/test_forges.py"
+   ],
+   "size": "small",
+   "proof": "a timed test on release notes of 260,000 characters.",
+   "note": "Filed from #781's pr-review pass 3 (P3-2, latent)."
+  },
+  {
+   "finding": 831,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_backend.py: a Trust's filter that matches nothing, and one kept unread, each give AppKata's choice with its note.",
+   "note": "Filed from the one read of #815's round 2, under the owner's stopping rule (cycle 5 of 5)."
+  },
+  {
+   "finding": 833,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "tests/test_windows.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_windows.py: a stand-in NtOpenFile giving a success status above 0 has its handle closed and the folder allowed.",
+   "note": "Filed from the one read of #815's last round, under the owner's stopping rule."
+  },
+  {
+   "finding": 834,
+   "readiness": "ready",
+   "files": [
+    "tests/test_channels.py",
+    "tests/skips/windows.txt"
+   ],
+   "size": "small",
+   "proof": "tests/test_channels.py: the verdict test runs on the Windows VM (test-windows-vm.sh --tests), and APPKATA_NO_PACKAGEKIT is unset after it.",
+   "note": "Filed from the one read of #815's Windows round, under the owner's stopping rule."
+  },
+  {
+   "finding": 835,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "tests/test_windows.py",
+    "docs/requirements/R15-windows.md"
+   ],
+   "size": "large",
+   "proof": "The Windows VM: the three .NET profiler variables in HKCU\\Environment naming a stand-in DLL that writes a marker; an elevated step leaves no marker.",
+   "note": "The owner's walk thru of 2026-12-23, item 1 (A): a unit of its own; first prove it on the VM, then design an elevated step the user's environment can't shape."
+  },
+  {
+   "finding": 836,
+   "readiness": "ready",
+   "files": [
+    ".github/workflows/ci.yml",
+    "docs/github-workflows.md",
+    "tests/skips/windows.txt"
+   ],
+   "size": "medium",
+   "proof": "CI: the new job runs the unit tests on a Windows runner and fails on a skip the Windows list doesn't name.",
+   "note": "The owner's walk thru of 2026-12-23, item 8 (A)."
+  },
+  {
+   "finding": 837,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "tests/test_windows.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_windows.py: a script added to after it is built, run_script_elevated under another name, and shell_execute(elevate=True) off the list each fail.",
+   "note": "Filed from the one read of #815's last round, under the owner's stopping rule; with #835, whose design covers what reaches an elevated step."
   }
  ],
  "shared_files": [
@@ -12917,12 +13325,8 @@
  ],
  "set_aside": [
   {
-   "finding": 793,
-   "why": "refine: the owner's choice (does the elevated step ever change a folder that is already there?), kept for the walk thru when U06, U10 and U11's pull requests are ready; found in U10's batch 3 (#780), in U10's files."
-  },
-  {
-   "finding": 798,
-   "why": "refine: the owner's choice (does a download filter override the CPU and platform rule?), kept for the walk thru when U06, U10 and U11's pull requests are ready; found in U11's batch 4 (#781), in U11's files."
+   "finding": 832,
+   "why": "The owner's walk thru of 2026-12-23 (item 5, B): left as recorded. Compiled filters and their answers are kept for the run, so only a starved start or sync is left, where the next allocation of anything fails too."
   }
  ]
 }

@@ -22,6 +22,34 @@ class Asset:
     content_type: str = ""
 
 
+# The bytes a release file's name may have, as UTF-8 (R4.2): what a file's name may have on the
+# file systems Linux uses (ext4, XFS, Btrfs), and as many characters as one has on Windows at most.
+# A forge gives a file a name of any length. GitLab checks a link's name for nothing but that it
+# is there, and names a file linked from a release's notes by the notes' own text, a million
+# characters of it; Forgejo's and Gitea's limit is their database's, which SQLite doesn't keep;
+# and a host of one's own answers what it likes. Everything that reads a name took the whole of
+# it: a Download filter, whose search grows with the name by as much as the filter says, took 1 s
+# on a name of 64,000 characters and 15 s on one of a million, for a valid filter 18 characters
+# long, a Trust's too, in the thread that builds the catalog; on a name of 255 bytes it takes
+# 4 ms, which is what R2.6.4 says of it (PR #815's review, B2-2). And each pattern AppKata reads a
+# name with had to be kept linear on names no file can have (PR #781's review, P3-1).
+#
+# So a longer name is no file of the release, from where the forge's answer is read (_files):
+# whatever reads a release reads it from here, the Add source preview too, which stores nothing.
+# The whole name counts, as the filter and the patterns read it, though a download is saved under
+# what follows its last `/`. What that refuses and could be saved: a name whose last part is
+# short, and on Windows a name of 255 characters or less that are more bytes than that. Neither
+# is a name a project is known to ship.
+NAME_BYTES = 255
+
+
+def _files(found) -> list[Asset]:
+    """The files of a release, of those a forge's answer names: all but the ones whose name is
+    longer than NAME_BYTES."""
+    return [a for a in found if not isinstance(a.name, str)        # not text: not this rule's to judge
+            or (len(a.name) <= NAME_BYTES and len(a.name.encode("utf-8", "replace")) <= NAME_BYTES)]
+
+
 @dataclass
 class Release:
     tag: str
@@ -291,7 +319,7 @@ class GitHub(Forge):
                 size = int(float(sz.group(1)) * {"Bytes": 1, "KB": 1e3, "MB": 1e6, "GB": 1e9}[sz.group(2)])
             assets.append(Asset(name, "https://github.com" + path, size, f"sha256:{dg.group(1)}" if dg else ""))
         dates = re.findall(r'datetime="([^"]+)"', page)
-        return assets, min(dates) if dates else ""
+        return _files(assets), min(dates) if dates else ""
 
     def _tags_web(self, limit: int) -> list[Release]:
         out = _git_out(["ls-remote", "--tags", "--refs", self._page()])
@@ -333,8 +361,8 @@ class GitHub(Forge):
                 version=_ver(r.get("tag_name", ""), r.get("name") or ""),
                 date=r.get("published_at") or r.get("created_at") or "", prerelease=bool(r.get("prerelease")),
                 notes=r.get("body") or "", html_url=r.get("html_url", ""),
-                assets=[Asset(a["name"], a["browser_download_url"], a.get("size", 0), a.get("digest") or "",
-                              a.get("content_type", "")) for a in r.get("assets", [])]))
+                assets=_files(Asset(a["name"], a["browser_download_url"], a.get("size", 0), a.get("digest") or "",
+                                    a.get("content_type", "")) for a in r.get("assets", []))))
         return out
 
     def _tags_api(self, limit: int = 30) -> list[Release]:
@@ -347,7 +375,7 @@ class GitHub(Forge):
 
     def _release_assets_api(self, tag: str) -> list[Asset]:
         d = self._get(f"{self.base}/releases/tags/{quote(tag, safe='')}")
-        return [Asset(a["name"], a["browser_download_url"], a.get("size", 0), a.get("digest") or "") for a in d.get("assets", [])]
+        return _files(Asset(a["name"], a["browser_download_url"], a.get("size", 0), a.get("digest") or "") for a in d.get("assets", []))
 
     def raw_url(self, path: str, ref: str) -> str:
         if self.repo.host == "github.com":
@@ -388,7 +416,7 @@ class GitLab(Forge):
                                version=_ver(r.get("tag_name", ""), r.get("name") or ""),
                                date=r.get("released_at") or r.get("created_at") or "",
                                prerelease=bool(r.get("upcoming_release")), notes=notes,
-                               html_url=(r.get("_links") or {}).get("self", ""), assets=assets))
+                               html_url=(r.get("_links") or {}).get("self", ""), assets=_files(assets)))
         return out
 
     def tags(self, limit: int = 30) -> list[Release]:
@@ -442,8 +470,8 @@ class Gitea(Forge):
                                date=r.get("published_at") or r.get("created_at") or "",
                                prerelease=bool(r.get("prerelease")), notes=r.get("body") or "",
                                html_url=r.get("html_url", ""),
-                               assets=[Asset(a["name"], a["browser_download_url"], a.get("size", 0))
-                                       for a in r.get("assets", [])]))
+                               assets=_files(Asset(a["name"], a["browser_download_url"], a.get("size", 0))
+                                             for a in r.get("assets", []))))
         return out
 
     def tags(self, limit: int = 30) -> list[Release]:

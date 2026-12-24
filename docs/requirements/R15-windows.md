@@ -31,7 +31,7 @@ R15.4.2. What each means:
 
 | | Just me | Everyone |
 |---|---|---|
-| Portable apps | `%LOCALAPPDATA%\Programs\<app>\` | `C:\Programs\<app>\` (R15.4.3); UAC when `C:\Programs` is made or set right |
+| Portable apps | `%LOCALAPPDATA%\Programs\<app>\` | `C:\Programs\<app>\` (R15.4.3); UAC when `C:\Programs` is made |
 | Start-menu shortcut | The user's Start menu | The all-users Start menu; UAC at install and uninstall, and when a version's program has another file name (R15.5) |
 | Installers | The per-user arguments (R15.7.2) | The per-machine arguments, elevated |
 | `.msix` | Always | Not offered |
@@ -85,18 +85,56 @@ everyone, by any account, find the folder as it should be and have no prompt for
      folder and `C:\Programs`. Such a folder may inherit its permissions, and other accounts may
      make things in it: the root of the system drive as Windows sets it up passes. A folder
      above that isn't there yet is made by the script of item 1.
+   - `C:\Programs` is made only where the user could make a folder too, without administrator
+     rights. Item 1 lets every account make folders in it, and it is a setting: made inside a
+     folder that only administrators can make things in (one under `C:\Program Files`, say), it
+     would open that folder to every account, by the user's own UAC prompt. So when
+     `C:\Programs` isn't there, the nearest folder above it that is there has to let the user
+     make a folder in it, as the root of the system drive does as Windows sets it up. Windows
+     itself is asked, before the UAC prompt: AppKata opens that folder for the right to make a
+     folder in it ("create folders") and nothing else, in its own session, so every rule
+     Windows applies counts. A denial of it counts where it names the user or a group of the
+     user's, and not where it names another account. And the folder has to give the user that
+     right without administrator rights: AppKata reads its permissions too, and counts for the
+     user none of the groups that give something only with administrator rights (SYSTEM and
+     TrustedInstaller, which are never a user's, and those Windows itself keeps out of an
+     administrator's session until a UAC prompt is answered: Administrators, the operators'
+     groups and a domain's administrators' groups). So
+     an AppKata that runs with administrator rights, or on a computer with UAC turned off,
+     makes no `C:\Programs` in a folder that only administrators can make things in. Both have
+     to say yes. A folder that fails either is refused, with no UAC prompt: the error names
+     that folder and `C:\Programs`, says that the folder "doesn't let you make folders in it",
+     and says to choose another folder for everyone's apps in Settings (R11.1.4). No folder is
+     named in this rule: Windows' own folders and an installer's are refused by what they
+     grant. The script of item 1 runs with administrator rights, so Windows would let it:
+     before the first folder it makes, it reads the permissions of the folder it holds open
+     instead, in their order, for a grant of "create folders" to the user or to a group of the
+     user's, with no denial of it to them before it. A grant or a denial to the folder's owner
+     as such (OWNER RIGHTS) is read as one that names whoever owns the folder, so one whose
+     owner is Administrators gives the user nothing by it. AppKata reads them the same way
+     before the prompt, so the script refuses only a folder that changed while the UAC prompt
+     waited: one that did stops it, and nothing is made. A `C:\Programs` that is there is not
+     asked this, because nothing is made.
    - A first install makes the app's folder itself. An app folder that is already there, with
      no app AppKata installed in it, is refused and never adopted. When another account owns
      it, the error says so: that account may have installed an app of the same name for
-     everyone. A first install that fails or is cancelled removes the app folder it made.
+     everyone. Otherwise the error says to remove the folder. A folder that an uninstall left
+     behind, because something in it couldn't be removed, is refused the same way, and the
+     error says that removing it then needs administrator rights. A first install that fails
+     or is cancelled removes the app folder it made.
    - Then both folders' owner and permissions are checked. A folder owned by another account
-     is refused. `C:\Programs` that the user owns, or that Administrators own with permissions
-     that were loosened, is set right by the script of item 1, which makes it Administrators'
-     with item 1's permissions; the script changes no folder that is a link or that anyone else
-     owns. An app folder is given its permissions once, when it is made:
-     one whose permissions were loosened is refused, whoever owns it, because setting it right
-     would keep whatever another account put in it meanwhile. The error says to uninstall the
-     app and install it again, which removes the folder and makes a new one.
+     is refused. The script of item 1 only makes `C:\Programs`: it changes no folder that is
+     already there, and with anything at that name it makes nothing. So a `C:\Programs` that is
+     there and isn't as item 1 makes it (the user's own, or Administrators' with permissions
+     that were loosened) is refused too, with no UAC prompt, and never set right. So is a file
+     at that name, where the script could only fail after its prompt. `C:\Programs`
+     is a setting: a script that set right whatever folder the setting names would give every
+     account "create folders" in an Administrators' folder of the setting's choosing, by the
+     user's own UAC prompt. The error says to remove the folder, or to choose another folder
+     for everyone's apps in Settings (R11.1.4). An app folder is given its permissions once,
+     when it is made: one whose permissions were loosened is refused, whoever owns it, because
+     setting it right would keep whatever another account put in it meanwhile. The error says
+     to uninstall the app and install it again, which removes the folder and makes a new one.
 
 R15.4.4. Another user's AppKata sees an app installed for everyone as **Installed outside
 AppKata** (R4.5), through its all-users Start-menu shortcut.
@@ -142,7 +180,11 @@ R15.5. **Shortcuts and the stable name** (R4.3.1.1, R4.3.1.2).
   in: it asks Windows itself where the all-users Start menu is, as AppKata does, and refuses a
   name with a path in it. So it makes or deletes a shortcut in that folder and nowhere else,
   whatever an install's record says, and AppKata asks it to delete only a shortcut that is
-  directly in that folder under a name AppKata gives one. A shortcut that is already at the
+  directly in that folder under a name AppKata gives one. Neither reads anything of it from the
+  environment, which is whatever started AppKata, or the user's own settings, said
+  (`ProgramData`, `SystemDrive`): each reads the computer's own registration of that folder,
+  which only administrators can change, and fills in the names in it from the registry and from
+  where Windows' own system folder is. A shortcut that is already at the
   name is another program's unless it is the app's own, and the script asks that itself before
   it replaces or deletes one: it is told the app's folder, and leaves a shortcut that starts no
   program in it. It leaves it too when that folder isn't in a folder for everyone's apps, by
@@ -215,8 +257,9 @@ can change (R4.4). AppKata asks Windows to elevate Windows PowerShell with a scr
 prompt names Windows PowerShell and not the installer. That PowerShell is the one in the system
 folder Windows itself names, never in a folder the environment names. The script:
 
-1. Makes a new folder in Windows' own `Temp` folder that only Administrators and SYSTEM can
-   change, and copies the download there. It opens nothing by the download's path, as R16.8.5
+1. Makes a new folder in Windows' own `Temp` folder (the one beside that system folder, and
+   none the environment names) that only Administrators and SYSTEM can change, and copies the
+   download there. It opens nothing by the download's path, as R16.8.5
    does on Linux: AppKata, which runs as the user, opens the download and checks it, and the
    script takes over that open file from AppKata. So no link is followed with administrator
    rights, at the download's own name or in a folder above it. It takes the download only when
@@ -237,7 +280,16 @@ folder Windows itself names, never in a folder the environment names. The script
 
 An installer that AppKata starts without administrator rights and that asks Windows for them
 itself (R15.2; "The installer decides" in R15.7.2) is started from the downloads folder: the UAC
-prompt is then Windows' own for that file, and names its publisher.
+prompt is then Windows' own for that file, and names its publisher. AppKata can't tell which
+installer will ask, so every installer it starts without administrator rights is started with
+its download held open: AppKata opens the file shared for reading alone, reads it once more for
+its SHA-256, and keeps it open until the installer exits. While it is held, Windows lets no
+other program write to the file, delete it, rename it or replace it, or rename or delete a folder
+above it: not while Windows' prompt waits, and not while the installer runs. A download that
+changed after AppKata's check is not started, and the install fails with R4.4's message. One
+that can't be opened so (it is gone, a folder is at its path, or another program has it open to
+write to it or to delete it) is not started either, and the install fails with "couldn't run the
+installer" and Windows' reason.
 
 R15.8. **Uninstalling installer apps** (R4.9.6).
 

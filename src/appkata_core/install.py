@@ -1328,8 +1328,9 @@ def _secure_target(portable: "Portable", target: str, prev: dict) -> None:
     refused for the last one's folder.
 
     The Programs folder itself is Administrators', so that every account may install into it: it
-    is made, or set right, with administrator rights, before anything is placed (CR1, #343).
-    Declining that prompt cancels the install (R15.2)."""
+    is made with administrator rights, before anything is placed (CR1, #343), and declining that
+    prompt cancels the install (R15.2). One that is already there is used as it is or refused,
+    never changed (CR1, #793)."""
     if OS != "windows" or portable.scope != "everyone":
         return
     from . import windows
@@ -1345,7 +1346,8 @@ def _secure_target(portable: "Portable", target: str, prev: dict) -> None:
 def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, portable: "Portable", prev: dict, tmpdir: str) -> dict:
     """Run a Windows installer for the app's scope, and find the Uninstall entry it made (R15.7, R15.8).
     `sha256` is the downloaded file's, as AppKata checked it: an installer started with administrator
-    rights is started from a copy that is held to it (R15.7.5)."""
+    rights is started from a copy that is held to it, and any other from the download itself, held
+    open and read against it once more, until the installer exits (R15.7.5)."""
     from . import windows
     scope = portable.scope if portable.scope in windows.scopes(kind, exe_kind) else "me"
     msi_log = os.path.join(tmpdir, "msi.log") if kind == "msi" else ""
@@ -1362,7 +1364,7 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
                     log.warning("couldn't remove an earlier msiexec log %s: %s", msi_log, e)
             code = windows.run_elevated(file, sha256, windows.msi_arguments(scope) if kind == "msi" else args, msi=kind == "msi", log_file=msi_log)
         else:
-            code = windows.shell_execute(prog, args, cwd=os.path.dirname(file))
+            code = windows.run_held(file, sha256, prog, args)
     except (OSError, TimeoutError) as e:
         raise InstallError(f"couldn't run the installer: {e}") from None
     _elevated_refusal(code)
@@ -1390,7 +1392,7 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
     return rec
 
 def _elevated_refusal(code: int) -> None:
-    """Raise for what windows.run_elevated() says of a file it didn't start (R15.7.5)."""
+    """Raise for what windows.run_elevated() and run_held() say of a file they didn't start (R15.7.5)."""
     from . import windows
     if code == windows.CHANGED:
         raise InstallError("the downloaded file changed after AppKata checked it; nothing was installed")
@@ -1564,7 +1566,8 @@ def _undo_portable(db: DB, app: dict, rec: dict, prev: dict, portable: "Portable
                 # made again there, which asks for nothing while it is there. Under the name the app has now (its
                 # project renamed it, and this was that update) the take-back made a shortcut of the new name and
                 # deleted the recorded one, each with a prompt, for a user who had just declined one (#780's review,
-                # P1-5): after "No", the old shortcut was deleted anyway.
+                # P1-5): after "No", the old shortcut was deleted anyway. Every write of a record that can place a
+                # shortcut writes the name with it (an install, switch_to), so the row's name is that name (K1-1).
                 stored = db.one("SELECT name FROM installs WHERE url=?", (app["url"],))
                 as_stored["name"] = stored["name"] if stored else app["name"]
             _activate(again, as_stored, _options_of(prev, portable), target)
@@ -1745,10 +1748,10 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
         elif kind in ("exe", "msi"):
             raise InstallError("installers run only on Windows")
         elif kind == "flatpak":
-            p = flatpak.run(["install", "--user", "-y", "--noninteractive", file])
-            if p.returncode:
-                raise InstallError(p.stderr.strip().splitlines()[-1] if p.stderr.strip() else "flatpak install failed")
-            rec["flatpak"] = _bundle_app(p.stdout + "\n" + p.stderr)
+            rec["flatpak"], said = _install_bundle(file, bool(app.get("addFlathub")), bool(prev.get("flatpak")))
+            if said:                    # an update flatpak had made before AppKata could refuse the bundle (R4.3.2)
+                rec["note"] = said
+                log.warning("%s: %s", app["name"], said)
         elif kind in ("deb", "rpm"):
             # Through the package manager's command line, dry run first (R16.3.5), and never
             # PackageKit: the command that runs as root installs its own copy of this file, and
@@ -1803,6 +1806,143 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             _drop(file)                         # complete but bad (checksum, install): don't resume it
 
 
+def _install_bundle(file: str, add_flathub: bool = False, had_it: bool = False) -> tuple[str, str]:
+    """Install a Flatpak bundle for the user and give its app's ID (R4.3.2), with no remote left
+    behind that the bundle brought (R16.1.2). With the ID, what the install has to say besides:
+    "" but for an update that is kept, below. `add_flathub` is the user's answer to "Add
+    Flathub?", further below, and `had_it` whether AppKata had installed the app before.
+
+    A bundle can name a repository for its runtime (`flatpak build-bundle --runtime-repo=<URL>`),
+    and `flatpak install` sets that up as a remote of the user's before it installs anything: told
+    `--noninteractive` or `-y` it asks nobody, prints nothing of it, and leaves the remote there
+    even when the install then fails. It names the remote after the file the address ends in, so
+    a release's bundle that named `https://elsewhere.example/flathub.flatpakrepo` left a user
+    without Flathub of their own, as Linux Mint ships it, a remote `flathub` that isn't Flathub,
+    and AppKata installed every Flathub app after it from there, labelled Flathub's and signed
+    (pr-review of #779, B1-1); any other name a link can use (R16.1.3) could be taken the same way.
+
+    So the user's remotes are read before and after, and what the bundle added is taken out again,
+    with everything installed from it. All but the one remote flatpak keeps the bundle's own app
+    under: that one is marked `no-enumerate`, which no repository a bundle names can be, and where
+    the app is known it is the app's own origin. The install then fails, and says which remote it
+    was. A bundle that names a repository the user already has adds nothing, and installs as
+    before. How it slipped past: every test of a bundle stood in for `flatpak install` alone, and
+    none asked what else the command leaves behind.
+
+    An update is the one install that can't fail so (pr-review of #815, P1-3). The bundle of an app
+    that is installed updates it, and by the time the remotes are read again the app is at the new
+    version, which nothing here takes back: the app stayed, the error said "didn't install the
+    app", and no record was stored, so AppKata went on showing the version before and offering
+    the update, which flatpak then refused as installed already. What the app runs on by then
+    may be from the remote the bundle brought: taken out, it left the app with nothing to run on,
+    or flatpak refused ("it is needed for") and the error said the app was not installed. So at
+    an update the remote alone is taken out. The app stays as flatpak updated it, with what
+    flatpak installed for it, the install is recorded as the update it was, and what happened is
+    said with it. How it slipped past: the update's case in the test asked that the app was still
+    there, and not what version AppKata held it at or what the error said of it.
+
+    One remote is asked about (R4.3.2, R16.3.4; B1-1's follow-on, the owner's decision of
+    2026-12-23): Flathub's. A bundle whose runtime is Flathub's names Flathub's own repository,
+    and for a user without Flathub flatpak sets that up like any other. It was refused like any
+    other too, by an error that called Flathub "a remote of its own", though Flathub is the one
+    remote AppKata adds itself, when the user says so. So where every remote the bundle brought
+    fetches from Flathub's own repository (`flatpak.is_flathub`: by its address, whatever it is
+    named) and the user had no remote named `flathub`, the remote is taken out as any other, with
+    what came from it, and the install ends in NeedsFlathub, which carries the refusal's words:
+    the question is asked, as for a Flatpak on Flathub. On Yes the install comes here again with
+    `add_flathub`: Flathub is added AppKata's own way first (`flatpak.add_flathub`), and the
+    bundle installed again, once. flatpak then finds the repository among the user's remotes and
+    sets none up; a remote that is there afterwards all the same is refused as any other, with
+    nothing asked. Not asked about: Flathub's name at another address, Flathub among other
+    remotes, a user whose `flathub` is another repository (adding Flathub adds nothing while the
+    name is taken, R16.3.4), a remote that couldn't be taken out, and an update, which is kept as
+    above. How it slipped past: B1-1's tests gave a bundle's remote every name and one address,
+    somewhere else's, never the repository AppKata itself adds.
+
+    The question is asked only where the answer can change the outcome (read 3 of #815, R3-1):
+    flatpak installed the bundle, and AppKata had not installed its app before (`had_it`). It
+    was asked whatever flatpak's install had said: an update that failed ("Unable to connect")
+    ended in "Add Flathub?", though an update is never asked, and so did a first install that
+    failed, whose own error then came only after the Yes, from the install made again. An install
+    that failed says its own error at once now, flatpak's first and then what became of the
+    remote, for any remote: the remote's words alone had hidden why nothing was installed. How it
+    slipped past: every case of a bundle that brings Flathub was an install flatpak made."""
+    if add_flathub and not flatpak.has_remote():
+        try:
+            flatpak.add_flathub()
+        except flatpak.FlatpakError as e:
+            raise InstallError(str(e)) from None
+    before, had = flatpak.remote_facts(), flatpak.listed()
+    if before is None or had is None:
+        raise InstallError("flatpak couldn't list your remotes and apps, so AppKata can't tell what a bundle would add to "
+                           "them; nothing was installed")
+    p = flatpak.run(["install", "--user", "-y", "--noninteractive", file])
+    app_id, failed = "", None
+    try:
+        if p.returncode:
+            raise InstallError(p.stderr.strip().splitlines()[-1] if p.stderr.strip() else "flatpak install failed")
+        app_id = _bundle_app(p.stdout + "\n" + p.stderr)
+    except InstallError as e:
+        failed = e
+    after = flatpak.remote_facts()
+    new = {name: fact for name, fact in (after or {}).items() if name not in before}
+    own = flatpak.info(app_id).get("origin", "") if app_id and new else ""
+    added = {name: url for name, (url, options) in new.items()
+             if "no-enumerate" not in options or (app_id and name != own)}
+    if after is not None and not added:
+        if failed:
+            raise failed
+        return app_id, ""
+    # The bundle's app goes too, where this install brought it: nothing is recorded for it, and
+    # what it runs on may be from the remote that is taken out. An app that was there already
+    # and that flatpak says it updated stays, and so does the update.
+    updated = bool(app_id) and app_id in had
+    kept = "The update is kept: the app was installed before, and flatpak had updated it by then"
+    if app_id and not updated:
+        flatpak.run(["uninstall", "--user", "--noninteractive", "-y", app_id])
+    if after is None and updated:
+        return app_id, ("flatpak couldn't list your remotes after it installed the bundle, so AppKata can't tell what "
+                        f"the bundle added to them. `flatpak remotes --user` lists them. {kept}")
+    if after is None:
+        raise InstallError("flatpak couldn't list your remotes after it installed the bundle, so AppKata can't tell what "
+                           "the bundle added to them, and didn't keep the app. `flatpak remotes --user` lists them")
+
+    def theirs() -> list[str]:
+        listed = flatpak.run(["list", "--user", "--all", "--columns=ref,origin"])
+        rows = [line.partition("\t") for line in listed.stdout.splitlines()] if listed.returncode == 0 else []
+        return [ref.strip() for ref, _, origin in rows if ref.strip() and origin.strip() in added]
+
+    refs = theirs()
+    if refs and not updated:            # at an update they are what the updated app runs on
+        flatpak.run(["uninstall", "--user", "--noninteractive", "-y", *refs])
+    for name in added:
+        flatpak.run(["remote-delete", "--user", "--force", name])
+    now_there = flatpak.remote_facts()
+    still = [name for name in added if now_there is None or name in now_there]
+    what = ", ".join(f"{shown(name)} ({shown(url, 200) or 'no address'})" for name, url in added.items())
+    if updated and still:
+        return app_id, (f"This Flatpak bundle set up a remote of its own on this computer, {what}, and AppKata couldn't "
+                        f"take it out again: {', '.join(shown(one) for one in still)} is still there. {kept}")
+    if updated:
+        with_it = f", with what it installed for the app from that remote, which nothing updates now: {shown(', '.join(refs), 300)}"
+        return app_id, (f"This Flatpak bundle set up a remote of its own on this computer, {what}. AppKata took the remote "
+                        f"out again. {kept}{with_it if refs else ''}")
+    left = still + theirs()
+    own_error = f"{str(failed).rstrip('.')}. " if failed else ""       # why flatpak's install failed, before what the bundle left
+    if left:
+        raise InstallError(f"{own_error}This Flatpak bundle set up a remote of its own on this computer, {what}, and AppKata "
+                           f"couldn't take all of it out again: {', '.join(shown(one) for one in left)} is still there. "
+                           "The app was not installed")
+    refusal = (f"{own_error}This Flatpak bundle set up a remote of its own on this computer, {what}. AppKata took it out again, "
+               "with what was installed from it, and didn't install the app")
+    # Flathub's own repository, and the user has no Flathub: "Add Flathub?" (R16.3.4), where adding it is what the install
+    # lacks. That is an install flatpak made, of an app AppKata hadn't installed before, and one not yet made again.
+    asks = failed is None and not had_it and not add_flathub
+    if asks and flatpak.FLATHUB not in before and all(flatpak.is_flathub(url) for url in added.values()):
+        raise NeedsFlathub(refusal)
+    raise InstallError(refusal)
+
+
 def _bundle_refs(printed: str) -> list[str]:
     """The IDs of the apps `flatpak install` says it installed or updated, in the order it printed
     them: each `app/<ID>/<arch>/<branch>` ref. flatpak prints one line a ref, "Installing
@@ -1846,7 +1986,15 @@ def installed_sha256(rec: dict, version: str) -> str:
 
 
 def switch_to(db: DB, app: dict, version: str, portable: "Portable", date: str = "") -> dict:
-    """Make a kept older version current again, without downloading (R4.3.1.5)."""
+    """Make a kept older version current again, without downloading (R4.3.1.5).
+
+    The app's name is stored with the record, as an install stores it: the version is activated
+    under the name the app has now, so its Start-menu shortcut on Windows is that name's, and a
+    later update that fails is taken back under the name in the app's row (:func:`_undo_portable`).
+    The record alone was stored: after the project renamed its app and the user switched to a
+    kept version, the row still held the old name, and a cancelled update's take-back made a
+    shortcut of that name and deleted the one the record names, each with a prompt (#780's last
+    check, K1-1)."""
     row = db.one("SELECT * FROM installs WHERE url=?", (app["url"],))
     rec = json.loads(row["record"] or "{}")
     k = next((x for x in rec.get("kept", []) if x["version"] == version), None)
@@ -1861,8 +2009,8 @@ def switch_to(db: DB, app: dict, version: str, portable: "Portable", date: str =
     try:
         _activate(rec, app, portable, rec["target"])
         retired = _retain(rec, max(portable.keep, len(rec["kept"])))
-        db.x("UPDATE installs SET version=?, date=?, record=?, installed_at=? WHERE url=?",
-             (version, date or row["date"], json.dumps(rec), now(), app["url"]))
+        db.x("UPDATE installs SET name=?, version=?, date=?, record=?, installed_at=? WHERE url=?",
+             (app["name"], version, date or row["date"], json.dumps(rec), now(), app["url"]))
     except BaseException:           # the version that was current is current again, as its record says (CR1.3-15)
         _undo_portable(db, app, rec, stored, portable, rec["target"], {})
         raise
@@ -2671,9 +2819,14 @@ def _launch_windows(name: str, rec: dict) -> None:
 
 # ---------------------------------------------------------------- package channels (R16)
 class NeedsFlathub(InstallError):
-    """The Flathub remote isn't configured for this user: ask "Add Flathub?" first (R16.3.4)."""
-    def __init__(self):
-        super().__init__("Flathub isn't set up on this computer")
+    """The Flathub remote isn't configured for this user: ask "Add Flathub?" first (R16.3.4).
+
+    For a release's Flatpak bundle that gets its runtime from Flathub (R4.3.2), `refusal` is what
+    the install ends with when the answer isn't Yes, and what the error says to a caller that
+    asks nobody: the words of any remote a bundle brings (:func:`_install_bundle`)."""
+    def __init__(self, refusal: str = ""):
+        super().__init__(refusal or "Flathub isn't set up on this computer")
+        self.refusal = refusal
 
 
 def _apply(be, action: str, names: list[str], confirmed: bool, progress, cancel, on_wait) -> None:
@@ -2726,8 +2879,15 @@ def remote_refusal(remote: str) -> str:
     only can't serve. The install raised NeedsFlathub for such a remote, so the user was asked
     "Add Flathub?", and asked again after each Yes: adding Flathub doesn't add the remote, and
     nothing ever named the one that was missing (CR1.3-38). The install dialog's card says the
-    same words and can't be chosen (channelui.Channels.cards)."""
-    if remote == flatpak.FLATHUB or flatpak.has_remote(remote):
+    same words and can't be chosen (channelui.Channels.cards).
+
+    And for Flathub, a remote of the user's that has its name and isn't it (R16.1.2): a Flathub
+    link is never installed from there, and "Add Flathub?" can't help while the name is taken."""
+    if remote == flatpak.FLATHUB:
+        # Flathub by its address, never by its name alone (R16.1.2; pr-review of #779, B1-1)
+        url = flatpak.not_flathub()
+        return "" if url is None else f"Your flathub Flatpak remote isn't Flathub: it fetches from {shown(url, 200) or 'nowhere'}"
+    if flatpak.has_remote(remote):
         return ""
     if flatpak.has_remote(remote, system=True):
         return f"The {remote} Flatpak remote is set up for all users only, not for you"

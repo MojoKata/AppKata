@@ -8,7 +8,8 @@ import "."
 //   trustSigner / ignoreSigner {trust, fp, name, trustName} · removeToken {host} · removeRelay {relay} · quit {}
 //   inUse {url, name, action, version, programs}: Windows can't change a running app (R15.9)
 //   msvcrt {url, name}: install Microsoft's Visual C++ run-time (R15.18.3)
-//   flathub {url, name, option, updates}: add the Flathub remote before the first Flatpak (R16.3.4)
+//   flathub {url, name, option, updates}: add the Flathub remote before the first Flatpak (R16.3.4), or for a release's
+//     Flatpak bundle that gets its runtime from it (R4.3.2), whose install ends with its error when the answer isn't Add Flathub
 //   plan {url, name, action, lines, refused, option, updates}: a package plan that changes other packages (R16.3.5, R16.4.3)
 //   sandboxSetup {url, name, version, choice, ...}: the sandbox's first need, the one-time system setup (R17.10)
 Dialog {
@@ -18,6 +19,8 @@ Dialog {
     property var a: ({})            // the app, for app kinds
     property var t: ({})            // what removing a Trust affects
     property bool deleteSandboxHome: false
+    property bool answered: false   // the action's own button was pressed: ended any other way, "Add Flathub?" was answered no
+    property bool asking: false     // a question is up that hasn't ended (ended())
     readonly property var sbx: (a.sandbox && a.sandbox.applicable && a.sandbox.installed && a.sandbox.level !== "off") ? a.sandbox : null
     // its private home, at any level: one kept after the app was switched Off is offered too (R17.14;
     // review 2's nit: only a sandboxed app's was, so an Off app's home stayed behind, orphaned)
@@ -71,14 +74,28 @@ Dialog {
     title: cur[0]
     app: ["uninstall", "removeVersion", "inUse", "msvcrt", "flathub", "plan", "perms", "sandboxSetup"].indexOf(kind) >= 0 ? a : null
     dialogWidth: kind === "removeTrust" && (t.alone || []).length > 0 ? 600 : 500
+    // Every way a question ends comes here, and each question once: the dialog closed (its action's button, Cancel, the x, Esc), or
+    // another question asked while it is up, which takes its place in this one dialog without closing it. "Add Flathub?" that ends
+    // without its answer tells the backend, which owes a release's Flatpak bundle its install's error (R4.3.2). Only closing told
+    // it, so a bundle's refusal was never said when a plan, a running app, the sandbox's setup, another app's question or the
+    // quit prompt came first (read 3 of #815, R3-2).
+    function ended() {
+        if (!asking) return
+        asking = false
+        if (kind === "flathub" && !answered) backend.flathubDeclined(args.url || "", args.option || ({}))
+    }
     function ask(k, x) {
+        ended()
         kind = k
         args = typeof x === "string" ? { url: x } : (x || {})
         a = args.url ? backend.detail(args.url) : ({})
         t = k === "removeTrust" ? backend.trustRemoval(args.id) : ({})
         deleteSandboxHome = false
+        answered = false
+        asking = true
         open()
     }
+    onClosed: ended()
     Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 14; lineHeight: 1.15; text: root.cur[4] }
     Rectangle {     // offer to delete the app's private sandbox home (R17.14, A23)
         visible: root.kind === "uninstall" && !!root.homeOf
@@ -146,6 +163,7 @@ Dialog {
             text: root.cur[1]; icon: root.cur[2]; primary: true; danger: root.cur[3]
             onClicked: {
                 const x = root.args
+                root.answered = true
                 if (root.kind === "uninstall") { if (root.homeOf) backend.uninstallSandbox(x.url, root.deleteSandboxHome); else backend.uninstall(x.url) }
                 else if (root.kind === "removeVersion") backend.removeVersion(x.url, x.version)
                 else if (root.kind === "removeTrust") backend.removeTrust(x.id, false)

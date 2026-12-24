@@ -79,6 +79,9 @@ Dialog {
     function home(path) { return backend.locations.windows ? (path || "") : (path || "").replace(backend.locations.home, "~") }
 
     Text {
+        // why the dialog asks (R4.9.1). With nothing to ask, as Install options… of most apps has it,
+        // it says nothing: it said "AppKata couldn't tell whether…" of every such app
+        objectName: "why"; visible: text !== ""
         width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 14
         readonly property var words: ["", "", "two", "three", "four", "five", "six"]
         text: (root.plan.reasons || []).indexOf("channels") >= 0
@@ -86,7 +89,12 @@ Dialog {
                 + (root.plan.os || "this computer") + ". Choose one; AppKata keeps to it for updates."
               : (root.plan.reasons || []).indexOf("both") >= 0
               ? "This release can be installed " + (words[root.cands.length] || root.cands.length) + " ways on " + (root.plan.os || "this computer") + ". Choose one; AppKata keeps to it for updates."
-              : "AppKata couldn't tell whether this download is a portable program or an installer."
+              // a close call (R4.9.1): files of one kind that rank the same, each on a card
+              : (root.plan.reasons || []).indexOf("close") >= 0
+              ? "AppKata can't tell by their names which of this release's files for " + (root.plan.os || "this computer") + " is the one to install. Choose one; AppKata keeps to it for updates."
+              : (root.plan.reasons || []).indexOf("exe") >= 0
+              ? "AppKata couldn't tell whether this download is a portable program or an installer."
+              : ""
     }
     Column {
         width: parent.width; spacing: 8

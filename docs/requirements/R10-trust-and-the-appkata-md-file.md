@@ -129,10 +129,12 @@ The `Sandbox*` lines are Linux-only; on other platforms they're ignored.
 - A **Download filter** is written in backticks so Markdown leaves its `\`, `*` and `_` alone. It
   is RE2 syntax, as every download filter is (R2.6.4): one that isn't valid there, such as one
   with a back-reference or a lookaround, or one longer than a filter may be, is ignored, with a
-  parse warning that gives the filter and the reason. The Download filters of one file may hold
-  16,384 characters in all, where a filter the file gives more than once counts once and one
-  longer than a filter may be takes none of them: the first that would take them past that,
-  and every new filter after it, is ignored, with one parse warning that gives that first filter.
+  parse warning that gives the filter and the reason. One AppKata had no memory to read (R2.6.4)
+  is kept, with a parse warning that says so, and isn't used until AppKata is started again. The
+  Download filters of one file may hold 16,384 characters in all, where a filter the file gives
+  more than once counts once and one longer than a filter may be takes none of them: the first
+  that would take them past that, and every new filter after it, is ignored, with one parse
+  warning that gives that first filter.
   An unknown forge is ignored. So is a **Sandbox MPRIS name**
   that isn't one name below `org.mpris.MediaPlayer2` (the prefix alone with `.*`, which is every
   player's name, is none).

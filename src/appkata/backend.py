@@ -761,7 +761,12 @@ class Backend(QObject):
         the channel offers now. It took the release's road, which knows files only: the release's
         file was installed with no dialog, or an app with only a channel had "no download for this
         computer" (CR1.8-41). Where the channel is no longer offered, the install is decided as a
-        first one."""
+        first one.
+
+        And so it is where the card offered now isn't the one the choice was made of, or failed
+        its link check since (`_saved_card`): the choice was kept as "flatpak" or "package" alone,
+        so whatever card of that kind a changed link offered later was installed with no dialog,
+        another app ID, another remote or a build its check warns of (pr-review of #779, P1-3)."""
         a = self._app(url)
         if not a:
             return
@@ -772,7 +777,7 @@ class Backend(QObject):
             return
         def work():
             plan = self._plan(url, a["version"])
-            card = next((c for c in plan.get("cards") or [] if channel and c.get("channel") == channel and not c.get("unavailable")), None)
+            card = self._saved_card(saved, plan.get("cards") or [])
             if card is not None:
                 self._planned.emit({"url": url, "channel": card, "updates": saved.get("updates", "")})
             elif plan.get("error") or not plan["ask"]:
@@ -783,6 +788,18 @@ class Backend(QObject):
             else:
                 self.installPlan.emit(plan)
         threading.Thread(target=work, daemon=True).start()
+
+    @staticmethod
+    def _saved_card(saved: dict, cards: list, installed: bool = False) -> dict | None:
+        """The card, of those offered now, that the saved choice of a channel was made of (R16.3.3):
+        the same channel with the same app ID and remote, or the same package, that can be
+        installed (R16.3.4) and whose link check didn't fail (R16.1.4). None where there is no such
+        card. `installed`: the card of the copy that is installed, whatever its check says now."""
+        from appkata_core.channels import MISMATCH
+        return next((c for c in cards if saved.get("channel") and c.get("channel") == saved["channel"] and not c.get("unavailable")
+                     and c.get("value") == saved.get("value")
+                     and (saved["channel"] != "flatpak" or (c.get("remote") or "") == (saved.get("remote") or ""))
+                     and (installed or c.get("state") != MISMATCH)), None)
 
     def _install_planned(self, info) -> None:
         info = dict(_plain(info))
@@ -822,7 +839,7 @@ class Backend(QObject):
                 "label": {"appimage": "AppImage", "tarball": "tar archive", "zip": "zip archive", "flatpak": "Flatpak bundle",
                           "exe": ".exe", "deb": ".deb package", "rpm": ".rpm package", "msi": ".msi installer", "msix": ".msix package",
                           "dmg": "disk image", "pkg": ".pkg installer"}.get(ch.kind, ch.kind),
-                "admin": cat == "system",
+                "admin": cat == "system", "close": ch.close,
                 "manager": {"deb": "apt", "rpm": "dnf", "flatpak": "Flatpak"}.get(ch.kind, "its installer")})
             if ch.kind == "exe" and ek in ("squirrel", "electron"):       # updates itself (R15.7.1)
                 out["candidates"][-1]["updatesItself"] = ek == "squirrel"
@@ -841,17 +858,32 @@ class Backend(QObject):
             out["reasons"].append("exe")
         if any(c["channel"] != "release" for c in out["cards"]):
             out["reasons"].append("channels")      # R16.3.3
+        # A close call (R4.9.1): the file an install would take with nothing asked has others of its
+        # kind beside it that rank the same, each on a card of its own (assets.of_each_kind). The
+        # names rank the files and don't decide between them, so the dialog asks, and no card of
+        # them is Recommended: nothing here says which it should be
+        if any(c["close"] for c in out["candidates"]):
+            out["reasons"].append("close")
+        for c in out["cards"]:
+            if c.get("close") and c.get("recommended"):
+                c["recommended"] = False
         out["ask"] = bool(out["reasons"])
-        want, want_ch, file = saved.get("kind"), saved.get("channel"), saved.get("file") or ""
-        # never a card that can't be installed (R16.3.4): the saved channel's remote may be gone since
-        out["chosen"] = next((i for i, c in enumerate(out["cards"])
-                              if want_ch and c["channel"] == want_ch and not c.get("unavailable")), None)
+        want, file = saved.get("kind"), saved.get("file") or ""
+        # never a card that can't be installed (R16.3.4): the saved channel's remote may be gone
+        # since. Nor one that isn't the card the choice was made of, or that failed its check
+        # since: the dialog then opens as a first install's does (R16.3.3; P1-3)
+        of_choice = self._saved_card(saved, out["cards"], bool(a.get("installed")))
+        out["chosen"] = next((i for i, c in enumerate(out["cards"]) if c is of_choice), None)
         if out["chosen"] is None:
             # the card of the saved answer's file, which is the file an install takes (R4.9.3). By
             # its kind alone, Install options… of an app installed from the installer .exe opened
-            # on the portable .exe's card, and Save kept that one (CR1 #792)
+            # on the portable .exe's card, and Save kept that one (CR1 #792). And of a card's files
+            # that rank the same, each on a card, it is the one an install takes: that file's own
+            # card, or in a later release the card whose file is most like it (assets.best)
+            takes = catalog.choose_with(a.get("sourceSettings") or {}, assets, OS, arch(), linux_family(), "", file).asset if file else None
             mine = (lambda c: same_card(file, c.get("name") or "")) if file else (lambda c: want and c.get("kind") == want)
-            out["chosen"] = next((i for i, c in enumerate(out["cards"]) if mine(c)), 0)
+            out["chosen"] = next((i for i, c in enumerate(out["cards"]) if takes and mine(c) and c.get("name") == takes.name),
+                                 next((i for i, c in enumerate(out["cards"]) if mine(c)), 0))
         out["updates"] = saved.get("updates", "")
         out["distro"] = self.ch.distro if self.ch.enabled else ""
         eff, rec = self._app_options(url), self._recommended(url)
@@ -903,7 +935,9 @@ class Backend(QObject):
     # `file` is the name of the picked card's file: the install takes that file, and an update the
     # later release's file of its card, where the kind alone names the first of two .exe cards (CR1 #792)
     _PORTABLE_KEYS = ("kind", "file", "exeKind", "appMenu", "commandLink", "stableName", "autoUpdate", "scope", "motw", "cliKind")
-    _CHANNEL_KEYS = ("channel", "updates")
+    # `value` and `remote` are the picked channel card's own: the Flatpak's app ID and remote, or the
+    # package's name. A later Install goes through the channel unasked only for that card (R16.3.3; P1-3)
+    _CHANNEL_KEYS = ("channel", "updates", "value", "remote")
 
     def _answer_install_dialog(self, url: str, answer: dict) -> None:
         """Replace the install dialog's keys in the app's settings row with this answer, keeping the
@@ -970,7 +1004,9 @@ class Backend(QObject):
     def _choose_channel(self, url: str, c: dict) -> None:
         a = self._app(url)
         opt = dict(c.get("option") or {})
-        saved = {"channel": c["channel"], **({"updates": c["updates"]} if c.get("updates") else {})}
+        saved = {"channel": c["channel"], "value": opt.get("value") or "",
+                 **({"remote": opt["remote"]} if c["channel"] == "flatpak" and opt.get("remote") else {}),
+                 **({"updates": c["updates"]} if c.get("updates") else {})}
         self._answer_install_dialog(url, saved)
         self._audit("you", "app", "chose how to install", a["name"] if a else url, url,
                     {"as": c.get("label") or c["channel"], **({"updates": c["updates"]} if c.get("updates") else {})})
@@ -984,8 +1020,28 @@ class Backend(QObject):
 
     @Slot(str, "QVariant", str)
     def addFlathubAndInstall(self, url: str, option, updates: str) -> None:
-        """The answer to "Add Flathub?" (R16.3.4)."""
-        self._install_channel(url, dict(_plain(option)), updates, add_flathub=True)
+        """The answer to "Add Flathub?" (R16.3.4). Asked for a release's Flatpak bundle (R4.3.2),
+        whose `option` says so, it adds Flathub and installs the bundle again, with what the
+        install was asked the first time."""
+        option = dict(_plain(option))
+        if option.get("release"):
+            self._install(url, option.get("version") or "", option.get("choice") or None, option.get("pin", True), asked=True,
+                          add_flathub=True)
+            return
+        self._install_channel(url, option, updates, add_flathub=True)
+
+    @Slot(str, "QVariant")
+    def flathubDeclined(self, url: str, option) -> None:
+        """ "Add Flathub?" ended without its answer: the dialog was closed, or another question
+        took its place (ConfirmDialog's `ended`). For a Flatpak on Flathub nothing was done and
+        nothing is said (R16.3.4). For a release's Flatpak bundle (R4.3.2) the install had ended
+        already, as it does for any remote a bundle sets up: its error is said now. The App log
+        has it since the install ended (:meth:`_install`), so it is not logged again here."""
+        option = dict(_plain(option) or {})
+        if option.get("release") and option.get("refusal"):
+            name = (self._app(url) or {}).get("name") or url
+            log.info("install %s: \"Add Flathub?\" was not answered with Add Flathub", name)
+            self.toast.emit("error", f"{name}: {option['refusal']}")
 
     @Slot(str, "QVariant", str)
     def installChannelConfirmed(self, url: str, option, updates: str) -> None:
@@ -1092,7 +1148,7 @@ class Backend(QObject):
         self._install(url, "", None, confirmed=True)
 
     def _install(self, url: str, version: str, choice=None, pin: bool = True, confirmed: bool = False,
-                 asked: bool = False) -> None:
+                 asked: bool = False, add_flathub: bool = False) -> None:
         a = self._app(url)
         if not a or url in self._busy:
             return
@@ -1174,7 +1230,7 @@ class Backend(QObject):
                     ck = self._install_settings(url).get("cliKind")
                     rec = install.install(self.db, {**a, "date": rel["date"], "installVersion": target, "exeKind": ek,
                                                     "autoUpdate": self._updates_itself(a, sbx), "selfSetup": bool(a.get("self")),
-                                                    "sandbox": sbx, "confirmed": confirmed,
+                                                    "sandbox": sbx, "confirmed": confirmed, "addFlathub": add_flathub,
                                                     "sandbox_for_kind": lambda is_cli, k=ch.kind: self._sandbox_for_install(url, kind=k, is_cli=is_cli),
                                                     "menuFromDefault": self._menu_from_default(url, choice, a),
                                                     **({"cliKind": ck} if ck in ("cli", "gui") else {})},
@@ -1200,12 +1256,28 @@ class Backend(QObject):
                 if a.get("self"):
                     self._toast.emit("info", f"AppKata {target} installed. Restart AppKata to use it.")
                 else:
+                    # with what the install has to say besides: an update through a Flatpak bundle that set up
+                    # a remote, which is kept and recorded while the remote is taken out (R4.3.2)
                     self._toast.emit("info", f"{a['name']} {target} installed" + (" and pinned." if version else ".")
-                                     + self._command_note(self._command_refused(url), refused))
+                                     + self._command_note(self._command_refused(url), refused)
+                                     + (f" {rec['note']}." if rec.get("note") else ""))
             except PackageNeedsConfirmation as e:          # a .deb/.rpm that changes other packages (R16.3.5)
                 self._planConfirm.emit({"url": url, "name": a["name"], "action": "install-release", "lines": list(e.lines)})
             except PackageRefused as e:
                 self._planConfirm.emit({"url": url, "name": a["name"], "action": "install-release", "lines": [str(e)], "refused": True})
+            except install.NeedsFlathub as e:
+                # A Flatpak bundle that gets its runtime from Flathub, for a user without Flathub (R4.3.2): "Add Flathub?" is
+                # asked, once, with what this install was asked, and its error's words for an answer that isn't Yes. After
+                # the Yes the same answer from the install is its error: the question never comes again (CR1.3-38's class).
+                # The install has ended with its refusal either way, and the App log says so here, as a warning like any
+                # install's error (R14.1): the question's answer may never come (read 3 of #815, R3-2).
+                if add_flathub:
+                    log.warning("install %s %s failed: %s", a["name"], target, e)
+                    self._toast.emit("error", f"{a['name']}: {e}")
+                else:
+                    log.warning("install %s %s failed: %s; asking \"Add Flathub?\"", a["name"], target, e)
+                    self._flathubNeeded.emit({"url": url, "name": a["name"], "updates": "", "option": {
+                        "release": True, "version": version, "choice": dict(choice or {}), "pin": pin, "refusal": str(e)}})
             except install.Cancelled:
                 log.info("install %s %s cancelled", a["name"], target)
                 self._toast.emit("info", f"{a['name']}: cancelled.")
@@ -1467,10 +1539,14 @@ class Backend(QObject):
     def previewAssetFilter(self, url: str, rx: str):
         """Which file the download filter picks from the latest release (R2.6.4), or that it isn't
         valid RE2 syntax, as what runs it takes it: said first, since Save follows it (R2.6.7) and a
-        Source with no release files yet has nothing else to say of a filter (CR1 #479)."""
-        from appkata_core.assets import choose, filter_fault
+        Source with no release files yet has nothing else to say of a filter (CR1 #479). One RE2
+        had no memory to read is said as that, and is `bad` only when it isn't the filter the
+        Source already has: Save keeps that one beside the other settings (:func:`_filter_fault`)."""
+        from appkata_core.assets import NO_MEMORY, choose, filter_fault
         from appkata_core.platform import OS, arch, linux_family
         why = filter_fault(rx or "")
+        if why == NO_MEMORY:
+            return {"file": "", "note": f"Not read: {why}", "bad": rx != self._kept_filter(url)}
         if why:
             return {"file": "", "note": f"Not valid RE2 syntax: {why}", "bad": True}
         assets = self._source_assets(url)
@@ -1485,13 +1561,20 @@ class Backend(QObject):
         ch = choose(assets, OS, arch(), linux_family(), rx or "")
         return {"file": ch.asset.name if ch.asset else "", "note": "" if ch.asset else ch.reason, "kind": ch.kind}
 
+    def _kept_filter(self, url: str) -> str:
+        """The download filter a Source has for this platform, as it is stored; "" with none."""
+        from appkata_core.platform import OS, arch
+        src = self.db.one("SELECT settings FROM sources WHERE url=?", (url,))
+        st = json.loads(src["settings"] or "{}") if src else {}
+        return catalog.asset_filter(st if isinstance(st, dict) else {}, OS, arch()) or ""
+
     @Slot(str, "QVariant")
     def setSourceSettings(self, url: str, settings) -> None:
         src = self.db.one("SELECT settings FROM sources WHERE url=?", (url,))
         if not src:
             return
         given = dict(_plain(settings))
-        why = _filter_fault(given)
+        why = _filter_fault(given, self._kept_filter(url))
         if why:
             self.toast.emit("error", f"Not saved: {why}.")
             return
@@ -3005,13 +3088,21 @@ def _same_digest(theirs: str, mine: str) -> bool:
     return bool(re.fullmatch(r"[0-9a-f]{64}", theirs)) and theirs == mine
 
 
-def _filter_fault(given: dict) -> str:
+def _filter_fault(given: dict, kept: str = "") -> str:
     """Why Source settings as a dialog gives them aren't kept, or "": their download filter isn't
     valid RE2 syntax (R2.6.4). The dialog's Save is off for such a filter (R2.6.7), but it follows a
     preview made a moment after the last key; what is kept is checked here, whatever was sent. Kept,
-    one stopped every reload and every later start (CR1 #479)."""
-    from appkata_core.assets import filter_fault
-    why = filter_fault(given.get("assetFilter") or "")
+    one stopped every reload and every later start (CR1 #479).
+
+    kept: the filter the Source already has. The dialog opens on it and sends it back with every
+    Save, so while it is one RE2 had no memory to read, no other setting of the Source could be
+    saved without clearing it (PR #815's review, P2-3). That one stays as it is, and the rest is
+    kept; a new filter that wasn't read isn't kept, and the reason says the restart."""
+    from appkata_core.assets import NO_MEMORY, filter_fault
+    rx = given.get("assetFilter") or ""
+    why = filter_fault(rx)
+    if why == NO_MEMORY:
+        return "" if rx == kept else f"the download filter wasn't read ({why})"
     return f"the download filter isn't valid RE2 syntax ({why})" if why else ""
 
 

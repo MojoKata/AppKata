@@ -39,12 +39,30 @@ nothing but one of these words (`source.zip`, `symbols-1.2.tar.gz`, `checksums.z
 (`File-Checksum-Tool-1.0-x86_64.AppImage`), and an app whose own name holds one of the words
 (`sourcegit`, `Debugtron`, `symbols-viewer`, `Checksum-Tool`) is chosen like any other.
 
+A file whose name is longer than 255 bytes (as UTF-8) is no file of the release to AppKata, and
+so never the download: no common file system holds a name that long. It is left out where the
+forge's answer is read, the whole name counted, so no filter is asked about it and the install
+dialog has no card for it.
+
+Two things a name can hold are not read. A side file's word that runs into another word, with no
+`-`, `_` or `.` between them, marks no side file (`name-1.0-DebugSymbols.zip`,
+`name-debugsymbols.zip`, `name-withdebug.AppImage`). And the first word of a name is the app's
+own, so an archive whose name starts with a side file's word and goes on with more than a version
+is a download like any other (`symbols-win64.zip`, `checksums-1.0-windows.zip`), while an app
+named for such a word alone has no download in an archive that carries nothing else
+(`Checksum-1.6.zip`). A file's name ranks it and doesn't settle what it is: where the file
+AppKata would install ranks the same as another of its kind, the install dialog asks (R4.9.1).
+
 Format order on Linux:
 
 1. AppImage
 2. Flatpak bundle
 3. `.deb` (Debian-family) or `.rpm` (Fedora-family)
 4. `.tar.gz` / `.tar.xz`
+
+A tarball is a download only when its name gives Linux, this computer's architecture or
+`universal`: one that names none of them is taken for the source code and passed over
+(`name-1.2.tar.xz`).
 
 A Linux package wrapped in a `.zip` isn't looked inside: [G#56](https://github.com/MojoKata/AppKata/issues/56).
 
@@ -92,9 +110,9 @@ The install folder is a setting (R11.1.4); by default it is:
 - On Windows, by who the app is for (R15.4): `%LOCALAPPDATA%\Programs` for **Just me** (the
   default), `C:\Programs` for **Everyone**. An app for Just me needs no administrator rights.
   For Everyone, Windows asks for them (a UAC prompt, R15.2) when `C:\Programs` is made, at the
-  first install for everyone on a computer, or has to be set right (R15.4.3), and for the app's
-  shortcut in the all-users Start menu: when it is added, when it is deleted, and when a
-  version whose program has another file name has it made again (R15.4.2, R15.5).
+  first install for everyone on a computer (R15.4.3), and for the app's shortcut in the
+  all-users Start menu: when it is added, when it is deleted, and when a version whose program
+  has another file name has it made again (R15.4.2, R15.5).
 
 The install folder and the command links folder (R4.3.1.3) are read the same way: a leading `~`
 is the user's home folder, and environment variables are filled in (`$HOME/bin`; on Windows
@@ -165,6 +183,39 @@ R4.3.2. **Flatpak bundle.** Installed with `flatpak install --user`. The record 
 ID of the bundle's app as flatpak reports it, never that of a runtime flatpak installs with it, and
 only once `flatpak info --user` has it: where flatpak names no app, or doesn't have the one it
 named, the install fails and nothing is recorded.
+
+A bundle can name a repository to get its runtime from, and flatpak sets that up as a remote of
+the user's without asking. AppKata adds no remote but Flathub (R16.1.2), and a bundle adds none
+either: a remote that is there after the install and wasn't before it is taken out again, with
+everything installed from it, and the install fails with "This Flatpak bundle set up a remote of
+its own on this computer, <remote> (<address>). AppKata took it out again, with what was installed
+from it, and didn't install the app". Where flatpak's install failed as well, the error gives
+flatpak's own error first. The one remote that stays is the one flatpak keeps the bundle's own app
+under. A bundle that names a repository the user already has adds nothing, and
+installs.
+
+One remote a bundle sets up is asked about: Flathub's. Where the remote fetches from Flathub's own
+repository (R16.1.2) and the user has no remote named `flathub`, AppKata takes it out as above,
+with everything installed from it, and asks "Add Flathub?" (R16.3.4). On **Add Flathub** it adds
+Flathub as it does there and installs the bundle again, once: a remote that is there after that
+install is refused as above, and nothing more is asked. On any other answer the install ends with
+the error above, which names the remote. Another question that takes the dialog's place before it
+is answered is such an answer. The App log (R14.1) has the error from when the question is asked,
+whatever its answer. Nothing is asked where the name `flathub` is another repository's, where the
+bundle set up another remote besides Flathub's, where the remote couldn't be taken out again, or
+where flatpak didn't install the bundle: each is refused as above. Nor is anything asked for an
+app AppKata had installed before: an update flatpak made is kept, as below, and any other end is
+refused as above.
+
+An update can't fail so: where the bundle's app was installed before, flatpak has updated it by the
+time the remote is there to see, and nothing takes that back. The remote alone is taken out again.
+The app stays as flatpak updated it, with what flatpak installed for it from that remote, which
+nothing updates from then on, and the update is recorded like any other. The install's notice says
+so after "installed": "This Flatpak bundle set up a remote of its own on this computer, <remote>
+(<address>). AppKata took the remote out again. The update is kept: the app was installed before,
+and flatpak had updated it by then", and names what flatpak installed from that remote. Where the
+remote couldn't be taken out, or flatpak couldn't list the remotes afterwards, the notice says that
+in its place, and the update is kept and recorded all the same.
 
 R4.3.3. **System packages** (`.deb`, `.rpm`, `.msi`, `.exe` installers, `.msix`).
 These need elevation (R1.3). Installers run silently when the installer type is recognized:
@@ -307,13 +358,22 @@ is needed to get the app's settings right:
 R4.9.1. **When it asks:** the app also has a package channel on Linux (R16.3.3), or the release
 has files of more than one of R4.2.1's three kinds, a portable file, a per-user package (a Flatpak
 bundle) and a system package (for example an AppImage and an `.rpm`, or a Flatpak bundle and a
-`.deb`), or a Windows `.exe` it couldn't classify. Otherwise it installs straight away with the
+`.deb`), or a Windows `.exe` it couldn't classify, or the call between its files is close: the
+file it would install has others of its kind beside it that R4.2 ranks the same, which differ by
+words AppKata doesn't read (`Tool-1.0-win64.zip` and `Tool-1.0-win64-PDBs.zip`, or a `.deb` for
+each of two Ubuntu releases). A file's name ranks it, and doesn't decide between files that rank
+the same: AppKata picks none of them by itself. Otherwise it installs straight away with the
 preferred file.
 
 R4.9.2. **The dialog**, titled "Install <App> <version>":
 
 - One card per kind of file, in order of preference, the first marked **Recommended**; on Windows
-  a portable `.exe` and an installer `.exe` are two kinds (R15.3). On Linux,
+  a portable `.exe` and an installer `.exe` are two kinds (R15.3). When the call is close
+  (R4.9.1), each file that ranks the same as the first card's has a card of its own, right after
+  it, and none of those cards is Recommended; where the dialog isn't asking about a channel or
+  about R4.2.1's kinds too, it says "AppKata can't tell by their names which of this release's
+  files for <OS> <arch> is the one to install. Choose one; AppKata keeps to it for updates."
+  On Linux,
   one card per package channel too (R16.3.1). Each
   shows the kind (AppImage, `.rpm` package…), a **Portable**, **Per-user package** or **System
   package** chip, what it means ("Runs from your install folder; no admin password. Updates replace
@@ -343,9 +403,15 @@ R4.9.2. **The dialog**, titled "Install <App> <version>":
 R4.9.3. **The answer is saved** with the app (the kind of file and the file's name, what an `.exe`
 is, the two portable options, on Linux the app's kind and the sandbox when the card was changed,
 and on Windows who it's for) and recorded in the Audit. Updates use it without asking: an update
-takes the later release's file of that name, else its file of that kind. If a later release
-lacks that kind of file, the preferred one is used; if that is an `.exe`, it is probed again for
-what it is (R4.2.1).
+takes the later release's file of that name, else its file of that kind, and where several files
+of that kind rank the same there (R4.9.1), the one of them whose name is most like the saved
+file's (after `Tool-1.0-win64-PDBs.zip`, `Tool-1.1-win64-PDBs.zip` and not `Tool-1.1-win64.zip`).
+Which name is most like it is judged first by the words the two names share, whatever their case
+and numbers apart (`PDBs`, and not `1.1`), as a share of the words they have; and between names
+equal in that, by how much of the two names is the same from the start and from the end: a number
+that tells two files apart counts where it stands (an Ubuntu 24.04 and an Ubuntu 26.04 `.deb`),
+and a version's numbers count nowhere else. If a later release lacks that kind of file, the
+preferred one is used; if that is an `.exe`, it is probed again for what it is (R4.2.1).
 
 R4.9.4. Apps installed before a choice was saved keep to the kind of file they were installed
 from.

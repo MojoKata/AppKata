@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from functools import cmp_to_key
 
 from . import versions
-from .assets import FILTER_LENGTH, filter_fault
+from .assets import FILTER_LENGTH, NO_MEMORY, filter_fault
 from .urls import try_normalize
 
 COLUMNS = ["app", "source", "tags", "trust", "rating"]
@@ -204,7 +204,12 @@ def _parse_block(lines: list[str], where: str = "", room: _FilterRoom | None = N
                     warns.append(f"{where}: the Download filter{on} “{shown}” is past the {FILTER_ROOM:,} characters a file's "
                                  "Download filters may hold in all; it and every new filter after it are ignored.")
                 continue
-            if why:                      # said, since the file AppKata picks is then not the reviewer's (CR1 #249)
+            if why == NO_MEMORY:
+                # Not the filter's fault, and not dropped for it: a file read without it had its
+                # reviews stored without it at every sync, until the first sync after a restart
+                # (PR #815's review, P2-3). Kept, it chooses no file until then (assets.offered).
+                warns.append(f"{where}: the Download filter{on} “{shown}” wasn't read ({why}); it's kept, and not used until then.")
+            elif why:                    # said, since the file AppKata picks is then not the reviewer's (CR1 #249)
                 warns.append(f"{where}: the Download filter{on} “{shown}” isn't valid RE2 syntax ({why}); it's ignored.")
                 continue
             value = rx
