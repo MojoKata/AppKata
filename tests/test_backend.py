@@ -2355,6 +2355,34 @@ def test_a_quit_that_waited_for_appkatas_setup_leaves_what_the_setup_was_stopped
     assert did.started == [] and not os.path.isfile(did.file) and "pendingSetup" not in own_install(be)[1]
 
 
+# #845's review, U04b2-4. How it slipped past: the test above ends the setup in a way that is said without a
+# hitch. The quit hung on the last line of the function that says it, and no test had that function fail.
+@pytest.mark.parametrize("fails", ["forgetting the setup", "reading the record"])
+def test_a_quit_that_waited_for_appkatas_setup_still_goes_when_saying_how_the_setup_ended_fails(be, slow, pending, fails, monkeypatch, caplog):
+    import sqlite3
+    from appkata_core import APPKATA_REPO, install
+
+    def start_own_setup(rec, args):
+        assert held.wait(20)
+        raise install.SetupChanged("The downloaded AppKata setup is gone; update again.")
+
+    def refuses(*a):
+        raise sqlite3.OperationalError("database is locked")
+    did, held = pending("me"), threading.Event()
+    monkeypatch.setattr(install, "start_own_setup", start_own_setup)
+    be.restartSelf()
+    be.quitConfirmed({})
+    assert slow.hidden == [1] and be._then is not None
+    if fails == "forgetting the setup":
+        monkeypatch.setattr(be, "_forget_pending_setup", refuses)
+    else:
+        be.db.x("UPDATE installs SET record=? WHERE url=?", ("{not json", APPKATA_REPO))
+    held.set()
+    assert wait(lambda: did.quits == [1], 4)                    # the quit goes ahead all the same
+    assert be._then is None and not be._setup_runs
+    assert [r.levelname for r in caplog.records if "saying how AppKata's setup ended" in r.getMessage()] == ["ERROR"]
+
+
 def test_install_appkata_while_appkatas_setup_runs_asks_and_waits_as_quit_does(be, slow, pending, monkeypatch):
     monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 0.05)
     did = pending("me")

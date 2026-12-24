@@ -593,6 +593,18 @@ class Backend(QObject):
         if self._then is None:          # no quit waits for it (_quit_waits): open for installs again
             with self._closing_lock:
                 self._closing = False
+        # Whatever saying it runs into (the record unreadable, the database refusing the write that forgets a
+        # changed setup), a quit that waited for the setup still goes ahead: it settles only from the signal
+        # below, which was this function's last line, so an error before it left AppKata running unseen, its
+        # window and tray icon closed, for good (#845's review, U04b2-4).
+        try:
+            self._say_setup_end(end)
+        except Exception:               # noqa: BLE001  (logged, and the quit is not held by it)
+            log.exception("saying how AppKata's setup ended (%r)", end)
+        finally:
+            self.busyChanged.emit()     # Quit asks nothing for it now, and a quit that waited for it goes ahead (_settle)
+
+    def _say_setup_end(self, end) -> None:
         row = self.db.one("SELECT record FROM installs WHERE url=?", (APPKATA_REPO,))
         rec = json.loads(row["record"] or "{}") if row else {}
         if isinstance(end, install.SetupChanged):
@@ -622,7 +634,6 @@ class Backend(QObject):
             why = ": Windows' prompt for it was declined, or the setup failed" if rec.get("scope") == "everyone" else ""
             self.toast.emit("error", f"The AppKata setup ended without installing the update{why} (exit code {end}). "
                                      "Restart AppKata to try again.")
-        self.busyChanged.emit()         # Quit asks nothing for it now, and a quit that waited for it goes ahead (_settle)
 
     @Slot(str)
     def setupStopped(self, why: str) -> None:
