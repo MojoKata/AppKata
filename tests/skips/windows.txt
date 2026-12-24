@@ -174,6 +174,13 @@ tests/test_trust.py::test_a_new_signer_who_signs_with_a_subkey_is_pending_under_
 tests/test_trust.py::test_every_gpg_run_has_a_home_made_for_it_and_the_users_own_is_never_made  # gpg not installed
 tests/test_trust.py::test_a_signer_whose_key_is_one_of_several_in_a_file_is_named_by_it_and_only_it_is_kept  # gpg not installed
 tests/test_trust.py::test_a_trust_publishes_its_keys_as_armored_asc_or_pub_files_under_appkata_keys  # gpg not installed
+tests/test_trust.py::test_a_key_file_is_read_whatever_characters_its_name_holds[an accent]  # gpg not installed
+tests/test_trust.py::test_a_key_file_is_read_whatever_characters_its_name_holds[a quote]  # gpg not installed
+tests/test_trust.py::test_a_key_file_is_read_whatever_characters_its_name_holds[a backslash]  # gpg not installed
+tests/test_trust.py::test_a_key_file_is_read_whatever_characters_its_name_holds[a line break]  # gpg not installed
+tests/test_trust.py::test_a_key_file_is_read_whatever_characters_its_name_holds[spaces]  # gpg not installed
+tests/test_trust.py::test_a_key_file_is_read_whatever_characters_its_name_holds[another script, the folder too]  # gpg not installed
+tests/test_trust.py::test_a_trusts_file_is_found_in_a_folder_whatever_characters_its_name_holds[a quote]  # Windows has no file names with a quote
 tests/test_trust.py::test_a_commit_whose_key_is_found_nowhere_offers_nobody_as_a_signer_and_is_looked_for_again  # gpg not installed
 tests/test_trust.py::test_an_authoritys_key_found_for_a_commit_is_stored_and_the_change_applied  # gpg not installed
 tests/test_trust.py::test_a_new_signers_key_that_is_found_and_does_not_make_the_signature_good_offers_nobody  # gpg not installed
@@ -181,8 +188,16 @@ tests/test_trust.py::test_a_signing_subkey_retired_by_an_end_date_in_the_past_st
 tests/test_trust.py::test_a_subkeys_end_date_taken_in_while_ahead_holds_once_passed_and_an_older_copy_does_not_undo_it  # gpg not installed
 tests/test_trust.py::test_a_signing_subkey_past_its_own_date_is_an_expired_key_and_not_one_that_could_not_be_found  # gpg not installed
 tests/test_trust.py::test_a_signature_that_has_itself_expired_says_so_and_asks_no_key_server  # gpg not installed
-tests/test_trust.py::test_the_keys_a_trust_publishes_are_read_up_to_a_number_and_a_size  # gpg not installed
+tests/test_trust.py::test_the_keys_a_trust_publishes_are_read_whole_or_not_at_all  # gpg not installed
+tests/test_trust.py::test_a_keys_folder_over_a_limit_stops_the_trusts_changes_and_hides_no_revocation[one file too many]  # gpg not installed
+tests/test_trust.py::test_a_keys_folder_over_a_limit_stops_the_trusts_changes_and_hides_no_revocation[a file over the size]  # gpg not installed
+tests/test_trust.py::test_a_keys_folder_over_a_limit_stops_the_trusts_changes_and_hides_no_revocation[too much in all]  # gpg not installed
+tests/test_trust.py::test_a_key_file_git_cannot_read_ends_the_trusts_sync_and_hides_no_revocation[its size]  # gpg not installed
+tests/test_trust.py::test_a_key_file_git_cannot_read_ends_the_trusts_sync_and_hides_no_revocation[its text]  # gpg not installed
+tests/test_trust.py::test_a_keys_folder_over_a_limit_stops_the_lookup_of_a_signers_key  # gpg not installed
 tests/test_trust.py::test_a_sync_reads_each_published_key_file_once_however_many_authorities_the_trust_has  # gpg not installed
+tests/test_trust.py::test_published_files_that_each_hold_every_authoritys_key_cost_a_sync_one_reading_each  # gpg not installed
+tests/test_trust.py::test_gpgs_export_is_cut_into_its_keys_by_their_own_fingerprints_or_not_at_all  # gpg not installed
 tests/test_trust.py::test_every_program_a_trusts_check_runs_is_given_a_time_to_end_by  # gpg not installed
 tests/test_trust.py::test_a_gpg_that_does_not_answer_ends_that_trusts_sync_and_the_next_trust_is_synced  # gpg not installed
 tests/test_trust.py::test_a_path_that_starts_with_two_slashes_is_this_computers_where_it_is_not_windows  # on Windows the lookup is real: it would ask the network for the test's made-up host

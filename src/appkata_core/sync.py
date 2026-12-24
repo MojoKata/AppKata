@@ -246,12 +246,13 @@ def _find_signer(http: Http, repo: str, chk: gitsig.Check) -> gitsig.Check:
     return chk
 
 
-def _take_key(db: DB, tid: int, a: gitsig.Authority, copies: list[str]) -> bool:
+def _take_key(db: DB, tid: int, a: gitsig.Authority, copies: list[str], parts: list[str | bytes] = ()) -> bool:
     """Add to an Authority's stored OpenPGP key what `copies` hold of the same key, the one whose main
-    key has the Authority's fingerprint (R10.7.4); True when the stored key changed. The key stored
+    key has the Authority's fingerprint (R10.7.4), and `parts`, which are that key alone already
+    (`gitsig.gpg_keys_of`); True when the stored key changed. The key stored
     when the Authority was added was never read again: once its owner extended its expiry date every
     later commit was "signed by an expired key" for good, and a revocation was never seen (CR1 #241)."""
-    merged = gitsig.gpg_key_of(a.fingerprint, [a.key, *copies])
+    merged = gitsig.gpg_key_of(a.fingerprint, [a.key, *copies], parts)
     if not merged or merged == a.key:
         return False
     db.x("UPDATE authorities SET key=? WHERE trust_id=? AND fingerprint=?", (merged, tid, a.fingerprint))
@@ -309,6 +310,8 @@ def _preview_trust(http: Http, url: str) -> Preview:
                 "email": s.email or chk.author_email, "commit": commit, "date": chk.date}
         p.signers = list(signers.values())
         return p
+    except gitsig.KeysOverLimit as e:        # the folder a signer's key is looked for in (R10.7.1)
+        return Preview(url, "", loc.path, "", "", error=f"{e}.")
     except gitsig.GitError as e:
         return Preview(url, "", loc.path, "", "", error=str(e))
 
@@ -380,14 +383,13 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None) -> None:
         auths = authorities_for(db, tid)
         # each sync takes in what the Trust now publishes of its Authorities' OpenPGP keys (R10.7.4)
         gpg_auths = [a for a in auths if a.kind == "gpg" and a.key]
-        # (the folder is anyone's who can push, so it is read within limits, and each file once for all the
-        # Authorities: only a file that holds an Authority's key is merged into it)
+        # (the folder is anyone's who can push, so it has limits, and over one it is the Trust's problem, below;
+        # each file is read once for all the Authorities, and each is given only its own key out of it)
         published = gitsig.repo_gpg_keys(dest, tip) if gpg_auths else []
-        holds = gitsig.gpg_keys_in(published)
+        own = gitsig.gpg_keys_of({a.fingerprint.upper() for a in gpg_auths}, published)
         for a in gpg_auths:
-            copies = [copy for copy, mains in zip(published, holds) if a.fingerprint.upper() in mains]
-            if copies:
-                _take_key(db, tid, a, copies)
+            if own.get(a.fingerprint.upper()):
+                _take_key(db, tid, a, [], own[a.fingerprint.upper()])
         # The walk, again for as long as a key fetched for the commit it stopped at may take it further:
         # - a signature whose key isn't at hand: the key is looked for (R10.7.1). An Authority's own key
         #   (one with a signing subkey its stored copy doesn't have) is stored, and the walk goes on;
@@ -468,6 +470,13 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None) -> None:
             db.x("UPDATE trusts SET verified_commit=?, verified_at=?, synced_at=?, problem=?, problem_detail=?, warnings=? WHERE id=?",
                  (adv.verified, now() if adv.verified != t["verified_commit"] else t["verified_at"], now(),
                   problem, detail, json.dumps(tf.warnings), tid))
+    except gitsig.KeysOverLimit as e:
+        # The Trust's keys folder is over a limit, at the tip or at a commit whose signer's key was looked
+        # for in it (R10.7.1): nothing of it was read, so nothing is known of what it says of an Authority's
+        # key, a revocation too. No change is applied until it is within its limits; what was applied stays.
+        log.warning("trust %s: %s", t["name"], e)
+        db.x("UPDATE trusts SET synced_at=?, problem='keys', problem_detail=? WHERE id=?",
+             (now(), f"{e}. No change is applied while it is.", tid))
     except gitsig.GitError as e:
         log.warning("trust %s: %s", t["name"], e)
         db.x("UPDATE trusts SET synced_at=?, problem='unreachable', problem_detail=? WHERE id=?", (now(), str(e), tid))

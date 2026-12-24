@@ -339,6 +339,68 @@ def test_an_import_checks_every_commit_that_last_changed_the_file(env, parents):
     assert (t["problem"], t["verified_commit"]) == ("", m) and rows(db, tid)["Xz"]["trust"] == 1
 
 
+# With several last changes the Trust started at the branch's tip, whatever commit that was: one about anything, by
+# anybody, which its author may amend and push again as nobody may a commit of the file's history. It was then no
+# ancestor of the branch, and every sync said the history was rewritten (#839's review, B2-2). How it slipped
+# past: P1-3's tests added the Trust with the merge at the tip. The class is "a place in the history kept that the
+# file's history doesn't hold in place", so the tests put a commit on top and rewrite it, for each way a Trust starts.
+def amended(repo):
+    """The tip made again with another message (what `git commit --amend` and a forced push do); the new tip."""
+    git_(repo, "commit", "-q", "--amend", "--allow-empty", "-m", "docs: notes, reworded")
+    return tip(repo)
+
+
+@ORDERS
+@pytest.mark.parametrize("how", ["added", "imported"])
+def test_a_trust_started_at_several_last_changes_goes_on_when_a_commit_above_them_is_rewritten(env, parents, how):
+    from appkata_core import transfer
+    repo, db, root = env
+    first, c, d, m = twice(repo, {"ssh_seed": B}, parents)
+    write(repo, "notes\n", "NOTES.md")
+    top = devtools.commit(repo, "docs: notes")                        # unsigned, and not about AppKata.md
+    assert gitsig.trust_start(repo, top, "AppKata.md") == (m, gitsig.last_commits_touching(repo, top, "AppKata.md"))
+    if how == "added":
+        tid = sync.add_trust(db, sync.preview_trust(Http(), repo), root)
+    else:
+        keys = SshKeys()
+        both = [{"kind": "ssh", "fingerprint": keys.fingerprint(who), "key": keys.key(who)} for who in (0, 1)]
+        out = transfer.apply(db, Http(), {"sources": [], "trusts": [{"url": repo, "name": "Reviews", "authorities": both}]}, root)
+        assert out["trusts"] == 1 and not out["problems"], out
+        tid = db.one("SELECT id FROM trusts")["id"]
+    assert db.one("SELECT verified_commit FROM trusts WHERE id=?", (tid,))["verified_commit"] == m        # the merge that joined them
+    assert amended(repo) != top
+    t = synced(env, tid)
+    assert (t["problem"], t["problem_detail"], t["verified_commit"]) == ("", "", m) and rows(db, tid)["Xz"]["trust"] == 1
+    write(repo, TABLE + row("Xz", 2))
+    nxt = devtools.commit(repo, "next", ssh_seed=A)
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("", nxt) and rows(db, tid)["Xz"]["trust"] == 2
+    # a rewrite of what the Trust stands on is still one (R10.7.2)
+    git_(repo, "reset", "-q", "--hard", c)
+    t = synced(env, tid)
+    assert t["problem"] == "rewritten" and t["verified_commit"] == nxt and rows(db, tid)["Xz"]["trust"] == 2
+
+
+def test_a_trust_starts_where_its_last_changes_are_all_joined_whichever_merge_did_it_first(env):
+    # the two last changes joined twice, by two merges that a third joins: neither of the two is before the
+    # other, so the start is the commit that has both, whichever way round its parents are
+    repo, db, root = env
+    first, c, d, m1 = twice(repo, {"ssh_seed": B}, "its own first")
+    git_(repo, "checkout", "-q", "-b", "again", d)
+    m2 = merge(repo, c)
+    for mine, theirs in ((m1, m2), (m2, m1)):
+        git_(repo, "checkout", "-q", "-B", "main", mine)
+        m3 = merge(repo, theirs)
+        write(repo, "notes\n", "NOTES.md")
+        top = devtools.commit(repo, "docs: notes")
+        start, last = gitsig.trust_start(repo, top, "AppKata.md")
+        assert (start, set(last)) == (m3, {c, d})
+        assert gitsig.show(repo, start, "AppKata.md") == gitsig.show(repo, top, "AppKata.md")
+        assert gitsig.commits_touching(repo, top, "AppKata.md", start) == []
+    assert gitsig.trust_start(repo, m1, "AppKata.md")[0] == m1 and gitsig.trust_start(repo, c, "AppKata.md") == (c, [c])
+    assert gitsig.trust_start(repo, c, "docs/none.md") == ("", [])
+
+
 def test_one_commit_is_the_last_change_when_the_others_are_under_it(env):
     # a merge that wrote the file is the one last change (the test above this section), and so is a commit
     # built on another: only commits that no other change is built on count
@@ -1073,6 +1135,15 @@ def test_one_key_is_taken_out_of_its_copies_with_all_they_say_of_it_and_nothing_
         assert key_states(gnupg, gitsig.gpg_key_of(fpr, copies)) == {fpr: "-"} and gitsig.gpg_key_of(fpr, copies) == one
         assert key_states(gnupg, gitsig.gpg_key_of(other, copies)) == {other: "-"}
     assert gitsig.gpg_key_of(fpr, [hers]) == ""                        # a subkey's fingerprint names no key
+    # the same of the keys taken out of each copy in one reading (`gpg_keys_of`), for both of them at once
+    assert gitsig.gpg_keys_of({fpr, other}, [hers]).keys() == {other} and gitsig.gpg_keys_of({fpr}, [hers, "", "not a key"]) == {}
+    for copies in ([hers, pub], [pub, hers], [both], [pub + hers], [pub, pub + "\n", both]):
+        parts = gitsig.gpg_keys_of({fpr, other}, copies)
+        assert parts.keys() == {fpr, other} and all(isinstance(part, bytes) for of in parts.values() for part in of), copies
+        assert len(parts[fpr]) == 1                                    # one form of Jo's key, however many copies had it
+        assert gitsig.gpg_key_of(fpr, [], parts[fpr]) == one == gitsig.gpg_key_of(fpr, [one], parts[fpr]), copies
+        assert key_states(gnupg, gitsig.gpg_key_of(other, [], parts[other])) == {other: "-"}
+        assert gitsig.gpg_key_of(fpr, [], parts[other]) == "" and gitsig.gpg_key_of(fpr, [pub], parts[other]) == one
     assert os.listdir(tempfile.tempdir) == []
 
 
@@ -1178,6 +1249,46 @@ def test_a_signer_whose_key_is_one_of_several_in_a_file_is_named_by_it_and_only_
     sync.trust_signer(db, tid, carol)
     assert after_sync(env, tid, KeyServer()) == ("", "", 4)
     assert (stored_key(db, tid, bob), stored_key(db, tid, carol)) == (s["key"], pend["key"])
+
+
+# ---------------------------------------------------------------- names git writes in quotes (#839's review, P2-3)
+# git lists a path that holds a character outside ASCII, a quote or a backslash in quotes, with escapes, unless it is
+# asked for the names as they are (`-z`). So such a key file's name didn't end in `.asc`, and such a folder's
+# AppKata.md wasn't the one asked for: neither was ever read. How it slipped past: every test's names were plain
+# ASCII. The class is "a program's text for people read as data", so each listing of a Trust's files has its test.
+ODD = {"an accent": "jos\u00e9.asc", "a quote": 'jo"x.asc', "a backslash": "jo\\x.asc", "a line break": "two\nlines.asc",
+       "spaces": " spaced .pub", "another script, the folder too": "\u65e5\u672c/\u9375.asc"}
+no_such_name_on_windows = pytest.mark.skipif(os.name == "nt", reason="Windows has no file names with a quote")
+
+
+@needs_gpg
+@pytest.mark.parametrize("name", ODD.values(), ids=ODD.keys())
+def test_a_key_file_is_read_whatever_characters_its_name_holds(env, gnupg, name):
+    repo, db, root = env
+    fpr, pub = devtools.gpg_keygen(gnupg, "Jo <jo@desk.coop>")
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, pub, ".appkata/keys/" + name)
+    first = devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    assert gitsig.repo_gpg_keys(repo, first) == [pub]
+    http = KeyServer()
+    p = sync.preview_trust(http, repo)
+    assert not p.error and [s["fingerprint"] for s in p.signers] == [fpr] and http.asked == [], p.error
+
+
+@pytest.mark.parametrize("folder", ["r\u00e9zensionen", pytest.param('the "best"', marks=no_such_name_on_windows), "\u65e5\u672c"],
+                         ids=["an accent", "a quote", "another script"])
+def test_a_trusts_file_is_found_in_a_folder_whatever_characters_its_name_holds(env, folder):
+    repo, db, root = env
+    write(repo, TABLE + row("Xz", 5), folder + "/AppKata.md")
+    first = devtools.commit(repo, "first", ssh_seed=A)
+    assert gitsig.find_file(repo, first, folder + "/AppKata.md") == folder + "/AppKata.md"
+    p = sync.preview_trust(Http(), os.path.join(repo, folder, "AppKata.md"))
+    assert not p.error and p.path == folder + "/AppKata.md", p.error
+    tid = sync.add_trust(db, p, root)
+    write(repo, TABLE + row("Xz", 2), folder + "/AppKata.md")
+    devtools.commit(repo, "second", ssh_seed=A)
+    t = synced(env, tid)
+    assert t["problem"] == "" and rows(db, tid)["Xz"]["trust"] == 2
 
 
 # ---------------------------------------------------------------- where a key is looked for (CR1 #262)
@@ -1508,8 +1619,24 @@ def padded(key, size):
     return key + "#" * (size - len(key) - 1) + "\n"
 
 
+def over(repo, pub, which):
+    """Key files that put `.appkata/keys/` over one of its limits, each named to sort before every other."""
+    if which == "one file too many":
+        for n in range(gitsig.KEY_FILES):
+            write(repo, "", f".appkata/keys/{n:03}.asc")              # whatever is in them: 64 and the Trust's own
+    elif which == "a file over the size":
+        write(repo, padded(pub, gitsig.KEY_FILE_BYTES + 1), ".appkata/keys/000.asc")
+    else:
+        for n in range(4):
+            write(repo, padded(pub, gitsig.KEY_BYTES // 4), f".appkata/keys/{n:03}.asc")
+
+
+LIMITS = {"one file too many": "it has 65 key files (at most 64)", "a file over the size": "one of its key files has 262145 bytes (at most 262144)",
+          "too much in all": "its key files have "}
+
+
 @needs_gpg
-def test_the_keys_a_trust_publishes_are_read_up_to_a_number_and_a_size(env, gnupg, monkeypatch):
+def test_the_keys_a_trust_publishes_are_read_whole_or_not_at_all(env, gnupg, monkeypatch):
     repo = env[0]
     _, pub = devtools.gpg_keygen(gnupg, "Jo <jo@desk.coop>")
     shown, real = [], gitsig.git
@@ -1517,26 +1644,141 @@ def test_the_keys_a_trust_publishes_are_read_up_to_a_number_and_a_size(env, gnup
     limit = gitsig.KEY_FILE_BYTES
     write(repo, TABLE + row("Xz", 5))
     write(repo, padded(pub, limit), ".appkata/keys/a-at-the-limit.asc")
-    write(repo, padded(pub, limit + 1), ".appkata/keys/b-over-it.asc")
     write(repo, pub, ".appkata/keys/c-small.pub")
+    write(repo, "x" * (limit + 1), ".appkata/keys/notes.txt")           # no key file: its size is nobody's limit
     first = devtools.commit(repo, "first")
     assert gitsig.repo_gpg_keys(repo, first) == [padded(pub, limit), pub]
-    assert not [args for args in shown if args[0] == "show" and "b-over-it" in args[1]]        # never read, not read and dropped
-    # all of them together: files that fit one by one are read until the next would go over the total
+    write(repo, padded(pub, limit + 1), ".appkata/keys/b-over-it.asc")
+    del shown[:]
+    with pytest.raises(gitsig.KeysOverLimit) as e:
+        gitsig.repo_gpg_keys(repo, devtools.commit(repo, "one byte more"))
+    assert LIMITS["a file over the size"] in str(e.value)
+    assert [args for args in shown if args[0] == "cat-file"] == [("cat-file", "--batch-check=%(objectsize)")]       # the sizes, and
+    # nothing of the folder is read, the files within the limits neither
+    # all of them together, at the limit and then one byte over it
     git_(repo, "rm", "-q", "-r", ".appkata/keys")
-    each = gitsig.KEY_BYTES // 4 - 1024
-    for n in range(6):
-        write(repo, padded(pub, each), f".appkata/keys/{n}.asc")
-    write(repo, pub, ".appkata/keys/z-small.asc")              # a later file that still fits is read
-    assert gitsig.repo_gpg_keys(repo, devtools.commit(repo, "second")) == [padded(pub, each)] * 4 + [pub]
-    # and a number of files, in the order of their paths
+    for n in range(4):
+        write(repo, padded(pub, gitsig.KEY_BYTES // 4), f".appkata/keys/{n}.asc")
+    assert gitsig.repo_gpg_keys(repo, devtools.commit(repo, "second")) == [padded(pub, gitsig.KEY_BYTES // 4)] * 4
+    write(repo, "\n", ".appkata/keys/z.asc")
+    with pytest.raises(gitsig.KeysOverLimit) as e:
+        gitsig.repo_gpg_keys(repo, devtools.commit(repo, "one byte more"))
+    assert f"its key files have {gitsig.KEY_BYTES + 1} bytes in all (at most {gitsig.KEY_BYTES})" in str(e.value)
+    # and their number
     git_(repo, "rm", "-q", "-r", ".appkata/keys")
-    for n in range(gitsig.KEY_FILES + 6):
+    for n in range(gitsig.KEY_FILES):
         write(repo, pub + f"{n}\n", f".appkata/keys/{n:03}.asc")
     assert gitsig.repo_gpg_keys(repo, devtools.commit(repo, "third")) == [pub + f"{n}\n" for n in range(gitsig.KEY_FILES)]
+    write(repo, "", ".appkata/keys/one-more.pub")
+    del shown[:]
+    with pytest.raises(gitsig.KeysOverLimit) as e:
+        gitsig.repo_gpg_keys(repo, devtools.commit(repo, "one file more"))
+    assert LIMITS["one file too many"] in str(e.value)
+    assert [args[0] for args in shown] == ["ls-tree"]                # not even a size is asked
     r = " ".join(reqdocs.item("R10.7.1").split())
     assert (gitsig.KEY_FILES, gitsig.KEY_FILE_BYTES, gitsig.KEY_BYTES) == (64, 256 * 1024, 1024 * 1024)
-    assert "At most 64 of these files are read, in the order of their paths, none of more than 256 KiB, and 1 MiB of them in all" in r
+    assert "At most 64 of these files, none of more than 256 KiB, and 1 MiB of them in all" in r
+    assert "nothing in it is read" in r and "no change of the Trust is applied" in r
+
+
+# The limits above read the first 64 files in the order of their paths, and what came after was left unread "as if
+# it weren't there": so whoever can push hid a file by naming others to sort before it, and a revocation the Trust
+# published was never taken in (#839's review, B2-1a). How it slipped past: the limits' test held what is read, and
+# no test asked what a file left unread had to say. The class is "part of an answer taken for the whole", so
+# each limit is tried against the one file that matters most, and at each place the folder is read.
+@needs_gpg
+@pytest.mark.parametrize("which", LIMITS)
+def test_a_keys_folder_over_a_limit_stops_the_trusts_changes_and_hides_no_revocation(env, gnupg, which):
+    repo, db, root = env
+    fpr, pub = devtools.gpg_keygen(gnupg, "Gone <gone@example.org>")
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, pub, ".appkata/keys/gone.asc")
+    first = devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo), root)
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)           # signed by whoever took the key
+    with open(os.path.join(gnupg, "openpgp-revocs.d", fpr + ".rev")) as f:
+        gpg(gnupg, "--import", input=f.read().replace(":-----BEGIN", "-----BEGIN"))
+    write(repo, gpg(gnupg, "--armor", "--export", fpr), ".appkata/keys/gone.asc")
+    over(repo, pub, which)                                                  # and who also fills the folder, in the same push
+    full = devtools.commit(repo, "the key, revoked")
+    http = KeyServer()
+    for _ in range(2):
+        problem, detail, trust = after_sync(env, tid, http)
+        assert (problem, trust) == ("keys", 5), (problem, detail)           # not applied, and not "no problem"
+        assert detail.startswith(f"The keys folder (.appkata/keys/) is over its limits at {full[:7]}: {LIMITS[which]}"), detail
+        assert detail.endswith("No change is applied while it is.")
+        assert db.one("SELECT verified_commit FROM trusts WHERE id=?", (tid,))["verified_commit"] == first
+    git_(repo, "rm", "-q", ".appkata/keys/0*.asc")                          # the owner clears it: the revocation is read
+    devtools.commit(repo, "the folder, cleared")
+    problem, detail, trust = after_sync(env, tid, http)
+    assert (problem, trust) == ("bad", 5) and "the signing key was revoked" in detail
+    assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"} and http.asked == []
+
+
+@needs_gpg
+@pytest.mark.parametrize("fails", ["--batch-check=%(objectsize)", "blob"], ids=["its size", "its text"])
+def test_a_key_file_git_cannot_read_ends_the_trusts_sync_and_hides_no_revocation(env, gnupg, monkeypatch, fails):
+    # the same class, one file at a time: a key file whose size or text git didn't give (an object the clone
+    # doesn't have and couldn't fetch) was left out without a word, whatever it held
+    repo, db, root = env
+    fpr, pub = devtools.gpg_keygen(gnupg, "Gone <gone@example.org>")
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, pub, ".appkata/keys/gone.asc")
+    devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo), root)
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)
+    with open(os.path.join(gnupg, "openpgp-revocs.d", fpr + ".rev")) as f:
+        gpg(gnupg, "--import", input=f.read().replace(":-----BEGIN", "-----BEGIN"))
+    write(repo, gpg(gnupg, "--armor", "--export", fpr), ".appkata/keys/gone.asc")
+    devtools.commit(repo, "the key, revoked")
+    real, gone = gitsig.git, "0123456789" * 4                      # no object of the repository
+
+    def git(r, *args, **kw):
+        if args[:2] == ("cat-file", fails):                        # git is asked for an object it doesn't have
+            args = args[:2] + (gone,) * (fails == "blob")
+            kw = {**kw, "input": (gone + "\n").encode()} if "input" in kw else kw
+        return real(r, *args, **kw)
+    with monkeypatch.context() as m:
+        m.setattr(gitsig, "git", git)
+        problem, detail, trust = after_sync(env, tid, KeyServer())
+        assert (problem, trust) == ("unreachable", 5), (problem, detail)          # the revoked key's change was applied
+    problem, detail, trust = after_sync(env, tid, KeyServer())
+    assert (problem, trust) == ("bad", 5) and "the signing key was revoked" in detail
+
+
+@needs_gpg
+def test_a_keys_folder_over_a_limit_stops_the_lookup_of_a_signers_key(env, gnupg):
+    # the other place the folder is read: for the key of a signature whose key isn't at hand, at Add trust and at a sync
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    over(repo, keys.key(0), "one file too many")
+    first = keys.commit(repo, "first")
+    http = KeyServer({keys.fingerprint(0): keys.key(0)})
+    p = sync.preview_trust(http, repo)
+    assert p.error == f"The keys folder (.appkata/keys/) is over its limits at {first[:7]}: it has 65 key files (at most 64)." and not p.signers
+    assert http.asked == []                              # the key server is no way around it
+    git_(repo, "rm", "-q", ".appkata/keys/0*.asc")
+    devtools.commit(repo, "the folder, cleared")
+    assert sync.preview_trust(http, repo).error == p.error          # it is read as the commit that is checked has it
+    write(repo, TABLE + row("Xz", 5) + row("Yq", 4))
+    keys.commit(repo, "second")
+    p = sync.preview_trust(http, repo)
+    assert not p.error and http.asked == [], p.error
+    tid = sync.add_trust(db, p, root)
+    write(repo, TABLE + row("Xz", 3))
+    write(repo, keys.key(1), ".appkata/keys/nadia.asc")
+    over(repo, keys.key(1), "one file too many")
+    new = keys.commit(repo, "a new signer's", who=1)
+    git_(repo, "rm", "-q", ".appkata/keys/0*.asc")       # within its limits at the tip: it is read as the commit checked has it
+    devtools.commit(repo, "the folder, cleared")
+    for _ in range(2):
+        problem, detail, trust = after_sync(env, tid, http)
+        assert (problem, trust) == ("keys", 5) and f"at {new[:7]}: it has 66 key files" in detail, (problem, detail)
+        assert [a["fingerprint"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))] == [keys.fingerprint(0)]
 
 
 def gpg_runs(monkeypatch):
@@ -1569,6 +1811,65 @@ def test_a_sync_reads_each_published_key_file_once_however_many_authorities_the_
     assert after_sync(env, tid, KeyServer()) == ("", "", 5)
     assert len(seen) == alone, (len(seen), alone)                  # it was two runs a file for each Authority
     assert alone <= 2 * files + 12, alone                          # a file is read (2 runs); Jo's copy is taken out and merged
+
+
+@needs_gpg
+def test_published_files_that_each_hold_every_authoritys_key_cost_a_sync_one_reading_each(env, gnupg, monkeypatch):
+    # #839's review, B1-1's rest (B2-5): the test above publishes files that hold nobody's key. An Authority's key
+    # is public, so anyone who can push can put every Authority's key in every file, and each file was then given
+    # to gpg whole, six runs, once for each Authority. The class is the same; the amount held here is the product.
+    repo, db, root = env
+    made = [devtools.gpg_keygen(gnupg, f"Signer {n} <s{n}@desk.coop>") for n in range(4)]
+    every = gpg(gnupg, "--armor", "--export")
+    assert set(key_states(gnupg, every)) == {fpr for fpr, _ in made}
+    files = 8
+    write(repo, TABLE + row("Xz", 5))
+    for n in range(files):
+        write(repo, every + f"file {n}\n", f".appkata/keys/all-{n}.asc")
+    devtools.commit(repo, "first", gpg_key=made[0][0], gnupghome=gnupg)
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo), root)
+    seen = gpg_runs(monkeypatch)
+    assert after_sync(env, tid, KeyServer()) == ("", "", 5)
+    one = len(seen)
+    for n, (fpr, pub) in enumerate(made[1:]):       # three more Authorities: enabled, disabled and pending
+        db.x("INSERT INTO authorities(trust_id, kind, fingerprint, key, enabled, pending) VALUES(?,?,?,?,?,?)",
+             (tid, "gpg", fpr, pub, int(n == 0), int(n == 2)))
+    del seen[:]
+    assert after_sync(env, tid, KeyServer()) == ("", "", 5)
+    four = len(seen)
+    # a file: imported, listed, exported. An Authority: its stored key read (3 runs), and one merge with what the files hold (4)
+    assert one <= 3 * files + 7 and four <= 3 * files + 4 * 7, (one, four)           # it was 6 runs a file for each Authority
+    assert four - one <= 3 * 7, (one, four)                                          # nothing that grows with files x Authorities
+    # and each Authority is still given what the files say of its own key, and of no other
+    last = made[3][0]
+    with open(os.path.join(gnupg, "openpgp-revocs.d", last + ".rev")) as f:
+        gpg(gnupg, "--import", input=f.read().replace(":-----BEGIN", "-----BEGIN"))
+    write(repo, gpg(gnupg, "--armor", "--export"), f".appkata/keys/all-{files - 1}.asc")       # the last file alone has it revoked
+    devtools.commit(repo, "one key, revoked")
+    del seen[:]
+    assert after_sync(env, tid, KeyServer()) == ("", "", 5)
+    assert len(seen) <= 3 * files + 4 * 7, len(seen)
+    assert {fpr: key_states(gnupg, stored_key(db, tid, fpr)) for fpr, _ in made} == \
+        {fpr: {fpr: "r" if fpr == last else "-"} for fpr, _ in made}
+
+
+@needs_gpg
+def test_gpgs_export_is_cut_into_its_keys_by_their_own_fingerprints_or_not_at_all(gnupg):
+    made = [devtools.gpg_keygen(gnupg, f"Signer {n} <s{n}@desk.coop>") for n in range(3)]
+    export = subprocess.run(["gpg", "--batch", "--quiet", "--export"], env={**os.environ, "GNUPGHOME": gnupg}, capture_output=True,
+                            check=True).stdout
+    blocks = gitsig._key_blocks(export)
+    assert blocks.keys() == {fpr for fpr, _ in made} and b"".join(blocks.values()) == export
+    for fpr, block in blocks.items():               # each is that key and no other, as gpg reads it
+        shown = subprocess.run(["gpg", "--batch", "--with-colons", "--import-options", "show-only", "--import"], input=block,
+                               env={**os.environ, "GNUPGHOME": gnupg}, capture_output=True, check=True).stdout.decode()
+        assert [line.split(":")[9] for line in shown.splitlines() if line.startswith("fpr:")][:1] == [fpr] and shown.count("pub:") == 1
+    assert gitsig._key_blocks(b"") == {}
+    for broken in (export[:-1], export[1:], b"\x00" + export, export + b"\x99", export + b"\xff", b"not packets", export[:3]):
+        assert gitsig._key_blocks(broken) == {}, broken[:8]
+    one = next(iter(blocks.values()))
+    assert gitsig._key_blocks(one[len(one) // 2:]) == {}             # packets with no key before them
+    assert gitsig._key_blocks(b"\x98\x01\x03" + export) == blocks         # a key of a version not made here is left out
 
 
 def run_by_gitsig(monkeypatch):
@@ -1676,7 +1977,9 @@ def test_a_clone_takes_its_repository_as_a_repository_whatever_it_starts_with(tm
 
 
 CONTROLS = ["https://example.invalid/\x00x", "ssh://host/a\x00b", "host:rep\x00o", "https://example.org/jo/reviews\x7f",
-            "git@example.org:jo/\x1breviews.git", "https://exam\x01ple.org/jo/reviews", "\x00"]
+            "git@example.org:jo/\x1breviews.git", "https://exam\x01ple.org/jo/reviews", "\x00",
+            # the first character after "://" had a class of its own, which took any of them but white space (B2-3)
+            "https://\x00host/x", "ssh://\x01host/x", "git://\x7fhost/r", "https://\x1bhost/x", "http://\x00", "\x01host:repo"]
 
 
 @pytest.mark.parametrize("url", CONTROLS)

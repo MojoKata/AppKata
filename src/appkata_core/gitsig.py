@@ -4,6 +4,7 @@ pure Python (sshsig), OpenPGP ones with gpg in a keyring that holds only the Tru
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -22,6 +23,10 @@ KEY_FILES, KEY_FILE_BYTES, KEY_BYTES = 64, 256 * 1024, 1024 * 1024
 
 class GitError(Exception):
     pass
+
+
+class KeysOverLimit(GitError):
+    """A Trust's `.appkata/keys/` holds more than is read of one (R10.7.1); its text says where and which limit."""
 
 
 def git(repo: str | None, *args: str, env: dict | None = None, check: bool = True, input: bytes | None = None,
@@ -75,7 +80,8 @@ class Location:
 # no control character anywhere in it: `\S` took a NUL, and a program can't be started with one in an
 # argument, which Python says with a ValueError that nothing here expected (#839's review, B1-2).
 _TEXT = r"[^\s\x00-\x1f\x7f]"
-_URL = re.compile(rf"^(?:https?|ssh|git)://[^\s/-]{_TEXT}*$", re.I)
+# (the first character after "://" too: its class, which keeps "/" and "-" out, took a control character, B2-3)
+_URL = re.compile(rf"^(?:https?|ssh|git)://(?![/-]){_TEXT}+$", re.I)
 _SCP = re.compile(rf"^(?:[\w.][\w.-]*@)?\w[\w.-]*:(?!//|:){_TEXT}+$")
 NOT_AN_ADDRESS = ("that isn't a repository's address: a Trust is a folder or a file on this computer, "
                   "or an https, http, ssh or git URL")
@@ -144,8 +150,11 @@ def fetch(loc: Location, dest: str) -> str:
 
 
 def find_file(repo: str, tip: str, hint: str) -> str:
-    """AppKata.md in the root or in docs/ (R7.6.2)."""
-    files = set(git(repo, "ls-tree", "-r", "--name-only", tip).splitlines())
+    """AppKata.md in the root or in docs/ (R7.6.2), or where the Trust's address says. The names are
+    asked for as they are (`-z`): in git's lines for people a path that holds a character outside
+    ASCII, a quote or a backslash is written in quotes with escapes, so a file in a folder of such
+    a name was never the one looked for (#839's review, P2-3)."""
+    files = set(git(repo, "ls-tree", "-r", "-z", "--name-only", tip).split("\0"))
     for cand in ([hint] if hint else []) + ["AppKata.md", "docs/AppKata.md"]:
         if cand in files:
             return cand
@@ -214,13 +223,40 @@ def last_commits_touching(repo: str, tip: str, path: str) -> list[str]:
     return [c for c in changed if c in first and c not in under]
 
 
+def joined_at(repo: str, tip: str, commits: list[str]) -> str:
+    """The oldest commit of the tip's history that has every one of `commits` in its own: the merge
+    that joined them. When several commits joined them, none of them before another (each of two
+    branches merged the other), it is the oldest that has all of those, and so on up: one commit,
+    whatever the order of any merge's parents, and the tip at the latest."""
+    history = [line.split() for line in git(repo, "rev-list", "--topo-order", "--reverse", "--parents", tip, "--").splitlines() if line]
+    want = list(dict.fromkeys(commits))
+    while len(want) > 1:
+        bit, every = {c: 1 << n for n, c in enumerate(want)}, (1 << len(want)) - 1
+        has: dict[str, int] = {}            # which of `want` a commit has in its history, itself too (parents come first)
+        oldest = []
+        for c, *parents in history:
+            has[c] = bit.get(c, 0)
+            for p in parents:
+                has[c] |= has.get(p, 0)
+            if has[c] == every and not any(has.get(p) == every for p in parents):
+                oldest.append(c)
+        want = oldest or [tip]
+    return want[0] if want else ""
+
+
 def trust_start(repo: str, tip: str, path: str) -> tuple[str, list[str]]:
     """(the commit a Trust starts at, the commits that last changed `path`), for adding a Trust and for
     importing one: every one of those commits must be signed. The Trust starts at the one such
-    commit, and at the tip when there are several: its file is theirs, and every one of them is
-    under it, so the first sync has none of them, nor what is under them, left to walk."""
+    commit, and when there are several at the commit that joined them (`joined_at`): its file is
+    theirs and the tip's, since no commit above a last change changed the file, and every change
+    is under it, so the first sync has none of them, nor what is under them, left to walk.
+
+    Like a single last change, that commit is moved only by a rewrite of the history the file's
+    changes are in (R10.7.2). With several the Trust used to start at the tip, any commit at all,
+    about anything: once its author amended it and pushed again, it was no ancestor of the branch,
+    and every sync said the history was rewritten, for good (#839's review, B2-2)."""
     last = last_commits_touching(repo, tip, path)
-    return (last[0] if len(last) == 1 else tip if last else ""), last
+    return joined_at(repo, tip, last), last
 
 
 def is_ancestor(repo: str, a: str, b: str) -> bool:
@@ -372,12 +408,15 @@ def _main_keys(listing: bytes) -> list[str]:
     return [nxt.split(":")[9].upper() for line, nxt in zip(lines, lines[1:]) if line.startswith("pub:") and nxt.startswith("fpr:")]
 
 
-def _one_key(gpg: str, want: str, copy: str) -> str:
-    """The key with the main fingerprint `want` out of one armored block, alone; "" when it isn't in it."""
+def _one_key(gpg: str, want: str, copy: str, packets: bytes = b"") -> str:
+    """The key with the main fingerprint `want` out of one armored block, alone; "" when it isn't in it.
+    `packets` are more of the same home's reading: keys as gpg exports them without armor."""
     home = tempfile.mkdtemp(prefix="appkata-gpg-")
     try:
         os.chmod(home, 0o700)
-        _gpg(gpg, home, "--import-options", "import-minimal", "--import", input=copy.encode())
+        for given in (copy.encode(), packets):
+            if given:
+                _gpg(gpg, home, "--import-options", "import-minimal", "--import", input=given)
         mains = _main_keys(_gpg(gpg, home, "--with-colons", "--list-keys").stdout)
         if want not in mains:
             return ""
@@ -392,29 +431,87 @@ def _one_key(gpg: str, want: str, copy: str) -> str:
         shutil.rmtree(home, ignore_errors=True)
 
 
-def gpg_keys_in(copies: list[str]) -> list[set[str]]:
-    """For each armored copy, the fingerprints of the main keys it holds (none without gpg). A copy is
-    read once here, with two gpg runs, for however many keys are then looked for in it: asking
-    `gpg_key_of` for each Authority's key gave every published file to gpg once for each Authority,
-    at every Sync (#839's review, B1-1)."""
-    gpg, out = gpg_program(), []
-    for copy in copies:
-        mains: set[str] = set()
-        if gpg and copy:
-            home = tempfile.mkdtemp(prefix="appkata-gpg-")
-            try:
-                os.chmod(home, 0o700)
-                _gpg(gpg, home, "--import-options", "import-minimal", "--import", input=copy.encode())
-                mains = set(_main_keys(_gpg(gpg, home, "--with-colons", "--list-keys").stdout))
-            finally:
-                shutil.rmtree(home, ignore_errors=True)
-        out.append(mains)
+def _key_blocks(packets: bytes) -> dict[str, bytes]:
+    """{main key's fingerprint: that key's packets} of keys as gpg exports them without armor, one
+    after another; {} when they aren't laid out as gpg writes keys. A key starts at a public-key
+    packet (tag 6) and runs to the next one; every packet says its own length (RFC 4880, 4.2).
+    A key of a version whose fingerprint isn't made here (4 and 5 are) is left out."""
+    blocks: dict[str, bytes] = {}
+    at, start, fpr, end, key = 0, 0, "", len(packets), False
+    while at < end:
+        first = packets[at]
+        if not first & 0x80 or at + 1 >= end:
+            return {}
+        if first & 0x40:                                  # the new format: the length in 1, 2 or 5 bytes
+            tag, one = first & 0x3F, packets[at + 1]
+            if one < 192:
+                head, size = 2, one
+            elif one < 224 and at + 2 < end:
+                head, size = 3, ((one - 192) << 8) + packets[at + 2] + 192
+            elif one == 255 and at + 6 <= end:
+                head, size = 6, int.from_bytes(packets[at + 2:at + 6], "big")
+            else:                                         # a length given in parts: no key packet has one
+                return {}
+        else:                                             # the old format: the length in 1, 2 or 4 bytes
+            tag, width = (first >> 2) & 0xF, 1 << (first & 3)
+            if width == 8 or at + 1 + width > end:        # no length at all
+                return {}
+            head, size = 1 + width, int.from_bytes(packets[at + 1:at + 1 + width], "big")
+        if at + head + size > end or not (key or tag == 6):          # cut short, or something before the first key
+            return {}
+        if tag == 6:
+            if fpr:
+                blocks[fpr] = packets[start:at]
+            body, start, key = packets[at + head:at + head + size], at, True
+            fpr = (hashlib.sha1(b"\x99" + size.to_bytes(2, "big") + body).hexdigest() if body[:1] == b"\x04" and size < 65536 else
+                   hashlib.sha256(b"\x9a" + size.to_bytes(4, "big") + body).hexdigest() if body[:1] == b"\x05" else "").upper()
+        at += head + size
+    if fpr:
+        blocks[fpr] = packets[start:]
+    return blocks
+
+
+def gpg_keys_of(fingerprints: set[str], copies: list[str]) -> dict[str, list[str | bytes]]:
+    """For each of `fingerprints` (main keys', upper case) that the armored `copies` hold: that key
+    alone, out of each copy that holds it, once for each form it has there. These are `gpg_key_of`'s
+    `parts`: what a Trust's published files say of each of its Authorities' keys.
+
+    A copy is read once, in a home of its own, for however many keys are looked for in it: it is
+    imported, its main keys listed, and when one of them is looked for, everything exported and cut
+    into its keys here (`_key_blocks`), by the lengths gpg wrote. Each key found is then one
+    Authority's alone, known by its own main key's fingerprint, made here from that key's packet,
+    so a key that only names another's main key as its subkey is never taken for it. Round 1 read
+    a file once to learn which Authorities' keys it held, and then gave it whole to `gpg_key_of`
+    for each of them: a file with every Authority's key, which anyone who can push can make of
+    public keys, still cost a full pass (six gpg runs) for each Authority, at every Sync (#839's
+    review, B1-1). A key the cut doesn't give (its version's fingerprint isn't made here) is taken
+    out the long way, by `_one_key`."""
+    gpg, out = gpg_program(), {}
+    for copy in copies if gpg else []:
+        if not copy:
+            continue
+        home = tempfile.mkdtemp(prefix="appkata-gpg-")
+        try:
+            os.chmod(home, 0o700)
+            _gpg(gpg, home, "--import-options", "import-minimal", "--import", input=copy.encode())
+            held = fingerprints & set(_main_keys(_gpg(gpg, home, "--with-colons", "--list-keys").stdout))
+            if not held:
+                continue
+            export = _gpg(gpg, home, "--export-options", "export-clean", "--export")
+            blocks = _key_blocks(export.stdout) if export.returncode == 0 else {}
+        finally:
+            shutil.rmtree(home, ignore_errors=True)
+        for fpr in sorted(held):
+            part = blocks.get(fpr) or _one_key(gpg, fpr, copy)
+            if part and part not in out.setdefault(fpr, []):
+                out[fpr].append(part)
     return out
 
 
-def gpg_key_of(fingerprint: str, copies: list[str]) -> str:
+def gpg_key_of(fingerprint: str, copies: list[str], parts: list[str | bytes] = ()) -> str:
     """The one OpenPGP key whose main key has `fingerprint`, armored, holding everything the armored
-    `copies` say of it; "" when none of them holds that key (or gpg isn't there).
+    `copies` say of it; "" when none of them holds that key (or gpg isn't there). `parts` are more
+    of what is said of it: the key alone already, as `gpg_keys_of` gives it.
 
     This is how a stored key takes in a newer copy (R10.7.4), and how one key is taken out of a file
     that holds several. gpg does the merging, in homes made for it: it takes a later expiry date, a
@@ -437,8 +534,10 @@ def gpg_key_of(fingerprint: str, copies: list[str]) -> str:
     gpg, want = gpg_program(), fingerprint.upper()
     if not gpg or not want:
         return ""
-    parts = [part for part in (_one_key(gpg, want, copy) for copy in copies if copy) if part]
-    return _one_key(gpg, want, "".join(parts)) if len(parts) > 1 else "".join(parts)
+    alone = [part for part in (_one_key(gpg, want, copy) for copy in copies if copy) if part]
+    texts = alone + [part for part in parts if isinstance(part, str)]
+    packets = b"".join(part for part in parts if isinstance(part, bytes))
+    return _one_key(gpg, want, "".join(texts), packets) if len(texts) > 1 or packets else "".join(texts)
 
 
 def repo_gpg_keys(repo: str, commit: str) -> list[str]:
@@ -448,30 +547,44 @@ def repo_gpg_keys(repo: str, commit: str) -> list[str]:
     check for armor: the name is no longer one a key is published under (CR1 #262).
 
     The folder is whoever's pushed it, in commits nobody need have signed, and it is read at every
-    Sync (R10.7.4). So only so much of it is read: the first KEY_FILES such files in the order of
-    their paths, none of more than KEY_FILE_BYTES, and KEY_BYTES of them in all. A file past a
-    limit is left unread, as if it weren't there, and the log says so. Every file was read whole,
-    whatever its size and however many there were, and each was then gpg's to parse (#839's review,
-    P1-5, B1-1). A file's size is asked before it is read; in a clone made without its files git
-    still fetches the file to say it, once, into the clone."""
-    import logging
-    log = logging.getLogger("appkata.git")
-    names = [p for p in git(repo, "ls-tree", "-r", "--name-only", commit, "--", ".appkata/keys/", check=False).splitlines()
-             if p.endswith((".asc", ".pub"))]
-    if len(names) > KEY_FILES:
-        log.warning("%s: .appkata/keys/ has %d key files; the first %d are read", repo, len(names), KEY_FILES)
-    names = names[:KEY_FILES]
+    Sync (R10.7.4). So only so much of it is read: KEY_FILES such files, none of more than
+    KEY_FILE_BYTES, and KEY_BYTES of them in all. Every file was read whole, whatever its size and
+    however many there were, and each was then gpg's to parse (#839's review, P1-5, B1-1). A file's
+    size is asked before it is read; in a clone made without its files git still fetches the file to
+    say it, once, into the clone.
+
+    A folder over one of those limits is read not at all: a KeysOverLimit, which is the Trust's
+    problem until the folder is within them. The limits used to take the first files in the order of
+    their paths and leave the rest unread with a line in the log, so files named to sort first hid
+    the one that held an Authority's revocation, and the revoked key's changes were applied (#839's
+    review, B2-1a). No part of the folder can stand for all of it: which part is read would be its
+    pusher's choice."""
+    def over(what: str) -> KeysOverLimit:
+        return KeysOverLimit(f"The keys folder (.appkata/keys/) is over its limits at {commit[:7]}: {what}")
+    # The files as git has them, each "<mode> <type> <object>\t<path>" and ended by a NUL (`-z`): in its lines
+    # for people git writes a path that holds a character outside ASCII, a quote or a backslash in quotes
+    # with escapes, which ends in no `.asc`, so a key file of such a name was never read (#839's review,
+    # P2-3). A file is then asked for by its object, so no name is ever part of what git is told.
+    files = []
+    for entry in git(repo, "ls-tree", "-r", "-z", commit, "--", ".appkata/keys/").split("\0"):
+        about, _, path = entry.partition("\t")
+        if about.split()[1:2] == ["blob"] and path.endswith((".asc", ".pub")):
+            files.append(about.split()[2])
+    if len(files) > KEY_FILES:
+        raise over(f"it has {len(files)} key files (at most {KEY_FILES})")
     sizes = git(repo, "cat-file", "--batch-check=%(objectsize)", check=False,
-                input="".join(f"{commit}:{p}\n" for p in names).encode()).splitlines() if names else []
-    out, total = [], 0
-    for p, size in zip(names, sizes):
-        if not size.isdigit():          # "<name> missing": not a file git can read at that commit
-            continue
-        if int(size) > KEY_FILE_BYTES or total + int(size) > KEY_BYTES:
-            log.warning("%s: the key file %s isn't read: %s bytes (%d a file and %d in all are)", repo, p, size, KEY_FILE_BYTES, KEY_BYTES)
-            continue
-        total += int(size)
-        out.append(git(repo, "show", f"{commit}:{p}", check=False))
+                input="".join(f"{blob}\n" for blob in files).encode()).splitlines() if files else []
+    # A file git doesn't give (its answer is "<object> missing", or an error: an object the clone hasn't
+    # got and couldn't fetch) ends the read like a limit does: it was left out, whatever it held (B2-1a's class).
+    if len(sizes) != len(files) or not all(size.isdigit() for size in sizes):
+        raise GitError("a key file in .appkata/keys/ couldn't be read")
+    sized = [(blob, int(size)) for blob, size in zip(files, sizes)]
+    largest = max((size for _, size in sized), default=0)
+    if largest > KEY_FILE_BYTES:
+        raise over(f"one of its key files has {largest} bytes (at most {KEY_FILE_BYTES})")
+    if sum(size for _, size in sized) > KEY_BYTES:
+        raise over(f"its key files have {sum(size for _, size in sized)} bytes in all (at most {KEY_BYTES})")
+    out = [git(repo, "cat-file", "blob", blob) for blob, _ in sized]
     return [k for k in out if "BEGIN PGP PUBLIC KEY" in k]
 
 
