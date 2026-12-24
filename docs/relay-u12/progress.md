@@ -586,3 +586,160 @@ wasn't named either.
     connects there).
 9. #856: after a full disk the partial file stays, as after any failure but a cancel, and takes its room
     until the next try or the app's next install. The message doesn't say so.
+
+## Batch 5
+
+Fable 5.2, high effort. Nothing was taken over: the worktree was clean at the start.
+
+**Files touched:** `src/appkata/backend.py`, `src/appkata_core/install.py`, `tests/test_backend.py`,
+`tests/test_install_review.py`, `tests/test_windows.py` (a stand-in's assertion).
+
+**Counts:** fixed 4 (#861's Windows proof unrun: *needs a run* 2), no defect 0, remedy changed 0 (#862's
+remedy kept with its mark held elsewhere: *doubts* 1), set aside 0, still left 0, new 5.
+
+| Finding | Outcome | Commit | Tests | Shown failing |
+|---|---|---|---|---|
+| #862 | fixed | `b6c20b9` | `tests/test_backend.py`: `test_nothing_else_is_begun_for_an_app_while_its_uninstall_runs_and_it_says_why` (14), `test_nothing_is_uninstalled_or_removed_of_an_app_while_its_install_runs_and_it_says_why` (10), `test_a_second_install_of_an_app_that_has_one_is_still_begun_by_nothing_and_says_nothing` (9), `test_an_uninstall_that_has_ended_holds_the_app_no_longer_however_it_ended` (11) | `git archive 04a74aa` with the test file over it: 35 failed, 9 passed (the second install, which was right). The 11 of the last test failed only at their line that reads the backend's new `_uninstalling`: they hold that the fix's mark is let go, which the code before had no need of |
+| #860 | fixed | `3dfa053` | `tests/test_install_review.py`: `test_a_download_whose_own_file_cant_be_removed_or_read_fails_as_this_computers_fault_naming_it` (7), `test_a_cancelled_download_whose_file_cant_be_removed_is_still_a_cancel_and_the_log_says_what_stayed` (2), `test_no_step_of_a_download_on_its_own_files_brings_anything_but_an_install_error_out_of_it` (4) | `git archive b6c20b9` with the test file over it: all 13 failed, each on Python's own `PermissionError` or `OSError` out of `download()` |
+| #859 | fixed | `8bed8b5` | `tests/test_install_review.py`: `test_one_line_gives_text_that_can_be_written_whatever_halves_of_characters_it_was_given` (5), `test_an_install_error_of_an_address_with_half_a_character_is_a_line_the_app_log_keeps` (6), `test_sync_stores_a_project_whose_name_holds_half_a_character` (5), and one assertion more in `test_no_address_brings_anything_but_an_install_error_out_of_a_request` (35) | `git archive 3dfa053` with the test file over it: 18 failed (the 5, the 6, the 5, and the two of the 35 whose address holds a half), 44 passed |
+| #861 | fixed; unrun on Windows | `592f364`, and `7dd49e9` (a stand-in of `tests/test_windows.py`, left out of the first: *doubts* 6) | `tests/test_install_review.py`: `test_a_folder_holding_what_its_app_left_read_only_is_removed_whole_and_nothing_outside_it` (6), `test_a_read_only_file_that_still_cant_be_removed_stays_and_the_rest_of_the_tree_goes` | `git archive 8bed8b5` with the test file over it: 4 failed (the three with Windows' rule stood in, and the last), 3 passed (the same trees with no stand-in: on Linux nothing stops their removal; on Windows they are the proof) |
+
+The checks before each commit: `tests/test_backend.py` whole with `APPKATA_SKIPS=tier1` (260 passed at #862);
+`tests/test_install_review.py` whole (920 passed at #860, 936 at #859, about 6 minutes each, in the
+background; at #861 with `tests/test_windows.py`: 1332 passed, 9 listed skips, 1 failed, see *doubts* 6;
+`tests/test_windows.py` whole after `7dd49e9`: 390 passed, 9 listed skips); the four document tests (26
+passed each time); and the guard (nothing but `docs/relay-u12/`). One run more than the brief's list, for
+#862: `tests/test_sandbox_backend.py -k "install or uninstall or remove"` (16 passed), which drives the
+slots that now ask `_taken`.
+
+**What each fix is**
+
+1. #862: `Backend._taken(url)` is the one question an action on an app asks before it starts: an uninstall
+    of it runs (`_uninstalling`, a set marked on the main thread before the uninstall starts and cleared in
+    the worker's `finally`, or at once when `_start_held` refuses because AppKata is quitting), or an install
+    of it runs or waits (`_busy`). Asked by the `install` slot (before it makes a plan), `_install`,
+    `_install_channel`, `_uninstall`, `removeSource` with its uninstall, and `removeVersion`.
+2. #860: `download()` keeps its checks and its catch of `_NotKept`; the work is `_download()`, in which every
+    step on a file is inside `_keeping(path, step)` (`"written"`, `"read"`, `"removed"`), and a removal goes
+    through `_gone()` (a file already gone counts as removed). `_NotKept.said()` makes the message.
+3. #859: `one_line` replaces every code point of the surrogate range (`_HALF`) with U+FFFD, before it takes
+    the control characters out.
+4. #861: on Windows `_remove_tree` calls `shutil.rmtree(long_path(path), onexc=_not_read_only)`: where
+    `os.unlink` or `os.rmdir` got a `PermissionError`, the path (never a link or a junction) is made
+    writable and removed again; every other error is taken as `ignore_errors` took it.
+    `_remove_portable_windows` calls `_remove_tree` in place of its own `rmtree`.
+
+Fixed in the commits, same functions (each said in its commit):
+- `b6c20b9`: nothing refused an uninstall of an app whose install runs or waits. The window hides
+    Uninstall then, but Remove Source's "Remove and uninstall", a plan's confirmation and Remove for a kept
+    version reached `install.uninstall` and `remove_version` under the install.
+- `3dfa053`: a cancelled download whose partial file or note couldn't be deleted came out as that
+    `OSError`, not as `Cancelled`. It is a cancel; the log says which file stayed.
+- `8bed8b5`: a menu entry's icon path holding half a character is left out of the entry (as one with a
+    control character is); through `desktop_value` it would now have been written as another path.
+- `592f364`: the removal of a stale staging folder (`<version>.new`) before a version is unpacked goes
+    through `_remove_tree` too.
+
+**new**
+
+1. `src/appkata_core/sync.py:151`, `sync_app`: the forge's `description` is stored as it came (only the
+    name and the summary go through `one_line`), so a description with half a character (`"\udcff"` in the
+    forge's JSON) still ends the project's sync on `UnicodeEncodeError: surrogates not allowed`, logged as
+    "an unexpected error". Seen: #859's sync test failed with it until its description was made plain. The
+    README's text and a release's notes and file names go to the database the same way (`readme[:200000]`,
+    `json.dumps` of the releases, which escapes them, so those are safe). #859's sibling, not U12's file.
+2. `src/appkata/backend.py`, `removeSource(url, False)`: "Remove only" of a Source whose app is being
+    installed or uninstalled deletes the Source under the worker, which then records an install of an app
+    with no Source (or audits an uninstall of one). `_taken` is asked only where `removeSource` uninstalls.
+    By reading. Whether Remove only should be refused then, or the install cancelled, is a choice.
+3. `src/appkata/backend.py`, `openApp`: Open is not refused while the app's uninstall runs (the button
+    stays). On Windows a program started then is one the uninstaller can't delete, or one deleted under it.
+    #862's remedy says "the app's actions"; I held it to what installs, uninstalls or removes.
+4. `src/appkata/qml/AppDetail.qml:310` and `AppRow.qml:128` (not U12's files): while an uninstall runs the
+    app's Uninstall, Open and Update buttons stay as they are, since the row reads only `backend.busy`.
+    A click is answered by the toast. Showing "Uninstalling…" on the row needs those files (and
+    `Theme.busyLabel`), or an uninstall's entry in `busy` with a phase the three files know.
+5. `src/appkata_core/install.py`, `_remove_path` (its `os.remove`), `windows.remove_shim` and
+    `_remove_shortcut`: a single file with the read-only attribute (a kept version that is one file, a
+    command link, a shortcut) is removed by `os.remove`, which Windows refuses the same way. `_remove_tree`
+    covers folders only. By reading, not run; #861's class for what is no tree.
+
+**needs your eye**
+
+1. `b6c20b9` (#862), two new toasts and no requirement text (*doubts* 2): "Demo is being uninstalled.", for
+    Uninstall, Install, Update, a version's Install or Remove, and Remove Source's "Remove and uninstall"
+    pressed while the app's uninstall runs; and "Demo has an install running or waiting: cancel it, or wait
+    for it to end.", for an uninstall or a version's Remove asked while its install runs or waits (reached
+    from Remove Source and from a dialog left open; the app's own Uninstall button is hidden then).
+2. `3dfa053` (#860), new errors of an install: "download failed: Tool.AppImage.part couldn't be removed from
+    <the app's downloads folder> (Permission denied)", "… .part.json couldn't be removed from …", and
+    "… .part couldn't be read in … (Input/output error)", in place of "[Errno 13] Permission denied: '…'"
+    toasted as a crash. #856's "the file couldn't be written in …" is unchanged.
+3. `3dfa053` (#860): the note that can't be removed **at the end** fails an install whose file is whole and
+    in place (the finding's remedy, "say each"); the next try downloads it again. *doubts* 3.
+4. `8bed8b5` (#859): a name, a summary, an address or a file name shown or stored through `one_line` has
+    "�" (U+FFFD) where the release's text had half a character.
+5. `592f364` (#861): nothing new on screen; on Windows a folder that was named in "Not removed: …" for a
+    read-only file in it is removed.
+
+**needs a run**
+
+1. CI's tier 1 and its Windows tests for the six commits. No new test skips anywhere (none is added to
+    `tests/skips/`): #861's run on both systems, the link in their tree made only where `os.name != "nt"`.
+2. #861, the Windows VM's `--tests` run (`scripts/test-windows-vm.sh --tests`), which is its proof. Of
+    `tests/test_install_review.py` it must show the 6 of
+    `test_a_folder_holding_what_its_app_left_read_only_is_removed_whole_and_nothing_outside_it` passing
+    (the three "as this system has it" are the read-only attribute itself: `os.chmod(…, 0o444)` sets it on
+    a file, `0o555` on the empty folder), and `test_a_read_only_file_that_still_cant_be_removed_…`. They rest
+    on three things about Python on Windows that nothing here ran: that `os.unlink` and `os.rmdir` take
+    `dir_fd=None`, that `os.lstat` gives a read-only folder the mode `0o555`, and that `RemoveDirectory`
+    refuses a read-only folder (if it doesn't, the stand-in is stricter than Windows and the tests still pass).
+    To see the fault first: the same run on `8bed8b5` must fail the three "as this system has it".
+3. #861 as the user meets it, on the Windows VM by hand: install a portable app from a `.zip`, set one of
+    its files read-only (`attrib +R "<apps folder>\<app>\<version>\<a file>"`), Uninstall: the notice has no
+    "Not removed", and the app's folder is gone.
+4. #860 and #859 on the Windows VM's `--tests` run: #860's tests fake `os.remove`, `os.path.getsize` and
+    `open` by path, compare `os.strerror`'s words on both systems, and its class test closes every file
+    it opened before the next step (a file left open can't be removed on Windows, which would show there
+    as an `InstallError` the test takes for a failed step: the count of those is only held to be 5 or
+    more). #859's log test reads the App log's file back after closing its handler.
+5. #862's tests are in `tests/test_backend.py`, which the Windows run skips whole (no PySide6): CI's tier 1
+    is their only run besides this machine's.
+
+**guard**
+
+Nothing: every changed file is U12's (only `docs/relay-u12/` is named, as expected).
+
+**Doubts**
+
+1. #862, the remedy's words: "an uninstall takes the app's busy entry as an install does". The uninstall is
+    not in `_busy`: that dictionary is the `busy` property the window draws rows from, and an entry there
+    with a phase of its own would show a progress bar and a Cancel button (`AppRow.qml`, `AppDetail.qml`:
+    "phase !== Installing"), be listed under "Installing:" in "Quit while installing?", and count for
+    `installing`. Those QML files aren't U12's. The behaviour the remedy asks (the app's actions refused
+    while it runs) is the same; what differs is *new* 4, that the row doesn't show it.
+2. #862: no requirement says "one thing at a time for an app", and the rule now lives in the code and two
+    toasts. It belongs in R4.7 or R4.8.1 (`docs/requirements/R4-installing-updating-and-uninstalling.md`,
+    not U12's file; the record lists none). A sentence for R4.7: "While an app is being uninstalled, nothing
+    else is started for it (an install, an update, a second uninstall, a version's removal), and AppKata says
+    so; an app with an install running or waiting isn't uninstalled until that has ended or is cancelled."
+3. #860, the note at the end: the remedy has every step said as a failure, so an install whose download is
+    whole fails for a note that couldn't be deleted. Leaving the note and going on would end the install,
+    and the next download of that file would meet the same note at its start, where it is said. I kept the
+    remedy; the other way is a different behaviour, so not mine to take.
+4. #860: a cancel that can't delete the partial file leaves it, and the next install of that file goes on
+    from it. R4.8.3 says cancelling deletes it; the log's line is all that says it didn't.
+5. #859's commit message says every message of `install.py` that shows a release's text goes through
+    `one_line`. I checked the addresses' messages and the checksum file's name (the tests), not every
+    message of the module: a release's text put into an error without `one_line` is still as it came.
+    The backend's own log lines and toasts (`a['name']`, from the database) are one-lined at the sync.
+6. #861's first commit, `592f364`, was made on a run in which `tests/test_windows.py` had one failure
+    (`test_an_app_folder_an_uninstall_couldnt_remove_is_still_refused_…`): its stand-in for `shutil.rmtree`
+    asserted `ignore_errors`, and I read the run's last lines after the commit was made. `7dd49e9` corrects
+    the stand-in (it holds either form of the call); between the two commits that one test fails.
+7. #861: `_not_read_only` takes the attribute off only where the refusal was a `PermissionError` from
+    `os.unlink` or `os.rmdir`. A read-only folder Windows won't list is not helped (none that I know of:
+    the attribute doesn't stop a listing).
+8. #862: the mark is cleared in the worker's `finally`, before the worker's `_refresh` reaches the main
+    thread: for that moment the list still shows the app as installed and an Uninstall pressed then starts
+    one, which ends as "not installed". As before the fix, and only that moment wide.
