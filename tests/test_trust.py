@@ -535,6 +535,52 @@ def test_which_merges_bring_nothing_new_is_the_requirements_rule_on_generated_hi
     assert asked > 24 * (8 + 15) and min(told.values()) > 100, (asked, told)       # both ways, against the same record
 
 
+# What #881's review found with no test (B2-4): the reading of git's comparison where its answer isn't one for each
+# pair asked, and a commit that names one parent twice. How they slipped past: the walk's tests ask what it answers
+# for histories git wrote, never what it does with an answer that is short, long or out of step.
+@pytest.mark.parametrize("answer", ["a line short", "a line more", "about another commit", "what git said"])
+def test_a_comparison_that_isnt_one_answer_for_each_pair_asked_is_an_error_and_never_a_history(tmp_path, monkeypatch, answer):
+    file = {"AppKata.md": TABLE + row("Xz", 5)}
+    repo = str(tmp_path / "repo")
+    names = imported(repo, [([], file), ([0], {"AppKata.md": TABLE + row("Xz", 4)}), ([1], file)])
+    real = gitsig.git
+
+    def git(repo, *args, **kw):
+        out = real(repo, *args, **kw)
+        if "diff-tree" not in args or answer == "what git said":
+            return out
+        lines = out.splitlines(keepends=True)
+        said = [n for n, line in enumerate(lines) if not line.startswith(":")]         # each pair's own line
+        if answer == "a line short":
+            return "".join(lines[:said[-1]])
+        return out + lines[said[0]] if answer == "a line more" else out.replace(names[1], names[2])
+    monkeypatch.setattr(gitsig, "git", git)
+    paths = gitsig.signed_paths("AppKata.md")
+    if answer == "what git said":
+        assert gitsig.commits_touching(repo, names[2], paths) == names
+        return
+    for since in ("", names[0]):
+        with pytest.raises(gitsig.GitError, match="git's comparison of the Trust's commits couldn't be read"):
+            gitsig.commits_touching(repo, names[2], paths, since)
+    with pytest.raises(gitsig.GitError, match="comparison"):          # and no walk is made of it
+        gitsig.advance(repo, names[2], "AppKata.md", names[0], [gitsig.Authority("ssh", SshKeys().fingerprint(0))])
+
+
+@pytest.mark.parametrize("has", ["its parent's file", "a file of its own"])
+def test_a_commit_that_names_one_parent_twice_is_a_change_only_when_it_differs_from_it(tmp_path, has):
+    old, new = {"AppKata.md": TABLE + row("Xz", 5)}, {"AppKata.md": TABLE + row("Xz", 0)}
+    repo = str(tmp_path / "repo")
+    names = imported(repo, [([], old), ([0], old), ([1, 1], old if has == "its parent's file" else new), ([2], old)])
+    assert git_(repo, "rev-list", "--parents", "-1", names[2]).stdout.split() == [names[2], names[1], names[1]]
+    changed = [] if has == "its parent's file" else [names[2], names[3]]
+    paths = gitsig.signed_paths("AppKata.md")
+    assert gitsig.commits_touching(repo, names[3], paths, names[0]) == changed
+    assert gitsig.commits_touching(repo, names[3], paths) == [names[0], *changed]
+    got = gitsig.advance(repo, names[3], "AppKata.md", names[0], [gitsig.Authority("ssh", SshKeys().fingerprint(0))])
+    assert (got.verified, got.problem, got.stopped.commit if got.stopped else "") == \
+        ((names[0], "", "") if has == "its parent's file" else (names[0], "unsigned", names[2]))
+
+
 # ---------------------------------------------------------------- merges over the keys folder alone (CR1 #875)
 # R10.7.3 holds for the keys folder as for the file, and every merge test above writes the file. The class is "a
 # rule said of two things and tested on one": each way a merge chooses is here with the folder alone, in both
@@ -1905,6 +1951,44 @@ def test_a_walk_made_again_that_stops_earlier_keeps_what_the_walk_before_it_acce
         jo.key = "v3"
 
 
+# The retreat's edges, which no test held (#881's review, B2-4): a commit the walk didn't reach on a branch begun
+# before `since`, which is built on nothing the walk verified, and two such commits built on different ones. gpg's
+# answers are stood in for: which commits are signed is the test's to say, and the bookkeeping is what is asked.
+RETREATS = {"a branch from the second change": ([2], 2), "a branch from the first change": ([1], 1),
+            "both branches": ([2, 1], 1), "a branch begun before the last verified commit": ([0], 0),
+            "that branch, and one from the second change": ([0, 2], 0), "no branch": ([], 3)}
+
+
+@pytest.mark.parametrize("beside", RETREATS)
+def test_a_walk_that_stops_verifies_no_further_than_what_every_change_it_didnt_reach_is_built_on(tmp_path, monkeypatch, beside):
+    def file(n):
+        return {"AppKata.md": TABLE + row("Xz", n)}
+    # the root, the last verified commit (1), three signed changes on main (2, 3, 4) and an unsigned one (5)
+    commits = [([], file(9))] + [([n], file(n)) for n in range(5)]
+    starts, verified = RETREATS[beside]
+    top = 5
+    for start in starts:               # a signed change on a branch from main's commit `start` + 1, and the merge that joins it
+        commits.append(([start + 1 if start else 0], {"AppKata.md": TABLE + row("Xz", start) + row("Krita", 5)}))
+        commits.append(([top, len(commits) - 1], file(4)))            # main named first: the walk comes to it first
+        top = len(commits) - 1
+    repo = str(tmp_path / "repo")
+    names = imported(repo, commits)
+    since, unsigned, branches = names[1], names[5], [names[6 + 2 * k] for k in range(len(starts))]
+    walk = gitsig.commits_touching(repo, names[top], gitsig.signed_paths("AppKata.md"), since)
+    assert walk[:4] == names[2:6] and set(walk[4:]) == set(names[6:]), [names.index(c) for c in walk]    # main, then the rest
+    other = gitsig.Authority("ssh", SshKeys().fingerprint(0))
+    checked = []
+
+    def check(repo, commit, keys=None):
+        checked.append(commit)
+        return gitsig.Check(commit, "unsigned") if commit == unsigned else gitsig.Check(commit, "good", gitsig.Signer("ssh", other.fingerprint))
+    monkeypatch.setattr(gitsig, "check_commit", check)
+    got = gitsig.advance(repo, names[top], "AppKata.md", since, [other])
+    assert checked == names[2:6] and not set(branches) & set(checked)            # the branches' changes weren't reached
+    assert (got.problem, got.stopped.commit, [chk.commit for chk in got.checks]) == ("unsigned", unsigned, names[2:6])
+    assert names.index(got.verified) - 1 == verified, beside       # main's changes that every such change is built on
+
+
 def synced_with(env, tid, http):
     repo, db, root = env
     sync.sync_trust(db, http, tid, root)
@@ -1954,6 +2038,83 @@ def test_what_a_commit_adds_to_a_key_counts_in_the_historys_order_alone(env, gnu
     assert ("What the commit adds to a key, a signing subkey or a later date, counts in the history's order alone: for the "
             "changes listed after the commit, and not for a change on a branch beside it that the history lists first.") in r
     assert "it is applied once the key server has that copy of the key" in r
+
+
+def in_a_copy_of(home, fpr, change):
+    """The key `fpr` of the gpg home `home` as its owner publishes it after `change(copy)`, a change made to it in
+    a home of its own (`copy`, with its secret key): in `home` the key still signs as it did."""
+    copy = tempfile.mkdtemp(prefix="changed-")
+    try:
+        os.chmod(copy, 0o700)
+        secret = subprocess.run(["gpg", "--batch", "--quiet", "--pinentry-mode", "loopback", "--passphrase", "", "--export-secret-keys", fpr],
+                                env={**os.environ, "GNUPGHOME": home}, capture_output=True, check=True).stdout
+        subprocess.run(["gpg", "--batch", "--quiet", "--pinentry-mode", "loopback", "--passphrase", "", "--import"],
+                       env={**os.environ, "GNUPGHOME": copy}, input=secret, capture_output=True, check=True)
+        change(copy)
+        return gpg(copy, "--armor", "--export", fpr)
+    finally:
+        subprocess.run(["gpgconf", "--kill", "all"], env={**os.environ, "GNUPGHOME": copy}, capture_output=True)
+        shutil.rmtree(copy, ignore_errors=True)
+
+
+TAKEN_AWAY = ["the revocation certificate by itself", "a designated revoker's revocation", "the revocation of its signing subkey",
+              "an end date that has passed"]
+
+
+@needs_gpg
+@pytest.mark.parametrize("first_parent", ["the publishing commit", "the key's commit"])
+@pytest.mark.parametrize("published", TAKEN_AWAY)
+def test_a_change_beside_a_commit_that_takes_something_away_from_its_key_is_refused_in_either_order(env, gnupg, tmp_path, published,
+                                                                                                    first_parent):
+    # The check beside a publishing commit runs for whatever changed the stored copy of an Authority's key, and every
+    # test of it published one thing, the revoked key's whole export (#881's review, B2-4). The class is "a rule said
+    # of several things and tested on one": here is each other thing R10.7.4 names that takes something away from a
+    # key, published by another Authority on main, with a change the key signed on a branch begun before, in both
+    # orders of the merge's parents. The invariant is #873's: that change is applied in neither.
+    repo, db, root = env
+    os.makedirs(gnupg, mode=0o700)
+    then = ["--faked-system-time", "20200101T000000"] if published == "an end date that has passed" else []
+    gpg(gnupg, *then, "--passphrase", "", "--quick-gen-key", "Jo <jo@desk.coop>", "ed25519", "sign", "never")
+    jo = next(line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys").splitlines() if line.startswith("fpr:"))
+    fpr, signs, files = jo, jo, {}
+    if published == "a designated revoker's revocation":       # of Careful's key, by Jo, whose key is in the folder
+        fpr, pub = key_with_revoker(gnupg, "Careful <careful@desk.coop>", jo)
+        signs = fpr
+    elif published == "the revocation of its signing subkey":
+        gpg(gnupg, "--passphrase", "", "--quick-add-key", jo, "ed25519", "sign", "never")
+        signs = [line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys", jo).splitlines() if line.startswith("fpr:")][1] + "!"
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, gpg(gnupg, "--armor", "--export", fpr), ".appkata/keys/theirs.asc")
+    first = devtools.commit(repo, "first", gpg_key=signs, gnupghome=gnupg)
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo.url), root)
+    other = second_authority(db, tid)
+    if published == "the revocation certificate by itself":
+        files["revoked.asc"] = certificate(gnupg, fpr)
+    elif published == "a designated revoker's revocation":
+        files.update({"revoked.asc": designated_revocation(gnupg, fpr, tmp_path, "the certificate gpg wrote"),
+                      "jo.asc": gpg(gnupg, "--armor", "--export", jo)})
+    elif published == "the revocation of its signing subkey":
+        files["theirs.asc"] = in_a_copy_of(gnupg, fpr, lambda copy: subprocess.run(
+            ["gpg", "--quiet", "--no-tty", "--command-fd", "0", "--pinentry-mode", "loopback", "--passphrase", "", "--edit-key", fpr],
+            env={**os.environ, "GNUPGHOME": copy}, input="key 1\nrevkey\ny\n0\n\ny\nsave\n", capture_output=True, text=True, check=True))
+    else:                      # given in June 2020, for the end of that year
+        files["theirs.asc"] = in_a_copy_of(gnupg, fpr, lambda copy: gpg(
+            copy, "--faked-system-time", "20200601T000000", "--passphrase", "", "--quick-set-expire", fpr, "2020-12-31"))
+    for name, text in files.items():
+        write(repo, text, ".appkata/keys/" + name)
+    publishing = devtools.commit(repo, "what the key's owner took away", **other)
+    git_(repo, "checkout", "-q", "-b", "taken", first)
+    write(repo, TABLE + row("Xz", 0))
+    theirs = devtools.commit(repo, "Trust 0 for xz", author="Eve", email="eve@x.org", gpg_key=signs, gnupghome=gnupg)
+    git_(repo, "checkout", "-q", "main")
+    m = joined(repo, ["taken"], "its own first" if first_parent == "the publishing commit" else "the other one first", author="Eve", email="eve@x.org")
+    walk = [publishing, theirs, m] if first_parent == "the publishing commit" else [theirs, publishing, m]
+    assert gitsig.commits_touching(repo, m, gitsig.signed_paths("AppKata.md"), first) == walk
+    reason = "the signing key has expired" if published == "an end date that has passed" else "the signing key was revoked"
+    for _ in range(2):
+        t = synced_with(env, tid, KeyServer())
+        assert (t["problem"], t["problem_detail"]) == ("bad", f"Commit {theirs[:7]}: {reason}; not applied."), dict(t)
+        assert t["verified_commit"] == publishing and rows(db, tid)["Xz"]["trust"] == 5           # theirs is 0
 
 
 @pytest.mark.parametrize("first_parent", ["the line the walk stops on", "the branch beside it"])
