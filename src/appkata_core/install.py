@@ -340,13 +340,36 @@ def expected_sha256(asset: Asset, assets: list[Asset]) -> tuple[str, str, str]:
     return "", "", "; ".join(why)
 
 
+def _listed_as(name: str) -> str:
+    """A file's name as a checksum list and a release each write it, to compare the two: `/` between
+    its parts whichever system wrote it, and no `./` before it."""
+    name = name.replace("\\", "/")
+    while name.startswith("./"):
+        name = name[2:]
+    return name
+
+
 def _sha256_in(text: str, name: str) -> str:
-    """The SHA-256 a checksum file's text gives for the file `name`: its line's, or the file's one
-    value when it holds nothing else (a `<file>.sha256` of the digest alone). "" when it has none."""
+    """The SHA-256 a checksum file's text gives for the release's file `name`: its line's, or the
+    file's one value when it holds nothing else (a `<file>.sha256` of the digest alone). "" when it
+    has none.
+
+    A line is the file's when it names it as the release does, and otherwise when the two names end
+    in the same file name: a list made in the build's folder names `./dist/app.AppImage` what the
+    release calls `app.AppImage`, and a release can name its file as a path (a GitLab link's name is
+    free text) that its list gives whole or by the file's own name. Only the list's side was cut to
+    its last part, and compared with the release's name whole, so a file the release named
+    `dist/app.AppImage` was found on no line, however the list wrote it, and was installed
+    Unverified beside a list that had it (CR1.3-55). The whole name goes first, so of two files of
+    one name in two folders each gets its own line."""
+    lines = []
     for line in text.splitlines():
-        m = re.match(r"^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$", line.strip())
-        if m and os.path.basename(m.group(2)) == name:
-            return m.group(1).lower()
+        if m := re.match(r"^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$", line.strip()):
+            lines.append((_listed_as(m.group(2)), m.group(1).lower()))
+    mine = _listed_as(name)
+    for same in (lambda listed: listed == mine, lambda listed: listed.rsplit("/", 1)[-1] == mine.rsplit("/", 1)[-1]):
+        if found := next((digest for listed, digest in lines if same(listed)), ""):
+            return found
     m = re.fullmatch(r"\s*([0-9a-fA-F]{64})\s*", text)
     return m.group(1).lower() if m else ""
 

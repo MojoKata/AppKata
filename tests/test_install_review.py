@@ -216,6 +216,47 @@ def test_an_install_that_couldnt_use_its_releases_checksum_file_keeps_why_in_its
     assert ("checked against no checksum: " + why in caplog.text) == bool(why)
 
 
+# How a release names its file -> how its checksum list names it: (the list's text, whether that is this file's line)
+_LISTED_AS = {
+    "a path, listed by that path": ("dist/App.AppImage", f"{_OTHER}  dist/Other.AppImage\n{_SHA}  dist/App.AppImage\n", True),       # the finding's case
+    "a path, listed by the file's own name": ("dist/App.AppImage", f"{_SHA}  App.AppImage\n", True),
+    "a path, listed from the build's folder": ("dist/App.AppImage", f"{_SHA} *./dist/App.AppImage\n", True),
+    "a path, listed under another folder": ("dist/App.AppImage", f"{_SHA}  out/linux/App.AppImage\n", True),
+    "a path by backslashes, listed by that path": ("dist\\App.AppImage", f"{_SHA}  dist\\App.AppImage\n", True),
+    "a path by backslashes, listed with slashes": ("dist\\App.AppImage", f"{_SHA}  dist/App.AppImage\n", True),
+    "a name, listed by a path": ("App.AppImage", f"{_SHA}  ./dist/App.AppImage\n", True),
+    "a name, listed by it": ("App.AppImage", f"{_SHA}  App.AppImage\n", True),
+    "one of two files of one name, each listed by its path, this one last":
+        ("x86_64/App.AppImage", f"{_OTHER}  arm64/App.AppImage\n{_SHA}  x86_64/App.AppImage\n", True),
+    "one of two files of one name, each listed by its path, this one first":
+        ("x86_64/App.AppImage", f"{_SHA}  x86_64/App.AppImage\n{_OTHER}  arm64/App.AppImage\n", True),
+    "a path, and the list has only a file whose name ends as this one's": ("dist/App.AppImage", f"{_SHA}  dist/My-App.AppImage\n", False),
+    "a path, and the list has only a folder of that name": ("dist/App.AppImage", f"{_SHA}  App.AppImage/readme.txt\n", False),
+    "a path, and the list has only another file of its folder": ("dist/App.AppImage", f"{_SHA}  dist/Other.AppImage\n", False),
+}
+
+
+@pytest.mark.parametrize("named", list(_LISTED_AS))
+def test_a_file_is_found_in_a_checksum_list_by_the_releases_name_for_it_or_by_its_own(env, server, named):
+    """R4.4 (CR1.3-55): "the one a checksum file of the release lists for it". A list's line was cut
+    to its last part and compared with the release's name for the file as it came, so a file the
+    release named as a path (`dist/App.AppImage`) was on no line, listed by that path or by its own
+    name: installed Unverified, "SHA256SUMS doesn't list this file", and a changed file not stopped.
+    Every test's release named its file by a plain name. Here each way to name the file, on each
+    side."""
+    name, text, listed = _LISTED_AS[named]
+    root, base = server
+    (root / "SHA256SUMS").write_text(text, newline="\n")
+    a = Asset(name, base + "/App.AppImage")
+    files = [a, Asset("SHA256SUMS", base + "/SHA256SUMS")]
+    assert install.expected_sha256(a, files) == ((_SHA, "SHA256SUMS", "") if listed else ("", "", "SHA256SUMS doesn't list this file"))
+    (root / "App.AppImage").write_bytes(b"tampered")           # another file under that name: stopped where the list has it
+    if listed:
+        with pytest.raises(install.InstallError, match=re.escape("doesn't match its checksum (SHA256SUMS)")):
+            install.install(env, APP, a, "appimage", files)
+        assert _downloads() == [] and env.one("SELECT * FROM installs") is None
+
+
 def test_the_checksum_files_of_a_release_are_the_files_own_then_its_lists_and_never_another_digests():
     A = lambda *names: [Asset(n, "https://example.org/" + n) for n in names]      # noqa: E731
     rel = A("App.AppImage", "SHA256SUMS", "App.AppImage.sha512", "App.AppImage.SHA256", "checksums.txt", "App.AppImage.sha256sum",
