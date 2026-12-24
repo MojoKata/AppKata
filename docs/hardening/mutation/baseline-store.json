@@ -8,11 +8,11 @@
     "commit": "7a4b7cdf5313c2a451d23432a699a83fdf290d70",
     "mutmut": "3.8.1"
   },
-  "mutants": 3597,
-  "killed": 1744,
+  "mutants": 3297,
+  "killed": 1492,
   "timeout": 125,
-  "survived": 1410,
-  "no tests": 318,
+  "survived": 1369,
+  "no tests": 311,
   "other": 0,
   "not run": 0,
   "files": {
@@ -83,16 +83,6 @@
       "timeout": 0,
       "survived": 64,
       "no tests": 0,
-      "other": 0,
-      "not run": 0
-    },
-    "src/appkata_core/devtools.py": {
-      "content": "26bdbf73b28c0424d59c3543932bb16d6aa984ff",
-      "mutants": 300,
-      "killed": 252,
-      "timeout": 0,
-      "survived": 41,
-      "no tests": 7,
       "other": 0,
       "not run": 0
     },

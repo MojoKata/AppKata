@@ -106,12 +106,14 @@ if [ "$TESTS" = 1 ]; then
     # every failure's line, then the totals; the step is judged by pytest's own exit status. It kept
     # the last 25 lines pytest wrote and judged those, so a run with more failures than that showed
     # none of the first ones. And the run of 2026-12-23 showed no line at all and failed with
-    # 'expected " passed"': ssh had not connected. The VM starts with its clock 8 hours fast (this
+    # 'expected " passed"': ssh had not connected. The VM started with its clock 8 hours fast (this
     # machine's UTC, read as Pacific time), and that time Windows' time service set it right in the
     # middle of the run. From then on the VM's sshd refused every new connection from this machine
     # ("drop connection ... penalty: connections without attempting authentication": the penalty it
     # keeps against an address whose connections close without signing in, as a probe of the VM's
-    # port does every 30 seconds), this step's among them. `run` drops ssh's exit status and ssh is
+    # port does every 30 seconds), this step's among them. coworker#7 (in coworker 7a2695c) has the
+    # VM read its clock as UTC and its sshd keep no such penalty against this machine; the step
+    # still says what ssh said, for whatever else stops a connection. `run` drops ssh's exit status and ssh is
     # asked to be quiet, so the step had nothing to say. Here ssh isn't quiet, and its own exit
     # status and words are kept and said, apart from pytest's. And the step makes one connection:
     # pytest's output comes back through it, so a run in which the clock is set while the tests

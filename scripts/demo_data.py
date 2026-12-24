@@ -35,6 +35,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
+sys.path.append(os.path.join(HERE, "..", "tests"))          # devtools: the signing helpers, which no release carries
 
 
 def on_the_releases_python():
@@ -56,7 +57,8 @@ def on_the_releases_python():
 if __name__ == "__main__":
     on_the_releases_python()
 
-from appkata_core import APPKATA_REPO, devtools, sync  # noqa: E402
+import devtools  # noqa: E402
+from appkata_core import APPKATA_REPO, sync  # noqa: E402
 from appkata_core.db import DB, now  # noqa: E402
 from appkata_core.http import Http  # noqa: E402
 
@@ -256,9 +258,35 @@ def ssh_commit(repo, who, msg, date):
     return devtools.commit(repo, msg, author=name, email=email, ssh_seed=seed, date=date)
 
 
+# The demo's Trusts: a Trust's address is an https or ssh URL (R7.6.1), and these three are of a host that is
+# nobody's. Their repositories are folders of the demo's data (DIR/repos), so every git this script starts is told
+# to fetch that host's addresses from there, with git's own setting for a mirror (`url.<base>.insteadOf`), in this
+# process's environment alone: AppKata is given the addresses as it would be given any, and has no switch for it.
+# A Trust is named by its file's title, as the screens have it, which the made-up host's path wouldn't give.
+TRUSTS_AT = "https://reviews.example/"
+
+
+def trusts_from(d: str) -> None:
+    """From here on, this process's git fetches the demo's Trusts from DIR/repos (one setting, set again for another DIR)."""
+    count = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    n = next((i for i in range(count) if os.environ.get(f"GIT_CONFIG_VALUE_{i}") == TRUSTS_AT), count)
+    base = os.path.abspath(os.path.join(d, "repos")).replace(os.sep, "/") + "/"
+    os.environ.update({"GIT_CONFIG_COUNT": str(max(count, n + 1)), f"GIT_CONFIG_KEY_{n}": f"url.{base}.insteadOf",
+                       f"GIT_CONFIG_VALUE_{n}": TRUSTS_AT})
+
+
+def demo_trust(db: DB, http: Http, folder: str, title: str) -> tuple[int, "sync.Preview"]:
+    """The Trust whose repository is DIR/repos/<folder>, added at its address under its file's title."""
+    p = sync.preview_trust(http, TRUSTS_AT + folder)
+    assert not p.error, p.error
+    p.name = title
+    return sync.add_trust(db, p), p
+
+
 def build(d: str) -> None:
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d)
+    trusts_from(d)
     repos = os.path.join(d, "repos")
     db = DB(os.path.join(d, "appkata.db"))
     http = Http()
@@ -288,22 +316,18 @@ def build(d: str) -> None:
     write(mara, pub, ".appkata/keys/mara.asc")
     devtools.commit(mara, "Picks", author="Mara Lindqvist", email="mara@lindqvist.se", gpg_key=fpr, gnupghome=home,
                     date="2026-03-12T10:00:00Z")
-    p = sync.preview_trust(http, mara)
-    assert not p.error, p.error
-    sync.add_trust(db, p)
+    demo_trust(db, http, "foss-picks", "Mara's FOSS picks")
 
     # The desk collective: six SSH-signing members, one of them disabled, and a new signer (R10.8)
     desk = os.path.join(repos, "desk-reviews")
     subprocess.run(["git", "init", "-q", "-b", "main", desk], check=True)
     write(desk, "# Desk Collective reviews\n\nReviewed by the Desk Collective members.\n\n" + DESK.replace("| 5 | 4 |\n| OBS", "| 4 | 4 |\n| OBS"), "docs/AppKata.md")
     ssh_commit(desk, "jo", "First reviews", "2025-03-12T09:00:00Z")
-    p = sync.preview_trust(http, desk)
-    assert not p.error, p.error
-    tid = sync.add_trust(db, p)
+    tid, p = demo_trust(db, http, "desk-reviews", "Desk Collective reviews")
     for k in ("rp", "tk", "ab", "ln", "sv"):          # earlier-approved members
         name, email, seed = PEOPLE[k]
         from appkata_core import sshsig
-        blob = sshsig.ed25519_pub_blob(seed)
+        blob = devtools.ed25519_pub_blob(seed)
         db.x("""INSERT INTO authorities(trust_id, kind, fingerprint, key, name, email, first_commit, first_at, last_commit, last_at)
                 VALUES(?,?,?,?,?,?,?,?,?,?)""", (tid, "ssh", sshsig.fingerprint(blob), sshsig.key_line(blob), name, email,
                                                  p.commit, "2025-03-12T09:00:00Z", p.commit, "2025-03-12T09:00:00Z"))
@@ -321,11 +345,10 @@ def build(d: str) -> None:
     subprocess.run(["git", "init", "-q", "-b", "main", kenji], check=True)
     write(kenji, "# Kenji's app reviews\n\n" + KENJI)
     ssh_commit(kenji, "kj", "Reviews", "2025-06-01T08:00:00Z")
-    p = sync.preview_trust(http, kenji)
-    tid = sync.add_trust(db, p)
+    tid, p = demo_trust(db, http, "app-reviews", "Kenji's app reviews")
     name, email, seed = PEOPLE["ay"]
     from appkata_core import sshsig
-    blob = sshsig.ed25519_pub_blob(seed)
+    blob = devtools.ed25519_pub_blob(seed)
     db.x("INSERT INTO authorities(trust_id, kind, fingerprint, key, name, email, first_commit, first_at) VALUES(?,?,?,?,?,?,?,?)",
          (tid, "ssh", sshsig.fingerprint(blob), sshsig.key_line(blob), name, email, p.commit, "2025-06-01T08:00:00Z"))
 
@@ -360,6 +383,7 @@ def _http() -> Http:
 
 
 def do_sync(d: str) -> None:
+    trusts_from(d)
     db = DB(os.path.join(d, "appkata.db"))
     http = _http()
     sync.sync_all(db, http, workers=4)
@@ -761,7 +785,7 @@ def restore(d: str, src: str = SNAPSHOT) -> None:
 HELD, HELD_DAYS_LEFT = "Zettlr/Zettlr", 4
 
 
-# The data's paths are absolute (an install's files, a Trust's folder, the review file), so data
+# The data's paths are absolute (an install's files, the review file), so data
 # made in one checkout and toured from another named the old one, where nothing is: after the move
 # from ~/appkata to ~/kata/AppKata (2026-11-07), every kept version read as gone (A05, A11) and the
 # screens would have shown the old paths. reviewPath, <d>/REVIEW, says where the data was made.

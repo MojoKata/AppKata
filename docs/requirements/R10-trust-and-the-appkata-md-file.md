@@ -285,32 +285,175 @@ version (10.3.5), and are combined as above for that version:
 - Each review row in the App Detail panel (R5.7.6) says which version the review is of ("reviewed
   2.0.1"), and its earlier reviews are under a collapsed "Earlier reviews (2)".
 
-R10.7. **Signed changes.** Every commit that changed `AppKata.md` since the last verified
-commit must be signed by an enabled Authority of the Trust. Accepted signature types:
+R10.7. **Signed changes.** Every commit that changed `AppKata.md` or the Trust's keys folder
+(`.appkata/keys/`, R10.7.1) since the last verified commit must be signed by an enabled Authority
+of the Trust. Accepted signature types:
 
 - **GPG**, verified against the Authority's public key.
-- **SSH**, verified with an `allowed_signers` file that AppKata builds from the Authorities.
+- **SSH**, verified by AppKata itself against the Authorities' public keys. An SSH signature
+  carries the key it was made with: the commit is accepted when the signature verifies with that
+  key and the key is an enabled Authority's, by its fingerprint. No `allowed_signers` file is
+  built and OpenSSH isn't used, because `ssh-keygen -Y` needs OpenSSH 8.2+ and some supported
+  systems ship older ones.
 - **Nostr**, for ngit Trusts, where the repository state event is signed by a maintainer's
   npub.
 
 X.509 is not supported. Signatures are verified locally; the forge's "Verified" badge is not
-used. SSH signatures are checked by AppKata itself (Ed25519, RSA, ECDSA P-256), because
-`ssh-keygen -Y` needs OpenSSH 8.2+ and some supported systems ship older ones.
+used.
 
-R10.7.1. When a Trust is added (R7.6.2), the commit that last changed `AppKata.md` must be
-signed. Its signing keys become the first Authorities, trusted on first use after the user
-confirms them.
+The SSH key types that are checked are Ed25519, RSA and ECDSA P-256. An RSA key is one of 2048
+to 16384 bits, the largest OpenSSH takes, with a public exponent of at most 32 bits. A signature
+made with any other SSH key (ECDSA P-384 or P-521, a hardware-backed `sk-` key, DSA, an RSA key
+outside those sizes) can't be verified: the change counts as one whose signature doesn't verify
+(R10.8) and is not applied, and such a key can't become an Authority. An Ed25519 key that is
+one of the curve's eight points of small order is no key, though OpenSSH takes it: a signature
+anyone can write verifies with one. A signature that names such a key can't be read (R10.8),
+however the point is written, and names no signer.
+
+R10.7.1. When a Trust is added (R7.6.2), the commit that last changed `AppKata.md` or the keys
+folder, whichever changed later, must be signed. Its signing keys become the first Authorities,
+trusted on first use after the user confirms them. When branches that each changed the file or the
+folder were joined by a merge that left both as every one of them had them, several commits
+changed them last: each of them must be signed, and the signing keys of all of them are the ones
+shown.
+
+An OpenPGP Authority is a main key, known by that key's fingerprint. A commit signed with one of
+the key's signing subkeys is signed by that Authority, and it is the main key's fingerprint and
+user ID that are shown, when a Trust is added and for a new signer (R10.8).
+
+An SSH signature carries the key it was made with (R10.7). An OpenPGP signature only names its
+key, by a fingerprint, so AppKata looks for that key, in two places and in this order:
+
+1. **The Trust's own repository.** A Trust publishes its signers' public keys in the folder
+   `.appkata/keys/` at the root of its repository: armored OpenPGP public keys in files named
+   `*.asc` or `*.pub`, one key or several to a file, in the folder or a folder below it. The command
+   that writes such a file is
+   `gpg --armor --export-options export-minimal --export <fingerprint> > .appkata/keys/<name>.asc`.
+   `export-minimal` leaves out the signatures other people put on the key: AppKata doesn't read
+   them, and with them a key's file can be larger than one that is read. A revocation is published
+   in the same folder and the same kind of file (R10.7.4). Files of any other name, and keys that
+   aren't armored, are not read.
+
+   The folder is signed like `AppKata.md`: a commit that changes anything in it must be signed by
+   an enabled Authority (R10.7), and one that isn't stops the Trust as an unsigned change to the
+   file does (R10.8). So the folder is read only as a verified commit has it: as the last verified
+   commit has it, at a sync, and as the commit the Trust would start at has it, when a Trust is
+   added or imported (R11.2). It is never read as the tip of the branch has it, and never as the
+   commit whose signer is looked for has it. A key that a commit publishes is found for the commits
+   after it, once that commit is verified: a new signer's key is published by an Authority, in a
+   commit before the signer's first, and a signer whose own commit adds their key is looked for at
+   the key server.
+
+   At most 64 of these files, none of more than 256 KiB, and 1 MiB of them in all, are what the
+   folder may hold. Over one of those limits nothing in it is read, since no part of it can stand
+   for the whole, and no commit can be checked with the keys of a folder that wasn't read. So a
+   Trust can't be added or imported at a commit that has such a folder, whatever kind of key signed
+   it, and at a sync the Trust stops at that commit, as it does at a change whose signature doesn't
+   verify (R10.8), though an Authority signed it: its row shows the limit and the commit, the
+   changes verified before it are applied, and that commit and the ones after it are not. A commit
+   keeps its folder whatever later commits do, so that stop doesn't end when a later commit clears
+   the folder: it ends when the commit is made again within the limits, which the last verified
+   commit under it allows (R10.7.2).
+2. **keys.openpgp.org**, when the repository doesn't hold the key. AppKata asks it over HTTPS for
+   the key with the fingerprint the signature names
+   (`https://keys.openpgp.org/vks/v1/by-fingerprint/<fingerprint>`). That fingerprint is all the
+   request says: not the Trust, its URL or the commit. As with any request, the key server also
+   learns the address it came from and when. It is asked when a Trust is added, and at each Sync
+   for as long as a change of a Trust is signed by a key that hasn't been found (R10.8); R10.7.4
+   has the one other time it is asked. What the signer's own commit has in its keys folder, a
+   folder over its limits too, is not read and decides nothing here: the key server is asked, and
+   the key found there makes its owner a new signer to confirm (R10.8).
+
+Finding a key proves nothing by itself, wherever it was found: the commit's signature must verify
+with it, and the user must confirm the key, when the Trust is added or as a new signer (R10.8). Of
+a file of several keys only the signer's key is kept. When the key is found in neither place the
+Trust is not added, and the dialog says which key was looked for and where.
 
 R10.7.2. **Rewritten history.** If the last verified commit is no longer an ancestor of the
 branch, for example after a force-push, the change is treated as unsigned.
+
+R10.7.3. **Merges.** A commit changed `AppKata.md` when its file differs from the file of any
+of its parents, and it changed the keys folder when what it has there differs from what any of
+its parents has: what this section says of the file holds for the folder too, and for the two
+together. So the commits of a merged branch are checked like those on the main line, and so is a
+merge commit that chose between its parents or wrote its own.
+
+A merge that brings nothing new needs no signature. That is a merge whose file is the file of one
+of its parents, where every other parent either has that same file or brought no change of its
+own: none of the commits it adds to that parent's history changed the file. The line of the
+parent whose file it is has been checked commit by commit, and the merge added nothing to it. A
+forge's merge button makes such a merge when it joins work that didn't touch the file, also from a
+branch begun before the file's last change, and when it brings a branch's signed change into a
+main line that didn't change the file meanwhile.
+
+Every other merge is a change, and is treated as unsigned unless an Authority signed it, a forge's
+merge button's too: one that joins changes made on two sides, one that keeps one side's file over
+a change another side made (the old file put back over a newer one), and one that writes a file
+no parent has. A merge that an Authority signed doesn't vouch for an unsigned commit it brings in.
+The version applied is always built on the one applied before it: a signed commit on a branch that
+no signed merge has joined to that one doesn't replace it.
+
+R10.7.4. **An OpenPGP key that changes.** An OpenPGP key changes after an Authority was added:
+its owner gives it a later expiry date, adds a signing subkey to it, or revokes it. So the copy of
+the key AppKata keeps for an Authority is brought up to date. At every sync AppKata reads the keys
+the Trust publishes in the `.appkata/keys/` folder of its repository, as the last verified commit
+has it and then as each commit it verifies has it, in the order of the history (R10.7.1), and
+adds to its own copy what a published copy of the same key holds that its own doesn't. What a
+key's owner publishes so counts from the commit that publishes it: the changes after that commit
+are checked with it, and a change before it in the history was checked without it, so a
+revocation doesn't take back a change its key signed under the commit that publishes it. The
+commit that publishes a copy is checked like any other, with the copy AppKata has by then: the
+owner of a revoked key publishes the revocation in a commit signed with that key, which AppKata's
+copy doesn't yet know as revoked, or another Authority publishes it; and a key that is already
+past its date in AppKata's copy can't sign the commit that brings its later date, which is
+published while the key is in its dates, or by another Authority, or found at the key server
+(below). A copy is of
+the same key when its main key has the Authority's fingerprint; no other key is taken for it,
+whatever name it carries. Only what the key's owner signed with that key is added, and nothing is
+ever taken away: an older copy doesn't undo a revocation or bring an earlier expiry date back. That
+holds for each of the key's subkeys too: a signing subkey its owner retired, by revoking it or by
+giving it an end date that has passed, stays retired, and stays in AppKata's copy as such, whatever
+older copy is published afterwards. When
+a change is signed by an enabled Authority's key that has expired, and the repository had no newer
+copy, AppKata asks keys.openpgp.org for the key by its fingerprint and takes that copy in the same
+way; the key server is not asked about an Authority's key at any other time. A change signed by a
+key or a subkey that has expired or was revoked, as the copy then stands, counts as one whose
+signature doesn't verify (R10.8).
+
+A revocation is published as the revoked key's export, or by itself: the revocation certificate
+gpg makes with a key (`gpg --gen-revoke`, or the one gpg keeps for a key in `openpgp-revocs.d`), in
+a file of the keys folder named like a key's. Such a block holds no key, so it is offered to
+AppKata's copy of each OpenPGP Authority's key in turn, each in a keyring of its own, and gpg takes
+it only for the key whose owner made it. A block that holds a key is read as that key and never
+meets the copy of another.
+
+A key may name a **designated revoker**, another key that is allowed to revoke it. That revoker's
+revocation (`gpg --desig-revoke`, published as gpg writes it or inside the revoked key's export)
+counts when the revoker's key is known: published in the keys folder, or the key of another
+Authority of the Trust. AppKata checks it in a keyring of its own that holds just the key and its
+revoker's, and from then on keeps the revoker's key with its copy of the Authority's key, so the
+key stays revoked whatever the folder holds later and whoever is an Authority later. While the
+revoker's key is in neither place the revocation can't be checked, and doesn't count.
 
 R10.8. **Unsigned changes and unknown signers.**
 
 - A change that is unsigned, or signed by a disabled or removed Authority, is **not applied**.
   AppKata keeps using the last verified version, and the Trust row shows a warning.
-- A change signed by a key that isn't an Authority is also not applied. The key appears in
-  the Trust Detail panel as a pending new signer (R7.6.6). Choosing **Trust signer** adds it as
-  an Authority and applies the change.
+- A change whose signature doesn't verify is not applied either, with the same warning: one that
+  doesn't match the commit, one whose own end date has passed (an OpenPGP signature may carry
+  one, apart from its key's), and one that can't be read at all (cut short, or not what its format
+  asks). Such a signature names no new signer.
+- A Trust that can't be synced, for one of these reasons or any other, says so on its row and
+  doesn't hold back the Sync of the other Trusts or of the apps.
+- A change signed by a key that isn't an Authority, with a signature that verifies, is also not
+  applied. The key appears in the Trust Detail panel as a pending new signer (R7.6.6). Choosing
+  **Trust signer** adds it as an Authority and applies the change.
+- A change signed with an OpenPGP key that AppKata can't find (R10.7.1) is not applied either,
+  and the Trust row's warning names the key and the commit. Nothing has verified the signature,
+  so nobody is shown as a new signer, whatever author the commit names. The key is looked for
+  again at each Sync. Once it is found, its owner is a pending new signer as above; when it turns
+  out to be an Authority's own key, in a newer copy than AppKata had (R10.7.4), that copy is kept
+  and the change is applied.
 - Disabling an Authority doesn't affect commits verified before it was disabled.
 
 R10.9. **Authority identities.**

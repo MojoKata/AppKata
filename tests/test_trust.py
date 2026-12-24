@@ -2,14 +2,18 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
+import tempfile
 
 import pytest
 
-from appkata_core import devtools, sync
+import devtools
+import reqdocs
+from appkata_core import gitsig, sshsig, sync
 from appkata_core.db import DB
-from appkata_core.http import Http
+from appkata_core.http import Http, SourceError
 
 A, B = b"\x11" * 32, b"\x22" * 32
 TABLE = "| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n"
@@ -23,10 +27,37 @@ def write(repo, text, path="AppKata.md"):
     subprocess.run(["git", "-C", repo, "add", "-A"], check=True)
 
 
+class Repo(str):
+    """A test's repository: the folder its commits are made in. `url` is the address it is served at, which is
+    what a Trust is added with: a Trust's address is an https or ssh URL, never a folder (R7.6.1)."""
+    url = ""
+
+
+@pytest.fixture(scope="session")
+def served(tmp_path_factory):
+    """The tests' repositories, served to git over HTTPS on this computer (devtools.GitServer)."""
+    server = devtools.git_server(str(tmp_path_factory.getbasetemp()), str(tmp_path_factory.mktemp("served")))
+    yield server
+    server.close()
+
+
 @pytest.fixture
-def env(tmp_path, monkeypatch):
+def serve(served, monkeypatch):
+    """serve(folder): the folder as a Repo with its address, for a git that trusts the tests' server."""
+    for name, value in served.env.items():
+        monkeypatch.setenv(name, value)
+
+    def as_repo(folder):
+        repo = Repo(folder)
+        repo.url = served.url(folder)
+        return repo
+    return as_repo
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch, serve):
     monkeypatch.setenv("APPKATA_DATA", str(tmp_path / "data"))
-    repo = str(tmp_path / "reviews")
+    repo = serve(str(tmp_path / "reviews"))
     subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)
     db = DB(str(tmp_path / "data" / "appkata.db"))
     return repo, db, str(tmp_path / "data")
@@ -40,7 +71,7 @@ def test_ssh_trust_lifecycle(env):
     repo, db, root = env
     write(repo, TABLE + "| LocalSend | https://github.com/localsend/localsend | foss | 5 | 4 |\n")
     devtools.commit(repo, "first", author="Jo", email="jo@desk.coop", ssh_seed=A)
-    p = sync.preview_trust(Http(), repo)
+    p = sync.preview_trust(Http(), repo.url)
     assert not p.error and p.apps == 1 and len(p.signers) == 1
     assert p.signers[0]["kind"] == "ssh" and p.signers[0]["email"] == "jo@desk.coop"
     tid = sync.add_trust(db, p, root)
@@ -65,7 +96,7 @@ def test_new_signer_needs_approval(env):
     repo, db, root = env
     write(repo, TABLE + "| Krita | https://invent.kde.org/graphics/krita | foss | 5 | 5 |\n")
     devtools.commit(repo, "first", email="jo@desk.coop", ssh_seed=A)
-    tid = sync.add_trust(db, sync.preview_trust(Http(), repo), root)
+    tid = sync.add_trust(db, sync.preview_trust(Http(), repo.url), root)
     write(repo, TABLE + "| Krita | https://invent.kde.org/graphics/krita | foss | 4 | 5 |\n")
     devtools.commit(repo, "by nadia", author="Nadia", email="nadia@desk.coop", ssh_seed=B)
     sync.sync_trust(db, Http(), tid, root)
@@ -83,7 +114,7 @@ def test_disabled_authority_and_rewritten_history(env):
     repo, db, root = env
     write(repo, TABLE + "| Zettlr | https://github.com/Zettlr/Zettlr | foss | 4 | 4 |\n")
     devtools.commit(repo, "first", ssh_seed=A)
-    tid = sync.add_trust(db, sync.preview_trust(Http(), repo), root)
+    tid = sync.add_trust(db, sync.preview_trust(Http(), repo.url), root)
     db.x("UPDATE authorities SET enabled=0 WHERE trust_id=?", (tid,))
     write(repo, TABLE + "| Zettlr | https://github.com/Zettlr/Zettlr | foss | 3 | 4 |\n")
     devtools.commit(repo, "second", ssh_seed=A)
@@ -103,19 +134,1003 @@ def test_unsigned_trust_is_refused(env):
     repo, db, root = env
     write(repo, TABLE + "| X | https://github.com/a/b | | 3 | 3 |\n", "docs/AppKata.md")
     devtools.commit(repo, "unsigned")
-    p = sync.preview_trust(Http(), repo)
+    p = sync.preview_trust(Http(), repo.url)
     assert "isn't signed" in p.error and p.path == "docs/AppKata.md"
 
 
-@pytest.mark.skipif(not shutil.which("gpg"), reason="gpg not installed")
-def test_gpg_trust_with_published_key(env, tmp_path):
+# ---------------------------------------------------------------- changes that arrive through a merge (CR1 #227)
+def row(app, trust):
+    return f"| {app} | https://github.com/example/{app.lower()} | foss | {trust} | 4 |\n"
+
+
+def git_(repo, *args, check=True):
+    p = subprocess.run(["git", "-C", repo, "-c", "commit.gpgsign=false", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
+                       capture_output=True, text=True)
+    assert p.returncode == 0 or not check, (args, p.stderr)
+    return p
+
+
+def merge(repo, branch, text=None, **who):
+    """A merge commit of `branch` into the branch checked out (never a fast-forward), committed and
+    signed as `devtools.commit` does it. `text` is the merged AppKata.md, where the two sides differ
+    in a way git can't join or the merge writes its own."""
+    git_(repo, "merge", "--no-ff", "--no-commit", branch, check=text is None)
+    if text is not None:
+        write(repo, text)
+    return devtools.commit(repo, f"Merge branch '{branch}'", **who)
+
+
+def side(repo, branch, start, text, message, **who):
+    """One commit that changes AppKata.md on a new branch from `start`; back on main afterwards."""
+    git_(repo, "checkout", "-q", "-b", branch, start)
+    write(repo, text)
+    c = devtools.commit(repo, message, **who)
+    git_(repo, "checkout", "-q", "main")
+    return c
+
+
+def trust_of(env, text, **who):
+    """A Trust added at one signed commit: (its id, that commit)."""
     repo, db, root = env
+    write(repo, text)
+    first = devtools.commit(repo, "first", **who)
+    return sync.add_trust(db, sync.preview_trust(Http(), repo.url), root), first
+
+
+def synced(env, tid):
+    repo, db, root = env
+    sync.sync_trust(db, Http(), tid, root)
+    return db.one("SELECT * FROM trusts WHERE id=?", (tid,))
+
+
+@pytest.mark.parametrize("merge_signed", [False, True], ids=["an unsigned merge", "a merge the Authority signed"])
+def test_an_unsigned_change_that_arrives_through_a_merge_is_refused_and_stays_refused(env, merge_signed):
+    # R10.7: every commit that changed the file is signed by an enabled Authority, the ones on a merged
+    # branch too. CR1 #227: the walk left them out, so this change was applied with the Authority's
+    # next signed commit. A signed merge doesn't vouch for the unsigned commit below it.
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("LocalSend", 5), ssh_seed=A)
+    side(repo, "sneaky", first, TABLE + row("LocalSend", 5) + row("Evil", 5), "a row of my own", author="Eve", email="eve@x.org")
+    write(repo, "notes\n", "README.md")                       # the main line moves on, so the merge is a real one
+    devtools.commit(repo, "notes", ssh_seed=A)
+    merge(repo, "sneaky", **({"ssh_seed": A} if merge_signed else {"author": "Eve", "email": "eve@x.org"}))
+    t = synced(env, tid)
+    assert t["problem"] == "unsigned" and "Eve" in t["problem_detail"], dict(t)
+    assert t["verified_commit"] == first and set(rows(db, tid)) == {"LocalSend"}
+
+    # the Authority's next signed change, made on top of the merge, holds the unsigned row
+    write(repo, TABLE + row("LocalSend", 4) + row("Evil", 5))
+    devtools.commit(repo, "LocalSend 4", ssh_seed=A)
+    t = synced(env, tid)
+    assert t["problem"] == "unsigned" and t["verified_commit"] == first
+    assert set(rows(db, tid)) == {"LocalSend"} and rows(db, tid)["LocalSend"]["trust"] == 5
+
+
+def test_a_signed_change_that_arrives_through_a_signed_merge_is_applied(env):
+    # the harmless side of CR1 #227: a veto signed on a branch and merged was never applied, with no warning
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    veto = side(repo, "veto", first, TABLE + row("Xz", 0), "Trust 0 for xz", ssh_seed=A)
+    write(repo, "notes\n", "README.md")
+    devtools.commit(repo, "notes", ssh_seed=A)
+    merge(repo, "veto", ssh_seed=A)
+    t = synced(env, tid)         # (the merge brings nothing new, so the last change is the branch's commit: R10.7.3)
+    assert t["problem"] == "" and t["verified_commit"] == veto and rows(db, tid)["Xz"]["trust"] == 0
+
+
+def test_an_unsigned_merge_that_joins_two_signed_changes_is_refused_with_the_warning(env):
+    # a forge's merge button over two changes of the file: the merge is the commit that made the joined file, and
+    # nobody signed it
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    side(repo, "krita", first, TABLE + row("Xz", 5) + row("Krita", 5), "Krita", ssh_seed=A)
+    write(repo, TABLE + row("Xz", 0))
+    veto = devtools.commit(repo, "Trust 0 for xz", ssh_seed=A)
+    m = merge(repo, "krita", text=TABLE + row("Xz", 0) + row("Krita", 5), author="Forge", email="noreply@forge.example")
+    t = synced(env, tid)
+    assert t["problem"] == "unsigned" and m[:7] in t["problem_detail"], dict(t)
+    assert t["verified_commit"] == veto and rows(db, tid)["Xz"]["trust"] == 0     # the signed commit itself is applied
+
+
+# ---------------------------------------------------------------- a merge that brings nothing new (the owner's decision 1 on #839)
+# #227's remedy took every merge whose file differs from a parent's for a change, the merge button's commit for
+# work that never touched the file too: with the work's branch older than the file's last change, the Trust stopped
+# as "unsigned" at a commit nobody could have signed. A merge is a change when it chose between its parents or
+# wrote its own; one that has what one parent has, where no other parent brought a change, is none (R10.7.3).
+# How it slipped past: the remedy's tests merged only branches that changed the file. The class is "a commit
+# taken for a change by how it differs, not by what it brought", so each shape of merge is here: both orders of
+# its parents, three parents, and each way a merge still makes a choice.
+def unrelated(repo, branch, start, **who):
+    """A branch from `start` with one commit that isn't about AppKata.md; back on main afterwards."""
+    git_(repo, "checkout", "-q", "-b", branch, start)
+    write(repo, f"{branch}\n", f"{branch}.txt")
+    c = devtools.commit(repo, f"work on {branch}", **who)
+    git_(repo, "checkout", "-q", "main")
+    return c
+
+
+def joined(repo, branches, parents, text=None, **who):
+    """The branches merged into main in one merge commit, or main merged into the one branch and main moved there:
+    the same merge with its parents the other way round."""
+    if parents == "the other one first":
+        (branch,) = branches
+        git_(repo, "checkout", "-q", branch)
+        m = merge(repo, "main", text, **who)
+        git_(repo, "checkout", "-q", "main")
+        git_(repo, "reset", "-q", "--hard", m)
+        return m
+    git_(repo, "merge", "--no-ff", "--no-commit", *branches, check=text is None)
+    if text is not None:
+        write(repo, text)
+    return devtools.commit(repo, "Merge " + ", ".join(branches), **who)
+
+
+FORGE = {"author": "Forge", "email": "noreply@forge.example"}
+
+
+@pytest.mark.parametrize("parents", ["its own first", "the other one first"])
+def test_the_merge_button_for_unrelated_work_from_an_older_base_needs_no_signature(env, parents):
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    work = unrelated(repo, "feature", first, author="Eve", email="eve@x.org")   # begun before the file's next change
+    write(repo, TABLE + row("Xz", 0))
+    veto = devtools.commit(repo, "Trust 0 for xz", ssh_seed=A)
+    m = joined(repo, ["feature"], parents, **FORGE)
+    assert gitsig.show(repo, m, "AppKata.md") != gitsig.show(repo, work, "AppKata.md")           # what made it "a change"
+    assert gitsig.commits_touching(repo, m, "AppKata.md", first) == [veto]
+    t = synced(env, tid)
+    assert (t["problem"], t["problem_detail"], t["verified_commit"]) == ("", "", veto) and rows(db, tid)["Xz"]["trust"] == 0
+    write(repo, TABLE + row("Xz", 1))                   # and the Trust goes on above the merge
+    nxt = devtools.commit(repo, "next", ssh_seed=A)
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("", nxt) and rows(db, tid)["Xz"]["trust"] == 1
+    p = sync.preview_trust(Http(), repo.url)                # a Trust is added over such a merge at the signed change under it
+    assert not p.error and p.commit == nxt, p.error
+    git_(repo, "reset", "-q", "--hard", m)
+    p = sync.preview_trust(Http(), repo.url)
+    assert not p.error and (p.commit, p.start or p.commit) == (veto, veto), p.error
+    r = " ".join(reqdocs.item("R10.7.3").split())
+    assert "A merge that brings nothing new needs no signature" in r and "Every other merge is a change" in r
+
+
+@pytest.mark.parametrize("parents", ["its own first", "the other one first"])
+def test_a_merge_that_brings_a_signed_branchs_change_in_needs_no_signature_and_an_unsigned_one_is_still_refused(env, parents):
+    # the branch's commit is the change, walked and checked like any other; the merge above it added nothing
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    veto = side(repo, "veto", first, TABLE + row("Xz", 0), "Trust 0 for xz", ssh_seed=A)
+    write(repo, "notes\n", "README.md")
+    devtools.commit(repo, "notes")
+    m = joined(repo, ["veto"], parents, **FORGE)
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("", veto) and rows(db, tid)["Xz"]["trust"] == 0
+    sneaky = side(repo, "sneaky", m, TABLE + row("Xz", 0) + row("Evil", 5), "a row of my own", author="Eve", email="eve@x.org")
+    write(repo, "more notes\n", "README.md")
+    devtools.commit(repo, "more notes")
+    joined(repo, ["sneaky"], parents, **FORGE)
+    t = synced(env, tid)
+    assert t["problem"] == "unsigned" and sneaky[:7] in t["problem_detail"] and t["verified_commit"] == veto
+    assert set(rows(db, tid)) == {"Xz"}
+
+
+@pytest.mark.parametrize("parents", ["its own first", "the other one first"])
+@pytest.mark.parametrize("keeps", ["its own side's file", "the file from before both", "a file of its own"])
+def test_a_merge_that_chooses_or_writes_the_file_needs_a_signature(env, parents, keeps):
+    # the branch brought a signed change, and so did main: whatever the merge has is a choice somebody made
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    krita = side(repo, "krita", first, TABLE + row("Xz", 5) + row("Krita", 5), "Krita", ssh_seed=A)
+    write(repo, TABLE + row("Xz", 0))
+    veto = devtools.commit(repo, "Trust 0 for xz", ssh_seed=A)
+    text = {"its own side's file": TABLE + row("Xz", 5) + row("Krita", 5) if parents == "the other one first" else TABLE + row("Xz", 0),
+            "the file from before both": TABLE + row("Xz", 5), "a file of its own": TABLE + row("Xz", 0) + row("Krita", 5)}[keeps]
+    m = joined(repo, ["krita"], parents, text, **FORGE)
+    assert m in gitsig.commits_touching(repo, m, "AppKata.md", first)
+    t = synced(env, tid)
+    assert t["problem"] == "unsigned" and m[:7] in t["problem_detail"], dict(t)
+    assert rows(db, tid)["Xz"]["trust"] in (0, 5) and "Evil" not in rows(db, tid)
+    assert "isn't signed" in sync.preview_trust(Http(), repo.url).error
+    git_(repo, "reset", "-q", "--hard", veto)           # the same merge, signed by the Authority
+    git_(repo, "branch", "-f", "krita", krita)
+    m = joined(repo, ["krita"], "its own first", text, ssh_seed=A)
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("", m) and gitsig.show(repo, m, "AppKata.md") == text
+
+
+def test_a_merge_of_three_needs_a_signature_only_when_it_chooses(env):
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    unrelated(repo, "one", first)
+    unrelated(repo, "two", first)
+    write(repo, TABLE + row("Xz", 4))
+    four = devtools.commit(repo, "Trust 4", ssh_seed=A)
+    m = joined(repo, ["one", "two"], "", **FORGE)       # two branches of unrelated work, from before the change
+    assert len(git_(repo, "rev-list", "--parents", "-1", m).stdout.split()) == 4
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("", four) and rows(db, tid)["Xz"]["trust"] == 4
+    # one of three brings a signed change and the two others nothing: the merge has that branch's file
+    three = side(repo, "three", m, TABLE + row("Xz", 3), "Trust 3", ssh_seed=A)
+    unrelated(repo, "four", first)
+    write(repo, "notes\n", "README.md")
+    devtools.commit(repo, "notes")
+    m = joined(repo, ["three", "four"], "", **FORGE)
+    assert gitsig.show(repo, m, "AppKata.md") == TABLE + row("Xz", 3)
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("", three) and rows(db, tid)["Xz"]["trust"] == 3
+    # one of three brings a signed change, and the merge keeps main's file over it: a choice
+    side(repo, "five", m, TABLE + row("Xz", 0), "Trust 0", ssh_seed=A)
+    unrelated(repo, "six", first)
+    m = joined(repo, ["five", "six"], "", TABLE + row("Xz", 3), **FORGE)
+    t = synced(env, tid)
+    assert t["problem"] == "unsigned" and m[:7] in t["problem_detail"] and rows(db, tid)["Xz"]["trust"] in (0, 3)
+    assert rows(db, tid)["Xz"]["trust"] == 0 or t["verified_commit"] == three
+
+
+def test_an_unsigned_merge_that_takes_the_file_back_is_refused(env):
+    # the merge's file is its second parent's, the old one: git's own history of a path leaves such a
+    # merge out and follows that parent, so the veto would be gone with nothing to check
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    git_(repo, "branch", "old", first)
+    write(repo, TABLE + row("Xz", 0))
+    veto = devtools.commit(repo, "Trust 0 for xz", ssh_seed=A)
+    assert synced(env, tid)["verified_commit"] == veto
+    git_(repo, "checkout", "-q", "old")
+    write(repo, "notes\n", "README.md")
+    devtools.commit(repo, "notes", author="Eve", email="eve@x.org")
+    git_(repo, "checkout", "-q", "main")
+    merge(repo, "old", text=TABLE + row("Xz", 5), author="Eve", email="eve@x.org")
+    t = synced(env, tid)
+    assert t["problem"] == "unsigned" and t["verified_commit"] == veto and rows(db, tid)["Xz"]["trust"] == 0
+    write(repo, TABLE + row("Xz", 5) + row("Krita", 5))
+    devtools.commit(repo, "Krita", ssh_seed=A)
+    t = synced(env, tid)
+    assert t["problem"] == "unsigned" and t["verified_commit"] == veto and rows(db, tid)["Xz"]["trust"] == 0
+
+
+def test_a_signed_branch_not_built_on_the_applied_change_does_not_replace_it(env):
+    # both commits are the Authority's, but the branch's was made before the veto: until a signed merge
+    # joins them, the applied file stays the one with the veto
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    write(repo, TABLE + row("Xz", 0))
+    veto = devtools.commit(repo, "Trust 0 for xz", ssh_seed=A)
+    assert synced(env, tid)["verified_commit"] == veto
+    side(repo, "krita", first, TABLE + row("Xz", 5) + row("Krita", 5), "Krita", ssh_seed=A)
+    merge(repo, "krita", text=TABLE + row("Xz", 5) + row("Krita", 5), author="Eve", email="eve@x.org")
+    t = synced(env, tid)
+    assert t["problem"] == "unsigned" and t["verified_commit"] == veto
+    assert set(rows(db, tid)) == {"Xz"} and rows(db, tid)["Xz"]["trust"] == 0
+
+
+def test_adding_a_trust_takes_the_merge_as_the_commit_that_last_changed_the_file(env):
+    # R10.7.1, and the same commits as a sync walks: a merge that wrote the file is the last one that changed it,
+    # so it is the one that must be signed, and the one a sync starts from
+    repo, db, root = env
+    write(repo, TABLE + row("Xz", 5))
+    first = devtools.commit(repo, "first", ssh_seed=A)
+    side(repo, "veto", first, TABLE + row("Xz", 0), "Trust 0 for xz", ssh_seed=A)
+    write(repo, TABLE + row("Xz", 5) + row("Krita", 5))
+    devtools.commit(repo, "Krita", ssh_seed=A)
+    git_(repo, "branch", "before")
+    both = TABLE + row("Xz", 0) + row("Krita", 5)
+    m = merge(repo, "veto", text=both, author="Forge", email="noreply@forge.example")
+    p = sync.preview_trust(Http(), repo.url)
+    assert "isn't signed" in p.error and m[:7] in p.error, p.error
+
+    git_(repo, "reset", "-q", "--hard", "before")
+    m = merge(repo, "veto", text=both, ssh_seed=A)
+    p = sync.preview_trust(Http(), repo.url)
+    assert not p.error and p.commit == m, (p.error, p.commit)
+    tid = sync.add_trust(db, p, root)
+    t = synced(env, tid)
+    assert t["problem"] == "" and t["verified_commit"] == m and rows(db, tid)["Xz"]["trust"] == 0
+
+
+# ---------------------------------------------------------------- two commits that each changed the file last (#839's review, P1-3)
+# Two branches each bring AppKata.md to the same text and a merge that changes nothing joins them: both commits
+# changed the file last. Adding a Trust checked the one git happened to list last, which the order of the merge's
+# parents sets. How it slipped past: #227's tests of Add trust had one last change, a merge that wrote the file.
+# The class is "an answer taken from one of several equals", so each test below runs with both orders.
+def twice(repo, second, parents, before=None):
+    """`first` signed by A, then two commits on two branches that each bring the file to Trust 1, the first
+    signed by A and the second as `second` says, joined by an unsigned merge that changes nothing, its parents
+    in the order `parents` names. `before` is an older commit on the second one's branch. (first, c, d, the merge)."""
+    write(repo, TABLE + row("Xz", 5))
+    first = devtools.commit(repo, "first", ssh_seed=A)
+    git_(repo, "checkout", "-q", "-b", "other")
+    if before:
+        write(repo, TABLE + row("Xz", 3))
+        devtools.commit(repo, "an older change", **before)
+    write(repo, TABLE + row("Xz", 1))
+    d = devtools.commit(repo, "Trust 1, again", **second)
+    git_(repo, "checkout", "-q", "main")
+    write(repo, TABLE + row("Xz", 1))
+    c = devtools.commit(repo, "Trust 1", ssh_seed=A)
+    if parents == "the other one first":
+        git_(repo, "checkout", "-q", "other")
+        merge(repo, "main")
+        git_(repo, "checkout", "-q", "main")
+        git_(repo, "reset", "-q", "--hard", "other")
+    else:
+        merge(repo, "other")
+    return first, c, d, tip(repo)
+
+
+ORDERS = pytest.mark.parametrize("parents", ["its own first", "the other one first"])
+
+
+@ORDERS
+def test_adding_a_trust_checks_every_commit_that_last_changed_the_file(env, parents):
+    repo, db, root = env
+    first, c, d, m = twice(repo, {}, parents)                         # the second one isn't signed
+    assert set(gitsig.last_commits_touching(repo, m, "AppKata.md")) == {c, d}
+    p = sync.preview_trust(Http(), repo.url)
+    assert p.error == f"One of the 2 commits that last changed AppKata.md ({d[:7]}) isn't signed. A Trust needs signed changes.", p.error
+    assert not p.signers
+    r = " ".join(reqdocs.item("R10.7.1").split())
+    assert "each of them must be signed" in r
+
+
+@ORDERS
+@pytest.mark.parametrize("before", [None, {}], ids=["", "over an older unsigned change"])
+def test_a_trust_added_at_two_last_changes_has_both_signers_and_its_first_sync_has_nothing_to_say(env, parents, before):
+    repo, db, root = env
+    first, c, d, m = twice(repo, {"ssh_seed": B}, parents, before)
+    p = sync.preview_trust(Http(), repo.url)
+    assert not p.error, p.error
+    assert {s["fingerprint"]: s["commit"] for s in p.signers} == {SshKeys().fingerprint(0): c, SshKeys().fingerprint(1): d}
+    assert p.commit in (c, d)                       # a signed commit is the one shown
+    tid = sync.add_trust(db, p, root)
+    t = synced(env, tid)
+    assert (t["problem"], t["problem_detail"], t["verified_commit"]) == ("", "", m) and rows(db, tid)["Xz"]["trust"] == 1
+    write(repo, TABLE + row("Xz", 2))               # and the Trust goes on from there
+    nxt = devtools.commit(repo, "next", ssh_seed=B)
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("", nxt) and rows(db, tid)["Xz"]["trust"] == 2
+
+
+@ORDERS
+def test_an_import_checks_every_commit_that_last_changed_the_file(env, parents):
+    from appkata_core import transfer
+    repo, db, root = env
+    first, c, d, m = twice(repo, {"ssh_seed": B}, parents)
+    keys = SshKeys()
+    both = [{"kind": "ssh", "fingerprint": keys.fingerprint(who), "key": keys.key(who)} for who in (0, 1)]
+    out = transfer.apply(db, Http(), {"sources": [], "trusts": [{"url": repo.url, "name": "Reviews", "authorities": both[:1]}]}, root)
+    assert out["trusts"] == 0 and out["problems"] == [f"Reviews: the latest change ({d[:7]}) isn't signed by one of its authorities"]
+    out = transfer.apply(db, Http(), {"sources": [], "trusts": [{"url": repo.url, "name": "Reviews", "authorities": both}]}, root)
+    assert out["trusts"] == 1 and not out["problems"], out
+    tid = db.one("SELECT id FROM trusts")["id"]
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("", m) and rows(db, tid)["Xz"]["trust"] == 1
+
+
+# With several last changes the Trust started at the branch's tip, whatever commit that was: one about anything, by
+# anybody, which its author may amend and push again as nobody may a commit of the file's history. It was then no
+# ancestor of the branch, and every sync said the history was rewritten (#839's review, B2-2). How it slipped
+# past: P1-3's tests added the Trust with the merge at the tip. The class is "a place in the history kept that the
+# file's history doesn't hold in place", so the tests put a commit on top and rewrite it, for each way a Trust starts.
+def amended(repo):
+    """The tip made again with another message (what `git commit --amend` and a forced push do); the new tip."""
+    git_(repo, "commit", "-q", "--amend", "--allow-empty", "-m", "docs: notes, reworded")
+    return tip(repo)
+
+
+@ORDERS
+@pytest.mark.parametrize("how", ["added", "imported"])
+def test_a_trust_started_at_several_last_changes_goes_on_when_a_commit_above_them_is_rewritten(env, parents, how):
+    from appkata_core import transfer
+    repo, db, root = env
+    first, c, d, m = twice(repo, {"ssh_seed": B}, parents)
+    write(repo, "notes\n", "NOTES.md")
+    top = devtools.commit(repo, "docs: notes")                        # unsigned, and not about AppKata.md
+    assert gitsig.trust_start(repo, top, "AppKata.md") == (m, gitsig.last_commits_touching(repo, top, "AppKata.md"))
+    if how == "added":
+        tid = sync.add_trust(db, sync.preview_trust(Http(), repo.url), root)
+    else:
+        keys = SshKeys()
+        both = [{"kind": "ssh", "fingerprint": keys.fingerprint(who), "key": keys.key(who)} for who in (0, 1)]
+        out = transfer.apply(db, Http(), {"sources": [], "trusts": [{"url": repo.url, "name": "Reviews", "authorities": both}]}, root)
+        assert out["trusts"] == 1 and not out["problems"], out
+        tid = db.one("SELECT id FROM trusts")["id"]
+    assert db.one("SELECT verified_commit FROM trusts WHERE id=?", (tid,))["verified_commit"] == m        # the merge that joined them
+    assert amended(repo) != top
+    t = synced(env, tid)
+    assert (t["problem"], t["problem_detail"], t["verified_commit"]) == ("", "", m) and rows(db, tid)["Xz"]["trust"] == 1
+    write(repo, TABLE + row("Xz", 2))
+    nxt = devtools.commit(repo, "next", ssh_seed=A)
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("", nxt) and rows(db, tid)["Xz"]["trust"] == 2
+    # a rewrite of what the Trust stands on is still one (R10.7.2)
+    git_(repo, "reset", "-q", "--hard", c)
+    t = synced(env, tid)
+    assert t["problem"] == "rewritten" and t["verified_commit"] == nxt and rows(db, tid)["Xz"]["trust"] == 2
+
+
+def test_a_trust_starts_where_its_last_changes_are_all_joined_whichever_merge_did_it_first(env):
+    # the two last changes joined twice, by two merges that a third joins: neither of the two is before the
+    # other, so the start is the commit that has both, whichever way round its parents are
+    repo, db, root = env
+    first, c, d, m1 = twice(repo, {"ssh_seed": B}, "its own first")
+    git_(repo, "checkout", "-q", "-b", "again", d)
+    m2 = merge(repo, c)
+    for mine, theirs in ((m1, m2), (m2, m1)):
+        git_(repo, "checkout", "-q", "-B", "main", mine)
+        m3 = merge(repo, theirs)
+        write(repo, "notes\n", "NOTES.md")
+        top = devtools.commit(repo, "docs: notes")
+        start, last = gitsig.trust_start(repo, top, "AppKata.md")
+        assert (start, set(last)) == (m3, {c, d})
+        assert gitsig.show(repo, start, "AppKata.md") == gitsig.show(repo, top, "AppKata.md")
+        assert gitsig.commits_touching(repo, top, "AppKata.md", start) == []
+    assert gitsig.trust_start(repo, m1, "AppKata.md")[0] == m1 and gitsig.trust_start(repo, c, "AppKata.md") == (c, [c])
+    assert gitsig.trust_start(repo, c, "docs/none.md") == ("", [])
+
+
+def test_one_commit_is_the_last_change_when_the_others_are_under_it(env):
+    # a merge that wrote the file is the one last change (the test above this section), and so is a commit
+    # built on another: only commits that no other change is built on count
+    repo, db, root = env
+    first, c, d, m = twice(repo, {"ssh_seed": B}, "its own first")
+    assert gitsig.last_commits_touching(repo, c, "AppKata.md") == [c] and gitsig.last_commits_touching(repo, first, "AppKata.md") == [first]
+    write(repo, TABLE + row("Xz", 2))
+    nxt = devtools.commit(repo, "next", ssh_seed=A)
+    assert gitsig.last_commits_touching(repo, nxt, "AppKata.md") == [nxt]
+    p = sync.preview_trust(Http(), repo.url)
+    assert not p.error and p.commit == nxt and [s["commit"] for s in p.signers] == [nxt]
+    assert gitsig.last_commits_touching(repo, nxt, "docs/none.md") == []
+
+
+# ---------------------------------------------------------------- each outcome of a walk, with each kind of key (CR1 #255)
+needs_gpg = pytest.mark.skipif(not shutil.which("gpg"), reason="gpg not installed")
+
+
+def gpg(home, *args, input=None):
+    return subprocess.run(["gpg", "--batch", "--quiet", *args], env={**os.environ, "GNUPGHOME": home}, input=input,
+                          capture_output=True, text=True, check=True).stdout
+
+
+@pytest.fixture
+def gnupg(tmp_path):
+    """A gpg home of the test's own, and its agent stopped afterwards."""
     home = str(tmp_path / "gnupg")
+    yield home
+    if os.path.isdir(home) and shutil.which("gpgconf"):
+        subprocess.run(["gpgconf", "--kill", "all"], env={**os.environ, "GNUPGHOME": home}, capture_output=True)
+
+
+class SshKeys:
+    kind = "ssh"
+
+    def __init__(self):
+        self.seeds = [A, B]
+
+    def fingerprint(self, who):
+        return sshsig.fingerprint(devtools.ed25519_pub_blob(self.seeds[who]))
+
+    def key(self, who):
+        return devtools.ssh_key_line(self.seeds[who])
+
+    def commit(self, repo, message, who=0):
+        return devtools.commit(repo, message, ssh_seed=self.seeds[who])
+
+
+class GpgKeys:
+    kind = "gpg"
+
+    def __init__(self, home):
+        self.home = home
+        self.made = [devtools.gpg_keygen(home, uid) for uid in ("Jo <jo@desk.coop>", "Nadia <nadia@desk.coop>")]
+
+    def fingerprint(self, who):
+        return self.made[who][0]
+
+    def key(self, who):
+        return self.made[who][1]
+
+    def commit(self, repo, message, who=0):
+        return devtools.commit(repo, message, gpg_key=self.made[who][0], gnupghome=self.home)
+
+
+@pytest.fixture(params=["ssh", pytest.param("gpg", marks=needs_gpg)])
+def keys(request, gnupg):
+    """Two signers of one kind of key: 0 is the Trust's Authority, 1 is somebody else."""
+    return SshKeys() if request.param == "ssh" else GpgKeys(gnupg)
+
+
+def authority(keys, who=0, **state):
+    return gitsig.Authority(keys.kind, keys.fingerprint(who), keys.key(who), **state)
+
+
+def started(env, keys):
+    """The repository with the Authority's first commit, the one a Trust was added at."""
+    repo = env[0]
+    write(repo, TABLE + row("Xz", 5))
+    return repo, keys.commit(repo, "first")
+
+
+def tip(repo):
+    return git_(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+def second_authority(db, tid):
+    """One more enabled Authority of the Trust, with the SSH key of seed B: who signs a change to the keys
+    folder that the test's own Authority can't (its key has expired, or is the one the change is about)."""
+    keys = SshKeys()
+    db.x("INSERT INTO authorities(trust_id, kind, fingerprint, key, enabled, pending) VALUES(?,?,?,?,1,0)",
+         (tid, "ssh", keys.fingerprint(1), keys.key(1)))
+    return {"ssh_seed": B}
+
+
+def resign(repo, text):
+    """HEAD's commit with another AppKata.md under the signature it had: what a signature is there to catch."""
+    write(repo, text)
+    tree = git_(repo, "write-tree").stdout.strip().encode()
+    raw = subprocess.run(["git", "-C", repo, "cat-file", "commit", "HEAD"], capture_output=True, check=True).stdout
+    forged = subprocess.run(["git", "-C", repo, "hash-object", "-t", "commit", "-w", "--stdin"], capture_output=True, check=True,
+                            input=re.sub(rb"\Atree [0-9a-f]+", b"tree " + tree, raw)).stdout.decode().strip()
+    git_(repo, "update-ref", "HEAD", forged)
+    return forged
+
+
+def test_a_walk_checks_the_commits_that_changed_the_file_and_no_others(env, keys):
+    repo, first = started(env, keys)
+    write(repo, "notes\n", "README.md")
+    devtools.commit(repo, "notes, by anyone")                 # unsigned, and not a change to the file
+    write(repo, TABLE + row("Xz", 4))
+    second = keys.commit(repo, "second")
+    write(repo, "more notes\n", "README.md")
+    devtools.commit(repo, "more notes")
+    adv = gitsig.advance(repo, tip(repo), "AppKata.md", first, [authority(keys)])
+    assert (adv.verified, adv.problem, adv.stopped) == (second, "", None)
+    assert [c.commit for c in adv.checks] == [second] and adv.checks[0].status == "good"
+    assert adv.checks[0].signer.kind == keys.kind and adv.checks[0].signer.fingerprint == keys.fingerprint(0)
+    assert gitsig.advance(repo, tip(repo), "AppKata.md", second, [authority(keys)]).checks == []
+
+
+def test_a_walk_stops_at_an_unsigned_commit(env, keys):
+    repo, first = started(env, keys)
+    write(repo, TABLE + row("Xz", 4))
+    second = keys.commit(repo, "second")
+    write(repo, TABLE + row("Xz", 0))
+    unsigned = devtools.commit(repo, "unsigned", author="Eve", email="eve@x.org")
+    write(repo, TABLE + row("Xz", 3))
+    keys.commit(repo, "after it")
+    adv = gitsig.advance(repo, tip(repo), "AppKata.md", first, [authority(keys)])
+    assert (adv.verified, adv.problem) == (second, "unsigned")            # what came before it is applied
+    assert adv.stopped.commit == unsigned and adv.stopped.author == "Eve" and adv.stopped.signer is None
+    assert [c.commit for c in adv.checks] == [second, unsigned]            # and nothing after it is looked at
+
+
+def test_a_walk_stops_at_a_signer_who_is_no_authority(env, keys):
+    repo, first = started(env, keys)
+    write(repo, TABLE + row("Xz", 4))
+    theirs = keys.commit(repo, "by somebody else", who=1)
+    for authorities in ([authority(keys)], [authority(keys), authority(keys, 1, pending=True)]):     # R7.6.6: pending is unknown
+        adv = gitsig.advance(repo, tip(repo), "AppKata.md", first, authorities)
+        assert adv.stopped.commit == theirs and adv.stopped.signer.fingerprint == keys.fingerprint(1)
+        # an SSH signature carries its key; an OpenPGP one names it, and is checked once the key is there. Until
+        # then nothing is verified and nobody is a new signer (R10.8, CR1 #288)
+        checked = keys.kind == "ssh" or len(authorities) == 2
+        assert (adv.verified, adv.problem, adv.stopped.status) == (first, "unknown-signer" if checked else "no-key",
+                                                                   "good" if checked else "nokey")
+
+
+def test_a_walk_stops_at_a_disabled_authority(env, keys):
+    repo, first = started(env, keys)
+    write(repo, TABLE + row("Xz", 4))
+    theirs = keys.commit(repo, "by the disabled one", who=1)
+    adv = gitsig.advance(repo, tip(repo), "AppKata.md", first, [authority(keys), authority(keys, 1, enabled=False)])
+    assert (adv.verified, adv.problem, adv.stopped.commit) == (first, "disabled", theirs)
+    # R10.8: commits verified before it was disabled stay; here the walk starts after them
+    assert gitsig.advance(repo, tip(repo), "AppKata.md", theirs, [authority(keys), authority(keys, 1, enabled=False)]).problem == ""
+
+
+def test_a_walk_stops_at_a_signature_that_does_not_match(env, keys):
+    repo, first = started(env, keys)
+    write(repo, TABLE + row("Xz", 4))
+    keys.commit(repo, "second")
+    forged = resign(repo, TABLE + row("Xz", 4) + row("Evil", 5))
+    adv = gitsig.advance(repo, tip(repo), "AppKata.md", first, [authority(keys)])
+    assert (adv.verified, adv.problem) == (first, "bad")
+    assert adv.stopped.commit == forged and adv.stopped.status == "bad" and adv.stopped.reason
+    if keys.kind == "ssh":       # an SSH signature carries the key it claims to be by
+        assert adv.stopped.signer.fingerprint == keys.fingerprint(0)
+    else:                        # gpg names a bad signature's key only by its short id
+        assert adv.stopped.signer is None and adv.stopped.reason == "the signature doesn't match"
+
+
+def test_a_walk_refuses_a_history_without_the_verified_commit(env, keys):
+    repo, first = started(env, keys)
+    git_(repo, "checkout", "-q", "--orphan", "other")
+    write(repo, TABLE + row("Xz", 0))
+    keys.commit(repo, "a new first commit")
+    adv = gitsig.advance(repo, tip(repo), "AppKata.md", first, [authority(keys)])
+    assert (adv.verified, adv.problem, adv.checks, adv.stopped) == (first, "rewritten", [], None)      # R10.7.2
+
+
+def test_a_bad_ssh_signature_in_a_trusts_history_is_refused_with_its_reason(env):
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "second", ssh_seed=A)
+    forged = resign(repo, TABLE + row("Xz", 4) + row("Evil", 5))
+    t = synced(env, tid)
+    assert t["problem"] == "bad" and forged[:7] in t["problem_detail"] and t["verified_commit"] == first
+    assert set(rows(db, tid)) == {"Xz"} and rows(db, tid)["Xz"]["trust"] == 5
+
+
+# ---------------------------------------------------------------- what gpg says of a signature (CR1 #255)
+def checked(repo, *keys):
+    return gitsig.check_commit(repo, tip(repo), list(keys))
+
+
+@needs_gpg
+def test_an_openpgp_signature_is_checked_only_against_the_keys_given(env, gnupg):
+    repo = env[0]
+    fpr, pub = devtools.gpg_keygen(gnupg, "Mara Lindqvist <mara@lindqvist.se>")
+    _, other_pub = devtools.gpg_keygen(gnupg, "Nadia <nadia@desk.coop>")
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", author="M", email="m@example.org", gpg_key=fpr, gnupghome=gnupg)
+    for given in ([], [other_pub]):               # the key isn't known: the signature names it, and proves nothing yet
+        chk = checked(repo, *given)
+        assert (chk.status, chk.signer.kind, chk.signer.fingerprint) == ("nokey", "gpg", fpr), given
+        assert chk.reason == "the signing key isn't known"
+    chk = checked(repo, other_pub, pub)
+    assert (chk.status, chk.signer.fingerprint, chk.reason) == ("good", fpr, "")
+    assert (chk.signer.name, chk.signer.email) == ("Mara Lindqvist", "mara@lindqvist.se")       # the key's, not the commit's
+    assert (chk.author, chk.author_email) == ("M", "m@example.org")
+
+
+@needs_gpg
+def test_a_commit_signed_by_an_expired_openpgp_key_is_bad(env, gnupg, tmp_path, monkeypatch):
+    repo = env[0]
+    os.makedirs(gnupg, mode=0o700)
+    then = ["--faked-system-time", "20200101T000000"]
+    gpg(gnupg, *then, "--passphrase", "", "--quick-gen-key", "Old <old@example.org>", "ed25519", "sign", "1y")
+    fpr = next(line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys").splitlines() if line.startswith("fpr:"))
+    pub = gpg(gnupg, "--armor", "--export", fpr)
+    wrapper = tmp_path / "gpg-then"                # git signs with a gpg whose clock is in the key's year
+    wrapper.write_text('#!/bin/sh\nexec gpg --faked-system-time 20200601T000000 "$@"\n')
+    wrapper.chmod(0o755)
+    write(repo, TABLE + row("Xz", 5))
+    with monkeypatch.context() as m:
+        for name, value in (("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "gpg.program"), ("GIT_CONFIG_VALUE_0", str(wrapper))):
+            m.setenv(name, value)
+        devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    chk = checked(repo, pub)
+    assert (chk.status, chk.reason, chk.signer.fingerprint) == ("bad", "the signing key has expired", fpr)
+    adv = gitsig.advance(repo, tip(repo), "AppKata.md", "", [gitsig.Authority("gpg", fpr, pub)])
+    assert (adv.verified, adv.problem) == ("", "bad")
+
+
+@needs_gpg
+def test_a_commit_signed_by_a_revoked_openpgp_key_is_bad(env, gnupg):
+    repo = env[0]
+    fpr, pub = devtools.gpg_keygen(gnupg, "Gone <gone@example.org>")
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    assert checked(repo, pub).status == "good"
+    with open(os.path.join(gnupg, "openpgp-revocs.d", fpr + ".rev")) as f:        # gpg makes it with the key
+        gpg(gnupg, "--import", input=f.read().replace(":-----BEGIN", "-----BEGIN"))
+    revoked = gpg(gnupg, "--armor", "--export", fpr)
+    chk = checked(repo, revoked)
+    assert (chk.status, chk.reason, chk.signer.fingerprint) == ("bad", "the signing key was revoked", fpr)
+    adv = gitsig.advance(repo, tip(repo), "AppKata.md", "", [gitsig.Authority("gpg", fpr, revoked)])
+    assert (adv.verified, adv.problem) == ("", "bad")
+
+
+@needs_gpg
+def test_a_commit_signed_by_a_subkey_is_its_main_keys(env, gnupg):
+    repo = env[0]
+    fpr, _ = devtools.gpg_keygen(gnupg, "Sub <sub@example.org>")
+    gpg(gnupg, "--passphrase", "", "--quick-add-key", fpr, "ed25519", "sign", "never")
+    fprs = [line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys", fpr).splitlines() if line.startswith("fpr:")]
+    assert fprs[0] == fpr and len(fprs) == 2
+    pub = gpg(gnupg, "--armor", "--export", fpr)
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", gpg_key=fprs[1] + "!", gnupghome=gnupg)
+    chk = checked(repo, pub)
+    assert (chk.status, chk.signer.fingerprint) == ("good", fpr)          # the Authority is the main key (R10.7.1)
+    adv = gitsig.advance(repo, tip(repo), "AppKata.md", "", [gitsig.Authority("gpg", fpr, pub)])
+    assert (adv.verified, adv.problem) == (tip(repo), "")
+
+
+def test_an_openpgp_signature_without_gpg_is_a_key_that_is_not_known(env, monkeypatch):
+    repo = env[0]
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first")
+    raw = subprocess.run(["git", "-C", repo, "cat-file", "commit", "HEAD"], capture_output=True, check=True).stdout
+    head, _, body = raw.partition(b"\n\n")
+    signed = head + b"\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n iHUEABYKAB0=\n -----END PGP SIGNATURE-----\n\n" + body
+    new = subprocess.run(["git", "-C", repo, "hash-object", "-t", "commit", "-w", "--stdin"], input=signed, capture_output=True,
+                         check=True).stdout.decode().strip()
+    git_(repo, "update-ref", "HEAD", new)
+    monkeypatch.setattr(gitsig, "gpg_program", lambda: "")
+    chk = checked(repo)
+    assert (chk.status, chk.signer, chk.reason) == ("nokey", None, "gpg isn't installed")
+    adv = gitsig.advance(repo, new, "AppKata.md", "", [])
+    assert (adv.verified, adv.problem, adv.stopped.commit) == ("", "bad", new)      # nobody is named, so nobody to trust
+
+
+def test_a_signature_of_no_known_format_is_bad(env):
+    repo = env[0]
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first")
+    raw = subprocess.run(["git", "-C", repo, "cat-file", "commit", "HEAD"], capture_output=True, check=True).stdout
+    head, _, body = raw.partition(b"\n\n")
+    signed = head + b"\ngpgsig -----BEGIN SIGNED MESSAGE-----\n MIIB\n -----END SIGNED MESSAGE-----\n\n" + body      # X.509
+    new = subprocess.run(["git", "-C", repo, "hash-object", "-t", "commit", "-w", "--stdin"], input=signed, capture_output=True,
+                         check=True).stdout.decode().strip()
+    chk = gitsig.check_commit(repo, new)
+    assert (chk.status, chk.signer, chk.reason) == ("bad", None, "unknown signature format")
+
+
+# ---------------------------------------------------------------- an SSH signature that can't be read (CR1 #229)
+def ssh_string(b):
+    return len(b).to_bytes(4, "big") + b
+
+
+def armored(blob):
+    import base64
+    return (sshsig.ARMOR_BEGIN + "\n" + base64.b64encode(blob).decode() + "\n" + sshsig.ARMOR_END).encode()
+
+
+def sshsig_blob(key_type=b"ssh-ed25519", namespace=b"git", hash_name=b"sha512", signature_type=b"ssh-ed25519"):
+    """An SSH signature's fields in their order (PROTOCOL.sshsig), each one whatever its writer likes."""
+    key = ssh_string(key_type) + ssh_string(b"\x01" * 32)
+    return (b"SSHSIG" + (1).to_bytes(4, "big") + ssh_string(key) + ssh_string(namespace) + ssh_string(b"") + ssh_string(hash_name)
+            + ssh_string(ssh_string(signature_type) + ssh_string(b"\x02" * 64)))
+
+
+def with_signature(repo, signature):
+    """HEAD's commit with `signature` as its gpgsig header: what anyone who can push a commit can write."""
+    raw = subprocess.run(["git", "-C", repo, "cat-file", "commit", "HEAD"], capture_output=True, check=True).stdout
+    head, _, body = raw.partition(b"\n\n")
+    signed = head + b"\ngpgsig " + signature.replace(b"\n", b"\n ") + b"\n\n" + body
+    new = subprocess.run(["git", "-C", repo, "hash-object", "-t", "commit", "-w", "--stdin"], input=signed, capture_output=True,
+                         check=True).stdout.decode().strip()
+    git_(repo, "update-ref", "HEAD", new)
+    return new
+
+
+NOT_TEXT = b"\xff\xfe"
+ARMOR = (sshsig.ARMOR_BEGIN + "\n%s\n" + sshsig.ARMOR_END).encode()
+UNREADABLE = {
+    "one character of base64": ARMOR % b"A",                          # the finding's first: binascii.Error
+    "five characters of base64": ARMOR % b"U1NIU",
+    "no base64 at all": ARMOR % b"!!!!",
+    "nothing inside": ARMOR % b"",
+    "no end line": (sshsig.ARMOR_BEGIN + "\nU1NIU0lH").encode(),
+    "cut short": armored(sshsig_blob()[:40]),
+    "a namespace that isn't text": armored(sshsig_blob(namespace=NOT_TEXT)),      # the finding's second: UnicodeDecodeError
+    "a hash name that isn't text": armored(sshsig_blob(hash_name=NOT_TEXT)),
+    "a signature type that isn't text": armored(sshsig_blob(signature_type=NOT_TEXT)),
+    "a key type that isn't text": armored(sshsig_blob(key_type=NOT_TEXT)),
+    "another version": armored(sshsig_blob().replace(b"SSHSIG\x00\x00\x00\x01", b"SSHSIG\x00\x00\x00\x02", 1)),
+}
+
+
+@pytest.mark.parametrize("signature", UNREADABLE.values(), ids=UNREADABLE.keys())
+def test_an_ssh_signature_that_cannot_be_read_is_a_bad_signature(env, signature):
+    # R10.8: such a change is not applied and its Trust shows a warning. CR1 #229: sshsig raised what
+    # check_commit didn't catch (binascii.Error, UnicodeDecodeError), so the sync of every Trust and app ended there
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "second")
+    hostile = with_signature(repo, signature)
+    chk = gitsig.check_commit(repo, hostile)
+    assert chk.status == "bad" and chk.reason and "codec" not in chk.reason and "base64" not in chk.reason, chk
+    adv = gitsig.advance(repo, hostile, "AppKata.md", first, [gitsig.Authority("ssh", sshsig.fingerprint(devtools.ed25519_pub_blob(A)))])
+    assert (adv.verified, adv.problem, adv.stopped.commit) == (first, "bad", hostile)
+    t = synced(env, tid)
+    assert t["problem"] == "bad" and hostile[:7] in t["problem_detail"] and t["verified_commit"] == first
+    assert rows(db, tid)["Xz"]["trust"] == 5
+    p = sync.preview_trust(Http(), repo.url)                 # and Add trust gets its answer (the dialog waited for ever)
+    assert "couldn't be verified" in p.error and not p.signers
+
+
+@pytest.mark.parametrize("error", [ValueError("not a number"), UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
+                                   __import__("struct").error("unpack requires a buffer of 4 bytes")], ids=lambda e: type(e).__name__)
+def test_a_verifier_that_fails_on_a_signature_makes_it_a_bad_one(env, monkeypatch, error):
+    # check_commit's own net, whatever sshsig lets through: the signature's bytes are their writer's choice
+    repo = env[0]
+    write(repo, TABLE + row("Xz", 5))
+    c = devtools.commit(repo, "first", ssh_seed=A)
+
+    def fails(*args):
+        raise error
+    monkeypatch.setattr(sshsig, "verify", fails)
+    chk = gitsig.check_commit(repo, c)
+    assert (chk.status, chk.reason) == ("bad", "the signature can't be read")
+    assert chk.signer.fingerprint == sshsig.fingerprint(devtools.ed25519_pub_blob(A))        # the key it claims to be by
+    monkeypatch.setattr(sshsig, "signer_blob", fails)
+    chk = gitsig.check_commit(repo, c)
+    assert (chk.status, chk.reason, chk.signer) == ("bad", "the signature can't be read", None)
+
+
+@pytest.mark.parametrize("key_type", ["ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "sk-ssh-ed25519@openssh.com", "ssh-dss"])
+def test_a_signature_by_an_ssh_key_of_a_type_that_is_not_checked_is_not_applied_and_names_no_signer(env, key_type):
+    # R10.7 (CR1 #169): Ed25519, RSA and ECDSA P-256 are checked; any other key's signature can't be verified, so
+    # the change is not applied (R10.8) and the key can't become an Authority, when following a Trust or adding one
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "second")
+    theirs = with_signature(repo, armored(sshsig_blob(key_type=key_type.encode(), signature_type=key_type.encode())))
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("bad", first) and rows(db, tid)["Xz"]["trust"] == 5
+    assert t["problem_detail"] == f"Commit {theirs[:7]}: unsupported key type {key_type}; not applied."
+    assert [a["pending"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))] == [0]     # the first one alone
+    p = sync.preview_trust(Http(), repo.url)
+    assert p.error == f"The signature on {theirs[:7]} couldn't be verified: unsupported key type {key_type}." and not p.signers
+
+
+def test_a_commit_signed_with_an_rsa_key_too_large_to_check_is_refused_with_its_reason(env):
+    # CR1 #230: the key is the signature's own, and checking with one of this size took as long as its writer liked.
+    # tests/test_sshsig.py has the sizes and the exponents; this is what the Trust's row says
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "second")
+    key = ssh_string(b"ssh-rsa") + ssh_string((65537).to_bytes(3, "big")) + ssh_string(b"\x00\x80" + b"\x00" * 32766 + b"\x01")
+    hostile = with_signature(repo, armored(b"SSHSIG" + (1).to_bytes(4, "big") + ssh_string(key) + ssh_string(b"git") + ssh_string(b"")
+                                           + ssh_string(b"sha512") + ssh_string(ssh_string(b"rsa-sha2-512") + ssh_string(b"\x01" * 32768))))
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("bad", first) and rows(db, tid)["Xz"]["trust"] == 5
+    assert t["problem_detail"] == f"Commit {hostile[:7]}: an RSA key of 262144 bits isn't accepted (2048 to 16384 bits are); not applied."
+
+
+def two_trusts(tmp_path, monkeypatch, serve):
+    """Two Trusts of one database, each with a signed change to apply, and a Sync that does only the Trusts."""
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path / "data"))
+    db, root, repos, tids = DB(str(tmp_path / "data" / "appkata.db")), str(tmp_path / "data"), [], []
+    for name in ("one", "two"):
+        repo = serve(str(tmp_path / name))
+        subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)
+        tids.append(trust_of((repo, db, root), TABLE + row("Xz", 5), ssh_seed=A)[0])
+        write(repo, TABLE + row("Xz", 4))
+        devtools.commit(repo, "second", ssh_seed=A)
+        repos.append(repo)
+    monkeypatch.setattr(sync, "sync_app", lambda *a, **k: None)
+    monkeypatch.setattr(sync, "sync_channels", lambda *a, **k: None)
+    return db, root, repos, tids
+
+
+def test_a_trust_whose_sync_fails_unexpectedly_shows_it_and_the_trusts_after_it_are_synced(tmp_path, monkeypatch, serve):
+    # CR1 #229: sync_trust caught only git's errors, and sync_all none, so one Trust's failure ended the Sync
+    # for the Trusts after it and for every app
+    db, root, repos, tids = two_trusts(tmp_path, monkeypatch, serve)
+    real = gitsig.advance
+
+    def advance(dest, *args):
+        if dest == sync.trust_dir(repos[0].url, root):
+            raise RuntimeError("something nobody\nexpected")
+        return real(dest, *args)
+    monkeypatch.setattr(gitsig, "advance", advance)
+    progress = sync.Progress()
+    sync.sync_all(db, Http(), progress, root=root)
+    one, two = (db.one("SELECT * FROM trusts WHERE id=?", (tid,)) for tid in tids)
+    assert (one["problem"], one["problem_detail"]) == ("unreachable", "This Trust couldn't be synced: something nobody expected")
+    assert rows(db, tids[0])["Xz"]["trust"] == 5 and one["verified_commit"]            # what it had is kept
+    assert two["problem"] == "" and rows(db, tids[1])["Xz"]["trust"] == 4
+    assert (progress.done, progress.total) == (3, 3) and db.get("last_sync")          # the Sync went on to the one app, and ended
+    monkeypatch.setattr(gitsig, "advance", real)
+    sync.sync_all(db, Http(), root=root)
+    one = db.one("SELECT * FROM trusts WHERE id=?", (tids[0],))
+    assert (one["problem"], one["problem_detail"]) == ("", "") and rows(db, tids[0])["Xz"]["trust"] == 4
+
+
+def test_a_sync_goes_on_past_a_trust_whose_failure_could_not_be_written(tmp_path, monkeypatch, serve):
+    db, root, repos, tids = two_trusts(tmp_path, monkeypatch, serve)
+    real = sync.sync_trust
+
+    def sync_trust(db_, http, tid, root_=None):
+        if tid == tids[0]:
+            raise RuntimeError("the database is locked")
+        return real(db_, http, tid, root_)
+    monkeypatch.setattr(sync, "sync_trust", sync_trust)
+    progress = sync.Progress()
+    sync.sync_all(db, Http(), progress, root=root)
+    assert rows(db, tids[0])["Xz"]["trust"] == 5 and rows(db, tids[1])["Xz"]["trust"] == 4
+    assert (progress.done, progress.total) == (3, 3) and db.get("last_sync")
+
+
+# ---------------------------------------------------------------- one key, one blob (CR1 #840)
+@pytest.mark.parametrize("more", [b"\x00", b"junk"], ids=["a zero byte", "junk"])
+def test_a_disabled_authoritys_commit_is_no_new_signers_with_its_key_written_another_way(env, more):
+    # A signer is known by the fingerprint of the key blob in the signature. With bytes after the key, the same
+    # signature verified with the same key under another fingerprint: the disabled Authority's change came back as
+    # a new signer's, to be approved (R10.8). tests/test_sshsig.py has each way a key was written twice.
+    import base64
+    repo, db, root = env
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", author="Jo", email="jo@desk.coop", ssh_seed=A)
+    tid = sync.add_trust(db, sync.preview_trust(Http(), repo.url), root)
+    db.x("UPDATE authorities SET enabled=0 WHERE trust_id=?", (tid,))
+    write(repo, TABLE + row("Xz", 0))
+    unsigned = devtools.commit(repo, "second", author="Jo", email="jo@desk.coop")
+    raw = git_(repo, "cat-file", "commit", unsigned).stdout.encode()
+    signature = devtools.sign_ed25519(A, raw)
+    blob = base64.b64decode("".join(signature.split("\n")[1:-1]))
+    key = devtools.ed25519_pub_blob(A)
+    assert blob[10:14 + len(key)] == ssh_string(key)
+
+    def synced():
+        sync.sync_trust(db, Http(), tid, root)
+        t = db.one("SELECT * FROM trusts WHERE id=?", (tid,))
+        return t["problem"], t["problem_detail"], [a["pending"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))]
+
+    theirs = with_signature(repo, signature.encode())                   # as the Authority signed it
+    assert synced()[::2] == ("disabled", [0])
+    git_(repo, "update-ref", "HEAD", unsigned)
+    again = with_signature(repo, armored(blob[:10] + ssh_string(key + more) + blob[14 + len(key):]))
+    assert again != theirs
+    assert synced() == ("bad", f"Commit {again[:7]}: the signature can't be read; not applied.", [0])
+    assert rows(db, tid)["Xz"]["trust"] == 5
+
+
+# ---------------------------------------------------------------- a Trust followed with OpenPGP keys (CR1 #255)
+class KeyServer:
+    """An Http whose only use is the key server's lookup: `keys` are what it has, by fingerprint."""
+
+    def __init__(self, keys=None):
+        self.keys, self.asked = keys or {}, []
+
+    def text(self, url, *args, **kwargs):
+        self.asked.append(url)
+        fpr = url.rsplit("/", 1)[-1]
+        if fpr not in self.keys:
+            raise SourceError("not found")
+        return self.keys[fpr]
+
+
+@needs_gpg
+@pytest.mark.parametrize("published", ["in the repository", "on the key server", "nowhere"])
+def test_a_new_openpgp_signer_is_pending_until_trusted(env, gnupg, published):
+    # R10.8 with an OpenPGP key: the change isn't applied, the signer is pending (with its key where one is
+    # found), and Trust signer applies it
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    keys.commit(repo, "first")
+    p = sync.preview_trust(KeyServer(), repo.url)
+    assert not p.error and p.signers[0]["fingerprint"] == keys.fingerprint(0), p.error
+    tid = sync.add_trust(db, p, root)
+
+    if published == "in the repository":          # by the Authority, in a commit it signed: the folder is signed like the file
+        write(repo, keys.key(1), ".appkata/keys/nadia.asc")
+        keys.commit(repo, "nadia's key")
+    write(repo, TABLE + row("Xz", 4))
+    keys.commit(repo, "by nadia", who=1)
+    http = KeyServer({keys.fingerprint(1): keys.key(1)} if published == "on the key server" else {})
+    sync.sync_trust(db, http, tid, root)
+    t = db.one("SELECT * FROM trusts WHERE id=?", (tid,))
+    pend = db.one("SELECT * FROM authorities WHERE trust_id=? AND pending=1", (tid,))
+    assert bool(http.asked) == (published != "in the repository")       # the repository's own keys come first
+    if published == "nowhere":           # nothing was verified: nobody to trust yet (CR1 #288, the tests further down)
+        assert (t["problem"], pend, rows(db, tid)["Xz"]["trust"]) == ("no-key", None, 5)
+        return
+    assert t["problem"] == "unknown-signer" and rows(db, tid)["Xz"]["trust"] == 5
+    assert (pend["kind"], pend["fingerprint"], pend["pending_commits"]) == ("gpg", keys.fingerprint(1), 1)
+    assert pend["key"]
+    sync.trust_signer(db, tid, pend["fingerprint"])
+    sync.sync_trust(db, KeyServer(), tid, root)
+    assert db.one("SELECT problem FROM trusts WHERE id=?", (tid,))["problem"] == "" and rows(db, tid)["Xz"]["trust"] == 4
+
+
+@needs_gpg
+def test_gpg_trust_with_published_key(env, gnupg):
+    repo, db, root = env
+    home = gnupg
     fpr, pub = devtools.gpg_keygen(home, "Mara Lindqvist <mara@lindqvist.se>")
     write(repo, TABLE + "| KeePassXC | https://github.com/keepassxreboot/keepassxc | foss, offline | 5 | 5 |\n")
     write(repo, pub, ".appkata/keys/mara.asc")
     devtools.commit(repo, "first", author="Mara", email="mara@lindqvist.se", gpg_key=fpr, gnupghome=home)
-    p = sync.preview_trust(Http(), repo)
+    p = sync.preview_trust(Http(), repo.url)
     assert not p.error, p.error
     s = p.signers[0]
     assert s["kind"] == "gpg" and s["fingerprint"] == fpr and s["name"] == "Mara Lindqvist"
@@ -125,6 +1140,1733 @@ def test_gpg_trust_with_published_key(env, tmp_path):
     sync.sync_trust(db, Http(), tid, root)
     r = rows(db, tid)["KeePassXC"]
     assert r["rating"] == 4 and json.loads(r["tags"]) == ["foss"]
+
+
+# ---------------------------------------------------------------- an Authority's OpenPGP key, read again (CR1 #241)
+# The key stored when an Authority was added was the only copy ever used. How it slipped past: every
+# OpenPGP test made a key that never expires and used it within the second. The class is "what the
+# stored copy doesn't know yet", so each thing a key's owner does to it later has its test here: a
+# later expiry date, a revocation, and what must not get in (somebody else's key, an older copy).
+def key_states(home, armored):
+    """{fingerprint: "e" expired, "r" revoked or "-" neither} of the main keys in an armored block, as gpg reads it."""
+    states, state = {}, None
+    for line in gpg(home, "--with-colons", "--import-options", "show-only", "--import", input=armored).splitlines():
+        kind, validity = line.split(":")[:2]
+        if kind == "pub":
+            state = validity if validity in ("e", "r") else "-"
+        elif kind == "fpr" and state:              # the main key's own: the first after its "pub", whatever is between
+            states[line.split(":")[9]], state = state, None
+    return states
+
+
+def revoked_copy(home, fpr):
+    """The key `fpr` of the gpg home `home` with its owner's revocation of it (gpg makes one with the key), armored.
+    It is made in a home of its own, so in `home` the key still signs: gpg signs with no key it holds a revocation
+    of, and an owner publishes the revocation in a commit signed with that very key, or whoever took the key signs."""
+    other = tempfile.mkdtemp(prefix="revoked-")
+    try:
+        os.chmod(other, 0o700)
+        gpg(other, "--import", input=gpg(home, "--armor", "--export", fpr))
+        with open(os.path.join(home, "openpgp-revocs.d", fpr + ".rev")) as f:
+            gpg(other, "--import", input=f.read().replace(":-----BEGIN", "-----BEGIN"))
+        return gpg(other, "--armor", "--export", fpr)
+    finally:
+        subprocess.run(["gpgconf", "--kill", "all"], env={**os.environ, "GNUPGHOME": other}, capture_output=True)
+        shutil.rmtree(other, ignore_errors=True)
+
+
+def stored_key(db, tid, fpr):
+    return db.one("SELECT key FROM authorities WHERE trust_id=? AND fingerprint=?", (tid, fpr))["key"]
+
+
+@pytest.fixture
+def expired(env, gnupg, tmp_path, monkeypatch):
+    """A Trust added in 2020, when its Authority's key had a year to run: (tid, fingerprint, the key as it
+    was then). Its owner has since given the key five more years, and signed a change with it today."""
+    repo, db, root = env
+    os.makedirs(gnupg, mode=0o700)
+    gpg(gnupg, "--faked-system-time", "20200101T000000", "--passphrase", "", "--quick-gen-key", "Mara <mara@lindqvist.se>",
+        "ed25519", "sign", "1y")
+    fpr = next(line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys").splitlines() if line.startswith("fpr:"))
+    old = gpg(gnupg, "--armor", "--export", fpr)
+    then = tmp_path / "gpg-then"                   # a gpg whose clock is in the key's year: git signs with it, AppKata checks
+    then.write_text('#!/bin/sh\nexec gpg --faked-system-time 20200601T000000 "$@"\n')
+    then.chmod(0o755)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, old, ".appkata/keys/mara.asc")
+    with monkeypatch.context() as m:
+        for name, value in (("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "gpg.program"), ("GIT_CONFIG_VALUE_0", str(then))):
+            m.setenv(name, value)
+        m.setattr(gitsig, "gpg_program", lambda: str(then))
+        devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+        p = sync.preview_trust(KeyServer(), repo.url)
+        assert not p.error and p.signers[0]["fingerprint"] == fpr, p.error
+        tid = sync.add_trust(db, p, root)
+    assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "e"}          # today, the copy AppKata has is past its date
+    gpg(gnupg, "--passphrase", "", "--quick-set-expire", fpr, "5y")
+    write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)
+    return tid, fpr, old
+
+
+def after_sync(env, tid, http):
+    repo, db, root = env
+    sync.sync_trust(db, http, tid, root)
+    t = db.one("SELECT * FROM trusts WHERE id=?", (tid,))
+    return t["problem"], t["problem_detail"], rows(db, tid)["Xz"]["trust"]
+
+
+KEY_SERVER = "https://keys.openpgp.org/vks/v1/by-fingerprint/"
+
+
+@needs_gpg
+def test_an_expired_authoritys_key_is_read_again_from_the_keys_its_trust_publishes(env, gnupg, expired):
+    repo, db, _ = env
+    tid, fpr, old = expired
+    # The copy with the new date is published by another Authority of the Trust, under the change it is needed for:
+    # a commit Mara signed herself is one her stored key, past its date, can't verify, so its folder isn't read
+    git_(repo, "reset", "-q", "--hard", "HEAD~1")
+    write(repo, gpg(gnupg, "--armor", "--export", fpr), ".appkata/keys/mara.asc")
+    devtools.commit(repo, "the key, with its new date", **second_authority(db, tid))
+    write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)
+    http = KeyServer()
+    assert after_sync(env, tid, http) == ("", "", 4)
+    assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "-"} and http.asked == []
+
+
+@needs_gpg
+def test_a_newer_copy_of_a_key_in_a_commit_nobody_verified_is_not_read(env, gnupg, expired):
+    # R10.7.4 with the keys folder signed (the owner's decision 6.1): the copy with the new date, pushed in a commit
+    # nobody signed and in one Mara signed herself with the key that is past its date. Neither commit is verified,
+    # so neither one's folder is read: the key server is asked, and the Trust stops there. It was read at the tip.
+    repo, db, _ = env
+    tid, fpr, old = expired
+    for who in ({}, {"gpg_key": fpr, "gnupghome": gnupg}):
+        write(repo, gpg(gnupg, "--armor", "--export", fpr) + f"{len(who)}\n", ".appkata/keys/mara.asc")
+        devtools.commit(repo, "the key, with its new date", **who)
+        http = KeyServer()
+        problem, detail, trust = after_sync(env, tid, http)
+        assert (problem, trust) == ("bad", 5) and "the signing key has expired" in detail, (problem, detail)
+        assert http.asked == [KEY_SERVER + fpr] and key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "e"}
+
+
+@needs_gpg
+def test_an_expired_authoritys_key_is_asked_of_the_key_server_when_its_trust_publishes_no_newer_copy(env, gnupg, expired):
+    repo, db, _ = env
+    tid, fpr, old = expired
+    http = KeyServer({fpr: gpg(gnupg, "--armor", "--export", fpr)})
+    assert after_sync(env, tid, http) == ("", "", 4)
+    assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "-"} and http.asked == [KEY_SERVER + fpr]
+    write(repo, TABLE + row("Xz", 3))
+    devtools.commit(repo, "third", gpg_key=fpr, gnupghome=gnupg)
+    http = KeyServer()
+    assert after_sync(env, tid, http) == ("", "", 3) and http.asked == []        # a key in its dates is asked of nobody
+
+
+@needs_gpg
+def test_an_expired_authoritys_key_with_no_newer_copy_anywhere_stops_the_change(env, gnupg, expired):
+    repo, db, _ = env
+    tid, fpr, old = expired
+    http = KeyServer()
+    problem, detail, trust = after_sync(env, tid, http)
+    assert (problem, trust) == ("bad", 5) and "the signing key has expired" in detail
+    assert http.asked == [KEY_SERVER + fpr] and key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "e"}
+
+
+@needs_gpg
+def test_a_key_that_is_not_the_authoritys_is_never_taken_for_it(env, gnupg, expired, tmp_path):
+    # Somebody else's key under the Authority's name, in the Trust's keys and as the key server's answer
+    repo, db, _ = env
+    tid, fpr, old = expired
+    theirs_home = str(tmp_path / "theirs")
+    theirs, theirs_pub = devtools.gpg_keygen(theirs_home, "Mara <mara@lindqvist.se>")
+    try:
+        write(repo, theirs_pub, ".appkata/keys/mara.asc")
+        devtools.commit(repo, "a key by that name")
+        http = KeyServer({fpr: theirs_pub})
+        problem, detail, trust = after_sync(env, tid, http)
+        assert (problem, trust) == ("bad", 5) and "the signing key has expired" in detail
+        assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "e"}
+        # nor does a change they sign pass for the Authority's
+        write(repo, TABLE + row("Xz", 0))
+        devtools.commit(repo, "theirs", gpg_key=theirs, gnupghome=theirs_home)
+        assert after_sync(env, tid, http)[::2] == ("bad", 5)
+        assert [a["fingerprint"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))] == [fpr]
+    finally:
+        subprocess.run(["gpgconf", "--kill", "all"], env={**os.environ, "GNUPGHOME": theirs_home}, capture_output=True)
+
+
+@needs_gpg
+def test_a_revocation_the_trust_publishes_stops_the_keys_next_change_and_an_older_copy_does_not_undo_it(env, gnupg):
+    repo, db, root = env
+    fpr, pub = devtools.gpg_keygen(gnupg, "Gone <gone@example.org>")
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, pub, ".appkata/keys/gone.asc")
+    devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    p = sync.preview_trust(KeyServer(), repo.url)
+    assert not p.error, p.error
+    tid = sync.add_trust(db, p, root)
+    other = second_authority(db, tid)
+    write(repo, revoked_copy(gnupg, fpr), ".appkata/keys/gone.asc")
+    # its owner publishes it in a commit signed with that key: the copy AppKata has until then isn't revoked
+    revoked = devtools.commit(repo, "the key, revoked", gpg_key=fpr, gnupghome=gnupg)
+    write(repo, pub, ".appkata/keys/gone.asc")
+    older = devtools.commit(repo, "the key as it was", **other)             # an older copy, by another Authority
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)           # signed by whoever took the key
+    http = KeyServer()
+    for _ in range(2):
+        problem, detail, trust = after_sync(env, tid, http)
+        assert (problem, trust) == ("bad", 5) and "the signing key was revoked" in detail
+        assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"} and http.asked == []
+        assert db.one("SELECT verified_commit FROM trusts WHERE id=?", (tid,))["verified_commit"] == older
+
+
+@needs_gpg
+@pytest.mark.parametrize("by", ["nobody", "somebody else", "the key that is revoked"])
+def test_a_change_to_the_keys_folder_is_signed_by_an_authority_or_stops_the_trust(env, gnupg, by):
+    # The owner's decision 6.1 (#839's review, B2-1b): the folder was read at the tip, from commits nobody need have
+    # signed, so whoever could push took a published revocation away again by deleting its file before a follower
+    # synced, and the revoked key's next change was applied. How it slipped past: every test of the folder asked
+    # what a file in it adds, and none what a commit that changes the folder may be. The class is "a file that
+    # decides what is trusted, changed by a commit nobody checked": each such commit is walked here, by each
+    # kind of author, and the revocation read from the commit that published it.
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    fpr = keys.fingerprint(0)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    keys.commit(repo, "first")
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo.url), root)
+    write(repo, revoked_copy(gnupg, fpr), ".appkata/keys/jo.asc")
+    revoked = keys.commit(repo, "the key, revoked")                         # its owner's, before any follower synced
+    git_(repo, "rm", "-q", ".appkata/keys/jo.asc")                          # and whoever took the key, or can push, deletes it
+    who = {"nobody": {}, "somebody else": {"ssh_seed": B}, "the key that is revoked": {"gpg_key": fpr, "gnupghome": gnupg}}[by]
+    hidden = devtools.commit(repo, "tidying", author="Eve", email="eve@x.org", **who)
+    write(repo, TABLE + row("Xz", 0))
+    keys.commit(repo, "second")
+    for _ in range(2):
+        t = synced(env, tid)
+        assert rows(db, tid)["Xz"]["trust"] == 5 and t["verified_commit"] == revoked, dict(t)          # it was 0
+        assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"}
+        said = {"nobody": ("unsigned", f"Commit {hidden[:7]} by Eve isn't signed; changes from it on aren't applied."),
+                "somebody else": ("unknown-signer", f"eve@x.org signed 2 changes since {revoked[:7]}"),
+                "the key that is revoked": ("bad", f"Commit {hidden[:7]}: the signing key was revoked; not applied.")}[by]
+        assert (t["problem"], t["problem_detail"]) == said
+    assert gitsig.commits_touching(repo, tip(repo), gitsig.signed_paths("AppKata.md"), revoked) == [hidden, tip(repo)]
+    r = " ".join(reqdocs.item("R10.7").split())
+    assert "Every commit that changed `AppKata.md` or the Trust's keys folder (`.appkata/keys/`, R10.7.1)" in r
+
+
+@needs_gpg
+@pytest.mark.parametrize("earlier", ["the branch's commit", "the main line's commit"])
+def test_a_revocation_published_on_a_branch_counts_for_the_merge_that_joins_it(env, gnupg, earlier):
+    # The keys are read as each commit the walk accepts has them (R10.7.4), a commit on a branch not yet joined too:
+    # the verified commit moves only along one line, and the folder was read only where it moved, so which of two
+    # branches the walk met first decided whether the merge above them was checked with the revocation.
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    fpr = keys.fingerprint(0)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    first = keys.commit(repo, "first")
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo.url), root)
+    other = second_authority(db, tid)
+    dates = ["2026-01-02T00:00:00Z", "2026-01-03T00:00:00Z"]
+    git_(repo, "checkout", "-q", "-b", "keys")
+    write(repo, revoked_copy(gnupg, fpr), ".appkata/keys/jo.asc")
+    devtools.commit(repo, "jo's key, revoked", date=dates[earlier != "the branch's commit"], **other)
+    git_(repo, "checkout", "-q", "main")
+    write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "Trust 4", date=dates[earlier == "the branch's commit"], **other)
+    git_(repo, "merge", "--no-ff", "--no-commit", "keys")
+    write(repo, TABLE + row("Xz", 0))
+    m = keys.commit(repo, "Merge branch 'keys'")              # signed by whoever took the key
+    t = synced(env, tid)
+    assert (t["problem"], t["problem_detail"]) == ("bad", f"Commit {m[:7]}: the signing key was revoked; not applied."), dict(t)
+    assert rows(db, tid)["Xz"]["trust"] in (4, 5) and key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"}
+
+
+def test_a_trust_is_added_at_the_last_change_of_its_file_or_its_keys_folder(env):
+    # R10.7.1 with the folder signed: the commit that must be signed is the last that changed either, at Add trust
+    # and at an import, and it is the commit the Trust starts at
+    from appkata_core import transfer
+    repo, db, root = env
+    write(repo, TABLE + row("Xz", 5))
+    first = devtools.commit(repo, "first", ssh_seed=A)
+    write(repo, "a key\n", ".appkata/keys/somebody.asc")
+    keyed = devtools.commit(repo, "a key", author="Eve", email="eve@x.org")
+    write(repo, "notes\n", "NOTES.md")
+    devtools.commit(repo, "notes")
+    p = sync.preview_trust(Http(), repo.url)
+    assert p.error == f"The commit that last changed .appkata/keys/ ({keyed[:7]}) isn't signed. A Trust needs signed changes.", p.error
+    assert gitsig.trust_start(repo, tip(repo), gitsig.signed_paths("AppKata.md")) == (keyed, [keyed])
+    assert gitsig.trust_start(repo, tip(repo), "AppKata.md") == (first, [first])
+    keys = SshKeys()
+    mine = {"sources": [], "trusts": [{"url": repo.url, "name": "Reviews", "authorities": [
+        {"kind": "ssh", "fingerprint": keys.fingerprint(0), "key": keys.key(0)}]}]}
+    assert transfer.apply(db, Http(), mine, root)["problems"] == [f"Reviews: the latest change ({keyed[:7]}) isn't signed by one of its authorities"]
+    git_(repo, "reset", "-q", "--hard", first)
+    write(repo, "a key\n", ".appkata/keys/somebody.asc")
+    keyed = devtools.commit(repo, "a key", ssh_seed=A)
+    p = sync.preview_trust(Http(), repo.url)
+    assert not p.error and (p.commit, p.start or p.commit) == (keyed, keyed), p.error
+    out = transfer.apply(db, Http(), mine, root)
+    assert out["trusts"] == 1 and db.one("SELECT verified_commit FROM trusts")["verified_commit"] == keyed, out
+
+
+@needs_gpg
+def test_one_key_is_taken_out_of_its_copies_with_all_they_say_of_it_and_nothing_else(gnupg, tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "homes"))       # where gpg's homes are made, and none is left
+    os.makedirs(tempfile.tempdir)
+    fpr, pub = devtools.gpg_keygen(gnupg, "Jo <jo@desk.coop>")
+    other, other_pub = devtools.gpg_keygen(gnupg, "Nadia <nadia@desk.coop>")
+    both = gpg(gnupg, "--armor", "--export")
+    assert set(key_states(gnupg, both)) == {fpr, other}
+    for copies in ([both], [other_pub, pub], [pub, "", "not a key", both]):
+        one = gitsig.gpg_key_of(fpr, copies)
+        assert key_states(gnupg, one) == {fpr: "-"}, copies
+        assert gitsig.gpg_key_of(fpr.lower(), copies) == one == gitsig.gpg_key_of(fpr, [one])      # and it is one text
+    assert gitsig.gpg_key_of(fpr, [other_pub]) == "" and gitsig.gpg_key_of(fpr, []) == "" and gitsig.gpg_key_of("", [both]) == ""
+    # Nadia makes Jo's main key a subkey of her own key (gpg's "existing key", at the key's own creation time, so
+    # the subkey has Jo's fingerprint). gpg exports both keys when asked for that fingerprint; Jo's key is still
+    # Jo's alone, and Nadia's is still found under her own.
+    made = next(line.split(":")[5] for line in gpg(gnupg, "--with-colons", "--list-keys", fpr).splitlines() if line.startswith("pub:"))
+    grip = next(line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--with-keygrip", "--list-keys", fpr).splitlines()
+                if line.startswith("grp:"))
+    subprocess.run(["gpg", "--expert", "--no-tty", "--faked-system-time", made + "!", "--pinentry-mode", "loopback", "--passphrase", "",
+                    "--command-fd", "0", "--edit-key", other], input=f"addkey\n13\n{grip}\nq\n0\nsave\n", text=True,
+                   env={**os.environ, "GNUPGHOME": gnupg}, capture_output=True, check=True)
+    hers = gpg(gnupg, "--armor", "--export", other)
+    subkeys = [line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys", other).splitlines() if line.startswith("fpr:")]
+    assert subkeys == [other, fpr]
+    assert set(key_states(gnupg, gpg(gnupg, "--armor", "--export", fpr))) == {fpr, other}
+    for copies in ([hers, pub], [pub, hers]):
+        assert key_states(gnupg, gitsig.gpg_key_of(fpr, copies)) == {fpr: "-"} and gitsig.gpg_key_of(fpr, copies) == one
+        assert key_states(gnupg, gitsig.gpg_key_of(other, copies)) == {other: "-"}
+    assert gitsig.gpg_key_of(fpr, [hers]) == ""                        # a subkey's fingerprint names no key
+    # the same of the keys taken out of each copy in one reading (`gpg_keys_of`), for both of them at once
+    assert gitsig.gpg_keys_of({fpr, other}, [hers]).keys() == {other} and gitsig.gpg_keys_of({fpr}, [hers, "", "not a key"]) == {}
+    for copies in ([hers, pub], [pub, hers], [both], [pub + hers], [pub, pub + "\n", both]):
+        parts = gitsig.gpg_keys_of({fpr, other}, copies)
+        assert parts.keys() == {fpr, other} and all(isinstance(part, bytes) for of in parts.values() for part in of), copies
+        assert len(parts[fpr]) == 1                                    # one form of Jo's key, however many copies had it
+        assert gitsig.gpg_key_of(fpr, [], parts[fpr]) == one == gitsig.gpg_key_of(fpr, [one], parts[fpr]), copies
+        assert key_states(gnupg, gitsig.gpg_key_of(other, [], parts[other])) == {other: "-"}
+        assert gitsig.gpg_key_of(fpr, [], parts[other]) == "" and gitsig.gpg_key_of(fpr, [pub], parts[other]) == one
+    assert os.listdir(tempfile.tempdir) == []
+
+
+# ---------------------------------------------------------------- a signer who signs with a subkey (CR1 #242)
+# A signature names the key that made it, a signing subkey for many people, and the key was looked for
+# under that fingerprint among main keys. How it slipped past: every test's key signed with its main key.
+# The class is "the key a signature names isn't the key a signer is known by", so the tests below walk
+# each way a key is found, for a Trust being added and for a new signer of one.
+def key_with_subkey(home, uid):
+    """(the main key's fingerprint, its signing subkey's, the armored key)."""
+    fpr, _ = devtools.gpg_keygen(home, uid)
+    gpg(home, "--passphrase", "", "--quick-add-key", fpr, "ed25519", "sign", "never")
+    main, sub = [line.split(":")[9] for line in gpg(home, "--with-colons", "--list-keys", fpr).splitlines() if line.startswith("fpr:")]
+    assert main == fpr
+    return fpr, sub, gpg(home, "--armor", "--export", fpr)
+
+
+@needs_gpg
+@pytest.mark.parametrize("published", ["in the repository", "on the key server", "nowhere"])
+def test_a_trust_whose_commit_a_subkey_signed_is_added_under_the_main_key(env, gnupg, published):
+    repo, db, root = env
+    fpr, sub, pub = key_with_subkey(gnupg, "Mara Lindqvist <mara@lindqvist.se>")
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, GpgKeys(gnupg).key(1), ".appkata/keys/a-nadia.asc")          # another key, in a file read before Mara's
+    if published == "in the repository":
+        write(repo, pub, ".appkata/keys/mara.asc")
+    first = devtools.commit(repo, "first", author="M", email="m@example.org", gpg_key=sub + "!", gnupghome=gnupg)
+    assert gitsig.check_commit(repo, first).signer.fingerprint == sub         # all that the signature itself says
+    http = KeyServer({sub: pub} if published == "on the key server" else {})
+    p = sync.preview_trust(http, repo.url)
+    assert http.asked == ([] if published == "in the repository" else [KEY_SERVER + sub])
+    if published == "nowhere":
+        assert p.signers == [] and p.error == (f"The OpenPGP key {sub[-16:]} that signed {first[:7]} couldn't be found "
+                                               "(looked in .appkata/keys/ and keys.openpgp.org).")
+        return
+    assert not p.error, p.error
+    (s,) = p.signers
+    assert (s["kind"], s["fingerprint"], s["name"], s["email"]) == ("gpg", fpr, "Mara Lindqvist", "mara@lindqvist.se")
+    assert set(key_states(gnupg, s["key"])) >= {fpr}
+    tid = sync.add_trust(db, p, root)
+    write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "second", gpg_key=sub + "!", gnupghome=gnupg)
+    assert after_sync(env, tid, KeyServer()) == ("", "", 4)
+
+
+@needs_gpg
+@pytest.mark.parametrize("published", ["in the repository", "on the key server"])
+def test_a_new_signer_who_signs_with_a_subkey_is_pending_under_the_main_key_and_trusted_by_it(env, gnupg, published):
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    keys.commit(repo, "first")
+    p = sync.preview_trust(KeyServer(), repo.url)
+    tid = sync.add_trust(db, p, root)
+    fpr, sub, pub = key_with_subkey(gnupg, "Mara Lindqvist <mara@lindqvist.se>")
+    if published == "in the repository":
+        write(repo, pub, ".appkata/keys/mara.asc")
+        keys.commit(repo, "mara's key")               # the Authority's own commit
+    write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "by mara", author="M", email="m@example.org", gpg_key=sub + "!", gnupghome=gnupg)
+    http = KeyServer({sub: pub} if published == "on the key server" else {})
+    assert after_sync(env, tid, http)[::2] == ("unknown-signer", 5)
+    (pend,) = db.all("SELECT * FROM authorities WHERE trust_id=? AND pending=1", (tid,))
+    assert (pend["kind"], pend["fingerprint"], pend["name"], pend["email"]) == ("gpg", fpr, "Mara Lindqvist", "mara@lindqvist.se")
+    assert set(key_states(gnupg, pend["key"])) >= {fpr}
+    sync.trust_signer(db, tid, pend["fingerprint"])
+    http = KeyServer()
+    assert after_sync(env, tid, http) == ("", "", 4) and http.asked == []
+
+
+# ---------------------------------------------------------------- a file of several keys (CR1 #623)
+# A file in `.appkata/keys/` may hold several keys. How it slipped past: every test published one key a
+# file. The class is "a key taken for the signer's because of where it was found", so the signer's key
+# is the last of three in its file here, and the same file is the key server's answer.
+@needs_gpg
+@pytest.mark.parametrize("published", ["in the repository", "on the key server"])
+def test_a_signer_whose_key_is_one_of_several_in_a_file_is_named_by_it_and_only_it_is_kept(env, gnupg, published):
+    repo, db, root = env
+    alice, _ = devtools.gpg_keygen(gnupg, "Alice First <alice@example.org>")
+    carol, _ = devtools.gpg_keygen(gnupg, "Carol Second <carol@example.org>")
+    bob, _ = devtools.gpg_keygen(gnupg, "Bob Third <bob@example.org>")
+    everyone = gpg(gnupg, "--armor", "--export")
+    assert list(key_states(gnupg, everyone)) == [alice, carol, bob]
+    write(repo, TABLE + row("Xz", 5))
+    if published == "in the repository":
+        write(repo, everyone, ".appkata/keys/everyone.asc")
+    devtools.commit(repo, "first", author="Somebody", email="somebody@example.org", gpg_key=bob, gnupghome=gnupg)
+    p = sync.preview_trust(KeyServer({bob: everyone}), repo.url)
+    assert not p.error, p.error
+    (s,) = p.signers
+    assert (s["fingerprint"], s["name"], s["email"]) == (bob, "Bob Third", "bob@example.org")
+    assert key_states(gnupg, s["key"]) == {bob: "-"}
+    tid = sync.add_trust(db, p, root)
+    assert stored_key(db, tid, bob) == s["key"]
+
+    # a new signer out of the same file, at a sync; and the Authority's own key is not rewritten by a sync
+    write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "by carol", author="Somebody", email="somebody@example.org", gpg_key=carol, gnupghome=gnupg)
+    assert after_sync(env, tid, KeyServer({carol: everyone}))[::2] == ("unknown-signer", 5)
+    (pend,) = db.all("SELECT * FROM authorities WHERE trust_id=? AND pending=1", (tid,))
+    assert (pend["fingerprint"], pend["name"], pend["email"]) == (carol, "Carol Second", "carol@example.org")
+    assert key_states(gnupg, pend["key"]) == {carol: "-"} and stored_key(db, tid, bob) == s["key"]
+    sync.trust_signer(db, tid, carol)
+    assert after_sync(env, tid, KeyServer()) == ("", "", 4)
+    assert (stored_key(db, tid, bob), stored_key(db, tid, carol)) == (s["key"], pend["key"])
+
+
+# ---------------------------------------------------------------- a key with a designated revoker (#839's review, B3-2)
+# gpg's listing was read as "a main key's fingerprint is on the line after its `pub:` line". A key that names a
+# designated revoker has an `rvk:` line between the two, so such a key was in no list: it was "a key that couldn't
+# be found" at Add trust, and as an Authority's it never took in a published copy, its revocation neither. How it
+# slipped past: every test's key was made by `--quick-gen-key`, whose listing has nothing between the two lines.
+# The class is "a listing read by the place of its lines, not by what they are", so the reading has its own test
+# with each record gpg puts there, and each road that goes through it has one with such a key.
+def key_with_revoker(home, uid, revoker):
+    """(fingerprint, armored public key) of a new key that names the key `revoker` as its designated revoker."""
+    os.makedirs(home, mode=0o700, exist_ok=True)
+    name, email = gitsig._uid(uid)
+    gpg(home, "--gen-key", input=f"%no-protection\nKey-Type: eddsa\nKey-Curve: ed25519\nKey-Usage: sign\nName-Real: {name}\n"
+                                 f"Name-Email: {email}\nExpire-Date: 0\nRevoker: 22:{revoker}\n%commit\n")
+    listing = [line for line in gpg(home, "--with-colons", "--list-keys", uid).splitlines() if not line.startswith("tru:")]
+    assert [line.split(":")[0] for line in listing[:3]] == ["pub", "rvk", "fpr"], listing          # what this is about
+    fpr = listing[2].split(":")[9]
+    assert listing[1].split(":")[9] == revoker != fpr
+    return fpr, gpg(home, "--armor", "--export", fpr)
+
+
+def test_a_main_keys_fingerprint_is_the_first_after_its_pub_line_whatever_is_between():
+    a, b, c, d = ("%040X" % n for n in (10, 11, 12, 13))
+    pub = "pub:u:255:22:{0}:1700000000:::u:::scSC:::::ed25519:::0:"
+    listing = "\n".join([
+        "tru::1:1700000000:0:3:1:5",
+        pub.format(a[-16:]), f"fpr:::::::::{a}:", "uid:u::::1700000000::X::A <a@example.org>::::::::::0:",
+        "sub:u:255:22:1:1700000000::::::s:::::ed25519::", f"fpr:::::::::{d}:",           # a subkey's is no main key's
+        pub.format(b[-16:]), f"rvk:::22::::::{a}:80:", f"fpr:::::::::{b}:",              # one designated revoker
+        pub.format(c[-16:]), f"rvk:::22::::::{a}:80:", f"rvk:::1::::::{b}:c0:", "rev:::::::::", f"fpr:::::::::{c.lower()}:",
+        pub.format(d[-16:]), "sub:u:255:22:1:1700000000::::::s:::::ed25519::", f"fpr:::::::::{d}:",     # a key with no fpr line of its own
+    ])
+    assert gitsig._main_keys(listing.encode()) == [a, b, c]
+    assert gitsig._main_keys(listing.replace("\n", "\r\n").encode()) == [a, b, c] and gitsig._main_keys(b"") == []
+
+
+@needs_gpg
+def test_a_trust_signed_by_a_key_with_a_designated_revoker_is_added_and_followed(env, gnupg):
+    repo, db, root = env
+    jo, jo_pub = devtools.gpg_keygen(gnupg, "Jo <jo@desk.coop>")
+    fpr, pub = key_with_revoker(gnupg, "Careful <careful@desk.coop>", jo)
+    assert key_states(gnupg, pub) == {fpr: "-"}
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, jo_pub + pub, ".appkata/keys/both.asc")
+    devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    http = KeyServer()
+    p = sync.preview_trust(http, repo.url)
+    assert not p.error and http.asked == [], p.error               # it was "the OpenPGP key ... couldn't be found"
+    (s,) = p.signers
+    assert (s["fingerprint"], s["name"]) == (fpr, "Careful") and key_states(gnupg, s["key"]) == {fpr: "-"}
+    # each way a key is taken out of what is published gives that key, its revoker's too
+    assert gitsig.gpg_keys_of({fpr, jo}, [pub + jo_pub]).keys() == {fpr, jo}
+    assert gitsig.gpg_key_of(fpr, [jo_pub, pub + jo_pub]) == s["key"] == gitsig.gpg_key_of(fpr, [], gitsig.gpg_keys_of({fpr}, [pub])[fpr])
+    tid = sync.add_trust(db, p, root)
+    write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)
+    assert after_sync(env, tid, http) == ("", "", 4) and http.asked == []
+
+
+@needs_gpg
+def test_an_imported_authority_whose_key_has_a_designated_revoker_takes_in_its_published_revocation(env, gnupg):
+    from appkata_core import transfer
+    repo, db, root = env
+    jo, _ = devtools.gpg_keygen(gnupg, "Jo <jo@desk.coop>")
+    fpr, pub = key_with_revoker(gnupg, "Careful <careful@desk.coop>", jo)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, pub, ".appkata/keys/careful.asc")
+    devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    out = transfer.apply(db, KeyServer(), {"sources": [], "trusts": [
+        {"url": repo.url, "name": "Reviews", "authorities": [{"kind": "gpg", "fingerprint": fpr, "key": pub}]}]}, root)
+    assert out["trusts"] == 1 and not out["problems"], out
+    tid = db.one("SELECT id FROM trusts")["id"]
+    assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "-"}
+    revoked = revoked_copy(gnupg, fpr)                             # its owner's own revocation
+    assert key_states(gnupg, revoked) == {fpr: "r"}
+    write(repo, revoked, ".appkata/keys/careful.asc")
+    devtools.commit(repo, "the key, revoked", gpg_key=fpr, gnupghome=gnupg)        # published by its owner, with that key
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)           # signed by whoever took the key
+    http = KeyServer()
+    problem, detail, trust = after_sync(env, tid, http)
+    assert (problem, trust) == ("bad", 5) and "the signing key was revoked" in detail, (problem, detail)      # it was applied
+    assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"} and http.asked == []
+
+
+# ---------------------------------------------------------------- a revocation published by itself, and a designated revoker's
+# (#839's review, B3-1 and round 3; the owner's decisions 8.1 and 8.2). A revocation was read only inside the revoked
+# key's own export, and a designated revoker's counted only where the revoker's key happened to be in the keyring
+# that checked a commit. How it slipped past: every test revoked a key by importing its certificate and publishing
+# the key's export, with the key's own signature. The class is "a revocation that isn't the key's own packet", so
+# each form gpg writes one in is published here, by each who may publish it, with the revoker's key at each place
+# it may be, and followed to the next change the revoked key signs.
+def certificate(home, fpr):
+    """The revocation certificate gpg made with the key `fpr`: the armored block alone, as its owner publishes it."""
+    with open(os.path.join(home, "openpgp-revocs.d", fpr + ".rev")) as f:
+        text = f.read().replace(":-----BEGIN", "-----BEGIN")
+    return text[text.index("-----BEGIN"):]
+
+
+def designated_revocation(home, fpr, tmp_path, form):
+    """The revocation of the key `fpr` by its designated revoker, whose secret key is in `home`: as `gpg
+    --desig-revoke` writes it, or as the revoked key's export from a home that took that in."""
+    out = tmp_path / "desig.asc"
+    subprocess.run(["gpg", "--quiet", "--no-tty", "--command-fd", "0", "--armor", "--yes", "--output", str(out), "--desig-revoke", fpr],
+                   env={**os.environ, "GNUPGHOME": home}, input="y\n0\n\ny\n", capture_output=True, text=True, check=True)
+    written = out.read_text()
+    if form == "the certificate gpg wrote":
+        return written
+    other = tempfile.mkdtemp(prefix="revoked-")
+    try:
+        os.chmod(other, 0o700)
+        gpg(other, "--import", input=gpg(home, "--armor", "--export", fpr))
+        subprocess.run(["gpg", "--batch", "--quiet", "--import"], env={**os.environ, "GNUPGHOME": other}, input=written,
+                       capture_output=True, text=True)            # gpg keeps it, and says it can't check it: no revoker's key
+        return gpg(other, "--armor", "--export", fpr)
+    finally:
+        subprocess.run(["gpgconf", "--kill", "all"], env={**os.environ, "GNUPGHOME": other}, capture_output=True)
+        shutil.rmtree(other, ignore_errors=True)
+
+
+@needs_gpg
+def test_a_block_is_a_revocation_by_itself_only_when_it_holds_no_key(gnupg, tmp_path):
+    jo, jo_pub = devtools.gpg_keygen(gnupg, "Jo <jo@desk.coop>")
+    fpr, pub = key_with_revoker(gnupg, "Careful <careful@desk.coop>", jo)
+    cert, desig = certificate(gnupg, jo), designated_revocation(gnupg, fpr, tmp_path, "the certificate gpg wrote")
+    assert gitsig.revocation_blocks([jo_pub, cert, "notes\n", pub + cert + jo_pub]) == [cert, cert]
+    # a block that holds a key is read as a key, a revoked one and what gpg writes for a designated revoker too
+    assert gitsig.revocation_blocks([jo_pub + pub, revoked_copy(gnupg, jo), "", "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nAAAA\n", desig,
+                                     designated_revocation(gnupg, fpr, tmp_path, "the key's export")]) == []
+    cut = cert.replace(cert.splitlines()[-3], cert.splitlines()[-3][:-8])
+    assert gitsig.revocation_blocks([cut, cert.replace("\n", "\r\n")]) == [cert.replace("\n", "\r\n")]
+    assert not gitsig._has_revocation(jo_pub) and gitsig._has_revocation(revoked_copy(gnupg, jo)) and not gitsig._has_revocation("x")
+
+
+@needs_gpg
+@pytest.mark.parametrize("by", ["its owner", "another Authority"])
+def test_a_revocation_certificate_published_by_itself_revokes_the_authoritys_key_and_no_other(env, gnupg, by):
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    fpr, nadia = keys.fingerprint(0), keys.fingerprint(1)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    keys.commit(repo, "first")
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo.url), root)
+    other = second_authority(db, tid)
+    db.x("INSERT INTO authorities(trust_id, kind, fingerprint, key, enabled, pending) VALUES(?,?,?,?,1,0)", (tid, "gpg", nadia, keys.key(1)))
+    write(repo, certificate(gnupg, fpr), ".appkata/keys/jo-revoked.asc")              # no key in it: the certificate alone
+    published = keys.commit(repo, "my key is revoked") if by == "its owner" else devtools.commit(repo, "jo's key is revoked", **other)
+    write(repo, TABLE + row("Xz", 0))
+    second = keys.commit(repo, "second")                                    # signed by whoever took the key
+    http = KeyServer()
+    for _ in range(2):
+        assert after_sync(env, tid, http) == ("bad", f"Commit {second[:7]}: the signing key was revoked; not applied.", 5)        # it was applied
+        assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"} and key_states(gnupg, stored_key(db, tid, nadia)) == {nadia: "-"}
+        assert db.one("SELECT verified_commit FROM trusts WHERE id=?", (tid,))["verified_commit"] == published and http.asked == []
+    assert sync.preview_trust(KeyServer(), repo.url).error == f"The signature on {second[:7]} couldn't be verified: the signing key was revoked."
+    r = " ".join(reqdocs.item("R10.7.4").split())
+    assert "or by itself: the revocation certificate gpg makes with a key" in r
+
+
+@needs_gpg
+@pytest.mark.parametrize("form", ["the key's export", "the certificate gpg wrote"])
+@pytest.mark.parametrize("revoker", ["in the keys folder", "another Authority", "nowhere"])
+def test_a_designated_revokers_revocation_counts_where_the_revokers_key_is_known_and_is_kept(env, gnupg, tmp_path, revoker, form):
+    repo, db, root = env
+    jo, jo_pub = devtools.gpg_keygen(gnupg, "Jo <jo@desk.coop>")
+    fpr, pub = key_with_revoker(gnupg, "Careful <careful@desk.coop>", jo)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, pub, ".appkata/keys/careful.asc")
+    devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo.url), root)
+    other = second_authority(db, tid)
+    if revoker == "another Authority":
+        db.x("INSERT INTO authorities(trust_id, kind, fingerprint, key, enabled, pending) VALUES(?,?,?,?,1,0)", (tid, "gpg", jo, jo_pub))
+    write(repo, designated_revocation(gnupg, fpr, tmp_path, form), ".appkata/keys/careful-revoked.asc")        # Jo revokes Careful's key
+    if revoker == "in the keys folder":
+        write(repo, jo_pub, ".appkata/keys/jo.asc")
+    published = devtools.commit(repo, "careful's key is revoked", **other)
+    write(repo, TABLE + row("Xz", 0))
+    second = devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)  # signed by whoever took the key
+    http = KeyServer()
+    if revoker == "nowhere":                 # nothing to check the revocation with: it doesn't count
+        assert after_sync(env, tid, http) == ("", "", 0) and gitsig.REVOKER not in stored_key(db, tid, fpr)
+        return
+    revoked = ("bad", f"Commit {second[:7]}: the signing key was revoked; not applied.", 5)
+    for _ in range(2):
+        assert after_sync(env, tid, http) == revoked                        # it was applied, but for Jo an Authority and the export
+        assert db.one("SELECT verified_commit FROM trusts WHERE id=?", (tid,))["verified_commit"] == published and http.asked == []
+    key, _, kept = stored_key(db, tid, fpr).partition(gitsig.REVOKER)
+    empty = str(tmp_path / "empty")          # a home with no key in it: gpg needs both keys to say "revoked"
+    os.makedirs(empty, mode=0o700)
+    assert key_states(empty, key) == {fpr: "-"} and key_states(empty, kept) == {jo: "-"}
+    assert gitsig.check_commit(repo, second, [key]).status == "good" and gitsig.check_commit(repo, second, [key + gitsig.REVOKER + kept]).status == "bad"
+    if revoker == "in the keys folder":      # a Trust isn't added at a change the revoked key signed
+        assert sync.preview_trust(KeyServer(), repo.url).error == f"The signature on {second[:7]} couldn't be verified: the signing key was revoked."
+    # nothing is taken away again: the folder without the revocation and the revoker's key, Jo no Authority any more
+    git_(repo, "reset", "-q", "--hard", published)
+    git_(repo, "rm", "-q", "-r", ".appkata/keys")
+    write(repo, pub, ".appkata/keys/careful.asc")
+    devtools.commit(repo, "the folder as it was", **other)
+    db.x("DELETE FROM authorities WHERE trust_id=? AND fingerprint=?", (tid, jo))
+    write(repo, TABLE + row("Xz", 0))
+    again = devtools.commit(repo, "second, again", gpg_key=fpr, gnupghome=gnupg)
+    assert after_sync(env, tid, http) == ("bad", f"Commit {again[:7]}: the signing key was revoked; not applied.", 5)
+    # and it goes with the Authority into an export and back
+    from appkata_core import transfer
+    exported = transfer.export(db, {})["trusts"][0]
+    assert gitsig.REVOKER in exported["authorities"][0]["key"]
+    db.x("DELETE FROM trusts")
+    db.x("DELETE FROM authorities")
+    out = transfer.apply(db, KeyServer(), {"sources": [], "trusts": [exported]}, root)
+    assert out["trusts"] == 0 and out["problems"] == [f"{exported['name']}: the latest change ({again[:7]}) isn't signed by one of its authorities"], out
+    r = " ".join(reqdocs.item("R10.7.4").split())
+    assert "in a keyring of its own that holds just the key and its revoker's" in r
+
+
+# ---------------------------------------------------------------- names git writes in quotes (#839's review, P2-3)
+# git lists a path that holds a character outside ASCII, a quote or a backslash in quotes, with escapes, unless it is
+# asked for the names as they are (`-z`). So such a key file's name didn't end in `.asc`, and such a folder's
+# AppKata.md wasn't the one asked for: neither was ever read. How it slipped past: every test's names were plain
+# ASCII. The class is "a program's text for people read as data", so each listing of a Trust's files has its test.
+ODD = {"an accent": "jos\u00e9.asc", "a quote": 'jo"x.asc', "a backslash": "jo\\x.asc", "a line break": "two\nlines.asc",
+       "spaces": " spaced .pub", "another script, the folder too": "\u65e5\u672c/\u9375.asc"}
+no_such_name_on_windows = pytest.mark.skipif(os.name == "nt", reason="Windows has no file names with a quote")
+
+
+@needs_gpg
+@pytest.mark.parametrize("name", ODD.values(), ids=ODD.keys())
+def test_a_key_file_is_read_whatever_characters_its_name_holds(env, gnupg, name):
+    repo, db, root = env
+    fpr, pub = devtools.gpg_keygen(gnupg, "Jo <jo@desk.coop>")
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, pub, ".appkata/keys/" + name)
+    first = devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    assert gitsig.repo_gpg_keys(repo, first) == [pub]
+    http = KeyServer()
+    p = sync.preview_trust(http, repo.url)
+    assert not p.error and [s["fingerprint"] for s in p.signers] == [fpr] and http.asked == [], p.error
+
+
+@pytest.mark.parametrize("folder", ["r\u00e9zensionen", pytest.param('the "best"', marks=no_such_name_on_windows), "\u65e5\u672c"],
+                         ids=["an accent", "a quote", "another script"])
+def test_a_trusts_file_is_found_in_a_folder_whatever_characters_its_name_holds(env, folder):
+    repo, db, root = env
+    write(repo, TABLE + row("Xz", 5), folder + "/AppKata.md")
+    first = devtools.commit(repo, "first", ssh_seed=A)
+    assert gitsig.find_file(repo, first, folder + "/AppKata.md") == folder + "/AppKata.md"
+    import urllib.parse
+    p = sync.preview_trust(Http(), f"{repo.url}/blob/main/{urllib.parse.quote(folder)}/AppKata.md")       # as a browser gives it
+    assert not p.error and p.path == folder + "/AppKata.md", p.error
+    tid = sync.add_trust(db, p, root)
+    write(repo, TABLE + row("Xz", 2), folder + "/AppKata.md")
+    devtools.commit(repo, "second", ssh_seed=A)
+    t = synced(env, tid)
+    assert t["problem"] == "" and rows(db, tid)["Xz"]["trust"] == 2
+
+
+# ---------------------------------------------------------------- where a key is looked for (CR1 #262)
+# No requirement said where an OpenPGP signer's key is looked for, and `.gpg` was read by name though a
+# binary key is never taken. The test holds the code to the names R10.7.1 now gives, and R10.7.1 to them.
+@needs_gpg
+def test_a_trust_publishes_its_keys_as_armored_asc_or_pub_files_under_appkata_keys(env, gnupg):
+    repo = env[0]
+    made = {name: devtools.gpg_keygen(gnupg, f"{name} <{name}@example.org>") for name in ("asc", "pub", "below", "gpg", "txt", "bare",
+                                                                                         "elsewhere", "binary")}
+    armored = {name: pub for name, (_, pub) in made.items()}
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, armored["asc"], ".appkata/keys/a.asc")
+    write(repo, armored["pub"], ".appkata/keys/b.pub")
+    write(repo, armored["below"], ".appkata/keys/team/desk/c.asc")
+    write(repo, armored["gpg"], ".appkata/keys/d.gpg")
+    write(repo, armored["txt"], ".appkata/keys/e.txt")
+    write(repo, armored["bare"], ".appkata/keys/f")
+    write(repo, armored["elsewhere"], "keys/g.asc")
+    binary = subprocess.run(["gpg", "--batch", "--export", made["binary"][0]], env={**os.environ, "GNUPGHOME": gnupg},
+                            capture_output=True, check=True).stdout
+    with open(os.path.join(repo, ".appkata", "keys", "h.asc"), "wb") as f:
+        f.write(binary)
+    git_(repo, "add", "-A")
+    first = devtools.commit(repo, "first")
+    assert gitsig.repo_gpg_keys(repo, first) == [armored["asc"], armored["pub"], armored["below"]]
+    write(repo, armored["txt"], ".appkata/keys/later.asc")
+    assert gitsig.repo_gpg_keys(repo, first) == [armored["asc"], armored["pub"], armored["below"]]      # as that commit has them
+    assert gitsig.repo_gpg_keys(repo, devtools.commit(repo, "second")) == [armored["asc"], armored["pub"], armored["txt"], armored["below"]]
+    r = " ".join(reqdocs.item("R10.7.1").split())
+    assert "the folder `.appkata/keys/` at the root of its repository" in r and "in files named `*.asc` or `*.pub`" in r
+    assert "`https://keys.openpgp.org/vks/v1/by-fingerprint/<fingerprint>`" in r and KEY_SERVER.startswith("https://keys.openpgp.org/")
+    # the command R10.7.1 gives for a key's file, in full (the owner's decision 6.4), and what it writes is a key that is read
+    assert "`gpg --armor --export-options export-minimal --export <fingerprint> > .appkata/keys/<name>.asc`" in r
+    minimal = gpg(gnupg, "--armor", "--export-options", "export-minimal", "--export", made["asc"][0])
+    write(repo, minimal, ".appkata/keys/a.asc")
+    assert gitsig.repo_gpg_keys(repo, devtools.commit(repo, "third"))[0] == minimal and key_states(gnupg, minimal) == {made["asc"][0]: "-"}
+    # what the key server is sent: the fingerprint the signature names, once, and nothing when the repository has the key
+    signer = made["elsewhere"][0]
+    write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "signed", gpg_key=signer, gnupghome=gnupg)
+    http = KeyServer()
+    assert "couldn't be found (looked in .appkata/keys/ and keys.openpgp.org)" in sync.preview_trust(http, repo.url).error
+    assert http.asked == [KEY_SERVER + signer]
+    write(repo, TABLE + row("Xz", 3))
+    devtools.commit(repo, "signed", gpg_key=made["asc"][0], gnupghome=gnupg)
+    http = KeyServer()
+    assert not sync.preview_trust(http, repo.url).error and http.asked == []
+
+
+# ---------------------------------------------------------------- a key that can't be found, and one found later (CR1 #288)
+# A commit whose OpenPGP key was found nowhere was still "a new signer", under whatever name its author wrote, and
+# a key found for a commit was checked once and thrown away. How it slipped past: the one test of a missing key
+# asserted the pending signer it got. The class is "the walk's answer and the key lookup's answer disagree", so
+# each answer a lookup can have is followed here to what the Trust shows and to the next sync.
+def audit_of(db, kind):
+    return [r["action"] for r in db.all("SELECT * FROM audit WHERE kind=? ORDER BY id", (kind,))]
+
+
+@needs_gpg
+def test_a_commit_whose_key_is_found_nowhere_offers_nobody_as_a_signer_and_is_looked_for_again(env, gnupg):
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    keys.commit(repo, "first")
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo.url), root)
+    write(repo, TABLE + row("Xz", 0))
+    theirs = devtools.commit(repo, "second", author="Jo", email="jo@desk.coop", gpg_key=keys.fingerprint(1), gnupghome=gnupg)
+    nadia = keys.fingerprint(1)
+    for _ in range(2):                     # and again at the next sync: it is asked for each time
+        http = KeyServer()
+        assert after_sync(env, tid, http) == ("no-key", f"The OpenPGP key {nadia[-16:]} that signed {theirs[:7]} couldn't be found "
+                                              "(looked in .appkata/keys/ and keys.openpgp.org); changes from it on aren't applied.", 5)
+        assert http.asked == [KEY_SERVER + nadia]
+        assert [a["fingerprint"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))] == [keys.fingerprint(0)]
+    assert audit_of(db, "authority") == [] and audit_of(db, "trust") == ["refused a change to"]
+    assert "so nobody is shown as a new signer, whatever author the commit names" in " ".join(reqdocs.item("R10.8").split())
+    # the key turns up: its owner is a new signer, by the key's own name, and is trusted like any other
+    assert after_sync(env, tid, KeyServer({nadia: keys.key(1)}))[::2] == ("unknown-signer", 5)
+    (pend,) = db.all("SELECT * FROM authorities WHERE trust_id=? AND pending=1", (tid,))
+    assert (pend["fingerprint"], pend["name"], pend["email"], pend["pending_commits"]) == (nadia, "Nadia", "nadia@desk.coop", 1)
+    assert key_states(gnupg, pend["key"]) == {nadia: "-"} and audit_of(db, "authority") == ["found a new signer,"]
+    sync.trust_signer(db, tid, nadia)
+    http = KeyServer()
+    assert after_sync(env, tid, http) == ("", "", 0) and http.asked == []
+
+
+@needs_gpg
+@pytest.mark.parametrize("stored", ["without the subkey", "no key at all"])
+def test_an_authoritys_key_found_for_a_commit_is_stored_and_the_change_applied(env, gnupg, stored):
+    # An Authority signs with a subkey added since (the newer key is on the key server alone), or its row has no key
+    repo, db, root = env
+    fpr, pub = devtools.gpg_keygen(gnupg, "Mara Lindqvist <mara@lindqvist.se>")
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer({fpr: pub}), repo.url), root)
+    gpg(gnupg, "--passphrase", "", "--quick-add-key", fpr, "ed25519", "sign", "never")
+    sub = [line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys", fpr).splitlines() if line.startswith("fpr:")][1]
+    newer = gpg(gnupg, "--armor", "--export", fpr)
+    if stored == "no key at all":
+        db.x("UPDATE authorities SET key='' WHERE trust_id=?", (tid,))
+    write(repo, TABLE + row("Xz", 4))
+    second = devtools.commit(repo, "second", gpg_key=sub + "!", gnupghome=gnupg)
+    write(repo, TABLE + row("Xz", 3))
+    devtools.commit(repo, "third", gpg_key=sub + "!", gnupghome=gnupg)
+    http = KeyServer()
+    assert after_sync(env, tid, http)[::2] == ("no-key", 5) and http.asked == [KEY_SERVER + sub]
+    http = KeyServer({sub: newer})
+    assert after_sync(env, tid, http) == ("", "", 3) and http.asked == [KEY_SERVER + sub]         # asked once, for both commits
+    (a,) = db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))
+    assert (a["fingerprint"], a["enabled"], a["pending"], a["pending_commits"]) == (fpr, 1, 0, 0)
+    assert a["key"] == gitsig.gpg_key_of(fpr, [newer]) and audit_of(db, "authority") == []
+    assert second != a["last_commit"] == tip(repo)
+
+
+@needs_gpg
+def test_a_new_signers_key_that_is_found_and_does_not_make_the_signature_good_offers_nobody(env, gnupg):
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    keys.commit(repo, "first")
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo.url), root)
+    write(repo, TABLE + row("Xz", 0))
+    theirs = keys.commit(repo, "by nadia", who=1)
+    nadia = keys.fingerprint(1)
+    with open(os.path.join(gnupg, "openpgp-revocs.d", nadia + ".rev")) as f:
+        gpg(gnupg, "--import", input=f.read().replace(":-----BEGIN", "-----BEGIN"))
+    http = KeyServer({nadia: gpg(gnupg, "--armor", "--export", nadia)})
+    assert after_sync(env, tid, http) == ("bad", f"Commit {theirs[:7]}: the signing key was revoked; not applied.", 5)
+    assert db.all("SELECT * FROM authorities WHERE trust_id=? AND pending=1", (tid,)) == [] and audit_of(db, "authority") == []
+
+
+# ---------------------------------------------------------------- where gpg runs (CR1 #625)
+# One of the gpg runs had no home of its own. How it slipped past: nothing looked at where gpg ran, only at
+# what it answered. The class is "a gpg run outside a home made for it", so the test watches every gpg
+# AppKata starts, and every git it hands a gpg to, through a Trust being added and followed.
+@needs_gpg
+def test_every_gpg_run_has_a_home_made_for_it_and_the_users_own_is_never_made(env, gnupg, tmp_path, monkeypatch):
+    repo, db, root = env
+    monkeypatch.delenv("GNUPGHOME", raising=False)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "homes"))
+    os.makedirs(tempfile.tempdir)
+    users = os.path.join(os.path.expanduser("~"), ".gnupg")
+    assert users.startswith(str(tmp_path)) and not os.path.exists(users)          # the test's own home (conftest)
+    program, real, seen = gitsig.gpg_program(), subprocess.run, []
+
+    def run(cmd, *args, **kwargs):
+        if cmd[0] == program or any(str(a).startswith("gpg.program=") for a in cmd):         # AppKata's: the tests call "gpg"
+            seen.append((cmd, (kwargs.get("env") or os.environ).get("GNUPGHOME", "")))
+        return real(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    keys = GpgKeys(gnupg)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    keys.commit(repo, "first")
+    p = sync.preview_trust(KeyServer(), repo.url)
+    assert not p.error and (p.signers[0]["fingerprint"], p.signers[0]["name"]) == (keys.fingerprint(0), "Jo"), p.error
+    tid = sync.add_trust(db, p, root)
+    write(repo, TABLE + row("Xz", 4))
+    keys.commit(repo, "second")
+    assert after_sync(env, tid, KeyServer()) == ("", "", 4)
+    write(repo, TABLE + row("Xz", 3))
+    keys.commit(repo, "by nadia", who=1)
+    assert after_sync(env, tid, KeyServer({keys.fingerprint(1): keys.key(1)}))[::2] == ("unknown-signer", 4)
+    gpgs = [cmd for cmd, _ in seen if cmd[0] == program]
+    assert len(gpgs) > 5 and len(seen) > len(gpgs)                    # gpg itself, and git with a gpg to run
+    for cmd, home in seen:
+        assert os.path.dirname(home) == tempfile.tempdir and os.path.basename(home).startswith("appkata-gpg-"), cmd
+    for cmd in gpgs:
+        assert "--no-autostart" in cmd and "--batch" in cmd, cmd       # no gpg-agent is left behind in a home either
+    assert not [name for name in os.listdir(tempfile.tempdir) if name.startswith("appkata-gpg-")] and not os.path.exists(users)
+
+
+# ---------------------------------------------------------------- a signing subkey that ends (#839's review, P1-1, P1-2)
+# The stored key was exported with gpg's export-minimal, which leaves an expired subkey out whole, binding and
+# all: the end date its owner gave it was lost with it, and an older copy brought the subkey back without one.
+# How it slipped past: #241's tests changed a main key (a later date, a revocation), and #242's subkeys never
+# ended. The class is "what a key's owner says of a part of it, kept as said", so each way a signing subkey
+# ends has its test: retired by a date in the past, a date that was ahead and has passed, and its own date.
+THEN = "20200301T000000"
+
+
+def subkey_states(home, armored):
+    """The state of each subkey in an armored block, as gpg reads it today: "e" expired, "r" revoked, else "-"."""
+    lines = gpg(home, "--with-colons", "--import-options", "show-only", "--import", input=armored).splitlines()
+    return [line.split(":")[1] if line.split(":")[1] in ("e", "r") else "-" for line in lines if line.startswith("sub:")]
+
+
+def gpg_at(tmp_path, when):
+    """A gpg whose clock is at `when`: git signs with it, and AppKata checks with it where a test says so."""
+    wrapper = tmp_path / f"gpg-{when}"
+    wrapper.write_text(f'#!/bin/sh\nexec gpg --faked-system-time {when} "$@"\n')
+    wrapper.chmod(0o755)
+    return str(wrapper)
+
+
+@pytest.fixture
+def subkey(env, gnupg, tmp_path, monkeypatch):
+    """A Trust added in 2020 at a commit Alice signed with S, the signing subkey of her key (whose main key only
+    certifies): `make(expires)` gives (tid, the main key's fingerprint, S's, the key as it was then). Every commit
+    made afterwards is signed with a clock in 2020, as whoever holds S's secret key can."""
+    repo, db, root = env
+
+    def make(expires="never"):
+        os.makedirs(gnupg, mode=0o700)
+        gpg(gnupg, "--faked-system-time", "20200101T000000", "--passphrase", "", "--quick-gen-key", "Alice <alice@example.org>",
+            "ed25519", "cert", "never")
+        fpr = next(line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys").splitlines() if line.startswith("fpr:"))
+        gpg(gnupg, "--faked-system-time", "20200101T000100", "--passphrase", "", "--quick-add-key", fpr, "ed25519", "sign", expires)
+        sub = [line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys").splitlines() if line.startswith("fpr:")][1]
+        old = gpg(gnupg, "--armor", "--export", fpr)
+        for name, value in (("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "gpg.program"), ("GIT_CONFIG_VALUE_0", gpg_at(tmp_path, THEN))):
+            monkeypatch.setenv(name, value)
+        write(repo, TABLE + row("Xz", 5))
+        write(repo, old, ".appkata/keys/alice.asc")
+        devtools.commit(repo, "first", gpg_key=sub + "!", gnupghome=gnupg)
+        with monkeypatch.context() as m:
+            m.setattr(gitsig, "gpg_program", lambda: gpg_at(tmp_path, THEN))
+            p = sync.preview_trust(KeyServer(), repo.url)
+            assert not p.error and p.signers[0]["fingerprint"] == fpr, p.error
+            return sync.add_trust(db, p, root), fpr, sub, old
+    return make
+
+
+def ends(home, fpr, sub, date="2021-01-01"):
+    """Alice gives S an end date, in June 2020: the key as she then publishes it."""
+    gpg(home, "--faked-system-time", "20200601T000000", "--passphrase", "", "--quick-set-expire", fpr, date, sub)
+    return gpg(home, "--armor", "--export", fpr)
+
+
+@needs_gpg
+def test_a_signing_subkey_retired_by_an_end_date_in_the_past_stops_its_next_change(env, gnupg, subkey):
+    # R10.7.4: whoever holds S signs a change after Alice retired it; the copy that says so is in the repository
+    repo, db, _ = env
+    tid, fpr, sub, old = subkey()
+    assert subkey_states(gnupg, stored_key(db, tid, fpr)) == ["-"]
+    write(repo, ends(gnupg, fpr, sub), ".appkata/keys/alice.asc")
+    devtools.commit(repo, "the key, its subkey retired", **second_authority(db, tid))
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "signed with the retired subkey", gpg_key=sub + "!", gnupghome=gnupg)
+    http = KeyServer()
+    problem, detail, trust = after_sync(env, tid, http)
+    assert (problem, trust) == ("bad", 5) and "the signing key has expired" in detail, (problem, detail, trust)
+    assert subkey_states(gnupg, stored_key(db, tid, fpr)) == ["e"] and key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "-"}
+
+
+@needs_gpg
+def test_a_subkeys_end_date_taken_in_while_ahead_holds_once_passed_and_an_older_copy_does_not_undo_it(env, gnupg, subkey, tmp_path,
+                                                                                                    monkeypatch):
+    repo, db, _ = env
+    tid, fpr, sub, old = subkey()
+    other = second_authority(db, tid)
+    write(repo, ends(gnupg, fpr, sub), ".appkata/keys/alice.asc")
+    devtools.commit(repo, "the key, its subkey with an end date", **other)
+    with monkeypatch.context() as m:                  # a sync in July 2020, when S had months to run
+        m.setattr(gitsig, "gpg_program", lambda: gpg_at(tmp_path, "20200701T000000"))
+        assert after_sync(env, tid, KeyServer()) == ("", "", 5)
+    assert subkey_states(gnupg, stored_key(db, tid, fpr)) == ["e"]            # today: the date was kept, and has passed
+    write(repo, old, ".appkata/keys/alice.asc")                               # an Authority puts the old copy back
+    back = devtools.commit(repo, "the key as it was", **other)
+    assert after_sync(env, tid, KeyServer()) == ("", "", 5)
+    assert db.one("SELECT verified_commit FROM trusts WHERE id=?", (tid,))["verified_commit"] == back
+    assert subkey_states(gnupg, stored_key(db, tid, fpr)) == ["e"]            # the subkey is still in the copy, with its date
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "signed with S", gpg_key=sub + "!", gnupghome=gnupg)
+    problem, detail, trust = after_sync(env, tid, KeyServer())
+    assert (problem, trust) == ("bad", 5) and "the signing key has expired" in detail, (problem, detail, trust)
+    assert subkey_states(gnupg, stored_key(db, tid, fpr)) == ["e"]
+    r = " ".join(reqdocs.item("R10.7.4").split())
+    assert "a signing subkey its owner retired, by revoking it or by giving it an end date that has passed, stays retired" in r
+
+
+@needs_gpg
+def test_a_signing_subkey_past_its_own_date_is_an_expired_key_and_not_one_that_could_not_be_found(env, gnupg, subkey):
+    # P1-2: S was made with a year to run; a change signed with it then is first checked today
+    repo, db, _ = env
+    tid, fpr, sub, old = subkey("1y")
+    write(repo, TABLE + row("Xz", 3))
+    signed = devtools.commit(repo, "second, signed in 2020", gpg_key=sub + "!", gnupghome=gnupg)
+    for _ in range(2):
+        http = KeyServer()
+        problem, detail, trust = after_sync(env, tid, http)
+        assert (problem, detail, trust) == ("bad", f"Commit {signed[:7]}: the signing key has expired; not applied.", 5)
+        assert http.asked == [KEY_SERVER + fpr]          # R10.7.4's one request, by the main key: the subkey's isn't sent
+        assert subkey_states(gnupg, stored_key(db, tid, fpr)) == ["e"]
+
+
+@needs_gpg
+def test_a_signature_that_has_itself_expired_says_so_and_asks_no_key_server(env, gnupg, tmp_path, monkeypatch):
+    # #839's review, B1-6: git's X (a good signature past its own end date) was read as Y (a good signature by an
+    # expired key), so the row named the key, and every Sync asked keys.openpgp.org for a newer copy of a key that
+    # has no date to move (R10.7.4: the key server is asked about an Authority's key only when the key has expired)
+    repo, db, root = env
+    os.makedirs(gnupg, mode=0o700)
+    gpg(gnupg, "--faked-system-time", "20200101T000000", "--passphrase", "", "--quick-gen-key", "Mara <mara@lindqvist.se>",
+        "ed25519", "sign", "never")
+    fpr = next(line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys").splitlines() if line.startswith("fpr:"))
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, gpg(gnupg, "--armor", "--export", fpr), ".appkata/keys/mara.asc")
+    devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    p = sync.preview_trust(KeyServer(), repo.url)
+    assert not p.error, p.error
+    tid = sync.add_trust(db, p, root)
+    short = tmp_path / "gpg-short"                    # a signature made in 2020 that was good for a day
+    short.write_text('#!/bin/sh\nexec gpg --faked-system-time 20200601T000000 --default-sig-expire 1d "$@"\n')
+    short.chmod(0o755)
+    write(repo, TABLE + row("Xz", 4))
+    with monkeypatch.context() as m:
+        for name, value in (("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "gpg.program"), ("GIT_CONFIG_VALUE_0", str(short))):
+            m.setenv(name, value)
+        signed = devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)
+    chk = gitsig.check_commit(repo, signed, [stored_key(db, tid, fpr)])
+    assert (chk.status, chk.reason, chk.signer.fingerprint) == ("bad", "the signature has expired", fpr)
+    assert chk.reason != gitsig.EXPIRED
+    for _ in range(2):
+        http = KeyServer({fpr: gpg(gnupg, "--armor", "--export", fpr)})
+        assert after_sync(env, tid, http) == ("bad", f"Commit {signed[:7]}: the signature has expired; not applied.", 5)
+        assert http.asked == []
+    assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "-"}
+    assert "one whose own end date has passed" in " ".join(reqdocs.item("R10.8").split())
+
+
+# ---------------------------------------------------------------- what a Trust's repository can cost a Sync (#839's review, B1-1, P1-5, B1-3)
+# Since #241 every Sync reads the keys a Trust publishes, from commits nobody need have signed: every file, whole,
+# once for each Authority, with gpg runs that nothing ended. How it slipped past: every test published one or two
+# small keys for one Authority, and no test counted what a Sync runs. The class is "work whose amount somebody
+# else's repository sets", so the tests below hold each amount: the files read and their size, the gpg runs a
+# file costs, and that every program gitsig runs is given a time to end by.
+def padded(key, size):
+    """An armored key in a file of `size` bytes: gpg reads the key, and the rest is text after it."""
+    return key + "#" * (size - len(key) - 1) + "\n"
+
+
+def over(repo, pub, which):
+    """Key files that put `.appkata/keys/` over one of its limits, each named to sort before every other."""
+    if which == "one file too many":
+        for n in range(gitsig.KEY_FILES):
+            write(repo, "", f".appkata/keys/{n:03}.asc")              # whatever is in them: 64 and the Trust's own
+    elif which == "a file over the size":
+        write(repo, padded(pub, gitsig.KEY_FILE_BYTES + 1), ".appkata/keys/000.asc")
+    else:
+        for n in range(4):
+            write(repo, padded(pub, gitsig.KEY_BYTES // 4), f".appkata/keys/{n:03}.asc")
+
+
+LIMITS = {"one file too many": "it has 65 key files (at most 64)", "a file over the size": "one of its key files has 262145 bytes (at most 262144)",
+          "too much in all": "its key files have "}
+
+
+@needs_gpg
+def test_the_keys_a_trust_publishes_are_read_whole_or_not_at_all(env, gnupg, monkeypatch):
+    repo = env[0]
+    _, pub = devtools.gpg_keygen(gnupg, "Jo <jo@desk.coop>")
+    shown, real = [], gitsig.git
+    monkeypatch.setattr(gitsig, "git", lambda r, *args, **kw: (shown.append(args), real(r, *args, **kw))[1])
+    limit = gitsig.KEY_FILE_BYTES
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, padded(pub, limit), ".appkata/keys/a-at-the-limit.asc")
+    write(repo, pub, ".appkata/keys/c-small.pub")
+    write(repo, "x" * (limit + 1), ".appkata/keys/notes.txt")           # no key file: its size is nobody's limit
+    first = devtools.commit(repo, "first")
+    assert gitsig.repo_gpg_keys(repo, first) == [padded(pub, limit), pub]
+    write(repo, padded(pub, limit + 1), ".appkata/keys/b-over-it.asc")
+    del shown[:]
+    with pytest.raises(gitsig.KeysOverLimit) as e:
+        gitsig.repo_gpg_keys(repo, devtools.commit(repo, "one byte more"))
+    assert LIMITS["a file over the size"] in str(e.value)
+    assert [args for args in shown if args[0] == "cat-file"] == [("cat-file", "--batch-check=%(objectsize)")]       # the sizes, and
+    # nothing of the folder is read, the files within the limits neither
+    # all of them together, at the limit and then one byte over it
+    git_(repo, "rm", "-q", "-r", ".appkata/keys")
+    for n in range(4):
+        write(repo, padded(pub, gitsig.KEY_BYTES // 4), f".appkata/keys/{n}.asc")
+    assert gitsig.repo_gpg_keys(repo, devtools.commit(repo, "second")) == [padded(pub, gitsig.KEY_BYTES // 4)] * 4
+    write(repo, "\n", ".appkata/keys/z.asc")
+    with pytest.raises(gitsig.KeysOverLimit) as e:
+        gitsig.repo_gpg_keys(repo, devtools.commit(repo, "one byte more"))
+    assert f"its key files have {gitsig.KEY_BYTES + 1} bytes in all (at most {gitsig.KEY_BYTES})" in str(e.value)
+    # and their number
+    git_(repo, "rm", "-q", "-r", ".appkata/keys")
+    for n in range(gitsig.KEY_FILES):
+        write(repo, pub + f"{n}\n", f".appkata/keys/{n:03}.asc")
+    assert gitsig.repo_gpg_keys(repo, devtools.commit(repo, "third")) == [pub + f"{n}\n" for n in range(gitsig.KEY_FILES)]
+    write(repo, "", ".appkata/keys/one-more.pub")
+    del shown[:]
+    with pytest.raises(gitsig.KeysOverLimit) as e:
+        gitsig.repo_gpg_keys(repo, devtools.commit(repo, "one file more"))
+    assert LIMITS["one file too many"] in str(e.value)
+    assert [args[0] for args in shown] == ["ls-tree"]                # not even a size is asked
+    r = " ".join(reqdocs.item("R10.7.1").split())
+    assert (gitsig.KEY_FILES, gitsig.KEY_FILE_BYTES, gitsig.KEY_BYTES) == (64, 256 * 1024, 1024 * 1024)
+    assert "At most 64 of these files, none of more than 256 KiB, and 1 MiB of them in all" in r
+    assert "nothing in it is read" in r and "no commit can be checked with the keys of a folder that wasn't read" in r
+
+
+# The limits above read the first 64 files in the order of their paths, and what came after was left unread "as if
+# it weren't there": so whoever can push hid a file by naming others to sort before it, and a revocation the Trust
+# published was never taken in (#839's review, B2-1a). How it slipped past: the limits' test held what is read, and
+# no test asked what a file left unread had to say. The class is "part of an answer taken for the whole", so
+# each limit is tried against the one file that matters most, and at each place the folder is read.
+# Since the owner's decisions 6.1 and 6.2 the folder is an Authority's to change and is read as a verified commit
+# has it, so the commit that puts it over a limit is itself the one the Trust stops at, whoever signed it.
+@needs_gpg
+@pytest.mark.parametrize("which", LIMITS)
+def test_a_keys_folder_over_a_limit_stops_the_trust_at_its_commit_and_hides_no_revocation(env, gnupg, which):
+    repo, db, root = env
+    fpr, pub = devtools.gpg_keygen(gnupg, "Gone <gone@example.org>")
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, pub, ".appkata/keys/gone.asc")
+    first = devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo.url), root)
+    write(repo, revoked_copy(gnupg, fpr), ".appkata/keys/gone.asc")
+    over(repo, pub, which)                                                  # the key, revoked, in a folder filled by the same commit
+    full = devtools.commit(repo, "the key, revoked", gpg_key=fpr, gnupghome=gnupg)
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)           # signed by whoever took the key
+    http = KeyServer()
+    for _ in range(2):
+        problem, detail, trust = after_sync(env, tid, http)
+        assert (problem, trust) == ("keys", 5), (problem, detail)           # not applied, and not "no problem"
+        assert detail.startswith(f"The keys folder (.appkata/keys/) is over its limits at {full[:7]}: {LIMITS[which]}"), detail
+        assert detail.endswith("Changes from that commit on aren't applied.")
+        assert db.one("SELECT verified_commit FROM trusts WHERE id=?", (tid,))["verified_commit"] == first
+    git_(repo, "rm", "-q", ".appkata/keys/0*.asc")                          # cleared in a commit on top: that commit keeps its folder
+    devtools.commit(repo, "the folder, cleared", gpg_key=fpr, gnupghome=gnupg)
+    assert after_sync(env, tid, http)[::2] == ("keys", 5)
+    git_(repo, "reset", "-q", "--hard", first)                              # the commit made again without the files: the revocation is read
+    write(repo, revoked_copy(gnupg, fpr), ".appkata/keys/gone.asc")
+    devtools.commit(repo, "the key, revoked", gpg_key=fpr, gnupghome=gnupg)
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)
+    problem, detail, trust = after_sync(env, tid, http)
+    assert (problem, trust) == ("bad", 5) and "the signing key was revoked" in detail
+    assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"} and http.asked == []
+
+
+@pytest.mark.parametrize("which", ["one file too many", "a file over the size"])
+def test_no_trust_is_added_or_imported_at_a_commit_whose_keys_folder_is_over_a_limit_whatever_key_signed_it(env, which):
+    # 6.2 at the two places a Trust starts: the folder of that commit is the first one read, at the first sync. It was
+    # looked at only for an OpenPGP signer whose key wasn't at hand, so a Trust with an SSH key was added, and stopped
+    from appkata_core import transfer
+    repo, db, root = env
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, "a key\n", ".appkata/keys/own.asc")
+    over(repo, "a key\n", which)
+    first = devtools.commit(repo, "first", ssh_seed=A)
+    said = f"The keys folder (.appkata/keys/) is over its limits at {first[:7]}: {LIMITS[which]}"
+    assert sync.preview_trust(Http(), repo.url).error == said + "."
+    keys = SshKeys()
+    out = transfer.apply(db, Http(), {"sources": [], "trusts": [{"url": repo.url, "name": "Reviews", "authorities": [
+        {"kind": "ssh", "fingerprint": keys.fingerprint(0), "key": keys.key(0)}]}]}, root)
+    assert (out["trusts"], out["problems"]) == (0, ["Reviews: " + said])
+
+
+@needs_gpg
+@pytest.mark.parametrize("fails", ["--batch-check=%(objectsize)", "blob"], ids=["its size", "its text"])
+def test_a_key_file_git_cannot_read_ends_the_trusts_sync_and_hides_no_revocation(env, gnupg, monkeypatch, fails):
+    # the same class, one file at a time: a key file whose size or text git didn't give (an object the clone
+    # doesn't have and couldn't fetch) was left out without a word, whatever it held
+    repo, db, root = env
+    fpr, pub = devtools.gpg_keygen(gnupg, "Gone <gone@example.org>")
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, pub, ".appkata/keys/gone.asc")
+    devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo.url), root)
+    write(repo, revoked_copy(gnupg, fpr), ".appkata/keys/gone.asc")
+    devtools.commit(repo, "the key, revoked", gpg_key=fpr, gnupghome=gnupg)
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)
+    real, gone = gitsig.git, "0123456789" * 4                      # no object of the repository
+
+    def git(r, *args, **kw):
+        if args[:2] == ("cat-file", fails):                        # git is asked for an object it doesn't have
+            args = args[:2] + (gone,) * (fails == "blob")
+            kw = {**kw, "input": (gone + "\n").encode()} if "input" in kw else kw
+        return real(r, *args, **kw)
+    with monkeypatch.context() as m:
+        m.setattr(gitsig, "git", git)
+        problem, detail, trust = after_sync(env, tid, KeyServer())
+        assert (problem, trust) == ("unreachable", 5), (problem, detail)          # the revoked key's change was applied
+    problem, detail, trust = after_sync(env, tid, KeyServer())
+    assert (problem, trust) == ("bad", 5) and "the signing key was revoked" in detail
+
+
+@needs_gpg
+def test_a_keys_folder_over_a_limit_is_not_where_a_new_signers_key_is_looked_for_and_the_key_server_is_asked(env, gnupg):
+    # The owner's decision 6.3 (pass 3's B3-4): a signer's key was looked for in the folder of the signer's own
+    # commit, and over a limit there the Trust stopped with nobody offered and the key server not asked. The key is
+    # looked for in the folder as the last verified commit has it, then at the key server; the commit's own folder
+    # is not read, so what it holds, and how much, decides nothing about who is offered as a new signer.
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    nadia = keys.fingerprint(1)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    over(repo, keys.key(0), "one file too many")
+    first = keys.commit(repo, "first")
+    http = KeyServer({keys.fingerprint(0): keys.key(0)})
+    p = sync.preview_trust(http, repo.url)             # no Trust is added at such a commit (6.2): the key server is no way around it
+    assert p.error == f"The keys folder (.appkata/keys/) is over its limits at {first[:7]}: it has 65 key files (at most 64)." and not p.signers
+    assert http.asked == []
+    git_(repo, "rm", "-q", ".appkata/keys/0*.asc")
+    keys.commit(repo, "the folder, cleared")       # a signed change, and the commit the Trust starts at
+    p = sync.preview_trust(http, repo.url)
+    assert not p.error and http.asked == [], p.error
+    tid = sync.add_trust(db, p, root)
+    write(repo, TABLE + row("Xz", 3))
+    write(repo, keys.key(1), ".appkata/keys/nadia.asc")
+    over(repo, keys.key(1), "one file too many")
+    new = keys.commit(repo, "a new signer's", who=1)
+    for found in (False, True):
+        http = KeyServer({nadia: keys.key(1)} if found else {})
+        problem, detail, trust = after_sync(env, tid, http)
+        assert http.asked == [KEY_SERVER + nadia]            # it wasn't asked, and the Trust's problem was "keys"
+        assert (problem, trust) == (("unknown-signer" if found else "no-key"), 5), (problem, detail)
+    (pend,) = db.all("SELECT * FROM authorities WHERE trust_id=? AND pending=1", (tid,))
+    assert (pend["fingerprint"], pend["pending_commits"]) == (nadia, 1) and key_states(gnupg, pend["key"]) == {nadia: "-"}
+    # once she is an Authority her commit is the one checked, and its folder the one that would be read next: over a
+    # limit, the Trust stops at it (6.2)
+    sync.trust_signer(db, tid, nadia)
+    for _ in range(2):
+        problem, detail, trust = after_sync(env, tid, KeyServer())
+        assert (problem, trust) == ("keys", 5), (problem, detail)
+        assert detail == (f"The keys folder (.appkata/keys/) is over its limits at {new[:7]}: it has 66 key files (at most 64). "
+                          "Changes from that commit on aren't applied.")
+    r = " ".join(reqdocs.item("R10.7.1").split())
+    assert "never as the commit whose signer is looked for has it" in r
+
+
+# B2-1a's stop was one stop for both places the folder is read: a folder over a limit at a commit whose signer's
+# key is looked for ended the whole sync, so the Authority's changes the walk had verified below that commit
+# were dropped with it, where every other stop at a commit keeps them (#839's review, P3-3). How it slipped
+# past: the test above has no verified change under the commit it stops at. The class is "one answer for
+# two places that differ". Since the owner's decisions 6.1 and 6.2 there is one place: the folder of a commit
+# the walk has verified, and over a limit there the stop is at that commit, like any other stop at a commit.
+@needs_gpg
+@pytest.mark.parametrize("which", LIMITS)
+def test_a_keys_folder_over_a_limit_stops_at_its_commit_and_keeps_what_was_verified_before_it(env, gnupg, which):
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    keys.commit(repo, "first")
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo.url), root)
+    write(repo, TABLE + row("Xz", 4))
+    by_jo = keys.commit(repo, "the Authority's change")
+    over(repo, keys.key(1), which)                           # the folder filled, by the Authority's own commit
+    full = keys.commit(repo, "a full folder")
+    write(repo, TABLE + row("Xz", 2))
+    keys.commit(repo, "the Authority's next change")
+    http = KeyServer({keys.fingerprint(1): keys.key(1)})
+
+    def state():
+        problem, detail, trust = after_sync(env, tid, http)
+        return problem, detail, trust, db.one("SELECT verified_commit FROM trusts WHERE id=?", (tid,))["verified_commit"]
+    for _ in range(2):
+        problem, detail, trust, verified = state()
+        assert (problem, trust, verified) == ("keys", 4, by_jo), (problem, detail, trust)      # the Authority's change is kept
+        assert detail == (f"The keys folder (.appkata/keys/) is over its limits at {full[:7]}: {LIMITS[which]}"
+                          + detail[detail.index(LIMITS[which]) + len(LIMITS[which]):]), detail
+        assert detail.endswith(". Changes from that commit on aren't applied.")
+        assert [a["fingerprint"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))] == [keys.fingerprint(0)]
+        assert http.asked == []
+    assert audit_of(db, "trust")[-2:] == ["applied signed changes from", "refused a change to"]          # each once
+    # as at any stop at a commit, a commit on top doesn't end it, one that clears the folder neither
+    git_(repo, "rm", "-q", ".appkata/keys/0*.asc")
+    keys.commit(repo, "the folder, cleared")
+    assert state()[::2] == ("keys", 4) and state()[3] == by_jo
+    r = " ".join(reqdocs.item("R10.7.1").split())
+    assert "the Trust stops at that commit" in r and "the changes verified before it are applied" in r
+
+
+def gpg_runs(monkeypatch):
+    """The gpg runs AppKata makes from here on (the tests' own call "gpg" by its name)."""
+    program, real, seen = gitsig.gpg_program(), subprocess.run, []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, *args, **kw: (seen.append(cmd) if cmd[0] == program else None,
+                                                                    real(cmd, *args, **kw))[1])
+    return seen
+
+
+@needs_gpg
+def test_a_sync_reads_each_published_key_file_once_however_many_authorities_the_trust_has(env, gnupg, monkeypatch):
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    others = [devtools.gpg_keygen(gnupg, f"Signer {n} <s{n}@desk.coop>") for n in range(3)]
+    files = 12
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    for n in range(files - 1):
+        write(repo, keys.key(1), f".appkata/keys/nadia-{n}.asc")             # nobody's here: Nadia is no Authority
+    keys.commit(repo, "first")
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo.url), root)
+    seen = gpg_runs(monkeypatch)
+    assert after_sync(env, tid, KeyServer()) == ("", "", 5)
+    alone = len(seen)
+    for n, (fpr, pub) in enumerate(others):         # three more Authorities, enabled, disabled and pending; none has a published copy
+        db.x("INSERT INTO authorities(trust_id, kind, fingerprint, key, enabled, pending) VALUES(?,?,?,?,?,?)",
+             (tid, "gpg", fpr, pub, int(n == 0), int(n == 2)))
+    del seen[:]
+    assert after_sync(env, tid, KeyServer()) == ("", "", 5)
+    assert len(seen) == alone, (len(seen), alone)                  # it was two runs a file for each Authority
+    assert alone <= 2 * files + 12, alone                          # a file is read (2 runs); Jo's copy is taken out and merged
+
+
+@needs_gpg
+def test_published_files_that_each_hold_every_authoritys_key_cost_a_sync_one_reading_each(env, gnupg, monkeypatch):
+    # #839's review, B1-1's rest (B2-5): the test above publishes files that hold nobody's key. An Authority's key
+    # is public, so anyone who can push can put every Authority's key in every file, and each file was then given
+    # to gpg whole, six runs, once for each Authority. The class is the same; the amount held here is the product.
+    repo, db, root = env
+    made = [devtools.gpg_keygen(gnupg, f"Signer {n} <s{n}@desk.coop>") for n in range(4)]
+    every = gpg(gnupg, "--armor", "--export")
+    assert set(key_states(gnupg, every)) == {fpr for fpr, _ in made}
+    files = 8
+    write(repo, TABLE + row("Xz", 5))
+    for n in range(files):
+        write(repo, every + f"file {n}\n", f".appkata/keys/all-{n}.asc")
+    devtools.commit(repo, "first", gpg_key=made[0][0], gnupghome=gnupg)
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo.url), root)
+    seen = gpg_runs(monkeypatch)
+    assert after_sync(env, tid, KeyServer()) == ("", "", 5)
+    one = len(seen)
+    for n, (fpr, pub) in enumerate(made[1:]):       # three more Authorities: enabled, disabled and pending
+        db.x("INSERT INTO authorities(trust_id, kind, fingerprint, key, enabled, pending) VALUES(?,?,?,?,?,?)",
+             (tid, "gpg", fpr, pub, int(n == 0), int(n == 2)))
+    del seen[:]
+    assert after_sync(env, tid, KeyServer()) == ("", "", 5)
+    four = len(seen)
+    # a file: imported, listed, exported. An Authority: its stored key read (3 runs), and one merge with what the files hold (4)
+    assert one <= 3 * files + 7 and four <= 3 * files + 4 * 7, (one, four)           # it was 6 runs a file for each Authority
+    assert four - one <= 3 * 7, (one, four)                                          # nothing that grows with files x Authorities
+    # and each Authority is still given what the files say of its own key, and of no other
+    last = made[3][0]
+    with open(os.path.join(gnupg, "openpgp-revocs.d", last + ".rev")) as f:
+        gpg(gnupg, "--import", input=f.read().replace(":-----BEGIN", "-----BEGIN"))
+    write(repo, gpg(gnupg, "--armor", "--export"), f".appkata/keys/all-{files - 1}.asc")       # the last file alone has it revoked
+    devtools.commit(repo, "one key, revoked", gpg_key=made[0][0], gnupghome=gnupg)
+    del seen[:]
+    assert after_sync(env, tid, KeyServer()) == ("", "", 5)
+    # two folders are read: the last verified commit's and the one of the commit that changed it; that commit's check: 4 keys;
+    # and the key that now carries a revocation is looked at once (2 runs): its owner's own, so no revoker is looked for
+    assert len(seen) <= 2 * (3 * files + 4 * 7) + 4 + 2, len(seen)
+    assert {fpr: key_states(gnupg, stored_key(db, tid, fpr)) for fpr, _ in made} == \
+        {fpr: {fpr: "r" if fpr == last else "-"} for fpr, _ in made}
+
+
+@needs_gpg
+def test_a_signers_key_in_files_of_many_keys_costs_its_lookup_a_few_gpg_runs_a_file(env, gnupg, monkeypatch):
+    # #839's review, P3-1: the two tests above count a Sync's merge of its Authorities' keys. The other road that
+    # reads the folder, the lookup of a signature's key that isn't at hand (Add trust, and a sync's new signer), still
+    # took the signer's key out of each file by deleting every other key in it, one gpg run each: the folder's limits
+    # are of files and bytes, and a megabyte holds thousands of small keys. Same class; the amount held here is
+    # the keys in a file, on each road that looks a signer up.
+    repo, db, root = env
+    crowd = 24
+    made = [devtools.gpg_keygen(gnupg, f"Signer {n} <s{n}@desk.coop>") for n in range(crowd)]
+    every = gpg(gnupg, "--armor", "--export")
+    assert len(key_states(gnupg, every)) == crowd
+    (jo, jo_pub), (nadia, nadia_pub) = made[-1], made[0]
+    files = 3
+    write(repo, TABLE + row("Xz", 5))
+    for n in range(files):
+        write(repo, every + f"file {n}\n", f".appkata/keys/all-{n}.asc")
+    devtools.commit(repo, "first", gpg_key=jo, gnupghome=gnupg)
+    seen = gpg_runs(monkeypatch)
+    http = KeyServer()
+    p = sync.preview_trust(http, repo.url)
+    assert not p.error and http.asked == [], p.error
+    (s,) = p.signers
+    assert s["fingerprint"] == jo and key_states(gnupg, s["key"]) == {jo: "-"}
+    # a file: tried for the signature (1 run), then imported, listed and exported (3); the key: merged (3) and tried (1);
+    # and the first check, with no key. It was 23 more runs for each file that holds the key.
+    bound = 4 * files + 5
+    assert len(seen) <= bound, (len(seen), bound)
+    tid = sync.add_trust(db, p, root)
+    write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "by nadia", gpg_key=nadia, gnupghome=gnupg)
+    del seen[:]
+    assert after_sync(env, tid, http)[::2] == ("unknown-signer", 5) and http.asked == []
+    (pend,) = db.all("SELECT * FROM authorities WHERE trust_id=? AND pending=1", (tid,))
+    assert pend["fingerprint"] == nadia and key_states(gnupg, pend["key"]) == {nadia: "-"}
+    # the sync's own reading of the files for its Authority (3 runs a file, 7 for the Authority), the lookup, and two walks
+    assert len(seen) <= 3 * files + 7 + bound + 4, len(seen)
+    # and where a key is still taken out the long way (the cut doesn't give it), the others go in one run, not one each
+    del seen[:]
+    assert key_states(gnupg, gitsig._one_key(gitsig.gpg_program(), jo, every)) == {jo: "-"}
+    assert [[arg for arg in cmd if arg.startswith("--") and arg not in ("--batch", "--quiet", "--no-autostart")][-1] for cmd in seen] == \
+        ["--import", "--list-keys", "--delete-keys", "--export"]
+    assert len(seen[2]) - seen[2].index("--delete-keys") - 1 == crowd - 1
+    # #839's review, B4-1: a run holds only so many keys (a command line's length), and no test reached a second
+    # run, so a slip past the first one passed. With runs of 10: three of them, each other key named once
+    monkeypatch.setattr(gitsig, "_DELETE_RUN", 10)
+    del seen[:]
+    assert key_states(gnupg, gitsig._one_key(gitsig.gpg_program(), jo, every)) == {jo: "-"}
+    deleted = [cmd[cmd.index("--delete-keys") + 1:] for cmd in seen if "--delete-keys" in cmd]
+    assert [len(run) for run in deleted] == [10, 10, 3], deleted
+    assert sorted(fpr for run in deleted for fpr in run) == sorted(fpr for fpr, _ in made if fpr != jo)
+    assert len(seen) == 6 and "--export" in seen[-1]                         # import, list, the three, export
+
+
+@needs_gpg
+def test_gpgs_export_is_cut_into_its_keys_by_their_own_fingerprints_or_not_at_all(gnupg):
+    made = [devtools.gpg_keygen(gnupg, f"Signer {n} <s{n}@desk.coop>") for n in range(3)]
+    export = subprocess.run(["gpg", "--batch", "--quiet", "--export"], env={**os.environ, "GNUPGHOME": gnupg}, capture_output=True,
+                            check=True).stdout
+    blocks = gitsig._key_blocks(export)
+    assert blocks.keys() == {fpr for fpr, _ in made} and b"".join(blocks.values()) == export
+    for fpr, block in blocks.items():               # each is that key and no other, as gpg reads it
+        shown = subprocess.run(["gpg", "--batch", "--with-colons", "--import-options", "show-only", "--import"], input=block,
+                               env={**os.environ, "GNUPGHOME": gnupg}, capture_output=True, check=True).stdout.decode()
+        assert [line.split(":")[9] for line in shown.splitlines() if line.startswith("fpr:")][:1] == [fpr] and shown.count("pub:") == 1
+    assert gitsig._key_blocks(b"") == {}
+    for broken in (export[:-1], export[1:], b"\x00" + export, export + b"\x99", export + b"\xff", b"not packets", export[:3]):
+        assert gitsig._key_blocks(broken) == {}, broken[:8]
+    one = next(iter(blocks.values()))
+    assert gitsig._key_blocks(one[len(one) // 2:]) == {}             # packets with no key before them
+    assert gitsig._key_blocks(b"\x98\x01\x03" + export) == blocks         # a key of a version not made here is left out
+
+
+def run_by_gitsig(monkeypatch):
+    """Every program gitsig starts from here on: (the command, what it was started with)."""
+    import sys
+    real, seen = subprocess.run, []
+
+    def run(cmd, *args, **kw):
+        if sys._getframe(1).f_globals.get("__name__") == "appkata_core.gitsig":
+            seen.append((cmd, kw))
+        return real(cmd, *args, **kw)
+    monkeypatch.setattr(subprocess, "run", run)
+    return seen
+
+
+@needs_gpg
+def test_every_program_a_trusts_check_runs_is_given_a_time_to_end_by(env, gnupg, monkeypatch):
+    # what runs is git and gpg on a repository and keys somebody else wrote: none may hold a Sync for good
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    seen = run_by_gitsig(monkeypatch)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    keys.commit(repo, "first")
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo.url), root)
+    write(repo, TABLE + row("Xz", 4))
+    keys.commit(repo, "second")
+    assert after_sync(env, tid, KeyServer()) == ("", "", 4)
+    write(repo, TABLE + row("Xz", 3))
+    keys.commit(repo, "by nadia", who=1)
+    assert after_sync(env, tid, KeyServer({keys.fingerprint(1): keys.key(1)}))[::2] == ("unknown-signer", 4)
+    ran = {" ".join(str(c) for c in cmd[:6]) for cmd, _ in seen}
+    for name in ("merge-base", "cat-file commit", "verify-commit", "--import", "--export", "clone", "fetch"):
+        assert [r for r in ran if name in r], (name, ran)                    # each kind of run was seen
+    without = sorted({" ".join(str(c) for c in cmd[:6]) for cmd, kw in seen if not kw.get("timeout")})
+    assert not without, without
+
+
+@needs_gpg
+def test_a_gpg_that_does_not_answer_ends_that_trusts_sync_and_the_next_trust_is_synced(tmp_path, gnupg, monkeypatch, serve):
+    # R10.8: a Trust that can't be synced says so on its row and doesn't hold back the others
+    db, root, repos, tids = two_trusts(tmp_path, monkeypatch, serve)
+    fpr, pub = devtools.gpg_keygen(gnupg, "Jo <jo@desk.coop>")
+    write(repos[0], TABLE + row("Xz", 3))
+    write(repos[0], pub, ".appkata/keys/jo.asc")
+    signed = devtools.commit(repos[0], "third", gpg_key=fpr, gnupghome=gnupg)
+    db.x("INSERT INTO authorities(trust_id, kind, fingerprint, key) VALUES(?,?,?,?)", (tids[0], "gpg", fpr, pub))
+    slow = tmp_path / "gpg-slow"
+    slow.write_text("#!/bin/sh\nexec sleep 5\n")
+    slow.chmod(0o755)
+    monkeypatch.setattr(gitsig, "gpg_program", lambda: str(slow))
+    monkeypatch.setattr(gitsig, "GPG_TIMEOUT", 0.3)
+    with pytest.raises(gitsig.GitError, match="^gpg timed out$"):
+        gitsig.gpg_key_of(fpr, [pub])
+    with pytest.raises(gitsig.GitError, match="^git verify-commit timed out$"):        # git's own run of gpg
+        gitsig.check_commit(repos[0], signed, [])
+    sync.sync_all(db, Http(), root=root)
+    one, two = (db.one("SELECT * FROM trusts WHERE id=?", (tid,)) for tid in tids)
+    assert (one["problem"], one["problem_detail"]) == ("unreachable", "gpg timed out") and rows(db, tids[0])["Xz"]["trust"] == 5
+    assert two["problem"] == "" and rows(db, tids[1])["Xz"]["trust"] == 4
+
+
+# ---------------------------------------------------------------- a Trust's address (CR1 #228)
+OPTIONS = ["--upload-pack=touch {marker};:", "-c", "-ucore.sshCommand=touch {marker}", " --template={marker}",
+           "ext::sh -c 'touch {marker}'", "ext::touch%20{marker}", "fd::3", "ssh://-oProxyCommand=touch%20{marker}/x",
+           "-oProxyCommand=x@example.org:r.git", "ftp://example.org/reviews.git", "https://", "https:// example.org/r", "", "  ", None]
+
+
+@pytest.mark.parametrize("url", OPTIONS)
+def test_an_address_git_would_read_as_something_else_is_refused(url, tmp_path):
+    # R7.6.1: a Trust is a git repository URL. An option, a helper to run and a transport AppKata doesn't use aren't
+    with pytest.raises(gitsig.GitError) as e:
+        gitsig.locate(url.format(marker=tmp_path / "marker") if url else url)
+    assert str(e.value) == gitsig.NOT_AN_ADDRESS
+
+
+def test_the_addresses_a_trust_may_have():
+    # R7.6.1: an https or an ssh URL, or the short SSH form, and a forge's web address of a file
+    loc = gitsig.Location
+    for url in ("https://example.org/jo/reviews", "HTTPS://example.org/jo/reviews.git", "https://127.0.0.1:8443/jo/reviews",
+                "ssh://git@example.org/jo/reviews.git", "SSH://git@example.org:2222/jo/reviews", "git@example.org:jo/reviews.git",
+                "example.org:jo/reviews.git", "git@c:jo/reviews.git"):
+        assert gitsig.locate(url) == loc(url, "") == gitsig.locate(f"  {url}\n"), url
+    assert gitsig.locate("https://github.com/jo/reviews/blob/main/docs/AppKata.md") == loc("https://github.com/jo/reviews.git", "docs/AppKata.md", "main")
+
+
+# ---------------------------------------------------------------- nothing but https and ssh (the owner's decision 5 on #839)
+# A Trust's address could be a folder or a file on this computer, a network share, `file://`, `git://` and `http://`.
+# A folder was looked at before any check (on Windows, looking at a share signs the user in to its host: P1-4, which
+# round 1 closed for an imported file only), and `git://` and `http://` say nothing of whose repository arrives.
+# How it slipped past: #228 asked which addresses git may be given, and every answer was kept because a test used
+# it. The class is "an address taken because it works", so each form that isn't https or ssh is held to a refusal
+# at each place an address comes from (typed, imported, stored), before anything is asked about it.
+def refused(repo):
+    """Every form of address that isn't one, by what it is; `repo` is a repository that is really there."""
+    return {
+        "a folder that is a repository": repo, "the folder with spaces around it": f"  {repo}\n", "a file in it": os.path.join(repo, "AppKata.md"),
+        "a folder from here": os.path.relpath(repo), "a folder from here, with ./": "./" + os.path.relpath(repo),
+        "a folder from the one above": "../" + os.path.basename(os.getcwd()) + "/" + os.path.relpath(repo), "a folder from home": "~/reviews",
+        "a folder that isn't there": os.path.join(repo, "gone"), "two slashes": "/" + repo, "a name alone": "reviews",
+        "file://": "file://" + repo, "file:// in capitals": "FILE://" + repo, "file://localhost": "file://localhost" + repo,
+        "a drive": "C:\\reviews", "a drive, with slashes": "c:/reviews", "a drive's own folder": "C:reviews",
+        "a share": r"\\host\share\reviews", "a share, with slashes": "//host/share/reviews", "a share, mixed": r"\/host\share",
+        "a share as file://": r"file://\\host\share\reviews", "a share as file:////": "file:////host/share/reviews",
+        "a WebDAV share": r"\\host@SSL\share\reviews", "a share by its long name": r"\\?\UNC\host\share\reviews",
+        "a drive by its long name": r"\\?\C:\share\reviews", "a device": r"\\.\pipe\share", "a share with spaces around it": r"  \\host\share ",
+        "git://": "git://example.org/jo/reviews.git", "http://": "http://example.org/jo/reviews.git", "http://, this computer": "http://127.0.0.1:8080/reviews",
+        "a file's web address over http": "http://example.org/jo/reviews/blob/main/AppKata.md", "nostr://": "nostr://npub1k3nj8f2q/app-reviews",
+        "ftp://": "ftp://example.org/reviews.git", "git+ssh://": "git+ssh://example.org/jo/reviews", "rsync://": "rsync://example.org/reviews"}
+
+
+REFUSED = list(refused("/x"))
+
+
+@pytest.mark.parametrize("what", REFUSED)
+def test_an_address_that_is_not_https_or_ssh_is_refused_before_anything_looks_at_it(what, env, monkeypatch):
+    from appkata_core import transfer
+    repo, db, root = env
+    write(repo, TABLE + row("Xz", 5))
+    first = devtools.commit(repo, "first", ssh_seed=A)                 # a Trust in all but its address: it was added
+    assert not sync.preview_trust(Http(), repo.url).error
+    monkeypatch.chdir(os.path.dirname(repo))
+    url = refused(str(repo))[what]
+    keys = SshKeys()
+    mine = [{"kind": "ssh", "fingerprint": keys.fingerprint(0), "key": keys.key(0)}]
+    tid = db.x("INSERT INTO trusts(url, name, path, enabled, verified_commit, added_at) VALUES(?,?,?,?,?,?)",
+               (url, "Stored", "AppKata.md", 1, first, "2026-01-01")).lastrowid
+    db.x("INSERT INTO authorities(trust_id, kind, fingerprint, key) VALUES(?,?,?,?)", (tid, "ssh", keys.fingerprint(0), keys.key(0)))
+    # every path the file system is asked about (os.path.exists, isfile and isdir all end in os.stat), and every program started
+    real_stat, real_run, seen, started = os.stat, subprocess.run, [], []
+    monkeypatch.setattr(os, "stat", lambda path, *args, **kw: (seen.append(str(path)), real_stat(path, *args, **kw))[1])
+    monkeypatch.setattr(subprocess, "run", lambda cmd, *args, **kw: (started.append(cmd), real_run(cmd, *args, **kw))[1])
+    with pytest.raises(gitsig.GitError) as e:
+        gitsig.locate(url)
+    assert str(e.value) == gitsig.NOT_AN_ADDRESS
+    p = sync.preview_trust(Http(), url)                                # typed
+    assert p.error == ("That isn't an address a Trust can have: it is an https or ssh URL of a git repository, or the short SSH form "
+                       "(git@host:path).") and not p.signers and not p.repo_dir
+    out = transfer.apply(db, Http(), {"sources": [], "trusts": [{"url": url + " ", "name": "Reviews", "authorities": mine}]}, root)      # imported
+    assert out["trusts"] == 0 and out["problems"] == ["Reviews: " + gitsig.NOT_AN_ADDRESS]
+    sync.sync_trust(db, Http(), tid, root)                             # and the address a Trust already has
+    t = db.one("SELECT * FROM trusts WHERE id=?", (tid,))
+    assert (t["problem"], t["problem_detail"], t["verified_commit"]) == ("unreachable", gitsig.NOT_AN_ADDRESS, first)
+    # nothing was started, and nothing asked about the folder, a share or a path that only looks like one
+    assert started == [], started
+    assert not [path for path in seen if "share" in path or "reviews" in path or path in (str(repo), "/" + repo)], seen
+    r = " ".join(reqdocs.item("R7.6.1").split())
+    assert "The URL is an `https` or `ssh` URL, or the short SSH form (`git@host:path`), and nothing else" in r
+    assert "before anything on this computer or the network is asked about it" in r and "folder or file on this computer" in r
+
+
+# ---------------------------------------------------------------- the file an address names (#839's review, P3-2)
+# A forge's address of a file is a web URL, and a browser's address bar gives it percent-encoded: `a%20b`,
+# `r%C3%A9zensionen`. Its path was looked for as written, wasn't found, and the root's AppKata.md was taken
+# in its place without a word: a Trust added for a file its address doesn't name. How it slipped past: P2-3's
+# tests gave the folder's name decoded, as a path on this computer, and no test named a file that isn't there.
+# The class is "a fallback for one case that answers another": looking in the root and docs/ is for an address
+# that names no file (R7.6.2), so each form of an address that names one is held to that file or to a refusal.
+WEB = "https://example.org/jo/reviews/blob/"
+ENCODED = {"an accent": ("main/r%C3%A9zensionen/AppKata.md", "main", "r\u00e9zensionen/AppKata.md"),
+           "a space": ("main/a%20b/AppKata.md", "main", "a b/AppKata.md"),
+           "a percent sign": ("main/100%25/AppKata.md", "main", "100%/AppKata.md"),
+           "lower-case escapes": ("main/r%c3%a9zensionen/AppKata.md", "main", "r\u00e9zensionen/AppKata.md"),
+           "the branch too": ("r%C3%A9vision/docs/AppKata.md", "r\u00e9vision", "docs/AppKata.md"),
+           "nothing encoded": ("main/docs/AppKata.md", "main", "docs/AppKata.md"),
+           "no escape at all": ("main/50%/x%zz/AppKata.md", "main", "50%/x%zz/AppKata.md")}
+
+
+@pytest.mark.parametrize("rest, ref, path", ENCODED.values(), ids=ENCODED.keys())
+def test_a_forge_address_names_its_file_and_branch_percent_encoded_as_a_browser_gives_it(rest, ref, path):
+    assert gitsig.locate(WEB + rest) == gitsig.Location("https://example.org/jo/reviews", path, ref)
+    assert gitsig.locate("https://example.org/" + rest.split("/", 1)[1]) == gitsig.Location("https://example.org", path)    # with no branch
+
+
+@pytest.mark.parametrize("rest", ["main/a%00b/AppKata.md", "main/a%0Ab/AppKata.md", "main/docs/AppKata%7F.md", "ma%1Fin/docs/AppKata.md",
+                                  "main/%09/AppKata.md"])
+def test_an_address_whose_encoded_path_holds_a_control_character_is_refused(rest):
+    with pytest.raises(gitsig.GitError, match="isn't an address a Trust can have"):
+        gitsig.locate(WEB + rest)
+    if rest.startswith("main/"):
+        with pytest.raises(gitsig.GitError, match="isn't an address a Trust can have"):
+            gitsig.locate("https://example.org/" + rest[5:])
+
+
+@pytest.fixture
+def folders(env, monkeypatch):
+    """A repository with an AppKata.md in its root and in two folders, each with its own row, and every
+    clone made from it, whatever address is asked for: (the repository, its commit)."""
+    repo = env[0]
+    for n, folder in enumerate(("", "r\u00e9zensionen/", "a b/")):
+        write(repo, TABLE + row("Xz", 5 - n), folder + "AppKata.md")
+    first = devtools.commit(repo, "first", ssh_seed=A)
+    real = gitsig.fetch
+    monkeypatch.setattr(gitsig, "fetch", lambda loc, dest: real(gitsig.Location(repo.url, loc.path, loc.ref), dest))
+    return repo, first
+
+
+def test_the_file_an_address_names_is_the_one_looked_for_and_no_other(folders):
+    repo, first = folders
+    found = lambda hint: gitsig.find_file(repo, first, hint)                   # noqa: E731
+    assert found("") == "AppKata.md"                                           # an address that names no file (R7.6.2)
+    for rest, _, path in (ENCODED["an accent"], ENCODED["a space"]):
+        assert found(gitsig.locate(WEB + rest).path) == path
+    # the name is matched without regard to case, as the root's and docs/'s are
+    assert found("R\u00c9ZENSIONEN/appkata.md") == "r\u00e9zensionen/AppKata.md" and found("appkata.MD") == "AppKata.md"
+    for hint in ("nothere/AppKata.md", "r%C3%A9zensionen/AppKata.md", "a b/Other.md", "a b"):
+        with pytest.raises(gitsig.GitError) as e:                              # it was the root's AppKata.md
+            found(hint)
+        assert str(e.value) == f"no {hint} in the repository"
+    git_(repo, "rm", "-q", "AppKata.md")
+    write(repo, TABLE, "Docs/APPKATA.md")
+    second = devtools.commit(repo, "second", ssh_seed=A)
+    assert gitsig.find_file(repo, second, "") == "Docs/APPKATA.md"
+    git_(repo, "rm", "-q", "-r", "Docs")
+    third = devtools.commit(repo, "third", ssh_seed=A)
+    with pytest.raises(gitsig.GitError, match="no AppKata.md in the repository root or docs/ folder"):
+        gitsig.find_file(repo, third, "")
+
+
+def test_a_trust_is_added_for_the_file_its_address_names_or_not_at_all(env, folders):
+    from appkata_core import transfer
+    repo, db, root = env
+    p = sync.preview_trust(Http(), WEB + "main/nothere/AppKata.md")
+    assert p.error == "no nothere/AppKata.md in the repository" and not p.signers       # it was the root's, with no error
+    out = transfer.apply(db, Http(), {"sources": [], "trusts": [
+        {"url": WEB + "main/a%20b/AppKata.md", "path": "gone/AppKata.md", "name": "Reviews",
+         "authorities": [{"kind": "ssh", "fingerprint": SshKeys().fingerprint(0), "key": SshKeys().key(0)}]}]}, root)
+    assert out["trusts"] == 0 and out["problems"] == ["Reviews: no gone/AppKata.md in the repository"], out
+    p = sync.preview_trust(Http(), WEB + "main/a%20b/AppKata.md")
+    assert not p.error and (p.path, p.apps) == ("a b/AppKata.md", 1), p.error
+    tid = sync.add_trust(db, p, root)
+    assert rows(db, tid)["Xz"]["trust"] == 3                                   # that folder's row, not the root's
+    write(repo, TABLE + row("Xz", 1), "a b/AppKata.md")
+    devtools.commit(repo, "second", ssh_seed=A)
+    t = synced(env, tid)
+    assert (t["problem"], t["path"]) == ("", "a b/AppKata.md") and rows(db, tid)["Xz"]["trust"] == 1
+    for rid, said in (("R7.6.1", "percent-encoded"), ("R7.6.1", "that file must exist"), ("R7.6.2", "it is that file and no other")):
+        assert said in " ".join(reqdocs.item(rid).split()), (rid, said)
+
+
+def test_a_clone_takes_its_repository_as_a_repository_whatever_it_starts_with(tmp_path, monkeypatch):
+    # the finding's own run: with a colon in the folder's path git took the folder for a URL and ran the
+    # "--upload-pack" it had read as an option. `locate` refuses such an address; `fetch` holds on its own
+    marker = tmp_path / "marker"
+    monkeypatch.chdir(tmp_path)              # git makes its work tree folder here before it connects
+    dest = tmp_path / ("ab" if os.name == "nt" else "a:b") / "repo"
+    with pytest.raises(gitsig.GitError):
+        gitsig.fetch(gitsig.Location(f"--upload-pack=touch {marker};:", ""), str(dest))
+    assert not marker.exists() and not dest.exists()
+
+
+CONTROLS = ["https://example.invalid/\x00x", "ssh://host/a\x00b", "host:rep\x00o", "https://example.org/jo/reviews\x7f",
+            "git@example.org:jo/\x1breviews.git", "https://exam\x01ple.org/jo/reviews", "\x00",
+            # the first character after "://" had a class of its own, which took any of them but white space (B2-3)
+            "https://\x00host/x", "ssh://\x01host/x", "git://\x7fhost/r", "https://\x1bhost/x", "http://\x00", "\x01host:repo"]
+
+
+@pytest.mark.parametrize("url", CONTROLS)
+def test_an_address_with_a_control_character_is_refused_where_it_is_typed_and_in_an_import(url, env, monkeypatch):
+    # #839's review, B1-2: `\S` took a NUL for part of an address, and starting git with one raises a ValueError,
+    # which is no GitError: Add trust's worker ended without an answer, and an import stopped part-way
+    from appkata_core import transfer
+    repo, db, root = env
+    started = []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, *args, **kw: started.append(cmd))
+    with pytest.raises(gitsig.GitError) as e:
+        gitsig.locate(url)
+    assert str(e.value) == gitsig.NOT_AN_ADDRESS
+    assert sync.preview_trust(Http(), url).error == gitsig.NOT_AN_ADDRESS[:1].upper() + gitsig.NOT_AN_ADDRESS[1:] + "."
+    data = {"sources": [], "trusts": [{"url": url, "name": "Reviews", "authorities": [{"kind": "ssh", "fingerprint": "SHA256:x"}]},
+                                      {"url": "ftp://example.org/next", "name": "Next", "authorities": []}]}
+    out = transfer.apply(db, Http(), data, root)
+    assert out["problems"] == ["Reviews: " + gitsig.NOT_AN_ADDRESS, "Next: " + gitsig.NOT_AN_ADDRESS]        # and it went on to the next
+    assert started == []
+
+
+@pytest.mark.parametrize("error", [RuntimeError("something nobody\nexpected"), ValueError("embedded null byte"), OSError(28, "No space left"),
+                                   KeyError()], ids=lambda e: type(e).__name__)
+def test_a_preview_that_fails_unexpectedly_answers_with_its_error(env, monkeypatch, error):
+    # the thread behind Add trust has nobody to pass an error to: one that left preview_trust left the dialog waiting
+    repo = env[0]
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", ssh_seed=A)
+
+    def fetch(*args, **kw):
+        raise error
+    monkeypatch.setattr(gitsig, "fetch", fetch)
+    p = sync.preview_trust(Http(), repo.url)
+    said = {"RuntimeError": "something nobody expected", "ValueError": "embedded null byte", "OSError": "[Errno 28] No space left",
+            "KeyError": "KeyError"}[type(error).__name__]
+    assert p.error == f"This Trust couldn't be read: {said}." and not p.signers and not p.repo_dir
+    monkeypatch.setattr(tempfile, "mkdtemp", fetch)               # before the clone's folder is made, too
+    assert sync.preview_trust(Http(), repo.url).error == f"This Trust couldn't be read: {said}."
+
+
+@pytest.fixture
+def no_clone(monkeypatch):
+    """git as it is, with what it was asked kept: a refused address never gets as far as a clone."""
+    asked, real = [], gitsig.git
+    monkeypatch.setattr(gitsig, "git", lambda repo, *args, **kw: (asked.append(args), real(repo, *args, **kw))[1])
+    yield
+    assert not [a for a in asked if a[0] in ("clone", "fetch")], asked
+
+
+def test_adding_a_trust_says_that_its_address_is_refused(env, tmp_path, no_clone):
+    p = sync.preview_trust(Http(), f"--upload-pack=touch {tmp_path / 'marker'};:")
+    assert p.error == ("That isn't an address a Trust can have: it is an https or ssh URL of a git repository, or the short SSH form "
+                       "(git@host:path).")              # the Add trust dialog's message: what is accepted
+    assert not p.signers and not p.repo_dir and not (tmp_path / "marker").exists()
+
+
+def test_an_import_says_that_a_trusts_address_is_refused(env, tmp_path, no_clone):
+    # R11.2: the file may be someone else's, and a Trust's URL in it was cloned before anything was checked
+    from appkata_core import transfer
+    repo, db, root = env
+    data = {"sources": [], "trusts": [{"url": f"--upload-pack=touch {tmp_path / 'marker'};:", "name": "Reviews",
+                                       "authorities": [{"kind": "ssh", "fingerprint": "SHA256:x"}]}]}
+    out = transfer.apply(db, Http(), data, root)
+    assert out["trusts"] == 0 and out["problems"] == ["Reviews: " + gitsig.NOT_AN_ADDRESS]
+    assert not db.all("SELECT 1 FROM trusts") and not (tmp_path / "marker").exists()
+
+
+def test_a_sync_of_a_trust_with_a_refused_address_shows_it_as_unreachable(env, tmp_path, no_clone):
+    from appkata_core.db import now
+    repo, db, root = env
+    tid = db.x("INSERT INTO trusts(url, name, path, enabled, verified_commit, added_at) VALUES(?,?,?,?,?,?)",
+               (f"--upload-pack=touch {tmp_path / 'marker'};:", "r", "AppKata.md", 1, "", now())).lastrowid
+    sync.sync_trust(db, Http(), tid, root)
+    t = db.one("SELECT * FROM trusts WHERE id=?", (tid,))
+    assert (t["problem"], t["problem_detail"]) == ("unreachable", gitsig.NOT_AN_ADDRESS) and not (tmp_path / "marker").exists()
 
 
 def test_export_includes_trust_score(tmp_path):
