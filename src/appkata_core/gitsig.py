@@ -4,6 +4,7 @@ pure Python (sshsig), OpenPGP ones with gpg in a keyring that holds only the Tru
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -403,12 +404,15 @@ def _main_keys(listing: bytes) -> list[str]:
     return [nxt.split(":")[9].upper() for line, nxt in zip(lines, lines[1:]) if line.startswith("pub:") and nxt.startswith("fpr:")]
 
 
-def _one_key(gpg: str, want: str, copy: str) -> str:
-    """The key with the main fingerprint `want` out of one armored block, alone; "" when it isn't in it."""
+def _one_key(gpg: str, want: str, copy: str, packets: bytes = b"") -> str:
+    """The key with the main fingerprint `want` out of one armored block, alone; "" when it isn't in it.
+    `packets` are more of the same home's reading: keys as gpg exports them without armor."""
     home = tempfile.mkdtemp(prefix="appkata-gpg-")
     try:
         os.chmod(home, 0o700)
-        _gpg(gpg, home, "--import-options", "import-minimal", "--import", input=copy.encode())
+        for given in (copy.encode(), packets):
+            if given:
+                _gpg(gpg, home, "--import-options", "import-minimal", "--import", input=given)
         mains = _main_keys(_gpg(gpg, home, "--with-colons", "--list-keys").stdout)
         if want not in mains:
             return ""
@@ -423,29 +427,87 @@ def _one_key(gpg: str, want: str, copy: str) -> str:
         shutil.rmtree(home, ignore_errors=True)
 
 
-def gpg_keys_in(copies: list[str]) -> list[set[str]]:
-    """For each armored copy, the fingerprints of the main keys it holds (none without gpg). A copy is
-    read once here, with two gpg runs, for however many keys are then looked for in it: asking
-    `gpg_key_of` for each Authority's key gave every published file to gpg once for each Authority,
-    at every Sync (#839's review, B1-1)."""
-    gpg, out = gpg_program(), []
-    for copy in copies:
-        mains: set[str] = set()
-        if gpg and copy:
-            home = tempfile.mkdtemp(prefix="appkata-gpg-")
-            try:
-                os.chmod(home, 0o700)
-                _gpg(gpg, home, "--import-options", "import-minimal", "--import", input=copy.encode())
-                mains = set(_main_keys(_gpg(gpg, home, "--with-colons", "--list-keys").stdout))
-            finally:
-                shutil.rmtree(home, ignore_errors=True)
-        out.append(mains)
+def _key_blocks(packets: bytes) -> dict[str, bytes]:
+    """{main key's fingerprint: that key's packets} of keys as gpg exports them without armor, one
+    after another; {} when they aren't laid out as gpg writes keys. A key starts at a public-key
+    packet (tag 6) and runs to the next one; every packet says its own length (RFC 4880, 4.2).
+    A key of a version whose fingerprint isn't made here (4 and 5 are) is left out."""
+    blocks: dict[str, bytes] = {}
+    at, start, fpr, end, key = 0, 0, "", len(packets), False
+    while at < end:
+        first = packets[at]
+        if not first & 0x80 or at + 1 >= end:
+            return {}
+        if first & 0x40:                                  # the new format: the length in 1, 2 or 5 bytes
+            tag, one = first & 0x3F, packets[at + 1]
+            if one < 192:
+                head, size = 2, one
+            elif one < 224 and at + 2 < end:
+                head, size = 3, ((one - 192) << 8) + packets[at + 2] + 192
+            elif one == 255 and at + 6 <= end:
+                head, size = 6, int.from_bytes(packets[at + 2:at + 6], "big")
+            else:                                         # a length given in parts: no key packet has one
+                return {}
+        else:                                             # the old format: the length in 1, 2 or 4 bytes
+            tag, width = (first >> 2) & 0xF, 1 << (first & 3)
+            if width == 8 or at + 1 + width > end:        # no length at all
+                return {}
+            head, size = 1 + width, int.from_bytes(packets[at + 1:at + 1 + width], "big")
+        if at + head + size > end or not (key or tag == 6):          # cut short, or something before the first key
+            return {}
+        if tag == 6:
+            if fpr:
+                blocks[fpr] = packets[start:at]
+            body, start, key = packets[at + head:at + head + size], at, True
+            fpr = (hashlib.sha1(b"\x99" + size.to_bytes(2, "big") + body).hexdigest() if body[:1] == b"\x04" and size < 65536 else
+                   hashlib.sha256(b"\x9a" + size.to_bytes(4, "big") + body).hexdigest() if body[:1] == b"\x05" else "").upper()
+        at += head + size
+    if fpr:
+        blocks[fpr] = packets[start:]
+    return blocks
+
+
+def gpg_keys_of(fingerprints: set[str], copies: list[str]) -> dict[str, list[str | bytes]]:
+    """For each of `fingerprints` (main keys', upper case) that the armored `copies` hold: that key
+    alone, out of each copy that holds it, once for each form it has there. These are `gpg_key_of`'s
+    `parts`: what a Trust's published files say of each of its Authorities' keys.
+
+    A copy is read once, in a home of its own, for however many keys are looked for in it: it is
+    imported, its main keys listed, and when one of them is looked for, everything exported and cut
+    into its keys here (`_key_blocks`), by the lengths gpg wrote. Each key found is then one
+    Authority's alone, known by its own main key's fingerprint, made here from that key's packet,
+    so a key that only names another's main key as its subkey is never taken for it. Round 1 read
+    a file once to learn which Authorities' keys it held, and then gave it whole to `gpg_key_of`
+    for each of them: a file with every Authority's key, which anyone who can push can make of
+    public keys, still cost a full pass (six gpg runs) for each Authority, at every Sync (#839's
+    review, B1-1). A key the cut doesn't give (its version's fingerprint isn't made here) is taken
+    out the long way, by `_one_key`."""
+    gpg, out = gpg_program(), {}
+    for copy in copies if gpg else []:
+        if not copy:
+            continue
+        home = tempfile.mkdtemp(prefix="appkata-gpg-")
+        try:
+            os.chmod(home, 0o700)
+            _gpg(gpg, home, "--import-options", "import-minimal", "--import", input=copy.encode())
+            held = fingerprints & set(_main_keys(_gpg(gpg, home, "--with-colons", "--list-keys").stdout))
+            if not held:
+                continue
+            export = _gpg(gpg, home, "--export-options", "export-clean", "--export")
+            blocks = _key_blocks(export.stdout) if export.returncode == 0 else {}
+        finally:
+            shutil.rmtree(home, ignore_errors=True)
+        for fpr in sorted(held):
+            part = blocks.get(fpr) or _one_key(gpg, fpr, copy)
+            if part and part not in out.setdefault(fpr, []):
+                out[fpr].append(part)
     return out
 
 
-def gpg_key_of(fingerprint: str, copies: list[str]) -> str:
+def gpg_key_of(fingerprint: str, copies: list[str], parts: list[str | bytes] = ()) -> str:
     """The one OpenPGP key whose main key has `fingerprint`, armored, holding everything the armored
-    `copies` say of it; "" when none of them holds that key (or gpg isn't there).
+    `copies` say of it; "" when none of them holds that key (or gpg isn't there). `parts` are more
+    of what is said of it: the key alone already, as `gpg_keys_of` gives it.
 
     This is how a stored key takes in a newer copy (R10.7.4), and how one key is taken out of a file
     that holds several. gpg does the merging, in homes made for it: it takes a later expiry date, a
@@ -468,8 +530,10 @@ def gpg_key_of(fingerprint: str, copies: list[str]) -> str:
     gpg, want = gpg_program(), fingerprint.upper()
     if not gpg or not want:
         return ""
-    parts = [part for part in (_one_key(gpg, want, copy) for copy in copies if copy) if part]
-    return _one_key(gpg, want, "".join(parts)) if len(parts) > 1 else "".join(parts)
+    alone = [part for part in (_one_key(gpg, want, copy) for copy in copies if copy) if part]
+    texts = alone + [part for part in parts if isinstance(part, str)]
+    packets = b"".join(part for part in parts if isinstance(part, bytes))
+    return _one_key(gpg, want, "".join(texts), packets) if len(texts) > 1 or packets else "".join(texts)
 
 
 def repo_gpg_keys(repo: str, commit: str) -> list[str]:

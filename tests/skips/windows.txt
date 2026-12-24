@@ -186,6 +186,8 @@ tests/test_trust.py::test_a_keys_folder_over_a_limit_stops_the_trusts_changes_an
 tests/test_trust.py::test_a_keys_folder_over_a_limit_stops_the_trusts_changes_and_hides_no_revocation[too much in all]  # gpg not installed
 tests/test_trust.py::test_a_keys_folder_over_a_limit_stops_the_lookup_of_a_signers_key  # gpg not installed
 tests/test_trust.py::test_a_sync_reads_each_published_key_file_once_however_many_authorities_the_trust_has  # gpg not installed
+tests/test_trust.py::test_published_files_that_each_hold_every_authoritys_key_cost_a_sync_one_reading_each  # gpg not installed
+tests/test_trust.py::test_gpgs_export_is_cut_into_its_keys_by_their_own_fingerprints_or_not_at_all  # gpg not installed
 tests/test_trust.py::test_every_program_a_trusts_check_runs_is_given_a_time_to_end_by  # gpg not installed
 tests/test_trust.py::test_a_gpg_that_does_not_answer_ends_that_trusts_sync_and_the_next_trust_is_synced  # gpg not installed
 tests/test_trust.py::test_a_path_that_starts_with_two_slashes_is_this_computers_where_it_is_not_windows  # on Windows the lookup is real: it would ask the network for the test's made-up host

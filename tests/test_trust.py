@@ -1135,6 +1135,15 @@ def test_one_key_is_taken_out_of_its_copies_with_all_they_say_of_it_and_nothing_
         assert key_states(gnupg, gitsig.gpg_key_of(fpr, copies)) == {fpr: "-"} and gitsig.gpg_key_of(fpr, copies) == one
         assert key_states(gnupg, gitsig.gpg_key_of(other, copies)) == {other: "-"}
     assert gitsig.gpg_key_of(fpr, [hers]) == ""                        # a subkey's fingerprint names no key
+    # the same of the keys taken out of each copy in one reading (`gpg_keys_of`), for both of them at once
+    assert gitsig.gpg_keys_of({fpr, other}, [hers]).keys() == {other} and gitsig.gpg_keys_of({fpr}, [hers, "", "not a key"]) == {}
+    for copies in ([hers, pub], [pub, hers], [both], [pub + hers], [pub, pub + "\n", both]):
+        parts = gitsig.gpg_keys_of({fpr, other}, copies)
+        assert parts.keys() == {fpr, other} and all(isinstance(part, bytes) for of in parts.values() for part in of), copies
+        assert len(parts[fpr]) == 1                                    # one form of Jo's key, however many copies had it
+        assert gitsig.gpg_key_of(fpr, [], parts[fpr]) == one == gitsig.gpg_key_of(fpr, [one], parts[fpr]), copies
+        assert key_states(gnupg, gitsig.gpg_key_of(other, [], parts[other])) == {other: "-"}
+        assert gitsig.gpg_key_of(fpr, [], parts[other]) == "" and gitsig.gpg_key_of(fpr, [pub], parts[other]) == one
     assert os.listdir(tempfile.tempdir) == []
 
 
@@ -1729,6 +1738,65 @@ def test_a_sync_reads_each_published_key_file_once_however_many_authorities_the_
     assert after_sync(env, tid, KeyServer()) == ("", "", 5)
     assert len(seen) == alone, (len(seen), alone)                  # it was two runs a file for each Authority
     assert alone <= 2 * files + 12, alone                          # a file is read (2 runs); Jo's copy is taken out and merged
+
+
+@needs_gpg
+def test_published_files_that_each_hold_every_authoritys_key_cost_a_sync_one_reading_each(env, gnupg, monkeypatch):
+    # #839's review, B1-1's rest (B2-5): the test above publishes files that hold nobody's key. An Authority's key
+    # is public, so anyone who can push can put every Authority's key in every file, and each file was then given
+    # to gpg whole, six runs, once for each Authority. The class is the same; the amount held here is the product.
+    repo, db, root = env
+    made = [devtools.gpg_keygen(gnupg, f"Signer {n} <s{n}@desk.coop>") for n in range(4)]
+    every = gpg(gnupg, "--armor", "--export")
+    assert set(key_states(gnupg, every)) == {fpr for fpr, _ in made}
+    files = 8
+    write(repo, TABLE + row("Xz", 5))
+    for n in range(files):
+        write(repo, every + f"file {n}\n", f".appkata/keys/all-{n}.asc")
+    devtools.commit(repo, "first", gpg_key=made[0][0], gnupghome=gnupg)
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo), root)
+    seen = gpg_runs(monkeypatch)
+    assert after_sync(env, tid, KeyServer()) == ("", "", 5)
+    one = len(seen)
+    for n, (fpr, pub) in enumerate(made[1:]):       # three more Authorities: enabled, disabled and pending
+        db.x("INSERT INTO authorities(trust_id, kind, fingerprint, key, enabled, pending) VALUES(?,?,?,?,?,?)",
+             (tid, "gpg", fpr, pub, int(n == 0), int(n == 2)))
+    del seen[:]
+    assert after_sync(env, tid, KeyServer()) == ("", "", 5)
+    four = len(seen)
+    # a file: imported, listed, exported. An Authority: its stored key read (3 runs), and one merge with what the files hold (4)
+    assert one <= 3 * files + 7 and four <= 3 * files + 4 * 7, (one, four)           # it was 6 runs a file for each Authority
+    assert four - one <= 3 * 7, (one, four)                                          # nothing that grows with files x Authorities
+    # and each Authority is still given what the files say of its own key, and of no other
+    last = made[3][0]
+    with open(os.path.join(gnupg, "openpgp-revocs.d", last + ".rev")) as f:
+        gpg(gnupg, "--import", input=f.read().replace(":-----BEGIN", "-----BEGIN"))
+    write(repo, gpg(gnupg, "--armor", "--export"), f".appkata/keys/all-{files - 1}.asc")       # the last file alone has it revoked
+    devtools.commit(repo, "one key, revoked")
+    del seen[:]
+    assert after_sync(env, tid, KeyServer()) == ("", "", 5)
+    assert len(seen) <= 3 * files + 4 * 7, len(seen)
+    assert {fpr: key_states(gnupg, stored_key(db, tid, fpr)) for fpr, _ in made} == \
+        {fpr: {fpr: "r" if fpr == last else "-"} for fpr, _ in made}
+
+
+@needs_gpg
+def test_gpgs_export_is_cut_into_its_keys_by_their_own_fingerprints_or_not_at_all(gnupg):
+    made = [devtools.gpg_keygen(gnupg, f"Signer {n} <s{n}@desk.coop>") for n in range(3)]
+    export = subprocess.run(["gpg", "--batch", "--quiet", "--export"], env={**os.environ, "GNUPGHOME": gnupg}, capture_output=True,
+                            check=True).stdout
+    blocks = gitsig._key_blocks(export)
+    assert blocks.keys() == {fpr for fpr, _ in made} and b"".join(blocks.values()) == export
+    for fpr, block in blocks.items():               # each is that key and no other, as gpg reads it
+        shown = subprocess.run(["gpg", "--batch", "--with-colons", "--import-options", "show-only", "--import"], input=block,
+                               env={**os.environ, "GNUPGHOME": gnupg}, capture_output=True, check=True).stdout.decode()
+        assert [line.split(":")[9] for line in shown.splitlines() if line.startswith("fpr:")][:1] == [fpr] and shown.count("pub:") == 1
+    assert gitsig._key_blocks(b"") == {}
+    for broken in (export[:-1], export[1:], b"\x00" + export, export + b"\x99", export + b"\xff", b"not packets", export[:3]):
+        assert gitsig._key_blocks(broken) == {}, broken[:8]
+    one = next(iter(blocks.values()))
+    assert gitsig._key_blocks(one[len(one) // 2:]) == {}             # packets with no key before them
+    assert gitsig._key_blocks(b"\x98\x01\x03" + export) == blocks         # a key of a version not made here is left out
 
 
 def run_by_gitsig(monkeypatch):
