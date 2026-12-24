@@ -269,7 +269,9 @@ does), reads it once more, starts it, and lets it go only when the setup has end
 A Quit while the setup runs asks first and then waits for the setup's end with the window closed
 (R1.7.3), so the file stays held; the close the setup itself asks for is never kept waiting. A setup that is gone, or is no
 longer the file that was verified, is not run: AppKata stays open and says so, forgets that
-download, and offers the update again. When Windows asks about the setup before starting it and
+download, and offers the update again. A setup AppKata couldn't check just then (another program
+has the file open, or Windows' signature check gave no answer for a setup that was signed) is not
+run either, and is kept: AppKata stays open and says so, and the setup waits for the next restart. When Windows asks about the setup before starting it and
 is told no (R15.2), nothing is installed: AppKata stays open and says so, and the setup waits for
 the next restart. A setup that ends with AppKata still open has installed nothing, whatever stopped
 it (for Everyone, its own UAC prompt declined; a failure of its own): AppKata stays open, says so

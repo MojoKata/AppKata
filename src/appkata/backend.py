@@ -551,7 +551,8 @@ class Backend(QObject):
         """AppKata's own setup is not running and this AppKata is still open, so nothing was installed:
         say why, and be open for installs again. `end` is what the worker got: the setup's exit code,
         1223 when Windows' own prompt for the file was declined, or the error that kept it from starting.
-        The setup waits for the next Restart AppKata, but one that is no longer the file that was verified."""
+        The setup waits for the next Restart AppKata, one that couldn't be checked too (SetupUnchecked),
+        but one that is no longer the file that was verified."""
         self._setup_runs = False
         if self._then is None:          # no quit waits for it (_quit_waits): open for installs again
             with self._closing_lock:
@@ -560,6 +561,9 @@ class Backend(QObject):
         rec = json.loads(row["record"] or "{}") if row else {}
         if isinstance(end, install.SetupChanged):
             self._forget_pending_setup(rec)
+            self.toast.emit("error", str(end))
+        elif isinstance(end, install.SetupUnchecked):       # not run, and kept: it says nothing of the file
+            log.warning("AppKata's downloaded setup couldn't be checked and wasn't run: %s", end)
             self.toast.emit("error", str(end))
         elif isinstance(end, Exception):
             if not isinstance(end, OSError):

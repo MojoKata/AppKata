@@ -5034,5 +5034,43 @@ def test_appkatas_own_setup_is_held_from_its_check_until_it_has_ended(env, serve
     def refused(file):
         raise PermissionError(13, "The process cannot access the file because it is being used by another process")
     monkeypatch.setattr(w, "open_held", refused)
-    with pytest.raises(install.SetupChanged, match="can't be read"):
+    # ...which says nothing of the file: not run, and no SetupChanged, whose end is the file deleted (#845's review, U01-4)
+    with pytest.raises(install.SetupUnchecked, match="another program has the file open. Restart AppKata to try again"):
         install.start_own_setup(rec, "/VERYSILENT")
+    assert not issubclass(install.SetupUnchecked, install.SetupChanged) and os.path.isfile(file)
+
+    def gone(file):
+        raise FileNotFoundError(2, "The system cannot find the file specified")
+    monkeypatch.setattr(w, "open_held", gone)                   # gone between the look and the open: that is the file's own news
+    with pytest.raises(install.SetupChanged, match="is gone; update again"):
+        install.start_own_setup(rec, "/VERYSILENT")
+
+
+@pytest.mark.parametrize("recorded, now, ends", [
+    ("Valid", "", "unchecked"),                 # the check gave no answer: nothing is known of the file
+    ("Valid", "Valid", "run"),
+    ("Valid", "NotSigned", "changed"),          # an answer, and another one: the file's signature no longer checks
+    ("Valid", "NotTrusted", "changed"),
+    ("Valid", "HashMismatch", "changed"),
+    ("NotSigned", "HashMismatch", "changed"),
+    ("NotSigned", "", "run"),                   # no signature to lose: judged by its checksum alone, as it was
+    ("", "", "run"),
+    ("", "NotSigned", "run"),
+    ("NotSigned", "Valid", "changed"),
+])
+def test_a_signature_check_that_gives_no_answer_is_no_changed_setup(env, server, monkeypatch, recorded, now, ends):
+    # #845's review, U01-4. How it slipped past: the recheck's tests gave it an answer each time; windows.authenticode's
+    # own failure ("", "") was read as a verdict, the same one NotSigned has. Every pair of then and now is asked here.
+    from appkata_core import install
+    rec = {**_own_setup_downloaded(env, server, monkeypatch), "pendingSignature": recorded}
+    started = []
+    monkeypatch.setattr(w, "authenticode", lambda path: (now, ""))
+    monkeypatch.setattr(w, "shell_execute", lambda program, args="", **how: started.append(program) or 0)
+    if ends == "run":
+        assert install.start_own_setup(rec, "/VERYSILENT") == 0 and started == [rec["pendingSetup"]]
+    else:
+        with pytest.raises(install.SetupUnchecked if ends == "unchecked" else install.SetupChanged) as e:
+            install.start_own_setup(rec, "/VERYSILENT")
+        assert type(e.value) is (install.SetupUnchecked if ends == "unchecked" else install.SetupChanged) and started == []
+        assert ("Restart AppKata to try again" in str(e.value)) == (ends == "unchecked")
+        assert ("update again" in str(e.value)) == (ends == "changed")

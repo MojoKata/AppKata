@@ -1578,6 +1578,11 @@ class SetupChanged(InstallError):
     """AppKata's own downloaded setup isn't the file that was verified (:func:`start_own_setup`)."""
 
 
+class SetupUnchecked(InstallError):
+    """AppKata's own downloaded setup couldn't be checked just now (:func:`start_own_setup`): nothing
+    says it is another file, so it isn't run and it is kept."""
+
+
 def start_own_setup(rec: dict, args: str) -> int:
     """Start AppKata's own downloaded setup (R2.11.5), `rec` being AppKata's install record, and
     wait for it to end; only while it is still the file that was verified when it was downloaded. That was once, and the
@@ -1602,9 +1607,16 @@ def start_own_setup(rec: dict, args: str) -> int:
     is the one its `runasoriginaluser` starts the new AppKata from. Started elevated, the setup had
     no user to go back to, and the new AppKata ran with the administrator's rights, as did every
     installer and app started from it (CR1, #593). Returns the setup's exit code, or 1223 when Windows' prompt for the
-    file was declined and nothing started. A SetupChanged when the file is gone, can't be held, is another file, or
+    file was declined and nothing started. A SetupChanged when the file is gone, is another file, or
     its record keeps no SHA-256 to hold it to: nothing was started. An OSError when Windows
-    couldn't start it."""
+    couldn't start it.
+
+    A SetupUnchecked when the check itself couldn't be made: another program has the file open
+    to write to or to delete (a virus scan, a backup), or Windows' signature check gave no answer
+    (PowerShell failed or ran out of time) where the record has the setup as signed. Neither says
+    anything about the file, whose SHA-256, where it was read, is the one verified: both ended as
+    a setup that had changed, which is deleted and downloaded again (#845's review, U01-4). It
+    isn't run, since no check passed, and it waits for the next restart."""
     from . import windows
     setup, want = rec.get("pendingSetup") or "", rec.get("pendingSha256") or ""
     if not os.path.isfile(setup):
@@ -1613,16 +1625,20 @@ def start_own_setup(rec: dict, args: str) -> int:
         raise SetupChanged("AppKata kept no checksum of its downloaded setup, so it wasn't run; update again.")
     try:
         held = windows.open_held(setup)
+    except FileNotFoundError:           # gone since the look above
+        raise SetupChanged("The downloaded AppKata setup is gone; update again.") from None
     except OSError as e:
         log.warning("couldn't hold %s: %s", setup, e)
-        raise SetupChanged("The downloaded AppKata setup can't be read (another program has it open?), "
-                           "so it wasn't run; update again.") from None
+        raise SetupUnchecked("Couldn't check the downloaded AppKata setup: another program has the file open. "
+                             "Restart AppKata to try again.") from None
     with held as f:
         if windows.checked_length(f, want) is None:
             raise SetupChanged("The downloaded AppKata setup changed after AppKata checked it, so it wasn't run; update again.")
         status, _ = windows.authenticode(setup)
         if windows.signature_verdict(status) != windows.signature_verdict(rec.get("pendingSignature") or ""):
             log.warning("%s: its signature was %r when it was downloaded and is %r now", setup, rec.get("pendingSignature"), status)
+            if not status:              # Windows' check gave no answer (windows.authenticode logs why)
+                raise SetupUnchecked("Couldn't check the downloaded AppKata setup's digital signature. Restart AppKata to try again.")
             raise SetupChanged("The downloaded AppKata setup's digital signature no longer checks as it did, "
                                "so it wasn't run; update again.")
         return windows.shell_execute(setup, args, elevate=False, wait=True, timeout=float("inf"))

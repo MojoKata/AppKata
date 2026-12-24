@@ -2128,6 +2128,51 @@ def test_restart_appkata_runs_no_setup_that_isnt_the_one_verified_and_says_why(b
     assert not own["restartNeeded"]
 
 
+def _in_use(did, monkeypatch):
+    from appkata_core import windows
+
+    def refused(file):
+        if did.signature == "in use":
+            raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+        return held(file)
+    held, did.signature = windows.open_held, "in use"
+    monkeypatch.setattr(windows, "open_held", refused)
+    return "Couldn't check the downloaded AppKata setup: another program has the file open. Restart AppKata to try again."
+
+
+def _no_answer(did, monkeypatch):
+    did.signature = ""
+    return "Couldn't check the downloaded AppKata setup's digital signature. Restart AppKata to try again."
+
+
+@pytest.mark.parametrize("check", [_in_use, _no_answer], ids=["the file is open elsewhere", "the signature check gives no answer"])
+@pytest.mark.parametrize("scope", ["me", "everyone"])
+def test_restart_appkata_keeps_a_setup_it_couldnt_check_and_runs_it_once_it_can(be, pending, scope, check, monkeypatch):
+    # #845's review, U01-4. How it slipped past: #326's tests ask what is run, and each case that runs nothing was
+    # written as a changed file. A check that couldn't be made is neither, and nothing asked what became of the file.
+    did = pending(scope, pendingSignature="Valid", verified="signed", signer="AppKata")
+    says = check(did, monkeypatch)
+    be.restartSelf()
+    assert wait(lambda: len(did.toasts) == 2 and not be._closing)
+    assert did.started == [] and did.quits == [] and did.toasts[1] == ("error", says)       # not run, and said
+    version, rec = own_install(be)                                                          # ...and all of it kept
+    assert version == "9.9.9" and (rec["pendingSetup"], rec["pendingSignature"]) == (did.file, "Valid") and os.path.isfile(did.file)
+    assert next(a for a in be._apps if a.get("self"))["restartNeeded"]
+    did.signature = "Valid"                                                                 # the next Restart AppKata can check it
+    be.restartSelf()
+    assert wait(did.runs.is_set)
+    assert [s["bytes"] for s in did.started] == [SETUP_BYTES] and did.quits == []
+
+
+def test_the_requirement_says_what_becomes_of_a_setup_that_couldnt_be_checked():
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("A setup AppKata couldn't check just then (another program has the file open, or Windows' signature check gave no answer "
+            "for a setup that was signed) is not run either, and is kept: AppKata stays open and says so, and the setup waits for the "
+            "next restart.") in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
 @pytest.mark.parametrize("error", [OSError(5, "Access is denied"), RuntimeError("something else")], ids=["Windows' error", "any other"])
 def test_restart_appkata_keeps_a_setup_windows_couldnt_start(be, pending, error):
     did = pending("me")
