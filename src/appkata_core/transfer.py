@@ -147,7 +147,7 @@ def _import_trust(db: DB, t: dict, root: str | None) -> str:
         revoked = gitsig.revocations_taken({a["fingerprint"].upper(): a["key"] for a in with_key}, published) if with_key else {}
         for a in with_key:
             a["key"] = revoked.get(a["fingerprint"].upper(), a["key"])
-        # (an SSH fingerprint as it is: in capitals, as these were compared, two that differ in case are one: CR1 #876)
+        # (an SSH fingerprint as it is written; it was compared in capitals, and two that differ in case were one: CR1 #876)
         fps = {gitsig.same_key(a["kind"], a["fingerprint"]) for a in auths if a.get("enabled", True)}
         for change in last:
             chk = gitsig.check_commit(repo, change, [a["key"] for a in auths if a["kind"] == "gpg" and a.get("key")])
