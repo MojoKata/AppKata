@@ -1,7 +1,8 @@
 ; Inno Setup script: AppKata-<version>-setup.exe (R1.6, R15.10).
 ; For the current user by default, with no UAC prompt; /ALLUSERS (or the dialog) installs for
 ; everyone into Program Files. /RELAUNCH=1 starts AppKata again when Setup finishes, even when
-; silent: AppKata's own updates use it (R2.11.5).
+; silent: AppKata's own updates use it (R2.11.5), and wait, open, for Setup to close them
+; (CloseApplications: Restart Manager), which it does once it is allowed to install.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -119,8 +120,9 @@ end;
 
 { Asked before Setup changes anything: before Restart Manager's pass, [InstallDelete] and [Files].
   A message here ends a silent Setup with exit code 7 and the install as it was. AppKata's own
-  update (/RELAUNCH=1) has quit by now, so the AppKata that is installed is started again for the
-  user who pressed the button, told why there is no update (--setup-stopped, R2.11.5). }
+  update (/RELAUNCH=1) is told why there is no update (--setup-stopped, R2.11.5): the installed
+  AppKata is started as the user who pressed the button, and hands the reason to the AppKata that
+  is open there, waiting for Setup to close it. }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;

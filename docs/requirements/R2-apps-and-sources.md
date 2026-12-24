@@ -257,20 +257,24 @@ update shows as usual, and **Update** opens the project's releases page instead 
 R2.11.5. **Installed with its Windows setup** (R15.10; the path end to end is [G#61](https://github.com/MojoKata/AppKata/issues/61)), AppKata adopts its installation on first
 start, from its own Uninstall registry entry. It downloads and verifies the new
 `AppKata-<version>-setup.exe` like any update, then shows the same **Restart AppKata** button.
-Restarting runs the setup silently, for the same scope (R15.4), and starts the new version when it
-finishes. AppKata starts the setup without administrator rights, for Everyone too: the setup then
+Restarting runs the setup silently, for the same scope (R15.4), and the setup starts the new version
+when it finishes. AppKata doesn't quit for it: it stays open, starting no install, until the setup,
+once it is allowed to install, closes it just before it replaces its files (Windows' Restart Manager).
+AppKata starts the setup without administrator rights, for Everyone too: the setup then
 asks Windows for them itself (R15.2), with a UAC prompt that names the setup, and the new version
 it starts runs as the user, without administrator rights. The setup waits for that restart in AppKata's data folder (R1.8), which the user's other
 programs can change, so the restart checks it again: AppKata keeps the SHA-256 and the signature's
 status (R15.11) it verified the download with, opens the file shared for reading alone (as R15.7.5
-does), reads it once more, and starts it before letting it go. A setup that is gone, or is no
+does), reads it once more, starts it, and lets it go only when the setup has ended or has closed AppKata. A setup that is gone, or is no
 longer the file that was verified, is not run: AppKata stays open and says so, forgets that
 download, and offers the update again. When Windows asks about the setup before starting it and
 is told no (R15.2), nothing is installed: AppKata stays open and says so, and the setup waits for
-the next restart. The setup changes nothing while AppKata is open in another
+the next restart. A setup that ends with AppKata still open has installed nothing, whatever stopped
+it (for Everyone, its own UAC prompt declined; a failure of its own): AppKata stays open, says so
+with the setup's exit code, and the setup waits for the next restart. The setup changes nothing while AppKata is open in another
 account (R15.4.4), whose AppKata it can't close: it asks before it replaces or deletes a file, ends
-with the installed version as it was, and starts that AppKata again (`appkata.exe
---setup-stopped=other-account`) for the user who pressed the button, where it says "AppKata is open
+with the installed version as it was, and tells the AppKata that waits for it why (it starts `appkata.exe
+--setup-stopped=other-account` as the user who pressed the button, which hands the reason over), where it says "AppKata is open
 in another account" and the setup waits for the next restart. Run by hand, the setup says the same
 and installs nothing. A downloaded setup that hasn't been run waits for **Restart AppKata** over a quit
 and the next start of AppKata; once the version it installs is the one running, AppKata deletes

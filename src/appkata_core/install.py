@@ -1573,22 +1573,30 @@ class SetupChanged(InstallError):
 
 
 def start_own_setup(rec: dict, args: str) -> int:
-    """Start AppKata's own downloaded setup (R2.11.5), `rec` being AppKata's install record, only
-    while it is still the file that was verified when it was downloaded. That was once, and the
+    """Start AppKata's own downloaded setup (R2.11.5), `rec` being AppKata's install record, and
+    wait for it to end; only while it is still the file that was verified when it was downloaded. That was once, and the
     setup then waits in the updates folder, which any program of the user's can write in, until
     the user restarts AppKata: it was run from there on its path alone, with nothing checked again
     (CR1, #326). So the file is opened and held as it is (windows.open_held), read once more for
     the SHA-256 the record keeps, its signature judged once more against the record's, and started
-    before it is let go: no other program writes to it or puts another in its place between the
-    check and the start.
+    while it is held, until the setup has ended or has closed AppKata: no other program writes to it
+    or puts another in its place between the check and the start, nor while the setup, which reads
+    its files out of it and for Everyone starts itself again with administrator rights, still needs it.
+
+    The wait is for the setup's first process, which lives until the whole setup has ended (Inno
+    Setup's loader waits for the setup it starts, the elevated one too) and ends with its exit
+    code. A setup that installs closes AppKata first (Restart Manager), so this returns only to an
+    AppKata the setup didn't close: it installed nothing (a declined prompt of its own, a refusal,
+    a failure), and the caller says so (CR1, #638). It was started and not waited for, AppKata
+    quitting at once: what the setup then did, no one was there to hear.
 
     It is started with the user's own rights, never with the `runas` verb, for Everyone too: the
     setup then asks Windows for administrator rights itself (appkata.iss: `PrivilegesRequired=lowest`,
     with `/ALLUSERS` on its command line), and keeps a first process that runs as the user, which
     is the one its `runasoriginaluser` starts the new AppKata from. Started elevated, the setup had
     no user to go back to, and the new AppKata ran with the administrator's rights, as did every
-    installer and app started from it (CR1, #593). Returns windows.shell_execute's answer (1223: Windows' prompt for the
-    file was declined). A SetupChanged when the file is gone, can't be held, is another file, or
+    installer and app started from it (CR1, #593). Returns the setup's exit code, or 1223 when Windows' prompt for the
+    file was declined and nothing started. A SetupChanged when the file is gone, can't be held, is another file, or
     its record keeps no SHA-256 to hold it to: nothing was started. An OSError when Windows
     couldn't start it."""
     from . import windows
@@ -1611,7 +1619,7 @@ def start_own_setup(rec: dict, args: str) -> int:
             log.warning("%s: its signature was %r when it was downloaded and is %r now", setup, rec.get("pendingSignature"), status)
             raise SetupChanged("The downloaded AppKata setup's digital signature no longer checks as it did, "
                                "so it wasn't run; update again.")
-        return windows.shell_execute(setup, args, elevate=False, wait=False)
+        return windows.shell_execute(setup, args, elevate=False, wait=True, timeout=float("inf"))
 
 
 # Why AppKata's own setup installed nothing, as the setup says it to the AppKata it starts again

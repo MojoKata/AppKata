@@ -118,6 +118,7 @@ class Backend(QObject):
     quitConfirm = Signal("QVariant")             # {then}: "Quit while installing?", asked by Restart AppKata and Install AppKata (R1.7.3)
     hideWindow = Signal()                        # quitting waits for an install to end: the window closes now (R1.7.3)
     _setupThenInstall = Signal("QVariant")
+    _setupEnded = Signal(object)                 # AppKata's own setup ended with AppKata still open: its exit code, or why it didn't start
     _planned = Signal("QVariant")                # {url, choice}: a first install with nothing to ask, from its plan's worker (R4.9.1);
                                                  # or {url, channel, updates}: one through the channel saved as the app's choice (R16.3.3)
     _added = Signal(str)                         # url: "Add and install", once the new Source is synced (R7.2)
@@ -151,6 +152,9 @@ class Backend(QObject):
         self._closing = False
         self._closing_lock = threading.Lock()
         self._then = None           # what follows the install that is finishing: quit, restart, install AppKata
+        # AppKata's own setup is running, started by Restart AppKata, and closes this AppKata when it
+        # installs (_restart_self); and whether it has said why it didn't (setupStopped)
+        self._setup_runs = self._setup_said = False
         # what is at work that is no install and can't be stopped either (_start_held): (what it is, as a
         # sentence names it; how "Quit while installing?" lists it)
         self._work: list[tuple[str, str]] = []
@@ -171,6 +175,7 @@ class Backend(QObject):
         self._flathubNeeded.connect(self.flathubNeeded)
         self._planConfirm.connect(self.planConfirm)
         self._setupThenInstall.connect(self._install_after_prompt)
+        self._setupEnded.connect(self._setup_ended)
         self._planned.connect(self._install_planned)
         self._added.connect(self.install)
         self.busyChanged.connect(self._settle)      # from a worker's thread it is queued: _settle runs on this one
@@ -456,38 +461,48 @@ class Backend(QObject):
     @Slot()
     def restartSelf(self) -> None:
         """Start the newly installed AppKata and quit this one (R2.11.3)."""
+        if self._setup_runs:            # its setup is running, and closes this AppKata: no second one beside it
+            return
         if self._busy or self._work:    # it quits this AppKata: ask as Quit does (R1.7.3; CR1, #486)
             self.quitConfirm.emit({"then": "restart"})
             return
-        self._restart_self()
+        self._close_then(self._restart_self)
+
+    # How long a setup that has ended is given to say why it installed nothing (seconds): it says so
+    # through an AppKata it starts just before it ends (--setup-stopped), which takes a moment to get here.
+    SETUP_REASON_WAIT = 3.0
 
     def _restart_self(self) -> bool:
-        """True when this AppKata quits."""
+        """True when this AppKata is closing: it quits, or (Windows) its setup is running and closes it."""
         row = self.db.one("SELECT record FROM installs WHERE url=?", (APPKATA_REPO,))
         rec = json.loads(row["record"] or "{}") if row else {}
         if rec.get("pendingSetup"):         # Windows: run the new setup silently; it starts AppKata again (R2.11.5)
+            # AppKata doesn't quit: the setup closes it (Restart Manager), once it is allowed to install and
+            # just before it replaces a file. AppKata quit as soon as the setup had started, and for Everyone
+            # the setup asks for administrator rights after that (CR1, #593): a prompt that was declined, or
+            # a setup that stopped for any other reason, left AppKata closed with no update and nothing said
+            # (CR1, #638). So a worker starts the setup and waits for it, and a setup that ends with this
+            # AppKata still open has installed nothing (_setup_ended). Until then AppKata is closing: no
+            # install starts under a setup that is about to end it.
+            if self._setup_runs:
+                return True
+            self._setup_runs, self._setup_said = True, False
             scope = "/ALLUSERS" if rec.get("scope") == "everyone" else "/CURRENTUSER"
-            try:
-                # only while it is still the file that was verified when it was downloaded (CR1, #326), and never
-                # elevated by AppKata: for Everyone the setup asks Windows itself, so the new AppKata it starts
-                # runs as the user (CR1, #593)
-                code = install.start_own_setup(rec, f"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART {scope} /RELAUNCH=1")
-            except install.SetupChanged as e:
-                self._forget_pending_setup(rec)
-                self.toast.emit("error", str(e))
-                return False
-            except OSError as e:
-                self.toast.emit("error", f"Couldn't start the AppKata setup: {e}")
-                return False
-            if code == 1223:
-                # Windows asked about the setup and was told no: it started nothing, and says so by its answer and
-                # not by an error. The answer went unread, so AppKata quit with no update and nothing to start it
-                # again (CR1, #638). Declining cancels the restart (R15.2): the setup waits for the next one.
-                log.info("Windows' prompt for AppKata's setup was declined; not restarting")
-                self.toast.emit("error", "Windows' prompt for the AppKata setup was declined, so the update wasn't installed. "
-                                         "Restart AppKata to try again.")
-                return False
-            return self._quit()
+
+            def work() -> None:
+                try:
+                    # only while it is still the file that was verified when it was downloaded (CR1, #326), and never
+                    # elevated by AppKata: for Everyone the setup asks Windows itself, so the new AppKata it starts
+                    # runs as the user (CR1, #593)
+                    end = install.start_own_setup(rec, f"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART {scope} /RELAUNCH=1")
+                    if end != 1223:
+                        time.sleep(self.SETUP_REASON_WAIT)
+                except Exception as e:      # noqa: BLE001  (whatever kept it from starting is said, and AppKata is open again)
+                    end = e
+                self._setupEnded.emit(end)
+            threading.Thread(target=work, daemon=True, name="own-setup").start()
+            self.toast.emit("info", "Starting the AppKata setup: AppKata closes when it installs the update, and opens again.")
+            return True
         exe = rec.get("exec", "")
         if not exe or not os.path.exists(exe):
             self.toast.emit("error", "Couldn't find the new AppKata to start.")
@@ -497,11 +512,47 @@ class Backend(QObject):
         subprocess.Popen([exe], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return self._quit()
 
+    def _setup_ended(self, end) -> None:
+        """AppKata's own setup is not running and this AppKata is still open, so nothing was installed:
+        say why, and be open for installs again. `end` is what the worker got: the setup's exit code,
+        1223 when Windows' own prompt for the file was declined, or the error that kept it from starting.
+        The setup waits for the next Restart AppKata, but one that is no longer the file that was verified."""
+        self._setup_runs = False
+        with self._closing_lock:
+            self._closing = False
+        row = self.db.one("SELECT record FROM installs WHERE url=?", (APPKATA_REPO,))
+        rec = json.loads(row["record"] or "{}") if row else {}
+        if isinstance(end, install.SetupChanged):
+            self._forget_pending_setup(rec)
+            self.toast.emit("error", str(end))
+        elif isinstance(end, Exception):
+            if not isinstance(end, OSError):
+                log.error("starting AppKata's setup: %r", end)
+            self.toast.emit("error", f"Couldn't start the AppKata setup: {end}")
+        elif end == 1223:
+            # Windows asked about the setup before starting it and was told no: it started nothing, and says
+            # so by its answer and not by an error (CR1, #638). Declining cancels the restart (R15.2).
+            log.info("Windows' prompt for AppKata's setup was declined; not restarting")
+            self.toast.emit("error", "Windows' prompt for the AppKata setup was declined, so the update wasn't installed. "
+                                     "Restart AppKata to try again.")
+        elif self._setup_said:
+            log.info("AppKata's setup ended with exit code %s, having said why", end)
+        elif end == 0:
+            log.warning("AppKata's setup ended with exit code 0 and didn't close this AppKata")
+            self.toast.emit("info", "The AppKata setup has finished. Quit AppKata and open it again to use the new version.")
+        else:
+            # the setup's own prompt for administrator rights declined (Everyone), or a failure of its own
+            log.warning("AppKata's setup ended with exit code %s and installed nothing", end)
+            why = ": Windows' prompt for it was declined, or the setup failed" if rec.get("scope") == "everyone" else ""
+            self.toast.emit("error", f"The AppKata setup ended without installing the update{why} (exit code {end}). "
+                                     "Restart AppKata to try again.")
+
     @Slot(str)
     def setupStopped(self, why: str) -> None:
-        """AppKata's own setup installed nothing and started this AppKata again, saying why
-        (`--setup-stopped`, app.py): the user who pressed Restart AppKata is told. The setup still
-        waits, so the button is there to press again (R2.11.5; CR1, #671)."""
+        """AppKata's own setup installed nothing and started AppKata again, saying why (`--setup-stopped`,
+        app.py), which reaches this AppKata, still open: the user who pressed Restart AppKata is told.
+        The setup still waits, so the button is there to press again (R2.11.5; CR1, #671)."""
+        self._setup_said = True
         log.warning("AppKata's setup installed nothing: %s", why)
         self.toast.emit("error", install.SETUP_STOPPED.get(why) or "The AppKata setup didn't install the update. "
                                                                     "Restart AppKata to try again.")

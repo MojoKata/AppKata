@@ -1999,23 +1999,47 @@ SETUP_ARGS = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART {} /RELAUNCH=1"
 def pending(be, tmp_path, monkeypatch):
     """AppKata installed by its Windows setup, with its next version's setup downloaded, verified and
     waiting for Restart AppKata. `pending(scope, **record)` stores it, and returns what the restart
-    did: `started` (each shell_execute), `quits`, `toasts`, and the setup's `file`."""
+    did: `started` (each shell_execute), `quits`, `toasts`, and the setup's `file`. The setup that is
+    started runs until the test ends, as one that goes on to close AppKata does (`runs`: it is
+    running now); `answer` is the exit code it ends with at once, where the test gives it one, or
+    what Windows said of starting it. `held`: what was open of the file, at each step."""
     import hashlib
     from PySide6.QtWidgets import QApplication
     from appkata_core import APPKATA_REPO, windows
-    did = types.SimpleNamespace(started=[], quits=[], toasts=[], file=str(tmp_path / "updates" / "AppKata-9.9.9-setup.exe"), answer=0,
-                                signature="NotSigned")
+    did = types.SimpleNamespace(started=[], quits=[], toasts=[], file=str(tmp_path / "updates" / "AppKata-9.9.9-setup.exe"), answer=None,
+                                signature="NotSigned", runs=threading.Event(), over=threading.Event(), held=[], open=[])
     os.makedirs(os.path.dirname(did.file))
     with open(did.file, "wb") as f:
         f.write(SETUP_BYTES)
 
     def shell_execute(program, args="", elevate=False, wait=True, **how):
         with open(program, "rb") as f:
-            did.started.append({"program": program, "bytes": f.read(), "args": args, "elevate": elevate, "wait": wait})
+            did.started.append({"program": program, "bytes": f.read(), "args": args, "elevate": elevate, "wait": wait,
+                                "timeout": how.get("timeout"), "held": list(did.open)})
         if isinstance(did.answer, Exception):
             raise did.answer
+        if did.answer is None:
+            did.runs.set()
+            assert did.over.wait(60)
+            did.held.append(list(did.open))             # what was still held when the setup ended
+            return 0
         return did.answer
+
+    open_held = windows.open_held
+
+    def held(file):
+        f = open_held(file)
+        did.open.append(file)
+        close = f.close
+
+        def closed():
+            if file in did.open:
+                did.open.remove(file)
+            close()
+        f.close = closed
+        return f
     monkeypatch.setattr(windows, "shell_execute", shell_execute)
+    monkeypatch.setattr(windows, "open_held", held)
     monkeypatch.setattr(windows, "authenticode", lambda path: (did.signature, ""))
     monkeypatch.setattr(QApplication, "quit", staticmethod(lambda: did.quits.append(1)))
     be.toast.connect(lambda kind, text: did.toasts.append((kind, text)))
@@ -2029,7 +2053,8 @@ def pending(be, tmp_path, monkeypatch):
                  json.dumps({k: v for k, v in rec.items() if v is not None}), now()))
         be.reload()
         return did
-    return store
+    yield store
+    did.over.set()
 
 
 def own_install(be):
@@ -2039,11 +2064,12 @@ def own_install(be):
 
 
 @pytest.mark.parametrize("scope, word", [("me", "/CURRENTUSER"), ("everyone", "/ALLUSERS")])
-def test_restart_appkata_runs_the_setup_that_was_verified_and_quits(be, pending, scope, word):
+def test_restart_appkata_runs_the_setup_that_was_verified(be, pending, scope, word):
     did = pending(scope)
     be.restartSelf()
-    assert [(s["program"], s["bytes"], s["args"], s["wait"]) for s in did.started] == [(did.file, SETUP_BYTES, SETUP_ARGS.format(word), False)]
-    assert did.quits == [1] and did.toasts == []
+    assert wait(did.runs.is_set)
+    assert [(s["program"], s["bytes"], s["args"]) for s in did.started] == [(did.file, SETUP_BYTES, SETUP_ARGS.format(word))]
+    assert did.quits == [] and [kind for kind, _ in did.toasts] == ["info"]
     assert own_install(be)[0] == "9.9.9" and own_install(be)[1]["pendingSetup"] == did.file     # still the version to restart into
 
 
@@ -2090,8 +2116,9 @@ def test_restart_appkata_runs_no_setup_that_isnt_the_one_verified_and_says_why(b
     did = pending(scope, **record)
     since(did)
     be.restartSelf()
+    assert wait(lambda: len(did.toasts) == 2 and not be._closing)
     assert did.started == [] and did.quits == []                            # nothing run, and AppKata stays
-    assert len(did.toasts) == 1 and did.toasts[0][0] == "error" and says in did.toasts[0][1] and "update again" in did.toasts[0][1]
+    assert did.toasts[0][0] == "info" and did.toasts[1][0] == "error" and says in did.toasts[1][1] and "update again" in did.toasts[1][1]
     # ...and "update again" can be done: AppKata is the version that runs again, with no setup waiting
     from appkata_core import __version__
     version, rec = own_install(be)
@@ -2101,11 +2128,14 @@ def test_restart_appkata_runs_no_setup_that_isnt_the_one_verified_and_says_why(b
     assert not own["restartNeeded"]
 
 
-def test_restart_appkata_keeps_a_setup_windows_couldnt_start(be, pending):
+@pytest.mark.parametrize("error", [OSError(5, "Access is denied"), RuntimeError("something else")], ids=["Windows' error", "any other"])
+def test_restart_appkata_keeps_a_setup_windows_couldnt_start(be, pending, error):
     did = pending("me")
-    did.answer = OSError(5, "Access is denied")
+    did.answer = error
     be.restartSelf()
-    assert len(did.started) == 1 and did.quits == [] and did.toasts == [("error", "Couldn't start the AppKata setup: [Errno 5] Access is denied")]
+    assert wait(lambda: len(did.toasts) == 2 and not be._closing)
+    assert len(did.started) == 1 and did.quits == [] and did.toasts[1:] == [("error", f"Couldn't start the AppKata setup: {error}")]
+    assert str(OSError(5, "Access is denied")) == "[Errno 5] Access is denied"
     assert own_install(be)[0] == "9.9.9" and own_install(be)[1]["pendingSetup"] == did.file and os.path.isfile(did.file)
 
 
@@ -2119,7 +2149,8 @@ def test_restart_appkata_keeps_a_setup_windows_couldnt_start(be, pending):
 def test_restart_appkata_starts_its_setup_as_the_user_so_the_new_appkata_is_no_administrator(be, pending, scope, word):
     did = pending(scope)
     be.restartSelf()
-    assert [(s["elevate"], s["args"]) for s in did.started] == [(False, SETUP_ARGS.format(word))] and did.quits == [1]
+    assert wait(did.runs.is_set)
+    assert [(s["elevate"], s["args"]) for s in did.started] == [(False, SETUP_ARGS.format(word))] and did.quits == []
     # the other half, in the setup: it may raise itself when its command line says so, and it starts the
     # new AppKata as the user who started it
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -2139,13 +2170,96 @@ def test_restart_appkata_stays_open_when_windows_prompt_for_the_setup_is_decline
     did = pending("everyone")
     did.answer = 1223
     be.restartSelf()
+    assert wait(lambda: len(did.toasts) == 2 and not be._closing)
     assert len(did.started) == 1 and did.quits == []                        # asked once, told no: AppKata stays
-    assert did.toasts == [("error", "Windows' prompt for the AppKata setup was declined, so the update wasn't installed. "
-                                    "Restart AppKata to try again.")]
+    assert did.toasts[1:] == [("error", "Windows' prompt for the AppKata setup was declined, so the update wasn't installed. "
+                                        "Restart AppKata to try again.")]
     assert own_install(be)[0] == "9.9.9" and own_install(be)[1]["pendingSetup"] == did.file and os.path.isfile(did.file)
-    did.answer = 0                                                          # ...and the next restart runs the same setup
+    did.answer = None                                                       # ...and the next restart runs the same setup
     be.restartSelf()
-    assert len(did.started) == 2 and did.started[1]["bytes"] == SETUP_BYTES and did.quits == [1] and len(did.toasts) == 1
+    assert wait(did.runs.is_set)
+    assert len(did.started) == 2 and did.started[1]["bytes"] == SETUP_BYTES and did.quits == []
+
+
+# ---------------------------------------------------------------- ...and a prompt of the setup's own, declined after AppKata had quit (CR1, #638)
+# How it slipped past: #593 moved the Everyone prompt from AppKata's start of the setup into the setup
+# itself, which asks once it runs, and AppKata quit as soon as the setup had started: the answer #638
+# had AppKata read was no longer AppKata's to get, and no test ran a setup past its start. The class is
+# a setup that ends having installed nothing, whatever stopped it (a declined prompt, a refusal of its
+# own, a failure): AppKata no longer quits itself. It stays until the setup closes it (Restart Manager,
+# once the setup is allowed and about to replace files: the Windows VM shows that half), and a setup
+# that ends with AppKata still open installed nothing, which AppKata says.
+
+@pytest.mark.parametrize("scope", ["me", "everyone"])
+def test_restart_appkata_stays_open_for_its_setup_to_close_it_and_starts_nothing_meanwhile(be, slow, pending, scope):
+    did = pending(scope)
+    be.restartSelf()
+    assert wait(did.runs.is_set)
+    # the setup's first process is waited for (it lives until the whole setup has ended), however long
+    assert [(s["wait"], s["timeout"]) for s in did.started] == [(True, float("inf"))]
+    assert did.quits == [] and slow.quits == []                 # AppKata doesn't quit: the setup closes it
+    assert did.toasts == [("info", "Starting the AppKata setup: AppKata closes when it installs the update, and opens again.")]
+    be._install(URL, "")                                        # nothing starts under a setup that is about to close AppKata
+    assert not wait(lambda: slow.at(URL), 0.3) and be._closing
+    be.restartSelf()                                            # and no second setup beside the first
+    assert not wait(lambda: len(did.started) > 1, 0.3) and len(did.toasts) == 1
+    # the file is held as it was verified from before the setup starts until it has ended (CR1, #326)
+    assert did.started[0]["held"] == [did.file] and did.open == [did.file]
+    did.over.set()
+    assert wait(lambda: did.held == [[did.file]] and did.open == [])
+
+
+@pytest.mark.parametrize("scope, why", [("me", ""), ("everyone", ": Windows' prompt for it was declined, or the setup failed")])
+@pytest.mark.parametrize("code", [1, 2, 5, 7])
+def test_a_setup_that_ends_with_appkata_still_open_installed_nothing_and_appkata_says_so(be, slow, pending, scope, why, code, monkeypatch):
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05)
+    did = pending(scope)
+    did.answer = code                                           # as a setup whose UAC prompt was declined: it ends, having closed nothing
+    be.restartSelf()
+    assert wait(lambda: len(did.toasts) == 2 and not be._closing)
+    assert did.quits == [] and slow.quits == [] and len(did.started) == 1
+    assert did.toasts[1] == ("error", f"The AppKata setup ended without installing the update{why} (exit code {code}). "
+                                      "Restart AppKata to try again.")
+    # the update is as it was before the button, and so is AppKata: installs start again
+    assert own_install(be)[0] == "9.9.9" and own_install(be)[1]["pendingSetup"] == did.file and os.path.isfile(did.file)
+    assert next(a for a in be._apps if a.get("self"))["restartNeeded"]
+    be._install(URL, "")
+    assert wait(lambda: slow.at(URL) == "downloading")
+    did.answer = None                                           # ...and the next restart runs the same setup
+    be.restartSelf()
+    be.quitConfirmed(slow.asked[0])
+    assert wait(did.runs.is_set) and len(did.started) == 2 and did.started[1]["bytes"] == SETUP_BYTES
+
+
+def test_a_setup_that_installed_and_left_appkata_open_is_said_as_installed(be, pending, monkeypatch):
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05)
+    did = pending("me")
+    did.answer = 0
+    be.restartSelf()
+    assert wait(lambda: len(did.toasts) == 2 and not be._closing)
+    assert did.toasts[1] == ("info", "The AppKata setup has finished. Quit AppKata and open it again to use the new version.")
+    assert did.quits == []
+
+
+@pytest.mark.parametrize("first", ["the reason", "the setup's end"])
+@pytest.mark.parametrize("why", sorted(__import__("appkata_core.install", fromlist=["x"]).SETUP_STOPPED))
+def test_a_setup_that_says_why_it_stopped_is_said_once_in_its_own_words(be, pending, first, why, monkeypatch):
+    from appkata_core import install
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.4 if first == "the setup's end" else 0.05)
+    did = pending("everyone")
+    if first == "the reason":
+        be.restartSelf()
+        assert wait(did.runs.is_set)
+        be.setupStopped(why)                                    # the setup's own word, handed over by the AppKata it started (app.py)
+        did.over.set()
+    else:
+        did.answer = 7
+        be.restartSelf()
+        assert wait(lambda: did.started)
+        be.setupStopped(why)                                    # ...which may reach AppKata after the setup has ended
+    assert wait(lambda: not be._closing)
+    assert did.toasts[1:] == [("error", install.SETUP_STOPPED[why])] and did.quits == []
+    assert own_install(be)[1]["pendingSetup"] == did.file and os.path.isfile(did.file)
 
 
 # ---------------------------------------------------------------- ...and AppKata open in another account (R15.4.4; CR1, #671)
@@ -2204,7 +2318,8 @@ def test_appkata_started_again_by_its_stopped_setup_says_why_and_the_setup_still
     assert own_install(be)[0] == "9.9.9" and own_install(be)[1]["pendingSetup"] == did.file and os.path.isfile(did.file)
     assert next(a for a in be._apps if a.get("self"))["restartNeeded"]
     be.restartSelf()
-    assert [(s["bytes"], s["args"]) for s in did.started] == [(SETUP_BYTES, SETUP_ARGS.format("/ALLUSERS"))] and did.quits == [1]
+    assert wait(did.runs.is_set)
+    assert [(s["bytes"], s["args"]) for s in did.started] == [(SETUP_BYTES, SETUP_ARGS.format("/ALLUSERS"))] and did.quits == []
 
 
 # ---------------------------------------------------------------- quitting while installing (R1.7.3, R4.8.3; CR1, #486)
@@ -2338,9 +2453,10 @@ def test_restart_appkata_asks_quit_while_installing_and_restarts_once_the_instal
         assert slow.toasts == [("info", "AppKata restarts as soon as the install that is running has finished.")]
         assert not wait(lambda: did.started, 0.3)
         slow.let(URL, "placed")
-        assert wait(lambda: did.quits)
+        assert wait(did.runs.is_set)
         assert slow.at(URL) == "placed"
-    assert len(did.started) == 1 and did.started[0]["args"] == SETUP_ARGS.format("/CURRENTUSER") and did.quits == [1]
+    assert wait(did.runs.is_set)
+    assert len(did.started) == 1 and did.started[0]["args"] == SETUP_ARGS.format("/CURRENTUSER") and did.quits == []
     slow.let(URL, "downloaded")
     slow.let(URL, "placed")
     assert wait(lambda: settled(be))
@@ -2353,7 +2469,8 @@ def test_a_restart_that_didnt_start_leaves_appkata_open_for_installs_again(be, s
     assert wait(lambda: slow.at(URL) == "downloading")
     be.restartSelf()
     be.quitConfirmed(slow.asked[0])
-    assert len(did.started) == 1 and did.quits == [] and not be._closing
+    assert wait(lambda: did.started and not be._closing)
+    assert len(did.started) == 1 and did.quits == []
     slow.let(URL, "downloaded")
     assert wait(lambda: slow.at(URL) == "installing")       # the install that was running goes on
     be._install(OTHER, "")
@@ -2729,7 +2846,8 @@ def test_a_downloaded_setup_that_hasnt_been_run_waits_for_restart_appkata_over_a
     assert version == "9.9.9" and rec["pendingSetup"] == did.file and rec["pendingSha256"] and os.path.isfile(did.file)
     assert next(a for a in be._apps if a.get("self"))["restartNeeded"]
     be.restartSelf()                            # the button of the start after the download runs that setup
-    assert [(s["program"], s["bytes"]) for s in did.started] == [(did.file, SETUP_BYTES)] and did.quits == [1]
+    assert wait(did.runs.is_set)
+    assert [(s["program"], s["bytes"]) for s in did.started] == [(did.file, SETUP_BYTES)] and did.quits == []
 
 
 @pytest.mark.parametrize("version, gone", [("0.0.1", False), ("9.9.9", True)], ids=["an older version's", "its file gone"])
