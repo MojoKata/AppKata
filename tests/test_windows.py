@@ -5065,7 +5065,16 @@ def test_appkatas_own_setup_is_held_from_its_check_until_it_has_ended(env, serve
     ("NotSigned", "", "run"),                   # no signature to lose: judged by its checksum alone, as it was
     ("", "", "run"),
     ("", "NotSigned", "run"),
-    ("NotSigned", "Valid", "changed"),
+    # #845's review, N3: no verdict at the download (not signed, not trusted, no answer) and Valid now, with the
+    # SHA-256 the same, is the file that was verified, and better verified. Each was deleted as a changed setup:
+    # the table had one such row, written as the code answered it, and none for a download whose check gave no answer.
+    ("NotSigned", "Valid", "run"),
+    ("", "Valid", "run"),
+    ("NotTrusted", "Valid", "run"),
+    ("NotTrusted", "NotSigned", "run"),
+    ("", "HashMismatch", "changed"),            # ...and a signature that is broken now stops it, whatever it was
+    ("NotTrusted", "HashMismatch", "changed"),
+    ("NotTrusted", "", "run"),
 ])
 def test_a_signature_check_that_gives_no_answer_is_no_changed_setup(env, server, monkeypatch, recorded, now, ends):
     # #845's review, U01-4. How it slipped past: the recheck's tests gave it an answer each time; windows.authenticode's
@@ -5083,3 +5092,9 @@ def test_a_signature_check_that_gives_no_answer_is_no_changed_setup(env, server,
         assert type(e.value) is (install.SetupUnchecked if ends == "unchecked" else install.SetupChanged) and started == []
         assert ("Restart AppKata to try again" in str(e.value)) == (ends == "unchecked")
         assert ("update again" in str(e.value)) == (ends == "changed")
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("A setup that wasn't signed at the download, or whose signature Windows couldn't check then, was verified by its SHA-256 "
+            "alone: a signature that checks at the restart changes nothing, and it is run."
+            ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())

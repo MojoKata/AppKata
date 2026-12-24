@@ -1662,7 +1662,14 @@ def start_own_setup(rec: dict, args: str) -> int:
         if windows.checked_length(f, want) is None:
             raise SetupChanged("The downloaded AppKata setup changed after AppKata checked it, so it wasn't run; update again.")
         status, _ = windows.authenticode(setup)
-        if windows.signature_verdict(status) != windows.signature_verdict(rec.get("pendingSignature") or ""):
+        # Its bytes are the ones downloaded (the SHA-256 just read), so the signature is asked one thing: has
+        # the file lost what it was verified by? A setup recorded as signed must still be; one recorded with
+        # no verdict (not signed, not trusted, or no answer from Windows at the download) was verified by its
+        # checksum alone and has no signature to lose, so only a signature that is broken now stops it. The
+        # two verdicts were compared for being the same, and Valid now against no verdict then, a file
+        # unchanged and better verified, was deleted as a changed setup (#845's review, N3).
+        was, now = windows.signature_verdict(rec.get("pendingSignature") or ""), windows.signature_verdict(status)
+        if now == "bad" or was == "bad" or (was == "signed" and now != "signed"):
             log.warning("%s: its signature was %r when it was downloaded and is %r now", setup, rec.get("pendingSignature"), status)
             if not status:              # Windows' check gave no answer (windows.authenticode logs why)
                 raise SetupUnchecked("Couldn't check the downloaded AppKata setup's digital signature. Restart AppKata to try again.")
