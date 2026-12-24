@@ -1872,6 +1872,57 @@ def test_a_keys_folder_over_a_limit_stops_the_lookup_of_a_signers_key(env, gnupg
         assert [a["fingerprint"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))] == [keys.fingerprint(0)]
 
 
+# B2-1a's stop was one stop for both places the folder is read: a folder over a limit at a commit whose signer's
+# key is looked for ended the whole sync, so the Authority's changes the walk had verified below that commit
+# were dropped with it, where every other stop at a commit keeps them (#839's review, P3-3). How it slipped
+# past: the test above has no verified change under the commit it stops at. The class is "one answer for
+# two places that differ": at the tip the folder may hold a revocation, so nothing is applied; a commit's
+# folder is asked for one signer's key, and what was verified before that commit never depended on it.
+@needs_gpg
+@pytest.mark.parametrize("which", LIMITS)
+def test_a_keys_folder_over_a_limit_where_a_signer_is_looked_for_stops_at_that_commit_and_keeps_what_was_verified(env, gnupg, which):
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    keys.commit(repo, "first")
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo), root)
+    write(repo, TABLE + row("Xz", 4))
+    by_jo = keys.commit(repo, "the Authority's change")
+    over(repo, keys.key(1), which)                           # anyone who can push: the folder filled, in an unsigned commit,
+    devtools.commit(repo, "a full folder")
+    write(repo, TABLE + row("Xz", 0))                        # then a change signed with a key of their own, published there,
+    write(repo, keys.key(1), ".appkata/keys/nadia.asc")
+    by_nadia = keys.commit(repo, "somebody else's change", who=1)
+    git_(repo, "rm", "-q", ".appkata/keys/0*.asc")           # and the folder cleared: at the tip it is within its limits
+    devtools.commit(repo, "the folder, cleared")
+    http = KeyServer({keys.fingerprint(1): keys.key(1)})
+
+    def state():
+        problem, detail, trust = after_sync(env, tid, http)
+        return problem, detail, trust, db.one("SELECT verified_commit FROM trusts WHERE id=?", (tid,))["verified_commit"]
+    for _ in range(2):
+        problem, detail, trust, verified = state()
+        assert (problem, trust, verified) == ("keys", 4, by_jo), (problem, detail, trust)      # the Authority's change was dropped
+        said = LIMITS[which].replace("65 key files", "66 key files")         # the 64, the Authority's and the signer's own
+        assert detail.startswith(f"The keys folder (.appkata/keys/) is over its limits at {by_nadia[:7]}: {said}"), detail
+        assert detail.endswith(f"The key that signed {by_nadia[:7]} is looked for there: changes from that commit on aren't applied.")
+        assert [a["fingerprint"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))] == [keys.fingerprint(0)]
+        assert http.asked == []                              # the key server is no way around the folder
+    assert audit_of(db, "trust")[-2:] == ["applied signed changes from", "refused a change to"]          # each once
+    # as at any stop at a commit, what comes after it isn't applied, the Authority's own neither
+    write(repo, TABLE + row("Xz", 2))
+    keys.commit(repo, "the Authority's next change")
+    assert state()[::2] == ("keys", 4) and state()[3] == by_jo
+    # and a folder over a limit at the tip is still the whole Trust's stop: nothing is applied, what was stays
+    over(repo, keys.key(1), which)
+    full = devtools.commit(repo, "a full folder again")
+    problem, detail, trust, verified = state()
+    assert (problem, trust, verified) == ("keys", 4, by_jo) and f"at {full[:7]}: " in detail and detail.endswith("No change is applied while it is.")
+    r = " ".join(reqdocs.item("R10.7.1").split())
+    assert "the Trust stops at that commit" in r and "the changes verified before it are applied" in r
+
+
 def gpg_runs(monkeypatch):
     """The gpg runs AppKata makes from here on (the tests' own call "gpg" by its name)."""
     program, real, seen = gitsig.gpg_program(), subprocess.run, []
