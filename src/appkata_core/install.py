@@ -5,6 +5,7 @@ macOS installers follow."""
 from __future__ import annotations
 
 import configparser
+import contextlib
 import glob
 import hashlib
 import http.client
@@ -226,6 +227,28 @@ def _how_it_broke(e: BaseException) -> str:
     return str(e)
 
 
+class _NotKept(Exception):
+    """What a download keeps on this computer, its partial file or the note beside it, couldn't be
+    written: `error` at `path`. No OSError, on purpose: it is no connection that broke (_BROKEN)."""
+    def __init__(self, path: str, error: OSError):
+        self.path, self.error = path, error
+        super().__init__(f"{path}: {error}")
+
+
+@contextlib.contextmanager
+def _keeping(path: str):
+    """Around a step of download() that writes one of its own files at `path`: its OSError is this
+    computer's (a full disk, a folder that can't be written), and leaves as :class:`_NotKept`. The
+    same `try` reads the answer, whose OSError is a connection that broke and is tried again, and
+    the two were one: a full disk was asked for the file three more times, with their waits, and
+    then said as "download failed: [Errno 28] No space left on device; press Update again to
+    resume" (CR1.3-72)."""
+    try:
+        yield
+    except OSError as e:
+        raise _NotKept(path, e) from None
+
+
 def downloads_dir() -> str:
     """Where partial downloads wait to be resumed (R4.8.2)."""
     from .platform import data_dir
@@ -235,7 +258,9 @@ def downloads_dir() -> str:
 def download(url: str, dest: str, progress=None, cancel=None, timeout: float = 60, retries: int = 3) -> str:
     """Download to dest through dest + ".part", resuming a broken or earlier download with a Range
     request when the server still has the same file (R4.8.2). Returns the SHA-256 hex
-    digest of the whole file. Cancelling deletes the partial file; other failures keep it. Only
+    digest of the whole file. Cancelling deletes the partial file; other failures keep it. A
+    failure to write the partial file is this computer's and no broken connection (:func:`_keeping`):
+    it isn't tried again, and the install error names the folder and the system's reason. Only
     from an https: address, through every redirect (:func:`_request`, R4.4): :class:`NotFetched`
     otherwise, before anything here is touched. With anything but a file at one of its three paths
     (:func:`_in_the_way`), or a file at `dest` that can't be replaced, it fails as an install
@@ -269,24 +294,33 @@ def download(url: str, dest: str, progress=None, cancel=None, timeout: float = 6
                 validator = r.headers.get("ETag") or r.headers.get("Last-Modified") or ""
                 if validator and not validator.startswith("W/"):     # a weak ETag can't resume (RFC 9110)
                     meta["validator"] = validator
-                    with open(meta_path, "w") as mf:
+                    with _keeping(meta_path), open(meta_path, "w") as mf:
                         json.dump(meta, mf)
                 try:
                     length = max(0, int(r.headers.get("Content-Length") or 0))
                 except ValueError:              # no number: no length, as http.client reads it
                     length = 0
                 total = got + length if length else 0
-                with open(part, "ab" if resumed else "wb") as f:
+                with _keeping(part):
+                    f = open(part, "ab" if resumed else "wb")
+                try:
                     while True:
                         if cancel and cancel():
                             raise Cancelled()
-                        chunk = r.read(1 << 16)
+                        chunk = r.read(1 << 16)         # the connection's, alone outside _keeping
                         if not chunk:
                             break
-                        f.write(chunk)
+                        with _keeping(part):
+                            f.write(chunk)
                         got += len(chunk)
                         if progress:
                             progress(got, total)
+                    with _keeping(part):
+                        f.close()                       # what a write left for the close fails here (a full disk, a quota)
+                finally:
+                    if not f.closed:
+                        with contextlib.suppress(OSError):      # the error on its way out is the one that is said
+                            f.close()
                 if total and got < total:
                     raise OSError(f"the connection closed after {got} of {total} bytes")
             break
@@ -302,6 +336,9 @@ def download(url: str, dest: str, progress=None, cancel=None, timeout: float = 6
                 if attempt <= retries:
                     continue
             raise InstallError(f"download failed: HTTP {e.code}") from None
+        except _NotKept as e:                   # this computer's fault: asking again changes nothing, and what came stays
+            raise InstallError(f"download failed: the file couldn't be written in {os.path.dirname(e.path)} "
+                               f"({e.error.strerror or e.error})") from None
         except _UNSENDABLE as e:                # no connection that broke: trying again asks nothing new, and nothing came to resume
             # whose address it is, the error alone says: the file's own, one it was sent on to, or a proxy's from the user's settings
             raise InstallError(f"download failed: an address on the way to this file isn't a valid one ({_why_unsendable(e)}); "

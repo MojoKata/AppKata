@@ -1,6 +1,7 @@
 """Installing from a local web server (R4), and writing reviews with git (R8)."""
 
 import email
+import errno
 import hashlib
 import http.server
 import io
@@ -1123,6 +1124,105 @@ def test_an_https_address_and_a_redirect_from_it_to_another_are_downloaded_from(
     a = Asset("App.AppImage", "https://example.org/x.AppImage")
     assert install.expected_sha256(a, [a, Asset("SHA256SUMS", "https://example.org/SHA256SUMS")]) == (_SHA, "SHA256SUMS", "")
     assert no_network == []
+
+
+# ---------------------------------------------------------------- a download this computer can't keep (R4.4, R4.8.2; CR1.3-72)
+# How it slipped past: the tests of a download that fails break the answer, from the server's side,
+# and the tests of a full disk fail a step after the download. None failed a write of the download
+# itself, and that write is in the same `try` as the read of the answer, where every OSError was a
+# connection that broke. The class is a fault of this computer's said as the connection's, so each
+# of download()'s own writes in that `try` fails here: the partial file as it is opened, written
+# and closed, and the note beside it.
+class _FillsUp:
+    """A file open for writing on a disk with `room` bytes left: what fits is written, then the
+    write fails as the system says it; `at_close`, the close does instead (what a write leaves
+    for it)."""
+    def __init__(self, f, room, at_close):
+        self._f, self._room, self._at_close = f, room, at_close
+
+    def write(self, data):
+        if not self._at_close:
+            if len(data) > self._room:
+                self._f.write(data[:self._room])
+                self._room = 0
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+            self._room -= len(data)
+        return self._f.write(data)
+
+    def close(self):
+        if not self._f.closed:
+            self._f.close()
+            if self._at_close:
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def __getattr__(self, name):
+        return getattr(self._f, name)
+
+
+_NOT_KEPT = {       # which of its files, and how its write fails: (the file's ending, the room left, at the close, at the open)
+    "the partial file, as it is written": (".part", 10, False, None),
+    "the partial file, with no room at all": (".part", 0, False, None),
+    "the partial file, as it is closed": (".part", 0, True, None),
+    "the partial file, as it is opened": (".part", 0, False, PermissionError(errno.EACCES, os.strerror(errno.EACCES))),
+    "the note beside it": (".part.json", 0, False, None),
+    "the note beside it, as it is closed": (".part.json", 0, True, None),
+    "the note beside it, as it is opened": (".part.json", 0, False, PermissionError(errno.EACCES, os.strerror(errno.EACCES))),
+}
+
+
+@pytest.mark.parametrize("fails", list(_NOT_KEPT))
+def test_a_download_that_cant_be_written_fails_at_once_as_this_computers_fault_and_not_the_connections(server, tmp_path, monkeypatch, fails):
+    root, base = server
+    data = bytes(range(256)) * 1000                     # more than one read of it
+    (root / "file.AppImage").write_bytes(data)
+    dl, waits, asked, full = tmp_path / "dl", [], [], [True]
+    dl.mkdir()
+    dest = dl / "file.bin"
+    ending, room, at_close, at_open = _NOT_KEPT[fails]
+    opener = install._opener
+
+    def open_(path, mode="r", *a, **k):
+        if full[0] and str(path) == str(dest) + ending and mode != "rb":
+            if at_open:
+                raise at_open
+            return _FillsUp(open(path, mode, *a, **k), room, at_close)
+        return open(path, mode, *a, **k)
+    monkeypatch.setattr(install, "open", open_, raising=False)
+    monkeypatch.setattr(install, "_opener", lambda: asked.append(1) or opener())
+    monkeypatch.setattr(install.time, "sleep", waits.append)
+    with pytest.raises(install.InstallError) as e:
+        install.download(f"{base}/file.AppImage", str(dest))
+    reason = os.strerror(errno.EACCES if at_open else errno.ENOSPC)
+    assert str(e.value) == f"download failed: the file couldn't be written in {dl} ({reason})"
+    assert waits == [] and asked == [1] and not dest.exists()       # asked for once: not tried again, as a broken connection is
+    if ending == ".part" and not at_open and not at_close:
+        assert (dl / "file.bin.part").read_bytes() == data[:room]   # what could be written is there, as after any failure
+    full[0] = False                                                 # with room again, the same download ends as any does
+    assert install.download(f"{base}/file.AppImage", str(dest)) == hashlib.sha256(data).hexdigest()
+    assert dest.read_bytes() == data and sorted(os.listdir(dl)) == ["file.bin"]
+
+
+def test_a_connection_that_breaks_is_still_tried_again_and_said_as_one(server, tmp_path, monkeypatch):
+    """The other side of the same `try`: an OSError reading the answer is the connection's."""
+    root, base = server
+    (root / "file.AppImage").write_bytes(b"the file")
+    waits, asked, opener = [], [], install._opener
+
+    class Breaks:
+        def open(self, *a, **k):
+            asked.append(1)
+            raise ConnectionResetError(errno.ECONNRESET, "Connection reset by peer")
+    monkeypatch.setattr(install, "_opener", Breaks)
+    monkeypatch.setattr(install.time, "sleep", waits.append)
+    with pytest.raises(install.InstallError, match=r"^download failed: \[Errno \d+\] Connection reset by peer; press Update again to resume$"):
+        install.download(f"{base}/file.AppImage", str(tmp_path / "file.bin"))
+    assert len(asked) == 4 and waits == [2, 4, 6]
 
 
 # ---------------------------------------------------------------- a host name that can't be encoded (R4.4, R4.8.2; CR1.3-57)
