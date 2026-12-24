@@ -172,15 +172,21 @@ def _host_as_sent(url: str) -> str:
     which is another domain, and the file came from there. A name with no IDNA form at all (an
     empty part, a part over 63 characters, half a character) is left as written, and fails where it
     is sent, as an address that isn't a valid one (_UNSENDABLE). So is anything that is no plain
-    `name[:port]` after an optional user part: an address in brackets, or one urllib can't split."""
-    from .http import _sent, two_hosts
+    `name[:port]` after an optional user part: an address in brackets, or one urllib can't split.
+
+    Only an `https:` address is rewritten, and only to a name. IDNA folds more than scripts: the
+    full-width digits of `１２７.0.0.1` become `127.0.0.1`, and full-width letters `localhost`. Plain
+    `http:` is allowed to this computer alone and by its own words (:func:`_loopback`), so such a
+    host, rewritten, would have passed as this computer's own; and a name that becomes an address
+    is no name. Both are left as written, and are refused or fail as they did."""
+    from .http import _a_name, _sent, two_hosts
     try:
         parts = urllib.parse.urlsplit(url)
         host = parts.hostname
     except ValueError:
         return url
     before, slashes, rest = url.partition("//")
-    if not host or host.isascii() or not slashes or not rest.startswith(parts.netloc):
+    if parts.scheme.lower() != "https" or not host or host.isascii() or not slashes or not rest.startswith(parts.netloc):
         return url
     user, at, host_port = parts.netloc.rpartition("@")
     name, colon, port = host_port.partition(":")
@@ -190,6 +196,8 @@ def _host_as_sent(url: str) -> str:
     try:
         sent = _sent(name.lower())
     except UnicodeError:
+        return url
+    if not _a_name(sent):
         return url
     return before + slashes + user + at + sent + colon + port + rest[len(parts.netloc):]
 

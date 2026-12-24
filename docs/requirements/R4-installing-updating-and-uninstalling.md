@@ -272,7 +272,9 @@ A host name written in another script (`https://exämple.org/app.AppImage`) is a
 IDNA form (`xn--exmple-cua.org`), as an image's address is (R3.1.1), so it is
 downloaded from like any other. A name that IDNA 2003 and IDNA 2008 read as two different hosts
 (one with `ß`, `ς` or a zero-width joiner or non-joiner in it) is not downloaded from, and the
-install says so: written in its IDNA 2008 form (`xn--…`), it is one host. A redirect names its
+install says so: written in its IDNA 2008 form (`xn--…`), it is one host. Only an `https:` address is
+read so, and only a name: a host that IDNA would make an address of (full-width digits) is left as
+written, and plain `http:` is this computer's by its own words alone. A redirect names its
 host in the IDNA form already.
 
 A signature a publisher puts beside a release's file (a GPG `.asc` or `.sig`, a minisign

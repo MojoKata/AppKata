@@ -1655,7 +1655,11 @@ _IN_ANOTHER_SCRIPT = {
 # ...and what is no name in another script is sent as it is written
 _AS_WRITTEN = ["https://example.org/x.AppImage", "https://xn--exmple-cua.org/x", "https://example.org/\u00e4?\u00e4#\u00e4", "https://[::1]:8443/\u00e4",
                "https://%E2%98%83.example.org/x", "https://a..b/x", "https://\udcff.example.org/x", "https://" + "\u00e4" * 64 + ".example.org/x",
-               "https://\u3002/x", "https://[\u00e4]/x", "http://localhost:8000/\u00e4", "x\u00e4"]
+               "https://\u3002/x", "https://[\u00e4]/x", "http://localhost:8000/\u00e4", "x\u00e4",
+               # IDNA folds more than scripts, and what it makes of these is this computer, or an address: none is rewritten.
+               # Rewritten, the first two passed as plain http: to this computer by its own words (R4.4's one exception).
+               "http://\uff11\uff12\uff17.0.0.1/x.AppImage", "http://\uff4c\uff4f\uff43\uff41\uff4c\uff48\uff4f\uff53\uff54:8000/x", "http://ex\u00e4mple.org/x",
+               "https://\uff11\uff12\uff17.0.0.1/x.AppImage", "https://\u2460.\u2461.\u2462.\u2463/x", "https://0x7f.\uff11/x", "ftp://ex\u00e4mple.org/x"]
 
 
 @pytest.mark.parametrize("address", list(_IN_ANOTHER_SCRIPT), ids=[ascii(a)[:50] for a in _IN_ANOTHER_SCRIPT])
@@ -1674,16 +1678,22 @@ def test_a_host_name_written_in_another_script_is_asked_for_in_its_idna_form(tmp
     assert install.head_bytes(address, timeout=5) == b"" and set(no_network) == looked_up
 
 
-def test_an_address_that_is_no_name_in_another_script_is_sent_as_it_is_written():
+def test_an_address_that_is_no_name_in_another_script_is_sent_as_it_is_written(tmp_path, no_network):
     for address in _AS_WRITTEN:
         assert install._host_as_sent(address) == address, ascii(address)
+    for address in (a for a in _AS_WRITTEN if a.startswith(("http://\uff11", "http://\uff4c", "ftp:", "http://ex"))):
+        with pytest.raises(install.NotFetched, match="AppKata downloads over https: only"):        # refused as it was, by what it says of itself
+            install.download(address, str(tmp_path / "x.AppImage"), timeout=5)
+    assert no_network == []
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "docs", "requirements", "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
         assert ("A host name written in another script (`https://ex\u00e4mple.org/app.AppImage`) is asked for in its IDNA form "
                 "(`xn--exmple-cua.org`), as an image's address is (R3.1.1), so it is downloaded from like any other. A name that IDNA "
                 "2003 and IDNA 2008 read as two different hosts (one with `\u00df`, `\u03c2` or a zero-width joiner or non-joiner in it) is not "
-                "downloaded from, and the install says so: written in its IDNA 2008 form (`xn--\u2026`), it is one host. A redirect names "
-                "its host in the IDNA form already.") in " ".join(f.read().split())
+                "downloaded from, and the install says so: written in its IDNA 2008 form (`xn--\u2026`), it is one host. Only an `https:` "
+                "address is read so, and only a name: a host that IDNA would make an address of (full-width digits) is left as written, "
+                "and plain `http:` is this computer's by its own words alone. A redirect names its host in the IDNA form already."
+                ) in " ".join(f.read().split())
 
 
 @pytest.mark.parametrize("name", ["stra\u00dfe.example", "STRA\u1e9eE.example", "\u03bb\u03cc\u03b3\u03bf\u03c2.example", "a\u200cb.example", "a\u200db.example:8443"])
