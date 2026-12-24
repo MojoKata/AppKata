@@ -300,6 +300,78 @@ def test_a_digest_with_no_file_name_is_a_files_checksum_only_in_that_files_own_c
         assert install.expected_sha256(other, files) == ("", "", why)
 
 
+# What a checksum list's line can look like -> whether it is App.AppImage's
+_LINES = {
+    f"{_SHA}  App.AppImage": True, f"{_SHA} App.AppImage": True, f"{_SHA} *App.AppImage": True, f"{_SHA}\tApp.AppImage": True,
+    f"{_SHA}  App.AppImage  \t ": True, f"  {_SHA}  App.AppImage": True, f"{_SHA}  App.AppImage\r": True,
+    f"{_SHA.upper()}  App.AppImage": True, f"{_SHA}   *./App.AppImage": True,
+    f"{_SHA}App.AppImage": False, f"{_SHA}": False, f"{_SHA}  ": False, f"{_SHA}  *": False, f"{_SHA[:63]}  App.AppImage": False,
+    f"{_SHA}0  App.AppImage": False, f"{_SHA[:63]}g  App.AppImage": False, f"{_SHA}  App.AppImage x": False,
+    f"{_SHA}  x App.AppImage": False, f"{_SHA}  **App.AppImage": False, f"App.AppImage  {_SHA}": False,
+    f"SHA256 (App.AppImage) = {_SHA}": False, "": False,
+}
+
+
+@pytest.mark.parametrize("line", list(_LINES))
+def test_the_lines_of_a_checksum_list_that_name_a_file(line):
+    """R4.4: a line is a SHA-256 of 64 hex digits, spaces, and the file's name (after `*`, as
+    sha256sum marks a file read as binary), whatever space is around them."""
+    for text in (line, line + "\n", f"{_OTHER}  Other.AppImage\n{line}\n{_OTHER}  More.AppImage\n"):
+        assert install._sha256_in(text, "App.AppImage") == (_SHA if _LINES[line] else "")
+    assert install._sha256_in(f"{_SHA}  My  App.AppImage\n", "My  App.AppImage") == _SHA      # a name's own spaces are its own
+
+
+_N = (1 << 20) - 200                # with a line or two more, the 1 MB that is read of a checksum file
+_MINE_LINE = f"{_SHA}  App.AppImage\n"
+# 1 MB that a release can publish as a checksum file -> (whether it is read as the file's own, what it gives for App.AppImage)
+_SLOW_LISTS = {
+    "a name, a long run of spaces, and one more character": (_OTHER + " x" + " " * _N + "y\n" + _MINE_LINE, False, _SHA),     # the finding's case
+    "the same with tabs": (_OTHER + " x" + "\t" * _N + "y\n" + _MINE_LINE, False, _SHA),
+    "many names, each with a run of spaces in it": ((_OTHER + " x" + " " * 1000 + "y" + " " * 1000 + "z\n") * (_N // 2070) + _MINE_LINE, False, _SHA),
+    "one name of many runs of spaces": (_OTHER + " " + ("x" + " " * 50) * (_N // 51) + "y\n" + _MINE_LINE, False, _SHA),
+    "a long run of spaces before the name": (_OTHER + " " * _N + "x\n" + _MINE_LINE, False, _SHA),
+    "a long run of spaces after this file's name": (_SHA + "  App.AppImage" + " " * _N, False, _SHA),
+    "a long run of spaces before this file's line": (" " * _N + _MINE_LINE, False, _SHA),
+    "a line of spaces and one character": (" " * _N + "y\n" + _MINE_LINE, False, _SHA),
+    "a line of nothing but hex digits": ("a" * _N + "\n" + _MINE_LINE, False, _SHA),
+    "a digest, a space and a name of 1 MB": (_OTHER + " " + "x" * _N + "\n" + _MINE_LINE, False, _SHA),
+    "empty lines": ("\n" * _N + _MINE_LINE, False, _SHA),
+    "the file's own digest between runs of spaces": (" " * (_N // 2) + _SHA + " \n" * (_N // 4), True, _SHA),
+    "the file's own digest, runs of spaces and one more character": (" " * (_N // 2) + _SHA + " " * (_N // 2) + "y", True, ""),
+    "the file's own, spaces and no digest": (" " * _N + "y", True, ""),
+}
+_READ_THEM = """
+import json, sys, time
+from appkata_core import install
+out = {}
+for name, (text, own, gives) in json.load(sys.stdin).items():
+    start = time.perf_counter()
+    out[name] = [install._sha256_in(text, "App.AppImage", own), time.perf_counter() - start]
+    print(name, out[name], file=sys.stderr, flush=True)
+json.dump(out, sys.stdout)
+"""
+
+
+def test_a_checksum_file_of_1_mb_is_read_at_once_whatever_its_lines_hold():
+    """R4.4 (CR1.3-59): a checksum file is the release author's text, and up to 1 MB of it is read.
+    A line of a digest, a name and a run of spaces before one more character took the pattern that
+    read it a time growing with the square of the run: about 40 minutes at 1 MB, in the install's
+    thread, with every other thread waiting on it. No test read a checksum file for how long it
+    took. Here each shape of 1 MB a pattern could be slow on, read in a process of its own, so one
+    that never ends is stopped and fails here."""
+    src = os.path.dirname(os.path.dirname(os.path.abspath(install.__file__)))
+    try:
+        r = subprocess.run([sys.executable, "-c", _READ_THEM], input=json.dumps(_SLOW_LISTS), capture_output=True, text=True,
+                           timeout=120, env={**os.environ, "PYTHONPATH": src, "PYTHONDONTWRITEBYTECODE": "1"})
+    except subprocess.TimeoutExpired as e:
+        err = e.stderr.decode() if isinstance(e.stderr, bytes) else e.stderr or ""
+        pytest.fail(f"still reading after 120 s; read before it:\n{err[-2000:]}")
+    assert r.returncode == 0, r.stderr[-2000:]
+    took = json.loads(r.stdout)
+    assert {name: got for name, (got, _) in took.items()} == {name: gives for name, (_, _, gives) in _SLOW_LISTS.items()}
+    assert {name: s for name, (_, s) in took.items() if s > 5} == {}
+
+
 def test_the_checksum_files_of_a_release_are_the_files_own_then_its_lists_and_never_another_digests():
     A = lambda *names: [Asset(n, "https://example.org/" + n) for n in names]      # noqa: E731
     rel = A("App.AppImage", "SHA256SUMS", "App.AppImage.sha512", "App.AppImage.SHA256", "checksums.txt", "App.AppImage.sha256sum",

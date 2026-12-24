@@ -342,6 +342,9 @@ def expected_sha256(asset: Asset, assets: list[Asset]) -> tuple[str, str, str]:
     return "", "", "; ".join(why)
 
 
+_SHA256_HEX = re.compile(r"[0-9a-fA-F]{64}")
+
+
 def _listed_as(name: str) -> str:
     """A file's name as a checksum list and a release each write it, to compare the two: `/` between
     its parts whichever system wrote it, and no `./` before it."""
@@ -368,17 +371,25 @@ def _sha256_in(text: str, name: str, own: bool = False) -> str:
     its last part, and compared with the release's name whole, so a file the release named
     `dist/app.AppImage` was found on no line, however the list wrote it, and was installed
     Unverified beside a list that had it (CR1.3-55). The whole name goes first, so of two files of
-    one name in two folders each gets its own line."""
+    one name in two folders each gets its own line.
+
+    Each line is split at its first run of spaces, once, and nothing here is matched by a pattern
+    that can try a line's spaces more than one way: the pattern that read a line (the digest,
+    spaces, the name, then spaces to the end) took a time that grew with the square of a run of
+    spaces inside a name, 4 seconds at 40,000 of them and some 40 minutes at the 1 MB that is read,
+    in the install's thread and holding every other one (CR1.3-59)."""
     lines = []
     for line in text.splitlines():
-        if m := re.match(r"^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$", line.strip()):
-            lines.append((_listed_as(m.group(2)), m.group(1).lower()))
+        words = line.split(None, 1)             # the digest, then the name with what follows it
+        if len(words) == 2 and _SHA256_HEX.fullmatch(words[0]):
+            listed = words[1].rstrip()
+            if listed := listed[1:] if listed.startswith("*") else listed:      # sha256sum's mark of a file read as binary
+                lines.append((_listed_as(listed), words[0].lower()))
     mine = _listed_as(name)
     for same in (lambda listed: listed == mine, lambda listed: listed.rsplit("/", 1)[-1] == mine.rsplit("/", 1)[-1]):
         if found := next((digest for listed, digest in lines if same(listed)), ""):
             return found
-    m = re.fullmatch(r"\s*([0-9a-fA-F]{64})\s*", text) if own else None
-    return m.group(1).lower() if m else ""
+    return text.strip().lower() if own and _SHA256_HEX.fullmatch(text.strip()) else ""
 
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
