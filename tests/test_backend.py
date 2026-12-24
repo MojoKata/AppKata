@@ -2708,8 +2708,14 @@ def test_a_note_is_kept_only_in_a_record_appkata_has(be):
 def test_the_one_appkata_of_a_user_the_system_has_no_name_for_is_found_by_the_users_number(monkeypatch):
     import getpass
     from appkata import single
+    # The named user is a stand-in, never this machine's own: where the tests run as a user with no name (CI's
+    # container), the machine's own answer is the number's already, and this test compared it with itself there.
+    monkeypatch.setattr(getpass, "getuser", lambda: "someone")
     named = single.server_name()
     assert named.startswith("appkata-") and named == single.server_name()
+    monkeypatch.setattr(getpass, "getuser", lambda: "someone-else")
+    assert single.server_name() != named                        # one per user
+    monkeypatch.undo()
     for name in _NAMES:
         monkeypatch.delenv(name, raising=False)
     for error in (KeyError("getpwuid(): uid not found: 1001"), OSError("No username set in the environment"), ImportError("pwd")):
