@@ -14,6 +14,7 @@ ApplicationWindow {
     flags: Qt.Window | Qt.FramelessWindowHint
     color: Theme.bg
     property bool hasTray: false
+    readonly property bool quitting: backend.quittingSays !== ""       // a Quit waits for what can't be stopped (R1.7.3)
     property bool windowButtons: false     // Windows: minimize and maximize in the header bar (R15.13)
     property rect maxButtonRect: Qt.rect(0, 0, 0, 0)    // where Maximize is, for Snap Layouts
     property bool maxHover: false
@@ -48,6 +49,7 @@ ApplicationWindow {
     }
     function closeWindow() { if (hasTray) win.hide(); else requestQuit() }    // R1.7.1
     function requestQuit() {        // R1.7.3: ask first while something installs, or other work runs that a quit finishes first
+        if (win.quitting) return    // asked and answered already: it waits
         if (backend.quitAsks) { win.show(); win.raise(); confirm.ask("quit", {}) } else Qt.quit()
     }
     Shortcut { sequence: Qt.platform.os === "osx" ? StandardKey.Quit : "Alt+Q"; context: Qt.ApplicationShortcut; onActivated: win.requestQuit() }
@@ -55,8 +57,9 @@ ApplicationWindow {
     function openDeepLink(url) { view = "sources"; addSourceDialog.openWith(url) }      // appkata://add/<url>
 
     HeaderBar {
-        id: headerBar
+        id: headerBar; objectName: "headerBar"
         width: parent.width; z: 10
+        enabled: !win.quitting
         window: win
         view: win.view
         onViewSelected: v => { if (v !== win.view) win.detailUrl = ""; win.view = v }
@@ -67,8 +70,9 @@ ApplicationWindow {
         onQuit: win.requestQuit()
     }
     Item {
-        id: body
+        id: body; objectName: "body"
         anchors.top: headerBar.bottom; anchors.bottom: parent.bottom; width: parent.width
+        enabled: !win.quitting
         AppsView {
             id: appsView
             anchors.fill: parent; visible: win.view === "apps"
@@ -125,7 +129,7 @@ ApplicationWindow {
     InstallDialog { id: installDialog; onOpenSandbox: (url, tpl) => sandboxDialog.openWith(url, tpl) }
     Connections { target: backend; function onInstallPlan(p) { installDialog.openWith(p, false) } }
     ExploreDialog { id: exploreDialog; onAddRequested: (url, link) => addSourceDialog.openWith(url, link) }
-    ConfirmDialog { id: confirm }
+    ConfirmDialog { id: confirm; objectName: "confirm" }
     SelfInstallDialog { id: selfInstallDialog }
     Timer {     // first start of a downloaded AppImage (R2.11.3.1)
         interval: 600; running: !tourMode; repeat: false
@@ -134,6 +138,27 @@ ApplicationWindow {
     SettingsDialog { id: settingsDialog; onConfirmAction: (k, x) => confirm.ask(k, x) }
     SourceSettingsDialog { id: sourceSettingsDialog }
     Toast { id: toast; z: 20 }
+    // While a Quit waits for what can't be stopped, the window a second start brings back shows only that, and
+    // takes nothing on (R1.7.3): over the header too, whose menu has Quit and Install AppKata, with the views
+    // under it disabled so that no key reaches a button either. It was a whole window under a toast, and its
+    // Restart AppKata did nothing when pressed (CR1, #885).
+    Rectangle {
+        id: quittingCover; objectName: "quittingCover"
+        anchors.fill: parent; z: 15
+        visible: win.quitting
+        color: Theme.bg
+        MouseArea { anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.AllButtons; onWheel: w => w.accepted = true }
+        Column {
+            anchors.centerIn: parent; spacing: 14; width: Math.min(parent.width - 80, 560)
+            Text { text: "AppKata is quitting"; color: Theme.text; font.pixelSize: 22; font.bold: true; anchors.horizontalCenter: parent.horizontalCenter }
+            Text {
+                objectName: "quittingSays"
+                text: backend.quittingSays; color: Theme.muted; font.pixelSize: 14
+                width: parent.width; wrapMode: Text.WordWrap; horizontalAlignment: Text.AlignHCenter
+            }
+            FButton { objectName: "quittingClose"; text: "Close window"; anchors.horizontalCenter: parent.horizontalCenter; onClicked: win.hide() }
+        }
+    }
     Popup {
         id: about
         modal: true

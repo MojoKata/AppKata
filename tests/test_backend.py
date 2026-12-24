@@ -2989,11 +2989,12 @@ def test_while_a_quit_waits_a_second_start_is_shown_that_appkata_is_quitting_and
     be.quitConfirmed({})
     assert slow.hidden == [1]
     again({"link": "", "tray": False}), again({"link": "appkata://add/y"})
-    said = ("info", f"AppKata is quitting: it closes as soon as {what} has finished. Open it again after that.")
-    assert shown == ["", ""] and links == [] and slow.toasts == [said, said]
+    # the window comes back to say that, and it is all it shows (Main.qml's cover, asked in the test below): no toast over a whole window
+    assert shown == ["", ""] and links == [] and slow.toasts == []
+    assert be.quittingSays == f"It closes as soon as {what} has finished. Open it again after that."
     # what it waited for ends, and AppKata goes: here, where the quit is this test's own to see, and not in the next one
     slow.let(URL, "placed"), did.over.set()
-    assert wait(lambda: did.quits == [1])
+    assert wait(lambda: did.quits == [1]) and be.quittingSays == ""
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "src", "appkata", "app.py"), encoding="utf-8") as f:
         source = f.read()
@@ -3004,6 +3005,76 @@ def test_while_a_quit_waits_a_second_start_is_shown_that_appkata_is_quitting_and
     assert ("While a Quit waits so, the tray icon is closed with the window, and starting AppKata again (R1.9) shows the window "
             "only to say that AppKata is quitting and what it waits for: nothing is taken on, a link included."
             ) in " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
+
+
+# CR1, #885 (found by #845's VM run). How it slipped past: the test above asks what the backend answers a second
+# start with, and the window it shows was never loaded: it was a running AppKata's window, whole, under a toast.
+# The class is an action offered that won't be taken, so the window itself is asked here, for each thing a Quit
+# waits for: what it shows, that nothing under it can be reached, and that it is a running AppKata's again after.
+@pytest.mark.parametrize("waits_for", ["an install", "AppKata's own setup"])
+def test_the_window_brought_back_while_a_quit_waits_shows_only_that_and_offers_no_action(be, slow, pending, waits_for, monkeypatch):
+    from PySide6 import QtQuick  # noqa: F401
+    from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, Qt, QUrl
+    from PySide6.QtQml import QQmlApplicationEngine
+    from PySide6.QtTest import QTest
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    did = pending("everyone")
+    engine = QQmlApplicationEngine()
+    for name, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", True), ("platformOs", "linux")):
+        engine.rootContext().setContextProperty(name, value)
+    engine.load(QUrl.fromLocalFile(os.path.join(here, "src", "appkata", "qml", "Main.qml")))
+    win = engine.rootObjects()[0]
+    try:
+        win.show()
+        cover, header, body = (win.findChild(QObject, name) for name in ("quittingCover", "headerBar", "body"))
+        restarts = []
+        monkeypatch.setattr(be, "restartSelf", lambda: restarts.append(1))
+        assert not cover.isVisible() and header.isEnabled() and body.isEnabled() and be.quittingSays == ""
+        if waits_for == "an install":
+            be._install(URL, "")
+            slow.let(URL, "downloaded")
+            assert wait(lambda: slow.at(URL) == "installing")
+            what = "the install that is running"
+        else:
+            be.restartSelf = type(be).restartSelf.__get__(be)
+            be.restartSelf()
+            assert wait(did.runs.is_set)
+            what = "AppKata's update"
+        assert not cover.isVisible() and body.isEnabled()         # what runs covers nothing: only a Quit that waits does
+        confirm = win.findChild(QObject, "confirm")
+        QMetaObject_call(win, "requestQuit")                      # Quit asks first (R1.7.3)...
+        assert wait(lambda: confirm.property("opened"))
+        QMetaObject_call(confirm, "close")
+        assert wait(lambda: not confirm.property("visible"))
+        be.quitConfirmed({})                                      # ...and is answered Quit AppKata
+        assert slow.hidden == [1] and wait(lambda: not win.isVisible())
+        win.show()                                                # as a second start brings it back (app.py, from_other)
+        assert wait(cover.isVisible)
+        says = cover.findChild(QObject, "quittingSays")
+        assert says.property("text") == f"It closes as soon as {what} has finished. Open it again after that."
+        # the cover is over all of the window, header included, and what is under it takes no key either
+        assert (cover.width(), cover.height()) == (win.width(), win.height()) and cover.z() > header.z()
+        assert not header.isEnabled() and not body.isEnabled()
+        for x, y in ((win.width() - 30, 20), (win.width() - 200, 300), (200, 300)):      # the header's buttons, the detail panel, a list
+            QTest.mouseClick(win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(x, y))
+        QMetaObject_call(win, "requestQuit")                      # the shortcut, and the tray's Quit AppKata: asked and answered already
+        assert not wait(lambda: confirm.property("visible"), 0.3) and did.quits == [] and win.isVisible()
+        close = cover.findChild(QObject, "quittingClose")         # its one button closes the window again, and nothing else
+        centre = close.mapToScene(close.boundingRect().center()).toPoint()
+        QTest.mouseClick(win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, centre)
+        assert wait(lambda: not win.isVisible()) and did.quits == []
+        slow.let(URL, "placed"), did.over.set()                   # what it waited for ends: AppKata goes
+        assert wait(lambda: did.quits == [1])
+        assert be.quittingSays == "" and not cover.property("visible")
+    finally:
+        win.hide()
+        win.deleteLater(), engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
+
+
+def QMetaObject_call(obj, name):
+    from PySide6.QtCore import QMetaObject, Qt
+    return QMetaObject.invokeMethod(obj, name, Qt.ConnectionType.DirectConnection)
 
 
 # #845's review, N1. How it slipped past: the test above hands over what a user's start does (nothing, a link),

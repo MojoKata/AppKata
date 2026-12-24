@@ -396,6 +396,7 @@ class Backend(QObject):
         if waits:
             log.info("quitting once this has ended: %s", ", ".join(waits))
             self._quitting = True
+            self.busyChanged.emit()         # the window, should a second start bring it back, shows only that (quittingSays)
             self.hideWindow.emit()
         self._close_then(self._quit)
 
@@ -403,16 +404,26 @@ class Backend(QObject):
         """Whether a Quit is waiting, with the window and the tray icon closed, for what can't be stopped."""
         return bool(self._quitting and self._quit_waits())
 
-    def says_quitting(self) -> bool:
-        """Whether a Quit is waiting for what can't be stopped, and if so say it in the window: a second
-        start of AppKata hands over to this one for as long as it is there (R1.9; app.py, from_other),
-        and the window it brings back is one that closes by itself and takes nothing on."""
+    @Property(str, notify=busyChanged)
+    def quittingSays(self) -> str:
+        """What the window says, and all it shows, while a Quit waits for what can't be stopped (R1.7.3),
+        or "": a second start of AppKata brings the window back in that time (says_quitting). It came
+        back whole under a toast that went after a few seconds, with every button of a running AppKata
+        on an AppKata that takes nothing on: Restart AppKata, pressed there, did nothing (CR1, #885).
+        The class is an action offered that won't be taken, so the window offers none (Main.qml)."""
         waits = self._quit_waits()
+        if not (self._quitting and waits):
+            return ""
+        what = "the install that is running" if waits[0] in self._busy else waits[0]
+        return f"It closes as soon as {what} has finished. Open it again after that."
+
+    def says_quitting(self) -> bool:
+        """Whether a Quit is waiting for what can't be stopped: a second start of AppKata hands over to
+        this one for as long as it is there (R1.9; app.py, from_other), and the window it brings back
+        is one that says only that (quittingSays), closes by itself and takes nothing on."""
         if not self.quit_waits():
             return False
-        what = "the install that is running" if waits[0] in self._busy else waits[0]
-        log.info("started again while quitting: the window says it waits for %s", ", ".join(waits))
-        self.toast.emit("info", f"AppKata is quitting: it closes as soon as {what} has finished. Open it again after that.")
+        log.info("started again while quitting: the window says it waits for %s", ", ".join(self._quit_waits()))
         return True
 
     def finish_installs(self) -> None:
