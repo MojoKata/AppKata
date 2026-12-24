@@ -321,6 +321,20 @@ that an Authority signed doesn't vouch for an unsigned commit it brings in. The 
 always built on the one applied before it: a signed commit on a branch that no signed merge has
 joined to that one doesn't replace it.
 
+R10.7.4. **An OpenPGP key that changes.** An OpenPGP key changes after an Authority was added:
+its owner gives it a later expiry date, adds a signing subkey to it, or revokes it. So the copy of
+the key AppKata keeps for an Authority is brought up to date. At every sync AppKata reads the keys
+the Trust publishes in the `.appkata/keys/` folder of its repository, at the tip of its branch, and
+adds to its own copy what a published copy of the same key holds that its own doesn't. A copy is of
+the same key when its main key has the Authority's fingerprint; no other key is taken for it,
+whatever name it carries. Only what the key's owner signed with that key is added, and nothing is
+ever taken away: an older copy doesn't undo a revocation or bring an earlier expiry date back. When
+a change is signed by an enabled Authority's key that has expired, and the repository had no newer
+copy, AppKata asks keys.openpgp.org for the key by its fingerprint and takes that copy in the same
+way; the key server is not asked about an Authority's key at any other time. A change signed by a
+key that has expired or was revoked, as the copy then stands, counts as one whose signature
+doesn't verify (R10.8).
+
 R10.8. **Unsigned changes and unknown signers.**
 
 - A change that is unsigned, or signed by a disabled or removed Authority, is **not applied**.

@@ -249,6 +249,9 @@ def gpg_program() -> str:
     return found
 
 
+EXPIRED = "the signing key has expired"     # a bad signature's reason that a newer copy of the key can clear (R10.7.4)
+
+
 def _check_gpg(repo: str, commit: str, keys: list[str], base: dict) -> Check:
     gpg = gpg_program()
     if not gpg:
@@ -276,7 +279,7 @@ def _check_gpg(repo: str, commit: str, keys: list[str], base: dict) -> Check:
         if code == "E":
             return Check(status="nokey", signer=signer, reason="the signing key isn't known", **base)
         if code in ("X", "Y"):
-            return Check(status="bad", signer=signer, reason="the signing key has expired", **base)
+            return Check(status="bad", signer=signer, reason=EXPIRED, **base)
         if code == "R":
             return Check(status="bad", signer=signer, reason="the signing key was revoked", **base)
         return Check(status="bad", signer=signer, reason="the signature doesn't match", **base)
@@ -307,6 +310,58 @@ def gpg_key_info(armored: str) -> list[dict]:
         elif f[0] == "uid" and cur is not None and not cur["name"]:
             cur["name"], cur["email"] = _uid(f[9].replace("\\x3a", ":"))
     return out
+
+
+def _gpg(gpg: str, home: str, *args: str, input: bytes = b"") -> subprocess.CompletedProcess:
+    """gpg in a home of AppKata's own, never the user's, and without starting an agent there."""
+    return subprocess.run([gpg, "--batch", "--quiet", "--no-autostart", *args], input=input, capture_output=True,
+                          env={**os.environ, "GNUPGHOME": home})
+
+
+def _main_keys(listing: bytes) -> list[str]:
+    """The fingerprints of the main keys in one of gpg's --with-colons listings."""
+    lines = listing.decode("utf-8", "replace").splitlines()
+    return [nxt.split(":")[9].upper() for line, nxt in zip(lines, lines[1:]) if line.startswith("pub:") and nxt.startswith("fpr:")]
+
+
+def _one_key(gpg: str, want: str, copy: str) -> str:
+    """The key with the main fingerprint `want` out of one armored block, alone; "" when it isn't in it."""
+    home = tempfile.mkdtemp(prefix="appkata-gpg-")
+    try:
+        os.chmod(home, 0o700)
+        _gpg(gpg, home, "--import-options", "import-minimal", "--import", input=copy.encode())
+        mains = _main_keys(_gpg(gpg, home, "--with-colons", "--list-keys").stdout)
+        if want not in mains:
+            return ""
+        for other in mains:
+            if other != want and _gpg(gpg, home, "--yes", "--delete-keys", other).returncode != 0:
+                return ""
+        out = _gpg(gpg, home, "--armor", "--export-options", "export-minimal", "--export")
+        return out.stdout.decode("utf-8", "replace") if out.returncode == 0 else ""
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def gpg_key_of(fingerprint: str, copies: list[str]) -> str:
+    """The one OpenPGP key whose main key has `fingerprint`, armored, holding everything the armored
+    `copies` say of it; "" when none of them holds that key (or gpg isn't there).
+
+    This is how a stored key takes in a newer copy (R10.7.4), and how one key is taken out of a file
+    that holds several. gpg does the merging, in homes made for it: it takes a later expiry date, a
+    new subkey or a revocation only with the main key's own signature on it, so a copy from anywhere
+    can add only what the key's owner wrote, and adding never takes away: an older copy doesn't undo a
+    revocation. Other people's signatures on the key are left out (`minimal`), so the key stays small
+    whoever hung what on a published copy.
+
+    Each copy is read in a home of its own, and every other key in it deleted before the export, so
+    only that key's packets ever meet. Asking gpg for the fingerprint isn't enough: it exports any key
+    that has it among its *subkeys* too, and anybody can make a key of their own that names someone's
+    main key as its subkey; with such a key already in a home, gpg refuses to import the real one."""
+    gpg, want = gpg_program(), fingerprint.upper()
+    if not gpg or not want:
+        return ""
+    parts = [part for part in (_one_key(gpg, want, copy) for copy in copies if copy) if part]
+    return _one_key(gpg, want, "".join(parts)) if len(parts) > 1 else "".join(parts)
 
 
 def repo_gpg_keys(repo: str, commit: str) -> list[str]:

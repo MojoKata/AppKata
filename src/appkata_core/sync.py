@@ -207,14 +207,32 @@ def trust_name(url: str, content: str) -> str:
     return m.group(1).strip() if m else os.path.basename(url.rstrip("/"))
 
 
-def _lookup_gpg_key(http: Http, repo: str, commit: str, fpr: str) -> str:
-    for k in gitsig.repo_gpg_keys(repo, commit):
-        if any(i["fingerprint"].upper() == fpr.upper() for i in gitsig.gpg_key_info(k)):
-            return k
+def _key_server(http: Http, fpr: str) -> str:
+    """keys.openpgp.org's copy of the key with that fingerprint, "" when it has none or can't be reached."""
     try:
         return http.text(f"https://keys.openpgp.org/vks/v1/by-fingerprint/{fpr.upper()}")
     except SourceError:
         return ""
+
+
+def _lookup_gpg_key(http: Http, repo: str, commit: str, fpr: str) -> str:
+    for k in gitsig.repo_gpg_keys(repo, commit):
+        if any(i["fingerprint"].upper() == fpr.upper() for i in gitsig.gpg_key_info(k)):
+            return k
+    return _key_server(http, fpr)
+
+
+def _take_key(db: DB, tid: int, a: gitsig.Authority, copies: list[str]) -> bool:
+    """Add to an Authority's stored OpenPGP key what `copies` hold of the same key, the one whose main
+    key has the Authority's fingerprint (R10.7.4); True when the stored key changed. The key stored
+    when the Authority was added was never read again: once its owner extended its expiry date every
+    later commit was "signed by an expired key" for good, and a revocation was never seen (CR1 #241)."""
+    merged = gitsig.gpg_key_of(a.fingerprint, [a.key, *copies])
+    if not merged or merged == a.key:
+        return False
+    db.x("UPDATE authorities SET key=? WHERE trust_id=? AND fingerprint=?", (merged, tid, a.fingerprint))
+    a.key = merged
+    return True
 
 
 def preview_trust(http: Http, url: str, root: str | None = None) -> Preview:
@@ -324,7 +342,19 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None) -> None:
     try:
         tip = gitsig.fetch(gitsig.locate(t["url"]), dest)
         auths = authorities_for(db, tid)
+        # each sync takes in what the Trust now publishes of its Authorities' OpenPGP keys (R10.7.4)
+        gpg_auths = [a for a in auths if a.kind == "gpg" and a.key]
+        published = gitsig.repo_gpg_keys(dest, tip) if gpg_auths else []
+        for a in gpg_auths if published else []:
+            _take_key(db, tid, a, published)
         adv = gitsig.advance(dest, tip, t["path"], t["verified_commit"] or "", auths)
+        # an Authority's key that has expired, and the repository had no newer copy: the key server's
+        s = adv.stopped
+        if s and s.signer and s.reason == gitsig.EXPIRED:
+            a = next((a for a in gpg_auths if a.enabled and not a.pending
+                      and a.fingerprint.upper() == s.signer.fingerprint.upper()), None)
+            if a and _take_key(db, tid, a, [_key_server(http, a.fingerprint)]):
+                adv = gitsig.advance(dest, tip, t["path"], t["verified_commit"] or "", auths)
         # an OpenPGP signer we don't have the key for yet: look it up once, then re-check
         if adv.stopped and adv.stopped.status == "nokey" and adv.stopped.signer:
             key = _lookup_gpg_key(http, dest, adv.stopped.commit, adv.stopped.signer.fingerprint)

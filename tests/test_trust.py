@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 
 import pytest
 
@@ -803,6 +804,179 @@ def test_gpg_trust_with_published_key(env, gnupg):
     sync.sync_trust(db, Http(), tid, root)
     r = rows(db, tid)["KeePassXC"]
     assert r["rating"] == 4 and json.loads(r["tags"]) == ["foss"]
+
+
+# ---------------------------------------------------------------- an Authority's OpenPGP key, read again (CR1 #241)
+# The key stored when an Authority was added was the only copy ever used. How it slipped past: every
+# OpenPGP test made a key that never expires and used it within the second. The class is "what the
+# stored copy doesn't know yet", so each thing a key's owner does to it later has its test here: a
+# later expiry date, a revocation, and what must not get in (somebody else's key, an older copy).
+def key_states(home, armored):
+    """{fingerprint: "e" expired, "r" revoked or "-" neither} of the main keys in an armored block, as gpg reads it."""
+    lines = gpg(home, "--with-colons", "--import-options", "show-only", "--import", input=armored).splitlines()
+    return {nxt.split(":")[9]: line.split(":")[1] if line.split(":")[1] in ("e", "r") else "-"
+            for line, nxt in zip(lines, lines[1:]) if line.startswith("pub:")}
+
+
+def stored_key(db, tid, fpr):
+    return db.one("SELECT key FROM authorities WHERE trust_id=? AND fingerprint=?", (tid, fpr))["key"]
+
+
+@pytest.fixture
+def expired(env, gnupg, tmp_path, monkeypatch):
+    """A Trust added in 2020, when its Authority's key had a year to run: (tid, fingerprint, the key as it
+    was then). Its owner has since given the key five more years, and signed a change with it today."""
+    repo, db, root = env
+    os.makedirs(gnupg, mode=0o700)
+    gpg(gnupg, "--faked-system-time", "20200101T000000", "--passphrase", "", "--quick-gen-key", "Mara <mara@lindqvist.se>",
+        "ed25519", "sign", "1y")
+    fpr = next(line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys").splitlines() if line.startswith("fpr:"))
+    old = gpg(gnupg, "--armor", "--export", fpr)
+    then = tmp_path / "gpg-then"                   # a gpg whose clock is in the key's year: git signs with it, AppKata checks
+    then.write_text('#!/bin/sh\nexec gpg --faked-system-time 20200601T000000 "$@"\n')
+    then.chmod(0o755)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, old, ".appkata/keys/mara.asc")
+    with monkeypatch.context() as m:
+        for name, value in (("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "gpg.program"), ("GIT_CONFIG_VALUE_0", str(then))):
+            m.setenv(name, value)
+        m.setattr(gitsig, "gpg_program", lambda: str(then))
+        devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+        p = sync.preview_trust(KeyServer(), repo)
+        assert not p.error and p.signers[0]["fingerprint"] == fpr, p.error
+        tid = sync.add_trust(db, p, root)
+    assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "e"}          # today, the copy AppKata has is past its date
+    gpg(gnupg, "--passphrase", "", "--quick-set-expire", fpr, "5y")
+    write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)
+    return tid, fpr, old
+
+
+def after_sync(env, tid, http):
+    repo, db, root = env
+    sync.sync_trust(db, http, tid, root)
+    t = db.one("SELECT * FROM trusts WHERE id=?", (tid,))
+    return t["problem"], t["problem_detail"], rows(db, tid)["Xz"]["trust"]
+
+
+KEY_SERVER = "https://keys.openpgp.org/vks/v1/by-fingerprint/"
+
+
+@needs_gpg
+def test_an_expired_authoritys_key_is_read_again_from_the_keys_its_trust_publishes(env, gnupg, expired):
+    repo, db, _ = env
+    tid, fpr, old = expired
+    write(repo, gpg(gnupg, "--armor", "--export", fpr), ".appkata/keys/mara.asc")
+    devtools.commit(repo, "the key, with its new date")             # unsigned: it doesn't change AppKata.md
+    http = KeyServer()
+    assert after_sync(env, tid, http) == ("", "", 4)
+    assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "-"} and http.asked == []
+
+
+@needs_gpg
+def test_an_expired_authoritys_key_is_asked_of_the_key_server_when_its_trust_publishes_no_newer_copy(env, gnupg, expired):
+    repo, db, _ = env
+    tid, fpr, old = expired
+    http = KeyServer({fpr: gpg(gnupg, "--armor", "--export", fpr)})
+    assert after_sync(env, tid, http) == ("", "", 4)
+    assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "-"} and http.asked == [KEY_SERVER + fpr]
+    write(repo, TABLE + row("Xz", 3))
+    devtools.commit(repo, "third", gpg_key=fpr, gnupghome=gnupg)
+    http = KeyServer()
+    assert after_sync(env, tid, http) == ("", "", 3) and http.asked == []        # a key in its dates is asked of nobody
+
+
+@needs_gpg
+def test_an_expired_authoritys_key_with_no_newer_copy_anywhere_stops_the_change(env, gnupg, expired):
+    repo, db, _ = env
+    tid, fpr, old = expired
+    http = KeyServer()
+    problem, detail, trust = after_sync(env, tid, http)
+    assert (problem, trust) == ("bad", 5) and "the signing key has expired" in detail
+    assert http.asked == [KEY_SERVER + fpr] and key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "e"}
+
+
+@needs_gpg
+def test_a_key_that_is_not_the_authoritys_is_never_taken_for_it(env, gnupg, expired, tmp_path):
+    # Somebody else's key under the Authority's name, in the Trust's keys and as the key server's answer
+    repo, db, _ = env
+    tid, fpr, old = expired
+    theirs_home = str(tmp_path / "theirs")
+    theirs, theirs_pub = devtools.gpg_keygen(theirs_home, "Mara <mara@lindqvist.se>")
+    try:
+        write(repo, theirs_pub, ".appkata/keys/mara.asc")
+        devtools.commit(repo, "a key by that name")
+        http = KeyServer({fpr: theirs_pub})
+        problem, detail, trust = after_sync(env, tid, http)
+        assert (problem, trust) == ("bad", 5) and "the signing key has expired" in detail
+        assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "e"}
+        # nor does a change they sign pass for the Authority's
+        write(repo, TABLE + row("Xz", 0))
+        devtools.commit(repo, "theirs", gpg_key=theirs, gnupghome=theirs_home)
+        assert after_sync(env, tid, http)[::2] == ("bad", 5)
+        assert [a["fingerprint"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))] == [fpr]
+    finally:
+        subprocess.run(["gpgconf", "--kill", "all"], env={**os.environ, "GNUPGHOME": theirs_home}, capture_output=True)
+
+
+@needs_gpg
+def test_a_revocation_the_trust_publishes_stops_the_keys_next_change_and_an_older_copy_does_not_undo_it(env, gnupg):
+    repo, db, root = env
+    fpr, pub = devtools.gpg_keygen(gnupg, "Gone <gone@example.org>")
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, pub, ".appkata/keys/gone.asc")
+    devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    p = sync.preview_trust(KeyServer(), repo)
+    assert not p.error, p.error
+    tid = sync.add_trust(db, p, root)
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)           # signed by whoever took the key
+    with open(os.path.join(gnupg, "openpgp-revocs.d", fpr + ".rev")) as f:        # gpg makes it with the key
+        gpg(gnupg, "--import", input=f.read().replace(":-----BEGIN", "-----BEGIN"))
+    write(repo, gpg(gnupg, "--armor", "--export", fpr), ".appkata/keys/gone.asc")
+    devtools.commit(repo, "the key, revoked")
+    http = KeyServer()
+    problem, detail, trust = after_sync(env, tid, http)
+    assert (problem, trust) == ("bad", 5) and "the signing key was revoked" in detail
+    assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"}
+    write(repo, pub, ".appkata/keys/gone.asc")
+    devtools.commit(repo, "the key as it was")
+    problem, detail, trust = after_sync(env, tid, http)
+    assert (problem, trust) == ("bad", 5) and "the signing key was revoked" in detail
+    assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"} and http.asked == []
+
+
+@needs_gpg
+def test_one_key_is_taken_out_of_its_copies_with_all_they_say_of_it_and_nothing_else(gnupg, tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "homes"))       # where gpg's homes are made, and none is left
+    os.makedirs(tempfile.tempdir)
+    fpr, pub = devtools.gpg_keygen(gnupg, "Jo <jo@desk.coop>")
+    other, other_pub = devtools.gpg_keygen(gnupg, "Nadia <nadia@desk.coop>")
+    both = gpg(gnupg, "--armor", "--export")
+    assert set(key_states(gnupg, both)) == {fpr, other}
+    for copies in ([both], [other_pub, pub], [pub, "", "not a key", both]):
+        one = gitsig.gpg_key_of(fpr, copies)
+        assert key_states(gnupg, one) == {fpr: "-"}, copies
+        assert gitsig.gpg_key_of(fpr.lower(), copies) == one == gitsig.gpg_key_of(fpr, [one])      # and it is one text
+    assert gitsig.gpg_key_of(fpr, [other_pub]) == "" and gitsig.gpg_key_of(fpr, []) == "" and gitsig.gpg_key_of("", [both]) == ""
+    # Nadia makes Jo's main key a subkey of her own key (gpg's "existing key", at the key's own creation time, so
+    # the subkey has Jo's fingerprint). gpg exports both keys when asked for that fingerprint; Jo's key is still
+    # Jo's alone, and Nadia's is still found under her own.
+    made = next(line.split(":")[5] for line in gpg(gnupg, "--with-colons", "--list-keys", fpr).splitlines() if line.startswith("pub:"))
+    grip = next(line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--with-keygrip", "--list-keys", fpr).splitlines()
+                if line.startswith("grp:"))
+    subprocess.run(["gpg", "--expert", "--no-tty", "--faked-system-time", made + "!", "--pinentry-mode", "loopback", "--passphrase", "",
+                    "--command-fd", "0", "--edit-key", other], input=f"addkey\n13\n{grip}\nq\n0\nsave\n", text=True,
+                   env={**os.environ, "GNUPGHOME": gnupg}, capture_output=True, check=True)
+    hers = gpg(gnupg, "--armor", "--export", other)
+    subkeys = [line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys", other).splitlines() if line.startswith("fpr:")]
+    assert subkeys == [other, fpr]
+    assert set(key_states(gnupg, gpg(gnupg, "--armor", "--export", fpr))) == {fpr, other}
+    for copies in ([hers, pub], [pub, hers]):
+        assert key_states(gnupg, gitsig.gpg_key_of(fpr, copies)) == {fpr: "-"} and gitsig.gpg_key_of(fpr, copies) == one
+        assert key_states(gnupg, gitsig.gpg_key_of(other, copies)) == {other: "-"}
+    assert gitsig.gpg_key_of(fpr, [hers]) == ""                        # a subkey's fingerprint names no key
+    assert os.listdir(tempfile.tempdir) == []
 
 
 # ---------------------------------------------------------------- a Trust's address (CR1 #228)
