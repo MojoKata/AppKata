@@ -208,15 +208,31 @@ def trust_name(url: str, content: str) -> str:
     return m.group(1).strip() if m else os.path.basename(url.rstrip("/"))
 
 
-def _key_server(http: Http, fpr: str) -> str:
-    """keys.openpgp.org's copy of the key with that fingerprint, "" when it has none or can't be reached."""
+@dataclass
+class KeyServer:
+    """What one Sync knows of the key server: whether a request to it got no answer (it timed out, or couldn't
+    connect). Every Trust of a Sync is given the same one (`sync_all`), and the key server is then asked nothing
+    more in that Sync (R10.7.4). Each request has its time limits and is made again after a timeout, about a
+    minute for a host that is down, and a sync asks for each OpenPGP Authority with a change to apply, in each
+    Trust: a key server that was down held a Sync that long for every one of them. An answer that says no
+    (the key isn't there, an HTTP error) is an answer."""
+    no_answer: bool = False
+
+
+def _key_server(http: Http, fpr: str, server: KeyServer | None = None) -> str:
+    """keys.openpgp.org's copy of the key with that fingerprint, "" when it has none or can't be reached, and
+    when it gave an earlier request of the same Sync no answer (`server`): it isn't asked then."""
+    if server is not None and server.no_answer:
+        return ""
     try:
         return http.text(f"https://keys.openpgp.org/vks/v1/by-fingerprint/{fpr.upper()}")
-    except SourceError:
+    except SourceError as e:
+        if server is not None and (e.extra.get("no_answer") or e.extra.get("timeout")):
+            server.no_answer = True
         return ""
 
 
-def _find_signer(http: Http, repo: str, chk: gitsig.Check, at: str) -> gitsig.Check:
+def _find_signer(http: Http, repo: str, chk: gitsig.Check, at: str, server: KeyServer | None = None) -> gitsig.Check:
     """Look for the key of an OpenPGP signature that named one AppKata doesn't have (a "nokey" check),
     and check the commit again with it: first among the keys the Trust publishes, as the commit `at`
     has them, then at keys.openpgp.org. The check made with the key, which is then its signer's `key`;
@@ -244,7 +260,7 @@ def _find_signer(http: Http, repo: str, chk: gitsig.Check, at: str) -> gitsig.Ch
     (`gitsig.gpg_keys_of`): a file costs three gpg runs whatever it holds. Each copy was given whole
     to `gpg_key_of`, which deleted every other key in it, a gpg run each, and a folder within its
     limits holds thousands of small keys (#839's review, P3-1)."""
-    for place in (lambda: gitsig.repo_gpg_keys(repo, at) if at else [], lambda: [_key_server(http, chk.signer.fingerprint)]):
+    for place in (lambda: gitsig.repo_gpg_keys(repo, at) if at else [], lambda: [_key_server(http, chk.signer.fingerprint, server)]):
         copies = [copy for copy in place() if copy]
         keys: dict[str, str] = {}         # the place's key for a main key's fingerprint, made once
         for copy in copies:
@@ -405,8 +421,10 @@ def sync_own(db: DB, tid: int) -> None:
         db.x("UPDATE trusts SET synced_at=?, warnings=? WHERE id=?", (now(), json.dumps(tf.warnings if content else []), tid))
 
 
-def sync_trust(db: DB, http: Http, tid: int, root: str | None = None) -> None:
-    """Fetch a Trust and apply only changes signed by its enabled Authorities (R10.7, R10.8)."""
+def sync_trust(db: DB, http: Http, tid: int, root: str | None = None, key_server: KeyServer | None = None) -> None:
+    """Fetch a Trust and apply only changes signed by its enabled Authorities (R10.7, R10.8). `key_server` is the
+    Sync's, shared by its Trusts; a Trust synced by itself (Trust signer) has its own."""
+    key_server = KeyServer() if key_server is None else key_server
     t = db.one("SELECT * FROM trusts WHERE id=?", (tid,))
     if t["own"]:
         return sync_own(db, tid)
@@ -474,7 +492,7 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None) -> None:
             if a is None or a.fingerprint.upper() in asked:
                 return False
             asked.add(a.fingerprint.upper())
-            copy = _key_server(http, a.fingerprint)
+            copy = _key_server(http, a.fingerprint, key_server)
             return bool(copy) and _take_key(db, tid, a, [copy])
         while True:
             adv = gitsig.advance(dest, tip, t["path"], since, auths, took, accepted, fresh)
@@ -484,7 +502,7 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None) -> None:
             tried.add((s.status, s.commit))
             if s.status == "nokey":
                 # in the folder as the last verified commit has it, never as this commit does: then the key server
-                signer = _find_signer(http, dest, s, adv.verified).signer
+                signer = _find_signer(http, dest, s, adv.verified, key_server).signer
                 if not signer.key:
                     break
                 a = next((a for a in auths if a.kind == "gpg" and a.fingerprint.upper() == signer.fingerprint.upper()), None)
@@ -636,6 +654,7 @@ def sync_all(db: DB, http: Http, progress: Progress | None = None, root: str | N
     progress = progress or Progress()
     trusts = [t["id"] for t in db.all("SELECT id FROM trusts WHERE enabled=1")]
     progress.total = len(trusts)
+    key_server = KeyServer()          # this Sync's: once it gave no answer, no Trust after asks it (R10.7.4)
     for tid in trusts:
         if progress.cancelled:
             return
@@ -644,7 +663,7 @@ def sync_all(db: DB, http: Http, progress: Progress | None = None, root: str | N
             # a Trust whose sync it stops keeps what the last Sync stored: nothing of it is stored
             # before its key lookup, the one request Http makes for it
             with http.stopping(lambda: progress.cancelled):
-                sync_trust(db, http, tid, root)
+                sync_trust(db, http, tid, root, key_server)
         except Cancelled:
             return
         except Exception:        # noqa: BLE001 — sync_trust puts a Trust's error on its row; this is what it

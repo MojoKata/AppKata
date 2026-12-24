@@ -1,5 +1,6 @@
 """Trust verification against real git repositories (R7.6, R10.7, R10.8)."""
 
+import contextlib
 import json
 import os
 import re
@@ -13,7 +14,7 @@ import devtools
 import reqdocs
 from appkata_core import gitsig, sshsig, sync
 from appkata_core.db import DB
-from appkata_core.http import Http, SourceError, Unreachable
+from appkata_core.http import Http, NotFound, SourceError, Unreachable
 
 A, B = b"\x11" * 32, b"\x22" * 32
 TABLE = "| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n"
@@ -1417,10 +1418,10 @@ def test_a_sync_goes_on_past_a_trust_whose_failure_could_not_be_written(tmp_path
     db, root, repos, tids = two_trusts(tmp_path, monkeypatch, serve)
     real = sync.sync_trust
 
-    def sync_trust(db_, http, tid, root_=None):
+    def sync_trust(db_, http, tid, root_=None, *more):
         if tid == tids[0]:
             raise RuntimeError("the database is locked")
-        return real(db_, http, tid, root_)
+        return real(db_, http, tid, root_, *more)
     monkeypatch.setattr(sync, "sync_trust", sync_trust)
     progress = sync.Progress()
     sync.sync_all(db, Http(), progress, root=root)
@@ -1475,6 +1476,10 @@ class KeyServer:
         if fpr not in self.keys:
             raise SourceError("not found")
         return self.keys[fpr]
+
+    @contextlib.contextmanager
+    def stopping(self, cancelled):          # what a whole Sync asks of its Http (`sync_all`)
+        yield
 
 
 @needs_gpg
@@ -1822,6 +1827,69 @@ def test_the_key_server_is_asked_once_a_sync_for_a_key_and_only_when_the_sync_ha
     assert after_sync(env, tid, http) == ("", "", 0) and http.asked == [KEY_SERVER + fpr, KEY_SERVER + nadia]
     r = " ".join(reqdocs.item("R10.7.4").split())
     assert "once in a sync for a key, and only in a sync that has a change by that key that isn't applied yet" in r
+
+
+# The owner's decision of Dec 24 on #881's round 2 (walk thru item 2, B): the key server is asked through the Http
+# every request uses, which asks a host that timed out three times, about a minute, and since #839's decision 9 a
+# Sync asks for each OpenPGP Authority with a change to apply, in each Trust. How it slipped past: the request
+# was a rare one (a key not found, an expired key), and its cost was never multiplied. The class is "one host's
+# silence paid for once for each thing that asks it", so a whole Sync is held here to one request without an
+# answer, and an answer that says no is told from none.
+class SilentKeyServer(KeyServer):
+    """A key server that gives no answer, in the way named, or answers that it has no such key."""
+
+    def __init__(self, how):
+        super().__init__()
+        self.error = {"times out": Unreachable("couldn't reach keys.openpgp.org: timed out", timeout=True, no_answer=True),
+                      "can't be connected to": Unreachable("couldn't reach keys.openpgp.org: [Errno 111] Connection refused",
+                                                           timeout=False, no_answer=True),
+                      "answers that it has no such key": NotFound("https://keys.openpgp.org/ not found"),
+                      "answers with an error": Unreachable("keys.openpgp.org answered HTTP 500", status=500)}[how]
+
+    def text(self, url, *args, **kwargs):
+        self.asked.append(url)
+        raise self.error
+
+
+@needs_gpg
+@pytest.mark.parametrize("how", ["times out", "can't be connected to", "answers that it has no such key", "answers with an error"])
+def test_a_key_server_that_gave_no_answer_is_asked_nothing_more_in_that_sync(tmp_path, gnupg, monkeypatch, serve, how):
+    # Two Trusts, each with a change by Jo, an OpenPGP Authority of both, to apply; the second also has a change
+    # signed with Nadia's key, which is found nowhere. Three requests in one Sync, to a key server that answers each
+    db, root, repos, tids = two_trusts(tmp_path, monkeypatch, serve)
+    keys = GpgKeys(gnupg)
+    jo, nadia = keys.fingerprint(0), keys.fingerprint(1)
+    for repo, tid in zip(repos, tids):
+        db.x("INSERT INTO authorities(trust_id, kind, fingerprint, key) VALUES(?,?,?,?)", (tid, "gpg", jo, keys.key(0)))
+        write(repo, TABLE + row("Xz", 3))
+        keys.commit(repo, "Trust 3 for xz")
+    write(repos[1], TABLE + row("Xz", 0))
+    theirs = keys.commit(repos[1], "Trust 0 for xz", who=1)
+    silent = how in ("times out", "can't be connected to")
+    http = SilentKeyServer(how)
+    sync.sync_all(db, http, root=root)
+    one, two = (db.one("SELECT * FROM trusts WHERE id=?", (tid,)) for tid in tids)
+    # nothing is lost by it: Jo's changes are applied with the stored key, and Nadia's is the change whose key isn't found
+    assert (one["problem"], rows(db, tids[0])["Xz"]["trust"]) == ("", 3)
+    assert (two["problem"], rows(db, tids[1])["Xz"]["trust"]) == ("no-key", 3) and f"that signed {theirs[:7]} couldn't be found" in two["problem_detail"]
+    assert http.asked == ([KEY_SERVER + jo] if silent else [KEY_SERVER + jo, KEY_SERVER + jo, KEY_SERVER + nadia])       # it was three
+    # the next Sync asks again: what it knows of the key server is one Sync's
+    del http.asked[:]
+    sync.sync_all(db, http, root=root)
+    assert http.asked == [KEY_SERVER + nadia]                     # the one change left to apply
+    # and a Trust synced by itself (Trust signer) has its own: Jo's next change and Nadia's ask once, or each
+    git_(repos[1], "reset", "-q", "--hard", "HEAD~1")
+    write(repos[1], TABLE + row("Xz", 2))
+    keys.commit(repos[1], "Trust 2 for xz")
+    write(repos[1], TABLE + row("Xz", 0))
+    keys.commit(repos[1], "Trust 0 for xz", who=1)
+    del http.asked[:]
+    sync.sync_trust(db, http, tids[1], root)
+    assert http.asked == ([KEY_SERVER + jo] if silent else [KEY_SERVER + jo, KEY_SERVER + nadia])
+    assert rows(db, tids[1])["Xz"]["trust"] == 2
+    r = " ".join(reqdocs.item("R10.7.4").split())
+    assert ("A key server that gave no answer (a request timed out or couldn't connect) is not asked again in that Sync, "
+            "for any key of any Trust.") in r
 
 
 @needs_gpg
