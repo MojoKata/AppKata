@@ -648,7 +648,9 @@
     859,
     860,
     861,
-    862
+    862,
+    883,
+    884
    ],
    "files": [
     "docs/build.md",
@@ -685,7 +687,7 @@
    "depends_on": [
     "U01"
    ],
-   "oversize": "21 findings: 14 from the review, and seven its own batches found where their fixes stopped short (#846, #848, #856, #859, #860, #861, #862), cheapest fixed while the unit is in them"
+   "oversize": "21 findings: 14 from the review, and seven its own batches found where their fixes stopped short (#846, #848, #856, #859, #860, #861, #862), cheapest fixed while the unit is in them Two more found by its review's round 1 (#883, #884)."
   },
   {
    "id": "U54",
@@ -799,7 +801,8 @@
     723,
     810,
     811,
-    869
+    869,
+    882
    ],
    "files": [
     "docs/build.md",
@@ -13741,6 +13744,40 @@
    "size": "small",
    "proof": "test_trust.py: two branches revoking each other's keys give the same result in both parent orders",
    "note": "Found by U54's agent from reading the code; not probed."
+  },
+  {
+   "finding": 882,
+   "readiness": "ready",
+   "files": [
+    "packaging/windows/appkata.iss",
+    "src/appkata/backend.py",
+    "docs/requirements/R2-apps-and-sources.md"
+   ],
+   "size": "medium",
+   "proof": "A VM run: Quit during the setup, the setup installs, AppKata isn't opened again",
+   "note": "Found by #845's round 1. Whether a Quit wins over the relaunch is the owner's (#845's walk thru)."
+  },
+  {
+   "finding": 883,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "docs/requirements/R1-platform-and-architecture.md",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_backend.py: a Quit waiting on a setup that never ends is bounded",
+   "note": "Found by #845's round 1; reachable through its B1 fix."
+  },
+  {
+   "finding": 884,
+   "readiness": "ready",
+   "files": [
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "The fixture's teardown leaves no worker reporting into the next test",
+   "note": "Found by #845's round 1."
   }
  ],
  "shared_files": [
