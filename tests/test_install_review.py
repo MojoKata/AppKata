@@ -257,6 +257,49 @@ def test_a_file_is_found_in_a_checksum_list_by_the_releases_name_for_it_or_by_it
         assert _downloads() == [] and env.one("SELECT * FROM installs") is None
 
 
+_LISTS_NOTHING = "{} doesn't list this file"
+# A release of two programs and its checksum files, each holding one digest and no file name
+# (how the release names the program, [(a checksum file, the digest in it)]) -> the file whose digest is this program's, the reason when none is
+_ONE_DIGEST = {
+    "a list holding the other file's digest":                          # the finding's case
+        ("App.AppImage", [("SHA256SUMS", _OTHER)], "", _LISTS_NOTHING.format("SHA256SUMS")),
+    "a list holding this file's digest": ("App.AppImage", [("SHA256SUMS", _SHA)], "", _LISTS_NOTHING.format("SHA256SUMS")),
+    "a checksums.txt holding a digest": ("App.AppImage", [("checksums.txt", _OTHER)], "", _LISTS_NOTHING.format("checksums.txt")),
+    "a platform's list holding a digest":
+        ("App.AppImage", [("linux-sha256sums.txt", _OTHER)], "", _LISTS_NOTHING.format("linux-sha256sums.txt")),
+    "a list holding a digest, then one that lists the file":
+        ("App.AppImage", [("SHA256SUMS", _OTHER), ("checksums.txt", f"{_SHA}  App.AppImage")], "checksums.txt", ""),
+    "the file's own .sha256": ("App.AppImage", [("App.AppImage.sha256", _SHA)], "App.AppImage.sha256", ""),
+    "the file's own .sha256sum": ("App.AppImage", [("App.AppImage.sha256sum", _SHA)], "App.AppImage.sha256sum", ""),
+    "the file's own .SHA256, as the release wrote it": ("App.AppImage", [("app.appimage.SHA256", _SHA)], "app.appimage.SHA256", ""),
+    "the file's own .sha256, after a list holding a digest":
+        ("App.AppImage", [("SHA256SUMS", _OTHER), ("App.AppImage.sha256", _SHA)], "App.AppImage.sha256", ""),
+    "the own .sha256 of a file named as a path": ("dist/App.AppImage", [("dist/App.AppImage.sha256", _SHA)], "dist/App.AppImage.sha256", ""),
+    "the other file's own .sha256 and a list holding a digest":
+        ("App.AppImage", [("Other.AppImage.sha256", _OTHER), ("SHA256SUMS", _OTHER)], "", _LISTS_NOTHING.format("SHA256SUMS")),
+}
+
+
+@pytest.mark.parametrize("ends", ["", "\n", "\r\n", "  \n\n"])
+@pytest.mark.parametrize("release", list(_ONE_DIGEST))
+def test_a_digest_with_no_file_name_is_a_files_checksum_only_in_that_files_own_checksum_file(server, release, ends):
+    """R4.4 (CR1.3-56): "the file's own first (`<file>.sha256`, `<file>.sha256sum`), then the
+    release's lists". A file of one digest and no name was read as naming whichever file was looked
+    for, in a list as well: every file of the release was held to that digest, and all but one were
+    refused as not matching their checksum by a list that doesn't name them. The tests' bare digests
+    were all in a `<file>.sha256`. Here one in each kind of checksum file, in a release of two
+    programs."""
+    name, sums, used, why = _ONE_DIGEST[release]
+    root, base = server
+    a, other = Asset(name, base + "/App.AppImage"), Asset("Other.AppImage", base + "/Other.AppImage")
+    for i, (file, text) in enumerate(sums):
+        (root / f"sums-{i}").write_bytes((text + ends).encode())
+    files = [a, other] + [Asset(file, f"{base}/sums-{i}") for i, (file, _) in enumerate(sums)]
+    assert install.expected_sha256(a, files) == (_SHA if used else "", used, why)
+    if len(sums) == 1 and not used:              # a list alone: the other program is held to its digest no more than this one
+        assert install.expected_sha256(other, files) == ("", "", why)
+
+
 def test_the_checksum_files_of_a_release_are_the_files_own_then_its_lists_and_never_another_digests():
     A = lambda *names: [Asset(n, "https://example.org/" + n) for n in names]      # noqa: E731
     rel = A("App.AppImage", "SHA256SUMS", "App.AppImage.sha512", "App.AppImage.SHA256", "checksums.txt", "App.AppImage.sha256sum",

@@ -333,7 +333,9 @@ def expected_sha256(asset: Asset, assets: list[Asset]) -> tuple[str, str, str]:
         text = data[:_SUMS_MAX].decode("utf-8", "replace")
         if cut:                                 # never a line that was cut: its name may be another file's start
             text = text[:text.rfind("\n") + 1]
-        if found := _sha256_in(text, asset.name):
+        # the file's own checksum file, as assets.checksums_for finds it, and no list
+        own = sums.name.lower() in (asset.name.lower() + ".sha256", asset.name.lower() + ".sha256sum")
+        if found := _sha256_in(text, asset.name, own):
             return found, sums.name, ""
         why.append(f"{name} is longer than 1 MB, and the part AppKata reads doesn't list this file" if cut
                    else f"{name} doesn't list this file")
@@ -349,10 +351,15 @@ def _listed_as(name: str) -> str:
     return name
 
 
-def _sha256_in(text: str, name: str) -> str:
-    """The SHA-256 a checksum file's text gives for the release's file `name`: its line's, or the
-    file's one value when it holds nothing else (a `<file>.sha256` of the digest alone). "" when it
-    has none.
+def _sha256_in(text: str, name: str, own: bool = False) -> str:
+    """The SHA-256 a checksum file's text gives for the release's file `name`: its line's, or, in
+    the file's `own` checksum file (`<file>.sha256`, `<file>.sha256sum`), the one value it holds
+    when it holds nothing else. "" when it has none.
+
+    A digest alone names no file, and only the name of the file it is in says whose it is. In a
+    list (`SHA256SUMS`, `checksums.txt`) it was taken as the checksum of whichever file was looked
+    for: every file of the release was held to it, and all but one were stopped as not matching
+    their checksum where the list simply doesn't name them (CR1.3-56).
 
     A line is the file's when it names it as the release does, and otherwise when the two names end
     in the same file name: a list made in the build's folder names `./dist/app.AppImage` what the
@@ -370,7 +377,7 @@ def _sha256_in(text: str, name: str) -> str:
     for same in (lambda listed: listed == mine, lambda listed: listed.rsplit("/", 1)[-1] == mine.rsplit("/", 1)[-1]):
         if found := next((digest for listed, digest in lines if same(listed)), ""):
             return found
-    m = re.fullmatch(r"\s*([0-9a-fA-F]{64})\s*", text)
+    m = re.fullmatch(r"\s*([0-9a-fA-F]{64})\s*", text) if own else None
     return m.group(1).lower() if m else ""
 
 
