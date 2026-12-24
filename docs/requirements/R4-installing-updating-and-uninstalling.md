@@ -261,7 +261,8 @@ address. An install whose file is at another kind of address, or is sent on to o
 so ("AppKata downloads over https: only, and this isn't an https: address (…)"); a checksum file
 there is one that couldn't be read. The one exception is plain `http:` to this computer itself
 (`localhost` or a loopback address, as AppKata's own tests use), never as where a redirect from
-`https:` leads.
+`https:` leads, and never through a proxy: such a request is made to this computer directly,
+whatever the proxy settings say.
 
 A signature a publisher puts beside a release's file (a GPG `.asc` or `.sig`, a minisign
 `.minisig`, a sigstore bundle) is not checked.

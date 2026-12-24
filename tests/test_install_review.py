@@ -858,22 +858,25 @@ def test_a_download_from_an_address_that_cant_be_asked_for_fails_at_once_and_nam
 # the server sends the request on to. So a setting of the user's failed every download with "the
 # release's address for this file isn't a valid one", of an address that was. The class is a
 # message that names a cause the code didn't establish: it now says what http.client itself says.
-@pytest.mark.parametrize("setting", ["http_proxy", "HTTP_PROXY"])
-def test_a_proxy_setting_that_isnt_an_address_fails_the_download_naming_what_is_wrong_and_not_the_release(server, tmp_path, monkeypatch, setting):
+# The address is an https: one since #845's review, U01-6: a proxy is no longer asked for the tests' own
+# server (plain http: to this computer), so a proxy setting, valid or not, is nothing on the way to it.
+@pytest.mark.parametrize("setting", ["https_proxy", "HTTPS_PROXY"])
+def test_a_proxy_setting_that_isnt_an_address_fails_the_download_naming_what_is_wrong_and_not_the_release(server, tmp_path, monkeypatch, no_network, setting):
     root, base = server
     (root / "file.AppImage").write_bytes(b"the file")
-    for name in ("http_proxy", "HTTP_PROXY", "no_proxy", "NO_PROXY", "REQUEST_METHOD"):
+    for name in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY", "REQUEST_METHOD"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv(setting, "http://127.0.0.1:abc")
+    monkeypatch.setenv(setting.replace("https", "http").replace("HTTPS", "HTTP"), "http://127.0.0.1:abc")
     waits, dl = [], tmp_path / "dl"
     dl.mkdir()
     monkeypatch.setattr(install.time, "sleep", waits.append)
     with pytest.raises(install.InstallError) as e:
-        install.download(f"{base}/file.AppImage", str(dl / "file.bin"))
+        install.download("https://example.org/file.AppImage", str(dl / "file.bin"))
     assert str(e.value) == ("download failed: an address on the way to this file isn't a valid one (nonnumeric port: 'abc'); "
-                            f"the file's own address is {base}/file.AppImage")
-    assert "release" not in str(e.value) and waits == [] and os.listdir(dl) == []
-    monkeypatch.delenv(setting)                         # and with the setting gone, the same address downloads
+                            "the file's own address is https://example.org/file.AppImage")
+    assert "release" not in str(e.value) and waits == [] and os.listdir(dl) == [] and no_network == []
+    # and the setting is nothing on the way to this computer itself: its own address downloads with it set
     install.download(f"{base}/file.AppImage", str(dl / "file.bin"))
     assert (dl / "file.bin").read_bytes() == b"the file"
 
@@ -1039,6 +1042,58 @@ def test_a_proxy_is_asked_for_no_plain_http_address_with_this_computers_name_in_
         monkeypatch.setenv("no_proxy", no_proxy)
     assert _refused_everywhere(address, tmp_path / "dl", at_once=True) == "couldn't read SHA256SUMS: it isn't at an https: address"
     assert proxy.asked == [] and no_network == []
+
+
+# #845's review, U01-6. How it slipped past: the test above asks about an address that only looks like this
+# computer's, and every test's own server is reached with no proxy set. The plain loopback names behind a proxy
+# were asked nowhere. Each way to write this computer is asked here, with something there and with nothing.
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
+def test_plain_http_to_this_computer_is_asked_of_this_computer_and_of_no_proxy(tmp_path, proxy, host):
+    import socket
+    family = socket.AF_INET6 if host == "[::1]" else socket.AF_INET
+    try:
+        s = socket.socket(family)
+        s.bind(("::1" if host == "[::1]" else "127.0.0.1", 0))
+    except OSError:
+        pytest.skip("no IPv6 loopback here")
+    port = s.getsockname()[1]
+    s.close()                                                   # nothing listens there: the proxy's answer would be the only one
+    with pytest.raises(install.InstallError) as e:
+        install.download(f"http://{host}:{port}/x.AppImage", str(tmp_path / "x"), retries=0)
+    assert proxy.asked == [] and not (tmp_path / "x").exists() and "download failed" in str(e.value)
+
+    class Here(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "9")
+            self.end_headers()
+            self.wfile.write(b"from here")
+
+    class Server(http.server.ThreadingHTTPServer):
+        address_family = family
+    httpd = Server(("::1" if host == "[::1]" else "127.0.0.1", 0), Here)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:                                                        # ...and with a server there, its file is the download
+        install.download(f"http://{host}:{httpd.server_address[1]}/x.AppImage", str(tmp_path / "x"), retries=0)
+        assert (tmp_path / "x").read_bytes() == b"from here" and proxy.asked == []
+    finally:
+        httpd.shutdown()
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "requirements",
+                           "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
+        assert ("never as where a redirect from `https:` leads, and never through a proxy: such a request is made to this computer "
+                "directly, whatever the proxy settings say.") in " ".join(f.read().split())
+
+
+def test_an_https_request_still_goes_by_the_environments_proxy(proxy, monkeypatch):
+    # the one kind of address the proxy setting is still for; asked of the handler, since no test has an https proxy
+    monkeypatch.setenv("https_proxy", os.environ["http_proxy"])
+    req = install._request("https://example.org/x.AppImage")
+    assert install._Proxies().https_open(req) is None and req.host == os.environ["http_proxy"].split("//")[1]      # set to go by the proxy
+    req = install._request("http://localhost:1/x.AppImage")
+    assert install._Proxies().http_open(req) is None and req.host == "localhost:1"
 
 
 class _SendsOn(http.server.BaseHTTPRequestHandler):

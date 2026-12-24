@@ -181,13 +181,26 @@ class _Redirects(urllib.request.HTTPRedirectHandler):
         return new
 
 
+class _Proxies(urllib.request.ProxyHandler):
+    """The environment's proxies, for every request but plain http: to this computer itself, which is
+    made to it directly. R4.4's one exception is judged on the address (:func:`_refusal`), and a proxy
+    is another computer: with `http_proxy` set and no `no_proxy` naming them, `http://localhost:…/x`
+    and the loopback addresses were sent to the proxy as plain http, and the file was whatever the
+    proxy's own localhost, or anyone on the way to the proxy, answered (#845's review, U01-6)."""
+
+    def proxy_open(self, req, proxy, type):
+        if req.type == "http" and _loopback(req.host or ""):
+            return None             # no proxy for it: the next handler opens it, at the address itself
+        return super().proxy_open(req, proxy, type)
+
+
 def _opener() -> urllib.request.OpenerDirector:
     """What every request of this module is made with: urllib's default opener without its file:,
     ftp: and data: handlers, so nothing but http(s) is opened even past :func:`_request`, and with
     :class:`_Redirects` for urllib's own redirect rule. Made for each request, as the environment's
-    proxies are then."""
+    proxies are then (:class:`_Proxies`)."""
     opener = urllib.request.OpenerDirector()
-    for handler in (urllib.request.ProxyHandler(), urllib.request.UnknownHandler(), urllib.request.HTTPHandler(),
+    for handler in (_Proxies(), urllib.request.UnknownHandler(), urllib.request.HTTPHandler(),
                     urllib.request.HTTPSHandler(), urllib.request.HTTPDefaultErrorHandler(), _Redirects(),
                     urllib.request.HTTPErrorProcessor()):
         opener.add_handler(handler)
