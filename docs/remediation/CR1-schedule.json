@@ -1044,7 +1044,8 @@
     708,
     690,
     830,
-    857
+    857,
+    865
    ],
    "files": [
     "docs/requirements/R2-apps-and-sources.md",
@@ -1069,7 +1070,7 @@
     "tests/test_forges.py",
     "tests/test_version_reviews.py"
    ],
-   "oversize": "21 findings, one over unit_size: #857 (P2-3's sibling found by #839's review) is one listing in forges.py, U20's file"
+   "oversize": "22 findings: 20 from the review, and two found by later units in its files (#857, P2-3's sibling in forges.py from #839's review; #865, a lone surrogate in a forge's description from #845's relay)"
   },
   {
    "id": "U21",
@@ -1163,7 +1164,8 @@
     822,
     825,
     826,
-    833
+    833,
+    866
    ],
    "files": [
     "docs/requirements/R15-windows.md",
@@ -1180,7 +1182,8 @@
     "src/appkata_core/windows.py",
     "tests/test_windows.py",
     "src/appkata/channelui.py",
-    "tests/test_backend.py"
+    "tests/test_backend.py",
+    "tests/test_install_review.py"
    ]
   },
   {
@@ -1626,7 +1629,8 @@
     706,
     747,
     748,
-    721
+    721,
+    864
    ],
    "files": [
     "src/appkata/backend.py",
@@ -1644,13 +1648,17 @@
     "tests/test_sandbox_audit.py",
     "tests/test_sandbox_backend.py",
     "tests/test_sandbox_ui_surfaces.py",
-    "tests/test_selfinstall.py"
+    "tests/test_selfinstall.py",
+    "src/appkata/qml/AppRow.qml",
+    "src/appkata/qml/AppDetail.qml",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md"
    ],
    "depends_on": [
     "U01",
     "U04",
     "U28"
-   ]
+   ],
+   "oversize": "21 findings, one over unit_size: #864 (found by #845's relay) extends #862's busy rule to the backend's other actions, U31's"
   },
   {
    "id": "U32",
@@ -13484,6 +13492,42 @@
    "size": "small",
    "proof": "tests/test_forges.py: a file whose name git quotes is found by the web tree listing.",
    "note": "#839's pass 2 P2-3's sibling in forges.py: U20's file."
+  },
+  {
+   "finding": 864,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py",
+    "src/appkata/qml/AppRow.qml",
+    "src/appkata/qml/AppDetail.qml",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md"
+   ],
+   "size": "small",
+   "proof": "tests/test_backend.py: Remove Source and Open are refused while the app uninstalls; the row shows it busy.",
+   "note": "Found by U12's relay batch 5; the backend's actions are U31's."
+  },
+  {
+   "finding": 865,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/sync.py",
+    "tests/test_core.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_core.py: a description with a lone surrogate is stored with U+FFFD and the sync goes on.",
+   "note": "Found by U12's relay batch 5."
+  },
+  {
+   "finding": 866,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "The Windows VM: a read-only command link, shortcut and file are removed at uninstall.",
+   "note": "Found by U12's relay batch 5; Windows: U22."
   }
  ],
  "shared_files": [
