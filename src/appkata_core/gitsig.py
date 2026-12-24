@@ -11,6 +11,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import urllib.parse
 from dataclasses import dataclass, field
 
 from . import sshsig
@@ -122,11 +123,22 @@ def locate(url: str, by_user: bool = False) -> Location:
         raise GitError(NOT_AN_ADDRESS)
     m = re.match(r"^(https?://[^/]+/.+?)/(?:-/)?(?:blob|raw|src/branch)/([^/]+)/(.+\.md)$", u, re.I)
     if m:
-        return Location(m.group(1) + ".git" if "github.com" in m.group(1) else m.group(1), m.group(3), m.group(2))
+        return Location(m.group(1) + ".git" if "github.com" in m.group(1) else m.group(1), _named(m.group(3)), _named(m.group(2)))
     m = re.match(r"^(https?://.+?)/(.+\.md)$", u, re.I)
     if m and not u.endswith(".git"):
-        return Location(m.group(1), m.group(2))
+        return Location(m.group(1), _named(m.group(2)))
     return Location(u, "")
+
+
+def _named(part: str) -> str:
+    """The file or the branch a web address names: its percent-encoded characters stand for
+    themselves. A forge's address of a file, as a browser gives it, has a space as `%20` and an
+    accent as `%C3%A9`; the path was looked for as written, which is no file's name (#839's
+    review, P3-2). A control character is refused written this way too."""
+    name = urllib.parse.unquote(part)
+    if re.search(r"[\x00-\x1f\x7f]", name):
+        raise GitError(NOT_AN_ADDRESS)
+    return name
 
 
 def fetch(loc: Location, dest: str) -> str:
@@ -150,15 +162,25 @@ def fetch(loc: Location, dest: str) -> str:
 
 
 def find_file(repo: str, tip: str, hint: str) -> str:
-    """AppKata.md in the root or in docs/ (R7.6.2), or where the Trust's address says. The names are
+    """The file the Trust's address names (`hint`), or for an address that names none AppKata.md in
+    the root or in docs/ (R7.6.1, R7.6.2). The names are
     asked for as they are (`-z`): in git's lines for people a path that holds a character outside
     ASCII, a quote or a backslash is written in quotes with escapes, so a file in a folder of such
     a name was never the one looked for (#839's review, P2-3)."""
-    files = set(git(repo, "ls-tree", "-r", "-z", "--name-only", tip).split("\0"))
-    for cand in ([hint] if hint else []) + ["AppKata.md", "docs/AppKata.md"]:
+    files = set(git(repo, "ls-tree", "-r", "-z", "--name-only", tip).split("\0")) - {""}
+    if hint:
+        # The file the address names, or none: its name as it is, else without regard to case (the first of
+        # those, in the order of their names). An address whose file wasn't there was answered with the
+        # root's AppKata.md, the answer for an address that names no file, and the Trust was added for a
+        # file its address doesn't name (#839's review, P3-2).
+        same = sorted(f for f in files if f.lower() == hint.lower())
+        if hint in files or same:
+            return hint if hint in files else same[0]
+        raise GitError(f"no {hint} in the repository")
+    for cand in ("AppKata.md", "docs/AppKata.md"):
         if cand in files:
             return cand
-    lower = {f.lower(): f for f in files}
+    lower = {f.lower(): f for f in sorted(files, reverse=True)}
     for cand in ("appkata.md", "docs/appkata.md"):
         if cand in lower:
             return lower[cand]

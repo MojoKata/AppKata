@@ -2152,6 +2152,95 @@ def test_the_addresses_a_trust_may_have(env, tmp_path):
     assert gitsig.locate("https://github.com/jo/reviews/blob/main/docs/AppKata.md") == loc("https://github.com/jo/reviews.git", "docs/AppKata.md", "main")
 
 
+# ---------------------------------------------------------------- the file an address names (#839's review, P3-2)
+# A forge's address of a file is a web URL, and a browser's address bar gives it percent-encoded: `a%20b`,
+# `r%C3%A9zensionen`. Its path was looked for as written, wasn't found, and the root's AppKata.md was taken
+# in its place without a word: a Trust added for a file its address doesn't name. How it slipped past: P2-3's
+# tests gave the folder's name decoded, as a path on this computer, and no test named a file that isn't there.
+# The class is "a fallback for one case that answers another": looking in the root and docs/ is for an address
+# that names no file (R7.6.2), so each form of an address that names one is held to that file or to a refusal.
+WEB = "https://example.org/jo/reviews/blob/"
+ENCODED = {"an accent": ("main/r%C3%A9zensionen/AppKata.md", "main", "r\u00e9zensionen/AppKata.md"),
+           "a space": ("main/a%20b/AppKata.md", "main", "a b/AppKata.md"),
+           "a percent sign": ("main/100%25/AppKata.md", "main", "100%/AppKata.md"),
+           "lower-case escapes": ("main/r%c3%a9zensionen/AppKata.md", "main", "r\u00e9zensionen/AppKata.md"),
+           "the branch too": ("r%C3%A9vision/docs/AppKata.md", "r\u00e9vision", "docs/AppKata.md"),
+           "nothing encoded": ("main/docs/AppKata.md", "main", "docs/AppKata.md"),
+           "no escape at all": ("main/50%/x%zz/AppKata.md", "main", "50%/x%zz/AppKata.md")}
+
+
+@pytest.mark.parametrize("rest, ref, path", ENCODED.values(), ids=ENCODED.keys())
+def test_a_forge_address_names_its_file_and_branch_percent_encoded_as_a_browser_gives_it(rest, ref, path):
+    assert gitsig.locate(WEB + rest) == gitsig.Location("https://example.org/jo/reviews", path, ref)
+    assert gitsig.locate("https://example.org/" + rest.split("/", 1)[1]) == gitsig.Location("https://example.org", path)    # with no branch
+
+
+@pytest.mark.parametrize("rest", ["main/a%00b/AppKata.md", "main/a%0Ab/AppKata.md", "main/docs/AppKata%7F.md", "ma%1Fin/docs/AppKata.md",
+                                  "main/%09/AppKata.md"])
+def test_an_address_whose_encoded_path_holds_a_control_character_is_refused(rest):
+    with pytest.raises(gitsig.GitError, match="isn't a repository's address"):
+        gitsig.locate(WEB + rest)
+    if rest.startswith("main/"):
+        with pytest.raises(gitsig.GitError, match="isn't a repository's address"):
+            gitsig.locate("https://example.org/" + rest[5:])
+
+
+@pytest.fixture
+def folders(env, monkeypatch):
+    """A repository with an AppKata.md in its root and in two folders, each with its own row, and every
+    clone made from it, whatever address is asked for: (the repository, its commit)."""
+    repo = env[0]
+    for n, folder in enumerate(("", "r\u00e9zensionen/", "a b/")):
+        write(repo, TABLE + row("Xz", 5 - n), folder + "AppKata.md")
+    first = devtools.commit(repo, "first", ssh_seed=A)
+    real = gitsig.fetch
+    monkeypatch.setattr(gitsig, "fetch", lambda loc, dest: real(gitsig.Location(repo, loc.path, loc.ref), dest))
+    return repo, first
+
+
+def test_the_file_an_address_names_is_the_one_looked_for_and_no_other(folders):
+    repo, first = folders
+    found = lambda hint: gitsig.find_file(repo, first, hint)                   # noqa: E731
+    assert found("") == "AppKata.md"                                           # an address that names no file (R7.6.2)
+    for rest, _, path in (ENCODED["an accent"], ENCODED["a space"]):
+        assert found(gitsig.locate(WEB + rest).path) == path
+    # the name is matched without regard to case, as the root's and docs/'s are
+    assert found("R\u00c9ZENSIONEN/appkata.md") == "r\u00e9zensionen/AppKata.md" and found("appkata.MD") == "AppKata.md"
+    for hint in ("nothere/AppKata.md", "r%C3%A9zensionen/AppKata.md", "a b/Other.md", "a b"):
+        with pytest.raises(gitsig.GitError) as e:                              # it was the root's AppKata.md
+            found(hint)
+        assert str(e.value) == f"no {hint} in the repository"
+    git_(repo, "rm", "-q", "AppKata.md")
+    write(repo, TABLE, "Docs/APPKATA.md")
+    second = devtools.commit(repo, "second", ssh_seed=A)
+    assert gitsig.find_file(repo, second, "") == "Docs/APPKATA.md"
+    git_(repo, "rm", "-q", "-r", "Docs")
+    third = devtools.commit(repo, "third", ssh_seed=A)
+    with pytest.raises(gitsig.GitError, match="no AppKata.md in the repository root or docs/ folder"):
+        gitsig.find_file(repo, third, "")
+
+
+def test_a_trust_is_added_for_the_file_its_address_names_or_not_at_all(env, folders):
+    from appkata_core import transfer
+    repo, db, root = env
+    p = sync.preview_trust(Http(), WEB + "main/nothere/AppKata.md")
+    assert p.error == "no nothere/AppKata.md in the repository" and not p.signers       # it was the root's, with no error
+    out = transfer.apply(db, Http(), {"sources": [], "trusts": [
+        {"url": WEB + "main/a%20b/AppKata.md", "path": "gone/AppKata.md", "name": "Reviews",
+         "authorities": [{"kind": "ssh", "fingerprint": SshKeys().fingerprint(0), "key": SshKeys().key(0)}]}]}, root)
+    assert out["trusts"] == 0 and out["problems"] == ["Reviews: no gone/AppKata.md in the repository"], out
+    p = sync.preview_trust(Http(), WEB + "main/a%20b/AppKata.md")
+    assert not p.error and (p.path, p.apps) == ("a b/AppKata.md", 1), p.error
+    tid = sync.add_trust(db, p, root)
+    assert rows(db, tid)["Xz"]["trust"] == 3                                   # that folder's row, not the root's
+    write(repo, TABLE + row("Xz", 1), "a b/AppKata.md")
+    devtools.commit(repo, "second", ssh_seed=A)
+    t = synced(env, tid)
+    assert (t["problem"], t["path"]) == ("", "a b/AppKata.md") and rows(db, tid)["Xz"]["trust"] == 1
+    for rid, said in (("R7.6.1", "percent-encoded"), ("R7.6.1", "that file must exist"), ("R7.6.2", "it is that file and no other")):
+        assert said in " ".join(reqdocs.item(rid).split()), (rid, said)
+
+
 def test_a_clone_takes_its_repository_as_a_repository_whatever_it_starts_with(tmp_path, monkeypatch):
     # the finding's own run: with a colon in the folder's path git took the folder for a URL and ran the
     # "--upload-pack" it had read as an option. `locate` refuses such an address; `fetch` holds on its own
