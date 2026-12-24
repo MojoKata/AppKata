@@ -643,7 +643,11 @@
     722,
     846,
     848,
-    856
+    856,
+    859,
+    860,
+    861,
+    862
    ],
    "files": [
     "docs/build.md",
@@ -661,11 +665,13 @@
     "tests/test_docs_facts.py",
     "tests/test_selfinstall.py",
     "tests/test_windows.py",
-    "tests/test_install_review.py"
+    "tests/test_install_review.py",
+    "tests/skips/windows.txt"
    ],
    "depends_on": [
     "U01"
-   ]
+   ],
+   "oversize": "21 findings: 14 from the review, and seven its own batches found where their fixes stopped short (#846, #848, #856, #859, #860, #861, #862), cheapest fixed while the unit is in them"
   },
   {
    "id": "U13",
@@ -1037,7 +1043,8 @@
     419,
     708,
     690,
-    830
+    830,
+    857
    ],
    "files": [
     "docs/requirements/R2-apps-and-sources.md",
@@ -1061,7 +1068,8 @@
     "tests/test_core.py",
     "tests/test_forges.py",
     "tests/test_version_reviews.py"
-   ]
+   ],
+   "oversize": "21 findings, one over unit_size: #857 (P2-3's sibling found by #839's review) is one listing in forges.py, U20's file"
   },
   {
    "id": "U21",
@@ -13421,6 +13429,61 @@
    "size": "small",
    "proof": "tests/test_trust.py: a child that forks a sleeper holding the pipe is ended with its group on a timeout.",
    "note": "Found by #839's round 1; gitsig.py, after U08: U29."
+  },
+  {
+   "finding": 859,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_install_review.py: a release text with a lone surrogate is logged and toasted with U+FFFD.",
+   "note": "Found by U12's relay batch 4; its sibling's class in U12's own files: U12's batch 5."
+  },
+  {
+   "finding": 860,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_install_review.py: each file step's failure is said as this computer's fault, not toasted as a crash.",
+   "note": "Found by U12's relay batch 4; its sibling's class in U12's own files: U12's batch 5."
+  },
+  {
+   "finding": 861,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "The Windows VM: an app that leaves a read-only file is removed whole at uninstall.",
+   "note": "Found by U12's relay batch 4; its sibling's class in U12's own files: U12's batch 5."
+  },
+  {
+   "finding": 862,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_backend.py: a second Uninstall, and an Install, of an app while it uninstalls are refused.",
+   "note": "Found by U12's relay batch 4; its sibling's class in U12's own files: U12's batch 5."
+  },
+  {
+   "finding": 857,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/forges.py",
+    "tests/test_forges.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_forges.py: a file whose name git quotes is found by the web tree listing.",
+   "note": "#839's pass 2 P2-3's sibling in forges.py: U20's file."
   }
  ],
  "shared_files": [
@@ -13535,6 +13598,14 @@
   {
    "finding": 855,
    "why": "A feature (R4.4 names no line format): whether AppKata reads the BSD form of a checksum file is the owner's, asked at #845's walk thru."
+  },
+  {
+   "finding": 858,
+   "why": "A feature (encoding a host as IDNA): the owner's, asked at #845's walk thru."
+  },
+  {
+   "finding": 863,
+   "why": "R1.7.3 says quitting stops all background work: whether an import and a review's push are waited for too is the owner's, asked at #845's walk thru."
   }
  ]
 }
