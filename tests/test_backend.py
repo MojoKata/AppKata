@@ -2986,6 +2986,21 @@ def test_the_setups_own_reason_is_taken_whatever_appkata_waits_for_and_no_exit_c
             "still taken.") in " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
 
 
+def test_the_rule_of_one_appkata_says_what_a_second_start_gets_from_a_quitting_one_and_names_the_setups_own_hand_over():
+    # #845's review, U04b2-8. How it slipped past: R1.7.3 gained its exception to R1.9 with a test of R1.7.3's
+    # sentence alone, and nothing read the rule it cites. Both ends of the citation are read here.
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
+        req = f.read()
+    one = " ".join(req[req.index("R1.9. "):].split())                   # R1.9 is the file's last
+    assert ("The running AppKata shows its window, and for a link the Add source dialog; while a Quit waits for what can't be "
+            "stopped, its window says only that it is quitting, and nothing is taken on (R1.7.3). AppKata's own Windows setup hands "
+            "over the same way why it installed nothing, which the running AppKata says (R2.11.5).") in one
+    assert "starting AppKata again (R1.9)" in " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        assert "--setup-stopped=other-account" in f.read()
+
+
 def test_a_quit_that_waited_with_nothing_asked_says_in_the_log_how_long(be, slow, caplog):
     import logging
     caplog.set_level(logging.INFO, logger="appkata")

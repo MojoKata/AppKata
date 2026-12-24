@@ -104,4 +104,6 @@ data where the platform says so.
 R1.9. **One AppKata at a time.** Starting AppKata while it's already running (from the app menu,
 at login, or by an `appkata://` link, R11.3) hands its arguments to the running AppKata over a
 local socket (`QLocalServer`), one per user and data folder, and exits. It is one per data folder so that the tests and the demo can run beside a real copy. The running AppKata shows its window, and for a
-link the Add source dialog.
+link the Add source dialog; while a Quit waits for what can't be stopped, its window says only that
+it is quitting, and nothing is taken on (R1.7.3). AppKata's own Windows setup hands over the same
+way why it installed nothing, which the running AppKata says (R2.11.5).
