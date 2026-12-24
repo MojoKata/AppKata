@@ -1,7 +1,0 @@
-# Batch 2 of the relay for CR1's unit U08 (Trust signatures and keys)
-# One line an item, in the order to take them: its issue, what it is. Each record: gh issue view <n> -R MojoKata/AppKata --json title,body,comments
-
-#229  |  Med: a malformed SSH signature on one commit makes every sync of that Trust fail
-#230  |  Med: an SSH signature's RSA key of any size is verified before the Authority check
-#254  |  Med: no test of the RSA and ECDSA P-256 SSH verifiers, an OpenSSH-made signature, or a signature that fails
-#169  |  Low: the trust rules say SSH signatures are checked with an allowed_signers file AppKata doesn't build

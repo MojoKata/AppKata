@@ -1,9 +1,0 @@
-# Batch 4 of the relay for CR1's unit U08 (Trust signatures and keys)
-# One line an item, in the order to take them: its issue, what it is. Each record: gh issue view <n> -R MojoKata/AppKata --json title,body,comments
-
-#241  |  Med (decided 2026-11-24): an OpenPGP Authority's key is never fetched again
-#242  |  Med: a commit signed by a missing OpenPGP subkey is known by the subkey's fingerprint
-#625  |  Low: reading a Trust's key runs gpg in the user's own GnuPG home
-#623  |  Low: Add trust names a commit's signer by the first key of a multi-key file in `.appkata/keys/`
-#262  |  Low (decided 2026-11-24): `.appkata/keys/` and keys.openpgp.org, written down in R10.7.1, `.gpg` dropped
-#288  |  Low: a commit whose signing key can't be found offers its unverified author as a new signer
