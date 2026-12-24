@@ -61,6 +61,7 @@ tests/test_install_review.py::test_a_self_updating_app_that_runs_sandboxed_moves
 tests/test_install_review.py::test_a_tarballs_kind_comes_from_its_program_and_a_tool_gets_no_menu_entry[libs0-cli]  # the Linux install layout
 tests/test_install_review.py::test_a_tarballs_kind_comes_from_its_program_and_a_tool_gets_no_menu_entry[libs1-gui]  # the Linux install layout
 tests/test_install_review.py::test_a_version_installed_again_at_another_place_is_not_also_kept_as_a_previous_one  # the Linux install layout
+tests/test_install_review.py::test_a_version_whose_folders_no_one_may_open_or_change_is_removed_whole_and_nothing_outside_it  # the Linux install layout
 tests/test_install_review.py::test_add_flathub_is_asked_only_where_flatpak_installed_a_bundle_appkata_had_not_installed_before  # the Linux install layout
 tests/test_install_review.py::test_an_app_named_after_a_command_is_installed_without_a_command_link  # the Linux install layout
 tests/test_install_review.py::test_an_apps_own_command_link_is_replaced_and_one_that_becomes_a_command_goes_at_the_next_update  # the Linux install layout
