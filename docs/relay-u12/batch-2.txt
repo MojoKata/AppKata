@@ -1,0 +1,6 @@
+# Batch 2 of the relay for CR1's unit U12
+# One line an item, in the order to take them: its issue, what it is. Each record: gh issue view <n> -R MojoKata/AppKata --json title,body,comments
+
+#671  |  Med (decided 2026-11-24): Restart AppKata on an Everyone install, with AppKata open in a second account
+#486  |  Low (decided 2026-11-24): quitting kills the backend's worker threads wherever they are
+#658  |  Low (decided #109): Windows Setup installs on Windows 11 on arm64

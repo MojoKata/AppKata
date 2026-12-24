@@ -1,0 +1,7 @@
+# Batch 1 of the relay for CR1's unit U12
+# One line an item, in the order to take them: its issue, what it is. Each record: gh issue view <n> -R MojoKata/AppKata --json title,body,comments
+
+#326  |  Med: the downloaded Windows self-update isn't checked again before Restart runs it
+#593  |  Med: after an Everyone install updates itself, the new AppKata starts with the administrator's token
+#638  |  Low: declining the administrator prompt at Restart AppKata still quits AppKata
+#722  |  Low: the PNG icon's new write (_render_whole) has no test of its success path
