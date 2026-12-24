@@ -287,7 +287,8 @@ was told to leave open): `appkata.exe` is the first file it replaces, which Wind
 that program runs, and it deletes nothing of the older version before that, so the silent setup
 ends there with the installed version as it was (R15.10). A downloaded setup that hasn't been run waits for **Restart AppKata** over a quit
 and the next start of AppKata; once the version it installs is the one running, AppKata deletes
-the setup and keeps nothing of it.
+the setup and keeps nothing of it. A setup it can't delete just then (Windows refuses while a
+program has the file open) stays named, by its path alone, and is deleted at the next start.
 
 R2.11.6. **Track only** (R2.6.1) on AppKata's own Source turns this off on every platform: AppKata
 then only notifies, as in R2.11.4. Track only and "updates itself" (R4.10) aren't opposites:

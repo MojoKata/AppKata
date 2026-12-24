@@ -459,28 +459,40 @@ class Backend(QObject):
         if row and old.get("entry"):
             if row["version"] == APPKATA_VERSION:
                 if waiting:
-                    self._drop_setup_file(waiting)
-                    kept = {k: v for k, v in old.items() if k not in PENDING_SETUP}
-                    self.db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(kept), APPKATA_REPO))
-                    log.info("AppKata %s is installed: its downloaded setup %s is deleted", APPKATA_VERSION, waiting)
+                    kept = self._without_setup(old)
+                    if kept != old:
+                        self.db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(kept), APPKATA_REPO))
+                    if "pendingSetup" not in kept:
+                        log.info("AppKata %s is installed: its downloaded setup %s is deleted", APPKATA_VERSION, waiting)
                 return
             if waiting and os.path.isfile(waiting) and vcmp.newer(row["version"], APPKATA_VERSION):
                 return
-        if waiting:
-            self._drop_setup_file(waiting)
         rec = {"installer": "inno", "entry": e, "scope": "everyone" if e["hive"] == "HKLM" else "me", "selfSetup": True,
-               "verified": "adopted", "files": [], "links": []}
+               "verified": "adopted", "files": [], "links": [], **{k: v for k, v in self._without_setup(old).items() if k in PENDING_SETUP}}
         self.db.x("INSERT OR REPLACE INTO installs(url, name, version, date, asset, kind, record, installed_at) VALUES(?,?,?,?,?,?,?,?)",
                   (APPKATA_REPO, "AppKata", APPKATA_VERSION, "", "", "exe", json.dumps(rec), now()))
         log.info("adopted AppKata %s installed by its setup (%s)", APPKATA_VERSION, rec["scope"])
 
     @staticmethod
-    def _drop_setup_file(path: str) -> None:
+    def _without_setup(rec: dict) -> dict:
+        """AppKata's record less its downloaded setup, whose file is deleted. A file that can't be deleted
+        just now stays named, by its path alone: nothing runs a setup with no SHA-256 kept
+        (install.start_own_setup), and the next start, which finds it in the record, deletes it then.
+        Windows refuses the delete while a program has the file open, and the setup that just installed
+        this AppKata can be one: its first process still runs when it starts the new AppKata. The record
+        forgot the setup all the same, and its 36 MB stayed in the updates folder with no start to try
+        again, until the next update's download (#845's review, B5)."""
+        path = rec.get("pendingSetup") or ""
+        kept = {k: v for k, v in rec.items() if k not in PENDING_SETUP}
         try:
-            os.remove(path)
+            if path:
+                os.remove(path)
         except OSError as e:
             if os.path.lexists(path):
                 log.warning("couldn't delete AppKata's downloaded setup %s: %s", path, e)
+            if os.path.isfile(path):            # a folder there is no setup, and no start could delete it
+                kept["pendingSetup"] = path
+        return kept
 
     def _forget_pending_setup(self, rec: dict) -> None:
         """AppKata's downloaded setup can't be run (install.start_own_setup): AppKata is again the
@@ -488,8 +500,7 @@ class Backend(QObject):
         record went on naming the new version, whose only button was Restart AppKata, and that
         one could only say the same again."""
         log.warning("AppKata's downloaded setup %s is not run and is forgotten", rec.get("pendingSetup"))
-        self._drop_setup_file(rec.get("pendingSetup") or "")
-        kept = {k: v for k, v in rec.items() if k not in PENDING_SETUP}
+        kept = self._without_setup(rec)
         self.db.x("UPDATE installs SET version=?, record=? WHERE url=?", (APPKATA_VERSION, json.dumps(kept), APPKATA_REPO))
         self.reload()
 

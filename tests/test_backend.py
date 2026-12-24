@@ -3126,6 +3126,51 @@ def test_a_downloaded_setup_that_hasnt_been_run_waits_for_restart_appkata_over_a
     assert [(s["program"], s["bytes"]) for s in did.started] == [(did.file, SETUP_BYTES)] and did.quits == []
 
 
+# #845's review, B5. How it slipped past: every test's delete worked. The class is a setup AppKata is done with
+# and can't delete just then, so each road that forgets one is asked here with a file Windows holds.
+@pytest.mark.parametrize("road", ["after its own update", "no update any more", "not the file verified"])
+def test_a_setup_that_cant_be_deleted_stays_named_and_the_next_start_deletes_it(be, started_again, road, monkeypatch, caplog):
+    from appkata_core import __version__
+    remove, in_use = os.remove, []
+
+    def refusing(path, *a, **k):
+        if path in in_use:
+            raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+        return remove(path, *a, **k)
+    monkeypatch.setattr(os, "remove", refusing)
+    if road == "not the file verified":
+        did = started_again("9.9.9")                            # it waits for Restart AppKata, which finds another file
+        in_use.append(did.file)
+        _another_file(did)
+        be.restartSelf()
+        assert wait(lambda: len(did.toasts) == 2 and not be._closing) and did.started == []
+    else:
+        pend = be._adopt_windows_setup
+        monkeypatch.setattr(be, "_adopt_windows_setup", lambda: None)       # the fixture's own start: the file isn't held yet
+        did = started_again(__version__ if road == "after its own update" else "0.0.1")
+        in_use.append(did.file)
+        monkeypatch.setattr(be, "_adopt_windows_setup", pend)
+        be._adopt_windows_setup()
+        be.reload()
+    version, rec = own_install(be)
+    assert version == __version__ and os.path.isfile(did.file)
+    # still named, so a start can try again, and by its path alone: nothing that would let it be run
+    assert rec["pendingSetup"] == did.file and not {"pendingSha256", "pendingSignature"} & set(rec)
+    assert not next(a for a in be._apps if a.get("self"))["restartNeeded"]
+    assert f"couldn't delete AppKata's downloaded setup {did.file}" in caplog.text
+    be._adopt_windows_setup()                                   # a start while it is still held: as it was
+    assert own_install(be) == (version, rec) and os.path.isfile(did.file)
+    del in_use[:]
+    be._adopt_windows_setup()                                   # ...and the one after Windows has let go of it
+    assert not os.path.exists(did.file) and "pendingSetup" not in own_install(be)[1] and own_install(be)[0] == __version__
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("once the version it installs is the one running, AppKata deletes the setup and keeps nothing of it. A setup it can't "
+            "delete just then (Windows refuses while a program has the file open) stays named, by its path alone, and is deleted "
+            "at the next start.") in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
 @pytest.mark.parametrize("version, gone", [("0.0.1", False), ("9.9.9", True)], ids=["an older version's", "its file gone"])
 def test_a_downloaded_setup_that_is_no_update_any_more_is_forgotten_with_its_file(be, started_again, version, gone):
     from appkata_core import __version__
