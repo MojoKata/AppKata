@@ -371,7 +371,8 @@
     288,
     449,
     623,
-    625
+    625,
+    840
    ],
    "files": [
     "docs/requirements/R10-trust-and-the-appkata-md-file.md",
@@ -13235,6 +13236,17 @@
    "size": "medium",
    "proof": "The Windows VM: test-windows-vm.sh --tests runs tests/test_windows.py a second time in the limited session, and the tests whose setup needs administrator rights skip there with their reason.",
    "note": "Filed from #815's run without administrator rights (2026-12-23); the owner's walk thru of 5:57 PM, item 8 (A): in U53."
+  },
+  {
+   "finding": 840,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/sshsig.py",
+    "tests/test_sshsig.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_sshsig.py: a key blob with another curve name, and bytes appended to the key blob, the inner signature and the whole signature, are each refused as a signature that can't be read.",
+   "note": "Found by U08's relay batch 2; small and in U08's own files, so fixed in U08 (batch 3)."
   }
  ],
  "shared_files": [

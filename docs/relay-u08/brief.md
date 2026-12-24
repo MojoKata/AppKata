@@ -16,7 +16,7 @@ fixes one batch. You push nothing and write nothing on GitHub.
 |---|---|---|
 | 1 | #227 (High), #255, #228 (High) | changes that arrive through a merge commit, the tests of a Trust's history, a URL taken as an option |
 | 2 | #229, #230, #254, #169 | SSH signatures: a malformed one, an RSA key's size, the verifiers' tests, what R10.7 says |
-| 3 | #252, #449 | the signing helpers out of the product's package, and the module's citations |
+| 3 | #252, #449, #840 | the signing helpers out of the product's package, the module's citations, and an SSH signature read strictly |
 | 4 | #241 (decided), #242, #625, #623, #262 (decided), #288 | OpenPGP keys: fetched again, a subkey, gpg's home, a multi-key file, where keys are looked for, a missing key's signer |
 
 `docs/relay/` and every `docs/relay-*/` folder but `docs/relay-u08/` belong to others: never read or change them.

@@ -3,3 +3,4 @@
 
 #252  |  Low: the SSH signature module cites no requirement, and its test-only signing code ships in it
 #449  |  Low: the test and demo helper devtools.py ships inside the product's package, with an SSH signer
+#840  |  Med (new, from batch 2): an SSH signature read loosely: the ECDSA curve name not compared, bytes after the last field taken
