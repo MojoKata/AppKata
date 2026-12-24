@@ -7,11 +7,12 @@ is put together by the test, field by field, with nothing of sshsig's own."""
 
 import base64
 import hashlib
+import subprocess
 from dataclasses import dataclass
 
 import pytest
 
-from appkata_core import sshsig
+from appkata_core import gitsig, sshsig
 
 MESSAGE = (b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Jo <jo@desk.coop> 1766534400 +0000\n"
            b"committer Jo <jo@desk.coop> 1766534400 +0000\n\nfirst\n")
@@ -19,7 +20,8 @@ MESSAGE = (b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Jo <jo@desk.c
 
 @dataclass
 class Made:
-    """A key OpenSSH made and its signatures over MESSAGE, each under the hash (or the namespace) it was made with."""
+    """A key OpenSSH made and its signatures over MESSAGE, each under the hash it was made with (`-O hashalg=`), or
+    the namespace where that isn't git's."""
     kind: str
     fingerprint: str
     key: str                  # the .pub file's base64, in lines
@@ -34,6 +36,80 @@ class Made:
 
 
 # ---------------------------------------------------------------- made by OpenSSH
+ED25519 = Made("ssh-ed25519", "SHA256:acN1Pb4M+nKCXPap/1EPs/XokxQ+p1avsZsX2Qc7MBs", """
+AAAAC3NzaC1lZDI1NTE5AAAAIBoU4mjRAzGLnuJ1u7i5Jrt29e4bfAklXgElO8qdThwX
+""", {
+    "sha512": """
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgGhTiaNEDMYue4nW7uLkmu3b17h
+t8CSVeASU7yp1OHBcAAAADZ2l0AAAAAAAAAAZzaGE1MTIAAABTAAAAC3NzaC1lZDI1NTE5
+AAAAQO2cZIunh+XK2hl/osH2F9oDZtWe83HREOeCNdxQQ/tvxV7hUpwEW+0zed8HEkyFUu
+XAwXnKeKIt5tgTRGDR2g0=
+""",
+    "sha256": """
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgGhTiaNEDMYue4nW7uLkmu3b17h
+t8CSVeASU7yp1OHBcAAAADZ2l0AAAAAAAAAAZzaGEyNTYAAABTAAAAC3NzaC1lZDI1NTE5
+AAAAQOlBwizRq2L5+pbdMpFXhrcJWc9PWxK2lCg76gNeBmiNCujO9RknczXg5vJ3gZETCZ
+MjxJMeyK3BYmkv3UaR+Qo=
+""",
+    "file": """
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgGhTiaNEDMYue4nW7uLkmu3b17h
+t8CSVeASU7yp1OHBcAAAAEZmlsZQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx
+OQAAAED3X2UVhYXv+rpK6Y/6uiJ9G7VymL3ynf3bb3ApGyTV7/ERzt24rsOJZbU5qtz88K
+KmSkNlXQWB23ZgQX2jYssH
+""",
+})
+
+P256 = Made("ecdsa-sha2-nistp256", "SHA256:Bfi+OUI/xfYzoay9fVlp7l2glfDkYVp/oki8cYElmMA", """
+AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOA53CnU1xvt6SSLi3xbtptn6fHqDC5NGtpYPzTXNlVQ1s88
+a4jy3zLE9nhZW4ESYzT2+Q6qixkaNn/rlEyuovw=
+""", {
+    "sha512": """
+U1NIU0lHAAAAAQAAAGgAAAATZWNkc2Etc2hhMi1uaXN0cDI1NgAAAAhuaXN0cDI1NgAAAE
+EE4DncKdTXG+3pJIuLfFu2m2fp8eoMLk0a2lg/NNc2VVDWzzxriPLfMsT2eFlbgRJjNPb5
+DqqLGRo2f+uUTK6i/AAAAANnaXQAAAAAAAAABnNoYTUxMgAAAGQAAAATZWNkc2Etc2hhMi
+1uaXN0cDI1NgAAAEkAAAAgeV/HzVTocaqUiXU+bRcO1WM+IYEmVUCMM/7EZK0rHRIAAAAh
+AOhGExhMpp85yUzoZhagB0F8UyIOVgRB0oGu/PAJcryD
+""",
+    "sha256": """
+U1NIU0lHAAAAAQAAAGgAAAATZWNkc2Etc2hhMi1uaXN0cDI1NgAAAAhuaXN0cDI1NgAAAE
+EE4DncKdTXG+3pJIuLfFu2m2fp8eoMLk0a2lg/NNc2VVDWzzxriPLfMsT2eFlbgRJjNPb5
+DqqLGRo2f+uUTK6i/AAAAANnaXQAAAAAAAAABnNoYTI1NgAAAGQAAAATZWNkc2Etc2hhMi
+1uaXN0cDI1NgAAAEkAAAAgUNp5JN8aK48ga1LURGP14GhlAoazj6e+RaLNQKGrq8MAAAAh
+APGzCCkbA7OOyMba/+jBmL+5FaBRHOHOu7GKNjolWprd
+""",
+})
+
+P384 = Made("ecdsa-sha2-nistp384", "", """
+AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBALAvuYH3m9K6rKEkFwCrs/tRmqyHBOpDC/TUQI2O+O+d6o+
+coZYHQa8poa5Ibr38HrWYS4Yxyc/fgMNQF1olANA+a6KrR4dsVzh/1dkzJ3WO+Jl8EWfsazaVXniE9rS8g==
+""", {
+    "sha512": """
+U1NIU0lHAAAAAQAAAIgAAAATZWNkc2Etc2hhMi1uaXN0cDM4NAAAAAhuaXN0cDM4NAAAAG
+EEAsC+5gfeb0rqsoSQXAKuz+1GarIcE6kML9NRAjY74753qj5yhlgdBrymhrkhuvfwetZh
+LhjHJz9+Aw1AXWiUA0D5roqtHh2xXOH/V2TMndY74mXwRZ+xrNpVeeIT2tLyAAAAA2dpdA
+AAAAAAAAAGc2hhNTEyAAAAhAAAABNlY2RzYS1zaGEyLW5pc3RwMzg0AAAAaQAAADAl5np6
+y8zD3bF6WX2IG3cRoSbQvOFbntbcKOI7Ff7tQTWQAvBi2NMfqR4+z1UIOa8AAAAxALiTgC
+DvV5iokB/3GVtZtTELnoeB/E4K/XiVi4zlsombcaumk/zxUWUGa/n5QCx1PQ==
+""",
+})
+
+P521 = Made("ecdsa-sha2-nistp521", "", """
+AAAAE2VjZHNhLXNoYTItbmlzdHA1MjEAAAAIbmlzdHA1MjEAAACFBAG3RTLwNyhh8LXh+TAKlMWdWNp5eAfB8I4sr6mq8zKDdUzT
+R4+1LF66T9CxKkw7Sl9T7CFH3aGN/JXaqQTc95PXrAE4dEglDR7wuNXdn1gRVc7ODs22Rko1v694u+Et4AV90v37H0Pr4uJtfba4
+AnSg+jie6axUprCkt74Fesk6xnvl5w==
+""", {
+    "sha512": """
+U1NIU0lHAAAAAQAAAKwAAAATZWNkc2Etc2hhMi1uaXN0cDUyMQAAAAhuaXN0cDUyMQAAAI
+UEAbdFMvA3KGHwteH5MAqUxZ1Y2nl4B8HwjiyvqarzMoN1TNNHj7UsXrpP0LEqTDtKX1Ps
+IUfdoY38ldqpBNz3k9esATh0SCUNHvC41d2fWBFVzs4OzbZGSjW/r3i74S3gBX3S/fsfQ+
+vi4m19trgCdKD6OJ7prFSmsKS3vgV6yTrGe+XnAAAAA2dpdAAAAAAAAAAGc2hhNTEyAAAA
+pQAAABNlY2RzYS1zaGEyLW5pc3RwNTIxAAAAigAAAEEhT0DVn5V3IqlcfiTqxSHWG3ibGk
+xytq12GGkQV1gyK73pS1GmQOLwWbKX5ssAZyOavwfOH6RVHls2c5I1vU9eyQAAAEFYFDC+
+b/twDKZkchE1cyFA21epvU+15SwGWi2dOHK5ONNcxUkRx495vyli+2nSQPblqttRs4Uzd9
+qoA525ZWlK6w==
+""",
+})
+
 RSA_2048 = Made("ssh-rsa", "SHA256:CVxWH66baK5781yMoA24C5HTyOgEzvyZJj/rl6aTvCg", """
 AAAAB3NzaC1yc2EAAAADAQABAAABAQDe3iGo1+oDGX1Y8OWSbr6MESdvxqvJ89VZmZmbGBxtY/84b81RgiHQsnQ/fmLGPimtjRK5
 dsGH96LMEB8FZqcGSHqHaRyCmpRVKb6Vr5Zj/f7r8XN34bCanou8gFqe3ILOz1zxSeW0s7oHsNV69O1rGTiPI6NAczHZvq+4HNza
@@ -155,9 +231,311 @@ def signed_data(message, namespace=b"git", hash_name="sha512"):
     return b"SSHSIG" + string(namespace) + string(b"") + string(hash_name.encode()) + string(hashlib.new(hash_name, message).digest())
 
 
+def as_bytes(text):
+    return text if isinstance(text, bytes) else text.encode()
+
+
 def signature_of(key, signature_type, signature, namespace=b"git", hash_name="sha512"):
-    return armor(b"SSHSIG" + (1).to_bytes(4, "big") + string(key) + string(namespace) + string(b"") + string(hash_name.encode())
+    return armor(b"SSHSIG" + (1).to_bytes(4, "big") + string(key) + string(namespace) + string(b"") + string(as_bytes(hash_name))
                  + string(string(signature_type) + string(signature)))
+
+
+def unarmor(signature):
+    return base64.b64decode("".join(signature.split("\n")[1:-1]))
+
+
+def strings(data, count):
+    out = []
+    for _ in range(count):
+        size = int.from_bytes(data[:4], "big")
+        out.append(data[4:4 + size])
+        data = data[4 + size:]
+    assert not data
+    return out
+
+
+def fields(signature):
+    """(key, namespace, reserved, hash name, signature type, signature) of an armored signature."""
+    blob = unarmor(signature)
+    assert blob[:10] == b"SSHSIG" + (1).to_bytes(4, "big")
+    *outer, inner = strings(blob[10:], 5)
+    return (*outer, *strings(inner, 2))
+
+
+# ---------------------------------------------------------------- what OpenSSH signed (CR1 #254)
+# No test gave sshsig a signature it hadn't made itself, with its own Ed25519 signer: the RSA and the ECDSA
+# verifiers, and every refusal, could stop working with the suite green.
+VERIFIED = {"Ed25519": ED25519, "RSA 2048": RSA_2048, "RSA 3072": RSA_3072, "RSA 4096": RSA_4096, "ECDSA P-256": P256}
+OF_GIT = [pytest.param(made, which, id=f"{name}, {which}") for name, made in VERIFIED.items() for which in made.signatures
+          if which != "file"]
+ONE_EACH = [pytest.param(made, id=name) for name, made in VERIFIED.items() if name not in ("RSA 3072", "RSA 4096")]
+
+
+@pytest.mark.parametrize("made, which", OF_GIT)
+def test_a_signature_made_by_openssh_verifies_and_names_its_key(made, which):
+    blob = sshsig.verify(made.signature(which), MESSAGE, "git")
+    assert blob == made.blob == sshsig.signer_blob(made.signature(which))
+    assert sshsig.fingerprint(blob) == made.fingerprint                        # as `ssh-keygen -l` prints it
+    assert sshsig.key_line(blob) == f"{made.kind} " + "".join(made.key.split())    # the .pub file's line
+    assert sshsig.blob_from_line(sshsig.key_line(blob)) == sshsig.blob_from_line(sshsig.key_line(blob) + " jo@desk") == blob
+    assert fields(made.signature(which))[3].decode() == which
+
+
+@pytest.mark.parametrize("made, which", OF_GIT)
+def test_a_signature_of_another_message_is_refused(made, which):
+    for other in (MESSAGE + b"\n", MESSAGE[:-1], MESSAGE.replace(b"first", b"First"), b"", MESSAGE * 2):
+        with pytest.raises(sshsig.SshSigError, match="the signature doesn't match"):
+            sshsig.verify(made.signature(which), other, "git")
+
+
+@pytest.mark.parametrize("made", ONE_EACH)
+def test_a_signature_made_for_another_use_is_refused(made):
+    # the namespace is what keeps a signature of a file, or of an email, from being taken as a commit's
+    with pytest.raises(sshsig.SshSigError, match="signature namespace is 'git', expected 'file'"):
+        sshsig.verify(made.signature(), MESSAGE, "file")
+    key, _, reserved, hash_name, kind, signature = fields(made.signature())
+    for namespace in (b"file", b"", b"git ", b"Git", b"gi"):           # and it is part of what is signed
+        with pytest.raises(sshsig.SshSigError, match="the signature doesn't match"):
+            sshsig.verify(signature_of(key, kind, signature, namespace, hash_name.decode()), MESSAGE, namespace.decode())
+
+
+def test_a_signature_openssh_made_of_a_file_is_not_a_commits():
+    assert sshsig.verify(ED25519.signature("file"), MESSAGE, "file") == ED25519.blob
+    with pytest.raises(sshsig.SshSigError, match="signature namespace is 'file', expected 'git'"):
+        sshsig.verify(ED25519.signature("file"), MESSAGE)
+
+
+@pytest.mark.parametrize("made", ONE_EACH)
+def test_a_signature_is_of_the_hash_it_names(made):
+    key, _, _, hash_name, kind, signature = fields(made.signature())
+    assert hash_name == b"sha512"
+    with pytest.raises(sshsig.SshSigError, match="the signature doesn't match"):
+        sshsig.verify(signature_of(key, kind, signature, hash_name="sha256"), MESSAGE)
+    for other in ("sha1", "md5", "sha384", "SHA512", ""):
+        with pytest.raises(sshsig.SshSigError, match="unsupported hash"):
+            sshsig.verify(signature_of(key, kind, signature, hash_name=other), MESSAGE)
+
+
+@pytest.mark.parametrize("made", [P384, P521], ids=["ECDSA P-384", "ECDSA P-521"])
+def test_a_signature_openssh_made_with_a_key_type_appkata_does_not_check_is_refused(made):
+    # R10.7 names the three it checks; any other is a signature that doesn't verify (R10.8), never an error
+    with pytest.raises(sshsig.SshSigError, match=f"unsupported key type {made.kind}"):
+        sshsig.verify(made.signature(), MESSAGE, "git")
+    assert sshsig.signer_blob(made.signature()) == made.blob           # who it claims to be by is still read
+
+
+@pytest.mark.parametrize("key_type, signature_type", [
+    ("sk-ssh-ed25519@openssh.com", "sk-ssh-ed25519@openssh.com"), ("sk-ecdsa-sha2-nistp256@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com"),
+    ("ssh-dss", "ssh-dss"), ("ssh-ed448", "ssh-ed448"), ("", ""),
+    ("ssh-rsa", "ssh-rsa"),                                     # RSA with SHA-1, which OpenSSH doesn't sign with either
+    ("ssh-rsa", "ssh-ed25519"), ("ssh-ed25519", "rsa-sha2-512"), ("ssh-ed25519", "ecdsa-sha2-nistp256"),
+    ("ecdsa-sha2-nistp256", "ssh-ed25519"), ("ecdsa-sha2-nistp256", "rsa-sha2-256"), ("SSH-ED25519", "SSH-ED25519")])
+def test_a_key_and_a_signature_of_types_that_do_not_go_together_are_refused(key_type, signature_type):
+    made = {"ssh-rsa": RSA_2048, "ssh-ed25519": ED25519, "ecdsa-sha2-nistp256": P256}.get(key_type, ED25519)
+    rest = made.blob[4 + len(made.kind):]
+    signature = fields(made.signature())[5]
+    with pytest.raises(sshsig.SshSigError, match=f"unsupported key type {key_type}"):
+        sshsig.verify(signature_of(string(key_type.encode()) + rest, signature_type.encode(), signature), MESSAGE)
+
+
+# ---------------------------------------------------------------- a commit git signed with OpenSSH
+# `git -c gpg.format=ssh -c user.signingkey=<the P-256 key> commit -S` (git 2.52), as `git cat-file commit` prints it
+COMMIT = b"""tree d8784bd909689fbe210ab991317ac2117c55967c
+author Jo <jo@desk.coop> 1796126400 +0000
+committer Jo <jo@desk.coop> 1796126400 +0000
+gpgsig -----BEGIN SSH SIGNATURE-----
+ U1NIU0lHAAAAAQAAAGgAAAATZWNkc2Etc2hhMi1uaXN0cDI1NgAAAAhuaXN0cDI1NgAAAE
+ EE4DncKdTXG+3pJIuLfFu2m2fp8eoMLk0a2lg/NNc2VVDWzzxriPLfMsT2eFlbgRJjNPb5
+ DqqLGRo2f+uUTK6i/AAAAANnaXQAAAAAAAAABnNoYTUxMgAAAGMAAAATZWNkc2Etc2hhMi
+ 1uaXN0cDI1NgAAAEgAAAAgCfnZjlp/2j+DKHzPm9+x1PlVI5HEFFR6VruyZp7ZHvgAAAAg
+ QnMZf/8MabFEy/V289E/Cmr0cIiQGpP1fYIG+In6vTs=
+ -----END SSH SIGNATURE-----
+
+first
+"""
+
+
+def stored(repo, commit):
+    return subprocess.run(["git", "-C", repo, "hash-object", "-t", "commit", "-w", "--stdin"], input=commit, capture_output=True,
+                          check=True).stdout.decode().strip()
+
+
+def test_a_commit_git_signed_with_openssh_is_good_and_one_changed_under_its_signature_is_bad(tmp_path):
+    # every other signed commit of the tests is made by devtools.commit, which writes the header itself
+    repo = str(tmp_path)
+    subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)
+    commit = stored(repo, COMMIT)
+    assert commit == "f8a44847613314b50caa50e5036f15f7efb58e44"
+    chk = gitsig.check_commit(repo, commit)
+    assert (chk.status, chk.reason, chk.author, chk.author_email) == ("good", "", "Jo", "jo@desk.coop")
+    assert chk.date.startswith("2026-12-01T12:00:00")           # then "Z" or "+00:00", by git's version
+    assert (chk.signer.kind, chk.signer.fingerprint) == ("ssh", P256.fingerprint)
+    assert chk.signer.key == "ecdsa-sha2-nistp256 " + "".join(P256.key.split()) and chk.signer.email == "jo@desk.coop"
+    for changed in (COMMIT.replace(b"tree d8", b"tree d9"), COMMIT.replace(b"\nfirst\n", b"\nfirst.\n"),
+                    COMMIT.replace(b"author Jo", b"author Joe"), COMMIT.replace(b"1796126400 +0000\ngpgsig", b"1796126401 +0000\ngpgsig")):
+        chk = gitsig.check_commit(repo, stored(repo, changed))
+        assert (chk.status, chk.reason, chk.signer.fingerprint) == ("bad", "the signature doesn't match", P256.fingerprint), changed
+    chk = gitsig.check_commit(repo, stored(repo, COMMIT.replace(b"AAAAANnaXQ", b"AAAAAVnaXQ")))        # its namespace's length
+    assert chk.status == "bad" and chk.reason
+
+
+# ---------------------------------------------------------------- a signature that isn't one
+ARMOR = sshsig.ARMOR_BEGIN + "\n%s\n" + sshsig.ARMOR_END
+NOT_TEXT = b"\xff\xfe"
+
+
+def with_names(key_type=b"ssh-ed25519", namespace=b"git", hash_name=b"sha512", signature_type=b"ssh-ed25519"):
+    """OpenSSH's Ed25519 signature with other names in it."""
+    key, _, _, _, _, signature = fields(ED25519.signature())
+    return signature_of(string(key_type) + key[15:], signature_type, signature, namespace, hash_name)
+
+
+MALFORMED = {
+    "one character of base64": (ARMOR % "A", "can't be read"),                   # CR1 #229's first: it was a binascii.Error
+    "five characters of base64": (ARMOR % "U1NIU", "can't be read"),
+    "base64 without its padding": (ED25519.signature().replace("=", ""), "can't be read"),
+    "characters base64 doesn't use": (ARMOR % "U1NI!!!!", "can't be read"),
+    "nothing inside": (ARMOR % "", "truncated"),
+    "no first line": (ED25519.signature().replace(sshsig.ARMOR_BEGIN, ""), "not an SSH signature"),
+    "no last line": (ED25519.signature().replace(sshsig.ARMOR_END, ""), "not an SSH signature"),
+    "an OpenPGP signature": ("-----BEGIN PGP SIGNATURE-----\n\niHUEABYKAB0=\n-----END PGP SIGNATURE-----", "not an SSH signature"),
+    "no text at all": ("", "not an SSH signature"),
+    "other first bytes": (armor(b"SSHSIH" + unarmor(ED25519.signature())[6:]), "unsupported SSH signature version"),
+    "version 2": (armor(b"SSHSIG" + (2).to_bytes(4, "big") + unarmor(ED25519.signature())[10:]), "unsupported SSH signature version"),
+    "a namespace that isn't text": (with_names(namespace=NOT_TEXT), "can't be read"),        # CR1 #229's second: a UnicodeDecodeError
+    "a hash name that isn't text": (with_names(hash_name=NOT_TEXT), "can't be read"),
+    "a signature type that isn't text": (with_names(signature_type=NOT_TEXT), "can't be read"),
+    "a key type that isn't text": (with_names(key_type=NOT_TEXT), "can't be read"),
+}
+
+
+def test_the_signature_built_from_its_fields_is_the_one_openssh_made():
+    # what the cases below change is a signature that verifies, so each is refused for its one change
+    assert with_names() == ED25519.signature()                  # to the character: the lines are OpenSSH's 70 too
+    assert sshsig.verify(with_names(), MESSAGE) == ED25519.blob
+
+
+@pytest.mark.parametrize("signature, reason", MALFORMED.values(), ids=MALFORMED.keys())
+def test_a_malformed_signature_is_refused_as_one(signature, reason):
+    # always sshsig's own error: any other kind was caught by nobody and ended the Sync (CR1 #229)
+    with pytest.raises(sshsig.SshSigError, match=reason):
+        sshsig.verify(signature, MESSAGE, "git")
+
+
+NO_KEY = list(MALFORMED)[:list(MALFORMED).index("version 2") + 1]
+
+
+@pytest.mark.parametrize("name", MALFORMED)
+def test_a_malformed_signature_names_its_key_only_where_the_key_can_be_read(name):
+    # gitsig shows who a bad signature claims to be by: asking is as safe as verifying
+    if name in NO_KEY:
+        with pytest.raises(sshsig.SshSigError):
+            sshsig.signer_blob(MALFORMED[name][0])
+    else:
+        expected = string(NOT_TEXT) + ED25519.blob[15:] if "key type" in name else ED25519.blob
+        assert sshsig.signer_blob(MALFORMED[name][0]) == expected
+
+
+def test_a_key_whose_type_is_not_text_has_no_key_line():
+    with pytest.raises(sshsig.SshSigError, match="can't be read"):
+        sshsig.key_line(sshsig.signer_blob(with_names(key_type=NOT_TEXT)))
+    with pytest.raises(sshsig.SshSigError, match="truncated"):
+        sshsig.key_line(b"\x00\x00")
+
+
+@pytest.mark.parametrize("made", ONE_EACH)
+def test_a_signature_cut_short_anywhere_is_refused_as_one(made):
+    blob = unarmor(made.signature())
+    for size in range(len(blob)):
+        with pytest.raises(sshsig.SshSigError):
+            sshsig.verify(armor(blob[:size]), MESSAGE, "git")
+
+
+# The curve's name inside an ECDSA key ("nistp256", after the key's type) is read and not compared, so a signature
+# verifies with another name there, as another key: the one place a byte may change. Its bytes are left out here.
+CURVE_NAME = range(10 + 4 + 4 + 19 + 4, 10 + 4 + 4 + 19 + 4 + 8)
+
+
+@pytest.mark.parametrize("made", ONE_EACH)
+def test_a_signature_with_any_one_byte_changed_is_refused_as_one(made):
+    # the class of every refusal: whichever field the byte is in (a length, a name, the key, the signature), the
+    # answer is sshsig's own error, and never a signature that verifies
+    blob = unarmor(made.signature())
+    for at in range(len(blob)):
+        if made is P256 and at in CURVE_NAME:
+            continue
+        for flip in (0x01, 0x80) if made is not P256 else (0x01,):           # its check is the slow one
+            changed = blob[:at] + bytes([blob[at] ^ flip]) + blob[at + 1:]
+            with pytest.raises(sshsig.SshSigError):
+                sshsig.verify(armor(changed), MESSAGE, "git")
+                pytest.fail(f"byte {at} of {len(blob)} changed by {flip:#x}, and it verifies")
+
+
+# ---------------------------------------------------------------- Ed25519 and ECDSA signatures
+ED25519_ORDER = 2 ** 252 + 27742317777372353535851937790883648493
+P256_ORDER = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551
+
+
+def test_an_ed25519_signature_is_one_number_in_one_form():
+    key, _, _, _, kind, signature = fields(ED25519.signature())
+    assert len(signature) == 64 and sshsig.verify(signature_of(key, kind, signature), MESSAGE)
+    s = int.from_bytes(signature[32:], "little")
+    same = signature[:32] + (s + ED25519_ORDER).to_bytes(32, "little")          # RFC 8032, 5.1.7: refused, though it comes to the same
+    for other in (same, signature + b"\x00", signature[:63], b""):
+        with pytest.raises(sshsig.SshSigError, match="the signature doesn't match"):
+            sshsig.verify(signature_of(key, kind, other), MESSAGE)
+    for size in (31, 33, 0):                                                   # and a key is 32 bytes
+        with pytest.raises(sshsig.SshSigError, match="the signature doesn't match"):
+            sshsig.verify(signature_of(string(b"ssh-ed25519") + string(key[19:][:size].ljust(size, b"\x00")), kind, signature), MESSAGE)
+
+
+def test_the_ed25519_signer_of_the_tests_makes_what_the_verifier_and_the_format_ask():
+    # sign_ed25519 signs the test and demo commits: its signatures have the fields OpenSSH's have, and are the
+    # one signature the key has for a message (Ed25519 has no random part)
+    seed = b"\x11" * 32
+    signature = sshsig.sign_ed25519(seed, MESSAGE)
+    key, namespace, reserved, hash_name, kind, raw = fields(signature)
+    assert (key, namespace, reserved, hash_name, kind) == (sshsig.ed25519_pub_blob(seed), b"git", b"", b"sha512", b"ssh-ed25519")
+    assert [fields(ED25519.signature())[i] for i in (1, 2, 3, 4)] == [namespace, reserved, hash_name, kind]
+    assert sshsig.verify(signature, MESSAGE) == key and signature == sshsig.sign_ed25519(seed, MESSAGE)
+    assert sshsig.sign_ed25519(b"\x22" * 32, MESSAGE) != signature and len(raw) == 64
+    lines = signature.split("\n")
+    assert lines[0] == sshsig.ARMOR_BEGIN and lines[-1] == sshsig.ARMOR_END and max(map(len, lines)) <= 70
+    # RFC 8032, 7.1, test 1: the key of a known seed, and its signature of the empty message
+    seed = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    public = bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+    expected = bytes.fromhex("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46b"
+                             "d25bf5f0595bbe24655141438e7a100b")
+    assert sshsig.ed25519_keypair(seed) == (seed, public) and sshsig.ed25519_sign(seed, b"") == expected
+    assert sshsig.ed25519_verify(public, b"", expected) and not sshsig.ed25519_verify(public, b"x", expected)
+
+
+def test_an_ecdsa_signature_has_two_numbers_within_the_curves_order():
+    key, _, _, _, kind, signature = fields(P256.signature())
+    a, b = (int.from_bytes(x, "big") for x in strings(signature, 2))
+    assert sshsig.verify(signature_of(key, kind, mpint(a) + mpint(b)), MESSAGE) == P256.blob
+    for x, y in ((0, b), (a, 0), (a + P256_ORDER, b), (a, b + P256_ORDER), (b, a), (P256_ORDER, b), (a, P256_ORDER)):
+        with pytest.raises(sshsig.SshSigError, match="the signature doesn't match"):
+            sshsig.verify(signature_of(key, kind, mpint(x) + mpint(y)), MESSAGE)
+    point = key[-65:]                                    # and its key is a point of the curve, in the one form OpenSSH writes
+    for other in (b"\x04" + point[1:33] + bytes(32), b"\x04" + bytes(64), b"\x02" + point[1:33], b"\x00", point[:64], b""):
+        with pytest.raises(sshsig.SshSigError, match="the signature doesn't match"):
+            sshsig.verify(signature_of(key[:-69] + string(other), kind, signature), MESSAGE)
+
+
+def test_an_ecdsa_key_that_is_no_point_of_the_curve_is_refused():
+    # A "point" with y = 0 is on no curve of this kind's, and doubling it gives nothing: where the signature's own
+    # numbers give it an even multiple, the check comes to the curve's base point alone, and a signature can be
+    # written for any message with no key at all (r is the base point's x, s the message's hash).
+    base_x = 0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296
+    for i in range(256):
+        message = MESSAGE + bytes([i])
+        r, s = base_x, int.from_bytes(hashlib.sha256(signed_data(message)).digest(), "big") % P256_ORDER
+        if r * pow(s, -1, P256_ORDER) % P256_ORDER % 2 == 0:
+            break
+    key = string(b"ecdsa-sha2-nistp256") + string(b"nistp256") + string(b"\x04" + (5).to_bytes(32, "big") + bytes(32))
+    with pytest.raises(sshsig.SshSigError, match="the signature doesn't match"):
+        sshsig.verify(signature_of(key, b"ecdsa-sha2-nistp256", mpint(r) + mpint(s)), message)
 
 
 # ---------------------------------------------------------------- RSA signatures (CR1 #230)
@@ -185,11 +563,12 @@ def cube_root(n):
         x = y
 
 
-def key_of_bits(bits, message=MESSAGE):
-    """(n, s): an RSA "key" of exactly `bits` bits with the exponent 3, and a signature of `message` that verifies
+def key_of_bits(bits, em=None):
+    """(n, s): an RSA "key" of exactly `bits` bits with the exponent 3, and a signature of MESSAGE that verifies
     with it. Nobody holds a private key for it: n is s cubed less what the signature must come to, so s cubed
-    comes to that. A signature proves only that it goes with the key inside it, and that key can be anything."""
-    em = padded((bits + 7) // 8, signed_data(message), "sha512")
+    comes to that. A signature proves only that it goes with the key inside it, and that key can be anything.
+    `em` is something else for s cubed to come to."""
+    em = em or padded((bits + 7) // 8, signed_data(MESSAGE), "sha512")
     s = cube_root((1 << (bits - 1)) + em) + 1
     n = s ** 3 - em
     assert n.bit_length() == bits and pow(s, 3, n) == em
@@ -209,16 +588,6 @@ def root(e, signature_type="rsa-sha2-512"):
 
 def signed_with_exponent(e, signature_type="rsa-sha2-512"):
     return rsa_signature(e, PRIME, root(e, signature_type), signature_type)
-
-
-@pytest.mark.parametrize("made", [RSA_2048, RSA_3072, RSA_4096], ids=["2048 bits", "3072 bits", "4096 bits"])
-def test_an_rsa_signature_made_by_openssh_verifies(made):
-    for which in made.signatures:
-        blob = sshsig.verify(made.signature(which), MESSAGE, "git")
-        assert blob == made.blob and sshsig.fingerprint(blob) == made.fingerprint, which
-        assert sshsig.key_line(blob) == "ssh-rsa " + "".join(made.key.split())
-        with pytest.raises(sshsig.SshSigError, match="doesn't match"):
-            sshsig.verify(made.signature(which), MESSAGE + b"more", "git")
 
 
 @pytest.mark.parametrize("bits", [2048, 4096, 16384])
@@ -286,6 +655,38 @@ def test_the_findings_own_signature_is_refused_at_once(monkeypatch):
     monkeypatch.setattr(sshsig, "pow", lambda *a: pytest.fail("the key was used"), raising=False)
     with pytest.raises(sshsig.SshSigError, match="the RSA key's exponent isn't accepted"):
         sshsig.verify(rsa_signature(e, n, 12345), MESSAGE, "git")
+
+
+def test_an_rsa_signature_openssh_made_is_of_the_hash_its_type_names():
+    key, _, _, _, kind, signature = fields(RSA_2048.signature())
+    assert kind == b"rsa-sha2-512" and sshsig.verify(signature_of(key, kind, signature), MESSAGE) == RSA_2048.blob
+    with pytest.raises(sshsig.SshSigError, match="the signature doesn't match"):
+        sshsig.verify(signature_of(key, b"rsa-sha2-256", signature), MESSAGE)
+
+
+HASHED = bytes.fromhex(DIGEST_INFO["sha512"]) + hashlib.sha512(signed_data(MESSAGE)).digest()
+FILL = 256 - 3 - len(HASHED)
+PADDINGS = {
+    "of type 2": b"\x00\x02" + b"\xff" * FILL + b"\x00" + HASHED,
+    "of type 0": b"\x00\x00" + b"\xff" * FILL + b"\x00" + HASHED,
+    "of zeros": b"\x00\x01" + b"\x00" * FILL + b"\x00" + HASHED,
+    "with one byte that isn't ff": b"\x00\x01" + b"\xff" * (FILL - 1) + b"\xfe" + b"\x00" + HASHED,
+    "without its end": b"\x00\x01" + b"\xff" * FILL + b"\xff" + HASHED,
+    "with the hash at the end and anything before it": b"\x00\x01" + b"\x5a" * FILL + b"\x00" + HASHED,
+    # the forgery an exponent of 3 allows where only the start is looked at: a short padding, the hash, then anything
+    "of eight bytes, with the rest after the hash": b"\x00\x01" + b"\xff" * 8 + b"\x00" + HASHED + b"\x5a" * (FILL - 8),
+    "with the hash alone": HASHED.rjust(256, b"\x00"),
+}
+
+
+@pytest.mark.parametrize("padding", PADDINGS.values(), ids=PADDINGS.keys())
+def test_an_rsa_signature_with_another_padding_does_not_match(padding):
+    # PKCS #1 v1.5: all of the number is compared, not the hash inside it
+    assert len(padding) == 256 and padded(256, signed_data(MESSAGE), "sha512") == int.from_bytes(
+        b"\x00\x01" + b"\xff" * FILL + b"\x00" + HASHED, "big")
+    n, s = key_of_bits(2048, int.from_bytes(padding, "big"))
+    with pytest.raises(sshsig.SshSigError, match="the signature doesn't match"):
+        sshsig.verify(rsa_signature(3, n, s), MESSAGE, "git")
 
 
 def test_an_rsa_signature_is_one_number_in_one_form():
