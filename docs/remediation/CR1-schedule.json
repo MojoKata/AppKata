@@ -650,7 +650,9 @@
     861,
     862,
     883,
-    884
+    884,
+    885,
+    887
    ],
    "files": [
     "docs/build.md",
@@ -687,7 +689,7 @@
    "depends_on": [
     "U01"
    ],
-   "oversize": "21 findings: 14 from the review, and seven its own batches found where their fixes stopped short (#846, #848, #856, #859, #860, #861, #862), cheapest fixed while the unit is in them Two more found by its review's round 1 (#883, #884)."
+   "oversize": "21 findings: 14 from the review, and seven its own batches found where their fixes stopped short (#846, #848, #856, #859, #860, #861, #862), cheapest fixed while the unit is in them Two more found by its review's round 1 (#883, #884) and its VM run (#885, #887)."
   },
   {
    "id": "U54",
@@ -802,7 +804,8 @@
     810,
     811,
     869,
-    882
+    882,
+    886
    ],
    "files": [
     "docs/build.md",
@@ -819,7 +822,9 @@
     "tests/test_audit_log_explore.py",
     "tests/test_install_review.py",
     "tests/test_windows.py",
-    "docs/requirements/R2-apps-and-sources.md"
+    "docs/requirements/R2-apps-and-sources.md",
+    "src/appkata_core/applog.py",
+    "tests/test_core.py"
    ]
   },
   {
@@ -2122,13 +2127,15 @@
    "findings": [
     366,
     368,
-    670
+    670,
+    888
    ],
    "files": [
     "scripts/test-windows-vm.sh",
     "src/appkata/winframe.py",
     "tests/skips/tier1.txt",
-    "tests/test_windows.py"
+    "tests/test_windows.py",
+    "src/appkata/qml/Main.qml"
    ]
   },
   {
@@ -13778,6 +13785,52 @@
    "size": "small",
    "proof": "The fixture's teardown leaves no worker reporting into the next test",
    "note": "Found by #845's round 1."
+  },
+  {
+   "finding": 885,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/app.py",
+    "src/appkata/qml/Main.qml",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "tests: the window shown while quitting offers no action it won't take",
+   "note": "Seen on the VM by #845's round-1 run."
+  },
+  {
+   "finding": 887,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_backend.py: a record whose scope differs from where AppKata runs is corrected at start",
+   "note": "Seen on the VM by #845's round-1 run."
+  },
+  {
+   "finding": 886,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/applog.py",
+    "src/appkata/app.py",
+    "tests/test_core.py"
+   ],
+   "size": "small",
+   "proof": "A VM run: a Logs folder owned by Administrators; AppKata starts and says it can't write its log",
+   "note": "Seen on the VM by #845's round-1 run; Med."
+  },
+  {
+   "finding": 888,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/qml/Main.qml",
+    "src/appkata/winframe.py"
+   ],
+   "size": "small",
+   "proof": "A VM screenshot at 1280×800: the window inside the work area",
+   "note": "Seen on the VM by #845's round-1 run."
   }
  ],
  "shared_files": [
