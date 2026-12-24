@@ -2283,6 +2283,48 @@ def test_a_quit_while_appkatas_setup_runs_asks_first_and_keeps_the_setup_held_un
     assert not be.quitAsks and be.finishing == []
 
 
+# #845's review, U04b2-2. How it slipped past: every test of a Quit under the setup ends the setup with the
+# reason's wait cut to nothing, so "the setup runs" and "AppKata waits for the setup's reason" were never apart
+# long enough to be asked about. Here the wait is long, and each thing that reads the setup's state is asked in it.
+@pytest.mark.parametrize("code", [7, 5], ids=["a refusal, whose reason may come", "any other end"])
+def test_a_setup_that_has_ended_is_nothing_a_quit_asks_about_or_waits_for(be, slow, pending, code, monkeypatch, caplog):
+    import logging
+    caplog.set_level(logging.INFO, logger="appkata")
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 20), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20)
+    did = pending("everyone")
+    did.ends = code
+    be.restartSelf()
+    assert wait(did.runs.is_set) and be.quitAsks and be._quit_waits() == ["AppKata's update"]
+    did.over.set()                                              # the setup's process ends; its reason, if it has one, isn't here yet
+    assert wait(lambda: not be.quitAsks)
+    assert be.finishing == [] and be._quit_waits() == [] and did.open == []      # nothing listed, nothing held
+    assert f"AppKata's setup ended with exit code {code} and this AppKata is still open" in caplog.messages
+    assert be._closing and len(slow.toasts) == 1                # what it ended with isn't said yet, and no install starts
+    be.restartSelf()                                            # ...nor a second setup beside the wait
+    assert not wait(lambda: len(did.started) > 1, 0.3)
+    be.quitConfirmed({})                                        # a Quit now (Main.qml quits without asking) goes at once
+    assert did.quits == [1] and slow.hidden == []
+    be._setup_reason.set()                                      # the wait over: this test's own worker ends in it
+    assert wait(lambda: not getattr(be, "_setup_begun", be._setup_runs))
+
+
+def test_a_quit_that_waits_for_appkatas_setup_goes_when_the_setup_ends_and_not_after_the_wait_for_its_reason(be, slow, pending, monkeypatch):
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 20), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20)
+    did = pending("everyone")
+    did.ends = 7
+    be.restartSelf()
+    assert wait(did.runs.is_set)
+    be.quitConfirmed({})
+    assert slow.hidden == [1] and not wait(lambda: did.quits, 0.3)
+    began = time.monotonic()
+    did.over.set()
+    try:
+        assert wait(lambda: did.quits == [1], 3) and time.monotonic() - began < 3
+    finally:
+        be._setup_reason.set()
+        assert wait(lambda: not getattr(be, "_setup_begun", be._setup_runs))
+
+
 def test_the_close_appkatas_setup_asks_for_waits_for_no_setup(be, pending):
     # Restart Manager's close of AppKata comes in as any quit nothing asked about does (app.py, aboutToQuit):
     # were it to wait for the setup, the setup would wait for AppKata and AppKata for the setup

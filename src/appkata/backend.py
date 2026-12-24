@@ -155,7 +155,9 @@ class Backend(QObject):
         self._quitting = False      # a Quit waits for it, with the window and the tray icon closed (says_quitting)
         # AppKata's own setup is running, started by Restart AppKata, and closes this AppKata when it
         # installs (_restart_self); and whether it has said why it didn't (setupStopped)
-        self._setup_runs = self._setup_said = False
+        # AppKata's own setup (_restart_self): begun from Restart AppKata until what it ended with has been said
+        # (_setup_ended), and running for the first part of that, until its process has ended
+        self._setup_begun = self._setup_runs = self._setup_said = False
         self._setup_reason = threading.Event()      # the setup has said why it installed nothing (setupStopped)
         # what is at work that is no install and can't be stopped either (_start_held): (what it is, as a
         # sentence names it; how "Quit while installing?" lists it)
@@ -283,7 +285,11 @@ class Backend(QObject):
         AppKata's own setup while it runs (R2.11.5). The setup is verified and then held open by this
         process, and only for as long as this process lives, so a Quit that ended AppKata under a setup
         still at Windows' prompt let go of the file with the setup yet to read it, for another to be put
-        in its place (CR1, #326; #845's review, B1). The setup is in no list finish_installs reads: the
+        in its place (CR1, #326; #845's review, B1). Only while it runs: once its process has ended the
+        file is let go, and what is left is AppKata's wait for the setup's reason (_restart_self), which
+        is nothing a quit finishes first. That wait counted as the setup, so for up to half a minute
+        after a setup had ended Quit asked "Quit while installing?", listed "AppKata's update
+        (Installing…)", and held with the window closed (#845's review, U04b2-2). The setup is in no list finish_installs reads: the
         close the setup itself asks for (Restart Manager) comes in through aboutToQuit, and waiting there
         for a setup that waits for AppKata to close would hold both for good."""
         return self._installing_now() + ([self._OWN_SETUP[0]] if self._setup_runs else [])
@@ -511,7 +517,7 @@ class Backend(QObject):
     @Slot()
     def restartSelf(self) -> None:
         """Start the newly installed AppKata and quit this one (R2.11.3)."""
-        if self._setup_runs:            # its setup is running, and closes this AppKata: no second one beside it
+        if self._setup_begun:           # its setup is running, and closes this AppKata: no second one beside it
             return
         if self._busy or self._work:    # it quits this AppKata: ask as Quit does (R1.7.3; CR1, #486)
             self.quitConfirm.emit({"then": "restart"})
@@ -541,9 +547,9 @@ class Backend(QObject):
             # (CR1, #638). So a worker starts the setup and waits for it, and a setup that ends with this
             # AppKata still open has installed nothing (_setup_ended). Until then AppKata is closing: no
             # install starts under a setup that is about to end it.
-            if self._setup_runs:
+            if self._setup_begun:
                 return True
-            self._setup_runs, self._setup_said = True, False
+            self._setup_begun, self._setup_runs, self._setup_said = True, True, False
             self._setup_reason.clear()
             self.busyChanged.emit()         # Quit asks from here on (quitAsks), and lists the setup
             scope = "/ALLUSERS" if rec.get("scope") == "everyone" else "/CURRENTUSER"
@@ -555,6 +561,12 @@ class Backend(QObject):
                     # runs as the user (CR1, #593)
                     end = install.start_own_setup(rec, f"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART {scope} /RELAUNCH=1")
                     if end != 1223:
+                        # It has ended and its file is let go: Quit asks nothing for it from here, and a Quit
+                        # that waited for it goes ahead now (_settle, queued to the main thread), with the exit
+                        # code in the App log. Installs stay closed until _setup_ended has said the rest.
+                        log.info("AppKata's setup ended with exit code %s and this AppKata is still open", end)
+                        self._setup_runs = False
+                        self.busyChanged.emit()
                         self._setup_reason.wait(self.SETUP_REFUSAL_WAIT if end == self.SETUP_REFUSED else self.SETUP_REASON_WAIT)
                 except Exception as e:      # noqa: BLE001  (whatever kept it from starting is said, and AppKata is open again)
                     end = e
@@ -577,7 +589,7 @@ class Backend(QObject):
         1223 when Windows' own prompt for the file was declined, or the error that kept it from starting.
         The setup waits for the next Restart AppKata, one that couldn't be checked too (SetupUnchecked),
         but one that is no longer the file that was verified."""
-        self._setup_runs = False
+        self._setup_begun = self._setup_runs = False
         if self._then is None:          # no quit waits for it (_quit_waits): open for installs again
             with self._closing_lock:
                 self._closing = False
