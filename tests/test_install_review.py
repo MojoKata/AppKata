@@ -3603,6 +3603,98 @@ def test_a_version_whose_folders_no_one_may_open_or_change_is_removed_whole_and_
         put_back()
 
 
+# ---------------------------------------------------------------- what an app left read-only, on Windows (R4.7, R15.5; CR1.4-74)
+# How it slipped past: CR1.3-61's tests are of Linux's modes, and the Windows tests' apps leave
+# nothing but what their archive held, none of it read-only. On Windows the attribute stops the
+# removal of the file or folder that has it, which no Linux run shows. So Windows' rule is stood in
+# for here (a removal refused while the thing isn't writable, which is how Python reads the
+# attribute there), and the same trees are removed with no stand-in too: on Windows, where
+# scripts/test-windows-vm.sh --tests runs this file, that is the attribute itself.
+def _read_only_tree(root):
+    """A version's folder as an app can leave it: a read-only file, one in a folder, a read-only
+    folder that is empty, and plain ones. Returns the folder."""
+    tree = root / "apps" / "demo-tool" / "1.0"
+    (tree / "data" / "deep").mkdir(parents=True)
+    (tree / "empty").mkdir()
+    for name in ("tool.exe", "settings.ini", "data/cache.bin", "data/deep/index"):
+        (tree / name).write_text("x")
+    for name in ("settings.ini", "data/cache.bin", "data/deep/index"):
+        os.chmod(tree / name, 0o444)
+    os.chmod(tree / "empty", 0o555)
+    return tree
+
+
+def _as_windows_refuses(monkeypatch):
+    """`os.unlink` and `os.rmdir` refuse what isn't writable, as Windows does a file or folder
+    with the read-only attribute. A link is removed whatever it leads to."""
+    import stat
+
+    def refusing(real):
+        def remove(path, *, dir_fd=None):
+            mode = os.lstat(path, dir_fd=dir_fd).st_mode
+            if not stat.S_ISLNK(mode) and not mode & stat.S_IWUSR:
+                raise PermissionError(errno.EACCES, "Access is denied", str(path))
+            return real(path, dir_fd=dir_fd)
+        return remove
+    monkeypatch.setattr(os, "unlink", refusing(os.unlink))
+    monkeypatch.setattr(os, "rmdir", refusing(os.rmdir))
+    monkeypatch.setattr(install, "OS", "windows")
+
+
+_REMOVERS = {
+    "a tree": lambda tree, root: install._remove_tree(str(tree)),
+    "a path that is a folder": lambda tree, root: install._remove_path(str(tree)),
+    "a portable app's folder, at its uninstall": lambda tree, root: install._remove_portable_windows(
+        {"target": str(tree.parent), "root": str(root / "apps")}, "Demo Tool"),
+}
+
+
+@pytest.mark.parametrize("refused", [True, False], ids=["refused as Windows refuses it", "as this system has it"])
+@pytest.mark.parametrize("removed_as", list(_REMOVERS))
+def test_a_folder_holding_what_its_app_left_read_only_is_removed_whole_and_nothing_outside_it(tmp_path, monkeypatch, removed_as, refused):
+    tree = _read_only_tree(tmp_path)
+    outside = tmp_path / "users" / "file.txt"
+    outside.parent.mkdir()
+    outside.write_text("FILE")
+    os.chmod(outside, 0o444)
+    if os.name != "nt":                         # a link in it is removed as a link: what it leads to stays read-only
+        os.symlink(outside, tree / "data" / "link")
+    monkeypatch.setattr(install, "check_not_running", lambda folder, name: None)
+    if refused:
+        _as_windows_refuses(monkeypatch)
+        with pytest.raises(PermissionError):    # the stand-in does refuse it
+            os.unlink(tree / "settings.ini")
+    try:
+        _REMOVERS[removed_as](tree, tmp_path)
+        gone = tree.parent if removed_as.startswith("a portable") else tree
+        left = sorted(os.path.join(d, n) for d, ds, fs in os.walk(gone) for n in ds + fs)
+        assert not os.path.lexists(gone), left
+        assert outside.read_text() == "FILE" and not os.stat(outside).st_mode & 0o222
+    finally:
+        monkeypatch.undo()
+        os.chmod(outside, 0o644)                # for the test's own folder to be removed, on Windows
+
+
+def test_a_read_only_file_that_still_cant_be_removed_stays_and_the_rest_of_the_tree_goes(tmp_path, monkeypatch):
+    """What the retry can't remove either (a file a program holds) is left, with the folders down
+    to it, and nothing is raised: who asked names it as not removed."""
+    tree = _read_only_tree(tmp_path)
+    _as_windows_refuses(monkeypatch)
+    refusing = os.unlink
+
+    def held(path, *, dir_fd=None):
+        if os.path.basename(str(path)) == "cache.bin":
+            raise PermissionError(errno.EACCES, "The process cannot access the file because it is being used by another process", str(path))
+        return refusing(path, dir_fd=dir_fd)
+    monkeypatch.setattr(os, "unlink", held)
+    try:
+        install._remove_tree(str(tree))
+        assert sorted(os.path.relpath(os.path.join(d, n), tree) for d, ds, fs in os.walk(tree) for n in ds + fs) == ["data", os.path.join("data", "cache.bin")]
+    finally:
+        monkeypatch.undo()
+        os.chmod(tree / "data" / "cache.bin", 0o644)
+
+
 # ---------------------------------------------------------------- the installed version, until the new one is in (CR1.3-13)
 
 # a release's file name for every version, and the versions: what each is kept as

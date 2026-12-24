@@ -1119,7 +1119,7 @@ def _place(kind: str, file: str, app: dict, target: str, version: str, asset_nam
         return {"version": version, "path": dest, "exec": os.path.basename(dest)}
     vdir = _in_folder(target, "app") if fixed else _not_anothers(_in_folder(target, _version_folder(version)), others)
     staging = vdir + ".new"
-    shutil.rmtree(staging, ignore_errors=True)
+    _remove_tree(staging)                       # one that a crash left
     try:
         if kind == "exe":                      # a portable Windows program
             os.makedirs(staging)
@@ -1693,14 +1693,35 @@ def _remove_tree(path: str) -> None:
     uninstall named it as not removed, and an update or Remove left a version no record names
     any more without a word (CR1.3-61). As for the private home (CR1.5-20), its folders are made
     the owner's again, never through a link, and the removal is tried once more. Linux only: on
-    Windows a folder's own mode keeps nothing in it."""
+    Windows a folder's own mode keeps nothing in it.
+
+    What does on Windows is the read-only attribute, which stops the removal of the file or the
+    folder that has it: an app, or its archive, that leaves one kept its folder at uninstall
+    ("Not removed: ..."), and so did a version an update or Remove forgets (CR1.4-74). There the
+    attribute is taken off what couldn't be removed and that one is removed again
+    (:func:`_not_read_only`)."""
     if OS == "windows":
         from .windows import long_path
-        path = long_path(path)
+        shutil.rmtree(long_path(path), onexc=_not_read_only)       # which takes every error, as ignore_errors does
+        return
     shutil.rmtree(path, ignore_errors=True)
     if OS == "linux" and os.path.lexists(path):
         sandbox._give_folders_back(path)
         shutil.rmtree(path, ignore_errors=True)
+
+
+def _not_read_only(func, path, exc) -> None:
+    """`shutil.rmtree`'s `onexc` for Windows (:func:`_remove_tree`): a file or a folder that
+    couldn't be removed has its read-only attribute taken off and is removed again. Whatever
+    still fails stays, and is named as not removed by who asked. Never through a link or a
+    junction: the attribute would be taken off what it leads to, outside the tree."""
+    if func not in (os.unlink, os.rmdir) or not isinstance(exc, PermissionError):
+        return
+    with contextlib.suppress(OSError):
+        if os.path.islink(path) or os.path.isjunction(path):
+            return
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
 
 
 def _check_before_placing(prev: dict, app: dict, portable: "Portable", app_id: str, target: str, kind: str = "") -> None:
@@ -2686,7 +2707,7 @@ def _remove_portable_windows(rec: dict, name: str) -> None:
     root = os.path.realpath(rec.get("root") or apps_dir())
     t = rec.get("target", "")
     if t and os.path.isdir(t) and os.path.realpath(t).startswith(root + os.sep):
-        shutil.rmtree(windows.long_path(t), ignore_errors=True)
+        _remove_tree(t)                         # with what the app left read-only in it (CR1.4-74)
 
 
 def _uninstall_windows(name: str, rec: dict) -> None:
