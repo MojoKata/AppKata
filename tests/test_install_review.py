@@ -304,6 +304,27 @@ def test_a_file_named_alone_passes_as_either_file_of_that_name_its_list_has_and_
     assert install.expected_sha256(a, files) == ({_SHA, _OTHER}, "SHA256SUMS", "")
 
 
+def test_a_release_whose_checksum_list_is_in_the_bsd_form_is_checked_against_it(env, server):
+    # CR1, #855: "SHA256SUMS doesn't list this file" beside a list that has it, and a changed file not stopped
+    root, base = server
+    (root / "App.AppImage").write_bytes(_FILE)
+    (root / "SHA256SUMS").write_text(f"SHA256 (Other.AppImage) = {_OTHER}\nSHA256 (App.AppImage) = {_SHA}\n", newline="\n")
+    a = Asset("App.AppImage", base + "/App.AppImage")
+    files = [a, Asset("SHA256SUMS", base + "/SHA256SUMS")]
+    assert install.expected_sha256(a, files) == ({_SHA}, "SHA256SUMS", "")
+    (root / "App.AppImage").write_bytes(b"tampered")
+    with pytest.raises(install.InstallError, match=re.escape("doesn't match its checksum (SHA256SUMS)")):
+        install.install(env, APP, a, "appimage", files)
+    assert _downloads() == [] and env.one("SELECT * FROM installs") is None
+    # a name's own brackets and its own ") = " are its own too: the BSD form is cut at the last one
+    assert install._sha256_in(f"SHA256 (App (1).AppImage) = {_SHA}\n", "App (1).AppImage") == {_SHA}
+    assert install._sha256_in(f"SHA256 (a) = b) = {_SHA}\n", "a) = b") == {_SHA}
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
+        assert ("A list's line has one of two forms: `<SHA-256> <file>`, as `sha256sum` writes it (GNU's form), or "
+                "`SHA256 (<file>) = <SHA-256>`, as `shasum --tag` and BSD's `sha256` write it (the BSD form).") in " ".join(f.read().split())
+
+
 _LISTS_NOTHING = "{} doesn't list this file"
 # A release of two programs and its checksum files, each holding one digest and no file name
 # (how the release names the program, [(a checksum file, the digest in it)]) -> the file whose digest is this program's, the reason when none is
@@ -355,7 +376,16 @@ _LINES = {
     f"{_SHA}App.AppImage": False, f"{_SHA}": False, f"{_SHA}  ": False, f"{_SHA}  *": False, f"{_SHA[:63]}  App.AppImage": False,
     f"{_SHA}0  App.AppImage": False, f"{_SHA[:63]}g  App.AppImage": False, f"{_SHA}  App.AppImage x": False,
     f"{_SHA}  x App.AppImage": False, f"{_SHA}  **App.AppImage": False, f"App.AppImage  {_SHA}": False,
-    f"SHA256 (App.AppImage) = {_SHA}": False, "": False,
+    "": False,
+    # CR1, #855: the BSD form, `SHA256 (<file>) = <SHA-256>`, as `shasum --tag` and BSD's `sha256` write it. It was read
+    # as no line at all, since every line here that held a digest began with it. Each part of the form is asked.
+    f"SHA256 (App.AppImage) = {_SHA}": True, f"SHA256 (App.AppImage) = {_SHA.upper()}": True, f"  SHA256 (App.AppImage) = {_SHA}  ": True,
+    f"SHA256 (App.AppImage) = {_SHA}\r": True, f"SHA256 (./dist/App.AppImage) = {_SHA}": True,
+    f"SHA256 (Other.AppImage) = {_SHA}": False, f"SHA256 (App.AppImage) = {_SHA[:63]}": False, f"SHA256 (App.AppImage) = {_SHA}0": False,
+    f"SHA256 () = {_SHA}": False, f"SHA256 (App.AppImage = {_SHA}": False, f"SHA256 (App.AppImage) {_SHA}": False,
+    f"SHA256(App.AppImage)= {_SHA}": False,                 # openssl's own form, which is neither
+    f"SHA512 (App.AppImage) = {_SHA}": False, f"SHA1 (App.AppImage) = {_SHA}": False, f"MD5 (App.AppImage) = {_SHA}": False,
+    f"SHA256 (App.AppImage) = {_SHA} x": False, f"SHA256 (*App.AppImage) = {_SHA}": False,
 }
 
 
@@ -383,6 +413,9 @@ _SLOW_LISTS = {
     "a line of nothing but hex digits": ("a" * _N + "\n" + _MINE_LINE, False, _SHA),
     "a digest, a space and a name of 1 MB": (_OTHER + " " + "x" * _N + "\n" + _MINE_LINE, False, _SHA),
     "empty lines": ("\n" * _N + _MINE_LINE, False, _SHA),
+    "the BSD form with a name of 1 MB": ("SHA256 (" + "x" * _N + ") = " + _OTHER + "\n" + _MINE_LINE, False, _SHA),
+    "the BSD form with a name of nothing but its own ends": ("SHA256 (" + ") = " * (_N // 4) + "\n" + _MINE_LINE, False, _SHA),
+    "many lines that start as the BSD form does": ("SHA256 (\n" * (_N // 9) + f"SHA256 (App.AppImage) = {_SHA}\n", False, _SHA),
     "the file's own digest between runs of spaces": (" " * (_N // 2) + _SHA + " \n" * (_N // 4), True, _SHA),
     "the file's own digest, runs of spaces and one more character": (" " * (_N // 2) + _SHA + " " * (_N // 2) + "y", True, ""),
     "the file's own, spaces and no digest": (" " * _N + "y", True, ""),

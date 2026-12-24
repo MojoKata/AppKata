@@ -482,6 +482,7 @@ def expected_sha256(asset: Asset, assets: list[Asset]) -> tuple[frozenset[str], 
 
 
 _SHA256_HEX = re.compile(r"[0-9a-fA-F]{64}")
+_BSD_SHA256 = "SHA256 ("          # how a line of the BSD form starts: `SHA256 (<name>) = <digest>`
 
 
 def _listed_as(name: str) -> str:
@@ -528,7 +529,13 @@ def _sha256_in(text: str, name: str, own: bool = False) -> frozenset[str]:
     that can try a line's spaces more than one way: the pattern that read a line (the digest,
     spaces, the name, then spaces to the end) took a time that grew with the square of a run of
     spaces inside a name, 4 seconds at 40,000 of them and some 40 minutes at the 1 MB that is read,
-    in the install's thread and holding every other one (CR1.3-59)."""
+    in the install's thread and holding every other one (CR1.3-59).
+
+    A line is in one of the two forms the checksum tools write: `<digest>  <name>` (sha256sum; GNU's
+    form) or `SHA256 (<name>) = <digest>` (`shasum --tag`, BSD's `sha256`; the BSD form). Only the
+    first was read, so a release whose list is in the second was told "SHA256SUMS doesn't list this
+    file" and installed Unverified beside a list that has it (CR1, #855). The BSD form is cut at its
+    last `) = `, once, for the same reason: a name can hold one."""
     lines = []
     for line in text.splitlines():
         words = line.split(None, 1)             # the digest, then the name with what follows it
@@ -536,6 +543,10 @@ def _sha256_in(text: str, name: str, own: bool = False) -> frozenset[str]:
             listed = words[1].rstrip()
             if listed := listed[1:] if listed.startswith("*") else listed:      # sha256sum's mark of a file read as binary
                 lines.append((_listed_as(listed), words[0].lower()))
+        elif (tagged := line.strip()).startswith(_BSD_SHA256):
+            listed, cut, digest = tagged[len(_BSD_SHA256):].rpartition(") = ")
+            if cut and listed and _SHA256_HEX.fullmatch(digest):
+                lines.append((_listed_as(listed), digest.lower()))
     mine = _listed_as(name)
 
     def by_its_own_name(listed: str) -> bool:
