@@ -164,10 +164,13 @@ tests/test_trust.py::test_a_commit_signed_by_a_revoked_openpgp_key_is_bad  # gpg
 tests/test_trust.py::test_a_commit_signed_by_a_subkey_is_its_main_keys  # gpg not installed
 tests/test_trust.py::test_a_new_openpgp_signer_is_pending_until_trusted  # gpg not installed
 tests/test_trust.py::test_an_expired_authoritys_key_is_read_again_from_the_keys_its_trust_publishes  # gpg not installed
+tests/test_trust.py::test_a_newer_copy_of_a_key_in_a_commit_nobody_verified_is_not_read  # gpg not installed
 tests/test_trust.py::test_an_expired_authoritys_key_is_asked_of_the_key_server_when_its_trust_publishes_no_newer_copy  # gpg not installed
 tests/test_trust.py::test_an_expired_authoritys_key_with_no_newer_copy_anywhere_stops_the_change  # gpg not installed
 tests/test_trust.py::test_a_key_that_is_not_the_authoritys_is_never_taken_for_it  # gpg not installed
 tests/test_trust.py::test_a_revocation_the_trust_publishes_stops_the_keys_next_change_and_an_older_copy_does_not_undo_it  # gpg not installed
+tests/test_trust.py::test_a_change_to_the_keys_folder_is_signed_by_an_authority_or_stops_the_trust  # gpg not installed
+tests/test_trust.py::test_a_revocation_published_on_a_branch_counts_for_the_merge_that_joins_it  # gpg not installed
 tests/test_trust.py::test_one_key_is_taken_out_of_its_copies_with_all_they_say_of_it_and_nothing_else  # gpg not installed
 tests/test_trust.py::test_a_trust_whose_commit_a_subkey_signed_is_added_under_the_main_key  # gpg not installed
 tests/test_trust.py::test_a_new_signer_who_signs_with_a_subkey_is_pending_under_the_main_key_and_trusted_by_it  # gpg not installed
@@ -182,6 +185,9 @@ tests/test_trust.py::test_a_key_file_is_read_whatever_characters_its_name_holds[
 tests/test_trust.py::test_a_key_file_is_read_whatever_characters_its_name_holds[another script, the folder too]  # gpg not installed
 tests/test_trust.py::test_a_trust_signed_by_a_key_with_a_designated_revoker_is_added_and_followed  # gpg not installed
 tests/test_trust.py::test_an_imported_authority_whose_key_has_a_designated_revoker_takes_in_its_published_revocation  # gpg not installed
+tests/test_trust.py::test_a_block_is_a_revocation_by_itself_only_when_it_holds_no_key  # gpg not installed
+tests/test_trust.py::test_a_revocation_certificate_published_by_itself_revokes_the_authoritys_key_and_no_other  # gpg not installed
+tests/test_trust.py::test_a_designated_revokers_revocation_counts_where_the_revokers_key_is_known_and_is_kept  # gpg not installed
 tests/test_trust.py::test_a_trusts_file_is_found_in_a_folder_whatever_characters_its_name_holds[a quote]  # Windows has no file names with a quote
 tests/test_trust.py::test_a_commit_whose_key_is_found_nowhere_offers_nobody_as_a_signer_and_is_looked_for_again  # gpg not installed
 tests/test_trust.py::test_an_authoritys_key_found_for_a_commit_is_stored_and_the_change_applied  # gpg not installed
@@ -191,23 +197,17 @@ tests/test_trust.py::test_a_subkeys_end_date_taken_in_while_ahead_holds_once_pas
 tests/test_trust.py::test_a_signing_subkey_past_its_own_date_is_an_expired_key_and_not_one_that_could_not_be_found  # gpg not installed
 tests/test_trust.py::test_a_signature_that_has_itself_expired_says_so_and_asks_no_key_server  # gpg not installed
 tests/test_trust.py::test_the_keys_a_trust_publishes_are_read_whole_or_not_at_all  # gpg not installed
-tests/test_trust.py::test_a_keys_folder_over_a_limit_stops_the_trusts_changes_and_hides_no_revocation[one file too many]  # gpg not installed
-tests/test_trust.py::test_a_keys_folder_over_a_limit_stops_the_trusts_changes_and_hides_no_revocation[a file over the size]  # gpg not installed
-tests/test_trust.py::test_a_keys_folder_over_a_limit_stops_the_trusts_changes_and_hides_no_revocation[too much in all]  # gpg not installed
+tests/test_trust.py::test_a_keys_folder_over_a_limit_stops_the_trust_at_its_commit_and_hides_no_revocation  # gpg not installed
 tests/test_trust.py::test_a_key_file_git_cannot_read_ends_the_trusts_sync_and_hides_no_revocation[its size]  # gpg not installed
 tests/test_trust.py::test_a_key_file_git_cannot_read_ends_the_trusts_sync_and_hides_no_revocation[its text]  # gpg not installed
-tests/test_trust.py::test_a_keys_folder_over_a_limit_stops_the_lookup_of_a_signers_key  # gpg not installed
-tests/test_trust.py::test_a_keys_folder_over_a_limit_where_a_signer_is_looked_for_stops_at_that_commit_and_keeps_what_was_verified[one file too many]  # gpg not installed
-tests/test_trust.py::test_a_keys_folder_over_a_limit_where_a_signer_is_looked_for_stops_at_that_commit_and_keeps_what_was_verified[a file over the size]  # gpg not installed
-tests/test_trust.py::test_a_keys_folder_over_a_limit_where_a_signer_is_looked_for_stops_at_that_commit_and_keeps_what_was_verified[too much in all]  # gpg not installed
+tests/test_trust.py::test_a_keys_folder_over_a_limit_is_not_where_a_new_signers_key_is_looked_for_and_the_key_server_is_asked  # gpg not installed
+tests/test_trust.py::test_a_keys_folder_over_a_limit_stops_at_its_commit_and_keeps_what_was_verified_before_it  # gpg not installed
 tests/test_trust.py::test_a_sync_reads_each_published_key_file_once_however_many_authorities_the_trust_has  # gpg not installed
 tests/test_trust.py::test_published_files_that_each_hold_every_authoritys_key_cost_a_sync_one_reading_each  # gpg not installed
 tests/test_trust.py::test_a_signers_key_in_files_of_many_keys_costs_its_lookup_a_few_gpg_runs_a_file  # gpg not installed
 tests/test_trust.py::test_gpgs_export_is_cut_into_its_keys_by_their_own_fingerprints_or_not_at_all  # gpg not installed
 tests/test_trust.py::test_every_program_a_trusts_check_runs_is_given_a_time_to_end_by  # gpg not installed
 tests/test_trust.py::test_a_gpg_that_does_not_answer_ends_that_trusts_sync_and_the_next_trust_is_synced  # gpg not installed
-tests/test_trust.py::test_a_path_that_starts_with_two_slashes_is_this_computers_where_it_is_not_windows  # on Windows the lookup is real: it would ask the network for the test's made-up host
-tests/test_trust.py::test_a_network_path_the_user_gives_is_still_looked_at  # on Windows the lookup is real: it would ask the network for the test's made-up host
 tests/test_appimage_trim.py::*  # the AppImage build's tool, for Linux paths
 tests/test_scripts_executable.py::test_every_script_is_executable_in_git  # not a git work tree (the Windows VM's copy of the sources)
 tests/test_mutate.py::*  # mutation testing's tools, which run on Linux

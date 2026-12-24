@@ -65,16 +65,17 @@ the Trusts (R10). When it is collapsed, it becomes a narrow rail with a shield i
 warning dot if any Trust needs attention.
 
 R7.6.1. A **Trust** is a git repository URL. It may be the repository root, or point to a
-specific `AppKata.md` file. The URL is an `https`, `http`, `ssh` or `git` URL, the short SSH
-form (`git@host:path`), or the path of a folder or file on this computer. Anything else is
-refused before git is run, whether it was typed or came from an imported file (R11.2). A web
-address of a file on a forge is read as a browser shows it: the percent-encoded characters in
-its branch and its path (`%20` for a space, `%C3%A9` for é) stand for the characters themselves.
-When the URL points to a file, that file must exist in the repository, its name matched without
-regard to case: AppKata never takes another `AppKata.md` in its place. A Windows
-network path (`\\host\share`) or device path (`\\?\`, `\\.\`) in an imported file is refused
-before AppKata looks at it: looking for a folder on another computer signs the user in to that
-computer.
+specific `AppKata.md` file. The URL is an `https` or `ssh` URL, or the short SSH form
+(`git@host:path`), and nothing else: a `git://` or `http://` URL, a `file://` URL, the path of a
+folder or file on this computer and a network share are refused, and so is a `nostr://` URL until
+its signatures are checked (R10.7). An address is refused before git is run and before anything on
+this computer or the network is asked about it, whether it was typed, came from an imported file
+(R11.2), or is the address a Trust already has; the Add trust dialog then says which addresses a
+Trust can have. A web address of a file on a forge is read as a browser shows it: the
+percent-encoded characters in its branch and its path (`%20` for a space, `%C3%A9` for é) stand
+for the characters themselves. When the URL points to a file, that file must exist in the
+repository, its name matched without regard to case: AppKata never takes another `AppKata.md` in
+its place.
 
 R7.6.2. **Adding a Trust.** The **+ Add trust** button opens a dialog:
 

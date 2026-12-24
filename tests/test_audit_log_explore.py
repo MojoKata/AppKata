@@ -224,7 +224,7 @@ def test_autostart_and_links(tmp_path, monkeypatch):
     assert desktop.parse_link("https://x") == ""
 
 
-def test_export_import_roundtrip(tmp_path, monkeypatch):
+def test_export_import_roundtrip(tmp_path, monkeypatch, tmp_path_factory, request):
     """Sources, app settings and Trusts with their Authorities; tokens never (R11.2)."""
     import subprocess
     import devtools
@@ -237,7 +237,12 @@ def test_export_import_roundtrip(tmp_path, monkeypatch):
     subprocess.run(["git", "-C", repo, "add", "-A"], check=True)
     devtools.commit(repo, "r", ssh_seed=b"\x33" * 32)
     db = DB(str(tmp_path / "a.db"))
-    sync.add_trust(db, sync.preview_trust(Http(), repo), str(tmp_path / "data"))
+    # a Trust's address is an https or ssh URL (R7.6.1): the repository is served to git from this computer
+    served = devtools.git_server(str(tmp_path), str(tmp_path_factory.mktemp("served")))
+    request.addfinalizer(served.close)
+    for name, value in served.env.items():
+        monkeypatch.setenv(name, value)
+    sync.add_trust(db, sync.preview_trust(Http(), served.url(repo)), str(tmp_path / "data"))
     db.x("INSERT INTO sources(url, input_url, settings, added_at) VALUES('https://github.com/a/y','https://github.com/a/y','{\"track_only\": true}','x')")
     db.x("INSERT INTO app_settings(url, pinned) VALUES('https://github.com/a/y','1.0')")
     db.put("tokens", {"github.com": "secret"})

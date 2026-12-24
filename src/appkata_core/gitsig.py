@@ -1,5 +1,5 @@
-"""Trust repositories: fetching them and checking that AppKata.md changes are signed by an
-Authority (R7.6.2, R10.7, R10.8). Uses the system git; SSH signatures are checked in
+"""Trust repositories: fetching them and checking that the changes of AppKata.md and of the keys folder
+are signed by an Authority (R7.6.2, R10.7, R10.8). Uses the system git; SSH signatures are checked in
 pure Python (sshsig), OpenPGP ones with gpg in a keyring that holds only the Trust's keys."""
 
 from __future__ import annotations
@@ -20,6 +20,15 @@ GIT_TIMEOUT = 120
 GPG_TIMEOUT = 60                # one gpg run, and git's one run of gpg for a commit (verify-commit)
 # What is read of the keys a Trust publishes (R10.7.1): so many files, none over a size, so much in all
 KEY_FILES, KEY_FILE_BYTES, KEY_BYTES = 64, 256 * 1024, 1024 * 1024
+KEYS_FOLDER = ".appkata/keys"   # where a Trust publishes its signers' OpenPGP keys, at the root of its repository (R10.7.1)
+
+
+def signed_paths(path: str) -> list[str]:
+    """What an Authority signs of a Trust (R10.7): its AppKata.md, at `path`, and its keys folder. Every walk
+    of a Trust's changes is of these two together. The folder was nobody's: it was read at the tip of the
+    branch, from commits nobody need have signed, so whoever could push chose which keys a sync saw, and took
+    a published revocation away by deleting its file (#839's review, B2-1b)."""
+    return [path, KEYS_FOLDER]
 
 
 class GitError(Exception):
@@ -70,61 +79,48 @@ def git_version() -> tuple[int, ...]:
 # ---------------------------------------------------------------- locating the file
 @dataclass
 class Location:
-    clone_url: str           # what git clones (a URL or a local path)
+    clone_url: str           # what git clones: an https or ssh URL, or the short SSH form
     path: str                # AppKata.md path inside the repo ("" = look in the root, then docs/)
     ref: str = ""            # branch from a /blob/<ref>/ URL
 
 
-# What a Trust's address may be when it isn't a path on this computer: a URL of a transport AppKata
-# uses, or the scp form ([user@]host:path). Nothing that starts with "-", which git would read as an
-# option, and no "<helper>::<address>", which runs the program git-remote-<helper>. No white space and
+# What a Trust's address may be (R7.6.1): an https or an ssh URL, or the short SSH form ([user@]host:path),
+# and nothing else. Nothing that starts with "-", which git would read as an option, and no
+# "<helper>::<address>", which runs the program git-remote-<helper>. No white space and
 # no control character anywhere in it: `\S` took a NUL, and a program can't be started with one in an
 # argument, which Python says with a ValueError that nothing here expected (#839's review, B1-2).
 _TEXT = r"[^\s\x00-\x1f\x7f]"
 # (the first character after "://" too: its class, which keeps "/" and "-" out, took a control character, B2-3)
-_URL = re.compile(rf"^(?:https?|ssh|git)://(?![/-]){_TEXT}+$", re.I)
+_URL = re.compile(rf"^(?:https|ssh)://(?![/-]){_TEXT}+$", re.I)
 _SCP = re.compile(rf"^(?:[\w.][\w.-]*@)?\w[\w.-]*:(?!//|:){_TEXT}+$")
-NOT_AN_ADDRESS = ("that isn't a repository's address: a Trust is a folder or a file on this computer, "
-                  "or an https, http, ssh or git URL")
-NETWORK_PATH = "that is a network path or a device's, which an imported file's Trust can't be"
-WINDOWS = os.name == "nt"
+# One letter and a colon is a drive of this computer to git on Windows (`C:\folder`, `c:/folder`), not a host:
+# no host of one letter is taken in the short form, on any system. With a user before it (`git@c:path`) it is a host.
+_DRIVE = re.compile(r"^[A-Za-z]:")
+NOT_AN_ADDRESS = ("that isn't an address a Trust can have: it is an https or ssh URL of a git repository, "
+                  "or the short SSH form (git@host:path)")
 
 
-def locate(url: str, by_user: bool = False) -> Location:
-    """A Trust URL is a repository or a file in one (R7.6.1): a path that exists on this computer, or
-    a URL git is given to clone. Anything else is refused with a GitError before git sees it: the
-    text comes from the Add trust box or from an imported file somebody else wrote, and one that
-    starts with "-" was read by `git clone` as an option (`--upload-pack=<command>` runs the command:
-    CR1 #228).
+def locate(url: str) -> Location:
+    """A Trust's address is a repository or a file in one (R7.6.1): an `https` or `ssh` URL, or the short
+    SSH form, and nothing else. Anything else is refused with a GitError before git sees it and before
+    anything on this computer is asked about it, whether it is typed in the Add trust box, comes from an
+    imported file somebody else wrote, or is the address a Trust already has:
 
-    `by_user` says the address is the user's own: typed in the Add trust box, or a Trust added from
-    it. Any other (an imported file's) is refused when it is a Windows path that starts with two
-    separators, before the file system is asked anything about it: a network path (`\\\\host\\share`,
-    `//host/share`, `\\\\host@SSL\\share`, `\\\\?\\UNC\\...`) or a device's (`\\\\?\\`, `\\\\.\\`). Looking whether such a
-    path exists makes Windows connect to its host and sign the user in there, so the file's writer
-    got the user's name and a response to their password to crack or pass on, and the lookup came
-    before every check here (#839's review, P1-4)."""
+    - text that starts with "-" was read by `git clone` as an option (`--upload-pack=<command>` runs the
+      command: CR1 #228);
+    - `git://` and `http://` carry a repository with nothing that says whose it is or that it arrived as sent;
+    - a folder or a file on this computer, `file://`, and a network path were looked up before any check:
+      on Windows, looking whether `\\\\host\\share` exists signs the user in to that host, so an imported file's
+      writer got the user's name and a response to their password (#839's review, P1-4). No path is looked
+      at any more, the user's own neither (the owner's decision 5 on #839);
+    - `nostr://` waits for its own signature check (R10.7)."""
     u = url.strip() if isinstance(url, str) else ""
-    if u.startswith("file://"):
-        u = u[7:]
-    if WINDOWS and not by_user and u[:1] in ("\\", "/") and u[1:2] in ("\\", "/"):
-        raise GitError(NETWORK_PATH)
-    if u and os.path.exists(os.path.expanduser(u)):
-        p = os.path.abspath(os.path.expanduser(u))
-        if os.path.isfile(p):
-            top = git(os.path.dirname(p), "rev-parse", "--show-toplevel", check=False).strip()
-            if top:
-                return Location(top, os.path.relpath(p, top).replace(os.sep, "/"))
-            return Location("", p)            # a plain file, not in git (the user's own file)
-        return Location(p, "")
-    if u.startswith(("/", "~", "./", "../")) or (os.name == "nt" and re.match(r"^[a-z]:[\\/]", u, re.I)):
-        raise GitError("there is no folder or file at that path")
-    if not (_URL.match(u) or _SCP.match(u)):
+    if not (_URL.match(u) or (_SCP.match(u) and not _DRIVE.match(u))):
         raise GitError(NOT_AN_ADDRESS)
-    m = re.match(r"^(https?://[^/]+/.+?)/(?:-/)?(?:blob|raw|src/branch)/([^/]+)/(.+\.md)$", u, re.I)
+    m = re.match(r"^(https://[^/]+/.+?)/(?:-/)?(?:blob|raw|src/branch)/([^/]+)/(.+\.md)$", u, re.I)
     if m:
         return Location(m.group(1) + ".git" if "github.com" in m.group(1) else m.group(1), _named(m.group(3)), _named(m.group(2)))
-    m = re.match(r"^(https?://.+?)/(.+\.md)$", u, re.I)
+    m = re.match(r"^(https://.+?)/(.+\.md)$", u, re.I)
     if m and not u.endswith(".git"):
         return Location(m.group(1), _named(m.group(2)))
     return Location(u, "")
@@ -191,31 +187,73 @@ def show(repo: str, commit: str, path: str) -> str:
     return git(repo, "show", f"{commit}:{path}")
 
 
-def commits_touching(repo: str, tip: str, path: str, since: str = "") -> list[str]:
-    """Every commit of `since..tip` (of the tip's whole history without `since`) that changed `path`,
-    parents before children (R10.7). A commit changed it when its file differs from any parent's: a
-    commit on a merged branch counts like one on the main line, and so does a merge whose file isn't
-    the one of each of its parents, since it chose between them or wrote its own. A walk of the first
+def commits_touching(repo: str, tip: str, paths: str | list[str], since: str = "") -> list[str]:
+    """Every commit of `since..tip` (of the tip's whole history without `since`) that changed one of
+    `paths` (a file, or a folder with all that is below it), parents before children (R10.7). A commit
+    changed one when what it has there differs from any parent's: a
+    commit on a merged branch counts like one on the main line, and so does a merge that chose between
+    its parents or wrote its own. A walk of the first
     parents without the merges listed neither, so a change that came through a merge was never checked
     and the next signed commit on top carried it in (CR1 #227).
+
+    A merge that brings nothing new is no change (R10.7.3, `_brings_nothing`): a forge's merge button
+    joining unrelated work from an older base makes one, and nobody signs it.
 
     Git's own choice of commits for a path (`git log -- path`) is no help here: it leaves out a merge
     whose file is one parent's and follows that parent alone, which hides a merge that takes the file
     back to an old state. So every commit is compared with each of its parents (`diff-tree -m`), by
     their trees alone: nothing is fetched in a clone made without its files."""
-    revs = git(repo, "rev-list", "--topo-order", "--reverse", f"{since}..{tip}" if since else tip, "--")
-    if not revs.strip():
-        return []
-    out = git(repo, "--literal-pathspecs", "diff-tree", "--stdin", "-m", "--root", "-r", "--no-renames", "--", path,
-              input=revs.encode())
+    paths = [paths] if isinstance(paths, str) else list(paths)
+    parents, differ = _differing(repo, [f"{since}..{tip}" if since else tip], paths)
+    known: dict[str, bool] = {}
+    return [c for c in differ if len(parents[c]) < 2 or not _brings_nothing(repo, c, parents[c], paths, known)]
+
+
+def _differing(repo: str, revs: list[str], paths: list[str]) -> tuple[dict[str, list[str]], list[str]]:
+    """({commit: its parents} of the commits `git rev-list` gives for `revs`, those of them that have at one
+    of `paths` what one of their parents hasn't), both parents before children."""
+    parents = {line.split()[0]: line.split()[1:]
+               for line in git(repo, "rev-list", "--topo-order", "--reverse", "--parents", *revs, "--").splitlines() if line}
+    if not parents:
+        return {}, []
+    out = git(repo, "--literal-pathspecs", "diff-tree", "--stdin", "-m", "--root", "-r", "--no-renames", "--", *paths,
+              input="".join(f"{c}\n" for c in parents).encode())
     seen: dict[str, None] = {}        # a merge is printed once for each parent it differs from
     for line in out.splitlines():
         if line and not line.startswith(":"):
             seen.setdefault(line.split()[0])
-    return list(seen)
+    return parents, list(seen)
 
 
-def last_commits_touching(repo: str, tip: str, path: str) -> list[str]:
+def _state(repo: str, commit: str, paths: list[str]) -> list[str]:
+    """What a commit has at each of `paths`, as git names it (a file's or a folder's object); nothing for a
+    path it doesn't have. Two commits with the same answer have the same file and the same folder."""
+    return sorted(entry for entry in git(repo, "ls-tree", "-z", commit, "--", *paths).split("\0") if entry)
+
+
+def _brings_nothing(repo: str, merge: str, parents: list[str], paths: list[str], known: dict[str, bool]) -> bool:
+    """Whether a merge brings nothing new to `paths` (R10.7.3): what it has there is what one of its parents
+    has, and each other parent either has the same or brought no change of its own, which is one whose
+    history holds no commit that changed `paths` beyond the commits that parent has too. Such a merge
+    made no choice and wrote nothing: it has what its parent's line already had, checked commit by commit.
+
+    Every other merge is a change: one whose content is another parent's change undone (the old file
+    taken back over a veto), one that joins two changes, one that writes its own. #227's remedy counted
+    every merge that differs from a parent, so the merge button's commit for work that never touched the
+    file stopped a Trust whenever the work's branch was older than the file's last change (the owner's
+    decision 1 on #839). `known` keeps each merge's answer for one walk."""
+    if merge not in known:
+        mine, has = _state(repo, merge, paths), {p: _state(repo, p, paths) for p in parents}
+
+        def changed(other: str, kept: str) -> bool:
+            beyond, differ = _differing(repo, [other, "^" + kept], paths)
+            return any(len(beyond[c]) < 2 or not _brings_nothing(repo, c, beyond[c], paths, known) for c in differ)
+        known[merge] = any(has[kept] == mine and not any(has[other] != mine and changed(other, kept) for other in parents if other != kept)
+                           for kept in parents)
+    return known[merge]
+
+
+def last_commits_touching(repo: str, tip: str, path: str | list[str]) -> list[str]:
     """The commits that last changed `path` (R10.7.1): those `commits_touching` lists that no other of
     them is built on, in its order. No commit between one of them and the tip changed the file, so
     the file of each is the tip's.
@@ -230,6 +268,16 @@ def last_commits_touching(repo: str, tip: str, path: str) -> list[str]:
     if len(changed) < 2:
         return changed
     parents = {line.split()[0]: line.split()[1:] for line in git(repo, "rev-list", "--parents", tip, "--").splitlines() if line}
+    paths = [path] if isinstance(path, str) else list(path)
+
+    def above(c: str) -> list[str]:
+        """The parents to go on to from a commit that is no change: all of them, which have what it has; from a
+        merge that brings nothing new (`_brings_nothing`), only those that have what it has, since the others'
+        lines hold no change of their own and lead to older ones."""
+        if len(parents.get(c, [])) < 2:
+            return parents.get(c, [])
+        mine = _state(repo, c, paths)
+        return [p for p in parents[c] if _state(repo, p, paths) == mine]
 
     def reached(start: list[str], stop_at_changes: bool) -> set[str]:
         seen, todo, changes = set(), list(start), set(changed)
@@ -238,7 +286,7 @@ def last_commits_touching(repo: str, tip: str, path: str) -> list[str]:
             if c not in seen:
                 seen.add(c)
                 if not (stop_at_changes and c in changes):
-                    todo.extend(parents.get(c, []))
+                    todo.extend(above(c) if stop_at_changes else parents.get(c, []))
         return seen
     first = reached([tip], True) & set(changed)         # the first change met on each way down from the tip
     under = reached([p for c in first for p in parents.get(c, [])], False)        # one of them may be under another
@@ -266,9 +314,10 @@ def joined_at(repo: str, tip: str, commits: list[str]) -> str:
     return want[0] if want else ""
 
 
-def trust_start(repo: str, tip: str, path: str) -> tuple[str, list[str]]:
+def trust_start(repo: str, tip: str, path: str | list[str]) -> tuple[str, list[str]]:
     """(the commit a Trust starts at, the commits that last changed `path`), for adding a Trust and for
-    importing one: every one of those commits must be signed. The Trust starts at the one such
+    importing one: every one of those commits must be signed. `path` is what the Trust's Authorities
+    sign (`signed_paths`): the last change of its file or of its keys folder, whichever came later. The Trust starts at the one such
     commit, and when there are several at the commit that joined them (`joined_at`): its file is
     theirs and the tip's, since no commit above a last change changed the file, and every change
     is under it, so the first sync has none of them, nor what is under them, left to walk.
@@ -278,7 +327,13 @@ def trust_start(repo: str, tip: str, path: str) -> tuple[str, list[str]]:
     about anything: once its author amended it and pushed again, it was no ancestor of the branch,
     and every sync said the history was rewritten, for good (#839's review, B2-2)."""
     last = last_commits_touching(repo, tip, path)
-    return joined_at(repo, tip, last), last
+    start = joined_at(repo, tip, last)
+    # what the Trust is added with is read at `start`, and each of `last` is checked as the commit that made it:
+    # so each has what the tip has, or there is no start (whatever a history of merges makes of the above)
+    paths = [path] if isinstance(path, str) else list(path)
+    if start and {tuple(_state(repo, c, paths)) for c in [start, tip, *last]} != {tuple(_state(repo, tip, paths))}:
+        raise GitError("the commits that last changed the Trust's file don't agree on it")
+    return start, last
 
 
 def is_ancestor(repo: str, a: str, b: str) -> bool:
@@ -376,6 +431,9 @@ def _gpg(gpg: str, home: str, *args: str, input: bytes = b"") -> subprocess.Comp
                 env={**os.environ, "GNUPGHOME": home})
 
 
+# In a stored key: what follows is not the Authority's key but the key of a designated revoker that revoked it
+# (R10.7.4). gpg reads neither this line nor anything else outside the armor, so a stored key is still a key file.
+REVOKER = "\nIts designated revoker's key, whose revocation of it was verified:\n"
 EXPIRED = "the signing key has expired"     # a bad signature's reason that a newer copy of the key can clear (R10.7.4)
 
 
@@ -387,8 +445,12 @@ def _check_gpg(repo: str, commit: str, keys: list[str], base: dict) -> Check:
     try:
         os.chmod(home, 0o700)
         env = {"GNUPGHOME": home}
+        revoked = []                    # the keys a designated revoker revoked, each with that revoker's key (REVOKER)
         for k in keys:
-            _gpg(gpg, home, "--import", input=k.encode())
+            own, *revokers = k.split(REVOKER)
+            _gpg(gpg, home, "--import", input=own.encode())
+            if revokers:
+                revoked.append((own, revokers))
         out = _run(["git", "-C", repo, "-c", f"gpg.program={gpg}", "verify-commit", "--raw", commit], "git verify-commit", GPG_TIMEOUT,
                    env={**os.environ, **env}).stderr.decode("utf-8", "replace")   # gpg status lines
         status = git(repo, "-c", f"gpg.program={gpg}", "log", "-1", "--format=%G?%x00%GF%x00%GP%x00%GS", commit, env=env).strip().split("\x00")
@@ -402,6 +464,12 @@ def _check_gpg(repo: str, commit: str, keys: list[str], base: dict) -> Check:
         name, email = _uid(signer_uid)
         signer = Signer("gpg", fpr, "", name or base["author"], email or base["author_email"]) if fpr else None
         if code in ("G", "U"):
+            # A key that its designated revoker revoked is one gpg knows as revoked only beside the revoker's key.
+            # So the commit is checked once more for each such key, in a home that holds that key and its
+            # revoker's and nothing else (R10.7.4): there the revoker's key meets no other key AppKata keeps.
+            for own, revokers in revoked:
+                if _status_in(repo, commit, gpg, [own, *revokers]) == "R":
+                    return Check(status="bad", signer=signer, reason="the signing key was revoked", **base)
             return Check(status="good", signer=signer, **base)
         if code == "E":
             return Check(status="nokey", signer=signer, reason="the signing key isn't known", **base)
@@ -415,6 +483,19 @@ def _check_gpg(repo: str, commit: str, keys: list[str], base: dict) -> Check:
         if code == "R":
             return Check(status="bad", signer=signer, reason="the signing key was revoked", **base)
         return Check(status="bad", signer=signer, reason="the signature doesn't match", **base)
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def _status_in(repo: str, commit: str, gpg: str, keys: list[str]) -> str:
+    """git's one letter for a commit's signature (%G?), checked in a gpg home made for it that holds `keys`."""
+    home = tempfile.mkdtemp(prefix="appkata-gpg-")
+    try:
+        os.chmod(home, 0o700)
+        for k in keys:
+            _gpg(gpg, home, "--import", input=k.encode())
+        return git(repo, "-c", f"gpg.program={gpg}", "log", "-1", "--format=%G?", commit, env={"GNUPGHOME": home},
+                   timeout=GPG_TIMEOUT).strip()
     finally:
         shutil.rmtree(home, ignore_errors=True)
 
@@ -444,6 +525,12 @@ def _main_keys(listing: bytes) -> list[str]:
     return mains
 
 
+# The most keys `_one_key` names in one `gpg --delete-keys` run. A command line holds only so much: Windows'
+# is 32,767 characters, and a fingerprint with its space is 41, so 500 of them are 20,500 and leave room for
+# the program's path and its options. The tests set it lower to reach a second run (#839's review, B4-1).
+_DELETE_RUN = 500
+
+
 def _one_key(gpg: str, want: str, copy: str, packets: bytes = b"") -> str:
     """The key with the main fingerprint `want` out of one armored block, alone; "" when it isn't in it.
     `packets` are more of the same home's reading: keys as gpg exports them without armor."""
@@ -456,11 +543,11 @@ def _one_key(gpg: str, want: str, copy: str, packets: bytes = b"") -> str:
         mains = _main_keys(_gpg(gpg, home, "--with-colons", "--list-keys").stdout)
         if want not in mains:
             return ""
-        # The others go in as few runs as a command line holds (Windows' is 32,767 characters), not in a run
-        # each: a file may hold thousands of small keys within the folder's limits (#839's review, P3-1).
+        # The others go in as few runs as a command line holds (_DELETE_RUN), not in a run each: a file may
+        # hold thousands of small keys within the folder's limits (#839's review, P3-1).
         others = [other for other in mains if other != want]
-        for at in range(0, len(others), 500):
-            if _gpg(gpg, home, "--yes", "--delete-keys", *others[at:at + 500]).returncode != 0:
+        for at in range(0, len(others), _DELETE_RUN):
+            if _gpg(gpg, home, "--yes", "--delete-keys", *others[at:at + _DELETE_RUN]).returncode != 0:
                 return ""
         # export-clean, not export-minimal: minimal leaves an expired subkey out whole, and with it the
         # end date its owner gave it (see gpg_key_of)
@@ -470,44 +557,209 @@ def _one_key(gpg: str, want: str, copy: str, packets: bytes = b"") -> str:
         shutil.rmtree(home, ignore_errors=True)
 
 
-def _key_blocks(packets: bytes) -> dict[str, bytes]:
-    """{main key's fingerprint: that key's packets} of keys as gpg exports them without armor, one
-    after another; {} when they aren't laid out as gpg writes keys. A key starts at a public-key
-    packet (tag 6) and runs to the next one; every packet says its own length (RFC 4880, 4.2).
-    A key of a version whose fingerprint isn't made here (4 and 5 are) is left out."""
-    blocks: dict[str, bytes] = {}
-    at, start, fpr, end, key = 0, 0, "", len(packets), False
+def _packets(data: bytes) -> list[tuple[int, int, int, int]] | None:
+    """(tag, where it starts, the length of its header, the length of its body) of each OpenPGP packet in
+    `data`, one after another; None when they aren't laid out as gpg writes them. Every packet says its
+    own length (RFC 4880, 4.2)."""
+    out, at, end = [], 0, len(data)
     while at < end:
-        first = packets[at]
+        first = data[at]
         if not first & 0x80 or at + 1 >= end:
-            return {}
+            return None
         if first & 0x40:                                  # the new format: the length in 1, 2 or 5 bytes
-            tag, one = first & 0x3F, packets[at + 1]
+            tag, one = first & 0x3F, data[at + 1]
             if one < 192:
                 head, size = 2, one
             elif one < 224 and at + 2 < end:
-                head, size = 3, ((one - 192) << 8) + packets[at + 2] + 192
+                head, size = 3, ((one - 192) << 8) + data[at + 2] + 192
             elif one == 255 and at + 6 <= end:
-                head, size = 6, int.from_bytes(packets[at + 2:at + 6], "big")
+                head, size = 6, int.from_bytes(data[at + 2:at + 6], "big")
             else:                                         # a length given in parts: no key packet has one
-                return {}
+                return None
         else:                                             # the old format: the length in 1, 2 or 4 bytes
             tag, width = (first >> 2) & 0xF, 1 << (first & 3)
             if width == 8 or at + 1 + width > end:        # no length at all
-                return {}
-            head, size = 1 + width, int.from_bytes(packets[at + 1:at + 1 + width], "big")
-        if at + head + size > end or not (key or tag == 6):          # cut short, or something before the first key
-            return {}
+                return None
+            head, size = 1 + width, int.from_bytes(data[at + 1:at + 1 + width], "big")
+        if at + head + size > end:                        # cut short
+            return None
+        out.append((tag, at, head, size))
+        at += head + size
+    return out
+
+
+def _fingerprint(body: bytes) -> str:
+    """The fingerprint of the key in a key packet's body, upper case; "" for a version whose fingerprint isn't
+    made here (4 and 5 are)."""
+    size = len(body)
+    return (hashlib.sha1(b"\x99" + size.to_bytes(2, "big") + body).hexdigest() if body[:1] == b"\x04" and size < 65536 else
+            hashlib.sha256(b"\x9a" + size.to_bytes(4, "big") + body).hexdigest() if body[:1] == b"\x05" else "").upper()
+
+
+def _key_blocks(packets: bytes) -> dict[str, bytes]:
+    """{main key's fingerprint: that key's packets} of keys as gpg exports them without armor, one
+    after another; {} when they aren't laid out as gpg writes keys. A key starts at a public-key
+    packet (tag 6) and runs to the next one.
+    A key of a version whose fingerprint isn't made here (4 and 5 are) is left out."""
+    blocks: dict[str, bytes] = {}
+    start, fpr = 0, ""
+    listed = _packets(packets)
+    if listed is None or (listed and listed[0][0] != 6):          # not gpg's layout, or something before the first key
+        return {}
+    for tag, at, head, size in listed:
         if tag == 6:
             if fpr:
                 blocks[fpr] = packets[start:at]
-            body, start, key = packets[at + head:at + head + size], at, True
-            fpr = (hashlib.sha1(b"\x99" + size.to_bytes(2, "big") + body).hexdigest() if body[:1] == b"\x04" and size < 65536 else
-                   hashlib.sha256(b"\x9a" + size.to_bytes(4, "big") + body).hexdigest() if body[:1] == b"\x05" else "").upper()
-        at += head + size
+            start, fpr = at, _fingerprint(packets[at + head:at + head + size])
     if fpr:
         blocks[fpr] = packets[start:]
     return blocks
+
+
+_ARMORED = re.compile(r"^-----BEGIN PGP PUBLIC KEY BLOCK-----\r?\n(.*?)^-----END PGP PUBLIC KEY BLOCK-----[ \t]*\r?\n?", re.S | re.M)
+KEY_REVOCATION = 0x20           # the class of the signature a key is revoked with (RFC 4880, 5.2.1)
+
+
+def _unarmored(block: str) -> bytes:
+    """The packets inside one armored block: its lines after the headers' empty line, up to the checksum's."""
+    import base64
+    import binascii
+    _, _, body = block.replace("\r\n", "\n").partition("\n\n")
+    lines = [line.strip() for line in body.splitlines()]
+    try:
+        return base64.b64decode("".join(line for line in lines if line and not line.startswith(("=", "-"))), validate=True)
+    except (binascii.Error, ValueError):
+        return b""
+
+
+def _is_revocation(data: bytes, packet: tuple[int, int, int, int]) -> bool:
+    tag, at, head, size = packet
+    body = data[at + head:at + head + size]
+    return tag == 2 and len(body) > 2 and ((body[0] in (4, 5, 6) and body[1] == KEY_REVOCATION) or
+                                           (body[0] == 3 and body[2] == KEY_REVOCATION))
+
+
+def revocation_blocks(copies: list[str]) -> list[str]:
+    """The armored blocks in `copies` that hold a key's revocation and no key: key revocation signatures alone,
+    which is the certificate gpg makes with a key (`gpg --gen-revoke`, and the file in `openpgp-revocs.d`
+    without its colon). Such a block doesn't say whose key it revokes. Any other block holds a key (what
+    `gpg --desig-revoke` writes is one: the revoked key, cut down), or isn't one gpg wrote.
+
+    A published revocation was read only as part of the revoked key's export: its owner's certificate, the
+    thing gpg hands them for the day the key is lost, is a block gpg can't import by itself, so it was
+    never applied and the revoked key went on verifying (#839's review, B3-1; the owner's decision 8.1)."""
+    out = []
+    for copy in copies:
+        for m in _ARMORED.finditer(copy or ""):
+            data = _unarmored(m.group(0))
+            listed = _packets(data) if data else None
+            if listed and all(_is_revocation(data, packet) for packet in listed):
+                out.append(m.group(0))
+    return out
+
+
+def _has_revocation(key: str) -> bool:
+    """Whether an armored key carries a key revocation signature, its owner's or anybody's (not checked here)."""
+    for m in _ARMORED.finditer(key or ""):
+        data = _unarmored(m.group(0))
+        if any(_is_revocation(data, packet) for packet in _packets(data) or []):
+            return True
+    return False
+
+
+def _key_state(gpg: str, want: str, keys: list[str]) -> tuple[str, list[str], list[str]]:
+    """(gpg's validity letter for the main key `want`, the fingerprints of its designated revokers, the main keys
+    there are) in a home made for it that holds `keys`; the letter is "r" for a revoked key, "" when the key isn't there."""
+    home = tempfile.mkdtemp(prefix="appkata-gpg-")
+    try:
+        os.chmod(home, 0o700)
+        for k in keys:
+            _gpg(gpg, home, "--import-options", "import-minimal", "--import", input=k.encode())
+        listing = _gpg(gpg, home, "--with-colons", "--list-keys").stdout.decode("utf-8", "replace")
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+    state, revokers, mains = "", [], []
+    validity, named, of_main = "", [], False
+    for line in listing.splitlines():
+        record = line.split(":")
+        if record[0] in ("pub", "sub", "sec", "ssb"):
+            of_main = record[0] == "pub"
+            if of_main:
+                validity, named = (record[1] if len(record) > 1 else "") or "-", []
+        elif record[0] == "rvk" and of_main and len(record) > 9:
+            named.append(record[9].upper())
+        elif record[0] == "fpr" and of_main and len(record) > 9:
+            mains.append(record[9].upper())
+            if record[9].upper() == want:
+                state, revokers = validity, named
+            of_main = False
+    return state, revokers, mains
+
+
+def _with_revocations(gpg: str, want: str, own: str, blocks: list[str]) -> str:
+    """The key `own` (main key `want`) with what the revocation `blocks` add to it, in a home that holds only
+    that key: gpg takes a revocation certificate in only beside the key it is for, and checks its owner's
+    with that key. `own` as it was when nothing is added or anything else got in."""
+    home = tempfile.mkdtemp(prefix="appkata-gpg-")
+    try:
+        os.chmod(home, 0o700)
+        _gpg(gpg, home, "--import-options", "import-minimal", "--import", input=own.encode())
+        if _main_keys(_gpg(gpg, home, "--with-colons", "--list-keys").stdout) != [want]:
+            return own
+        for block in blocks:
+            _gpg(gpg, home, "--import-options", "import-minimal", "--import", input=block.encode())
+        if _main_keys(_gpg(gpg, home, "--with-colons", "--list-keys").stdout) != [want]:
+            return own
+        out = _gpg(gpg, home, "--armor", "--export-options", "export-clean", "--export")
+        return out.stdout.decode("utf-8", "replace") if out.returncode == 0 and out.stdout else own
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def revocations_taken(keys: dict[str, str], published: list[str]) -> dict[str, str]:
+    """What the published files add to the stored OpenPGP keys `keys` ({main key's fingerprint, upper case: the
+    stored key}) beyond a copy of the key itself, which `gpg_keys_of` reads: the stored keys that change.
+
+    1. A revocation published by itself (`revocation_blocks`) is added to the key it is for (R10.7.4).
+    2. A key that carries a revocation gpg doesn't count is looked at once more: when the key names a designated
+       revoker, and that revoker's key is another of `keys` or in the published files, the two are put in a
+       home of their own, and if gpg there knows the key as revoked the revoker's key is kept behind the stored
+       key (REVOKER), so every later check of that key's signatures has it (`_check_gpg`). A designated
+       revoker's revocation counted only where the revoker's key happened to be in the keyring that checked a
+       commit: for a revoker who is an Authority of the same Trust (#839's review, round 3; decision 8.2).
+    Nothing here is ever taken away again: a key stays revoked whatever the folder holds later."""
+    gpg, out = gpg_program(), {}
+    if not gpg:
+        return out
+    blocks = revocation_blocks(published)
+    for fpr, stored in keys.items():
+        own, *revokers = stored.split(REVOKER)
+        if blocks and own:
+            own = _with_revocations(gpg, fpr, own, blocks)
+        if not revokers and _has_revocation(own):
+            state, named, _ = _key_state(gpg, fpr, [own])
+            if state != "r" and named:
+                found = {n: keys[n].split(REVOKER)[0] for n in named if n != fpr and keys.get(n)}
+                missing = {n for n in named if n != fpr and n not in found}
+                for n, parts in (gpg_keys_of(missing, published) if missing else {}).items():
+                    found[n] = gpg_key_of(n, [], parts)
+                for n in named:
+                    # the revoker's key alone, then the key: nothing else is in that home
+                    if found.get(n) and _key_state(gpg, fpr, [found[n], own])[0] == "r":
+                        revokers = [found[n]]
+                        break
+        new = REVOKER.join([own, *revokers])
+        if new != stored:
+            out[fpr] = new
+    return out
+
+
+def taken_in(stored: str, fingerprint: str, copies: list[str], parts: list[str | bytes] = ()) -> str:
+    """A stored key with what `copies` and `parts` say of the same key added (`gpg_key_of`); what is kept behind
+    it (REVOKER) stays behind it. "" when there is no such key at all."""
+    own, *revokers = (stored or "").split(REVOKER)
+    merged = gpg_key_of(fingerprint, [own, *copies], parts)
+    return REVOKER.join([merged, *revokers]) if merged else ""
 
 
 def gpg_keys_of(fingerprints: set[str], copies: list[str]) -> dict[str, list[str | bytes]]:
@@ -585,19 +837,20 @@ def repo_gpg_keys(repo: str, commit: str) -> list[str]:
     read by name too, though a file of that name is a binary key, which was then dropped by the
     check for armor: the name is no longer one a key is published under (CR1 #262).
 
-    The folder is whoever's pushed it, in commits nobody need have signed, and it is read at every
-    Sync (R10.7.4). So only so much of it is read: KEY_FILES such files, none of more than
-    KEY_FILE_BYTES, and KEY_BYTES of them in all. Every file was read whole, whatever its size and
-    however many there were, and each was then gpg's to parse (#839's review, P1-5, B1-1). A file's
+    The folder is read as the last verified commit has it, and as the commit a Trust is added at has it
+    (R10.7.1): a commit an enabled Authority signed, since a change to the folder is a change like one to
+    AppKata.md (`signed_paths`). It still has limits, since gpg parses every file of it: KEY_FILES such
+    files, none of more than KEY_FILE_BYTES, and KEY_BYTES of them in all. Every file was read whole,
+    whatever its size and however many there were (#839's review, P1-5, B1-1). A file's
     size is asked before it is read; in a clone made without its files git still fetches the file to
     say it, once, into the clone.
 
-    A folder over one of those limits is read not at all: a KeysOverLimit, which is the Trust's
-    problem until the folder is within them. The limits used to take the first files in the order of
+    A folder over one of those limits is read not at all: a KeysOverLimit, and the commit that has it is one
+    the Trust stops at (`advance`). The limits used to take the first files in the order of
     their paths and leave the rest unread with a line in the log, so files named to sort first hid
     the one that held an Authority's revocation, and the revoked key's changes were applied (#839's
     review, B2-1a). No part of the folder can stand for all of it: which part is read would be its
-    pusher's choice."""
+    writer's choice."""
     def over(what: str) -> KeysOverLimit:
         return KeysOverLimit(f"The keys folder (.appkata/keys/) is over its limits at {commit[:7]}: {what}")
     # The files as git has them, each "<mode> <type> <object>\t<path>" and ended by a NUL (`-z`): in its lines
@@ -605,7 +858,7 @@ def repo_gpg_keys(repo: str, commit: str) -> list[str]:
     # with escapes, which ends in no `.asc`, so a key file of such a name was never read (#839's review,
     # P2-3). A file is then asked for by its object, so no name is ever part of what git is told.
     files = []
-    for entry in git(repo, "ls-tree", "-r", "-z", commit, "--", ".appkata/keys/").split("\0"):
+    for entry in git(repo, "ls-tree", "-r", "-z", commit, "--", KEYS_FOLDER + "/").split("\0"):
         about, _, path = entry.partition("\t")
         if about.split()[1:2] == ["blob"] and path.endswith((".asc", ".pub")):
             files.append(about.split()[2])
@@ -627,6 +880,13 @@ def repo_gpg_keys(repo: str, commit: str) -> list[str]:
     return [k for k in out if "BEGIN PGP PUBLIC KEY" in k]
 
 
+def keys_tree(repo: str, commit: str) -> str:
+    """What says which keys folder a commit has: the folder's own name in git (its tree), "" when the commit
+    has none. Two commits with the same one have the same folder, file for file."""
+    entry = git(repo, "ls-tree", "-z", commit, "--", KEYS_FOLDER).split("\0")[0].partition("\t")[0].split()
+    return entry[2] if len(entry) == 3 else ""
+
+
 # ---------------------------------------------------------------- following a Trust's history
 @dataclass
 class Authority:
@@ -643,11 +903,13 @@ class Advance:
     verified: str                     # the last verified commit to apply
     checks: list[Check] = field(default_factory=list)
     stopped: Check | None = None      # first commit that couldn't be accepted
-    problem: str = ""                 # "" | "unsigned" | "unknown-signer" | "no-key" | "disabled" | "bad" | "rewritten"
+    problem: str = ""                 # "" | "unsigned" | "unknown-signer" | "no-key" | "disabled" | "bad" | "keys" | "rewritten"
+    detail: str = ""                  # for "keys": the limit the stopped commit's keys folder is over
 
 
-def advance(repo: str, tip: str, path: str, since: str, authorities: list[Authority]) -> Advance:
-    """Walk the commits that changed `path` after `since` (`commits_touching`: merged branches and
+def advance(repo: str, tip: str, path: str, since: str, authorities: list[Authority], took=None) -> Advance:
+    """Walk the commits that changed the Trust's file at `path` or its keys folder after `since`
+    (`commits_touching` of `signed_paths`: merged branches and
     merges too), accepting them while each is signed by an enabled Authority. The first that isn't
     stops the walk; nothing after it is applied. An OpenPGP signature is checked with the keys the
     `authorities` carry, a pending one's too: "unknown-signer" is a signature that verified, by a
@@ -655,18 +917,32 @@ def advance(repo: str, tip: str, path: str, since: str, authorities: list[Author
 
     The verified commit moves only to a descendant of the one before it. Two accepted commits on
     branches that no accepted merge has joined yet are both signed, but the second isn't built on the
-    first: taking it would drop the first one's change, one that may already be applied."""
+    first: taking it would drop the first one's change, one that may already be applied.
+
+    `took(commit)` is called for each commit as it is accepted: it reads the keys folder as that
+    commit has it into the keys the `authorities` carry (R10.7.4), which are what the commits after it are
+    checked with. An accepted commit on a branch not yet joined is read too: the verified commit doesn't move
+    to it, but what it publishes, a revocation above all, counts for the merge that joins it. So a key is read from the folder only as a verified commit has it, in the order of the
+    history: the folder at the tip, which anyone who can push writes, is never what a commit is checked
+    with (#839's review, B2-1b). When the folder is over a limit there (a KeysOverLimit) the walk stops at
+    that commit, problem "keys": nothing of such a folder is read, so the commit can't be the one the next
+    is checked from (R10.7.1)."""
     if since and not is_ancestor(repo, since, tip):
         return Advance(verified=since, problem="rewritten")
     enabled = {a.fingerprint.upper(): a for a in authorities if a.enabled and not a.pending}
     known = {a.fingerprint.upper(): a for a in authorities if not a.pending}
-    gpg_keys = [a.key for a in authorities if a.kind == "gpg" and a.key]
     res = Advance(verified=since)
-    for c in commits_touching(repo, tip, path, since):
-        chk = check_commit(repo, c, gpg_keys)
+    for c in commits_touching(repo, tip, signed_paths(path), since):
+        chk = check_commit(repo, c, [a.key for a in authorities if a.kind == "gpg" and a.key])
         res.checks.append(chk)
         fpr = chk.signer.fingerprint.upper() if chk.signer else ""
         if chk.status == "good" and fpr in enabled:
+            if took:
+                try:
+                    took(c)
+                except KeysOverLimit as e:
+                    res.stopped, res.problem, res.detail = chk, "keys", str(e)
+                    break
             if not res.verified or is_ancestor(repo, res.verified, c):
                 res.verified = c
             continue
