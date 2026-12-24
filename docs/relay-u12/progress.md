@@ -435,3 +435,154 @@ Nothing: both changed files are U12's (only `docs/relay-u12/` is named, as expec
     remove the download ..." once more. Harmless, and it is the line that says why it is still there.
 6. #753's test stops its child at 120 s and fails a shape that took over 5 s; a read is a few
     milliseconds, so I don't expect a loaded CI machine to reach either.
+
+## Batch 4
+
+Fable 5.2, high effort. Nothing was taken over: the worktree was clean at the start.
+
+**Files touched:** `src/appkata_core/install.py`, `src/appkata/backend.py`, `src/appkata/qml/ConfirmDialog.qml`,
+`src/appkata/qml/Main.qml`, `docs/requirements/R1-platform-and-architecture.md`, `tests/test_install_review.py`,
+`tests/test_backend.py`, `tests/skips/windows.txt`.
+
+**Counts:** fixed 5, no defect 0, remedy changed 0, set aside 0, still left 0, new 6.
+
+| Finding | Outcome | Commit | Tests | Shown failing |
+|---|---|---|---|---|
+| #751 | fixed | `b4a4064` | `tests/test_install_review.py`: `test_an_address_whose_host_name_cant_be_encoded_fails_as_an_address_that_isnt_valid` (9), `test_a_redirect_to_a_host_name_that_cant_be_encoded_fails_the_same_way`, `test_no_address_brings_anything_but_an_install_error_out_of_a_request` (35) | `git archive 0422c9b` with the test file over it: 25 failed (the 9, the redirect, and 15 of the 35, each on Python's own `UnicodeEncodeError`), 20 passed (addresses that were refused or reached no one already) |
+| #752 | fixed | `1187a6d` | `tests/test_install_review.py`: `test_nothing_is_fetched_from_an_address_that_isnt_https` (23 more addresses), `test_the_one_host_plain_http_is_used_to_is_this_computer_by_its_own_words` (23 more), `test_plain_http_is_asked_for_only_where_the_whole_host_part_is_this_computer_and_a_port`, `test_a_proxy_is_asked_for_no_plain_http_address_with_this_computers_name_in_its_user_part` (24) | `git archive b4a4064` with the test file over it: 29 failed (8 of the new addresses fetched or sent, 10 of the new hosts read as this computer, the whole-host test, and 10 proxy cases: the proxy was asked and its file was the download), 109 passed |
+| #761 | fixed | `6cb8fa7`, and `37cda22` (its line in `tests/skips/windows.txt`, left out of the first) | `tests/test_install_review.py`: `test_a_version_whose_folders_no_one_may_open_or_change_is_removed_whole_and_nothing_outside_it` (3) | `git archive 1187a6d` with the test file over it: all 3 failed (the uninstall returned the app's folder as not removed; after the update and after Remove the version's folder was still there) |
+| #848 | fixed | `ca6c75c` | `tests/test_backend.py`: `test_quitting_lets_work_that_is_no_install_end_with_the_window_closed_and_starts_none` (5), `test_every_quit_waits_for_work_that_is_no_install` (5), `test_a_restart_waits_for_work_that_is_no_install_and_says_which` (5), `test_work_that_is_no_install_and_has_ended_holds_no_quit_and_asks_nothing` (5), `test_the_requirement_and_the_window_say_what_else_quitting_finishes` | `git archive 1187a6d` with the test file over it: all 21 failed, 10 of them on the two properties the backend didn't have. With `be.quitAsks` and `be.finishing` read through `getattr` with a default, in the scratch copy alone: 16 failed, each on its own assertion (Quit didn't ask; `finish_installs` came back with the work still running; the restart didn't wait), 5 passed (work that has ended holds nothing, which was right) |
+| #856 | fixed | `1e2944a` | `tests/test_install_review.py`: `test_a_download_that_cant_be_written_fails_at_once_as_this_computers_fault_and_not_the_connections` (7), `test_a_connection_that_breaks_is_still_tried_again_and_said_as_one` | `git archive ca6c75c` with the test file over it: the 7 failed ("download failed: [Errno 28] No space left on device; press Update again to resume"); the connection's test passed (it holds what was right) |
+
+The checks before each commit: `tests/test_install_review.py` whole with `APPKATA_SKIPS=tier1` (819 passed at
+#751, 896 at #752, 899 at #761, 907 at #856; about 6 minutes each, in the background), `tests/test_backend.py`
+whole (216 passed at #848), the four document tests (26 passed; with `tests/test_docs_facts.py` 37, at #761
+and #848), and the guard (nothing but `docs/relay-u12/`). Three runs more than the brief's list, for #848's
+QML and its workers: `tests/test_dialog_contract.py -k takes_the_place` (16 passed), `tests/test_qml_slots.py`
+(6 passed), and `-k "setup or repair or uninstall or msvcrt"` over the seven `tests/test_sandbox_*.py` files
+that drive those slots (29 passed, 11 s). And one scratch run, not committed: the real `ConfirmDialog.qml`
+asked "quit" with held work shows "Finished first: Demo (Uninstalling…), Sandbox support (Setting up…)", and
+with an install beside it "Installing: … (Installing…)" on the line above.
+
+**What each fix is**
+
+1. #751: a `UnicodeError` is taken with http.client's `InvalidURL` as an address that can't be sent
+    (`_UNSENDABLE`): `download()` fails at once with the message it has for an address that isn't valid, the
+    `.exe` probe gives no bytes, the checksum file "couldn't be read". The remedy's first way (into `_BROKEN`)
+    would have retried it three times and said "press Update again to resume"; its second (refuse in
+    `_request`) can't see a redirect's or a proxy's name. The tests' `no_network` fixture now encodes a name
+    before it refuses it, as the real lookup does: it hid the fault.
+2. #752: `_loopback` matches the whole host part (`_ITSELF`): `localhost`, an IPv4 address, or an IPv6 one in
+    brackets, then `:digits` or nothing. The remedy's second way ("the whole authority"), so nothing changes
+    for `https:` addresses with a user part.
+3. #761: `_remove_tree` gives the tree's folders back (`sandbox._give_folders_back`, #395's) and removes
+    again, on Linux; the uninstall's loop over the record's folders calls it. Being in the one function, it
+    also covers the version an update forgets, a kept version's Remove, the folder a swap set aside and a
+    staging folder.
+4. #848: `Backend._start_held(what, shown, work)` starts such work on its thread and keeps it in `_work`
+    until it ends, under `_closing_lock`; `_installing_now` counts it, so `_close_then` and `finish_installs`
+    wait for it. `quitAsks` (bool) and `finishing` (the list's texts) are new properties; `Main.qml`'s
+    `requestQuit` reads `quitAsks`. Held: a threaded uninstall, `installMsvcrt`, `setupSandboxSupport`,
+    `answerSandboxSetup`'s "Set up now", and (same class, same file, said in the commit)
+    `repairSandboxSupport`.
+5. #856: `_keeping(path)` around each of `download()`'s own writes in the retry `try` turns its `OSError`
+    into `_NotKept`, which the retry doesn't catch. The partial file is closed by hand inside the mark.
+
+**new**
+
+1. `src/appkata_core/install.py`, `_request` (and urllib under it): a host name written in another script
+    (`https://exämple.org/x`, not as `xn--…`) is never encoded as IDNA: its Host header is sent as Latin-1
+    where that fits, and it fails where it doesn't. Since #751 that is said ("isn't a valid one ('exa☃mple.org'
+    can't be encoded: …)"), but such an address is a valid one that AppKata doesn't download from. A
+    feature (encode the host in `_request`) more than a fault; forges give `xn--` names.
+2. `src/appkata_core/install.py:472`, `one_line`: a lone surrogate (`"\udcff"` in a release's JSON) passes
+    through it into the install's error, the toast and the log line, where writing it as UTF-8 fails.
+    Seen in #751's tests (the message holds it); the log's failure by reading, not run.
+3. `src/appkata_core/install.py`, `download`: its file steps outside the retry `try` still leave as a raw
+    `OSError`: removing another address's stale `.part` and `.part.json` before the first request,
+    `os.remove(part)` on a 416, reading the part again for its SHA-256, removing the note at the end. The
+    backend's catch-all then toasts "<App>: [Errno 13] …" and logs "crashed". #856's sibling.
+4. `src/appkata_core/install.py`, `_remove_portable_windows` and `_remove_tree` on Windows: `shutil.rmtree`
+    stops at a file with the read-only attribute, so an app (or its archive) that leaves one keeps its
+    folder at uninstall: "Not removed: …". #761's sibling for Windows. By reading, not run.
+5. `src/appkata/backend.py`, `_uninstall`: nothing refuses a second uninstall of an app while its first
+    runs (two uninstallers), nor an install of it meanwhile: an uninstall is in no busy entry (#848 put it
+    in a list of its own, which nothing but quitting reads). By reading.
+6. `src/appkata/backend.py`, `importFrom` (an import's database writes and its sync) and `saveReview` with
+    a push: daemon workers a quit still cuts, and Quit doesn't ask for them. R1.7.3 says "Quitting stops
+    all background work", so these may be meant; listed for the choice.
+
+**needs your eye**
+
+1. `ca6c75c` (#848), R1.7.3's new sentence: "An uninstall that runs an uninstaller or a package manager
+    (R15.8.2, R16.4.3), the install of the Visual C++ run-time (R15.18.3) and the sandbox's one-time setup
+    or repair (R17.10) can't be stopped either: while one runs, Quit, Restart AppKata and Install ask the
+    same question, which lists it under "Finished first", it runs to its end the same way, and no other is
+    started in the meantime."
+2. `ca6c75c` (#848), on screen: "Quit while installing?" is now asked while one of these runs with no
+    install, under that same title and text; its list has a second line, "Finished first: Demo
+    (Uninstalling…)", "Microsoft Visual C++ Run-time (Installing…)", "Sandbox support (Setting up…)" or
+    "Sandbox support (Repairing…)". A new toast when a restart waits for one: "AppKata restarts as soon as
+    the uninstall of Demo has finished." (also "the Visual C++ run-time's install", "the sandbox's setup",
+    "the sandbox's repair"). While AppKata waits to quit or restart, a click that would start one of them
+    does nothing and says nothing, as a click on Install does since #486.
+3. `1e2944a` (#856), a new error of an install: "download failed: the file couldn't be written in <the
+    downloads folder of the app> (No space left on device)", in place of "… [Errno 28] No space left on
+    device; press Update again to resume" after 12 seconds.
+4. `b4a4064` (#751), a new error of an install, where Python's own came out: "download failed: an address
+    on the way to this file isn't a valid one ('a..b' can't be encoded: label empty); the file's own address
+    is https://a..b/x". A path with a character that isn't ASCII and isn't written as percents is said the
+    same way ("'GET /☃ HTTP/1.1' can't be encoded: …").
+5. `1187a6d` (#752): nothing new on screen. A plain http address of this computer with an empty port or
+    one that is no number (`http://127.0.0.1:/x`) is now refused as not https:, where it was an address
+    that isn't valid.
+6. `6cb8fa7` (#761): nothing new on screen; a folder that was named in "Not removed: …" is removed.
+
+**needs a run**
+
+1. CI's tier 1 and its Windows tests for the six commits. One new test skips on Windows
+    (`test_a_version_whose_folders_…`, the Linux install layout: its line is in `tests/skips/windows.txt`);
+    none skips in tier 1. If tier 1 runs as root, #761's three cases pass there whatever the code does
+    (root opens a folder of mode 000), as #395's do.
+2. The Windows VM's `--tests` run (`scripts/test-windows-vm.sh --tests`) must show, of
+    `tests/test_install_review.py`: the 9 + 1 + 35 of #751 (the IDNA and Latin-1 codecs' own words are in
+    the first test's pattern only as "can't be encoded: …"; the redirect test names "label empty"), #752's
+    proxy cases (urllib on Windows reads the proxy from the environment before the registry, which the
+    fixture relies on), and #856's 7 (`os.strerror` gives the reason on both systems). Of
+    `tests/test_backend.py`: #848's 21, where the uninstall takes its thread by `OS == "windows"`.
+3. #848, by hand on a desktop (no script does it): start a `.deb` or `.rpm` app's uninstall and, while the
+    package manager's password prompt is open, choose Quit: the dialog must list "Finished first: <App>
+    (Uninstalling…)"; confirmed, the window closes, the prompt stays, and AppKata exits once it is answered.
+    On the Windows VM the same with an installer's uninstall (its UAC prompt) and with the Visual C++
+    run-time's install.
+4. #761, by hand or in a sandbox tier: an app run from its launcher that does `mkdir -p a/b; chmod 000 a`
+    in its own version folder, then Uninstall: the notice has no "Not removed".
+
+**guard**
+
+Nothing: every changed file is U12's (only `docs/relay-u12/` is named, as expected). `tests/skips/windows.txt`
+wasn't named either.
+
+**Doubts**
+
+1. #848: "Quit while installing?" is the title, and its text speaks of downloads and installs, when the only
+    thing running is an uninstall or the sandbox's setup. I left both and added the list's line; another
+    title for that case is a wording choice I didn't make.
+2. #848: R5.8's table (`docs/requirements/R5-main-window.md:145`, not U12's file) still says the dialog shows
+    "The installs that will stop": batch 2's *new* 3, now also short of "Finished first".
+3. #848: an uninstall that runs on the main thread (a portable app's on Linux) is not held and needs no
+    holding: no quit can come while it runs. `finish_installs` waits for held work without a limit, as for
+    an install (batch 2's doubt 5): an uninstaller's UAC prompt nobody answers holds the exit.
+4. #848: the dialog's line is proven by a string test and one scratch run of the real dialog, not by a
+    committed test that opens it: the harness for that is in `tests/test_dialog_contract.py`, not U12's.
+5. #761: `install.py` calls `sandbox._give_folders_back`, a private name of another module, since
+    `sandbox.py` isn't U12's to give it a public one.
+6. #761: the folders are given back wherever `_remove_tree` removes, so also in a staging folder of a
+    failed unpack: an archive with a folder of mode 000 no longer leaves `<version>.new` behind. Meant, and
+    said in the commit; no test of its own.
+7. #751: the message names what couldn't be encoded by the codec's own object, which for a path is the
+    whole request line ("'GET /☃ HTTP/1.1'"). Accurate, not pretty.
+8. #752: `[::ffff:127.0.0.1]` counts as this computer, as it did (Python calls it loopback, and it
+    connects there).
+9. #856: after a full disk the partial file stays, as after any failure but a cancel, and takes its room
+    until the next try or the app's next install. The message doesn't say so.
