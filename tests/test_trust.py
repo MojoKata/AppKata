@@ -368,6 +368,128 @@ def test_a_merge_of_three_needs_a_signature_only_when_it_chooses(env):
     assert (t["verified_commit"], rows(db, tid)["Xz"]["trust"]) == (five, 0)       # the branch's signed change, under the merge
 
 
+# ---------------------------------------------------------------- what telling a merge that brings nothing new costs (CR1 #874)
+# The rule above ran git several times for each merge, and for a merge that joins an old side branch once more over
+# all of the main line below it: 40 seconds a sync for a history of 1600 such merges, which a pusher makes without
+# a key. How it slipped past: every merge test has a merge or two, and none counts what a walk runs. The class is
+# "a cost that grows with what somebody else wrote", as with the keys in a file (P3-1): so the git runs of each
+# road that reads the history are counted here for two sizes of it, and must be the same. And since the rule is
+# now worked out in one pass over the history, it is held to the requirement's own words on generated histories.
+def imported(folder, commits):
+    """A repository made in `folder` from `commits`, each (the indexes of its parents, {path: text}: all it has
+    of the Trust's paths): the commits' names, in that order. Made by `git fast-import`, one run for all."""
+    lines = []
+    for n, (parents, files) in enumerate(commits):
+        lines.append(f"commit refs/heads/c{n}\nmark :{n + 1}\ncommitter A <a@example.com> {1700000000 + n} +0000\ndata 2\nc\n\n")
+        lines += [f"{'merge' if k else 'from'} :{p + 1}\n" for k, p in enumerate(parents)]
+        lines.append("deleteall\n" + f"M 100644 inline n{n}.txt\ndata 2\nx\n\n")           # work of its own, about nothing
+        lines += [f"M 100644 inline {path}\ndata {len(text.encode())}\n{text}\n" for path, text in sorted(files.items())]
+    subprocess.run(["git", "init", "-q", "-b", "main", folder], check=True)
+    marks = os.path.join(folder, ".git", "marks")
+    subprocess.run(["git", "-C", folder, "fast-import", "--quiet", "--export-marks=" + marks], input="".join(lines).encode(), check=True)
+    with open(marks) as f:
+        names = dict(line.split() for line in f)
+    return [names[f":{n + 1}"] for n in range(len(commits))]
+
+
+def git_runs(monkeypatch):
+    """The programs AppKata runs from here on, each as its command."""
+    real, seen = subprocess.run, []
+    monkeypatch.setattr(gitsig.subprocess, "run", lambda cmd, *args, **kw: (seen.append(cmd), real(cmd, *args, **kw))[1])
+    return seen
+
+
+def many_merges(shape, n):
+    """A history of `n` merges after its first commit, as `imported` takes it: each joins into the main line
+    an unsigned commit from the root that changed the file ("old side branches"), or a branch of work about
+    something else begun at the main line's tip ("unrelated work", after the file's one more change)."""
+    file = {"AppKata.md": TABLE + row("Xz", 5)}
+    commits = [([], file)]
+    if shape == "unrelated work":
+        file = {"AppKata.md": TABLE + row("Xz", 4)}
+        commits.append(([0], file))
+    for k in range(n):
+        main = len(commits) - 1
+        if shape == "old side branches":
+            file = {"AppKata.md": TABLE + row("Xz", 5) + row(f"App{k}", 5)}
+            commits += [([0], file), ([main, main + 1], file)]
+        else:
+            commits += [([main], file), ([main, main + 1], file)]
+    return commits
+
+
+@pytest.mark.parametrize("shape", ["old side branches", "unrelated work"])
+def test_a_history_of_many_merges_costs_a_walk_the_same_few_git_runs_as_one_of_a_few(tmp_path, monkeypatch, shape):
+    paths, counts = gitsig.signed_paths("AppKata.md"), {}
+    for n in (6, 48):
+        repo = str(tmp_path / str(n))
+        names = imported(repo, many_merges(shape, n))
+        root, top = names[0], names[-1]
+        seen = git_runs(monkeypatch)
+        counts[n] = []
+        for call in (lambda: gitsig.commits_touching(repo, top, paths), lambda: gitsig.commits_touching(repo, top, paths, root),
+                     lambda: gitsig.trust_start(repo, top, paths),
+                     lambda: gitsig.advance(repo, top, "AppKata.md", root, [gitsig.Authority("ssh", SshKeys().fingerprint(0))])):
+            del seen[:]
+            got = call()
+            counts[n].append(len(seen))
+            assert all(cmd[0] == "git" for cmd in seen)
+        monkeypatch.undo()
+        # and what they answer: every side commit and its merge is a change (but the first merge, whose main line
+        # is still the root, the side's own base), and no merge of unrelated work is
+        changes = 2 * n - 1 if shape == "old side branches" else 1
+        assert len(gitsig.commits_touching(repo, top, paths, root)) == changes and len(gitsig.commits_touching(repo, top, paths)) == changes + 1
+        assert got.problem == "unsigned" and got.verified == root and len(got.checks) == 1
+        assert gitsig.trust_start(repo, top, paths) == ((top, [top]) if shape == "old side branches" else (names[1], [names[1]]))
+    # the commits and their comparison, twice where a merge's answer needs the history under `since`; a Trust's start
+    # also asks which commit joined the last changes and what each of them has; a walk also checks its first commit
+    assert counts[6] == counts[48] and all(runs <= most for runs, most in zip(counts[48], [2, 4, 8, 8])), counts
+    # (at 48 they were 241, 241, 247 and 244 for the side branches, and 2, 2, 152 and 5 for the unrelated work)
+
+
+def test_which_merges_bring_nothing_new_is_the_requirements_rule_on_generated_histories(tmp_path):
+    # R10.7.3, word for word, on the histories' own record of what each commit has: a commit changed the file or the
+    # folder when what it has differs from any parent's, unless it is a merge that has what one parent has while
+    # every other parent has the same or adds no commit that changed them to that parent's history
+    import random
+    r = " ".join(reqdocs.item("R10.7.3").split())
+    assert "where every other parent either has that same file or brought no change of its own: none of the commits it adds" in r
+    rng = random.Random(874)
+    paths = gitsig.signed_paths("AppKata.md")
+    asked = 0
+    for case in range(24):
+        commits = [([], {"AppKata.md": "0\n"})]
+        for n in range(1, 30):
+            parents = rng.sample(range(n), min(n, rng.choice([1, 1, 1, 2, 2, 3])))
+            if rng.random() < 0.5:
+                parents[0] = n - 1                  # mostly lines, so that branches get long enough to matter
+                parents = list(dict.fromkeys(parents))
+            has = dict(commits[rng.choice(parents)][1])              # what one of its parents has,
+            if rng.random() < (0.2 if len(parents) > 1 else 0.4):   # or something of its own
+                has[rng.choice(["AppKata.md", ".appkata/keys/jo.asc"])] = f"{rng.randrange(4)}\n"
+            elif rng.random() < 0.1:
+                has.pop(".appkata/keys/jo.asc", None)
+            commits.append((parents, has))
+        under, changed = [], []
+        for n, (parents, has) in enumerate(commits):
+            under.append({n}.union(*(under[p] for p in parents)))
+            if len(parents) < 2:
+                changed.append(any(has != commits[p][1] for p in parents) if parents else bool(has))
+            else:
+                nothing_new = any(has == commits[kept][1] and all(
+                    commits[other][1] == has or not any(changed[c] for c in under[other] - under[kept]) for other in parents if other != kept)
+                    for kept in parents)
+                changed.append(any(has != commits[p][1] for p in parents) and not nothing_new)
+        names = imported(str(tmp_path / str(case)), commits)
+        for top, since in [(29, None), (29, 0)] + [(top, rng.choice(sorted(under[top]))) for top in rng.sample(range(10, 30), 6)]:
+            want = [names[c] for c in sorted(under[top] - (under[since] if since is not None else set())) if changed[c]]
+            got = gitsig.commits_touching(str(tmp_path / str(case)), names[top], paths, names[since] if since is not None else "")
+            assert sorted(got) == sorted(want), (case, top, since)
+            assert all(names.index(a) < names.index(b) or names.index(b) not in under[names.index(a)] for k, a in enumerate(got) for b in got[k + 1:])
+            asked += 1
+    assert asked == 24 * 8
+
+
 # ---------------------------------------------------------------- merges over the keys folder alone (CR1 #875)
 # R10.7.3 holds for the keys folder as for the file, and every merge test above writes the file. The class is "a
 # rule said of two things and tested on one": each way a merge chooses is here with the folder alone, in both

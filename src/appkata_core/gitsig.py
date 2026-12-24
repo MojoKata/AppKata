@@ -196,67 +196,125 @@ def commits_touching(repo: str, tip: str, paths: str | list[str], since: str = "
     parents without the merges listed neither, so a change that came through a merge was never checked
     and the next signed commit on top carried it in (CR1 #227).
 
-    A merge that brings nothing new is no change (R10.7.3, `_brings_nothing`): a forge's merge button
+    A merge that brings nothing new is no change (R10.7.3, `_changes`): a forge's merge button
     joining unrelated work from an older base makes one, and nobody signs it.
 
     Git's own choice of commits for a path (`git log -- path`) is no help here: it leaves out a merge
     whose file is one parent's and follows that parent alone, which hides a merge that takes the file
-    back to an old state. So every commit is compared with each of its parents (`diff-tree -m`), by
+    back to an old state. So every commit is compared with each of its parents (`_history`), by
     their trees alone: nothing is fetched in a clone made without its files."""
     return _touching(repo, tip, paths, since)[0]
 
 
-def _touching(repo: str, tip: str, paths: str | list[str], since: str = "") -> tuple[list[str], dict[str, list[str]]]:
-    """(what `commits_touching` lists, {commit: its parents} of every commit of `since..tip`), both parents
-    before children: the walk's commits, and what says which of them is built on which (`advance`)."""
+def _touching(repo: str, tip: str, paths: str | list[str], since: str = "") -> tuple[list[str], dict[str, list[str]], dict[str, list[str]]]:
+    """(what `commits_touching` lists, {commit: its parents} of every commit of `since..tip`, {commit: the
+    parents it differs from at `paths`} of those that differ from one), each parents before children: the
+    walk's commits, and what says which of them is built on which (`advance`, `last_commits_touching`).
+
+    It costs two git runs, or four, whatever the history holds (`_history`). Telling which merges bring
+    nothing new ran git several times for each merge, and for a merge that joined an old side branch once
+    more over all of the main line below it: a history of 1600 such merges, which anyone who can push makes
+    without a key, held every sync for 40 seconds, and one of many more for as long as its writer liked, since
+    each run has its time to end by and their sum had none (CR1 #874)."""
     paths = [paths] if isinstance(paths, str) else list(paths)
-    parents, differ = _differing(repo, [f"{since}..{tip}" if since else tip], paths)
-    known: dict[str, bool] = {}
-    return [c for c in differ if len(parents[c]) < 2 or not _brings_nothing(repo, c, parents[c], paths, known)], parents
+    parents, differs = _history(repo, [f"{since}..{tip}" if since else tip], paths)
+    changes = _changes(parents, differs, whole=not since)
+    if changes is None:
+        # a merge of `since..tip` has what some of its parents have and not what the others have: whether one of
+        # the others brought a change of its own is a question about its history, the part under `since` too
+        changes = _changes(*_history(repo, [tip], paths), whole=True)
+    return [c for c in parents if c in changes], parents, differs
 
 
-def _differing(repo: str, revs: list[str], paths: list[str]) -> tuple[dict[str, list[str]], list[str]]:
-    """({commit: its parents} of the commits `git rev-list` gives for `revs`, those of them that have at one
-    of `paths` what one of their parents hasn't), both parents before children."""
+def _history(repo: str, revs: list[str], paths: list[str]) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """({commit: its parents} of the commits `git rev-list` gives for `revs`, {commit: those of its parents that
+    have at one of `paths` what it hasn't} of the commits that differ from a parent), both parents before
+    children. A commit with no parent that has something at `paths` differs from "".
+
+    Two git runs: the commits, and then every commit compared with each of its parents in one `diff-tree`,
+    which is given a line for each pair and answers each with a line that names the commit (`--always`),
+    followed by what differs."""
     parents = {line.split()[0]: line.split()[1:]
                for line in git(repo, "rev-list", "--topo-order", "--reverse", "--parents", *revs, "--").splitlines() if line}
     if not parents:
-        return {}, []
-    out = git(repo, "--literal-pathspecs", "diff-tree", "--stdin", "-m", "--root", "-r", "--no-renames", "--", *paths,
-              input="".join(f"{c}\n" for c in parents).encode())
-    seen: dict[str, None] = {}        # a merge is printed once for each parent it differs from
+        return {}, {}
+    pairs = [(c, p) for c, above in parents.items() for p in above or [""]]
+    out = git(repo, "--literal-pathspecs", "diff-tree", "--stdin", "--always", "--root", "-r", "--no-renames", "--", *paths,
+              input="".join(f"{c} {p}".rstrip() + "\n" for c, p in pairs).encode())
+    differs: dict[str, list[str]] = {}
+    at = -1
     for line in out.splitlines():
-        if line and not line.startswith(":"):
-            seen.setdefault(line.split()[0])
-    return parents, list(seen)
+        if line.startswith(":"):
+            c, p = pairs[at] if at >= 0 else ("", "")
+            if c and p not in differs.setdefault(c, []):
+                differs[c].append(p)
+        elif line:
+            at += 1
+            if at >= len(pairs) or line.split()[0] != pairs[at][0]:
+                break
+    else:
+        if at == len(pairs) - 1:
+            return parents, differs
+    raise GitError("git's comparison of the Trust's commits couldn't be read")       # not one answer for each pair asked
 
 
-def _state(repo: str, commit: str, paths: list[str]) -> list[str]:
-    """What a commit has at each of `paths`, as git names it (a file's or a folder's object); nothing for a
-    path it doesn't have. Two commits with the same answer have the same file and the same folder."""
-    return sorted(entry for entry in git(repo, "ls-tree", "-z", commit, "--", *paths).split("\0") if entry)
+def _changes(parents: dict[str, list[str]], differs: dict[str, list[str]], whole: bool) -> set[str] | None:
+    """The commits of `parents` that changed what `differs` is about (R10.7.3): a commit of one parent, or
+    none, that differs from it, and a merge that differs from a parent unless it brings nothing new. None
+    when that can't be told from these commits alone: `whole` says they are a whole history, and they aren't.
 
-
-def _brings_nothing(repo: str, merge: str, parents: list[str], paths: list[str], known: dict[str, bool]) -> bool:
-    """Whether a merge brings nothing new to `paths` (R10.7.3): what it has there is what one of its parents
-    has, and each other parent either has the same or brought no change of its own, which is one whose
-    history holds no commit that changed `paths` beyond the commits that parent has too. Such a merge
+    A merge brings nothing new when what it has is what one of its parents has, and each other parent either
+    has the same or brought no change of its own: every commit in that parent's history that changed
+    anything is in the history of the first one too. Such a merge
     made no choice and wrote nothing: it has what its parent's line already had, checked commit by commit.
 
     Every other merge is a change: one whose content is another parent's change undone (the old file
     taken back over a veto), one that joins two changes, one that writes its own. #227's remedy counted
     every merge that differs from a parent, so the merge button's commit for work that never touched the
     file stopped a Trust whenever the work's branch was older than the file's last change (the owner's
-    decision 1 on #839). `known` keeps each merge's answer for one walk."""
-    if merge not in known:
-        mine, has = _state(repo, merge, paths), {p: _state(repo, p, paths) for p in parents}
+    decision 1 on #839).
 
-        def changed(other: str, kept: str) -> bool:
-            beyond, differ = _differing(repo, [other, "^" + kept], paths)
-            return any(len(beyond[c]) < 2 or not _brings_nothing(repo, c, beyond[c], paths, known) for c in differ)
-        known[merge] = any(has[kept] == mine and not any(has[other] != mine and changed(other, kept) for other in parents if other != kept)
-                           for kept in parents)
-    return known[merge]
+    One pass, parents before children, with no git run: each commit carries the set of the changes in its
+    history, as the bits of a number, and a merge's question is whether one parent's set holds another's.
+    A set is dropped once the last child of its commit has been seen."""
+    merges = [c for c, above in parents.items() if len(above) > 1 and c in differs]
+    if not any(len(differs[c]) < len(parents[c]) for c in merges):
+        return set(differs)             # no merge has what only some of its parents have: every one that differs chose or wrote
+    if not whole:
+        return None
+    children: dict[str, int] = {}
+    for above in parents.values():
+        for p in above:
+            children[p] = children.get(p, 0) + 1
+    changes: dict[str, None] = {}
+    under: dict[str, int] = {}          # the changes in a commit's history, itself too: bit n is the nth change
+    for c, above in parents.items():
+        mine = 0
+        for p in above:
+            mine |= under.get(p, 0)
+        differ = differs.get(c, [])
+        if differ and len(above) > 1 and len(differ) < len(above):
+            # what it has is what the parents it doesn't differ from have: nothing new when one of those has every
+            # change the differing ones brought
+            changed = not any(all(not under.get(other, 0) & ~under.get(kept, 0) for other in differ)
+                              for kept in above if kept not in differ)
+        else:
+            changed = bool(differ)
+        if changed:
+            mine |= 1 << len(changes)
+            changes[c] = None
+        under[c] = mine
+        for p in above:
+            children[p] -= 1
+            if not children[p]:
+                under.pop(p, None)
+    return set(changes)
+
+
+def _state(repo: str, commit: str, paths: list[str]) -> list[str]:
+    """What a commit has at each of `paths`, as git names it (a file's or a folder's object); nothing for a
+    path it doesn't have. Two commits with the same answer have the same file and the same folder."""
+    return sorted(entry for entry in git(repo, "ls-tree", "-z", commit, "--", *paths).split("\0") if entry)
 
 
 def last_commits_touching(repo: str, tip: str, path: str | list[str]) -> list[str]:
@@ -270,20 +328,16 @@ def last_commits_touching(repo: str, tip: str, path: str | list[str]) -> list[st
     lists let the order of that merge's parents choose which commit Add trust checked, so a Trust
     was refused or added by it, and one added at the signed commit stopped at the other at its
     first sync (#839's review, P1-3)."""
-    changed = commits_touching(repo, tip, path)
+    changed, parents, differs = _touching(repo, tip, path)
     if len(changed) < 2:
         return changed
-    parents = {line.split()[0]: line.split()[1:] for line in git(repo, "rev-list", "--parents", tip, "--").splitlines() if line}
-    paths = [path] if isinstance(path, str) else list(path)
 
     def above(c: str) -> list[str]:
-        """The parents to go on to from a commit that is no change: all of them, which have what it has; from a
-        merge that brings nothing new (`_brings_nothing`), only those that have what it has, since the others'
-        lines hold no change of their own and lead to older ones."""
-        if len(parents.get(c, [])) < 2:
-            return parents.get(c, [])
-        mine = _state(repo, c, paths)
-        return [p for p in parents[c] if _state(repo, p, paths) == mine]
+        """The parents to go on to from a commit that is no change: those that have what it has. That is every
+        parent, except for a merge that brings nothing new (`_changes`) and differs from some: the lines of
+        those hold no change of their own and lead to older ones. It is read from what `_touching` already
+        asked: this ran git for every merge on the way and for each of its parents (CR1 #874)."""
+        return [p for p in parents.get(c, []) if p not in differs.get(c, [])]
 
     def reached(start: list[str], stop_at_changes: bool) -> set[str]:
         seen, todo, changes = set(), list(start), set(changed)
@@ -957,7 +1011,7 @@ def advance(repo: str, tip: str, path: str, since: str, authorities: list[Author
     enabled = {a.fingerprint.upper(): a for a in authorities if a.enabled and not a.pending}
     known = {a.fingerprint.upper(): a for a in authorities if not a.pending}
     accepted = {} if accepted is None else accepted
-    order, parents = _touching(repo, tip, signed_paths(path), since)
+    order, parents, _ = _touching(repo, tip, signed_paths(path), since)
     res = Advance(verified=since)
 
     def keys() -> list[str]:
