@@ -1976,6 +1976,27 @@ def test_an_import_asks_a_key_server_that_gave_no_answer_nothing_more(tmp_path, 
 
 
 @needs_gpg
+def test_the_demos_build_asks_no_key_server_about_the_keys_it_makes(tmp_path, monkeypatch):
+    # scripts/demo_data.py adds a Trust signed with an OpenPGP key it makes on the spot (Mara's), and adding a Trust
+    # asks the key server about each OpenPGP signer's key: the build answers that itself (`NoKeyServer`), so it sends
+    # no made-up fingerprint anywhere and stays offline, which the tour's data is built on (tests/test_demo_remake.py)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("demo_data", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "demo_data.py"))
+    demo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(demo)
+    asked = []
+
+    def request(self, url, **kw):
+        asked.append(url)
+        raise Unreachable("the build is offline")
+    monkeypatch.setattr(Http, "request", request)
+    demo.build(str(tmp_path / "tour-data"))
+    assert asked == []
+    db = DB(str(tmp_path / "tour-data" / "appkata.db"))
+    assert db.one("SELECT COUNT(*) AS n FROM authorities WHERE kind='gpg'")["n"] == 1         # Mara's, added all the same
+
+
+@needs_gpg
 @pytest.mark.parametrize("server", ["has the key as it is", "has it revoked"])
 def test_an_authoritys_key_found_by_its_subkeys_fingerprint_is_asked_for_once_in_a_sync(env, gnupg, server):
     # #881's review, B3-2. A change signed with a signing subkey the stored key lacks: the key is looked for by the

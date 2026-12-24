@@ -123,23 +123,12 @@ def test_restore_stops_on_an_app_the_snapshot_never_had(tmp_path):
 
 
 @pytest.mark.skipif(not shutil.which("gpg"), reason="needs gpg")
-def test_the_committed_snapshot_covers_what_the_build_lists(tmp_path, monkeypatch):
+def test_the_committed_snapshot_covers_what_the_build_lists(tmp_path):
     """tests/data/demo, CI's fallback, has a synced row for every app the demo's build lists: restore
-    makes the tour's data from it without the network. The build itself is offline: it asks no host for
-    anything, keys.openpgp.org neither, which adding a Trust asks about an OpenPGP signer's key (R10.7.4), and
-    Mara's Trust is signed with one."""
-    from appkata_core.http import Http, Unreachable
+    makes the tour's data from it without the network. The build itself is offline."""
     demo = _demo()
     d = tmp_path / "tour-data"
-    asked = []
-
-    def request(self, url, **kw):
-        asked.append(url)
-        raise Unreachable("the build is offline")
-    monkeypatch.setattr(Http, "request", request)
     demo.build(str(d))
-    assert asked == []
-    monkeypatch.undo()
     db = DB(str(d / "appkata.db"))
     snap = demo.snapshot_db(demo.SNAPSHOT, str(tmp_path / "snap.db"))
     assert demo.carry_over(snap, db) == []
