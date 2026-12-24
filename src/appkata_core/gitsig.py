@@ -1094,7 +1094,11 @@ def advance(repo: str, tip: str, path: str, since: str, authorities: list[Author
             lost.add(c)
     for c in lost & set(accepted):
         del accepted[c]
-    kept = {c: accepted[c] for c in order[:at + 1] if c in accepted}
+    # What this sync has accepted, in the walk's order: this walk's commits, and those of the walks before it, which
+    # may lie after this walk's stop. A second walk stops before a commit the first accepted when the first refused
+    # a commit beside a publication, which is listed before it, and the second comes to that commit again: cut at
+    # its stop, it dropped the publishing commit and verified nothing (#881's review, U01-3).
+    kept = {c: accepted[c] for c in order if c in accepted}
     # The line the verified commit moves along: each accepted commit that is built on the one before it, from
     # `since` on. `built[c]` is how many of the line's commits c is built on (they are one line, so the first
     # that many), -1 for a commit that isn't built on `since`.
@@ -1107,7 +1111,7 @@ def advance(repo: str, tip: str, path: str, since: str, authorities: list[Author
             line.append(c)
             on += 1
         built[c] = on
-    # and no further than what every commit the walk didn't reach is built on (see above)
+    # and no further than what every commit that no walk of this sync reached is built on (see above)
     unread = [c for c in order[at + 1:] if c not in lost and c not in accepted]
     reach = min([max(built[c], 0) for c in unread] + [len(line)])
     res.verified = line[reach - 1] if reach else since

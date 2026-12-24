@@ -1872,6 +1872,39 @@ def test_a_walk_made_again_for_a_found_key_keeps_what_the_walk_before_it_accepte
     assert rows(db, tid)["Xz"]["trust"] == 4 and key_states(gnupg, stored_key(db, tid, jo)) == {jo: "r"}
 
 
+def test_a_walk_made_again_that_stops_earlier_keeps_what_the_walk_before_it_accepted(tmp_path, monkeypatch):
+    # Jo's change A is on a branch beside R, where another Authority publishes a copy of Jo's key that A doesn't
+    # verify with (an end date since passed), and the merge names A's branch first. The first walk accepts A and R,
+    # checks A again and stops at it, R verified. The sync then asks the key server (R10.7.4), whose copy changes the
+    # stored key, and walks again: that walk stops at A, which it comes to first, and R, accepted by the walk before
+    # and listed after the stop, was in neither what it kept nor what it hadn't reached. The verified commit fell
+    # back to `since`, at every sync (#881's review, U01-3). How it slipped past: every test of a second walk had it
+    # go further than the first. gpg's answers are stood in for: the walk's bookkeeping is what is asked.
+    table = {"AppKata.md": TABLE + row("Xz", 5), KEY_FILE: "v1\n"}
+    repo = str(tmp_path / "repo")
+    first, r, a, m = imported(repo, [([], table), ([0], {**table, KEY_FILE: "v2\n"}), ([0], {**table, "AppKata.md": TABLE + row("Xz", 0)}),
+                                     ([2, 1], {"AppKata.md": TABLE + row("Xz", 0), KEY_FILE: "v2\n"})])
+    assert gitsig.commits_touching(repo, m, gitsig.signed_paths("AppKata.md"), first) == [a, r, m]
+    jo, other = gitsig.Authority("gpg", "AB" * 20, "v1"), gitsig.Authority("ssh", SshKeys().fingerprint(0))
+
+    def check(repo, commit, keys=None):
+        if commit == a:
+            return gitsig.Check(a, "good", gitsig.Signer("gpg", jo.fingerprint)) if jo.key == "v1" else \
+                gitsig.Check(a, "bad", gitsig.Signer("gpg", jo.fingerprint), reason=gitsig.EXPIRED)
+        return gitsig.Check(commit, "good", gitsig.Signer("ssh", other.fingerprint)) if commit == r else gitsig.Check(commit, "unsigned")
+    monkeypatch.setattr(gitsig, "check_commit", check)
+
+    def took(commit):
+        if commit == r:
+            jo.key = "v2"
+    accepted = {}
+    for walk in ("the first", "again, with the key server's copy"):
+        got = gitsig.advance(repo, m, "AppKata.md", first, [jo, other], took, accepted)
+        assert (got.verified, got.stopped.commit, got.problem, got.stopped.reason) == (r, a, "bad", gitsig.EXPIRED), walk    # it was `first`
+        assert [chk.commit for chk in got.checks] == [r, a] and list(accepted) == [r], walk    # R's signer is its last signed
+        jo.key = "v3"
+
+
 def synced_with(env, tid, http):
     repo, db, root = env
     sync.sync_trust(db, http, tid, root)
