@@ -391,7 +391,9 @@
     "coworker",
     "scripts/test-windows-vm.sh",
     "tests/skips/windows.txt",
-    "docs/requirements/R7-sources-perspective.md"
+    "docs/requirements/R7-sources-perspective.md",
+    "docs/hardening/mutation/baseline-store.json",
+    "docs/hardening/mutation/survivors/store.json"
    ]
   },
   {
