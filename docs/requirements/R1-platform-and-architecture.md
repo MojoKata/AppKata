@@ -81,8 +81,10 @@ buttons, **Keep AppKata open** and **Close window**. Keep AppKata open cancels t
 stays, the tray icon is back, and what the Quit waited for goes on (an install to its end; AppKata's
 own setup, its file still held, R2.11.5); installs the Quit stopped stay stopped. The wait has no
 time limit, so this is the way out of a Quit that waits for a setup left at Windows' prompt. An uninstall that runs an uninstaller or a package manager
-(R15.8.2, R16.4.3), the install of the Visual C++ run-time (R15.18.3) and the sandbox's one-time
-setup or repair (R17.10) can't be stopped either: while one runs, Quit, Restart AppKata and
+(R15.8.2, R16.4.3), the install of the Visual C++ run-time (R15.18.3), the sandbox's one-time
+setup or repair (R17.10), an import while it writes what it brings (R11.2; the sync after it is
+stopped like any other) and the saving of a review, with its commit and its push (R8.5), can't be
+stopped either: while one runs, Quit, Restart AppKata and
 Install ask the same question, which lists it under "Finished first", it runs to its end the same
 way, and no other is started in the meantime. Nor can AppKata's own Windows setup once Restart
 AppKata has started it (R2.11.5): while it runs, Quit and Install ask the same question, which

@@ -323,6 +323,11 @@ class Backend(QObject):
     # still there; a profile half installed), "Quit while installing?" wasn't asked for them, and Restart
     # AppKata started the new setup under them (CR1, #848). They are held the same way (_start_held): asked
     # about, finished first, and none started once AppKata is closing.
+    #
+    # So are an import while it writes what it brings (Sources, Trusts and settings, with the database half
+    # written if it is cut) and the saving of a review, which writes the Trust's file, commits and pushes: a
+    # quit cut them too, and nothing asked (CR1, #863). The sync that follows an import is a sync like any
+    # other, and is stopped by a quit as any is.
 
     def _installing_now(self) -> list[str]:
         """What can no longer be stopped: the app whose install is in its Installing phase (R4.8.3), at
@@ -2431,7 +2436,10 @@ class Backend(QObject):
             sync.sync_own(self.db, sync.own_trust(self.db, path))
             self.reviewSaved.emit(out)
             self._refresh.emit()
-        threading.Thread(target=work, daemon=True).start()
+        # its file, its commit and its push are finished before a quit (R1.7.3; CR1, #863)
+        name = a.get("name") or "an app"
+        if not self._start_held(f"the saving of the review of {name}", f"{name} (Saving its review…)", work):
+            self.reviewSaved.emit({"saved": False, "error": "AppKata is quitting, so the review wasn't saved."})
 
     @Slot()
     def amendSigned(self) -> None:
@@ -3510,6 +3518,9 @@ class Backend(QObject):
 
     @Slot(str)
     def importFrom(self, path: str) -> None:
+        """Import Sources, Trusts and settings from a file (R11.2), then sync. What it writes is
+        finished before a quit (R1.7.3; CR1, #863); the sync after it is its own thread's, and no more
+        held by a quit than any sync."""
         def work():
             try:
                 data = transfer.read(path)
@@ -3525,11 +3536,21 @@ class Backend(QObject):
                 msg = f"Imported {res['sources']} sources and {res['trusts']} trusts" + (f"; {res['skipped']} already here" if res["skipped"] else "")
                 self._toast.emit("error" if res["problems"] else "info", msg + (f"; {len(res['problems'])} problems (see the app log)" if res["problems"] else "."))
                 self.prefsChanged.emit()
+            except (OSError, ValueError) as e:
+                self._toast.emit("error", f"Import failed: {e}")
+                self._refresh.emit()
+                return
+            self._refresh.emit()
+            threading.Thread(target=synced, daemon=True, name="import-sync").start()
+
+        def synced():
+            try:
                 sync.sync_all(self.db, self.http)
             except (OSError, ValueError) as e:
                 self._toast.emit("error", f"Import failed: {e}")
             self._refresh.emit()
-        threading.Thread(target=work, daemon=True).start()
+        if not self._start_held("the import", "Import (Importing…)", work):
+            self.toast.emit("info", "AppKata is quitting, so nothing was imported.")
 
     # ---------------------------------------------------------------- audit, explore, log
     @Slot(int, str, str, result="QVariant")

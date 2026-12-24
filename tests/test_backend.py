@@ -3491,6 +3491,10 @@ _HELD = {
     "the sandbox's setup": ("the sandbox's setup", "Sandbox support (Setting up…)"),
     "the sandbox's setup, asked by an install": ("the sandbox's setup", "Sandbox support (Setting up…)"),
     "the sandbox's repair": ("the sandbox's repair", "Sandbox support (Repairing…)"),
+    # CR1, #863 (the owner's decision A): an import's writes, and a review's file, commit and push, were daemon threads
+    # in no list a quit reads, as each of the above was before #848. The same fixture asks the same of them.
+    "an import": ("the import", "Import (Importing…)"),
+    "the saving of a review": ("the saving of the review of Demo", "Demo (Saving its review…)"),
 }
 
 
@@ -3508,7 +3512,8 @@ def held(request, be, slow, monkeypatch):
         w.at.append("running")
         assert w.gate.wait(20)
         w.at.append("ended")
-        return [] if w.which == "an uninstall" else "ok"
+        return {"an uninstall": [], "an import": {"sources": 1, "trusts": 0, "skipped": 0, "problems": []},
+                "the saving of a review": types.SimpleNamespace(saved=True, committed="", signed=False, pushed=False, error="")}.get(w.which, "ok")
     monkeypatch.setattr(be, "_heal_launchers", lambda actor: [])
     queue = be._install
 
@@ -3524,6 +3529,25 @@ def held(request, be, slow, monkeypatch):
     elif w.which == "the Visual C++ run-time's install":
         monkeypatch.setattr(install, "install_msvcrt", step)
         w.start = be.installMsvcrt
+    elif w.which == "an import":
+        from appkata import prefs
+        from appkata_core import transfer
+        w.synced = []
+        monkeypatch.setattr(transfer, "read", lambda path: {"settings": {}})
+        monkeypatch.setattr(transfer, "apply", step)                    # what it writes: Sources, Trusts, pins
+        monkeypatch.setattr(prefs, "save", lambda p: None)
+        monkeypatch.setattr(sync, "sync_all", lambda db, http: w.synced.append(list(w.at)))
+        w.start = lambda: be.importFrom("/tmp/export.json")
+    elif w.which == "the saving of a review":
+        from appkata_core import review
+        w.saved = []
+        monkeypatch.setattr(be, "_app", lambda url: {"url": url, "name": "Demo"})
+        monkeypatch.setattr(be, "reviewData", lambda url: {})
+        monkeypatch.setattr(review, "save", step)                       # its file, its commit and its push
+        monkeypatch.setattr(sync, "own_trust", lambda db, path: 0)
+        monkeypatch.setattr(sync, "sync_own", lambda db, tid: None)
+        be.reviewSaved.connect(lambda out: w.saved.append(dict(out)))
+        w.start = lambda: be.saveReview(URL, [], None, None, "", True, True)
     elif w.which == "the sandbox's repair":
         monkeypatch.setattr(sandbox, "other_bwrap_profiles", lambda: [])
         monkeypatch.setattr(sandbox, "remove_profile", step)
@@ -3587,13 +3611,35 @@ def test_work_that_is_no_install_and_has_ended_holds_no_quit_and_asks_nothing(be
         assert wait(lambda: held.installs) and held.installs[0][0] == URL      # the install the setup was asked for goes on
 
 
+def test_an_import_or_a_review_asked_for_while_appkata_quits_says_it_wasnt_done_and_an_imports_sync_is_no_work_a_quit_waits_for(be, slow, held):
+    if held.which not in ("an import", "the saving of a review"):
+        return                                              # the two CR1, #863 brought in: the others have no word to say
+    held.start()
+    assert wait(lambda: held.at == ["running"])
+    be.quitConfirmed({})
+    del slow.toasts[:]
+    held.start()                                            # asked again while the Quit waits: refused, and said
+    if held.which == "an import":
+        assert slow.toasts == [("info", "AppKata is quitting, so nothing was imported.")]
+        held.go()
+        assert wait(lambda: slow.quits)                     # AppKata goes when what the import writes is written...
+        assert wait(lambda: held.synced == [["running", "ended"]])      # ...and its sync, begun after that, held nothing
+        assert be.finishing == [] and slow.toasts[-1] == ("info", "Imported 1 sources and 0 trusts.")
+    else:
+        assert held.saved == [{"saved": False, "error": "AppKata is quitting, so the review wasn't saved."}]
+        held.go()
+        assert wait(lambda: slow.quits and len(held.saved) == 2) and held.saved[1]["saved"] is True
+
+
 def test_the_requirement_and_the_window_say_what_else_quitting_finishes():
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
         req = f.read()
     said = " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
     assert ("An uninstall that runs an uninstaller or a package manager (R15.8.2, R16.4.3), the install of the Visual C++ run-time "
-            "(R15.18.3) and the sandbox's one-time setup or repair (R17.10) can't be stopped either: while one runs, Quit, Restart "
+            "(R15.18.3), the sandbox's one-time setup or repair (R17.10), an import while it writes what it brings (R11.2; the sync "
+            "after it is stopped like any other) and the saving of a review, with its commit and its push (R8.5), can't be stopped "
+            "either: while one runs, Quit, Restart "
             'AppKata and Install ask the same question, which lists it under "Finished first", it runs to its end the same way, and '
             "no other is started in the meantime.") in said
     with open(os.path.join(here, "src", "appkata", "qml", "ConfirmDialog.qml"), encoding="utf-8") as f:
