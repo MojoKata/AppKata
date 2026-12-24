@@ -370,12 +370,24 @@ branch, for example after a force-push, the change is treated as unsigned.
 
 R10.7.3. **Merges.** A commit changed `AppKata.md` when its file differs from the file of any
 of its parents, and it changed the keys folder when what it has there differs from what any of
-its parents has: what this section says of the file holds for the folder too. So the commits of a merged branch are checked like those on the main line, and
-so is a merge commit whose file isn't the same as each of its parents': a merge made by a forge's
-merge button is such a commit, and is treated as unsigned unless an Authority signed it. A merge
-that an Authority signed doesn't vouch for an unsigned commit it brings in. The version applied is
-always built on the one applied before it: a signed commit on a branch that no signed merge has
-joined to that one doesn't replace it.
+its parents has: what this section says of the file holds for the folder too, and for the two
+together. So the commits of a merged branch are checked like those on the main line, and so is a
+merge commit that chose between its parents or wrote its own.
+
+A merge that brings nothing new needs no signature. That is a merge whose file is the file of one
+of its parents, where every other parent either has that same file or brought no change of its
+own: none of the commits it adds to that parent's history changed the file. The line of the
+parent whose file it is has been checked commit by commit, and the merge added nothing to it. A
+forge's merge button makes such a merge when it joins work that didn't touch the file, also from a
+branch begun before the file's last change, and when it brings a branch's signed change into a
+main line that didn't change the file meanwhile.
+
+Every other merge is a change, and is treated as unsigned unless an Authority signed it, a forge's
+merge button's too: one that joins changes made on two sides, one that keeps one side's file over
+a change another side made (the old file put back over a newer one), and one that writes a file
+no parent has. A merge that an Authority signed doesn't vouch for an unsigned commit it brings in.
+The version applied is always built on the one applied before it: a signed commit on a branch that
+no signed merge has joined to that one doesn't replace it.
 
 R10.7.4. **An OpenPGP key that changes.** An OpenPGP key changes after an Authority was added:
 its owner gives it a later expiry date, adds a signing subkey to it, or revokes it. So the copy of

@@ -209,26 +209,66 @@ def commits_touching(repo: str, tip: str, paths: str | list[str], since: str = "
     """Every commit of `since..tip` (of the tip's whole history without `since`) that changed one of
     `paths` (a file, or a folder with all that is below it), parents before children (R10.7). A commit
     changed one when what it has there differs from any parent's: a
-    commit on a merged branch counts like one on the main line, and so does a merge whose file isn't
-    the one of each of its parents, since it chose between them or wrote its own. A walk of the first
+    commit on a merged branch counts like one on the main line, and so does a merge that chose between
+    its parents or wrote its own. A walk of the first
     parents without the merges listed neither, so a change that came through a merge was never checked
     and the next signed commit on top carried it in (CR1 #227).
+
+    A merge that brings nothing new is no change (R10.7.3, `_brings_nothing`): a forge's merge button
+    joining unrelated work from an older base makes one, and nobody signs it.
 
     Git's own choice of commits for a path (`git log -- path`) is no help here: it leaves out a merge
     whose file is one parent's and follows that parent alone, which hides a merge that takes the file
     back to an old state. So every commit is compared with each of its parents (`diff-tree -m`), by
     their trees alone: nothing is fetched in a clone made without its files."""
     paths = [paths] if isinstance(paths, str) else list(paths)
-    revs = git(repo, "rev-list", "--topo-order", "--reverse", f"{since}..{tip}" if since else tip, "--")
-    if not revs.strip():
-        return []
+    parents, differ = _differing(repo, [f"{since}..{tip}" if since else tip], paths)
+    known: dict[str, bool] = {}
+    return [c for c in differ if len(parents[c]) < 2 or not _brings_nothing(repo, c, parents[c], paths, known)]
+
+
+def _differing(repo: str, revs: list[str], paths: list[str]) -> tuple[dict[str, list[str]], list[str]]:
+    """({commit: its parents} of the commits `git rev-list` gives for `revs`, those of them that have at one
+    of `paths` what one of their parents hasn't), both parents before children."""
+    parents = {line.split()[0]: line.split()[1:]
+               for line in git(repo, "rev-list", "--topo-order", "--reverse", "--parents", *revs, "--").splitlines() if line}
+    if not parents:
+        return {}, []
     out = git(repo, "--literal-pathspecs", "diff-tree", "--stdin", "-m", "--root", "-r", "--no-renames", "--", *paths,
-              input=revs.encode())
+              input="".join(f"{c}\n" for c in parents).encode())
     seen: dict[str, None] = {}        # a merge is printed once for each parent it differs from
     for line in out.splitlines():
         if line and not line.startswith(":"):
             seen.setdefault(line.split()[0])
-    return list(seen)
+    return parents, list(seen)
+
+
+def _state(repo: str, commit: str, paths: list[str]) -> list[str]:
+    """What a commit has at each of `paths`, as git names it (a file's or a folder's object); nothing for a
+    path it doesn't have. Two commits with the same answer have the same file and the same folder."""
+    return sorted(entry for entry in git(repo, "ls-tree", "-z", commit, "--", *paths).split("\0") if entry)
+
+
+def _brings_nothing(repo: str, merge: str, parents: list[str], paths: list[str], known: dict[str, bool]) -> bool:
+    """Whether a merge brings nothing new to `paths` (R10.7.3): what it has there is what one of its parents
+    has, and each other parent either has the same or brought no change of its own, which is one whose
+    history holds no commit that changed `paths` beyond the commits that parent has too. Such a merge
+    made no choice and wrote nothing: it has what its parent's line already had, checked commit by commit.
+
+    Every other merge is a change: one whose content is another parent's change undone (the old file
+    taken back over a veto), one that joins two changes, one that writes its own. #227's remedy counted
+    every merge that differs from a parent, so the merge button's commit for work that never touched the
+    file stopped a Trust whenever the work's branch was older than the file's last change (the owner's
+    decision 1 on #839). `known` keeps each merge's answer for one walk."""
+    if merge not in known:
+        mine, has = _state(repo, merge, paths), {p: _state(repo, p, paths) for p in parents}
+
+        def changed(other: str, kept: str) -> bool:
+            beyond, differ = _differing(repo, [other, "^" + kept], paths)
+            return any(len(beyond[c]) < 2 or not _brings_nothing(repo, c, beyond[c], paths, known) for c in differ)
+        known[merge] = any(has[kept] == mine and not any(has[other] != mine and changed(other, kept) for other in parents if other != kept)
+                           for kept in parents)
+    return known[merge]
 
 
 def last_commits_touching(repo: str, tip: str, path: str | list[str]) -> list[str]:
@@ -246,6 +286,16 @@ def last_commits_touching(repo: str, tip: str, path: str | list[str]) -> list[st
     if len(changed) < 2:
         return changed
     parents = {line.split()[0]: line.split()[1:] for line in git(repo, "rev-list", "--parents", tip, "--").splitlines() if line}
+    paths = [path] if isinstance(path, str) else list(path)
+
+    def above(c: str) -> list[str]:
+        """The parents to go on to from a commit that is no change: all of them, which have what it has; from a
+        merge that brings nothing new (`_brings_nothing`), only those that have what it has, since the others'
+        lines hold no change of their own and lead to older ones."""
+        if len(parents.get(c, [])) < 2:
+            return parents.get(c, [])
+        mine = _state(repo, c, paths)
+        return [p for p in parents[c] if _state(repo, p, paths) == mine]
 
     def reached(start: list[str], stop_at_changes: bool) -> set[str]:
         seen, todo, changes = set(), list(start), set(changed)
@@ -254,7 +304,7 @@ def last_commits_touching(repo: str, tip: str, path: str | list[str]) -> list[st
             if c not in seen:
                 seen.add(c)
                 if not (stop_at_changes and c in changes):
-                    todo.extend(parents.get(c, []))
+                    todo.extend(above(c) if stop_at_changes else parents.get(c, []))
         return seen
     first = reached([tip], True) & set(changed)         # the first change met on each way down from the tip
     under = reached([p for c in first for p in parents.get(c, [])], False)        # one of them may be under another
@@ -295,7 +345,13 @@ def trust_start(repo: str, tip: str, path: str | list[str]) -> tuple[str, list[s
     about anything: once its author amended it and pushed again, it was no ancestor of the branch,
     and every sync said the history was rewritten, for good (#839's review, B2-2)."""
     last = last_commits_touching(repo, tip, path)
-    return joined_at(repo, tip, last), last
+    start = joined_at(repo, tip, last)
+    # what the Trust is added with is read at `start`, and each of `last` is checked as the commit that made it:
+    # so each has what the tip has, or there is no start (whatever a history of merges makes of the above)
+    paths = [path] if isinstance(path, str) else list(path)
+    if start and {tuple(_state(repo, c, paths)) for c in [start, tip, *last]} != {tuple(_state(repo, tip, paths))}:
+        raise GitError("the commits that last changed the Trust's file don't agree on it")
+    return start, last
 
 
 def is_ancestor(repo: str, a: str, b: str) -> bool:
@@ -690,9 +746,10 @@ def advance(repo: str, tip: str, path: str, since: str, authorities: list[Author
     branches that no accepted merge has joined yet are both signed, but the second isn't built on the
     first: taking it would drop the first one's change, one that may already be applied.
 
-    `took(commit)` is called before the verified commit moves to `commit`: it reads the keys folder as that
+    `took(commit)` is called for each commit as it is accepted: it reads the keys folder as that
     commit has it into the keys the `authorities` carry (R10.7.4), which are what the commits after it are
-    checked with. So a key is read from the folder only as a verified commit has it, in the order of the
+    checked with. An accepted commit on a branch not yet joined is read too: the verified commit doesn't move
+    to it, but what it publishes, a revocation above all, counts for the merge that joins it. So a key is read from the folder only as a verified commit has it, in the order of the
     history: the folder at the tip, which anyone who can push writes, is never what a commit is checked
     with (#839's review, B2-1b). When the folder is over a limit there (a KeysOverLimit) the walk stops at
     that commit, problem "keys": nothing of such a folder is read, so the commit can't be the one the next
@@ -707,13 +764,13 @@ def advance(repo: str, tip: str, path: str, since: str, authorities: list[Author
         res.checks.append(chk)
         fpr = chk.signer.fingerprint.upper() if chk.signer else ""
         if chk.status == "good" and fpr in enabled:
+            if took:
+                try:
+                    took(c)
+                except KeysOverLimit as e:
+                    res.stopped, res.problem, res.detail = chk, "keys", str(e)
+                    break
             if not res.verified or is_ancestor(repo, res.verified, c):
-                if took:
-                    try:
-                        took(c)
-                    except KeysOverLimit as e:
-                        res.stopped, res.problem, res.detail = chk, "keys", str(e)
-                        break
                 res.verified = c
             continue
         res.stopped = chk

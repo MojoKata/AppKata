@@ -169,6 +169,7 @@ tests/test_trust.py::test_an_expired_authoritys_key_with_no_newer_copy_anywhere_
 tests/test_trust.py::test_a_key_that_is_not_the_authoritys_is_never_taken_for_it  # gpg not installed
 tests/test_trust.py::test_a_revocation_the_trust_publishes_stops_the_keys_next_change_and_an_older_copy_does_not_undo_it  # gpg not installed
 tests/test_trust.py::test_a_change_to_the_keys_folder_is_signed_by_an_authority_or_stops_the_trust  # gpg not installed
+tests/test_trust.py::test_a_revocation_published_on_a_branch_counts_for_the_merge_that_joins_it  # gpg not installed
 tests/test_trust.py::test_one_key_is_taken_out_of_its_copies_with_all_they_say_of_it_and_nothing_else  # gpg not installed
 tests/test_trust.py::test_a_trust_whose_commit_a_subkey_signed_is_added_under_the_main_key  # gpg not installed
 tests/test_trust.py::test_a_new_signer_who_signs_with_a_subkey_is_pending_under_the_main_key_and_trusted_by_it  # gpg not installed

@@ -183,23 +183,160 @@ def test_a_signed_change_that_arrives_through_a_signed_merge_is_applied(env):
     # the harmless side of CR1 #227: a veto signed on a branch and merged was never applied, with no warning
     repo, db, root = env
     tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
-    side(repo, "veto", first, TABLE + row("Xz", 0), "Trust 0 for xz", ssh_seed=A)
+    veto = side(repo, "veto", first, TABLE + row("Xz", 0), "Trust 0 for xz", ssh_seed=A)
     write(repo, "notes\n", "README.md")
     devtools.commit(repo, "notes", ssh_seed=A)
-    m = merge(repo, "veto", ssh_seed=A)
-    t = synced(env, tid)
-    assert t["problem"] == "" and t["verified_commit"] == m and rows(db, tid)["Xz"]["trust"] == 0
+    merge(repo, "veto", ssh_seed=A)
+    t = synced(env, tid)         # (the merge brings nothing new, so the last change is the branch's commit: R10.7.3)
+    assert t["problem"] == "" and t["verified_commit"] == veto and rows(db, tid)["Xz"]["trust"] == 0
 
 
-def test_a_signed_change_under_an_unsigned_merge_is_refused_with_the_warning(env):
-    # a forge's merge button: the merge is the commit that changed the main line's file, and nobody signed it
+def test_an_unsigned_merge_that_joins_two_signed_changes_is_refused_with_the_warning(env):
+    # a forge's merge button over two changes of the file: the merge is the commit that made the joined file, and
+    # nobody signed it
     repo, db, root = env
     tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
-    veto = side(repo, "veto", first, TABLE + row("Xz", 0), "Trust 0 for xz", ssh_seed=A)
-    m = merge(repo, "veto", author="Forge", email="noreply@forge.example")
+    side(repo, "krita", first, TABLE + row("Xz", 5) + row("Krita", 5), "Krita", ssh_seed=A)
+    write(repo, TABLE + row("Xz", 0))
+    veto = devtools.commit(repo, "Trust 0 for xz", ssh_seed=A)
+    m = merge(repo, "krita", text=TABLE + row("Xz", 0) + row("Krita", 5), author="Forge", email="noreply@forge.example")
     t = synced(env, tid)
     assert t["problem"] == "unsigned" and m[:7] in t["problem_detail"], dict(t)
     assert t["verified_commit"] == veto and rows(db, tid)["Xz"]["trust"] == 0     # the signed commit itself is applied
+
+
+# ---------------------------------------------------------------- a merge that brings nothing new (the owner's decision 1 on #839)
+# #227's remedy took every merge whose file differs from a parent's for a change, the merge button's commit for
+# work that never touched the file too: with the work's branch older than the file's last change, the Trust stopped
+# as "unsigned" at a commit nobody could have signed. A merge is a change when it chose between its parents or
+# wrote its own; one that has what one parent has, where no other parent brought a change, is none (R10.7.3).
+# How it slipped past: the remedy's tests merged only branches that changed the file. The class is "a commit
+# taken for a change by how it differs, not by what it brought", so each shape of merge is here: both orders of
+# its parents, three parents, and each way a merge still makes a choice.
+def unrelated(repo, branch, start, **who):
+    """A branch from `start` with one commit that isn't about AppKata.md; back on main afterwards."""
+    git_(repo, "checkout", "-q", "-b", branch, start)
+    write(repo, f"{branch}\n", f"{branch}.txt")
+    c = devtools.commit(repo, f"work on {branch}", **who)
+    git_(repo, "checkout", "-q", "main")
+    return c
+
+
+def joined(repo, branches, parents, text=None, **who):
+    """The branches merged into main in one merge commit, or main merged into the one branch and main moved there:
+    the same merge with its parents the other way round."""
+    if parents == "the other one first":
+        (branch,) = branches
+        git_(repo, "checkout", "-q", branch)
+        m = merge(repo, "main", text, **who)
+        git_(repo, "checkout", "-q", "main")
+        git_(repo, "reset", "-q", "--hard", m)
+        return m
+    git_(repo, "merge", "--no-ff", "--no-commit", *branches, check=text is None)
+    if text is not None:
+        write(repo, text)
+    return devtools.commit(repo, "Merge " + ", ".join(branches), **who)
+
+
+FORGE = {"author": "Forge", "email": "noreply@forge.example"}
+
+
+@pytest.mark.parametrize("parents", ["its own first", "the other one first"])
+def test_the_merge_button_for_unrelated_work_from_an_older_base_needs_no_signature(env, parents):
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    work = unrelated(repo, "feature", first, author="Eve", email="eve@x.org")   # begun before the file's next change
+    write(repo, TABLE + row("Xz", 0))
+    veto = devtools.commit(repo, "Trust 0 for xz", ssh_seed=A)
+    m = joined(repo, ["feature"], parents, **FORGE)
+    assert gitsig.show(repo, m, "AppKata.md") != gitsig.show(repo, work, "AppKata.md")           # what made it "a change"
+    assert gitsig.commits_touching(repo, m, "AppKata.md", first) == [veto]
+    t = synced(env, tid)
+    assert (t["problem"], t["problem_detail"], t["verified_commit"]) == ("", "", veto) and rows(db, tid)["Xz"]["trust"] == 0
+    write(repo, TABLE + row("Xz", 1))                   # and the Trust goes on above the merge
+    nxt = devtools.commit(repo, "next", ssh_seed=A)
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("", nxt) and rows(db, tid)["Xz"]["trust"] == 1
+    p = sync.preview_trust(Http(), repo)                # a Trust is added over such a merge at the signed change under it
+    assert not p.error and p.commit == nxt, p.error
+    git_(repo, "reset", "-q", "--hard", m)
+    p = sync.preview_trust(Http(), repo)
+    assert not p.error and (p.commit, p.start or p.commit) == (veto, veto), p.error
+    r = " ".join(reqdocs.item("R10.7.3").split())
+    assert "A merge that brings nothing new needs no signature" in r and "Every other merge is a change" in r
+
+
+@pytest.mark.parametrize("parents", ["its own first", "the other one first"])
+def test_a_merge_that_brings_a_signed_branchs_change_in_needs_no_signature_and_an_unsigned_one_is_still_refused(env, parents):
+    # the branch's commit is the change, walked and checked like any other; the merge above it added nothing
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    veto = side(repo, "veto", first, TABLE + row("Xz", 0), "Trust 0 for xz", ssh_seed=A)
+    write(repo, "notes\n", "README.md")
+    devtools.commit(repo, "notes")
+    m = joined(repo, ["veto"], parents, **FORGE)
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("", veto) and rows(db, tid)["Xz"]["trust"] == 0
+    sneaky = side(repo, "sneaky", m, TABLE + row("Xz", 0) + row("Evil", 5), "a row of my own", author="Eve", email="eve@x.org")
+    write(repo, "more notes\n", "README.md")
+    devtools.commit(repo, "more notes")
+    joined(repo, ["sneaky"], parents, **FORGE)
+    t = synced(env, tid)
+    assert t["problem"] == "unsigned" and sneaky[:7] in t["problem_detail"] and t["verified_commit"] == veto
+    assert set(rows(db, tid)) == {"Xz"}
+
+
+@pytest.mark.parametrize("parents", ["its own first", "the other one first"])
+@pytest.mark.parametrize("keeps", ["its own side's file", "the file from before both", "a file of its own"])
+def test_a_merge_that_chooses_or_writes_the_file_needs_a_signature(env, parents, keeps):
+    # the branch brought a signed change, and so did main: whatever the merge has is a choice somebody made
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    krita = side(repo, "krita", first, TABLE + row("Xz", 5) + row("Krita", 5), "Krita", ssh_seed=A)
+    write(repo, TABLE + row("Xz", 0))
+    veto = devtools.commit(repo, "Trust 0 for xz", ssh_seed=A)
+    text = {"its own side's file": TABLE + row("Xz", 5) + row("Krita", 5) if parents == "the other one first" else TABLE + row("Xz", 0),
+            "the file from before both": TABLE + row("Xz", 5), "a file of its own": TABLE + row("Xz", 0) + row("Krita", 5)}[keeps]
+    m = joined(repo, ["krita"], parents, text, **FORGE)
+    assert m in gitsig.commits_touching(repo, m, "AppKata.md", first)
+    t = synced(env, tid)
+    assert t["problem"] == "unsigned" and m[:7] in t["problem_detail"], dict(t)
+    assert rows(db, tid)["Xz"]["trust"] in (0, 5) and "Evil" not in rows(db, tid)
+    assert "isn't signed" in sync.preview_trust(Http(), repo).error
+    git_(repo, "reset", "-q", "--hard", veto)           # the same merge, signed by the Authority
+    git_(repo, "branch", "-f", "krita", krita)
+    m = joined(repo, ["krita"], "its own first", text, ssh_seed=A)
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("", m) and gitsig.show(repo, m, "AppKata.md") == text
+
+
+def test_a_merge_of_three_needs_a_signature_only_when_it_chooses(env):
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    unrelated(repo, "one", first)
+    unrelated(repo, "two", first)
+    write(repo, TABLE + row("Xz", 4))
+    four = devtools.commit(repo, "Trust 4", ssh_seed=A)
+    m = joined(repo, ["one", "two"], "", **FORGE)       # two branches of unrelated work, from before the change
+    assert len(git_(repo, "rev-list", "--parents", "-1", m).stdout.split()) == 4
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("", four) and rows(db, tid)["Xz"]["trust"] == 4
+    # one of three brings a signed change and the two others nothing: the merge has that branch's file
+    three = side(repo, "three", m, TABLE + row("Xz", 3), "Trust 3", ssh_seed=A)
+    unrelated(repo, "four", first)
+    write(repo, "notes\n", "README.md")
+    devtools.commit(repo, "notes")
+    m = joined(repo, ["three", "four"], "", **FORGE)
+    assert gitsig.show(repo, m, "AppKata.md") == TABLE + row("Xz", 3)
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("", three) and rows(db, tid)["Xz"]["trust"] == 3
+    # one of three brings a signed change, and the merge keeps main's file over it: a choice
+    side(repo, "five", m, TABLE + row("Xz", 0), "Trust 0", ssh_seed=A)
+    unrelated(repo, "six", first)
+    m = joined(repo, ["five", "six"], "", TABLE + row("Xz", 3), **FORGE)
+    t = synced(env, tid)
+    assert t["problem"] == "unsigned" and m[:7] in t["problem_detail"] and rows(db, tid)["Xz"]["trust"] in (0, 3)
+    assert rows(db, tid)["Xz"]["trust"] == 0 or t["verified_commit"] == three
 
 
 def test_an_unsigned_merge_that_takes_the_file_back_is_refused(env):
@@ -240,19 +377,22 @@ def test_a_signed_branch_not_built_on_the_applied_change_does_not_replace_it(env
 
 
 def test_adding_a_trust_takes_the_merge_as_the_commit_that_last_changed_the_file(env):
-    # R10.7.1, and the same commits as a sync walks: the merge that brought the change in is the last
-    # one that changed the file, so it is the one that must be signed, and the one a sync starts from
+    # R10.7.1, and the same commits as a sync walks: a merge that wrote the file is the last one that changed it,
+    # so it is the one that must be signed, and the one a sync starts from
     repo, db, root = env
     write(repo, TABLE + row("Xz", 5))
     first = devtools.commit(repo, "first", ssh_seed=A)
     side(repo, "veto", first, TABLE + row("Xz", 0), "Trust 0 for xz", ssh_seed=A)
+    write(repo, TABLE + row("Xz", 5) + row("Krita", 5))
+    devtools.commit(repo, "Krita", ssh_seed=A)
     git_(repo, "branch", "before")
-    m = merge(repo, "veto", author="Forge", email="noreply@forge.example")
+    both = TABLE + row("Xz", 0) + row("Krita", 5)
+    m = merge(repo, "veto", text=both, author="Forge", email="noreply@forge.example")
     p = sync.preview_trust(Http(), repo)
     assert "isn't signed" in p.error and m[:7] in p.error, p.error
 
     git_(repo, "reset", "-q", "--hard", "before")
-    m = merge(repo, "veto", ssh_seed=A)
+    m = merge(repo, "veto", text=both, ssh_seed=A)
     p = sync.preview_trust(Http(), repo)
     assert not p.error and p.commit == m, (p.error, p.commit)
     tid = sync.add_trust(db, p, root)
@@ -1190,6 +1330,35 @@ def test_a_change_to_the_keys_folder_is_signed_by_an_authority_or_stops_the_trus
     assert gitsig.commits_touching(repo, tip(repo), gitsig.signed_paths("AppKata.md"), revoked) == [hidden, tip(repo)]
     r = " ".join(reqdocs.item("R10.7").split())
     assert "Every commit that changed `AppKata.md` or the Trust's keys folder (`.appkata/keys/`, R10.7.1)" in r
+
+
+@needs_gpg
+@pytest.mark.parametrize("earlier", ["the branch's commit", "the main line's commit"])
+def test_a_revocation_published_on_a_branch_counts_for_the_merge_that_joins_it(env, gnupg, earlier):
+    # The keys are read as each commit the walk accepts has them (R10.7.4), a commit on a branch not yet joined too:
+    # the verified commit moves only along one line, and the folder was read only where it moved, so which of two
+    # branches the walk met first decided whether the merge above them was checked with the revocation.
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    fpr = keys.fingerprint(0)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    first = keys.commit(repo, "first")
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo), root)
+    other = second_authority(db, tid)
+    dates = ["2026-01-02T00:00:00Z", "2026-01-03T00:00:00Z"]
+    git_(repo, "checkout", "-q", "-b", "keys")
+    write(repo, revoked_copy(gnupg, fpr), ".appkata/keys/jo.asc")
+    devtools.commit(repo, "jo's key, revoked", date=dates[earlier != "the branch's commit"], **other)
+    git_(repo, "checkout", "-q", "main")
+    write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "Trust 4", date=dates[earlier == "the branch's commit"], **other)
+    git_(repo, "merge", "--no-ff", "--no-commit", "keys")
+    write(repo, TABLE + row("Xz", 0))
+    m = keys.commit(repo, "Merge branch 'keys'")              # signed by whoever took the key
+    t = synced(env, tid)
+    assert (t["problem"], t["problem_detail"]) == ("bad", f"Commit {m[:7]}: the signing key was revoked; not applied."), dict(t)
+    assert rows(db, tid)["Xz"]["trust"] in (4, 5) and key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"}
 
 
 def test_a_trust_is_added_at_the_last_change_of_its_file_or_its_keys_folder(env):
