@@ -229,24 +229,48 @@ def _how_it_broke(e: BaseException) -> str:
 
 class _NotKept(Exception):
     """What a download keeps on this computer, its partial file or the note beside it, couldn't be
-    written: `error` at `path`. No OSError, on purpose: it is no connection that broke (_BROKEN)."""
-    def __init__(self, path: str, error: OSError):
-        self.path, self.error = path, error
+    written, read or removed (`step`): `error` at `path`. No OSError, on purpose: it is no
+    connection that broke (_BROKEN)."""
+    def __init__(self, path: str, error: OSError, step: str = "written"):
+        self.path, self.error, self.step = path, error, step
         super().__init__(f"{path}: {error}")
+
+    def said(self) -> str:
+        """As the install's error says it: the folder and the system's reason, and for a step that
+        isn't the write, which of the download's files it was."""
+        folder, why = os.path.dirname(self.path), self.error.strerror or self.error
+        if self.step == "written":
+            return f"download failed: the file couldn't be written in {folder} ({why})"
+        return (f"download failed: {one_line(os.path.basename(self.path))[:200]} couldn't be {self.step} "
+                f"{'from' if self.step == 'removed' else 'in'} {folder} ({why})")
 
 
 @contextlib.contextmanager
-def _keeping(path: str):
-    """Around a step of download() that writes one of its own files at `path`: its OSError is this
+def _keeping(path: str, step: str = "written"):
+    """Around a step of download() on one of its own files at `path`: its OSError is this
     computer's (a full disk, a folder that can't be written), and leaves as :class:`_NotKept`. The
     same `try` reads the answer, whose OSError is a connection that broke and is tried again, and
     the two were one: a full disk was asked for the file three more times, with their waits, and
     then said as "download failed: [Errno 28] No space left on device; press Update again to
-    resume" (CR1.3-72)."""
+    resume" (CR1.3-72).
+
+    The steps outside that `try` are marked too, by what they do (`step`: "removed", "read"): the
+    stale partial file and note of another address removed before the first request, the partial
+    file measured, a stale one removed on a 416, the whole file read again for its SHA-256, and the
+    note removed at the end. Each left as Python's own OSError, which nothing on the way up takes
+    for an install's failure: "<App>: [Errno 13] Permission denied: '...'" as a toast, and
+    "crashed" with a traceback in the log (CR1.3-75)."""
     try:
         yield
     except OSError as e:
-        raise _NotKept(path, e) from None
+        raise _NotKept(path, e, step) from None
+
+
+def _gone(path: str) -> None:
+    """Remove one of download()'s own files, if it is there. Its failure is :class:`_NotKept`."""
+    with _keeping(path, "removed"):
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(path)
 
 
 def downloads_dir() -> str:
@@ -259,8 +283,9 @@ def download(url: str, dest: str, progress=None, cancel=None, timeout: float = 6
     """Download to dest through dest + ".part", resuming a broken or earlier download with a Range
     request when the server still has the same file (R4.8.2). Returns the SHA-256 hex
     digest of the whole file. Cancelling deletes the partial file; other failures keep it. A
-    failure to write the partial file is this computer's and no broken connection (:func:`_keeping`):
-    it isn't tried again, and the install error names the folder and the system's reason. Only
+    failure to write, read or remove one of its own files is this computer's and no broken
+    connection (:func:`_keeping`): it isn't tried again, and the install error names the folder
+    and the system's reason. Only
     from an https: address, through every redirect (:func:`_request`, R4.4): :class:`NotFetched`
     otherwise, before anything here is touched. With anything but a file at one of its three paths
     (:func:`_in_the_way`), or a file at `dest` that can't be replaced, it fails as an install
@@ -275,14 +300,22 @@ def download(url: str, dest: str, progress=None, cancel=None, timeout: float = 6
         meta = json.load(open(meta_path)) if os.path.exists(part) else {}
     except (OSError, ValueError):
         meta = {}
+    try:
+        return _download(url, dest, part, meta_path, meta, progress, cancel, timeout, retries)
+    except _NotKept as e:                       # this computer's fault: asking again changes nothing, and what came stays
+        raise InstallError(e.said()) from None
+
+
+def _download(url: str, dest: str, part: str, meta_path: str, meta: dict, progress, cancel, timeout: float, retries: int) -> str:
+    """download()'s own work, every step of it on one of its files marked (:func:`_keeping`)."""
     if meta.get("url") != url:                  # a different file: start over
         meta = {"url": url}
         for f in (part, meta_path):
-            if os.path.exists(f):
-                os.remove(f)
+            _gone(f)
     attempt = 0
     while True:
-        got = os.path.getsize(part) if os.path.exists(part) else 0
+        with _keeping(part, "read"):
+            got = os.path.getsize(part) if os.path.exists(part) else 0
         headers = {}
         if got and meta.get("validator"):
             headers.update({"Range": f"bytes={got}-", "If-Range": meta["validator"]})
@@ -325,20 +358,19 @@ def download(url: str, dest: str, progress=None, cancel=None, timeout: float = 6
                     raise OSError(f"the connection closed after {got} of {total} bytes")
             break
         except Cancelled:
-            for f in (part, meta_path):
-                if os.path.exists(f):
-                    os.remove(f)
+            for f in (part, meta_path):         # a file that can't be deleted makes it no less a cancel: it is said in the log
+                try:
+                    _gone(f)
+                except _NotKept as e:
+                    log.warning("the cancelled download's %s couldn't be removed: %s", f, e.error)
             raise
         except urllib.error.HTTPError as e:
             if e.code == 416 and got:           # the part is stale or already complete: start over
-                os.remove(part)
+                _gone(part)
                 attempt += 1
                 if attempt <= retries:
                     continue
             raise InstallError(f"download failed: HTTP {e.code}") from None
-        except _NotKept as e:                   # this computer's fault: asking again changes nothing, and what came stays
-            raise InstallError(f"download failed: the file couldn't be written in {os.path.dirname(e.path)} "
-                               f"({e.error.strerror or e.error})") from None
         except _UNSENDABLE as e:                # no connection that broke: trying again asks nothing new, and nothing came to resume
             # whose address it is, the error alone says: the file's own, one it was sent on to, or a proxy's from the user's settings
             raise InstallError(f"download failed: an address on the way to this file isn't a valid one ({_why_unsendable(e)}); "
@@ -350,16 +382,16 @@ def download(url: str, dest: str, progress=None, cancel=None, timeout: float = 6
             log.warning("download of %s broke at %d bytes (%s); resuming", url, got, _how_it_broke(e))
             time.sleep(min(10, 2 * attempt))
     h = hashlib.sha256()
-    with open(part, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
+    with _keeping(part, "read"):
+        with open(part, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
     try:
         os.replace(part, dest)
     except OSError as e:                        # Windows: another program has the file at `dest` open
         raise InstallError(f"download failed: the file that was downloaded couldn't replace the one at {dest} "
                            f"({e.strerror or e}); close a program that has it open, or delete it, then try again") from None
-    if os.path.exists(meta_path):
-        os.remove(meta_path)
+    _gone(meta_path)
     return h.hexdigest()
 
 

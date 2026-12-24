@@ -1225,6 +1225,219 @@ def test_a_connection_that_breaks_is_still_tried_again_and_said_as_one(server, t
     assert len(asked) == 4 and waits == [2, 4, 6]
 
 
+# ---------------------------------------------------------------- a download's other steps on its own files (R4.4, R4.8.2; CR1.3-75)
+# How it slipped past: CR1.3-72's tests fail each write in the `try` that also reads the answer,
+# since that is where a full disk was taken for a broken connection. The steps of download()
+# outside it were never failed: what they raised was no wrong retry, only Python's own OSError,
+# which the install's thread takes for a crash. The class is anything but an install's error
+# coming out of a download for a fault in its own files, so each step is failed here by name, and
+# then every call download() makes on its files is failed in turn, whichever it is.
+class _Continues(http.server.BaseHTTPRequestHandler):
+    """Serves `data` with a validator. A request for the rest of it is answered 206, or 416 when
+    nothing is left of it or the file is `stale`: the answer that has a download start over."""
+    data, stale, asked = b"", False, []
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        d, start = self.data, 0
+        self.asked.append(self.headers.get("Range") or "")
+        if self.headers.get("Range") and self.headers.get("If-Range") == '"v1"':
+            start = int(self.headers["Range"].split("=")[1].split("-")[0])
+            if self.stale or start >= len(d):
+                self.send_response(416)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(206)
+        else:
+            self.send_response(200)
+        self.send_header("ETag", '"v1"')
+        self.send_header("Content-Length", str(len(d) - start))
+        self.end_headers()
+        self.wfile.write(d[start:])
+
+
+@pytest.fixture
+def continues():
+    """A server of one file that a download can be continued from: its address, with what was asked of it."""
+    _Continues.data, _Continues.stale, _Continues.asked = bytes(range(256)) * 1000, False, []
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Continues)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}/file.bin"
+    httpd.shutdown()
+
+
+def _left_by(dest, url, part=b"what came of it"):
+    """An earlier download of `url` that stopped: its partial file and the note beside it."""
+    with open(str(dest) + ".part", "wb") as f:
+        f.write(part)
+    with open(str(dest) + ".part.json", "w") as f:
+        json.dump({"url": url, "validator": '"v1"'}, f)
+
+
+class _CantBeRead:
+    """A file open for reading on a disk that gives nothing back."""
+    def __init__(self, f):
+        self._f = f
+
+    def read(self, *a):
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self._f.close()
+
+
+# the step: (what an earlier download left, the file's ending, what fails on it, the reason, how it is said, the requests made by then)
+_OWN_STEPS = {
+    "another address's partial file, removed before the first request": ("another", ".part", "remove", errno.EACCES, "removed from", 0),
+    "another address's note, removed before the first request": ("another", ".part.json", "remove", errno.EACCES, "removed from", 0),
+    "the partial file, measured for where to go on": ("this", ".part", "getsize", errno.EACCES, "read in", 0),
+    "a partial file the server goes on from no longer (416), removed to start over": ("stale", ".part", "remove", errno.EACCES, "removed from", 1),
+    "the whole file, opened to be read again for its SHA-256": ("", ".part", "open", errno.EACCES, "read in", 1),
+    "the whole file, read again for its SHA-256": ("", ".part", "read", errno.EIO, "read in", 1),
+    "the note, removed at the end": ("", ".part.json", "remove", errno.EACCES, "removed from", 1),
+}
+
+
+@pytest.mark.parametrize("step", list(_OWN_STEPS))
+def test_a_download_whose_own_file_cant_be_removed_or_read_fails_as_this_computers_fault_naming_it(continues, tmp_path, monkeypatch, step):
+    left, ending, what, reason, said, requests = _OWN_STEPS[step]
+    data = _Continues.data
+    dl = tmp_path / "dl"
+    dl.mkdir()
+    dest = dl / "file.bin"
+    target, fails, waits = str(dest) + ending, [True], []
+    if left:
+        _left_by(dest, "https://example.org/another.bin" if left == "another" else continues, data[:1000])
+    _Continues.stale = left == "stale"
+    remove, getsize = os.remove, os.path.getsize
+
+    def error():
+        return OSError(reason, os.strerror(reason), target) if reason == errno.EIO else PermissionError(reason, os.strerror(reason), target)
+
+    def remove_(path):
+        if fails[0] and what == "remove" and str(path) == target and os.path.exists(path):
+            raise error()
+        return remove(path)
+
+    def getsize_(path):
+        if fails[0] and what == "getsize" and str(path) == target:
+            raise error()
+        return getsize(path)
+
+    def open_(path, mode="r", *a, **k):
+        if fails[0] and str(path) == target and mode == "rb":
+            if what == "open":
+                raise error()
+            if what == "read":
+                return _CantBeRead(open(path, mode, *a, **k))
+        return open(path, mode, *a, **k)
+    monkeypatch.setattr(install.os, "remove", remove_)
+    monkeypatch.setattr(install.os.path, "getsize", getsize_)
+    monkeypatch.setattr(install, "open", open_, raising=False)
+    monkeypatch.setattr(install.time, "sleep", waits.append)
+    with pytest.raises(install.InstallError) as e:
+        install.download(continues, str(dest))
+    assert str(e.value) == f"download failed: file.bin{ending} couldn't be {said} {dl} ({os.strerror(reason)})"
+    assert waits == [] and len(_Continues.asked) == requests        # not tried again, as a broken connection is
+    assert os.path.exists(target)                                   # the file it is about is still there
+    fails[0] = False                                                # with the fault gone, the same download ends as any does
+    _Continues.stale = False
+    assert install.download(continues, str(dest)) == hashlib.sha256(data).hexdigest()
+    assert dest.read_bytes() == data and sorted(os.listdir(dl)) == ["file.bin"]
+
+
+@pytest.mark.parametrize("ending", [".part", ".part.json"])
+def test_a_cancelled_download_whose_file_cant_be_removed_is_still_a_cancel_and_the_log_says_what_stayed(continues, tmp_path, monkeypatch, caplog, ending):
+    dest = tmp_path / "file.bin"
+    remove = os.remove
+
+    def remove_(path):
+        if str(path) == str(dest) + ending and os.path.exists(path):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        return remove(path)
+    monkeypatch.setattr(install.os, "remove", remove_)
+    with caplog.at_level("WARNING", logger=install.log.name), pytest.raises(install.Cancelled):
+        install.download(continues, str(dest), cancel=lambda: True)
+    assert sorted(os.listdir(tmp_path)) == ["file.bin" + ending]    # the other was removed
+    assert [r.getMessage() for r in caplog.records] == [f"the cancelled download's {dest}{ending} couldn't be removed: "
+                                                        f"[Errno {errno.EACCES}] {os.strerror(errno.EACCES)}: '{dest}{ending}'"]
+
+
+_DOWNLOADS = {       # what an earlier download left, and whether the server still goes on from it
+    "a first download": ("", False), "one that goes on from a partial file": ("this", False),
+    "one over another address's partial file": ("another", False), "one whose partial file is stale": ("stale", True),
+}
+
+
+@pytest.mark.parametrize("which", list(_DOWNLOADS))
+def test_no_step_of_a_download_on_its_own_files_brings_anything_but_an_install_error_out_of_it(continues, tmp_path, monkeypatch, which):
+    """Whichever call it is: the n-th thing download() does with a file fails, for every n until
+    the download has no n-th. It ends with the file or as an InstallError, and never tried again."""
+    left, stale = _DOWNLOADS[which]
+    data = _Continues.data
+    calls, fail_at, waits = [0], [0], []
+
+    def step(name, real):
+        def call(*a, **k):
+            calls[0] += 1
+            if calls[0] == fail_at[0]:
+                raise OSError(errno.EIO, os.strerror(errno.EIO), name)
+            return real(*a, **k)
+        return call
+
+    class File:
+        def __init__(self, f):
+            self._f = f
+            self.read, self.write = step("read", f.read), step("write", f.write)
+
+        def close(self):
+            if not self._f.closed:
+                self._f.close()                 # closed whatever comes, so no file is left held
+                step("close", lambda: None)()
+
+        closed = property(lambda self: self._f.closed)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.close()
+    monkeypatch.setattr(install.os, "remove", step("remove", os.remove))
+    monkeypatch.setattr(install.os, "replace", step("replace", os.replace))
+    monkeypatch.setattr(install.os.path, "getsize", step("getsize", os.path.getsize))
+    monkeypatch.setattr(install, "open", lambda path, *a, **k: File(step("open", open)(path, *a, **k)), raising=False)
+    monkeypatch.setattr(install.time, "sleep", waits.append)
+    ended = []
+    for n in range(1, 200):
+        dl = tmp_path / f"dl{n}"
+        dl.mkdir()
+        dest = dl / "file.bin"
+        if left:
+            calls[0], fail_at[0] = 0, 0
+            _left_by(dest, "https://example.org/another.bin" if left == "another" else continues, data[:1000])
+        _Continues.stale = stale
+        calls[0], fail_at[0] = 0, n
+        try:
+            digest = install.download(continues, str(dest))
+        except install.InstallError as e:
+            assert str(e).startswith("download failed: ") and os.strerror(errno.EIO) in str(e), (n, str(e))
+            ended.append("an install error")
+        else:                                   # a step whose failure the download gets past (the note read at its start)
+            assert digest == hashlib.sha256(data).hexdigest() and dest.read_bytes() == data, n
+            ended.append("the file")
+        if calls[0] < n:                        # it had no n-th step: every one has been failed
+            break
+    else:
+        raise AssertionError("the download never ran out of steps")
+    assert waits == [] and ended[-1] == "the file" and ended.count("an install error") >= 5, ended
+
+
 # ---------------------------------------------------------------- a host name that can't be encoded (R4.4, R4.8.2; CR1.3-57)
 # How it slipped past: the addresses that can't be asked for, above, are the ones http.client
 # refuses by its own InvalidURL (a space, a control character, a port that is no number). A host
