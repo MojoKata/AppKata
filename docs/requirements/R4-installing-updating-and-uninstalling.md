@@ -245,7 +245,9 @@ lists the file: the file's own first (`<file>.sha256`, `<file>.sha256sum`), then
 lists (`SHA256SUMS`, `checksums.txt`) in the release's order. A list's line is the file's when it
 names the file as the release does, or when one of the two gives the file's name alone and the
 other a path that ends in it (`./dist/app.AppImage` for `app.AppImage`); a line for a file of that
-name in another folder is another file's. A checksum of another kind
+name in another folder is another file's. When more than one line is the file's and they differ (a
+release that names its file `app.bin` beside a list with `linux/app.bin` and `windows/app.bin`), the
+list doesn't say which one the file is, and the file passes when its SHA-256 is any of theirs. A checksum of another kind
 (`<file>.sha512`, `SHA512SUMS`) is not read.
 
 When a release has checksum files and none of them gives the file's SHA-256, the file is installed

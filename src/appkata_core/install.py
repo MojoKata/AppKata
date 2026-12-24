@@ -437,9 +437,11 @@ def head_bytes(url: str, n: int = 1 << 20, timeout: float = 30) -> bytes:
 _SUMS_MAX = 1 << 20        # how much of a checksum file is read
 
 
-def expected_sha256(asset: Asset, assets: list[Asset]) -> tuple[str, str, str]:
-    """(hex, source, why not) of the checksum to compare with: the forge digest, or the first of
-    the release's checksum files that lists this file (R4.4). Each one is tried
+def expected_sha256(asset: Asset, assets: list[Asset]) -> tuple[frozenset[str], str, str]:
+    """(the SHA-256s, source, why not) of the checksum to compare with: the forge digest, or what
+    the first of the release's checksum files that lists this file gives for it (R4.4), which is
+    one value but for a list that names more than one file the release's name fits (_sha256_in):
+    the file passes when its own is any of them. None when there is nothing to compare with. Each one is tried
     (assets.checksums_for): the first found was the only one read, so a list for another
     platform's files, or one of another kind of digest, left a file Unverified that the next list
     covered (CR1.3-6).
@@ -450,7 +452,7 @@ def expected_sha256(asset: Asset, assets: list[Asset]) -> tuple[str, str, str]:
     published none (CR1.3-29). "" when the release has none. A checksum file at an address AppKata
     doesn't download from (:func:`_request`) is one that couldn't be read."""
     if asset.digest.startswith("sha256:"):
-        return asset.digest.split(":", 1)[1].lower(), "forge digest", ""
+        return frozenset({asset.digest.split(":", 1)[1].lower()}), "forge digest", ""
     why = []
     for sums in checksums_for(asset, assets):
         name = one_line(sums.name)[:80]         # the release's own text, on its way to a tooltip
@@ -476,7 +478,7 @@ def expected_sha256(asset: Asset, assets: list[Asset]) -> tuple[str, str, str]:
             return found, sums.name, ""
         why.append(f"{name} is longer than 1 MB, and the part AppKata reads doesn't list this file" if cut
                    else f"{name} doesn't list this file")
-    return "", "", "; ".join(why)
+    return frozenset(), "", "; ".join(why)
 
 
 _SHA256_HEX = re.compile(r"[0-9a-fA-F]{64}")
@@ -491,10 +493,19 @@ def _listed_as(name: str) -> str:
     return name
 
 
-def _sha256_in(text: str, name: str, own: bool = False) -> str:
-    """The SHA-256 a checksum file's text gives for the release's file `name`: its line's, or, in
+def _sha256_in(text: str, name: str, own: bool = False) -> frozenset[str]:
+    """The SHA-256s a checksum file's text gives for the release's file `name`: its lines', or, in
     the file's `own` checksum file (`<file>.sha256`, `<file>.sha256sum`), the one value it holds
-    when it holds nothing else. "" when it has none.
+    when it holds nothing else. None when it has none.
+
+    Most often one. More when more than one line is the file's by the rule below, each with its own
+    value: a release that names its file by the name alone (`app.bin`, as a GitHub asset is) beside
+    a list made over the build's tree, with `linux/app.bin` and `windows/app.bin`. The list doesn't
+    say which of the two the release's file is, and it was held to the first line's value: when it
+    was the other file, its install stopped as not matching a checksum the list does give for a
+    file of that name (#845's review, N4). So every value is returned and the file passes when its
+    SHA-256 is one of them: each is one the list publishes for a file of that name, and a file that
+    is none of them is still stopped. Giving none would install it Unverified, which is weaker.
 
     A digest alone names no file, and only the name of the file it is in says whose it is. In a
     list (`SHA256SUMS`, `checksums.txt`) it was taken as the checksum of whichever file was looked
@@ -530,9 +541,9 @@ def _sha256_in(text: str, name: str, own: bool = False) -> str:
     def by_its_own_name(listed: str) -> bool:
         return ("/" not in listed or "/" not in mine) and listed.rsplit("/", 1)[-1] == mine.rsplit("/", 1)[-1]
     for same in (lambda listed: listed == mine, by_its_own_name):
-        if found := next((digest for listed, digest in lines if same(listed)), ""):
+        if found := frozenset(digest for listed, digest in lines if same(listed)):
             return found
-    return text.strip().lower() if own and _SHA256_HEX.fullmatch(text.strip()) else ""
+    return frozenset({text.strip().lower()} if own and _SHA256_HEX.fullmatch(text.strip()) else ())
 
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
@@ -1957,7 +1968,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
         if phase:
             phase("Verifying")
         want, how, why_not = expected_sha256(asset, assets)
-        if want and got != want:
+        if want and got not in want:
             raise InstallError(f"the download doesn't match its checksum ({how}); nothing was installed")
         verified = "checksum" if want else "unverified"
         if why_not:

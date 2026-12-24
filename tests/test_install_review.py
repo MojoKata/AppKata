@@ -143,7 +143,7 @@ def test_a_file_is_checked_against_the_first_of_its_releases_checksum_files_that
     with two such files. Here each of them, in each order, as a release publishes them."""
     others, used = _CHECKSUM_FILES[release]
     a, files = _release_with(server, others)
-    assert install.expected_sha256(a, files)[:2] == ((_SHA, used) if used else ("", ""))
+    assert install.expected_sha256(a, files)[:2] == (({_SHA}, used) if used else (set(), ""))
     # the same release with another file under that name: stopped wherever a SHA-256 of it is published
     a, files = _release_with(server, others, data=b"tampered")
     if used:
@@ -204,7 +204,7 @@ def test_a_checksum_file_that_gives_no_checksum_is_said_with_the_reason(server, 
     install went on as Unverified with no word of it, as if the release published nothing."""
     others, used, why = _NO_CHECKSUM[release]
     a, files = _release_of(server, others)
-    assert install.expected_sha256(a, files) == (_SHA if used else "", used, why)
+    assert install.expected_sha256(a, files) == ({_SHA} if used else set(), used, why)
 
 
 @linux_only
@@ -218,28 +218,37 @@ def test_an_install_that_couldnt_use_its_releases_checksum_file_keeps_why_in_its
     assert ("checked against no checksum: " + why in caplog.text) == bool(why)
 
 
-# How a release names its file -> how its checksum list names it: (the list's text, whether that is this file's line)
+# How a release names its file -> how its checksum list names it: (the list's text, the SHA-256s it gives for this file: none when no line is its)
 _LISTED_AS = {
-    "a path, listed by that path": ("dist/App.AppImage", f"{_OTHER}  dist/Other.AppImage\n{_SHA}  dist/App.AppImage\n", True),       # the finding's case
-    "a path, listed by the file's own name": ("dist/App.AppImage", f"{_SHA}  App.AppImage\n", True),
-    "a path, listed from the build's folder": ("dist/App.AppImage", f"{_SHA} *./dist/App.AppImage\n", True),
+    "a path, listed by that path": ("dist/App.AppImage", f"{_OTHER}  dist/Other.AppImage\n{_SHA}  dist/App.AppImage\n", [_SHA]),       # the finding's case
+    "a path, listed by the file's own name": ("dist/App.AppImage", f"{_SHA}  App.AppImage\n", [_SHA]),
+    "a path, listed from the build's folder": ("dist/App.AppImage", f"{_SHA} *./dist/App.AppImage\n", [_SHA]),
     # #845's review, U01-3: a path against another path is another file, whatever the two end in. Each case here was
     # held to the other file's digest, and its install stopped as not matching a checksum the list doesn't give for it
-    "a path, and the list has only a file of that name in another folder": ("dist/App.AppImage", f"{_SHA}  out/linux/App.AppImage\n", False),
-    "one of two files of one name, and the list has only the other's path": ("windows/App.AppImage", f"{_SHA}  linux/App.AppImage\n", False),
-    "a path, and the list has only that name under a longer path": ("dist/App.AppImage", f"{_SHA}  ./out/dist/App.AppImage\n", False),
-    "a path by backslashes, and the list has only another folder's": ("windows\\App.AppImage", f"{_SHA}  linux/App.AppImage\n", False),
-    "a path by backslashes, listed by that path": ("dist\\App.AppImage", f"{_SHA}  dist\\App.AppImage\n", True),
-    "a path by backslashes, listed with slashes": ("dist\\App.AppImage", f"{_SHA}  dist/App.AppImage\n", True),
-    "a name, listed by a path": ("App.AppImage", f"{_SHA}  ./dist/App.AppImage\n", True),
-    "a name, listed by it": ("App.AppImage", f"{_SHA}  App.AppImage\n", True),
+    "a path, and the list has only a file of that name in another folder": ("dist/App.AppImage", f"{_SHA}  out/linux/App.AppImage\n", []),
+    "one of two files of one name, and the list has only the other's path": ("windows/App.AppImage", f"{_SHA}  linux/App.AppImage\n", []),
+    "a path, and the list has only that name under a longer path": ("dist/App.AppImage", f"{_SHA}  ./out/dist/App.AppImage\n", []),
+    "a path by backslashes, and the list has only another folder's": ("windows\\App.AppImage", f"{_SHA}  linux/App.AppImage\n", []),
+    "a path by backslashes, listed by that path": ("dist\\App.AppImage", f"{_SHA}  dist\\App.AppImage\n", [_SHA]),
+    "a path by backslashes, listed with slashes": ("dist\\App.AppImage", f"{_SHA}  dist/App.AppImage\n", [_SHA]),
+    "a name, listed by a path": ("App.AppImage", f"{_SHA}  ./dist/App.AppImage\n", [_SHA]),
+    "a name, listed by it": ("App.AppImage", f"{_SHA}  App.AppImage\n", [_SHA]),
     "one of two files of one name, each listed by its path, this one last":
-        ("x86_64/App.AppImage", f"{_OTHER}  arm64/App.AppImage\n{_SHA}  x86_64/App.AppImage\n", True),
+        ("x86_64/App.AppImage", f"{_OTHER}  arm64/App.AppImage\n{_SHA}  x86_64/App.AppImage\n", [_SHA]),
     "one of two files of one name, each listed by its path, this one first":
-        ("x86_64/App.AppImage", f"{_SHA}  x86_64/App.AppImage\n{_OTHER}  arm64/App.AppImage\n", True),
-    "a path, and the list has only a file whose name ends as this one's": ("dist/App.AppImage", f"{_SHA}  dist/My-App.AppImage\n", False),
-    "a path, and the list has only a folder of that name": ("dist/App.AppImage", f"{_SHA}  App.AppImage/readme.txt\n", False),
-    "a path, and the list has only another file of its folder": ("dist/App.AppImage", f"{_SHA}  dist/Other.AppImage\n", False),
+        ("x86_64/App.AppImage", f"{_SHA}  x86_64/App.AppImage\n{_OTHER}  arm64/App.AppImage\n", [_SHA]),
+    "a path, and the list has only a file whose name ends as this one's": ("dist/App.AppImage", f"{_SHA}  dist/My-App.AppImage\n", []),
+    "a path, and the list has only a folder of that name": ("dist/App.AppImage", f"{_SHA}  App.AppImage/readme.txt\n", []),
+    "a path, and the list has only another file of its folder": ("dist/App.AppImage", f"{_SHA}  dist/Other.AppImage\n", []),
+    # #845's review, N4 (the owner's decision A): the release names its file by the name alone, and the list has files of
+    # that name in two folders. It doesn't say which one the release's file is, so the file passes as either of them; it
+    # was held to the first line's, and stopped when it was the other. A third file under that name is still stopped.
+    "a name, and the list has files of that name in two folders, this one last":
+        ("App.AppImage", f"{_OTHER}  windows/App.AppImage\n{_SHA}  linux/App.AppImage\n", [_OTHER, _SHA]),
+    "a name, and the list has files of that name in two folders, this one first":
+        ("App.AppImage", f"{_SHA}  linux/App.AppImage\n{_OTHER}  windows/App.AppImage\n", [_OTHER, _SHA]),
+    "a name, listed by it and by a path as well: its own line is the one": ("App.AppImage", f"{_OTHER}  old/App.AppImage\n{_SHA}  App.AppImage\n", [_SHA]),
+    "a name, listed in two folders with one value": ("App.AppImage", f"{_SHA}  a/App.AppImage\n{_SHA}  b/App.AppImage\n", [_SHA]),
 }
 
 
@@ -256,17 +265,43 @@ def test_a_file_is_found_in_a_checksum_list_by_the_releases_name_for_it_or_by_it
     with open(os.path.join(here, "docs", "requirements", "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
         assert ("A list's line is the file's when it names the file as the release does, or when one of the two gives the file's name "
                 "alone and the other a path that ends in it (`./dist/app.AppImage` for `app.AppImage`); a line for a file of that name "
-                "in another folder is another file's.") in " ".join(f.read().split())
+                "in another folder is another file's. When more than one line is the file's and they differ (a release that names its "
+                "file `app.bin` beside a list with `linux/app.bin` and `windows/app.bin`), the list doesn't say which one the file is, "
+                "and the file passes when its SHA-256 is any of theirs.") in " ".join(f.read().split())
     root, base = server
     (root / "SHA256SUMS").write_text(text, newline="\n")
     a = Asset(name, base + "/App.AppImage")
     files = [a, Asset("SHA256SUMS", base + "/SHA256SUMS")]
-    assert install.expected_sha256(a, files) == ((_SHA, "SHA256SUMS", "") if listed else ("", "", "SHA256SUMS doesn't list this file"))
+    assert install.expected_sha256(a, files) == ((set(listed), "SHA256SUMS", "") if listed else (set(), "", "SHA256SUMS doesn't list this file"))
     (root / "App.AppImage").write_bytes(b"tampered")           # another file under that name: stopped where the list has it
     if listed:
         with pytest.raises(install.InstallError, match=re.escape("doesn't match its checksum (SHA256SUMS)")):
             install.install(env, APP, a, "appimage", files)
         assert _downloads() == [] and env.one("SELECT * FROM installs") is None
+
+
+@linux_only
+@pytest.mark.parametrize("first", ["linux", "windows"])
+def test_a_file_named_alone_passes_as_either_file_of_that_name_its_list_has_and_as_no_other(env, server, tmp_path, first):
+    # #845's review, N4. How it slipped past: every case above gives the file one line that can be its own. The class is
+    # a list that doesn't say which of its lines is the file's, so the install itself is asked, with each of the two files
+    # published under the release's name, in each order of the list, and with a third file under that name.
+    root, base = server
+    theirs = {"linux": _FILE, "windows": b"another file"}
+    lines = [f"{hashlib.sha256(theirs[folder]).hexdigest()}  {folder}/App.AppImage" for folder in (first, "windows" if first == "linux" else "linux")]
+    (root / "SHA256SUMS").write_text("\n".join(lines) + "\n", newline="\n")
+    a = Asset("App.AppImage", base + "/App.AppImage")
+    files = [a, Asset("SHA256SUMS", base + "/SHA256SUMS")]
+    for n, data in enumerate(theirs.values()):
+        (root / "App.AppImage").write_bytes(data)
+        rec = install.install(env, APP, a, "appimage", files, portable=install.Portable(folder=str(tmp_path / f"apps{n}"), app_menu=False))
+        assert (rec["verified"], rec["checksum_source"]) == ("checksum", "SHA256SUMS")
+        env.x("DELETE FROM installs")
+    (root / "App.AppImage").write_bytes(b"tampered")
+    with pytest.raises(install.InstallError, match=re.escape("doesn't match its checksum (SHA256SUMS)")):
+        install.install(env, APP, a, "appimage", files, portable=install.Portable(folder=str(tmp_path / "apps9"), app_menu=False))
+    assert env.one("SELECT * FROM installs") is None
+    assert install.expected_sha256(a, files) == ({_SHA, _OTHER}, "SHA256SUMS", "")
 
 
 _LISTS_NOTHING = "{} doesn't list this file"
@@ -307,9 +342,9 @@ def test_a_digest_with_no_file_name_is_a_files_checksum_only_in_that_files_own_c
     for i, (file, text) in enumerate(sums):
         (root / f"sums-{i}").write_bytes((text + ends).encode())
     files = [a, other] + [Asset(file, f"{base}/sums-{i}") for i, (file, _) in enumerate(sums)]
-    assert install.expected_sha256(a, files) == (_SHA if used else "", used, why)
+    assert install.expected_sha256(a, files) == ({_SHA} if used else set(), used, why)
     if len(sums) == 1 and not used:              # a list alone: the other program is held to its digest no more than this one
-        assert install.expected_sha256(other, files) == ("", "", why)
+        assert install.expected_sha256(other, files) == (set(), "", why)
 
 
 # What a checksum list's line can look like -> whether it is App.AppImage's
@@ -329,8 +364,8 @@ def test_the_lines_of_a_checksum_list_that_name_a_file(line):
     """R4.4: a line is a SHA-256 of 64 hex digits, spaces, and the file's name (after `*`, as
     sha256sum marks a file read as binary), whatever space is around them."""
     for text in (line, line + "\n", f"{_OTHER}  Other.AppImage\n{line}\n{_OTHER}  More.AppImage\n"):
-        assert install._sha256_in(text, "App.AppImage") == (_SHA if _LINES[line] else "")
-    assert install._sha256_in(f"{_SHA}  My  App.AppImage\n", "My  App.AppImage") == _SHA      # a name's own spaces are its own
+        assert install._sha256_in(text, "App.AppImage") == ({_SHA} if _LINES[line] else set())
+    assert install._sha256_in(f"{_SHA}  My  App.AppImage\n", "My  App.AppImage") == {_SHA}     # a name's own spaces are its own
 
 
 _N = (1 << 20) - 200                # with a line or two more, the 1 MB that is read of a checksum file
@@ -358,7 +393,7 @@ from appkata_core import install
 out = {}
 for name, (text, own, gives) in json.load(sys.stdin).items():
     start = time.perf_counter()
-    out[name] = [install._sha256_in(text, "App.AppImage", own), time.perf_counter() - start]
+    out[name] = ["".join(install._sha256_in(text, "App.AppImage", own)), time.perf_counter() - start]
     print(name, out[name], file=sys.stderr, flush=True)
 json.dump(out, sys.stdout)
 """
@@ -823,7 +858,7 @@ def test_the_exe_probe_and_the_checksum_fetch_take_a_broken_answer_as_no_answer(
     _BadAnswers.how, _BadAnswers.times = _BREAKS[breaks][:2]
     assert install.head_bytes(bad_answers, 200_000) == b""
     a = Asset("App.AppImage", bad_answers + "?the-file")
-    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", bad_answers)]) == ("", "", "couldn't read SHA256SUMS")
+    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", bad_answers)]) == (set(), "", "couldn't read SHA256SUMS")
 
 
 # ---------------------------------------------------------------- an address that can't be asked for (R4.8.2)
@@ -947,7 +982,7 @@ def _refused_everywhere(url, folder, at_once=False):
     assert install.head_bytes(url) == b""
     a = Asset("App.AppImage", "https://example.org/App.AppImage")
     hex_, source, why = install.expected_sha256(a, [a, Asset("SHA256SUMS", url)])
-    assert (hex_, source) == ("", "") and why.startswith("couldn't read SHA256SUMS"), why
+    assert (hex_, source) == (set(), "") and why.startswith("couldn't read SHA256SUMS"), why
     return why
 
 
@@ -1141,7 +1176,7 @@ def test_a_redirect_on_this_computer_itself_is_followed_as_the_tests_servers_nee
     assert install.head_bytes(sends_on + "/go", 4) == _FILE[:4]
     _SendsOn.to = sends_on + "/sums"
     a = Asset("App.AppImage", sends_on + "/file")
-    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", sends_on + "/go")]) == (_SHA, "SHA256SUMS", "")
+    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", sends_on + "/go")]) == ({_SHA}, "SHA256SUMS", "")
 
 
 # #845's review, U04b2-9 (d). The redirect above is followed with no proxy set, and 841d4df's rule (plain http: to
@@ -1155,7 +1190,7 @@ def test_a_redirect_on_this_computer_itself_is_followed_past_a_proxy_too(tmp_pat
     del _SendsOn.asked[:]
     _SendsOn.to = f"http://localhost:{port}/sums"
     a = Asset("App.AppImage", sends_on + "/file")
-    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", sends_on + "/go")]) == (_SHA, "SHA256SUMS", "")
+    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", sends_on + "/go")]) == ({_SHA}, "SHA256SUMS", "")
     assert proxy.asked == [] and _SendsOn.asked == ["/go", "/sums"]
 
 
@@ -1203,7 +1238,7 @@ def test_an_https_address_and_a_redirect_from_it_to_another_are_downloaded_from(
     assert install.download("https://example.org/x.AppImage", str(tmp_path / "x.AppImage")) == _SHA
     assert (tmp_path / "x.AppImage").read_bytes() == _FILE and install.head_bytes("https://example.org/x.AppImage", 4) == _FILE[:4]
     a = Asset("App.AppImage", "https://example.org/x.AppImage")
-    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", "https://example.org/SHA256SUMS")]) == (_SHA, "SHA256SUMS", "")
+    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", "https://example.org/SHA256SUMS")]) == ({_SHA}, "SHA256SUMS", "")
     assert no_network == []
 
 
@@ -1552,7 +1587,7 @@ def test_an_address_whose_host_name_cant_be_encoded_fails_as_an_address_that_isn
     assert waits == [] and os.listdir(dl) == []         # not tried again, and nothing kept to resume
     assert install.head_bytes(address) == b""
     a = Asset("App.AppImage", "https://example.org/App.AppImage")
-    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", address)]) == ("", "", "couldn't read SHA256SUMS")
+    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", address)]) == (set(), "", "couldn't read SHA256SUMS")
     assert no_network == []
 
 
@@ -1567,7 +1602,7 @@ def test_a_redirect_to_a_host_name_that_cant_be_encoded_fails_the_same_way(tmp_p
                             f"the file's own address is {sends_on}/go")
     assert waits == [] and os.listdir(tmp_path) == [] and install.head_bytes(sends_on + "/go") == b""
     a = Asset("App.AppImage", sends_on + "/file")
-    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", sends_on + "/go")]) == ("", "", "couldn't read SHA256SUMS")
+    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", sends_on + "/go")]) == (set(), "", "couldn't read SHA256SUMS")
     assert no_network == []
 
 
@@ -1590,7 +1625,7 @@ def test_no_address_brings_anything_but_an_install_error_out_of_a_request(tmp_pa
     assert install.head_bytes(address, timeout=5) == b""
     a = Asset("App.AppImage", "https://example.org/App.AppImage")
     hex_, source, why = install.expected_sha256(a, [a, Asset("SHA256SUMS", address)])
-    assert (hex_, source) == ("", "") and why.startswith("couldn't read SHA256SUMS")
+    assert (hex_, source) == (set(), "") and why.startswith("couldn't read SHA256SUMS")
     assert str(e.value).encode("utf-8") and why.encode("utf-8")        # and what each says can be written, whatever the address held (CR1.3-74)
     assert not [r for r in no_network if isinstance(r, tuple)]         # a name may be looked up; no one is connected to
 
