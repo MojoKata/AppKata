@@ -1,0 +1,6 @@
+# Batch 1 of the relay for CR1's unit U08 (Trust signatures and keys)
+# One line an item, in the order to take them: its issue, what it is. Each record: gh issue view <n> -R MojoKata/AppKata --json title,body,comments
+
+#227  |  High: a Trust's sync skips changes that arrive through a merge commit, so an unsigned change is applied
+#255  |  Med: the tests hold one OpenPGP path, and no merge commit or bad SSH signature in a Trust's history (its merge cases are #227's tests)
+#228  |  High: a Trust URL that starts with `-` reaches `git clone` as an option
