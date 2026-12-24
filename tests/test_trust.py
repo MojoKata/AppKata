@@ -615,6 +615,23 @@ def test_a_verifier_that_fails_on_a_signature_makes_it_a_bad_one(env, monkeypatc
     assert (chk.status, chk.reason, chk.signer) == ("bad", "the signature can't be read", None)
 
 
+@pytest.mark.parametrize("key_type", ["ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "sk-ssh-ed25519@openssh.com", "ssh-dss"])
+def test_a_signature_by_an_ssh_key_of_a_type_that_is_not_checked_is_not_applied_and_names_no_signer(env, key_type):
+    # R10.7 (CR1 #169): Ed25519, RSA and ECDSA P-256 are checked; any other key's signature can't be verified, so
+    # the change is not applied (R10.8) and the key can't become an Authority, when following a Trust or adding one
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "second")
+    theirs = with_signature(repo, armored(sshsig_blob(key_type=key_type.encode(), signature_type=key_type.encode())))
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("bad", first) and rows(db, tid)["Xz"]["trust"] == 5
+    assert t["problem_detail"] == f"Commit {theirs[:7]}: unsupported key type {key_type}; not applied."
+    assert [a["pending"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))] == [0]     # the first one alone
+    p = sync.preview_trust(Http(), repo)
+    assert p.error == f"The signature on {theirs[:7]} couldn't be verified: unsupported key type {key_type}." and not p.signers
+
+
 def test_a_commit_signed_with_an_rsa_key_too_large_to_check_is_refused_with_its_reason(env):
     # CR1 #230: the key is the signature's own, and checking with one of this size took as long as its writer liked.
     # tests/test_sshsig.py has the sizes and the exponents; this is what the Trust's row says

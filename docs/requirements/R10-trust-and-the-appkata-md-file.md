@@ -289,15 +289,22 @@ R10.7. **Signed changes.** Every commit that changed `AppKata.md` since the last
 commit must be signed by an enabled Authority of the Trust. Accepted signature types:
 
 - **GPG**, verified against the Authority's public key.
-- **SSH**, verified with an `allowed_signers` file that AppKata builds from the Authorities.
+- **SSH**, verified by AppKata itself against the Authorities' public keys. An SSH signature
+  carries the key it was made with: the commit is accepted when the signature verifies with that
+  key and the key is an enabled Authority's, by its fingerprint. No `allowed_signers` file is
+  built and OpenSSH isn't used, because `ssh-keygen -Y` needs OpenSSH 8.2+ and some supported
+  systems ship older ones.
 - **Nostr**, for ngit Trusts, where the repository state event is signed by a maintainer's
   npub.
 
 X.509 is not supported. Signatures are verified locally; the forge's "Verified" badge is not
-used. SSH signatures are checked by AppKata itself (Ed25519, RSA, ECDSA P-256), because
-`ssh-keygen -Y` needs OpenSSH 8.2+ and some supported systems ship older ones. An RSA key is one
-of 2048 to 16384 bits, the largest OpenSSH takes, with a public exponent of at most 32 bits: a
-signature made with any other RSA key doesn't verify (R10.8).
+used.
+
+The SSH key types that are checked are Ed25519, RSA and ECDSA P-256. An RSA key is one of 2048
+to 16384 bits, the largest OpenSSH takes, with a public exponent of at most 32 bits. A signature
+made with any other SSH key (ECDSA P-384 or P-521, a hardware-backed `sk-` key, DSA, an RSA key
+outside those sizes) can't be verified: the change counts as one whose signature doesn't verify
+(R10.8) and is not applied, and such a key can't become an Authority.
 
 R10.7.1. When a Trust is added (R7.6.2), the commit that last changed `AppKata.md` must be
 signed. Its signing keys become the first Authorities, trusted on first use after the user
