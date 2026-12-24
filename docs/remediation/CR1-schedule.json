@@ -832,7 +832,8 @@
     "tests/test_core.py",
     "tests/test_selfinstall.py",
     "tests/test_backend.py"
-   ]
+   ],
+   "oversize": "Two over the limit: #889–#894, small leftovers of U12's review (#845) in the files U14 already changes, are fixed with them rather than in a unit of their own."
   },
   {
    "id": "U15",
