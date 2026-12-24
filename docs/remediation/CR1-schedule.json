@@ -641,7 +641,8 @@
     761,
     766,
     722,
-    846
+    846,
+    848
    ],
    "files": [
     "docs/build.md",
@@ -1329,7 +1330,8 @@
     511,
     615,
     709,
-    725
+    725,
+    849
    ],
    "files": [
     "docs/architecture/A1-app-sandboxing/A1.7-screens.md",
@@ -1387,7 +1389,8 @@
     "tests/test_sandbox_ui_surfaces.py",
     "tests/test_selfinstall.py",
     "tests/test_theme_shown.py"
-   ]
+   ],
+   "oversize": "21 findings, one over unit_size: #849 (found by U12's relay) is one row of R5.8, a file U26 already changes"
   },
   {
    "id": "U27",
@@ -1510,7 +1513,8 @@
     509,
     624,
     808,
-    841
+    841,
+    847
    ],
    "files": [
     "docs/requirements/R10-trust-and-the-appkata-md-file.md",
@@ -13313,6 +13317,38 @@
    "size": "small",
    "proof": "tests/test_backend.py: after a successful self-update the record has no pending fields and the setup file is gone.",
    "note": "Found by U12's relay batch 1; small and in U12's own files: its batch 2."
+  },
+  {
+   "finding": 848,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_backend.py: quitting during an uninstall, the runtime's install and the sandbox's setup lets each finish, and the dialog names it.",
+   "note": "Found by U12's relay batch 2; #486's class in U12's own files: its batch 4."
+  },
+  {
+   "finding": 849,
+   "readiness": "ready",
+   "files": [
+    "docs/requirements/R5-main-window.md"
+   ],
+   "size": "small",
+   "proof": "The document checks; R5.8's row names Restart AppKata and Install AppKata.",
+   "note": "Found by U12's relay batch 2; R5 is U26's file."
+  },
+  {
+   "finding": 847,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_trust.py: an SSH fingerprint is matched as written, case and all.",
+   "note": "#839's pr-review pass 1 B1-5 (latent, Low, no case reaches it), filed under the stopping rule."
   }
  ],
  "shared_files": [
