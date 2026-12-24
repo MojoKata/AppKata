@@ -272,7 +272,9 @@ account (R15.4.4), whose AppKata it can't close: it asks before it replaces or d
 with the installed version as it was, and starts that AppKata again (`appkata.exe
 --setup-stopped=other-account`) for the user who pressed the button, where it says "AppKata is open
 in another account" and the setup waits for the next restart. Run by hand, the setup says the same
-and installs nothing.
+and installs nothing. A downloaded setup that hasn't been run waits for **Restart AppKata** over a quit
+and the next start of AppKata; once the version it installs is the one running, AppKata deletes
+the setup and keeps nothing of it.
 
 R2.11.6. **Track only** (R2.6.1) on AppKata's own Source turns this off on every platform: AppKata
 then only notifies, as in R2.11.4. Track only and "updates itself" (R4.10) aren't opposites:

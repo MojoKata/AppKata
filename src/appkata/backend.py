@@ -31,6 +31,9 @@ from appkata_core.pkgbackend import NeedsConfirmation as PackageNeedsConfirmatio
 
 log = logging.getLogger("appkata.gui")
 
+# what AppKata's record keeps of its own downloaded setup until it is run (install.install, R2.11.5)
+PENDING_SETUP = ("pendingSetup", "pendingSha256", "pendingSignature")
+
 
 def _plain_readme(md: str) -> str:
     """README as Markdown that Qt's renderer shows well: no HTML, no images or badge rows."""
@@ -338,13 +341,41 @@ class Backend(QObject):
             return
         row = self.db.one("SELECT version, record FROM installs WHERE url=?", (APPKATA_REPO,))
         old = json.loads(row["record"] or "{}") if row else {}
-        if row and row["version"] == APPKATA_VERSION and old.get("entry"):
-            return
+        # A downloaded setup of AppKata's own (pendingSetup, with what it was verified by) is one of three
+        # things at a start, and each start says which (CR1, #846):
+        # - the one that installed the version now running: done with. Its fields stayed in the record for
+        #   good, and its file (about 36 MB) in the updates folder until the next update's download;
+        # - a newer version's, still there: it waits for Restart AppKata, and the record is left as it is.
+        #   It was adopted over instead, at the first start after the download: the button went, and the
+        #   file stayed with no record naming it;
+        # - anything else (its file gone, or AppKata installed by hand since, as another version): forgotten
+        #   with the adoption below, and its file deleted.
+        waiting = old.get("pendingSetup") or ""
+        if row and old.get("entry"):
+            if row["version"] == APPKATA_VERSION:
+                if waiting:
+                    self._drop_setup_file(waiting)
+                    kept = {k: v for k, v in old.items() if k not in PENDING_SETUP}
+                    self.db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(kept), APPKATA_REPO))
+                    log.info("AppKata %s is installed: its downloaded setup %s is deleted", APPKATA_VERSION, waiting)
+                return
+            if waiting and os.path.isfile(waiting) and vcmp.newer(row["version"], APPKATA_VERSION):
+                return
+        if waiting:
+            self._drop_setup_file(waiting)
         rec = {"installer": "inno", "entry": e, "scope": "everyone" if e["hive"] == "HKLM" else "me", "selfSetup": True,
                "verified": "adopted", "files": [], "links": []}
         self.db.x("INSERT OR REPLACE INTO installs(url, name, version, date, asset, kind, record, installed_at) VALUES(?,?,?,?,?,?,?,?)",
                   (APPKATA_REPO, "AppKata", APPKATA_VERSION, "", "", "exe", json.dumps(rec), now()))
         log.info("adopted AppKata %s installed by its setup (%s)", APPKATA_VERSION, rec["scope"])
+
+    @staticmethod
+    def _drop_setup_file(path: str) -> None:
+        try:
+            os.remove(path)
+        except OSError as e:
+            if os.path.lexists(path):
+                log.warning("couldn't delete AppKata's downloaded setup %s: %s", path, e)
 
     def _forget_pending_setup(self, rec: dict) -> None:
         """AppKata's downloaded setup can't be run (install.start_own_setup): AppKata is again the
@@ -352,11 +383,8 @@ class Backend(QObject):
         record went on naming the new version, whose only button was Restart AppKata, and that
         one could only say the same again."""
         log.warning("AppKata's downloaded setup %s is not run and is forgotten", rec.get("pendingSetup"))
-        try:
-            os.remove(rec.get("pendingSetup") or "")
-        except OSError:
-            pass
-        kept = {k: v for k, v in rec.items() if k not in ("pendingSetup", "pendingSha256", "pendingSignature")}
+        self._drop_setup_file(rec.get("pendingSetup") or "")
+        kept = {k: v for k, v in rec.items() if k not in PENDING_SETUP}
         self.db.x("UPDATE installs SET version=?, record=? WHERE url=?", (APPKATA_VERSION, json.dumps(kept), APPKATA_REPO))
         self.reload()
 

@@ -2417,3 +2417,61 @@ def test_the_requirement_and_the_dialog_say_what_quitting_finishes():
     assert 'else if (root.kind === "quit") backend.quitConfirmed(x)' in dialog and "Qt.quit()" not in dialog
     with open(os.path.join(here, "src", "appkata", "app.py"), encoding="utf-8") as f:
         assert "app.aboutToQuit.connect(closing)" in f.read()
+
+
+# ---------------------------------------------------------------- AppKata's downloaded setup, at the next start (R2.11.5; CR1, #846)
+# How it slipped past: the tests of Restart AppKata end at the quit. None started AppKata again over the
+# record the restart leaves, so nothing asked what a start makes of a setup that has been run, or of one
+# that hasn't. The class is a downloaded setup at a start, and it is one of three things there.
+
+@pytest.fixture
+def started_again(be, pending, monkeypatch):
+    """`started_again(version)`: AppKata's record names `version` with its setup downloaded, and AppKata
+    starts as its Windows build, installed by its setup. Returns what `pending` does."""
+    import sys
+    from appkata_core import APPKATA_REPO, platform, windows
+    monkeypatch.setattr(platform, "OS", "windows")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(windows, "uninstall_entries",
+                        lambda: {"HKCU\\AppKata": {"key": windows.APPKATA_UNINSTALL_KEY, "hive": "HKCU", "DisplayVersion": "x"}})
+
+    def start(version, gone=False, **record):
+        did = pending("me", **record)
+        be.db.x("UPDATE installs SET version=? WHERE url=?", (version, APPKATA_REPO))
+        if gone:
+            os.remove(did.file)
+        be._adopt_windows_setup()               # as every start does (_ensure_self)
+        be.reload()
+        return did
+    return start
+
+
+def test_after_its_own_update_appkata_keeps_nothing_of_the_setup_that_installed_it(be, started_again):
+    from appkata_core import __version__
+    did = started_again(__version__, verified="signed", signer="AppKata")
+    version, rec = own_install(be)
+    assert version == __version__ and not os.path.exists(did.file)
+    assert rec == {"installer": "inno", "entry": {"hive": "HKCU", "key": "AppKata_is1"}, "scope": "me", "selfSetup": True, "files": [],
+                   "links": [], "verified": "signed", "signer": "AppKata"}             # the record of that install, less the setup
+    assert not next(a for a in be._apps if a.get("self"))["restartNeeded"]
+    be._adopt_windows_setup()                   # and the start after that has nothing to do
+    assert own_install(be) == (version, rec)
+
+
+def test_a_downloaded_setup_that_hasnt_been_run_waits_for_restart_appkata_over_a_start(be, started_again):
+    did = started_again("9.9.9")
+    version, rec = own_install(be)
+    assert version == "9.9.9" and rec["pendingSetup"] == did.file and rec["pendingSha256"] and os.path.isfile(did.file)
+    assert next(a for a in be._apps if a.get("self"))["restartNeeded"]
+    be.restartSelf()                            # the button of the start after the download runs that setup
+    assert [(s["program"], s["bytes"]) for s in did.started] == [(did.file, SETUP_BYTES)] and did.quits == [1]
+
+
+@pytest.mark.parametrize("version, gone", [("0.0.1", False), ("9.9.9", True)], ids=["an older version's", "its file gone"])
+def test_a_downloaded_setup_that_is_no_update_any_more_is_forgotten_with_its_file(be, started_again, version, gone):
+    from appkata_core import __version__
+    did = started_again(version, gone=gone)     # AppKata installed by hand since, or the updates folder emptied
+    version, rec = own_install(be)
+    assert version == __version__ and not {"pendingSetup", "pendingSha256", "pendingSignature"} & set(rec) and rec["verified"] == "adopted"
+    assert not os.path.exists(did.file)
+    assert not next(a for a in be._apps if a.get("self"))["restartNeeded"]
