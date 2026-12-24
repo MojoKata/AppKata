@@ -649,7 +649,6 @@
     860,
     861,
     862,
-    883,
     884,
     885,
     887
@@ -690,7 +689,7 @@
    "depends_on": [
     "U01"
    ],
-   "oversize": "21 findings: 14 from the review, and seven its own batches found where their fixes stopped short (#846, #848, #856, #859, #860, #861, #862), cheapest fixed while the unit is in them Two more found by its review's round 1 (#883, #884) and its VM run (#885, #887)."
+   "oversize": "24 findings: 14 from the review, seven its own batches found where their fixes stopped short (#846, #848, #856, #859, #860, #861, #862), cheapest fixed while the unit is in them, and three found by its review and VM runs (#884, #885, #887)."
   },
   {
    "id": "U54",
@@ -834,7 +833,7 @@
     "tests/test_selfinstall.py",
     "tests/test_backend.py"
    ],
-   "oversize": "Three over the limit: #890–#895, small leftovers of U12's review (#845) in the files U14 already changes, are fixed with them rather than in a unit of their own."
+   "oversize": "Three over the limit: #890, #892, #893, #894 and #895, small leftovers of U12's review (#845) in the files U14 already changes, are fixed with them rather than in a unit of their own."
   },
   {
    "id": "U15",
@@ -13779,18 +13778,6 @@
    "note": "Found by #845's round 1. Whether a Quit wins over the relaunch is the owner's (#845's walk thru)."
   },
   {
-   "finding": 883,
-   "readiness": "ready",
-   "files": [
-    "src/appkata/backend.py",
-    "docs/requirements/R1-platform-and-architecture.md",
-    "tests/test_backend.py"
-   ],
-   "size": "small",
-   "proof": "tests/test_backend.py: a Quit waiting on a setup that never ends is bounded",
-   "note": "Found by #845's round 1; reachable through its B1 fix."
-  },
-  {
    "finding": 884,
    "readiness": "ready",
    "files": [
@@ -14058,6 +14045,10 @@
   {
    "finding": 889,
    "why": "Waits on the owner's answer to #845's N2 (refine): where a setup's outcome is said when a Quit was waiting."
+  },
+  {
+   "finding": 883,
+   "why": "Waits on the owner's answer in #845's walk thru (refine): a Quit waiting at an unanswered UAC prompt has no limit; the recommended remedy adds a control (Keep AppKata open) no requirement describes."
   }
  ]
 }
