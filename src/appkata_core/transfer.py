@@ -143,7 +143,10 @@ def _import_trust(db: DB, t: dict, root: str | None) -> str:
         own = gitsig.gpg_keys_of({a["fingerprint"].upper() for a in with_key}, published) if with_key else {}
         for a in with_key:
             if own.get(a["fingerprint"].upper()):
-                a["key"] = gitsig.gpg_key_of(a["fingerprint"], [a["key"]], own[a["fingerprint"].upper()]) or a["key"]
+                a["key"] = gitsig.taken_in(a["key"], a["fingerprint"], [], own[a["fingerprint"].upper()]) or a["key"]
+        revoked = gitsig.revocations_taken({a["fingerprint"].upper(): a["key"] for a in with_key}, published) if with_key else {}
+        for a in with_key:
+            a["key"] = revoked.get(a["fingerprint"].upper(), a["key"])
         fps = {a["fingerprint"].upper() for a in auths if a.get("enabled", True)}
         for change in last:
             chk = gitsig.check_commit(repo, change, [a["key"] for a in auths if a["kind"] == "gpg" and a.get("key")])

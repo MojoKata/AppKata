@@ -1620,6 +1620,137 @@ def test_an_imported_authority_whose_key_has_a_designated_revoker_takes_in_its_p
     assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"} and http.asked == []
 
 
+# ---------------------------------------------------------------- a revocation published by itself, and a designated revoker's
+# (#839's review, B3-1 and round 3; the owner's decisions 8.1 and 8.2). A revocation was read only inside the revoked
+# key's own export, and a designated revoker's counted only where the revoker's key happened to be in the keyring
+# that checked a commit. How it slipped past: every test revoked a key by importing its certificate and publishing
+# the key's export, with the key's own signature. The class is "a revocation that isn't the key's own packet", so
+# each form gpg writes one in is published here, by each who may publish it, with the revoker's key at each place
+# it may be, and followed to the next change the revoked key signs.
+def certificate(home, fpr):
+    """The revocation certificate gpg made with the key `fpr`: the armored block alone, as its owner publishes it."""
+    with open(os.path.join(home, "openpgp-revocs.d", fpr + ".rev")) as f:
+        text = f.read().replace(":-----BEGIN", "-----BEGIN")
+    return text[text.index("-----BEGIN"):]
+
+
+def designated_revocation(home, fpr, tmp_path, form):
+    """The revocation of the key `fpr` by its designated revoker, whose secret key is in `home`: as `gpg
+    --desig-revoke` writes it, or as the revoked key's export from a home that took that in."""
+    out = tmp_path / "desig.asc"
+    subprocess.run(["gpg", "--quiet", "--no-tty", "--command-fd", "0", "--armor", "--yes", "--output", str(out), "--desig-revoke", fpr],
+                   env={**os.environ, "GNUPGHOME": home}, input="y\n0\n\ny\n", capture_output=True, text=True, check=True)
+    written = out.read_text()
+    if form == "the certificate gpg wrote":
+        return written
+    other = tempfile.mkdtemp(prefix="revoked-")
+    try:
+        os.chmod(other, 0o700)
+        gpg(other, "--import", input=gpg(home, "--armor", "--export", fpr))
+        subprocess.run(["gpg", "--batch", "--quiet", "--import"], env={**os.environ, "GNUPGHOME": other}, input=written,
+                       capture_output=True, text=True)            # gpg keeps it, and says it can't check it: no revoker's key
+        return gpg(other, "--armor", "--export", fpr)
+    finally:
+        subprocess.run(["gpgconf", "--kill", "all"], env={**os.environ, "GNUPGHOME": other}, capture_output=True)
+        shutil.rmtree(other, ignore_errors=True)
+
+
+@needs_gpg
+def test_a_block_is_a_revocation_by_itself_only_when_it_holds_no_key(gnupg, tmp_path):
+    jo, jo_pub = devtools.gpg_keygen(gnupg, "Jo <jo@desk.coop>")
+    fpr, pub = key_with_revoker(gnupg, "Careful <careful@desk.coop>", jo)
+    cert, desig = certificate(gnupg, jo), designated_revocation(gnupg, fpr, tmp_path, "the certificate gpg wrote")
+    assert gitsig.revocation_blocks([jo_pub, cert, "notes\n", pub + cert + jo_pub]) == [cert, cert]
+    # a block that holds a key is read as a key, a revoked one and what gpg writes for a designated revoker too
+    assert gitsig.revocation_blocks([jo_pub + pub, revoked_copy(gnupg, jo), "", "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nAAAA\n", desig,
+                                     designated_revocation(gnupg, fpr, tmp_path, "the key's export")]) == []
+    cut = cert.replace(cert.splitlines()[-3], cert.splitlines()[-3][:-8])
+    assert gitsig.revocation_blocks([cut, cert.replace("\n", "\r\n")]) == [cert.replace("\n", "\r\n")]
+    assert not gitsig._has_revocation(jo_pub) and gitsig._has_revocation(revoked_copy(gnupg, jo)) and not gitsig._has_revocation("x")
+
+
+@needs_gpg
+@pytest.mark.parametrize("by", ["its owner", "another Authority"])
+def test_a_revocation_certificate_published_by_itself_revokes_the_authoritys_key_and_no_other(env, gnupg, by):
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    fpr, nadia = keys.fingerprint(0), keys.fingerprint(1)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    keys.commit(repo, "first")
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo), root)
+    other = second_authority(db, tid)
+    db.x("INSERT INTO authorities(trust_id, kind, fingerprint, key, enabled, pending) VALUES(?,?,?,?,1,0)", (tid, "gpg", nadia, keys.key(1)))
+    write(repo, certificate(gnupg, fpr), ".appkata/keys/jo-revoked.asc")              # no key in it: the certificate alone
+    published = keys.commit(repo, "my key is revoked") if by == "its owner" else devtools.commit(repo, "jo's key is revoked", **other)
+    write(repo, TABLE + row("Xz", 0))
+    second = keys.commit(repo, "second")                                    # signed by whoever took the key
+    http = KeyServer()
+    for _ in range(2):
+        assert after_sync(env, tid, http) == ("bad", f"Commit {second[:7]}: the signing key was revoked; not applied.", 5)        # it was applied
+        assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"} and key_states(gnupg, stored_key(db, tid, nadia)) == {nadia: "-"}
+        assert db.one("SELECT verified_commit FROM trusts WHERE id=?", (tid,))["verified_commit"] == published and http.asked == []
+    assert sync.preview_trust(KeyServer(), repo).error == f"The signature on {second[:7]} couldn't be verified: the signing key was revoked."
+    r = " ".join(reqdocs.item("R10.7.4").split())
+    assert "or by itself: the revocation certificate gpg makes with a key" in r
+
+
+@needs_gpg
+@pytest.mark.parametrize("form", ["the key's export", "the certificate gpg wrote"])
+@pytest.mark.parametrize("revoker", ["in the keys folder", "another Authority", "nowhere"])
+def test_a_designated_revokers_revocation_counts_where_the_revokers_key_is_known_and_is_kept(env, gnupg, tmp_path, revoker, form):
+    repo, db, root = env
+    jo, jo_pub = devtools.gpg_keygen(gnupg, "Jo <jo@desk.coop>")
+    fpr, pub = key_with_revoker(gnupg, "Careful <careful@desk.coop>", jo)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, pub, ".appkata/keys/careful.asc")
+    devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo), root)
+    other = second_authority(db, tid)
+    if revoker == "another Authority":
+        db.x("INSERT INTO authorities(trust_id, kind, fingerprint, key, enabled, pending) VALUES(?,?,?,?,1,0)", (tid, "gpg", jo, jo_pub))
+    write(repo, designated_revocation(gnupg, fpr, tmp_path, form), ".appkata/keys/careful-revoked.asc")        # Jo revokes Careful's key
+    if revoker == "in the keys folder":
+        write(repo, jo_pub, ".appkata/keys/jo.asc")
+    published = devtools.commit(repo, "careful's key is revoked", **other)
+    write(repo, TABLE + row("Xz", 0))
+    second = devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)  # signed by whoever took the key
+    http = KeyServer()
+    if revoker == "nowhere":                 # nothing to check the revocation with: it doesn't count
+        assert after_sync(env, tid, http) == ("", "", 0) and gitsig.REVOKER not in stored_key(db, tid, fpr)
+        return
+    revoked = ("bad", f"Commit {second[:7]}: the signing key was revoked; not applied.", 5)
+    for _ in range(2):
+        assert after_sync(env, tid, http) == revoked                        # it was applied, but for Jo an Authority and the export
+        assert db.one("SELECT verified_commit FROM trusts WHERE id=?", (tid,))["verified_commit"] == published and http.asked == []
+    key, _, kept = stored_key(db, tid, fpr).partition(gitsig.REVOKER)
+    empty = str(tmp_path / "empty")          # a home with no key in it: gpg needs both keys to say "revoked"
+    os.makedirs(empty, mode=0o700)
+    assert key_states(empty, key) == {fpr: "-"} and key_states(empty, kept) == {jo: "-"}
+    assert gitsig.check_commit(repo, second, [key]).status == "good" and gitsig.check_commit(repo, second, [key + gitsig.REVOKER + kept]).status == "bad"
+    if revoker == "in the keys folder":      # a Trust isn't added at a change the revoked key signed
+        assert sync.preview_trust(KeyServer(), repo).error == f"The signature on {second[:7]} couldn't be verified: the signing key was revoked."
+    # nothing is taken away again: the folder without the revocation and the revoker's key, Jo no Authority any more
+    git_(repo, "reset", "-q", "--hard", published)
+    git_(repo, "rm", "-q", "-r", ".appkata/keys")
+    write(repo, pub, ".appkata/keys/careful.asc")
+    devtools.commit(repo, "the folder as it was", **other)
+    db.x("DELETE FROM authorities WHERE trust_id=? AND fingerprint=?", (tid, jo))
+    write(repo, TABLE + row("Xz", 0))
+    again = devtools.commit(repo, "second, again", gpg_key=fpr, gnupghome=gnupg)
+    assert after_sync(env, tid, http) == ("bad", f"Commit {again[:7]}: the signing key was revoked; not applied.", 5)
+    # and it goes with the Authority into an export and back
+    from appkata_core import transfer
+    exported = transfer.export(db, {})["trusts"][0]
+    assert gitsig.REVOKER in exported["authorities"][0]["key"]
+    db.x("DELETE FROM trusts")
+    db.x("DELETE FROM authorities")
+    out = transfer.apply(db, KeyServer(), {"sources": [], "trusts": [exported]}, root)
+    assert out["trusts"] == 0 and out["problems"] == [f"reviews: the latest change ({again[:7]}) isn't signed by one of its authorities"], out
+    r = " ".join(reqdocs.item("R10.7.4").split())
+    assert "in a keyring of its own that holds just the key and its revoker's" in r
+
+
 # ---------------------------------------------------------------- names git writes in quotes (#839's review, P2-3)
 # git lists a path that holds a character outside ASCII, a quote or a backslash in quotes, with escapes, unless it is
 # asked for the names as they are (`-z`). So such a key file's name didn't end in `.asc`, and such a folder's
@@ -2300,8 +2431,9 @@ def test_published_files_that_each_hold_every_authoritys_key_cost_a_sync_one_rea
     devtools.commit(repo, "one key, revoked", gpg_key=made[0][0], gnupghome=gnupg)
     del seen[:]
     assert after_sync(env, tid, KeyServer()) == ("", "", 5)
-    # two folders are read: the last verified commit's and the one of the commit that changed it; that commit's check: 4 keys
-    assert len(seen) <= 2 * (3 * files + 4 * 7) + 4, len(seen)
+    # two folders are read: the last verified commit's and the one of the commit that changed it; that commit's check: 4 keys;
+    # and the key that now carries a revocation is looked at once (2 runs): its owner's own, so no revoker is looked for
+    assert len(seen) <= 2 * (3 * files + 4 * 7) + 4 + 2, len(seen)
     assert {fpr: key_states(gnupg, stored_key(db, tid, fpr)) for fpr, _ in made} == \
         {fpr: {fpr: "r" if fpr == last else "-"} for fpr, _ in made}
 

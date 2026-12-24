@@ -327,8 +327,9 @@ key, by a fingerprint, so AppKata looks for that key, in two places and in this 
    that writes such a file is
    `gpg --armor --export-options export-minimal --export <fingerprint> > .appkata/keys/<name>.asc`.
    `export-minimal` leaves out the signatures other people put on the key: AppKata doesn't read
-   them, and with them a key's file can be larger than one that is read. Files of any other name,
-   and keys that aren't armored, are not read.
+   them, and with them a key's file can be larger than one that is read. A revocation is published
+   in the same folder and the same kind of file (R10.7.4). Files of any other name, and keys that
+   aren't armored, are not read.
 
    The folder is signed like `AppKata.md`: a commit that changes anything in it must be signed by
    an enabled Authority (R10.7), and one that isn't stops the Trust as an unsigned change to the
@@ -415,6 +416,21 @@ copy, AppKata asks keys.openpgp.org for the key by its fingerprint and takes tha
 way; the key server is not asked about an Authority's key at any other time. A change signed by a
 key or a subkey that has expired or was revoked, as the copy then stands, counts as one whose
 signature doesn't verify (R10.8).
+
+A revocation is published as the revoked key's export, or by itself: the revocation certificate
+gpg makes with a key (`gpg --gen-revoke`, or the one gpg keeps for a key in `openpgp-revocs.d`), in
+a file of the keys folder named like a key's. Such a block holds no key, so it is offered to
+AppKata's copy of each OpenPGP Authority's key in turn, each in a keyring of its own, and gpg takes
+it only for the key whose owner made it. A block that holds a key is read as that key and never
+meets the copy of another.
+
+A key may name a **designated revoker**, another key that is allowed to revoke it. That revoker's
+revocation (`gpg --desig-revoke`, published as gpg writes it or inside the revoked key's export)
+counts when the revoker's key is known: published in the keys folder, or the key of another
+Authority of the Trust. AppKata checks it in a keyring of its own that holds just the key and its
+revoker's, and from then on keeps the revoker's key with its copy of the Authority's key, so the
+key stays revoked whatever the folder holds later and whoever is an Authority later. While the
+revoker's key is in neither place the revocation can't be checked, and doesn't count.
 
 R10.8. **Unsigned changes and unknown signers.**
 

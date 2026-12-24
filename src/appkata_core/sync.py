@@ -268,11 +268,14 @@ def _take_key(db: DB, tid: int, a: gitsig.Authority, copies: list[str], parts: l
     (`gitsig.gpg_keys_of`); True when the stored key changed. The key stored
     when the Authority was added was never read again: once its owner extended its expiry date every
     later commit was "signed by an expired key" for good, and a revocation was never seen (CR1 #241)."""
-    merged = gitsig.gpg_key_of(a.fingerprint, [a.key, *copies], parts)
-    if not merged or merged == a.key:
+    return _store_key(db, tid, a, gitsig.taken_in(a.key, a.fingerprint, copies, parts))
+
+
+def _store_key(db: DB, tid: int, a: gitsig.Authority, key: str) -> bool:
+    if not key or key == a.key:
         return False
-    db.x("UPDATE authorities SET key=? WHERE trust_id=? AND fingerprint=?", (merged, tid, a.fingerprint))
-    a.key = merged
+    db.x("UPDATE authorities SET key=? WHERE trust_id=? AND fingerprint=?", (key, tid, a.fingerprint))
+    a.key = key
     return True
 
 
@@ -330,7 +333,16 @@ def _preview_trust(http: Http, url: str) -> Preview:
                 "email": s.email or chk.author_email, "commit": commit, "date": chk.date}
         # The folder of the commit a Trust starts at is the first one its keys are read from (R10.7.4), whatever
         # kind of key signed that commit: over a limit, nothing of it is read, and no Trust is added at it
-        gitsig.repo_gpg_keys(repo, start)
+        published = gitsig.repo_gpg_keys(repo, start)
+        # and what that folder says of a signer's key beyond a copy of it: a revocation published by itself, or one
+        # by the key's designated revoker (R10.7.4). The commit is checked again with the key as it then is.
+        mine = {fpr: s for fpr, s in signers.items() if s["kind"] == "gpg" and s["key"]}
+        for fpr, key in gitsig.revocations_taken({fpr: s["key"] for fpr, s in mine.items()}, published).items():
+            chk = gitsig.check_commit(repo, mine[fpr]["commit"], [key])
+            if chk.status != "good":
+                p.error = f"The signature on {mine[fpr]['commit'][:7]} couldn't be verified: {chk.reason or chk.status}."
+                return p
+            mine[fpr]["key"] = key
         p.signers = list(signers.values())
         return p
     except gitsig.KeysOverLimit as e:        # the folder of the commit the Trust would start at (R10.7.1)
@@ -420,6 +432,10 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None) -> None:
             for a in gpg_auths:
                 if own.get(a.fingerprint.upper()):
                     _take_key(db, tid, a, [], own[a.fingerprint.upper()])
+            # and a revocation published by itself, or made by a key's designated revoker (R10.7.4)
+            revoked = gitsig.revocations_taken({a.fingerprint.upper(): a.key for a in gpg_auths}, published) if gpg_auths else {}
+            for a in gpg_auths:
+                _store_key(db, tid, a, revoked.get(a.fingerprint.upper(), ""))
             read.add(tree)
         # The keys are read from the folder as the last verified commit has it, and then as each commit the walk
         # verifies has it, in the history's order: a change to the folder is signed like one to the file (R10.7),

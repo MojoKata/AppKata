@@ -449,6 +449,9 @@ def _gpg(gpg: str, home: str, *args: str, input: bytes = b"") -> subprocess.Comp
                 env={**os.environ, "GNUPGHOME": home})
 
 
+# In a stored key: what follows is not the Authority's key but the key of a designated revoker that revoked it
+# (R10.7.4). gpg reads neither this line nor anything else outside the armor, so a stored key is still a key file.
+REVOKER = "\nIts designated revoker's key, whose revocation of it was verified:\n"
 EXPIRED = "the signing key has expired"     # a bad signature's reason that a newer copy of the key can clear (R10.7.4)
 
 
@@ -460,8 +463,12 @@ def _check_gpg(repo: str, commit: str, keys: list[str], base: dict) -> Check:
     try:
         os.chmod(home, 0o700)
         env = {"GNUPGHOME": home}
+        revoked = []                    # the keys a designated revoker revoked, each with that revoker's key (REVOKER)
         for k in keys:
-            _gpg(gpg, home, "--import", input=k.encode())
+            own, *revokers = k.split(REVOKER)
+            _gpg(gpg, home, "--import", input=own.encode())
+            if revokers:
+                revoked.append((own, revokers))
         out = _run(["git", "-C", repo, "-c", f"gpg.program={gpg}", "verify-commit", "--raw", commit], "git verify-commit", GPG_TIMEOUT,
                    env={**os.environ, **env}).stderr.decode("utf-8", "replace")   # gpg status lines
         status = git(repo, "-c", f"gpg.program={gpg}", "log", "-1", "--format=%G?%x00%GF%x00%GP%x00%GS", commit, env=env).strip().split("\x00")
@@ -475,6 +482,12 @@ def _check_gpg(repo: str, commit: str, keys: list[str], base: dict) -> Check:
         name, email = _uid(signer_uid)
         signer = Signer("gpg", fpr, "", name or base["author"], email or base["author_email"]) if fpr else None
         if code in ("G", "U"):
+            # A key that its designated revoker revoked is one gpg knows as revoked only beside the revoker's key.
+            # So the commit is checked once more for each such key, in a home that holds that key and its
+            # revoker's and nothing else (R10.7.4): there the revoker's key meets no other key AppKata keeps.
+            for own, revokers in revoked:
+                if _status_in(repo, commit, gpg, [own, *revokers]) == "R":
+                    return Check(status="bad", signer=signer, reason="the signing key was revoked", **base)
             return Check(status="good", signer=signer, **base)
         if code == "E":
             return Check(status="nokey", signer=signer, reason="the signing key isn't known", **base)
@@ -488,6 +501,19 @@ def _check_gpg(repo: str, commit: str, keys: list[str], base: dict) -> Check:
         if code == "R":
             return Check(status="bad", signer=signer, reason="the signing key was revoked", **base)
         return Check(status="bad", signer=signer, reason="the signature doesn't match", **base)
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def _status_in(repo: str, commit: str, gpg: str, keys: list[str]) -> str:
+    """git's one letter for a commit's signature (%G?), checked in a gpg home made for it that holds `keys`."""
+    home = tempfile.mkdtemp(prefix="appkata-gpg-")
+    try:
+        os.chmod(home, 0o700)
+        for k in keys:
+            _gpg(gpg, home, "--import", input=k.encode())
+        return git(repo, "-c", f"gpg.program={gpg}", "log", "-1", "--format=%G?", commit, env={"GNUPGHOME": home},
+                   timeout=GPG_TIMEOUT).strip()
     finally:
         shutil.rmtree(home, ignore_errors=True)
 
@@ -549,44 +575,209 @@ def _one_key(gpg: str, want: str, copy: str, packets: bytes = b"") -> str:
         shutil.rmtree(home, ignore_errors=True)
 
 
-def _key_blocks(packets: bytes) -> dict[str, bytes]:
-    """{main key's fingerprint: that key's packets} of keys as gpg exports them without armor, one
-    after another; {} when they aren't laid out as gpg writes keys. A key starts at a public-key
-    packet (tag 6) and runs to the next one; every packet says its own length (RFC 4880, 4.2).
-    A key of a version whose fingerprint isn't made here (4 and 5 are) is left out."""
-    blocks: dict[str, bytes] = {}
-    at, start, fpr, end, key = 0, 0, "", len(packets), False
+def _packets(data: bytes) -> list[tuple[int, int, int, int]] | None:
+    """(tag, where it starts, the length of its header, the length of its body) of each OpenPGP packet in
+    `data`, one after another; None when they aren't laid out as gpg writes them. Every packet says its
+    own length (RFC 4880, 4.2)."""
+    out, at, end = [], 0, len(data)
     while at < end:
-        first = packets[at]
+        first = data[at]
         if not first & 0x80 or at + 1 >= end:
-            return {}
+            return None
         if first & 0x40:                                  # the new format: the length in 1, 2 or 5 bytes
-            tag, one = first & 0x3F, packets[at + 1]
+            tag, one = first & 0x3F, data[at + 1]
             if one < 192:
                 head, size = 2, one
             elif one < 224 and at + 2 < end:
-                head, size = 3, ((one - 192) << 8) + packets[at + 2] + 192
+                head, size = 3, ((one - 192) << 8) + data[at + 2] + 192
             elif one == 255 and at + 6 <= end:
-                head, size = 6, int.from_bytes(packets[at + 2:at + 6], "big")
+                head, size = 6, int.from_bytes(data[at + 2:at + 6], "big")
             else:                                         # a length given in parts: no key packet has one
-                return {}
+                return None
         else:                                             # the old format: the length in 1, 2 or 4 bytes
             tag, width = (first >> 2) & 0xF, 1 << (first & 3)
             if width == 8 or at + 1 + width > end:        # no length at all
-                return {}
-            head, size = 1 + width, int.from_bytes(packets[at + 1:at + 1 + width], "big")
-        if at + head + size > end or not (key or tag == 6):          # cut short, or something before the first key
-            return {}
+                return None
+            head, size = 1 + width, int.from_bytes(data[at + 1:at + 1 + width], "big")
+        if at + head + size > end:                        # cut short
+            return None
+        out.append((tag, at, head, size))
+        at += head + size
+    return out
+
+
+def _fingerprint(body: bytes) -> str:
+    """The fingerprint of the key in a key packet's body, upper case; "" for a version whose fingerprint isn't
+    made here (4 and 5 are)."""
+    size = len(body)
+    return (hashlib.sha1(b"\x99" + size.to_bytes(2, "big") + body).hexdigest() if body[:1] == b"\x04" and size < 65536 else
+            hashlib.sha256(b"\x9a" + size.to_bytes(4, "big") + body).hexdigest() if body[:1] == b"\x05" else "").upper()
+
+
+def _key_blocks(packets: bytes) -> dict[str, bytes]:
+    """{main key's fingerprint: that key's packets} of keys as gpg exports them without armor, one
+    after another; {} when they aren't laid out as gpg writes keys. A key starts at a public-key
+    packet (tag 6) and runs to the next one.
+    A key of a version whose fingerprint isn't made here (4 and 5 are) is left out."""
+    blocks: dict[str, bytes] = {}
+    start, fpr = 0, ""
+    listed = _packets(packets)
+    if listed is None or (listed and listed[0][0] != 6):          # not gpg's layout, or something before the first key
+        return {}
+    for tag, at, head, size in listed:
         if tag == 6:
             if fpr:
                 blocks[fpr] = packets[start:at]
-            body, start, key = packets[at + head:at + head + size], at, True
-            fpr = (hashlib.sha1(b"\x99" + size.to_bytes(2, "big") + body).hexdigest() if body[:1] == b"\x04" and size < 65536 else
-                   hashlib.sha256(b"\x9a" + size.to_bytes(4, "big") + body).hexdigest() if body[:1] == b"\x05" else "").upper()
-        at += head + size
+            start, fpr = at, _fingerprint(packets[at + head:at + head + size])
     if fpr:
         blocks[fpr] = packets[start:]
     return blocks
+
+
+_ARMORED = re.compile(r"^-----BEGIN PGP PUBLIC KEY BLOCK-----\r?\n(.*?)^-----END PGP PUBLIC KEY BLOCK-----[ \t]*\r?\n?", re.S | re.M)
+KEY_REVOCATION = 0x20           # the class of the signature a key is revoked with (RFC 4880, 5.2.1)
+
+
+def _unarmored(block: str) -> bytes:
+    """The packets inside one armored block: its lines after the headers' empty line, up to the checksum's."""
+    import base64
+    import binascii
+    _, _, body = block.replace("\r\n", "\n").partition("\n\n")
+    lines = [line.strip() for line in body.splitlines()]
+    try:
+        return base64.b64decode("".join(line for line in lines if line and not line.startswith(("=", "-"))), validate=True)
+    except (binascii.Error, ValueError):
+        return b""
+
+
+def _is_revocation(data: bytes, packet: tuple[int, int, int, int]) -> bool:
+    tag, at, head, size = packet
+    body = data[at + head:at + head + size]
+    return tag == 2 and len(body) > 2 and ((body[0] in (4, 5, 6) and body[1] == KEY_REVOCATION) or
+                                           (body[0] == 3 and body[2] == KEY_REVOCATION))
+
+
+def revocation_blocks(copies: list[str]) -> list[str]:
+    """The armored blocks in `copies` that hold a key's revocation and no key: key revocation signatures alone,
+    which is the certificate gpg makes with a key (`gpg --gen-revoke`, and the file in `openpgp-revocs.d`
+    without its colon). Such a block doesn't say whose key it revokes. Any other block holds a key (what
+    `gpg --desig-revoke` writes is one: the revoked key, cut down), or isn't one gpg wrote.
+
+    A published revocation was read only as part of the revoked key's export: its owner's certificate, the
+    thing gpg hands them for the day the key is lost, is a block gpg can't import by itself, so it was
+    never applied and the revoked key went on verifying (#839's review, B3-1; the owner's decision 8.1)."""
+    out = []
+    for copy in copies:
+        for m in _ARMORED.finditer(copy or ""):
+            data = _unarmored(m.group(0))
+            listed = _packets(data) if data else None
+            if listed and all(_is_revocation(data, packet) for packet in listed):
+                out.append(m.group(0))
+    return out
+
+
+def _has_revocation(key: str) -> bool:
+    """Whether an armored key carries a key revocation signature, its owner's or anybody's (not checked here)."""
+    for m in _ARMORED.finditer(key or ""):
+        data = _unarmored(m.group(0))
+        if any(_is_revocation(data, packet) for packet in _packets(data) or []):
+            return True
+    return False
+
+
+def _key_state(gpg: str, want: str, keys: list[str]) -> tuple[str, list[str], list[str]]:
+    """(gpg's validity letter for the main key `want`, the fingerprints of its designated revokers, the main keys
+    there are) in a home made for it that holds `keys`; the letter is "r" for a revoked key, "" when the key isn't there."""
+    home = tempfile.mkdtemp(prefix="appkata-gpg-")
+    try:
+        os.chmod(home, 0o700)
+        for k in keys:
+            _gpg(gpg, home, "--import-options", "import-minimal", "--import", input=k.encode())
+        listing = _gpg(gpg, home, "--with-colons", "--list-keys").stdout.decode("utf-8", "replace")
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+    state, revokers, mains = "", [], []
+    validity, named, of_main = "", [], False
+    for line in listing.splitlines():
+        record = line.split(":")
+        if record[0] in ("pub", "sub", "sec", "ssb"):
+            of_main = record[0] == "pub"
+            if of_main:
+                validity, named = (record[1] if len(record) > 1 else "") or "-", []
+        elif record[0] == "rvk" and of_main and len(record) > 9:
+            named.append(record[9].upper())
+        elif record[0] == "fpr" and of_main and len(record) > 9:
+            mains.append(record[9].upper())
+            if record[9].upper() == want:
+                state, revokers = validity, named
+            of_main = False
+    return state, revokers, mains
+
+
+def _with_revocations(gpg: str, want: str, own: str, blocks: list[str]) -> str:
+    """The key `own` (main key `want`) with what the revocation `blocks` add to it, in a home that holds only
+    that key: gpg takes a revocation certificate in only beside the key it is for, and checks its owner's
+    with that key. `own` as it was when nothing is added or anything else got in."""
+    home = tempfile.mkdtemp(prefix="appkata-gpg-")
+    try:
+        os.chmod(home, 0o700)
+        _gpg(gpg, home, "--import-options", "import-minimal", "--import", input=own.encode())
+        if _main_keys(_gpg(gpg, home, "--with-colons", "--list-keys").stdout) != [want]:
+            return own
+        for block in blocks:
+            _gpg(gpg, home, "--import-options", "import-minimal", "--import", input=block.encode())
+        if _main_keys(_gpg(gpg, home, "--with-colons", "--list-keys").stdout) != [want]:
+            return own
+        out = _gpg(gpg, home, "--armor", "--export-options", "export-clean", "--export")
+        return out.stdout.decode("utf-8", "replace") if out.returncode == 0 and out.stdout else own
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def revocations_taken(keys: dict[str, str], published: list[str]) -> dict[str, str]:
+    """What the published files add to the stored OpenPGP keys `keys` ({main key's fingerprint, upper case: the
+    stored key}) beyond a copy of the key itself, which `gpg_keys_of` reads: the stored keys that change.
+
+    1. A revocation published by itself (`revocation_blocks`) is added to the key it is for (R10.7.4).
+    2. A key that carries a revocation gpg doesn't count is looked at once more: when the key names a designated
+       revoker, and that revoker's key is another of `keys` or in the published files, the two are put in a
+       home of their own, and if gpg there knows the key as revoked the revoker's key is kept behind the stored
+       key (REVOKER), so every later check of that key's signatures has it (`_check_gpg`). A designated
+       revoker's revocation counted only where the revoker's key happened to be in the keyring that checked a
+       commit: for a revoker who is an Authority of the same Trust (#839's review, round 3; decision 8.2).
+    Nothing here is ever taken away again: a key stays revoked whatever the folder holds later."""
+    gpg, out = gpg_program(), {}
+    if not gpg:
+        return out
+    blocks = revocation_blocks(published)
+    for fpr, stored in keys.items():
+        own, *revokers = stored.split(REVOKER)
+        if blocks and own:
+            own = _with_revocations(gpg, fpr, own, blocks)
+        if not revokers and _has_revocation(own):
+            state, named, _ = _key_state(gpg, fpr, [own])
+            if state != "r" and named:
+                found = {n: keys[n].split(REVOKER)[0] for n in named if n != fpr and keys.get(n)}
+                missing = {n for n in named if n != fpr and n not in found}
+                for n, parts in (gpg_keys_of(missing, published) if missing else {}).items():
+                    found[n] = gpg_key_of(n, [], parts)
+                for n in named:
+                    # the revoker's key alone, then the key: nothing else is in that home
+                    if found.get(n) and _key_state(gpg, fpr, [found[n], own])[0] == "r":
+                        revokers = [found[n]]
+                        break
+        new = REVOKER.join([own, *revokers])
+        if new != stored:
+            out[fpr] = new
+    return out
+
+
+def taken_in(stored: str, fingerprint: str, copies: list[str], parts: list[str | bytes] = ()) -> str:
+    """A stored key with what `copies` and `parts` say of the same key added (`gpg_key_of`); what is kept behind
+    it (REVOKER) stays behind it. "" when there is no such key at all."""
+    own, *revokers = (stored or "").split(REVOKER)
+    merged = gpg_key_of(fingerprint, [own, *copies], parts)
+    return REVOKER.join([merged, *revokers]) if merged else ""
 
 
 def gpg_keys_of(fingerprints: set[str], copies: list[str]) -> dict[str, list[str | bytes]]:
