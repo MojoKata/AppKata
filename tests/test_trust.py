@@ -1256,6 +1256,140 @@ def test_every_gpg_run_has_a_home_made_for_it_and_the_users_own_is_never_made(en
     assert not [name for name in os.listdir(tempfile.tempdir) if name.startswith("appkata-gpg-")] and not os.path.exists(users)
 
 
+# ---------------------------------------------------------------- what a Trust's repository can cost a Sync (#839's review, B1-1, P1-5, B1-3)
+# Since #241 every Sync reads the keys a Trust publishes, from commits nobody need have signed: every file, whole,
+# once for each Authority, with gpg runs that nothing ended. How it slipped past: every test published one or two
+# small keys for one Authority, and no test counted what a Sync runs. The class is "work whose amount somebody
+# else's repository sets", so the tests below hold each amount: the files read and their size, the gpg runs a
+# file costs, and that every program gitsig runs is given a time to end by.
+def padded(key, size):
+    """An armored key in a file of `size` bytes: gpg reads the key, and the rest is text after it."""
+    return key + "#" * (size - len(key) - 1) + "\n"
+
+
+@needs_gpg
+def test_the_keys_a_trust_publishes_are_read_up_to_a_number_and_a_size(env, gnupg, monkeypatch):
+    repo = env[0]
+    _, pub = devtools.gpg_keygen(gnupg, "Jo <jo@desk.coop>")
+    shown, real = [], gitsig.git
+    monkeypatch.setattr(gitsig, "git", lambda r, *args, **kw: (shown.append(args), real(r, *args, **kw))[1])
+    limit = gitsig.KEY_FILE_BYTES
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, padded(pub, limit), ".appkata/keys/a-at-the-limit.asc")
+    write(repo, padded(pub, limit + 1), ".appkata/keys/b-over-it.asc")
+    write(repo, pub, ".appkata/keys/c-small.pub")
+    first = devtools.commit(repo, "first")
+    assert gitsig.repo_gpg_keys(repo, first) == [padded(pub, limit), pub]
+    assert not [args for args in shown if args[0] == "show" and "b-over-it" in args[1]]        # never read, not read and dropped
+    # all of them together: files that fit one by one are read until the next would go over the total
+    git_(repo, "rm", "-q", "-r", ".appkata/keys")
+    each = gitsig.KEY_BYTES // 4 - 1024
+    for n in range(6):
+        write(repo, padded(pub, each), f".appkata/keys/{n}.asc")
+    write(repo, pub, ".appkata/keys/z-small.asc")              # a later file that still fits is read
+    assert gitsig.repo_gpg_keys(repo, devtools.commit(repo, "second")) == [padded(pub, each)] * 4 + [pub]
+    # and a number of files, in the order of their paths
+    git_(repo, "rm", "-q", "-r", ".appkata/keys")
+    for n in range(gitsig.KEY_FILES + 6):
+        write(repo, pub + f"{n}\n", f".appkata/keys/{n:03}.asc")
+    assert gitsig.repo_gpg_keys(repo, devtools.commit(repo, "third")) == [pub + f"{n}\n" for n in range(gitsig.KEY_FILES)]
+    r = " ".join(reqdocs.item("R10.7.1").split())
+    assert (gitsig.KEY_FILES, gitsig.KEY_FILE_BYTES, gitsig.KEY_BYTES) == (64, 256 * 1024, 1024 * 1024)
+    assert "At most 64 of these files are read, in the order of their paths, none of more than 256 KiB, and 1 MiB of them in all" in r
+
+
+def gpg_runs(monkeypatch):
+    """The gpg runs AppKata makes from here on (the tests' own call "gpg" by its name)."""
+    program, real, seen = gitsig.gpg_program(), subprocess.run, []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, *args, **kw: (seen.append(cmd) if cmd[0] == program else None,
+                                                                    real(cmd, *args, **kw))[1])
+    return seen
+
+
+@needs_gpg
+def test_a_sync_reads_each_published_key_file_once_however_many_authorities_the_trust_has(env, gnupg, monkeypatch):
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    others = [devtools.gpg_keygen(gnupg, f"Signer {n} <s{n}@desk.coop>") for n in range(3)]
+    files = 12
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    for n in range(files - 1):
+        write(repo, keys.key(1), f".appkata/keys/nadia-{n}.asc")             # nobody's here: Nadia is no Authority
+    keys.commit(repo, "first")
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo), root)
+    seen = gpg_runs(monkeypatch)
+    assert after_sync(env, tid, KeyServer()) == ("", "", 5)
+    alone = len(seen)
+    for n, (fpr, pub) in enumerate(others):         # three more Authorities, enabled, disabled and pending; none has a published copy
+        db.x("INSERT INTO authorities(trust_id, kind, fingerprint, key, enabled, pending) VALUES(?,?,?,?,?,?)",
+             (tid, "gpg", fpr, pub, int(n == 0), int(n == 2)))
+    del seen[:]
+    assert after_sync(env, tid, KeyServer()) == ("", "", 5)
+    assert len(seen) == alone, (len(seen), alone)                  # it was two runs a file for each Authority
+    assert alone <= 2 * files + 12, alone                          # a file is read (2 runs); Jo's copy is taken out and merged
+
+
+def run_by_gitsig(monkeypatch):
+    """Every program gitsig starts from here on: (the command, what it was started with)."""
+    import sys
+    real, seen = subprocess.run, []
+
+    def run(cmd, *args, **kw):
+        if sys._getframe(1).f_globals.get("__name__") == "appkata_core.gitsig":
+            seen.append((cmd, kw))
+        return real(cmd, *args, **kw)
+    monkeypatch.setattr(subprocess, "run", run)
+    return seen
+
+
+@needs_gpg
+def test_every_program_a_trusts_check_runs_is_given_a_time_to_end_by(env, gnupg, monkeypatch):
+    # what runs is git and gpg on a repository and keys somebody else wrote: none may hold a Sync for good
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    seen = run_by_gitsig(monkeypatch)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    keys.commit(repo, "first")
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo), root)
+    write(repo, TABLE + row("Xz", 4))
+    keys.commit(repo, "second")
+    assert after_sync(env, tid, KeyServer()) == ("", "", 4)
+    write(repo, TABLE + row("Xz", 3))
+    keys.commit(repo, "by nadia", who=1)
+    assert after_sync(env, tid, KeyServer({keys.fingerprint(1): keys.key(1)}))[::2] == ("unknown-signer", 4)
+    ran = {" ".join(str(c) for c in cmd[:6]) for cmd, _ in seen}
+    for name in ("merge-base", "cat-file commit", "verify-commit", "--import", "--export", "clone", "fetch"):
+        assert [r for r in ran if name in r], (name, ran)                    # each kind of run was seen
+    without = sorted({" ".join(str(c) for c in cmd[:6]) for cmd, kw in seen if not kw.get("timeout")})
+    assert not without, without
+
+
+@needs_gpg
+def test_a_gpg_that_does_not_answer_ends_that_trusts_sync_and_the_next_trust_is_synced(tmp_path, gnupg, monkeypatch):
+    # R10.8: a Trust that can't be synced says so on its row and doesn't hold back the others
+    db, root, repos, tids = two_trusts(tmp_path, monkeypatch)
+    fpr, pub = devtools.gpg_keygen(gnupg, "Jo <jo@desk.coop>")
+    write(repos[0], TABLE + row("Xz", 3))
+    write(repos[0], pub, ".appkata/keys/jo.asc")
+    signed = devtools.commit(repos[0], "third", gpg_key=fpr, gnupghome=gnupg)
+    db.x("INSERT INTO authorities(trust_id, kind, fingerprint, key) VALUES(?,?,?,?)", (tids[0], "gpg", fpr, pub))
+    slow = tmp_path / "gpg-slow"
+    slow.write_text("#!/bin/sh\nexec sleep 5\n")
+    slow.chmod(0o755)
+    monkeypatch.setattr(gitsig, "gpg_program", lambda: str(slow))
+    monkeypatch.setattr(gitsig, "GPG_TIMEOUT", 0.3)
+    with pytest.raises(gitsig.GitError, match="^gpg timed out$"):
+        gitsig.gpg_key_of(fpr, [pub])
+    with pytest.raises(gitsig.GitError, match="^git verify-commit timed out$"):        # git's own run of gpg
+        gitsig.check_commit(repos[0], signed, [])
+    sync.sync_all(db, Http(), root=root)
+    one, two = (db.one("SELECT * FROM trusts WHERE id=?", (tid,)) for tid in tids)
+    assert (one["problem"], one["problem_detail"]) == ("unreachable", "gpg timed out") and rows(db, tids[0])["Xz"]["trust"] == 5
+    assert two["problem"] == "" and rows(db, tids[1])["Xz"]["trust"] == 4
+
+
 # ---------------------------------------------------------------- a Trust's address (CR1 #228)
 OPTIONS = ["--upload-pack=touch {marker};:", "-c", "-ucore.sshCommand=touch {marker}", " --template={marker}",
            "ext::sh -c 'touch {marker}'", "ext::touch%20{marker}", "fd::3", "ssh://-oProxyCommand=touch%20{marker}/x",

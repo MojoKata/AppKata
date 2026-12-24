@@ -15,6 +15,9 @@ from dataclasses import dataclass, field
 from . import sshsig
 
 GIT_TIMEOUT = 120
+GPG_TIMEOUT = 60                # one gpg run, and git's one run of gpg for a commit (verify-commit)
+# What is read of the keys a Trust publishes (R10.7.1): so many files, none over a size, so much in all
+KEY_FILES, KEY_FILE_BYTES, KEY_BYTES = 64, 256 * 1024, 1024 * 1024
 
 
 class GitError(Exception):
@@ -37,6 +40,17 @@ def git(repo: str | None, *args: str, env: dict | None = None, check: bool = Tru
         logging.getLogger("appkata.git").warning("git %s failed: %s", " ".join(args[:3]), " | ".join(msg[-3:]))
         raise GitError(msg[-1] if msg else f"git {args[0]} failed")
     return p.stdout.decode("utf-8", "replace")
+
+
+def _run(cmd: list[str], what: str, timeout: float, **kwargs) -> subprocess.CompletedProcess:
+    """A program run with its output kept and a time to end by: a GitError when it hasn't ended by then.
+    Every program this module starts goes through this or `git`: what they read (a repository, its
+    keys, its signatures) is somebody else's, and a run that nothing ended held the Sync of every
+    Trust and app, which Cancel couldn't stop (#839's review, B1-3)."""
+    try:
+        return subprocess.run(cmd, capture_output=True, timeout=timeout, **kwargs)
+    except subprocess.TimeoutExpired:
+        raise GitError(f"{what} timed out") from None
 
 
 def git_version() -> tuple[int, ...]:
@@ -164,7 +178,7 @@ def last_commit_touching(repo: str, tip: str, path: str) -> str:
 
 
 def is_ancestor(repo: str, a: str, b: str) -> bool:
-    return subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", a, b], capture_output=True).returncode == 0
+    return _run(["git", "-C", repo, "merge-base", "--is-ancestor", a, b], "git merge-base", GIT_TIMEOUT).returncode == 0
 
 
 # ---------------------------------------------------------------- signatures
@@ -211,7 +225,7 @@ def _split_commit(raw: bytes) -> tuple[bytes, str]:
 def check_commit(repo: str, commit: str, gpg_keys: list[str] | None = None) -> Check:
     """Check one commit's signature. SSH: any valid signature identifies its key. OpenPGP: only
     keys in gpg_keys can be checked (others report 'nokey' with the issuer fingerprint)."""
-    raw = subprocess.run(["git", "-C", repo, "cat-file", "commit", commit], capture_output=True, check=True).stdout
+    raw = _run(["git", "-C", repo, "cat-file", "commit", commit], "git cat-file", GIT_TIMEOUT, check=True).stdout
     meta = git(repo, "log", "-1", "--format=%an%x00%ae%x00%cI", commit).strip().split("\x00")
     base = dict(commit=commit, author=meta[0], author_email=meta[1] if len(meta) > 1 else "",
                 date=meta[2] if len(meta) > 2 else "")
@@ -252,9 +266,10 @@ def gpg_program() -> str:
 def _gpg(gpg: str, home: str, *args: str, input: bytes = b"") -> subprocess.CompletedProcess:
     """gpg in a home of AppKata's own, and without starting an agent there. Every gpg run here goes
     through this or is git's own under the same GNUPGHOME: one that ran without a home read a Trust's
-    key under the user's gpg.conf, and made the user's ~/.gnupg where there was none (CR1 #625)."""
-    return subprocess.run([gpg, "--batch", "--quiet", "--no-autostart", *args], input=input, capture_output=True,
-                          env={**os.environ, "GNUPGHOME": home})
+    key under the user's gpg.conf, and made the user's ~/.gnupg where there was none (CR1 #625).
+    A run that takes longer than GPG_TIMEOUT is a GitError, which ends that Trust's check."""
+    return _run([gpg, "--batch", "--quiet", "--no-autostart", *args], "gpg", GPG_TIMEOUT, input=input,
+                env={**os.environ, "GNUPGHOME": home})
 
 
 EXPIRED = "the signing key has expired"     # a bad signature's reason that a newer copy of the key can clear (R10.7.4)
@@ -270,8 +285,8 @@ def _check_gpg(repo: str, commit: str, keys: list[str], base: dict) -> Check:
         env = {"GNUPGHOME": home}
         for k in keys:
             _gpg(gpg, home, "--import", input=k.encode())
-        out = subprocess.run(["git", "-C", repo, "-c", f"gpg.program={gpg}", "verify-commit", "--raw", commit], capture_output=True,
-                             env={**os.environ, **env}).stderr.decode("utf-8", "replace")   # gpg status lines
+        out = _run(["git", "-C", repo, "-c", f"gpg.program={gpg}", "verify-commit", "--raw", commit], "git verify-commit", GPG_TIMEOUT,
+                   env={**os.environ, **env}).stderr.decode("utf-8", "replace")   # gpg status lines
         status = git(repo, "-c", f"gpg.program={gpg}", "log", "-1", "--format=%G?%x00%GF%x00%GP%x00%GS", commit, env=env).strip().split("\x00")
         code = status[0]
         fpr = (status[2] if len(status) > 2 and status[2] else status[1] if len(status) > 1 else "").upper()
@@ -324,6 +339,26 @@ def _one_key(gpg: str, want: str, copy: str) -> str:
         shutil.rmtree(home, ignore_errors=True)
 
 
+def gpg_keys_in(copies: list[str]) -> list[set[str]]:
+    """For each armored copy, the fingerprints of the main keys it holds (none without gpg). A copy is
+    read once here, with two gpg runs, for however many keys are then looked for in it: asking
+    `gpg_key_of` for each Authority's key gave every published file to gpg once for each Authority,
+    at every Sync (#839's review, B1-1)."""
+    gpg, out = gpg_program(), []
+    for copy in copies:
+        mains: set[str] = set()
+        if gpg and copy:
+            home = tempfile.mkdtemp(prefix="appkata-gpg-")
+            try:
+                os.chmod(home, 0o700)
+                _gpg(gpg, home, "--import-options", "import-minimal", "--import", input=copy.encode())
+                mains = set(_main_keys(_gpg(gpg, home, "--with-colons", "--list-keys").stdout))
+            finally:
+                shutil.rmtree(home, ignore_errors=True)
+        out.append(mains)
+    return out
+
+
 def gpg_key_of(fingerprint: str, copies: list[str]) -> str:
     """The one OpenPGP key whose main key has `fingerprint`, armored, holding everything the armored
     `copies` say of it; "" when none of them holds that key (or gpg isn't there).
@@ -350,11 +385,33 @@ def repo_gpg_keys(repo: str, commit: str) -> list[str]:
     """The armored keys a Trust publishes in .appkata/keys/, as that commit has them (R10.7.1): the
     files named *.asc or *.pub, in the folder or below it, that hold armored public keys. `.gpg` was
     read by name too, though a file of that name is a binary key, which was then dropped by the
-    check for armor: the name is no longer one a key is published under (CR1 #262)."""
-    out = []
-    for p in git(repo, "ls-tree", "-r", "--name-only", commit, "--", ".appkata/keys/", check=False).splitlines():
-        if p.endswith((".asc", ".pub")):
-            out.append(git(repo, "show", f"{commit}:{p}", check=False))
+    check for armor: the name is no longer one a key is published under (CR1 #262).
+
+    The folder is whoever's pushed it, in commits nobody need have signed, and it is read at every
+    Sync (R10.7.4). So only so much of it is read: the first KEY_FILES such files in the order of
+    their paths, none of more than KEY_FILE_BYTES, and KEY_BYTES of them in all. A file past a
+    limit is left unread, as if it weren't there, and the log says so. Every file was read whole,
+    whatever its size and however many there were, and each was then gpg's to parse (#839's review,
+    P1-5, B1-1). A file's size is asked before it is read; in a clone made without its files git
+    still fetches the file to say it, once, into the clone."""
+    import logging
+    log = logging.getLogger("appkata.git")
+    names = [p for p in git(repo, "ls-tree", "-r", "--name-only", commit, "--", ".appkata/keys/", check=False).splitlines()
+             if p.endswith((".asc", ".pub"))]
+    if len(names) > KEY_FILES:
+        log.warning("%s: .appkata/keys/ has %d key files; the first %d are read", repo, len(names), KEY_FILES)
+    names = names[:KEY_FILES]
+    sizes = git(repo, "cat-file", "--batch-check=%(objectsize)", check=False,
+                input="".join(f"{commit}:{p}\n" for p in names).encode()).splitlines() if names else []
+    out, total = [], 0
+    for p, size in zip(names, sizes):
+        if not size.isdigit():          # "<name> missing": not a file git can read at that commit
+            continue
+        if int(size) > KEY_FILE_BYTES or total + int(size) > KEY_BYTES:
+            log.warning("%s: the key file %s isn't read: %s bytes (%d a file and %d in all are)", repo, p, size, KEY_FILE_BYTES, KEY_BYTES)
+            continue
+        total += int(size)
+        out.append(git(repo, "show", f"{commit}:{p}", check=False))
     return [k for k in out if "BEGIN PGP PUBLIC KEY" in k]
 
 

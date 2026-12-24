@@ -360,9 +360,14 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None) -> None:
         auths = authorities_for(db, tid)
         # each sync takes in what the Trust now publishes of its Authorities' OpenPGP keys (R10.7.4)
         gpg_auths = [a for a in auths if a.kind == "gpg" and a.key]
+        # (the folder is anyone's who can push, so it is read within limits, and each file once for all the
+        # Authorities: only a file that holds an Authority's key is merged into it)
         published = gitsig.repo_gpg_keys(dest, tip) if gpg_auths else []
-        for a in gpg_auths if published else []:
-            _take_key(db, tid, a, published)
+        holds = gitsig.gpg_keys_in(published)
+        for a in gpg_auths:
+            copies = [copy for copy, mains in zip(published, holds) if a.fingerprint.upper() in mains]
+            if copies:
+                _take_key(db, tid, a, copies)
         # The walk, again for as long as a key fetched for the commit it stopped at may take it further:
         # - a signature whose key isn't at hand: the key is looked for (R10.7.1). An Authority's own key
         #   (one with a signing subkey its stored copy doesn't have) is stored, and the walk goes on;
