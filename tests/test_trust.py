@@ -325,10 +325,12 @@ def test_a_merge_that_chooses_or_writes_the_file_needs_a_signature(env, parents,
     text = {"its own side's file": TABLE + row("Xz", 5) + row("Krita", 5) if parents == "the other one first" else TABLE + row("Xz", 0),
             "the file from before both": TABLE + row("Xz", 5), "a file of its own": TABLE + row("Xz", 0) + row("Krita", 5)}[keeps]
     m = joined(repo, ["krita"], parents, text, **FORGE)
-    assert m in gitsig.commits_touching(repo, m, "AppKata.md", first)
+    walk = [veto, krita, m] if parents == "its own first" else [krita, veto, m]
+    assert gitsig.commits_touching(repo, m, "AppKata.md", first) == walk
     t = synced(env, tid)
     assert t["problem"] == "unsigned" and m[:7] in t["problem_detail"], dict(t)
-    assert rows(db, tid)["Xz"]["trust"] in (0, 5) and "Evil" not in rows(db, tid)
+    # the side the walk came to first is applied, and the other isn't built on it (CR1 #875: it was "0 or 5")
+    assert (t["verified_commit"], rows(db, tid)["Xz"]["trust"]) == (walk[0], 0 if parents == "its own first" else 5)
     assert "isn't signed" in sync.preview_trust(Http(), repo.url).error
     git_(repo, "reset", "-q", "--hard", veto)           # the same merge, signed by the Authority
     git_(repo, "branch", "-f", "krita", krita)
@@ -358,12 +360,116 @@ def test_a_merge_of_three_needs_a_signature_only_when_it_chooses(env):
     t = synced(env, tid)
     assert (t["problem"], t["verified_commit"]) == ("", three) and rows(db, tid)["Xz"]["trust"] == 3
     # one of three brings a signed change, and the merge keeps main's file over it: a choice
-    side(repo, "five", m, TABLE + row("Xz", 0), "Trust 0", ssh_seed=A)
+    five = side(repo, "five", m, TABLE + row("Xz", 0), "Trust 0", ssh_seed=A)
     unrelated(repo, "six", first)
     m = joined(repo, ["five", "six"], "", TABLE + row("Xz", 3), **FORGE)
     t = synced(env, tid)
-    assert t["problem"] == "unsigned" and m[:7] in t["problem_detail"] and rows(db, tid)["Xz"]["trust"] in (0, 3)
-    assert rows(db, tid)["Xz"]["trust"] == 0 or t["verified_commit"] == three
+    assert t["problem"] == "unsigned" and m[:7] in t["problem_detail"]
+    assert (t["verified_commit"], rows(db, tid)["Xz"]["trust"]) == (five, 0)       # the branch's signed change, under the merge
+
+
+# ---------------------------------------------------------------- merges over the keys folder alone (CR1 #875)
+# R10.7.3 holds for the keys folder as for the file, and every merge test above writes the file. The class is "a
+# rule said of two things and tested on one": each way a merge chooses is here with the folder alone, in both
+# orders of its parents.
+KEY_FILE = ".appkata/keys/jo.asc"
+
+
+@pytest.mark.parametrize("parents", ["its own first", "the other one first"])
+def test_an_unsigned_merge_that_takes_the_keys_folder_back_is_refused(env, parents):
+    # a file of the folder is published in a signed commit (a revocation is one), and the merge of an older branch
+    # that never had it leaves it out: the publication undone, by a commit nobody signed
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    work = unrelated(repo, "feature", first, author="Eve", email="eve@x.org")
+    write(repo, "a key, revoked\n", KEY_FILE)
+    published = devtools.commit(repo, "the key, revoked", ssh_seed=A)
+    assert synced(env, tid)["verified_commit"] == published
+    git_(repo, "checkout", "-q", "main" if parents == "its own first" else "feature")
+    git_(repo, "merge", "--no-ff", "--no-commit", "feature" if parents == "its own first" else "main")
+    git_(repo, "rm", "-q", "-f", KEY_FILE)
+    m = devtools.commit(repo, "Merge, without the key", author="Eve", email="eve@x.org")
+    git_(repo, "checkout", "-q", "main")
+    git_(repo, "reset", "-q", "--hard", m)
+    assert gitsig.keys_tree(repo, m) == gitsig.keys_tree(repo, work) == "" != gitsig.keys_tree(repo, published)
+    assert gitsig.show(repo, m, "AppKata.md") == gitsig.show(repo, published, "AppKata.md")       # the file is as it was
+    assert gitsig.commits_touching(repo, m, "AppKata.md", published) == []
+    assert gitsig.commits_touching(repo, m, gitsig.signed_paths("AppKata.md"), published) == [m]
+    for _ in range(2):
+        t = synced(env, tid)
+        assert (t["problem"], t["problem_detail"]) == ("unsigned", f"Commit {m[:7]} by Eve isn't signed; changes from it on aren't applied.")
+        assert t["verified_commit"] == published
+    assert sync.preview_trust(Http(), repo.url).error == \
+        f"The commit that last changed .appkata/keys/ ({m[:7]}) isn't signed. A Trust needs signed changes."
+
+
+@pytest.mark.parametrize("parents", ["its own first", "the other one first"])
+@pytest.mark.parametrize("keeps", ["its own side's files", "both sides' files", "neither side's file"])
+def test_a_merge_that_chooses_or_writes_the_keys_folder_needs_a_signature(env, parents, keeps):
+    # each side published a file of the folder in a signed commit: a merge that drops one side's file chose, one
+    # that has both joined two changes, and one that has neither wrote its own
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    git_(repo, "checkout", "-q", "-b", "nadia", first)
+    write(repo, "nadia's key\n", ".appkata/keys/nadia.asc")
+    nadia = devtools.commit(repo, "nadia's key", ssh_seed=A)
+    git_(repo, "checkout", "-q", "main")
+    write(repo, "jo's key\n", KEY_FILE)
+    jo = devtools.commit(repo, "jo's key", ssh_seed=A)
+    dropped = {"its own side's files": [".appkata/keys/nadia.asc" if parents == "its own first" else KEY_FILE], "both sides' files": [],
+               "neither side's file": [".appkata/keys/nadia.asc", KEY_FILE]}[keeps]
+
+    def merged(**who):
+        git_(repo, "checkout", "-q", "main" if parents == "its own first" else "nadia")
+        git_(repo, "merge", "--no-ff", "--no-commit", "nadia" if parents == "its own first" else "main")
+        for path in dropped:
+            git_(repo, "rm", "-q", "-f", path)
+        m = devtools.commit(repo, "Merge", **who)
+        git_(repo, "checkout", "-q", "main")
+        git_(repo, "reset", "-q", "--hard", m)
+        return m
+    m = merged(**FORGE)
+    walk = gitsig.commits_touching(repo, m, gitsig.signed_paths("AppKata.md"), first)
+    assert walk == ([jo, nadia, m] if parents == "its own first" else [nadia, jo, m])
+    assert gitsig.commits_touching(repo, m, "AppKata.md", first) == []                 # nothing of it is about the file
+    t = synced(env, tid)
+    assert (t["problem"], t["problem_detail"]) == ("unsigned", f"Commit {m[:7]} by Forge isn't signed; changes from it on aren't applied.")
+    assert t["verified_commit"] == walk[0]             # the first of the two sides the walk came to: nothing joins them
+    assert sync.preview_trust(Http(), repo.url).error == \
+        f"The commit that last changed .appkata/keys/ ({m[:7]}) isn't signed. A Trust needs signed changes."
+    git_(repo, "reset", "-q", "--hard", jo)             # the same merge, signed by the Authority
+    git_(repo, "branch", "-f", "nadia", nadia)
+    m = merged(ssh_seed=A)
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("", m)
+
+
+@pytest.mark.parametrize("parents", ["its own first", "the other one first"])
+def test_the_merge_button_needs_no_signature_where_only_the_keys_folder_changed_meanwhile(env, parents):
+    # unrelated work from before the folder's last change, and a branch's signed change to the folder brought into
+    # a main line that didn't change it: neither merge brings anything new to the folder
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    unrelated(repo, "feature", first, author="Eve", email="eve@x.org")
+    write(repo, "jo's key\n", KEY_FILE)
+    jo = devtools.commit(repo, "jo's key", ssh_seed=A)
+    m = joined(repo, ["feature"], parents, **FORGE)
+    assert gitsig.commits_touching(repo, m, gitsig.signed_paths("AppKata.md"), first) == [jo]
+    t = synced(env, tid)
+    assert (t["problem"], t["problem_detail"], t["verified_commit"]) == ("", "", jo)
+    git_(repo, "checkout", "-q", "-b", "nadia", m)
+    write(repo, "nadia's key\n", ".appkata/keys/nadia.asc")
+    nadia = devtools.commit(repo, "nadia's key", ssh_seed=A)
+    git_(repo, "checkout", "-q", "main")
+    write(repo, "notes\n", "README.md")
+    devtools.commit(repo, "notes")
+    m = joined(repo, ["nadia"], parents, **FORGE)
+    assert gitsig.commits_touching(repo, m, gitsig.signed_paths("AppKata.md"), jo) == [nadia]
+    t = synced(env, tid)
+    assert (t["problem"], t["problem_detail"], t["verified_commit"]) == ("", "", nadia)
+    p = sync.preview_trust(Http(), repo.url)
+    assert not p.error and (p.commit, p.start or p.commit) == (nadia, nadia), p.error
+    assert "what this section says of the file holds for the folder too" in " ".join(reqdocs.item("R10.7.3").split())
 
 
 def test_an_unsigned_merge_that_takes_the_file_back_is_refused(env):
@@ -1360,11 +1466,13 @@ def test_a_change_to_the_keys_folder_is_signed_by_an_authority_or_stops_the_trus
 
 
 @needs_gpg
-@pytest.mark.parametrize("earlier", ["the branch's commit", "the main line's commit"])
-def test_a_revocation_published_on_a_branch_counts_for_the_merge_that_joins_it(env, gnupg, earlier):
+@pytest.mark.parametrize("first_parent", ["the main line's commit", "the keys branch's commit"])
+def test_a_revocation_published_on_a_branch_counts_for_the_merge_that_joins_it(env, gnupg, first_parent):
     # The keys are read as each commit the walk accepts has them (R10.7.4), a commit on a branch not yet joined too:
     # the verified commit moves only along one line, and the folder was read only where it moved, so which of two
     # branches the walk met first decided whether the merge above them was checked with the revocation.
+    # The two cases differed in the commits' dates, which don't change the order git lists them in: both walked the
+    # main line first. What changes it is the order of the merge's parents, and the walk's order is asserted (CR1 #875).
     repo, db, root = env
     keys = GpgKeys(gnupg)
     fpr = keys.fingerprint(0)
@@ -1373,19 +1481,23 @@ def test_a_revocation_published_on_a_branch_counts_for_the_merge_that_joins_it(e
     first = keys.commit(repo, "first")
     tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo.url), root)
     other = second_authority(db, tid)
-    dates = ["2026-01-02T00:00:00Z", "2026-01-03T00:00:00Z"]
     git_(repo, "checkout", "-q", "-b", "keys")
     write(repo, revoked_copy(gnupg, fpr), ".appkata/keys/jo.asc")
-    devtools.commit(repo, "jo's key, revoked", date=dates[earlier != "the branch's commit"], **other)
+    revoking = devtools.commit(repo, "jo's key, revoked", **other)
     git_(repo, "checkout", "-q", "main")
     write(repo, TABLE + row("Xz", 4))
-    devtools.commit(repo, "Trust 4", date=dates[earlier == "the branch's commit"], **other)
-    git_(repo, "merge", "--no-ff", "--no-commit", "keys")
-    write(repo, TABLE + row("Xz", 0))
-    m = keys.commit(repo, "Merge branch 'keys'")              # signed by whoever took the key
-    t = synced(env, tid)
-    assert (t["problem"], t["problem_detail"]) == ("bad", f"Commit {m[:7]}: the signing key was revoked; not applied."), dict(t)
-    assert rows(db, tid)["Xz"]["trust"] in (4, 5) and key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"}
+    four = devtools.commit(repo, "Trust 4", **other)
+    m = joined(repo, ["keys"], "its own first" if first_parent == "the main line's commit" else "the other one first",
+               TABLE + row("Xz", 0), gpg_key=fpr, gnupghome=gnupg)              # signed by whoever took the key
+    walk = [four, revoking, m] if first_parent == "the main line's commit" else [revoking, four, m]
+    assert gitsig.commits_touching(repo, m, gitsig.signed_paths("AppKata.md"), first) == walk
+    for _ in range(2):
+        t = synced(env, tid)
+        assert (t["problem"], t["problem_detail"]) == ("bad", f"Commit {m[:7]}: the signing key was revoked; not applied."), dict(t)
+        # the verified commit is the first of the two the walk came to: the other isn't built on it, and no accepted
+        # merge joins them
+        assert (t["verified_commit"], rows(db, tid)["Xz"]["trust"]) == ((four, 4) if first_parent == "the main line's commit" else (revoking, 5))
+        assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"}
 
 
 # ---------------------------------------------------------------- a revoked key's change beside its revocation (CR1 #873)
