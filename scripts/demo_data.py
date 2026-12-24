@@ -60,7 +60,7 @@ if __name__ == "__main__":
 import devtools  # noqa: E402
 from appkata_core import APPKATA_REPO, sync  # noqa: E402
 from appkata_core.db import DB, now  # noqa: E402
-from appkata_core.http import Http  # noqa: E402
+from appkata_core.http import Http, NotFound  # noqa: E402
 
 GH = "https://github.com/"
 SOURCES = ["localsend/localsend", "signalapp/Signal-Desktop", "keepassxreboot/keepassxc", "obsproject/obs-studio",
@@ -275,6 +275,17 @@ def trusts_from(d: str) -> None:
                        f"GIT_CONFIG_VALUE_{n}": TRUSTS_AT})
 
 
+class NoKeyServer(Http):
+    """The Http `build` adds its Trusts with. They are folders made here, signed with keys made here, which
+    keys.openpgp.org doesn't have; adding a Trust asks it about each OpenPGP signer's key (R10.7.4). The build
+    asks it nothing, so it stays offline and sends no made-up fingerprint anywhere."""
+
+    def text(self, url: str, **kw) -> str:
+        if url.startswith("https://keys.openpgp.org/"):
+            raise NotFound(f"{url} not found")
+        return super().text(url, **kw)
+
+
 def demo_trust(db: DB, http: Http, folder: str, title: str) -> tuple[int, "sync.Preview"]:
     """The Trust whose repository is DIR/repos/<folder>, added at its address under its file's title."""
     p = sync.preview_trust(http, TRUSTS_AT + folder)
@@ -289,7 +300,7 @@ def build(d: str) -> None:
     trusts_from(d)
     repos = os.path.join(d, "repos")
     db = DB(os.path.join(d, "appkata.db"))
-    http = Http()
+    http = NoKeyServer()
 
     # your own AppKata.md, in a repo with an origin (R8.3)
     mine = os.path.join(d, "home", "src", "reviews")
