@@ -170,6 +170,7 @@ tests/test_trust.py::test_a_revocation_the_trust_publishes_stops_the_keys_next_c
 tests/test_trust.py::test_one_key_is_taken_out_of_its_copies_with_all_they_say_of_it_and_nothing_else  # gpg not installed
 tests/test_trust.py::test_a_trust_whose_commit_a_subkey_signed_is_added_under_the_main_key  # gpg not installed
 tests/test_trust.py::test_a_new_signer_who_signs_with_a_subkey_is_pending_under_the_main_key_and_trusted_by_it  # gpg not installed
+tests/test_trust.py::test_every_gpg_run_has_a_home_made_for_it_and_the_users_own_is_never_made  # gpg not installed
 tests/test_appimage_trim.py::*  # the AppImage build's tool, for Linux paths
 tests/test_scripts_executable.py::test_every_script_is_executable_in_git  # not a git work tree (the Windows VM's copy of the sources)
 tests/test_mutate.py::*  # mutation testing's tools, which run on Linux

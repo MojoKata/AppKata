@@ -1046,6 +1046,50 @@ def test_a_new_signer_who_signs_with_a_subkey_is_pending_under_the_main_key_and_
     assert after_sync(env, tid, http) == ("", "", 4) and http.asked == []
 
 
+# ---------------------------------------------------------------- where gpg runs (CR1 #625)
+# One of the gpg runs had no home of its own. How it slipped past: nothing looked at where gpg ran, only at
+# what it answered. The class is "a gpg run outside a home made for it", so the test watches every gpg
+# AppKata starts, and every git it hands a gpg to, through a Trust being added and followed.
+@needs_gpg
+def test_every_gpg_run_has_a_home_made_for_it_and_the_users_own_is_never_made(env, gnupg, tmp_path, monkeypatch):
+    repo, db, root = env
+    monkeypatch.delenv("GNUPGHOME", raising=False)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "homes"))
+    os.makedirs(tempfile.tempdir)
+    users = os.path.join(os.path.expanduser("~"), ".gnupg")
+    assert users.startswith(str(tmp_path)) and not os.path.exists(users)          # the test's own home (conftest)
+    program, real, seen = gitsig.gpg_program(), subprocess.run, []
+
+    def run(cmd, *args, **kwargs):
+        if cmd[0] == program or any(str(a).startswith("gpg.program=") for a in cmd):         # AppKata's: the tests call "gpg"
+            seen.append((cmd, (kwargs.get("env") or os.environ).get("GNUPGHOME", "")))
+        return real(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    keys = GpgKeys(gnupg)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    keys.commit(repo, "first")
+    assert [i["fingerprint"] for i in gitsig.gpg_key_info(keys.key(0))] == [keys.fingerprint(0)]
+    assert gitsig.gpg_key_info(keys.key(1)) == [{"fingerprint": keys.fingerprint(1), "name": "Nadia", "email": "nadia@desk.coop"}]
+    p = sync.preview_trust(KeyServer(), repo)
+    assert not p.error and (p.signers[0]["fingerprint"], p.signers[0]["name"]) == (keys.fingerprint(0), "Jo"), p.error
+    tid = sync.add_trust(db, p, root)
+    write(repo, TABLE + row("Xz", 4))
+    keys.commit(repo, "second")
+    assert after_sync(env, tid, KeyServer()) == ("", "", 4)
+    write(repo, TABLE + row("Xz", 3))
+    keys.commit(repo, "by nadia", who=1)
+    assert after_sync(env, tid, KeyServer({keys.fingerprint(1): keys.key(1)}))[::2] == ("unknown-signer", 4)
+    gpgs = [cmd for cmd, _ in seen if cmd[0] == program]
+    assert len(gpgs) > 5 and len(seen) > len(gpgs)                    # gpg itself, and git with a gpg to run
+    for cmd, home in seen:
+        assert os.path.dirname(home) == tempfile.tempdir and os.path.basename(home).startswith("appkata-gpg-"), cmd
+    for cmd in gpgs:
+        assert "--no-autostart" in cmd and "--batch" in cmd, cmd       # no gpg-agent is left behind in a home either
+    assert not [name for name in os.listdir(tempfile.tempdir) if name.startswith("appkata-gpg-")] and not os.path.exists(users)
+
+
 # ---------------------------------------------------------------- a Trust's address (CR1 #228)
 OPTIONS = ["--upload-pack=touch {marker};:", "-c", "-ucore.sshCommand=touch {marker}", " --template={marker}",
            "ext::sh -c 'touch {marker}'", "ext::touch%20{marker}", "fd::3", "ssh://-oProxyCommand=touch%20{marker}/x",

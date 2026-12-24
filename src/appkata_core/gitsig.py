@@ -249,6 +249,12 @@ def gpg_program() -> str:
     return found
 
 
+def _gpg(gpg: str, home: str, *args: str, input: bytes = b"") -> subprocess.CompletedProcess:
+    """gpg in a home of AppKata's own, never the user's, and without starting an agent there."""
+    return subprocess.run([gpg, "--batch", "--quiet", "--no-autostart", *args], input=input, capture_output=True,
+                          env={**os.environ, "GNUPGHOME": home})
+
+
 EXPIRED = "the signing key has expired"     # a bad signature's reason that a newer copy of the key can clear (R10.7.4)
 
 
@@ -261,7 +267,7 @@ def _check_gpg(repo: str, commit: str, keys: list[str], base: dict) -> Check:
         os.chmod(home, 0o700)
         env = {"GNUPGHOME": home}
         for k in keys:
-            subprocess.run([gpg, "--batch", "--quiet", "--import"], input=k.encode(), capture_output=True, env={**os.environ, **env})
+            _gpg(gpg, home, "--import", input=k.encode())
         out = subprocess.run(["git", "-C", repo, "-c", f"gpg.program={gpg}", "verify-commit", "--raw", commit], capture_output=True,
                              env={**os.environ, **env}).stderr.decode("utf-8", "replace")   # gpg status lines
         status = git(repo, "-c", f"gpg.program={gpg}", "log", "-1", "--format=%G?%x00%GF%x00%GP%x00%GS", commit, env=env).strip().split("\x00")
@@ -293,12 +299,18 @@ def _uid(uid: str) -> tuple[str, str]:
 
 
 def gpg_key_info(armored: str) -> list[dict]:
-    """[{fingerprint, name, email}] for the keys in an armored block."""
+    """[{fingerprint, name, email}] for the keys in an armored block. gpg reads it in a home made for
+    the purpose, as every gpg run here does (`_gpg`): run without one it read the Trust's key under
+    the user's own gpg.conf, and made the user's ~/.gnupg where there was none (CR1 #625)."""
     gpg = gpg_program()
     if not gpg:
         return []
-    p = subprocess.run([gpg, "--batch", "--with-colons", "--import-options", "show-only", "--import"],
-                       input=armored.encode(), capture_output=True)
+    home = tempfile.mkdtemp(prefix="appkata-gpg-")
+    try:
+        os.chmod(home, 0o700)
+        p = _gpg(gpg, home, "--with-colons", "--import-options", "show-only", "--import", input=armored.encode())
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
     out, cur = [], None
     for line in p.stdout.decode("utf-8", "replace").splitlines():
         f = line.split(":")
@@ -310,12 +322,6 @@ def gpg_key_info(armored: str) -> list[dict]:
         elif f[0] == "uid" and cur is not None and not cur["name"]:
             cur["name"], cur["email"] = _uid(f[9].replace("\\x3a", ":"))
     return out
-
-
-def _gpg(gpg: str, home: str, *args: str, input: bytes = b"") -> subprocess.CompletedProcess:
-    """gpg in a home of AppKata's own, never the user's, and without starting an agent there."""
-    return subprocess.run([gpg, "--batch", "--quiet", "--no-autostart", *args], input=input, capture_output=True,
-                          env={**os.environ, "GNUPGHOME": home})
 
 
 def _main_keys(listing: bytes) -> list[str]:
