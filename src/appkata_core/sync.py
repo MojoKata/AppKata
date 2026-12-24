@@ -512,7 +512,11 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None, key_server
         found: dict[str, str] = {}        # new signers' keys, by fingerprint
         tried: set[tuple[str, str]] = set()
         accepted: dict[str, gitsig.Check] = {}
-        asked: set[str] = set()           # the Authorities whose key this sync has asked the key server for
+        # the keys this sync has the key server's copy of, or asked it for in vain: an Authority's that `fresh` asked
+        # for, and a key that was found there when it was looked for by the fingerprint a signature named, which
+        # is a subkey's for whoever signs with one. That one was asked for again by its main key's fingerprint,
+        # two requests in a sync for one key (#881's review, B3-2)
+        asked: set[str] = set()
 
         def fresh(fingerprint: str) -> bool:
             """The key server's copy of an enabled OpenPGP Authority's key, taken into the stored one before the
@@ -536,7 +540,7 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None, key_server
             tried.add((s.status, s.commit))
             if s.status == "nokey":
                 # in the folder as the last verified commit has it, never as this commit does: then the key server
-                signer = _find_signer(http, dest, s, adv.verified, key_server).signer
+                signer = _find_signer(http, dest, s, adv.verified, key_server, asked).signer
                 if not signer.key:
                     break
                 a = next((a for a in auths if a.kind == "gpg" and a.fingerprint.upper() == signer.fingerprint.upper()), None)

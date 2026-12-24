@@ -1976,6 +1976,51 @@ def test_an_import_asks_a_key_server_that_gave_no_answer_nothing_more(tmp_path, 
 
 
 @needs_gpg
+@pytest.mark.parametrize("server", ["has the key as it is", "has it revoked"])
+def test_an_authoritys_key_found_by_its_subkeys_fingerprint_is_asked_for_once_in_a_sync(env, gnupg, server):
+    # #881's review, B3-2. A change signed with a signing subkey the stored key lacks: the key is looked for by the
+    # fingerprint the signature names (R10.7.1), found at the key server and stored, and the walk is made again. Its
+    # change was then asked about a second time, by the Authority's fingerprint: two requests in a sync for one key,
+    # where R10.7.4 has one. The one answer is the key server's copy of the key, a revocation too.
+    repo, db, root = env
+    keys, tid, fpr, first, other = a_trust_of_jos(env, gnupg)
+    gpg(gnupg, "--passphrase", "", "--quick-add-key", fpr, "ed25519", "sign", "never")
+    sub = [line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys", fpr).splitlines() if line.startswith("fpr:")][1]
+    write(repo, TABLE + row("Xz", 4))
+    theirs = devtools.commit(repo, "Trust 4 for xz", gpg_key=sub + "!", gnupghome=gnupg)
+    write(repo, TABLE + row("Xz", 3))
+    keys.commit(repo, "Trust 3 for xz")                    # and one by the main key, which `fresh` is asked about
+    http = KeyServer({sub: gpg(gnupg, "--armor", "--export", fpr) if server == "has the key as it is" else revoked_copy(gnupg, fpr)})
+    problem, detail, trust = after_sync(env, tid, http)
+    assert http.asked == [KEY_SERVER + sub]                # it was this, and then KEY_SERVER + fpr
+    if server == "has it revoked":
+        assert (problem, detail, trust) == ("bad", f"Commit {theirs[:7]}: the signing key was revoked; not applied.", 5)
+        assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"}
+    else:
+        assert (problem, detail, trust) == ("", "", 3)
+    # the next sync is another sync: a change by the key is asked about, by the Authority's fingerprint
+    if server == "has the key as it is":
+        write(repo, TABLE + row("Xz", 2))
+        keys.commit(repo, "Trust 2 for xz")
+        del http.asked[:]
+        assert after_sync(env, tid, http) == ("", "", 2) and http.asked == [KEY_SERVER + fpr]
+
+
+@needs_gpg
+def test_an_authoritys_key_found_in_the_keys_folder_is_still_asked_of_the_key_server(env, gnupg):
+    # the other place a key is found in (R10.7.1): the folder says nothing of the key server's copy, so the one request
+    # R10.7.4 has before the key's change is applied is made, and a revocation there refuses the change
+    repo, db, root = env
+    keys, tid, fpr, first, other = a_trust_of_jos(env, gnupg)
+    db.x("UPDATE authorities SET key='' WHERE trust_id=? AND fingerprint=?", (tid, fpr))        # an Authority stored without its key
+    write(repo, TABLE + row("Xz", 0))
+    theirs = keys.commit(repo, "Trust 0 for xz")
+    http = KeyServer({fpr: revoked_copy(gnupg, fpr)})
+    assert after_sync(env, tid, http) == ("bad", f"Commit {theirs[:7]}: the signing key was revoked; not applied.", 5)
+    assert http.asked == [KEY_SERVER + fpr]
+
+
+@needs_gpg
 def test_the_key_server_is_asked_once_a_sync_for_a_key_and_only_when_the_sync_has_a_change_by_it_to_apply(env, gnupg):
     repo, db, root = env
     keys, tid, fpr, first, other = a_trust_of_jos(env, gnupg)
@@ -2339,8 +2384,9 @@ def test_a_walk_made_again_for_a_found_key_still_refuses_a_revoked_keys_change_b
     assert gitsig.commits_touching(repo, m, gitsig.signed_paths("AppKata.md"), first) == [theirs, second, revoking, m]
     http = KeyServer({sub: gpg(gnupg, "--armor", "--export", fpr)})
     t = synced_with(env, tid, http)
-    # the key was found, and the walk made again: then Jo's key by its own fingerprint, before a change it signed is applied (R10.7.4)
-    assert http.asked == [KEY_SERVER + sub, KEY_SERVER + fpr]
+    # the key was found, and the walk made again: the copy found is the key server's, so Jo's key isn't asked for again by
+    # its own fingerprint before a change it signed is applied (R10.7.4; it was: #881's review, B3-2)
+    assert http.asked == [KEY_SERVER + sub]
     assert (t["problem"], t["problem_detail"]) == ("bad", f"Commit {theirs[:7]}: the signing key was revoked; not applied."), dict(t)
     assert t["verified_commit"] == revoking and rows(db, tid)["Xz"]["trust"] == 5           # it was their second, and 1
     assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"}
@@ -2376,8 +2422,9 @@ def test_a_walk_made_again_for_a_found_key_keeps_what_the_walk_before_it_accepte
     assert gitsig.commits_touching(repo, m, gitsig.signed_paths("AppKata.md"), first) == [four, revoking, theirs, m]
     http = KeyServer({sub: gpg(gnupg, "--armor", "--export", nadia)})
     t = synced_with(env, tid, http)
-    # the subkey was found, and the walk made again; before and after it, each Authority's key before its change is applied
-    assert http.asked == [KEY_SERVER + jo, KEY_SERVER + sub, KEY_SERVER + nadia]
+    # Jo's key before Jo's change is applied; then the subkey was found, as Nadia's key, and the walk made again: Nadia's
+    # isn't asked for a second time by its own fingerprint (it was: #881's review, B3-2)
+    assert http.asked == [KEY_SERVER + jo, KEY_SERVER + sub]
     assert (t["problem"], t["problem_detail"], t["verified_commit"]) == ("", "", m), dict(t)         # it was "bad", at Jo's commit
     assert rows(db, tid)["Xz"]["trust"] == 4 and key_states(gnupg, stored_key(db, tid, jo)) == {jo: "r"}
 
@@ -3246,8 +3293,9 @@ def test_an_authoritys_key_found_for_a_commit_is_stored_and_the_change_applied(e
     http = KeyServer()
     assert after_sync(env, tid, http)[::2] == ("no-key", 5) and http.asked == [KEY_SERVER + sub]
     http = KeyServer({sub: newer})
-    # asked once for both commits, by the key their signatures name; then once by the Authority's own, before they are applied
-    assert after_sync(env, tid, http) == ("", "", 3) and http.asked == [KEY_SERVER + sub, KEY_SERVER + fpr]
+    # asked once for both commits, by the key their signatures name, and not again by the Authority's own: the copy found
+    # is the key server's (it was asked a second time, for the same key: #881's review, B3-2)
+    assert after_sync(env, tid, http) == ("", "", 3) and http.asked == [KEY_SERVER + sub]
     (a,) = db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))
     assert (a["fingerprint"], a["enabled"], a["pending"], a["pending_commits"]) == (fpr, 1, 0, 0)
     assert a["key"] == gitsig.gpg_key_of(fpr, [newer]) and audit_of(db, "authority") == []
