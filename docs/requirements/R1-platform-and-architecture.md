@@ -61,13 +61,15 @@ R1.6. Distribution:
 R1.7. **Running in the background.** AppKata has a tray icon.
 
 R1.7.1. Closing the window leaves AppKata running in the tray, where it keeps checking for
-updates (R9.3).
+updates (R9.3). On a desktop with no tray, closing the window quits AppKata: it is a Quit (R1.7.3),
+whether the window's own button closes it or the desktop does (Alt+F4, the taskbar's Close window).
 
 R1.7.2. The tray menu has **Open AppKata**, **Check for updates**, an "N updates available"
 item that opens the Apps view, and **Quit AppKata**.
 
 R1.7.3. Quitting stops all background work. While an install is running or queued, **Quit**
-(from ⋮, the tray, or the shortcut, R5.4) first asks "Quit while installing?" (R5.8), listing
+(from ⋮, the tray, or the shortcut, R5.4; or, on a desktop with no tray, by closing the window,
+R1.7.1) first asks "Quit while installing?" (R5.8), listing
 the installs; so do **Restart AppKata** (R2.11.3) and **Install** in AppKata's own install dialog
 (R2.11.3.1), which quit it. Quitting stops them; a partial download is kept and resumed next time
 (R4.8.2). An install that has reached its Installing phase can't be stopped (R4.8.3): that install

@@ -3391,6 +3391,71 @@ def test_keep_appkata_open_cancels_a_quit_that_waits_and_what_it_waited_for_goes
             ) in " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
 
 
+# #845's review, FC-1 (a question of pass 2's, checked in round 3: real). How it slipped past: every test of Quit
+# calls the window's own requestQuit, as its buttons, the tray and the shortcut do. The window manager's close comes
+# by none of them, and with no tray icon closing the last window is what quits AppKata. The class is a road to a quit
+# that isn't Quit's, so the close itself is made here (QWindow.close, what Alt+F4 and the taskbar's Close window
+# send), with and without a tray icon, in each state a Quit asks about.
+@pytest.mark.parametrize("tray", [False, True], ids=["no tray icon", "a tray icon"])
+@pytest.mark.parametrize("waits_for", ["an install", "AppKata's own setup", "nothing"])
+def test_the_window_managers_close_goes_quits_way_where_closing_the_window_quits(be, slow, pending, waits_for, tray, monkeypatch):
+    from PySide6.QtCore import QObject
+    from PySide6.QtWidgets import QApplication
+    did = pending("everyone")
+    # app.py: with a tray icon closing the last window quits nothing; with none it does, by Qt's own rule, which is
+    # switched off for this test's application so that a close that goes through ends no event loop of the tests
+    last = QApplication.quitOnLastWindowClosed()
+    QApplication.setQuitOnLastWindowClosed(False)
+    engine, win = _main_window(be)
+    try:
+        win.setProperty("hasTray", tray)
+        win.show()
+        cover, confirm = win.findChild(QObject, "quittingCover"), win.findChild(QObject, "confirm")
+        if waits_for == "an install":
+            be._install(URL, "")
+            slow.let(URL, "downloaded")
+            assert wait(lambda: slow.at(URL) == "installing")
+        elif waits_for == "AppKata's own setup":
+            be.restartSelf()
+            assert wait(did.runs.is_set)
+        assert be.quitAsks == (waits_for != "nothing")
+        closed = win.close()                                      # Alt+F4, the taskbar's Close window
+        if tray or waits_for == "nothing":
+            # the window closes: AppKata stays in the tray (R1.7.1), or, with no tray and nothing to ask about, quits
+            assert closed and wait(lambda: not win.isVisible()) and not confirm.property("opened") and slow.asked == []
+            assert did.quits == [] and slow.quits == [] and be._then is None
+            return
+        # no tray icon, and work a Quit asks about: the close is refused, and "Quit while installing?" is asked
+        assert not closed and win.isVisible() and wait(lambda: confirm.property("opened"))
+        assert did.quits == [] and slow.quits == [] and be._then is None        # no quit is on its way
+        assert slow.at(URL) == ("installing" if waits_for == "an install" else "") and did.open == ([did.file] if waits_for != "an install" else [])
+        QMetaObject_call(confirm, "close")
+        be.quitConfirmed({})                                      # answered Quit AppKata: it waits, with the window closed
+        assert slow.hidden == [1] and wait(lambda: not win.isVisible())
+        win.show()                                                # a second start brings the window back, to say so
+        assert wait(cover.isVisible)
+        assert not win.close() and wait(lambda: not win.isVisible())       # closed again from outside: only the window goes,
+        assert did.quits == [] and slow.quits == [] and be.quit_waits()     # and the Quit still waits for what it waited for
+        slow.let(URL, "placed"), did.over.set()
+        assert wait(lambda: did.quits == [1])
+    finally:
+        slow.let(URL, "downloaded"), slow.let(URL, "placed"), did.over.set()
+        _close_main_window(engine, win)
+        QApplication.setQuitOnLastWindowClosed(last)
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "src", "appkata", "app.py"), encoding="utf-8") as f:
+        main = f.read().split("def main(")[1]
+    assert "        app.setQuitOnLastWindowClosed(True)          # no tray: closing the window quits" in main
+    with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("While an install is running or queued, **Quit** (from ⋮, the tray, or the shortcut, R5.4; or, on a desktop with no tray, "
+            "by closing the window, R1.7.1) first asks \"Quit while installing?\" (R5.8)"
+            ) in " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
+    assert ("R1.7.1. Closing the window leaves AppKata running in the tray, where it keeps checking for updates (R9.3). On a desktop "
+            "with no tray, closing the window quits AppKata: it is a Quit (R1.7.3), whether the window's own button closes it or the "
+            "desktop does (Alt+F4, the taskbar's Close window).") in " ".join(req.split())
+
+
 def QMetaObject_call(obj, name):
     from PySide6.QtCore import QMetaObject, Qt
     return QMetaObject.invokeMethod(obj, name, Qt.ConnectionType.DirectConnection)

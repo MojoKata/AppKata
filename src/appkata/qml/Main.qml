@@ -50,6 +50,16 @@ ApplicationWindow {
         function onShowWindow() { win.show(); win.raise() }     // R1.7.3: that Quit was cancelled (Keep AppKata open)
     }
     function closeWindow() { if (hasTray) win.hide(); else requestQuit() }    // R1.7.1
+    // A close that doesn't come from the window's own buttons: the window manager's (Alt+F4, the taskbar's Close
+    // window). With a tray icon it closes the window and AppKata stays (R1.7.1). With none, closing the last window
+    // quits AppKata (app.py), so it is a Quit and goes Quit's way: it asks first while work waits (R1.7.3), where it
+    // quit unasked, stopping the queued installs and letting go of AppKata's own setup; and while a Quit waits
+    // already it closes only the window, where it ended that wait (#845's review, FC-1).
+    onClosing: close => {
+        if (hasTray) return
+        if (win.quitting) { close.accepted = false; win.hide() }
+        else if (backend.quitAsks) { close.accepted = false; win.requestQuit() }
+    }
     function requestQuit() {        // R1.7.3: ask first while something installs, or other work runs that a quit finishes first
         if (win.quitting) return    // asked and answered already: it waits
         if (backend.quitAsks) { win.show(); win.raise(); confirm.ask("quit", {}) } else Qt.quit()
