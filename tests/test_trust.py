@@ -839,6 +839,8 @@ def test_an_import_checks_every_commit_that_last_changed_the_file(env, parents):
     out = transfer.apply(db, Http(), {"sources": [], "trusts": [{"url": repo.url, "name": "Reviews", "authorities": both}]}, root)
     assert out["trusts"] == 1 and not out["problems"], out
     tid = db.one("SELECT id FROM trusts")["id"]
+    # each of the two is the last commit its signer signed that was applied (R7.6.4; #881's review, D3-2)
+    assert {a["fingerprint"]: a["last_commit"] for a in db.all("SELECT * FROM authorities")} == {keys.fingerprint(0): c, keys.fingerprint(1): d}
     t = synced(env, tid)
     assert (t["problem"], t["verified_commit"]) == ("", m) and rows(db, tid)["Xz"]["trust"] == 1
 
@@ -2736,6 +2738,41 @@ def test_a_walk_that_stops_applies_nothing_that_has_an_unchecked_change_beside_i
     assert (t["problem"], t["problem_detail"]) == ("unsigned", f"Commit {unsigned[:7]} by Eve isn't signed; changes from it on aren't applied.")
     assert t["verified_commit"] == (first if first_parent == "the line the walk stops on" else krita)
     assert set(rows(db, tid)) == ({"Xz"} if first_parent == "the line the walk stops on" else {"Xz", "Krita"}) and rows(db, tid)["Xz"]["trust"] == 5
+
+
+# ---------------------------------------------------------------- "Last signed" after an import (#881's review, D3-2)
+# R7.6.4, since 3ac6f7f: an Authority's Last signed is the last commit it signed that was applied. An import applies
+# the commits its Trust starts at, each checked as signed by one of its Authorities, and stored that for none of
+# them: the popup showed no date and "commit " until a sync applied that Authority's next change. Add trust stores
+# it. How it slipped past: 3ac6f7f's tests followed `last_commit` through syncs, and each began with a Trust that
+# was added. The class is "a way a commit comes to be applied", the same as D3-1's, so an import is held to what
+# Add trust stores for the same repository.
+def test_an_import_stores_last_signed_for_the_authority_whose_commit_it_applies_as_add_trust_does(env, keys):
+    from appkata_core import transfer
+    repo, db, root = env
+    write(repo, TABLE + row("Xz", 5))
+    if keys.kind == "gpg":
+        write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    first = keys.commit(repo, "first")
+    (signer,) = sync.preview_trust(KeyServer(), repo.url).signers           # what Add trust would store
+    assert (signer["fingerprint"], signer["commit"]) == (keys.fingerprint(0), first) and signer["date"]
+    both = [{"kind": keys.kind, "fingerprint": keys.fingerprint(who), "key": keys.key(who)} for who in (0, 1)]
+    out = transfer.apply(db, KeyServer(), {"sources": [], "trusts": [{"url": repo.url, "name": "Reviews", "authorities": both}]}, root)
+    assert out["trusts"] == 1 and not out["problems"], out
+    tid = db.one("SELECT id FROM trusts")["id"]
+    last = {a["fingerprint"]: (a["last_commit"], a["last_at"]) for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))}
+    # the signer's, and none for the Authority that signed nothing the import applied (they were both None)
+    assert last == {keys.fingerprint(0): (first, signer["date"]), keys.fingerprint(1): (None, None)}
+    # a sync with nothing new changes neither, and the other Authority's first applied change is then its own
+    sync.sync_trust(db, KeyServer(), tid, root)
+    assert last == {a["fingerprint"]: (a["last_commit"], a["last_at"]) for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))}
+    write(repo, TABLE + row("Xz", 4))
+    second = keys.commit(repo, "second", who=1)
+    sync.sync_trust(db, KeyServer(), tid, root)
+    now = {a["fingerprint"]: a["last_commit"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))}
+    assert now == {keys.fingerprint(0): first, keys.fingerprint(1): second} and rows(db, tid)["Xz"]["trust"] == 4
+    r = " ".join(reqdocs.item("R7.6.4").split())
+    assert "its **Last signed**: the last commit it signed that was applied (R10.8), never one that verified and was not applied" in r
 
 
 # An Authority's "Last signed" (R7.6.4) named commits that weren't applied (#881's review, B2-2 and B2b-3; the owner's

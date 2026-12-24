@@ -152,11 +152,13 @@ def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.Ke
         # (an SSH fingerprint as it is written; it was compared in capitals, and two that differ in case were one: CR1 #876)
         fps = {gitsig.same_key(a["kind"], a["fingerprint"]) for a in auths if a.get("enabled", True)}
         signed: dict[str, list[str]] = {}         # each signer's commits among them
+        last_signed: dict[str, tuple[str, str]] = {}      # and the one of them it signed last, with its date
         for change in last:
             chk = gitsig.check_commit(repo, change, [a["key"] for a in auths if a["kind"] == "gpg" and a.get("key")])
             if chk.status != "good" or not chk.signer or gitsig.same_key(chk.signer.kind, chk.signer.fingerprint) not in fps:
                 return f"the latest change ({change[:7]}) isn't signed by one of its authorities"
             signed.setdefault(gitsig.same_key(chk.signer.kind, chk.signer.fingerprint), []).append(change)
+            last_signed[gitsig.same_key(chk.signer.kind, chk.signer.fingerprint)] = (change, chk.date)
         # and with what keys.openpgp.org has of each OpenPGP Authority's key that signed one of them, asked once for
         # a key: the file's copy and the history's are what their writers chose to give (R10.7.4)
         for a in with_key:
@@ -178,10 +180,16 @@ def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.Ke
                                                        int(t.get("enabled", True)), commit, now(), now(), json.dumps(tf.warnings),
                                                        now())).lastrowid
             db.x("UPDATE trusts SET score=? WHERE id=?", (max(1, min(5, int(t.get("score") or 3))), tid))
+            # An Authority's "Last signed" is the last commit it signed that was applied (R7.6.4): of what an import
+            # applies, the commits the Trust starts at, as Add trust stores it for its signers (`sync.add_trust`).
+            # None was stored, so the popup showed no date and no commit until a sync applied that Authority's next
+            # change (#881's review, D3-2). An Authority that signed none of them has none yet.
             for a in auths:
-                db.x("""INSERT INTO authorities(trust_id, kind, fingerprint, key, name, email, enabled, first_commit, first_at)
-                        VALUES(?,?,?,?,?,?,?,?,?)""", (tid, a["kind"], a["fingerprint"], a.get("key", ""), a.get("name", ""),
-                                                      a.get("email", ""), int(a.get("enabled", True)), commit, now()))
+                at = last_signed.get(gitsig.same_key(a["kind"], a["fingerprint"]), (None, None))
+                db.x("""INSERT INTO authorities(trust_id, kind, fingerprint, key, name, email, enabled, first_commit, first_at,
+                        last_commit, last_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                     (tid, a["kind"], a["fingerprint"], a.get("key", ""), a.get("name", ""), a.get("email", ""),
+                      int(a.get("enabled", True)), commit, now(), *at))
             sync._store_reviews(db, tid, tf)
         return ""
     except gitsig.GitError as e:
