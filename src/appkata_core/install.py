@@ -208,9 +208,15 @@ def download(url: str, dest: str, progress=None, cancel=None, timeout: float = 6
     request when the server still has the same file (R4.8.2). Returns the SHA-256 hex
     digest of the whole file. Cancelling deletes the partial file; other failures keep it. Only
     from an https: address, through every redirect (:func:`_request`, R4.4): :class:`NotFetched`
-    otherwise, before anything here is touched."""
+    otherwise, before anything here is touched. With anything but a file at one of its three paths
+    (:func:`_in_the_way`), or a file at `dest` that can't be replaced, it fails as an install
+    error that names the path, the first before anything is asked for."""
     _request(url)
     part, meta_path = dest + ".part", dest + ".part.json"
+    for path in (dest, part, meta_path):
+        if what := _in_the_way(path):
+            raise InstallError(f"download failed: {what} is at {path}, where AppKata keeps this download; "
+                               "move or delete it, then try again")
     try:
         meta = json.load(open(meta_path)) if os.path.exists(part) else {}
     except (OSError, ValueError):
@@ -281,10 +287,30 @@ def download(url: str, dest: str, progress=None, cancel=None, timeout: float = 6
     with open(part, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
-    os.replace(part, dest)
+    try:
+        os.replace(part, dest)
+    except OSError as e:                        # Windows: another program has the file at `dest` open
+        raise InstallError(f"download failed: the file that was downloaded couldn't replace the one at {dest} "
+                           f"({e.strerror or e}); close a program that has it open, or delete it, then try again") from None
     if os.path.exists(meta_path):
         os.remove(meta_path)
     return h.hexdigest()
+
+
+def _in_the_way(path: str) -> str:
+    """What is at a path :func:`download` writes a file of its own to and can't: "a folder", or
+    whatever else is no file ("" for a file, which it replaces, and for nothing). A download that
+    can't be removed as an install ends stays where it is (:func:`_drop`), and it can be a folder;
+    the next download of that app went ahead, fetched the whole file, and ended at the move over
+    that path with Python's own words for it ("[Errno 21] Is a directory: '...x.part' -> '...x'"),
+    and with the folder at the partial file's path it was tried four times first, as if the
+    connection had broken (CR1.3-62). A link is no file here either: the download would be written
+    to where it leads."""
+    try:
+        mode = os.lstat(path).st_mode
+    except OSError:
+        return ""
+    return "" if stat.S_ISREG(mode) else "a folder" if stat.S_ISDIR(mode) else "something that isn't a file"
 
 
 def head_bytes(url: str, n: int = 1 << 20, timeout: float = 30) -> bytes:

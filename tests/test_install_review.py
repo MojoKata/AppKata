@@ -626,6 +626,81 @@ def test_cancelled_download_leaves_nothing(range_server, tmp_path):
     assert not list(tmp_path.iterdir())
 
 
+# ---------------------------------------------------------------- what can be at a download's own paths (R4.8.2; CR1.3-62)
+# How it slipped past: every download in the tests was to a path with nothing at it, or with a file
+# of an earlier download. A download that can't be removed is left where it is, and it can be a folder.
+def _put_folder(path):
+    os.makedirs(os.path.join(path, "inside"))
+
+
+def _put_link(path):
+    os.symlink(path + ".elsewhere", path)
+
+
+_NOT_A_FILE = {"a folder": (_put_folder, "a folder"), "a folder with a file in it": (lambda p: (_put_folder(p), open(os.path.join(p, "f"), "w").close()), "a folder"),
+               **({} if os.name == "nt" else {"a link that leads to nothing": (_put_link, "something that isn't a file"),
+                                              "a named pipe": (os.mkfifo, "something that isn't a file")})}
+
+
+@pytest.mark.parametrize("at", ["", ".part", ".part.json"])
+@pytest.mark.parametrize("there", list(_NOT_A_FILE))
+def test_a_download_with_something_that_isnt_a_file_at_one_of_its_paths_fails_naming_it_and_asks_for_nothing(range_server, tmp_path, monkeypatch,
+                                                                                                             there, at):
+    """CR1.3-62: a folder at the download's path met the finished download at its move there, and
+    the user Python's "[Errno 21] Is a directory: '...x.part' -> '...x'"; one at the partial file's
+    path was retried as a broken connection. Now an install error that names the path, before the
+    server is asked for anything, and what is there is left as it is."""
+    monkeypatch.setattr(install.time, "sleep", lambda s: pytest.fail("tried again, as if the connection had broken"))
+    put, what = _NOT_A_FILE[there]
+    dest = tmp_path / "file.bin"
+    put(str(dest) + at)
+    before = sorted(os.listdir(tmp_path)), os.lstat(str(dest) + at).st_mode
+    with pytest.raises(install.InstallError) as e:
+        install.download(range_server, str(dest))
+    assert str(e.value) == (f"download failed: {what} is at {dest}{at}, where AppKata keeps this download; "
+                            "move or delete it, then try again")
+    assert (sorted(os.listdir(tmp_path)), os.lstat(str(dest) + at).st_mode) == before and _RangeHandler.broke == []
+    if "folder" in there:
+        assert os.path.isdir(os.path.join(str(dest) + at, "inside"))
+
+
+def test_a_download_replaces_a_file_at_its_path_and_one_it_cant_replace_fails_naming_it(range_server, tmp_path, monkeypatch):
+    """CR1.3-62, the held file: on Windows a file another program has open can't be replaced, and
+    `os.replace` said so in its own words. An earlier download's file that nothing holds is
+    replaced, as it was."""
+    monkeypatch.setattr(install.time, "sleep", lambda s: None)
+    dest = tmp_path / "file.bin"
+    dest.write_text("an earlier download")
+    replace = os.replace
+
+    def held(src, dst):
+        raise PermissionError(13, "The process cannot access the file because it is being used by another process", src, None, dst)
+    monkeypatch.setattr(install.os, "replace", held)
+    with pytest.raises(install.InstallError) as e:
+        install.download(range_server, str(dest))
+    assert str(e.value) == (f"download failed: the file that was downloaded couldn't replace the one at {dest} "
+                            "(The process cannot access the file because it is being used by another process); "
+                            "close a program that has it open, or delete it, then try again")
+    assert dest.read_text() == "an earlier download"
+    monkeypatch.setattr(install.os, "replace", replace)              # the program has let go of it
+    assert install.download(range_server, str(dest)) == hashlib.sha256(_RangeHandler.data).hexdigest()
+    assert dest.read_bytes() == _RangeHandler.data and sorted(os.listdir(tmp_path)) == ["file.bin"]
+
+
+def test_an_install_whose_download_has_a_folder_at_its_path_fails_as_an_install_error_that_names_it(env, server, tmp_path):
+    """CR1.3-62, as the user meets it: the second download of an app over a folder left at the
+    first one's path. The install ends with what is in the way, and the folder is still theirs."""
+    root, base = server
+    (root / "Tool.AppImage").write_bytes(b"\x7fELF the program")
+    a = Asset("Tool.AppImage", base + "/Tool.AppImage")
+    left = os.path.join(install.downloads_dir(), "demo-tool", "Tool.AppImage")
+    os.makedirs(os.path.join(left, "inside"))
+    with pytest.raises(install.InstallError, match=re.escape(f"download failed: a folder is at {left}, where AppKata keeps this download")):
+        install.install(env, APP, a, "appimage", [a])
+    assert os.path.isdir(os.path.join(left, "inside")) and env.one("SELECT * FROM installs") is None
+    assert not (tmp_path / "apps").exists() or not os.listdir(tmp_path / "apps")
+
+
 # ---------------------------------------------------------------- what a server can do to a download (R4.8.2; CR1.3-16)
 # How it slipped past: the one test of a break (above) cut an answer that has a Content-Length, and
 # a cut is then a short read. An answer sent in chunks has no length: its cut is http.client's
