@@ -355,12 +355,15 @@ the Trust publishes in the `.appkata/keys/` folder of its repository, at the tip
 adds to its own copy what a published copy of the same key holds that its own doesn't. A copy is of
 the same key when its main key has the Authority's fingerprint; no other key is taken for it,
 whatever name it carries. Only what the key's owner signed with that key is added, and nothing is
-ever taken away: an older copy doesn't undo a revocation or bring an earlier expiry date back. When
+ever taken away: an older copy doesn't undo a revocation or bring an earlier expiry date back. That
+holds for each of the key's subkeys too: a signing subkey its owner retired, by revoking it or by
+giving it an end date that has passed, stays retired, and stays in AppKata's copy as such, whatever
+older copy is published afterwards. When
 a change is signed by an enabled Authority's key that has expired, and the repository had no newer
 copy, AppKata asks keys.openpgp.org for the key by its fingerprint and takes that copy in the same
 way; the key server is not asked about an Authority's key at any other time. A change signed by a
-key that has expired or was revoked, as the copy then stands, counts as one whose signature
-doesn't verify (R10.8).
+key or a subkey that has expired or was revoked, as the copy then stands, counts as one whose
+signature doesn't verify (R10.8).
 
 R10.8. **Unsigned changes and unknown signers.**
 

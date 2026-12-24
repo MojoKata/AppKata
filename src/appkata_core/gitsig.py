@@ -333,7 +333,9 @@ def _one_key(gpg: str, want: str, copy: str) -> str:
         for other in mains:
             if other != want and _gpg(gpg, home, "--yes", "--delete-keys", other).returncode != 0:
                 return ""
-        out = _gpg(gpg, home, "--armor", "--export-options", "export-minimal", "--export")
+        # export-clean, not export-minimal: minimal leaves an expired subkey out whole, and with it the
+        # end date its owner gave it (see gpg_key_of)
+        out = _gpg(gpg, home, "--armor", "--export-options", "export-clean", "--export")
         return out.stdout.decode("utf-8", "replace") if out.returncode == 0 else ""
     finally:
         shutil.rmtree(home, ignore_errors=True)
@@ -367,8 +369,15 @@ def gpg_key_of(fingerprint: str, copies: list[str]) -> str:
     that holds several. gpg does the merging, in homes made for it: it takes a later expiry date, a
     new subkey or a revocation only with the main key's own signature on it, so a copy from anywhere
     can add only what the key's owner wrote, and adding never takes away: an older copy doesn't undo a
-    revocation. Other people's signatures on the key are left out (`minimal`), so the key stays small
-    whoever hung what on a published copy.
+    revocation. Other people's signatures on the key are left out, so the key stays small whoever
+    hung what on a published copy: `import-minimal` drops them coming in, and `export-clean` going
+    out, in a home that holds no key of theirs to check them with.
+
+    A subkey is kept with what its owner last said of it, an end date that has passed too. The export
+    was `export-minimal`, which leaves an expired subkey out whole: a signing subkey its owner had
+    retired by a date in the past stayed valid in the stored copy, one that reached its date was "a
+    key that couldn't be found", and an older published copy brought it back with no date at all
+    (#839's review, P1-1 and P1-2).
 
     Each copy is read in a home of its own, and every other key in it deleted before the export, so
     only that key's packets ever meet. Asking gpg for the fingerprint isn't enough: it exports any key

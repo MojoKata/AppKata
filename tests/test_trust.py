@@ -1256,6 +1256,119 @@ def test_every_gpg_run_has_a_home_made_for_it_and_the_users_own_is_never_made(en
     assert not [name for name in os.listdir(tempfile.tempdir) if name.startswith("appkata-gpg-")] and not os.path.exists(users)
 
 
+# ---------------------------------------------------------------- a signing subkey that ends (#839's review, P1-1, P1-2)
+# The stored key was exported with gpg's export-minimal, which leaves an expired subkey out whole, binding and
+# all: the end date its owner gave it was lost with it, and an older copy brought the subkey back without one.
+# How it slipped past: #241's tests changed a main key (a later date, a revocation), and #242's subkeys never
+# ended. The class is "what a key's owner says of a part of it, kept as said", so each way a signing subkey
+# ends has its test: retired by a date in the past, a date that was ahead and has passed, and its own date.
+THEN = "20200301T000000"
+
+
+def subkey_states(home, armored):
+    """The state of each subkey in an armored block, as gpg reads it today: "e" expired, "r" revoked, else "-"."""
+    lines = gpg(home, "--with-colons", "--import-options", "show-only", "--import", input=armored).splitlines()
+    return [line.split(":")[1] if line.split(":")[1] in ("e", "r") else "-" for line in lines if line.startswith("sub:")]
+
+
+def gpg_at(tmp_path, when):
+    """A gpg whose clock is at `when`: git signs with it, and AppKata checks with it where a test says so."""
+    wrapper = tmp_path / f"gpg-{when}"
+    wrapper.write_text(f'#!/bin/sh\nexec gpg --faked-system-time {when} "$@"\n')
+    wrapper.chmod(0o755)
+    return str(wrapper)
+
+
+@pytest.fixture
+def subkey(env, gnupg, tmp_path, monkeypatch):
+    """A Trust added in 2020 at a commit Alice signed with S, the signing subkey of her key (whose main key only
+    certifies): `make(expires)` gives (tid, the main key's fingerprint, S's, the key as it was then). Every commit
+    made afterwards is signed with a clock in 2020, as whoever holds S's secret key can."""
+    repo, db, root = env
+
+    def make(expires="never"):
+        os.makedirs(gnupg, mode=0o700)
+        gpg(gnupg, "--faked-system-time", "20200101T000000", "--passphrase", "", "--quick-gen-key", "Alice <alice@example.org>",
+            "ed25519", "cert", "never")
+        fpr = next(line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys").splitlines() if line.startswith("fpr:"))
+        gpg(gnupg, "--faked-system-time", "20200101T000100", "--passphrase", "", "--quick-add-key", fpr, "ed25519", "sign", expires)
+        sub = [line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys").splitlines() if line.startswith("fpr:")][1]
+        old = gpg(gnupg, "--armor", "--export", fpr)
+        for name, value in (("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "gpg.program"), ("GIT_CONFIG_VALUE_0", gpg_at(tmp_path, THEN))):
+            monkeypatch.setenv(name, value)
+        write(repo, TABLE + row("Xz", 5))
+        write(repo, old, ".appkata/keys/alice.asc")
+        devtools.commit(repo, "first", gpg_key=sub + "!", gnupghome=gnupg)
+        with monkeypatch.context() as m:
+            m.setattr(gitsig, "gpg_program", lambda: gpg_at(tmp_path, THEN))
+            p = sync.preview_trust(KeyServer(), repo)
+            assert not p.error and p.signers[0]["fingerprint"] == fpr, p.error
+            return sync.add_trust(db, p, root), fpr, sub, old
+    return make
+
+
+def ends(home, fpr, sub, date="2021-01-01"):
+    """Alice gives S an end date, in June 2020: the key as she then publishes it."""
+    gpg(home, "--faked-system-time", "20200601T000000", "--passphrase", "", "--quick-set-expire", fpr, date, sub)
+    return gpg(home, "--armor", "--export", fpr)
+
+
+@needs_gpg
+def test_a_signing_subkey_retired_by_an_end_date_in_the_past_stops_its_next_change(env, gnupg, subkey):
+    # R10.7.4: whoever holds S signs a change after Alice retired it; the copy that says so is in the repository
+    repo, db, _ = env
+    tid, fpr, sub, old = subkey()
+    assert subkey_states(gnupg, stored_key(db, tid, fpr)) == ["-"]
+    write(repo, ends(gnupg, fpr, sub), ".appkata/keys/alice.asc")
+    devtools.commit(repo, "the key, its subkey retired")
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "signed with the retired subkey", gpg_key=sub + "!", gnupghome=gnupg)
+    http = KeyServer()
+    problem, detail, trust = after_sync(env, tid, http)
+    assert (problem, trust) == ("bad", 5) and "the signing key has expired" in detail, (problem, detail, trust)
+    assert subkey_states(gnupg, stored_key(db, tid, fpr)) == ["e"] and key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "-"}
+
+
+@needs_gpg
+def test_a_subkeys_end_date_taken_in_while_ahead_holds_once_passed_and_an_older_copy_does_not_undo_it(env, gnupg, subkey, tmp_path,
+                                                                                                    monkeypatch):
+    repo, db, _ = env
+    tid, fpr, sub, old = subkey()
+    write(repo, ends(gnupg, fpr, sub), ".appkata/keys/alice.asc")
+    devtools.commit(repo, "the key, its subkey with an end date")
+    with monkeypatch.context() as m:                  # a sync in July 2020, when S had months to run
+        m.setattr(gitsig, "gpg_program", lambda: gpg_at(tmp_path, "20200701T000000"))
+        assert after_sync(env, tid, KeyServer()) == ("", "", 5)
+    assert subkey_states(gnupg, stored_key(db, tid, fpr)) == ["e"]            # today: the date was kept, and has passed
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "signed with S", gpg_key=sub + "!", gnupghome=gnupg)
+    problem, detail, trust = after_sync(env, tid, KeyServer())
+    assert (problem, trust) == ("bad", 5) and "the signing key has expired" in detail, (problem, detail, trust)
+    assert subkey_states(gnupg, stored_key(db, tid, fpr)) == ["e"]            # the subkey is still in the copy, with its date
+    write(repo, old, ".appkata/keys/alice.asc")                               # anyone who can push puts the old copy back
+    devtools.commit(repo, "the key as it was")
+    problem, detail, trust = after_sync(env, tid, KeyServer())
+    assert (problem, trust) == ("bad", 5) and "the signing key has expired" in detail, (problem, detail, trust)
+    assert subkey_states(gnupg, stored_key(db, tid, fpr)) == ["e"]
+    r = " ".join(reqdocs.item("R10.7.4").split())
+    assert "a signing subkey its owner retired, by revoking it or by giving it an end date that has passed, stays retired" in r
+
+
+@needs_gpg
+def test_a_signing_subkey_past_its_own_date_is_an_expired_key_and_not_one_that_could_not_be_found(env, gnupg, subkey):
+    # P1-2: S was made with a year to run; a change signed with it then is first checked today
+    repo, db, _ = env
+    tid, fpr, sub, old = subkey("1y")
+    write(repo, TABLE + row("Xz", 3))
+    signed = devtools.commit(repo, "second, signed in 2020", gpg_key=sub + "!", gnupghome=gnupg)
+    for _ in range(2):
+        http = KeyServer()
+        problem, detail, trust = after_sync(env, tid, http)
+        assert (problem, detail, trust) == ("bad", f"Commit {signed[:7]}: the signing key has expired; not applied.", 5)
+        assert http.asked == [KEY_SERVER + fpr]          # R10.7.4's one request, by the main key: the subkey's isn't sent
+        assert subkey_states(gnupg, stored_key(db, tid, fpr)) == ["e"]
+
+
 # ---------------------------------------------------------------- what a Trust's repository can cost a Sync (#839's review, B1-1, P1-5, B1-3)
 # Since #241 every Sync reads the keys a Trust publishes, from commits nobody need have signed: every file, whole,
 # once for each Authority, with gpg runs that nothing ended. How it slipped past: every test published one or two
