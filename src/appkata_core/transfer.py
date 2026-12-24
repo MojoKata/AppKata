@@ -122,8 +122,8 @@ def _valid_filters(settings, url: str, problems: list[str]) -> dict:
 
 def _import_trust(db: DB, t: dict, root: str | None) -> str:
     """A Trust from an export keeps its Authorities: its current AppKata.md is accepted when the
-    commit that last changed it is signed by one of them (R10.7), and each such commit when a merge
-    joined several (R10.7.1)."""
+    commit that last changed it or its keys folder is signed by one of them (R10.7), and each such
+    commit when a merge joined several (R10.7.1)."""
     try:
         loc = gitsig.locate(t["url"])     # the file may be someone else's: its URL is refused like a typed one (CR1 #228)
     except gitsig.GitError as e:
@@ -133,8 +133,17 @@ def _import_trust(db: DB, t: dict, root: str | None) -> str:
         tip = gitsig.fetch(loc, os.path.join(dest, "repo"))
         repo = os.path.join(dest, "repo")
         path = gitsig.find_file(repo, tip, t.get("path") or loc.path)
-        commit, last = gitsig.trust_start(repo, tip, path)
-        auths = t.get("authorities") or []
+        commit, last = gitsig.trust_start(repo, tip, gitsig.signed_paths(path))
+        # The Authorities are the file's, and so are their keys: each is brought up to date with what the Trust
+        # publishes of that same key in its keys folder, as the commit it starts at has it (R10.7.4), before
+        # that commit is checked with it. Over a limit nothing of the folder is read, and the Trust isn't added.
+        auths = [dict(a) for a in t.get("authorities") or []]
+        published = gitsig.repo_gpg_keys(repo, commit) if commit else []
+        with_key = [a for a in auths if a["kind"] == "gpg" and a.get("key")]
+        own = gitsig.gpg_keys_of({a["fingerprint"].upper() for a in with_key}, published) if with_key else {}
+        for a in with_key:
+            if own.get(a["fingerprint"].upper()):
+                a["key"] = gitsig.gpg_key_of(a["fingerprint"], [a["key"]], own[a["fingerprint"].upper()]) or a["key"]
         fps = {a["fingerprint"].upper() for a in auths if a.get("enabled", True)}
         for change in last:
             chk = gitsig.check_commit(repo, change, [a["key"] for a in auths if a["kind"] == "gpg" and a.get("key")])

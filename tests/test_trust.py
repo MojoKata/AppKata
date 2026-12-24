@@ -487,6 +487,15 @@ def tip(repo):
     return git_(repo, "rev-parse", "HEAD").stdout.strip()
 
 
+def second_authority(db, tid):
+    """One more enabled Authority of the Trust, with the SSH key of seed B: who signs a change to the keys
+    folder that the test's own Authority can't (its key has expired, or is the one the change is about)."""
+    keys = SshKeys()
+    db.x("INSERT INTO authorities(trust_id, kind, fingerprint, key, enabled, pending) VALUES(?,?,?,?,1,0)",
+         (tid, "ssh", keys.fingerprint(1), keys.key(1)))
+    return {"ssh_seed": B}
+
+
 def resign(repo, text):
     """HEAD's commit with another AppKata.md under the signature it had: what a signature is there to catch."""
     write(repo, text)
@@ -925,9 +934,10 @@ def test_a_new_openpgp_signer_is_pending_until_trusted(env, gnupg, published):
     assert not p.error and p.signers[0]["fingerprint"] == keys.fingerprint(0), p.error
     tid = sync.add_trust(db, p, root)
 
-    write(repo, TABLE + row("Xz", 4))
-    if published == "in the repository":
+    if published == "in the repository":          # by the Authority, in a commit it signed: the folder is signed like the file
         write(repo, keys.key(1), ".appkata/keys/nadia.asc")
+        keys.commit(repo, "nadia's key")
+    write(repo, TABLE + row("Xz", 4))
     keys.commit(repo, "by nadia", who=1)
     http = KeyServer({keys.fingerprint(1): keys.key(1)} if published == "on the key server" else {})
     sync.sync_trust(db, http, tid, root)
@@ -982,6 +992,22 @@ def key_states(home, armored):
     return states
 
 
+def revoked_copy(home, fpr):
+    """The key `fpr` of the gpg home `home` with its owner's revocation of it (gpg makes one with the key), armored.
+    It is made in a home of its own, so in `home` the key still signs: gpg signs with no key it holds a revocation
+    of, and an owner publishes the revocation in a commit signed with that very key, or whoever took the key signs."""
+    other = tempfile.mkdtemp(prefix="revoked-")
+    try:
+        os.chmod(other, 0o700)
+        gpg(other, "--import", input=gpg(home, "--armor", "--export", fpr))
+        with open(os.path.join(home, "openpgp-revocs.d", fpr + ".rev")) as f:
+            gpg(other, "--import", input=f.read().replace(":-----BEGIN", "-----BEGIN"))
+        return gpg(other, "--armor", "--export", fpr)
+    finally:
+        subprocess.run(["gpgconf", "--kill", "all"], env={**os.environ, "GNUPGHOME": other}, capture_output=True)
+        shutil.rmtree(other, ignore_errors=True)
+
+
 def stored_key(db, tid, fpr):
     return db.one("SELECT key FROM authorities WHERE trust_id=? AND fingerprint=?", (tid, fpr))["key"]
 
@@ -1030,11 +1056,32 @@ KEY_SERVER = "https://keys.openpgp.org/vks/v1/by-fingerprint/"
 def test_an_expired_authoritys_key_is_read_again_from_the_keys_its_trust_publishes(env, gnupg, expired):
     repo, db, _ = env
     tid, fpr, old = expired
+    # The copy with the new date is published by another Authority of the Trust, under the change it is needed for:
+    # a commit Mara signed herself is one her stored key, past its date, can't verify, so its folder isn't read
+    git_(repo, "reset", "-q", "--hard", "HEAD~1")
     write(repo, gpg(gnupg, "--armor", "--export", fpr), ".appkata/keys/mara.asc")
-    devtools.commit(repo, "the key, with its new date")             # unsigned: it doesn't change AppKata.md
+    devtools.commit(repo, "the key, with its new date", **second_authority(db, tid))
+    write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)
     http = KeyServer()
     assert after_sync(env, tid, http) == ("", "", 4)
     assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "-"} and http.asked == []
+
+
+@needs_gpg
+def test_a_newer_copy_of_a_key_in_a_commit_nobody_verified_is_not_read(env, gnupg, expired):
+    # R10.7.4 with the keys folder signed (the owner's decision 6.1): the copy with the new date, pushed in a commit
+    # nobody signed and in one Mara signed herself with the key that is past its date. Neither commit is verified,
+    # so neither one's folder is read: the key server is asked, and the Trust stops there. It was read at the tip.
+    repo, db, _ = env
+    tid, fpr, old = expired
+    for who in ({}, {"gpg_key": fpr, "gnupghome": gnupg}):
+        write(repo, gpg(gnupg, "--armor", "--export", fpr) + f"{len(who)}\n", ".appkata/keys/mara.asc")
+        devtools.commit(repo, "the key, with its new date", **who)
+        http = KeyServer()
+        problem, detail, trust = after_sync(env, tid, http)
+        assert (problem, trust) == ("bad", 5) and "the signing key has expired" in detail, (problem, detail)
+        assert http.asked == [KEY_SERVER + fpr] and key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "e"}
 
 
 @needs_gpg
@@ -1093,21 +1140,84 @@ def test_a_revocation_the_trust_publishes_stops_the_keys_next_change_and_an_olde
     p = sync.preview_trust(KeyServer(), repo)
     assert not p.error, p.error
     tid = sync.add_trust(db, p, root)
+    other = second_authority(db, tid)
+    write(repo, revoked_copy(gnupg, fpr), ".appkata/keys/gone.asc")
+    # its owner publishes it in a commit signed with that key: the copy AppKata has until then isn't revoked
+    revoked = devtools.commit(repo, "the key, revoked", gpg_key=fpr, gnupghome=gnupg)
+    write(repo, pub, ".appkata/keys/gone.asc")
+    older = devtools.commit(repo, "the key as it was", **other)             # an older copy, by another Authority
     write(repo, TABLE + row("Xz", 0))
     devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)           # signed by whoever took the key
-    with open(os.path.join(gnupg, "openpgp-revocs.d", fpr + ".rev")) as f:        # gpg makes it with the key
-        gpg(gnupg, "--import", input=f.read().replace(":-----BEGIN", "-----BEGIN"))
-    write(repo, gpg(gnupg, "--armor", "--export", fpr), ".appkata/keys/gone.asc")
-    devtools.commit(repo, "the key, revoked")
     http = KeyServer()
-    problem, detail, trust = after_sync(env, tid, http)
-    assert (problem, trust) == ("bad", 5) and "the signing key was revoked" in detail
-    assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"}
-    write(repo, pub, ".appkata/keys/gone.asc")
-    devtools.commit(repo, "the key as it was")
-    problem, detail, trust = after_sync(env, tid, http)
-    assert (problem, trust) == ("bad", 5) and "the signing key was revoked" in detail
-    assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"} and http.asked == []
+    for _ in range(2):
+        problem, detail, trust = after_sync(env, tid, http)
+        assert (problem, trust) == ("bad", 5) and "the signing key was revoked" in detail
+        assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"} and http.asked == []
+        assert db.one("SELECT verified_commit FROM trusts WHERE id=?", (tid,))["verified_commit"] == older
+
+
+@needs_gpg
+@pytest.mark.parametrize("by", ["nobody", "somebody else", "the key that is revoked"])
+def test_a_change_to_the_keys_folder_is_signed_by_an_authority_or_stops_the_trust(env, gnupg, by):
+    # The owner's decision 6.1 (#839's review, B2-1b): the folder was read at the tip, from commits nobody need have
+    # signed, so whoever could push took a published revocation away again by deleting its file before a follower
+    # synced, and the revoked key's next change was applied. How it slipped past: every test of the folder asked
+    # what a file in it adds, and none what a commit that changes the folder may be. The class is "a file that
+    # decides what is trusted, changed by a commit nobody checked": each such commit is walked here, by each
+    # kind of author, and the revocation read from the commit that published it.
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    fpr = keys.fingerprint(0)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    keys.commit(repo, "first")
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo), root)
+    write(repo, revoked_copy(gnupg, fpr), ".appkata/keys/jo.asc")
+    revoked = keys.commit(repo, "the key, revoked")                         # its owner's, before any follower synced
+    git_(repo, "rm", "-q", ".appkata/keys/jo.asc")                          # and whoever took the key, or can push, deletes it
+    who = {"nobody": {}, "somebody else": {"ssh_seed": B}, "the key that is revoked": {"gpg_key": fpr, "gnupghome": gnupg}}[by]
+    hidden = devtools.commit(repo, "tidying", author="Eve", email="eve@x.org", **who)
+    write(repo, TABLE + row("Xz", 0))
+    keys.commit(repo, "second")
+    for _ in range(2):
+        t = synced(env, tid)
+        assert rows(db, tid)["Xz"]["trust"] == 5 and t["verified_commit"] == revoked, dict(t)          # it was 0
+        assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"}
+        said = {"nobody": ("unsigned", f"Commit {hidden[:7]} by Eve isn't signed; changes from it on aren't applied."),
+                "somebody else": ("unknown-signer", f"eve@x.org signed 2 changes since {revoked[:7]}"),
+                "the key that is revoked": ("bad", f"Commit {hidden[:7]}: the signing key was revoked; not applied.")}[by]
+        assert (t["problem"], t["problem_detail"]) == said
+    assert gitsig.commits_touching(repo, tip(repo), gitsig.signed_paths("AppKata.md"), revoked) == [hidden, tip(repo)]
+    r = " ".join(reqdocs.item("R10.7").split())
+    assert "Every commit that changed `AppKata.md` or the Trust's keys folder (`.appkata/keys/`, R10.7.1)" in r
+
+
+def test_a_trust_is_added_at_the_last_change_of_its_file_or_its_keys_folder(env):
+    # R10.7.1 with the folder signed: the commit that must be signed is the last that changed either, at Add trust
+    # and at an import, and it is the commit the Trust starts at
+    from appkata_core import transfer
+    repo, db, root = env
+    write(repo, TABLE + row("Xz", 5))
+    first = devtools.commit(repo, "first", ssh_seed=A)
+    write(repo, "a key\n", ".appkata/keys/somebody.asc")
+    keyed = devtools.commit(repo, "a key", author="Eve", email="eve@x.org")
+    write(repo, "notes\n", "NOTES.md")
+    devtools.commit(repo, "notes")
+    p = sync.preview_trust(Http(), repo)
+    assert p.error == f"The commit that last changed .appkata/keys/ ({keyed[:7]}) isn't signed. A Trust needs signed changes.", p.error
+    assert gitsig.trust_start(repo, tip(repo), gitsig.signed_paths("AppKata.md")) == (keyed, [keyed])
+    assert gitsig.trust_start(repo, tip(repo), "AppKata.md") == (first, [first])
+    keys = SshKeys()
+    mine = {"sources": [], "trusts": [{"url": repo, "name": "Reviews", "authorities": [
+        {"kind": "ssh", "fingerprint": keys.fingerprint(0), "key": keys.key(0)}]}]}
+    assert transfer.apply(db, Http(), mine, root)["problems"] == [f"Reviews: the latest change ({keyed[:7]}) isn't signed by one of its authorities"]
+    git_(repo, "reset", "-q", "--hard", first)
+    write(repo, "a key\n", ".appkata/keys/somebody.asc")
+    keyed = devtools.commit(repo, "a key", ssh_seed=A)
+    p = sync.preview_trust(Http(), repo)
+    assert not p.error and (p.commit, p.start or p.commit) == (keyed, keyed), p.error
+    out = transfer.apply(db, Http(), mine, root)
+    assert out["trusts"] == 1 and db.one("SELECT verified_commit FROM trusts")["verified_commit"] == keyed, out
 
 
 @needs_gpg
@@ -1205,9 +1315,10 @@ def test_a_new_signer_who_signs_with_a_subkey_is_pending_under_the_main_key_and_
     p = sync.preview_trust(KeyServer(), repo)
     tid = sync.add_trust(db, p, root)
     fpr, sub, pub = key_with_subkey(gnupg, "Mara Lindqvist <mara@lindqvist.se>")
-    write(repo, TABLE + row("Xz", 4))
     if published == "in the repository":
         write(repo, pub, ".appkata/keys/mara.asc")
+        keys.commit(repo, "mara's key")               # the Authority's own commit
+    write(repo, TABLE + row("Xz", 4))
     devtools.commit(repo, "by mara", author="M", email="m@example.org", gpg_key=sub + "!", gnupghome=gnupg)
     http = KeyServer({sub: pub} if published == "on the key server" else {})
     assert after_sync(env, tid, http)[::2] == ("unknown-signer", 5)
@@ -1327,15 +1438,13 @@ def test_an_imported_authority_whose_key_has_a_designated_revoker_takes_in_its_p
         {"url": repo, "name": "Reviews", "authorities": [{"kind": "gpg", "fingerprint": fpr, "key": pub}]}]}, root)
     assert out["trusts"] == 1 and not out["problems"], out
     tid = db.one("SELECT id FROM trusts")["id"]
-    assert stored_key(db, tid, fpr) == pub                         # as the file gave it
-    write(repo, TABLE + row("Xz", 0))
-    devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)           # signed by whoever took the key
-    with open(os.path.join(gnupg, "openpgp-revocs.d", fpr + ".rev")) as f:        # its owner's own revocation
-        gpg(gnupg, "--import", input=f.read().replace(":-----BEGIN", "-----BEGIN"))
-    revoked = gpg(gnupg, "--armor", "--export", fpr)
+    assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "-"}
+    revoked = revoked_copy(gnupg, fpr)                             # its owner's own revocation
     assert key_states(gnupg, revoked) == {fpr: "r"}
     write(repo, revoked, ".appkata/keys/careful.asc")
-    devtools.commit(repo, "the key, revoked")
+    devtools.commit(repo, "the key, revoked", gpg_key=fpr, gnupghome=gnupg)        # published by its owner, with that key
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)           # signed by whoever took the key
     http = KeyServer()
     problem, detail, trust = after_sync(env, tid, http)
     assert (problem, trust) == ("bad", 5) and "the signing key was revoked" in detail, (problem, detail)      # it was applied
@@ -1412,6 +1521,11 @@ def test_a_trust_publishes_its_keys_as_armored_asc_or_pub_files_under_appkata_ke
     r = " ".join(reqdocs.item("R10.7.1").split())
     assert "the folder `.appkata/keys/` at the root of its repository" in r and "in files named `*.asc` or `*.pub`" in r
     assert "`https://keys.openpgp.org/vks/v1/by-fingerprint/<fingerprint>`" in r and KEY_SERVER.startswith("https://keys.openpgp.org/")
+    # the command R10.7.1 gives for a key's file, in full (the owner's decision 6.4), and what it writes is a key that is read
+    assert "`gpg --armor --export-options export-minimal --export <fingerprint> > .appkata/keys/<name>.asc`" in r
+    minimal = gpg(gnupg, "--armor", "--export-options", "export-minimal", "--export", made["asc"][0])
+    write(repo, minimal, ".appkata/keys/a.asc")
+    assert gitsig.repo_gpg_keys(repo, devtools.commit(repo, "third"))[0] == minimal and key_states(gnupg, minimal) == {made["asc"][0]: "-"}
     # what the key server is sent: the fingerprint the signature names, once, and nothing when the repository has the key
     signer = made["elsewhere"][0]
     write(repo, TABLE + row("Xz", 4))
@@ -1615,7 +1729,7 @@ def test_a_signing_subkey_retired_by_an_end_date_in_the_past_stops_its_next_chan
     tid, fpr, sub, old = subkey()
     assert subkey_states(gnupg, stored_key(db, tid, fpr)) == ["-"]
     write(repo, ends(gnupg, fpr, sub), ".appkata/keys/alice.asc")
-    devtools.commit(repo, "the key, its subkey retired")
+    devtools.commit(repo, "the key, its subkey retired", **second_authority(db, tid))
     write(repo, TABLE + row("Xz", 0))
     devtools.commit(repo, "signed with the retired subkey", gpg_key=sub + "!", gnupghome=gnupg)
     http = KeyServer()
@@ -1629,19 +1743,20 @@ def test_a_subkeys_end_date_taken_in_while_ahead_holds_once_passed_and_an_older_
                                                                                                     monkeypatch):
     repo, db, _ = env
     tid, fpr, sub, old = subkey()
+    other = second_authority(db, tid)
     write(repo, ends(gnupg, fpr, sub), ".appkata/keys/alice.asc")
-    devtools.commit(repo, "the key, its subkey with an end date")
+    devtools.commit(repo, "the key, its subkey with an end date", **other)
     with monkeypatch.context() as m:                  # a sync in July 2020, when S had months to run
         m.setattr(gitsig, "gpg_program", lambda: gpg_at(tmp_path, "20200701T000000"))
         assert after_sync(env, tid, KeyServer()) == ("", "", 5)
     assert subkey_states(gnupg, stored_key(db, tid, fpr)) == ["e"]            # today: the date was kept, and has passed
+    write(repo, old, ".appkata/keys/alice.asc")                               # an Authority puts the old copy back
+    back = devtools.commit(repo, "the key as it was", **other)
+    assert after_sync(env, tid, KeyServer()) == ("", "", 5)
+    assert db.one("SELECT verified_commit FROM trusts WHERE id=?", (tid,))["verified_commit"] == back
+    assert subkey_states(gnupg, stored_key(db, tid, fpr)) == ["e"]            # the subkey is still in the copy, with its date
     write(repo, TABLE + row("Xz", 0))
     devtools.commit(repo, "signed with S", gpg_key=sub + "!", gnupghome=gnupg)
-    problem, detail, trust = after_sync(env, tid, KeyServer())
-    assert (problem, trust) == ("bad", 5) and "the signing key has expired" in detail, (problem, detail, trust)
-    assert subkey_states(gnupg, stored_key(db, tid, fpr)) == ["e"]            # the subkey is still in the copy, with its date
-    write(repo, old, ".appkata/keys/alice.asc")                               # anyone who can push puts the old copy back
-    devtools.commit(repo, "the key as it was")
     problem, detail, trust = after_sync(env, tid, KeyServer())
     assert (problem, trust) == ("bad", 5) and "the signing key has expired" in detail, (problem, detail, trust)
     assert subkey_states(gnupg, stored_key(db, tid, fpr)) == ["e"]
@@ -1769,7 +1884,7 @@ def test_the_keys_a_trust_publishes_are_read_whole_or_not_at_all(env, gnupg, mon
     r = " ".join(reqdocs.item("R10.7.1").split())
     assert (gitsig.KEY_FILES, gitsig.KEY_FILE_BYTES, gitsig.KEY_BYTES) == (64, 256 * 1024, 1024 * 1024)
     assert "At most 64 of these files, none of more than 256 KiB, and 1 MiB of them in all" in r
-    assert "nothing in it is read" in r and "no change of the Trust is applied" in r
+    assert "nothing in it is read" in r and "no commit can be checked with the keys of a folder that wasn't read" in r
 
 
 # The limits above read the first 64 files in the order of their paths, and what came after was left unread "as if
@@ -1777,34 +1892,58 @@ def test_the_keys_a_trust_publishes_are_read_whole_or_not_at_all(env, gnupg, mon
 # published was never taken in (#839's review, B2-1a). How it slipped past: the limits' test held what is read, and
 # no test asked what a file left unread had to say. The class is "part of an answer taken for the whole", so
 # each limit is tried against the one file that matters most, and at each place the folder is read.
+# Since the owner's decisions 6.1 and 6.2 the folder is an Authority's to change and is read as a verified commit
+# has it, so the commit that puts it over a limit is itself the one the Trust stops at, whoever signed it.
 @needs_gpg
 @pytest.mark.parametrize("which", LIMITS)
-def test_a_keys_folder_over_a_limit_stops_the_trusts_changes_and_hides_no_revocation(env, gnupg, which):
+def test_a_keys_folder_over_a_limit_stops_the_trust_at_its_commit_and_hides_no_revocation(env, gnupg, which):
     repo, db, root = env
     fpr, pub = devtools.gpg_keygen(gnupg, "Gone <gone@example.org>")
     write(repo, TABLE + row("Xz", 5))
     write(repo, pub, ".appkata/keys/gone.asc")
     first = devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
     tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo), root)
+    write(repo, revoked_copy(gnupg, fpr), ".appkata/keys/gone.asc")
+    over(repo, pub, which)                                                  # the key, revoked, in a folder filled by the same commit
+    full = devtools.commit(repo, "the key, revoked", gpg_key=fpr, gnupghome=gnupg)
     write(repo, TABLE + row("Xz", 0))
     devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)           # signed by whoever took the key
-    with open(os.path.join(gnupg, "openpgp-revocs.d", fpr + ".rev")) as f:
-        gpg(gnupg, "--import", input=f.read().replace(":-----BEGIN", "-----BEGIN"))
-    write(repo, gpg(gnupg, "--armor", "--export", fpr), ".appkata/keys/gone.asc")
-    over(repo, pub, which)                                                  # and who also fills the folder, in the same push
-    full = devtools.commit(repo, "the key, revoked")
     http = KeyServer()
     for _ in range(2):
         problem, detail, trust = after_sync(env, tid, http)
         assert (problem, trust) == ("keys", 5), (problem, detail)           # not applied, and not "no problem"
         assert detail.startswith(f"The keys folder (.appkata/keys/) is over its limits at {full[:7]}: {LIMITS[which]}"), detail
-        assert detail.endswith("No change is applied while it is.")
+        assert detail.endswith("Changes from that commit on aren't applied.")
         assert db.one("SELECT verified_commit FROM trusts WHERE id=?", (tid,))["verified_commit"] == first
-    git_(repo, "rm", "-q", ".appkata/keys/0*.asc")                          # the owner clears it: the revocation is read
-    devtools.commit(repo, "the folder, cleared")
+    git_(repo, "rm", "-q", ".appkata/keys/0*.asc")                          # cleared in a commit on top: that commit keeps its folder
+    devtools.commit(repo, "the folder, cleared", gpg_key=fpr, gnupghome=gnupg)
+    assert after_sync(env, tid, http)[::2] == ("keys", 5)
+    git_(repo, "reset", "-q", "--hard", first)                              # the commit made again without the files: the revocation is read
+    write(repo, revoked_copy(gnupg, fpr), ".appkata/keys/gone.asc")
+    devtools.commit(repo, "the key, revoked", gpg_key=fpr, gnupghome=gnupg)
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)
     problem, detail, trust = after_sync(env, tid, http)
     assert (problem, trust) == ("bad", 5) and "the signing key was revoked" in detail
     assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"} and http.asked == []
+
+
+@pytest.mark.parametrize("which", ["one file too many", "a file over the size"])
+def test_no_trust_is_added_or_imported_at_a_commit_whose_keys_folder_is_over_a_limit_whatever_key_signed_it(env, which):
+    # 6.2 at the two places a Trust starts: the folder of that commit is the first one read, at the first sync. It was
+    # looked at only for an OpenPGP signer whose key wasn't at hand, so a Trust with an SSH key was added, and stopped
+    from appkata_core import transfer
+    repo, db, root = env
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, "a key\n", ".appkata/keys/own.asc")
+    over(repo, "a key\n", which)
+    first = devtools.commit(repo, "first", ssh_seed=A)
+    said = f"The keys folder (.appkata/keys/) is over its limits at {first[:7]}: {LIMITS[which]}"
+    assert sync.preview_trust(Http(), repo).error == said + "."
+    keys = SshKeys()
+    out = transfer.apply(db, Http(), {"sources": [], "trusts": [{"url": repo, "name": "Reviews", "authorities": [
+        {"kind": "ssh", "fingerprint": keys.fingerprint(0), "key": keys.key(0)}]}]}, root)
+    assert (out["trusts"], out["problems"]) == (0, ["Reviews: " + said])
 
 
 @needs_gpg
@@ -1818,12 +1957,10 @@ def test_a_key_file_git_cannot_read_ends_the_trusts_sync_and_hides_no_revocation
     write(repo, pub, ".appkata/keys/gone.asc")
     devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
     tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo), root)
+    write(repo, revoked_copy(gnupg, fpr), ".appkata/keys/gone.asc")
+    devtools.commit(repo, "the key, revoked", gpg_key=fpr, gnupghome=gnupg)
     write(repo, TABLE + row("Xz", 0))
     devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)
-    with open(os.path.join(gnupg, "openpgp-revocs.d", fpr + ".rev")) as f:
-        gpg(gnupg, "--import", input=f.read().replace(":-----BEGIN", "-----BEGIN"))
-    write(repo, gpg(gnupg, "--armor", "--export", fpr), ".appkata/keys/gone.asc")
-    devtools.commit(repo, "the key, revoked")
     real, gone = gitsig.git, "0123456789" * 4                      # no object of the repository
 
     def git(r, *args, **kw):
@@ -1840,23 +1977,24 @@ def test_a_key_file_git_cannot_read_ends_the_trusts_sync_and_hides_no_revocation
 
 
 @needs_gpg
-def test_a_keys_folder_over_a_limit_stops_the_lookup_of_a_signers_key(env, gnupg):
-    # the other place the folder is read: for the key of a signature whose key isn't at hand, at Add trust and at a sync
+def test_a_keys_folder_over_a_limit_is_not_where_a_new_signers_key_is_looked_for_and_the_key_server_is_asked(env, gnupg):
+    # The owner's decision 6.3 (pass 3's B3-4): a signer's key was looked for in the folder of the signer's own
+    # commit, and over a limit there the Trust stopped with nobody offered and the key server not asked. The key is
+    # looked for in the folder as the last verified commit has it, then at the key server; the commit's own folder
+    # is not read, so what it holds, and how much, decides nothing about who is offered as a new signer.
     repo, db, root = env
     keys = GpgKeys(gnupg)
+    nadia = keys.fingerprint(1)
     write(repo, TABLE + row("Xz", 5))
     write(repo, keys.key(0), ".appkata/keys/jo.asc")
     over(repo, keys.key(0), "one file too many")
     first = keys.commit(repo, "first")
     http = KeyServer({keys.fingerprint(0): keys.key(0)})
-    p = sync.preview_trust(http, repo)
+    p = sync.preview_trust(http, repo)             # no Trust is added at such a commit (6.2): the key server is no way around it
     assert p.error == f"The keys folder (.appkata/keys/) is over its limits at {first[:7]}: it has 65 key files (at most 64)." and not p.signers
-    assert http.asked == []                              # the key server is no way around it
+    assert http.asked == []
     git_(repo, "rm", "-q", ".appkata/keys/0*.asc")
-    devtools.commit(repo, "the folder, cleared")
-    assert sync.preview_trust(http, repo).error == p.error          # it is read as the commit that is checked has it
-    write(repo, TABLE + row("Xz", 5) + row("Yq", 4))
-    keys.commit(repo, "second")
+    keys.commit(repo, "the folder, cleared")       # a signed change, and the commit the Trust starts at
     p = sync.preview_trust(http, repo)
     assert not p.error and http.asked == [], p.error
     tid = sync.add_trust(db, p, root)
@@ -1864,23 +2002,34 @@ def test_a_keys_folder_over_a_limit_stops_the_lookup_of_a_signers_key(env, gnupg
     write(repo, keys.key(1), ".appkata/keys/nadia.asc")
     over(repo, keys.key(1), "one file too many")
     new = keys.commit(repo, "a new signer's", who=1)
-    git_(repo, "rm", "-q", ".appkata/keys/0*.asc")       # within its limits at the tip: it is read as the commit checked has it
-    devtools.commit(repo, "the folder, cleared")
-    for _ in range(2):
+    for found in (False, True):
+        http = KeyServer({nadia: keys.key(1)} if found else {})
         problem, detail, trust = after_sync(env, tid, http)
-        assert (problem, trust) == ("keys", 5) and f"at {new[:7]}: it has 66 key files" in detail, (problem, detail)
-        assert [a["fingerprint"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))] == [keys.fingerprint(0)]
+        assert http.asked == [KEY_SERVER + nadia]            # it wasn't asked, and the Trust's problem was "keys"
+        assert (problem, trust) == (("unknown-signer" if found else "no-key"), 5), (problem, detail)
+    (pend,) = db.all("SELECT * FROM authorities WHERE trust_id=? AND pending=1", (tid,))
+    assert (pend["fingerprint"], pend["pending_commits"]) == (nadia, 1) and key_states(gnupg, pend["key"]) == {nadia: "-"}
+    # once she is an Authority her commit is the one checked, and its folder the one that would be read next: over a
+    # limit, the Trust stops at it (6.2)
+    sync.trust_signer(db, tid, nadia)
+    for _ in range(2):
+        problem, detail, trust = after_sync(env, tid, KeyServer())
+        assert (problem, trust) == ("keys", 5), (problem, detail)
+        assert detail == (f"The keys folder (.appkata/keys/) is over its limits at {new[:7]}: it has 66 key files (at most 64). "
+                          "Changes from that commit on aren't applied.")
+    r = " ".join(reqdocs.item("R10.7.1").split())
+    assert "never as the commit whose signer is looked for has it" in r
 
 
 # B2-1a's stop was one stop for both places the folder is read: a folder over a limit at a commit whose signer's
 # key is looked for ended the whole sync, so the Authority's changes the walk had verified below that commit
 # were dropped with it, where every other stop at a commit keeps them (#839's review, P3-3). How it slipped
 # past: the test above has no verified change under the commit it stops at. The class is "one answer for
-# two places that differ": at the tip the folder may hold a revocation, so nothing is applied; a commit's
-# folder is asked for one signer's key, and what was verified before that commit never depended on it.
+# two places that differ". Since the owner's decisions 6.1 and 6.2 there is one place: the folder of a commit
+# the walk has verified, and over a limit there the stop is at that commit, like any other stop at a commit.
 @needs_gpg
 @pytest.mark.parametrize("which", LIMITS)
-def test_a_keys_folder_over_a_limit_where_a_signer_is_looked_for_stops_at_that_commit_and_keeps_what_was_verified(env, gnupg, which):
+def test_a_keys_folder_over_a_limit_stops_at_its_commit_and_keeps_what_was_verified_before_it(env, gnupg, which):
     repo, db, root = env
     keys = GpgKeys(gnupg)
     write(repo, TABLE + row("Xz", 5))
@@ -1889,13 +2038,10 @@ def test_a_keys_folder_over_a_limit_where_a_signer_is_looked_for_stops_at_that_c
     tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo), root)
     write(repo, TABLE + row("Xz", 4))
     by_jo = keys.commit(repo, "the Authority's change")
-    over(repo, keys.key(1), which)                           # anyone who can push: the folder filled, in an unsigned commit,
-    devtools.commit(repo, "a full folder")
-    write(repo, TABLE + row("Xz", 0))                        # then a change signed with a key of their own, published there,
-    write(repo, keys.key(1), ".appkata/keys/nadia.asc")
-    by_nadia = keys.commit(repo, "somebody else's change", who=1)
-    git_(repo, "rm", "-q", ".appkata/keys/0*.asc")           # and the folder cleared: at the tip it is within its limits
-    devtools.commit(repo, "the folder, cleared")
+    over(repo, keys.key(1), which)                           # the folder filled, by the Authority's own commit
+    full = keys.commit(repo, "a full folder")
+    write(repo, TABLE + row("Xz", 2))
+    keys.commit(repo, "the Authority's next change")
     http = KeyServer({keys.fingerprint(1): keys.key(1)})
 
     def state():
@@ -1903,22 +2049,17 @@ def test_a_keys_folder_over_a_limit_where_a_signer_is_looked_for_stops_at_that_c
         return problem, detail, trust, db.one("SELECT verified_commit FROM trusts WHERE id=?", (tid,))["verified_commit"]
     for _ in range(2):
         problem, detail, trust, verified = state()
-        assert (problem, trust, verified) == ("keys", 4, by_jo), (problem, detail, trust)      # the Authority's change was dropped
-        said = LIMITS[which].replace("65 key files", "66 key files")         # the 64, the Authority's and the signer's own
-        assert detail.startswith(f"The keys folder (.appkata/keys/) is over its limits at {by_nadia[:7]}: {said}"), detail
-        assert detail.endswith(f"The key that signed {by_nadia[:7]} is looked for there: changes from that commit on aren't applied.")
+        assert (problem, trust, verified) == ("keys", 4, by_jo), (problem, detail, trust)      # the Authority's change is kept
+        assert detail == (f"The keys folder (.appkata/keys/) is over its limits at {full[:7]}: {LIMITS[which]}"
+                          + detail[detail.index(LIMITS[which]) + len(LIMITS[which]):]), detail
+        assert detail.endswith(". Changes from that commit on aren't applied.")
         assert [a["fingerprint"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))] == [keys.fingerprint(0)]
-        assert http.asked == []                              # the key server is no way around the folder
+        assert http.asked == []
     assert audit_of(db, "trust")[-2:] == ["applied signed changes from", "refused a change to"]          # each once
-    # as at any stop at a commit, what comes after it isn't applied, the Authority's own neither
-    write(repo, TABLE + row("Xz", 2))
-    keys.commit(repo, "the Authority's next change")
+    # as at any stop at a commit, a commit on top doesn't end it, one that clears the folder neither
+    git_(repo, "rm", "-q", ".appkata/keys/0*.asc")
+    keys.commit(repo, "the folder, cleared")
     assert state()[::2] == ("keys", 4) and state()[3] == by_jo
-    # and a folder over a limit at the tip is still the whole Trust's stop: nothing is applied, what was stays
-    over(repo, keys.key(1), which)
-    full = devtools.commit(repo, "a full folder again")
-    problem, detail, trust, verified = state()
-    assert (problem, trust, verified) == ("keys", 4, by_jo) and f"at {full[:7]}: " in detail and detail.endswith("No change is applied while it is.")
     r = " ".join(reqdocs.item("R10.7.1").split())
     assert "the Trust stops at that commit" in r and "the changes verified before it are applied" in r
 
@@ -1987,10 +2128,11 @@ def test_published_files_that_each_hold_every_authoritys_key_cost_a_sync_one_rea
     with open(os.path.join(gnupg, "openpgp-revocs.d", last + ".rev")) as f:
         gpg(gnupg, "--import", input=f.read().replace(":-----BEGIN", "-----BEGIN"))
     write(repo, gpg(gnupg, "--armor", "--export"), f".appkata/keys/all-{files - 1}.asc")       # the last file alone has it revoked
-    devtools.commit(repo, "one key, revoked")
+    devtools.commit(repo, "one key, revoked", gpg_key=made[0][0], gnupghome=gnupg)
     del seen[:]
     assert after_sync(env, tid, KeyServer()) == ("", "", 5)
-    assert len(seen) <= 3 * files + 4 * 7, len(seen)
+    # two folders are read: the last verified commit's and the one of the commit that changed it; that commit's check: 4 keys
+    assert len(seen) <= 2 * (3 * files + 4 * 7) + 4, len(seen)
     assert {fpr: key_states(gnupg, stored_key(db, tid, fpr)) for fpr, _ in made} == \
         {fpr: {fpr: "r" if fpr == last else "-"} for fpr, _ in made}
 

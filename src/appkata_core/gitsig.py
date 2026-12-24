@@ -1,5 +1,5 @@
-"""Trust repositories: fetching them and checking that AppKata.md changes are signed by an
-Authority (R7.6.2, R10.7, R10.8). Uses the system git; SSH signatures are checked in
+"""Trust repositories: fetching them and checking that the changes of AppKata.md and of the keys folder
+are signed by an Authority (R7.6.2, R10.7, R10.8). Uses the system git; SSH signatures are checked in
 pure Python (sshsig), OpenPGP ones with gpg in a keyring that holds only the Trust's keys."""
 
 from __future__ import annotations
@@ -20,6 +20,15 @@ GIT_TIMEOUT = 120
 GPG_TIMEOUT = 60                # one gpg run, and git's one run of gpg for a commit (verify-commit)
 # What is read of the keys a Trust publishes (R10.7.1): so many files, none over a size, so much in all
 KEY_FILES, KEY_FILE_BYTES, KEY_BYTES = 64, 256 * 1024, 1024 * 1024
+KEYS_FOLDER = ".appkata/keys"   # where a Trust publishes its signers' OpenPGP keys, at the root of its repository (R10.7.1)
+
+
+def signed_paths(path: str) -> list[str]:
+    """What an Authority signs of a Trust (R10.7): its AppKata.md, at `path`, and its keys folder. Every walk
+    of a Trust's changes is of these two together. The folder was nobody's: it was read at the tip of the
+    branch, from commits nobody need have signed, so whoever could push chose which keys a sync saw, and took
+    a published revocation away by deleting its file (#839's review, B2-1b)."""
+    return [path, KEYS_FOLDER]
 
 
 class GitError(Exception):
@@ -196,9 +205,10 @@ def show(repo: str, commit: str, path: str) -> str:
     return git(repo, "show", f"{commit}:{path}")
 
 
-def commits_touching(repo: str, tip: str, path: str, since: str = "") -> list[str]:
-    """Every commit of `since..tip` (of the tip's whole history without `since`) that changed `path`,
-    parents before children (R10.7). A commit changed it when its file differs from any parent's: a
+def commits_touching(repo: str, tip: str, paths: str | list[str], since: str = "") -> list[str]:
+    """Every commit of `since..tip` (of the tip's whole history without `since`) that changed one of
+    `paths` (a file, or a folder with all that is below it), parents before children (R10.7). A commit
+    changed one when what it has there differs from any parent's: a
     commit on a merged branch counts like one on the main line, and so does a merge whose file isn't
     the one of each of its parents, since it chose between them or wrote its own. A walk of the first
     parents without the merges listed neither, so a change that came through a merge was never checked
@@ -208,10 +218,11 @@ def commits_touching(repo: str, tip: str, path: str, since: str = "") -> list[st
     whose file is one parent's and follows that parent alone, which hides a merge that takes the file
     back to an old state. So every commit is compared with each of its parents (`diff-tree -m`), by
     their trees alone: nothing is fetched in a clone made without its files."""
+    paths = [paths] if isinstance(paths, str) else list(paths)
     revs = git(repo, "rev-list", "--topo-order", "--reverse", f"{since}..{tip}" if since else tip, "--")
     if not revs.strip():
         return []
-    out = git(repo, "--literal-pathspecs", "diff-tree", "--stdin", "-m", "--root", "-r", "--no-renames", "--", path,
+    out = git(repo, "--literal-pathspecs", "diff-tree", "--stdin", "-m", "--root", "-r", "--no-renames", "--", *paths,
               input=revs.encode())
     seen: dict[str, None] = {}        # a merge is printed once for each parent it differs from
     for line in out.splitlines():
@@ -220,7 +231,7 @@ def commits_touching(repo: str, tip: str, path: str, since: str = "") -> list[st
     return list(seen)
 
 
-def last_commits_touching(repo: str, tip: str, path: str) -> list[str]:
+def last_commits_touching(repo: str, tip: str, path: str | list[str]) -> list[str]:
     """The commits that last changed `path` (R10.7.1): those `commits_touching` lists that no other of
     them is built on, in its order. No commit between one of them and the tip changed the file, so
     the file of each is the tip's.
@@ -271,9 +282,10 @@ def joined_at(repo: str, tip: str, commits: list[str]) -> str:
     return want[0] if want else ""
 
 
-def trust_start(repo: str, tip: str, path: str) -> tuple[str, list[str]]:
+def trust_start(repo: str, tip: str, path: str | list[str]) -> tuple[str, list[str]]:
     """(the commit a Trust starts at, the commits that last changed `path`), for adding a Trust and for
-    importing one: every one of those commits must be signed. The Trust starts at the one such
+    importing one: every one of those commits must be signed. `path` is what the Trust's Authorities
+    sign (`signed_paths`): the last change of its file or of its keys folder, whichever came later. The Trust starts at the one such
     commit, and when there are several at the commit that joined them (`joined_at`): its file is
     theirs and the tip's, since no commit above a last change changed the file, and every change
     is under it, so the first sync has none of them, nor what is under them, left to walk.
@@ -596,19 +608,20 @@ def repo_gpg_keys(repo: str, commit: str) -> list[str]:
     read by name too, though a file of that name is a binary key, which was then dropped by the
     check for armor: the name is no longer one a key is published under (CR1 #262).
 
-    The folder is whoever's pushed it, in commits nobody need have signed, and it is read at every
-    Sync (R10.7.4). So only so much of it is read: KEY_FILES such files, none of more than
-    KEY_FILE_BYTES, and KEY_BYTES of them in all. Every file was read whole, whatever its size and
-    however many there were, and each was then gpg's to parse (#839's review, P1-5, B1-1). A file's
+    The folder is read as the last verified commit has it, and as the commit a Trust is added at has it
+    (R10.7.1): a commit an enabled Authority signed, since a change to the folder is a change like one to
+    AppKata.md (`signed_paths`). It still has limits, since gpg parses every file of it: KEY_FILES such
+    files, none of more than KEY_FILE_BYTES, and KEY_BYTES of them in all. Every file was read whole,
+    whatever its size and however many there were (#839's review, P1-5, B1-1). A file's
     size is asked before it is read; in a clone made without its files git still fetches the file to
     say it, once, into the clone.
 
-    A folder over one of those limits is read not at all: a KeysOverLimit, which is the Trust's
-    problem until the folder is within them. The limits used to take the first files in the order of
+    A folder over one of those limits is read not at all: a KeysOverLimit, and the commit that has it is one
+    the Trust stops at (`advance`). The limits used to take the first files in the order of
     their paths and leave the rest unread with a line in the log, so files named to sort first hid
     the one that held an Authority's revocation, and the revoked key's changes were applied (#839's
     review, B2-1a). No part of the folder can stand for all of it: which part is read would be its
-    pusher's choice."""
+    writer's choice."""
     def over(what: str) -> KeysOverLimit:
         return KeysOverLimit(f"The keys folder (.appkata/keys/) is over its limits at {commit[:7]}: {what}")
     # The files as git has them, each "<mode> <type> <object>\t<path>" and ended by a NUL (`-z`): in its lines
@@ -616,7 +629,7 @@ def repo_gpg_keys(repo: str, commit: str) -> list[str]:
     # with escapes, which ends in no `.asc`, so a key file of such a name was never read (#839's review,
     # P2-3). A file is then asked for by its object, so no name is ever part of what git is told.
     files = []
-    for entry in git(repo, "ls-tree", "-r", "-z", commit, "--", ".appkata/keys/").split("\0"):
+    for entry in git(repo, "ls-tree", "-r", "-z", commit, "--", KEYS_FOLDER + "/").split("\0"):
         about, _, path = entry.partition("\t")
         if about.split()[1:2] == ["blob"] and path.endswith((".asc", ".pub")):
             files.append(about.split()[2])
@@ -638,6 +651,13 @@ def repo_gpg_keys(repo: str, commit: str) -> list[str]:
     return [k for k in out if "BEGIN PGP PUBLIC KEY" in k]
 
 
+def keys_tree(repo: str, commit: str) -> str:
+    """What says which keys folder a commit has: the folder's own name in git (its tree), "" when the commit
+    has none. Two commits with the same one have the same folder, file for file."""
+    entry = git(repo, "ls-tree", "-z", commit, "--", KEYS_FOLDER).split("\0")[0].partition("\t")[0].split()
+    return entry[2] if len(entry) == 3 else ""
+
+
 # ---------------------------------------------------------------- following a Trust's history
 @dataclass
 class Authority:
@@ -654,11 +674,13 @@ class Advance:
     verified: str                     # the last verified commit to apply
     checks: list[Check] = field(default_factory=list)
     stopped: Check | None = None      # first commit that couldn't be accepted
-    problem: str = ""                 # "" | "unsigned" | "unknown-signer" | "no-key" | "disabled" | "bad" | "rewritten"
+    problem: str = ""                 # "" | "unsigned" | "unknown-signer" | "no-key" | "disabled" | "bad" | "keys" | "rewritten"
+    detail: str = ""                  # for "keys": the limit the stopped commit's keys folder is over
 
 
-def advance(repo: str, tip: str, path: str, since: str, authorities: list[Authority]) -> Advance:
-    """Walk the commits that changed `path` after `since` (`commits_touching`: merged branches and
+def advance(repo: str, tip: str, path: str, since: str, authorities: list[Authority], took=None) -> Advance:
+    """Walk the commits that changed the Trust's file at `path` or its keys folder after `since`
+    (`commits_touching` of `signed_paths`: merged branches and
     merges too), accepting them while each is signed by an enabled Authority. The first that isn't
     stops the walk; nothing after it is applied. An OpenPGP signature is checked with the keys the
     `authorities` carry, a pending one's too: "unknown-signer" is a signature that verified, by a
@@ -666,19 +688,32 @@ def advance(repo: str, tip: str, path: str, since: str, authorities: list[Author
 
     The verified commit moves only to a descendant of the one before it. Two accepted commits on
     branches that no accepted merge has joined yet are both signed, but the second isn't built on the
-    first: taking it would drop the first one's change, one that may already be applied."""
+    first: taking it would drop the first one's change, one that may already be applied.
+
+    `took(commit)` is called before the verified commit moves to `commit`: it reads the keys folder as that
+    commit has it into the keys the `authorities` carry (R10.7.4), which are what the commits after it are
+    checked with. So a key is read from the folder only as a verified commit has it, in the order of the
+    history: the folder at the tip, which anyone who can push writes, is never what a commit is checked
+    with (#839's review, B2-1b). When the folder is over a limit there (a KeysOverLimit) the walk stops at
+    that commit, problem "keys": nothing of such a folder is read, so the commit can't be the one the next
+    is checked from (R10.7.1)."""
     if since and not is_ancestor(repo, since, tip):
         return Advance(verified=since, problem="rewritten")
     enabled = {a.fingerprint.upper(): a for a in authorities if a.enabled and not a.pending}
     known = {a.fingerprint.upper(): a for a in authorities if not a.pending}
-    gpg_keys = [a.key for a in authorities if a.kind == "gpg" and a.key]
     res = Advance(verified=since)
-    for c in commits_touching(repo, tip, path, since):
-        chk = check_commit(repo, c, gpg_keys)
+    for c in commits_touching(repo, tip, signed_paths(path), since):
+        chk = check_commit(repo, c, [a.key for a in authorities if a.kind == "gpg" and a.key])
         res.checks.append(chk)
         fpr = chk.signer.fingerprint.upper() if chk.signer else ""
         if chk.status == "good" and fpr in enabled:
             if not res.verified or is_ancestor(repo, res.verified, c):
+                if took:
+                    try:
+                        took(c)
+                    except KeysOverLimit as e:
+                        res.stopped, res.problem, res.detail = chk, "keys", str(e)
+                        break
                 res.verified = c
             continue
         res.stopped = chk
