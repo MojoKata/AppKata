@@ -226,13 +226,22 @@ def _find_signer(http: Http, repo: str, chk: gitsig.Check) -> gitsig.Check:
     fingerprint the signature names: each file is tried, gpg says whether it holds the key, and the
     check it then makes names the main key. Picking by fingerprint found no key for a subkey's
     signature, though the key was there (CR1 #242). A file is tried by itself, so what one file
-    holds can't get in the way of another's key."""
-    for copies in (lambda: gitsig.repo_gpg_keys(repo, chk.commit), lambda: [_key_server(http, chk.signer.fingerprint)]):
-        for key in copies():
-            got = gitsig.check_commit(repo, chk.commit, [key]) if key else chk
-            if got.status != "nokey" and got.signer:
-                got.signer.key = key
-                return got
+    holds can't get in the way of another's key.
+
+    A file may hold several keys, and the signer's is one of them. The key kept is that one alone,
+    with what the place's other copies of it add (`gpg_key_of`), and the signer's name is the one
+    gpg read from the key that verified. The whole file used to be kept as the signer's key, and
+    Add trust named the signer by the file's first key (CR1 #623)."""
+    for place in (lambda: gitsig.repo_gpg_keys(repo, chk.commit), lambda: [_key_server(http, chk.signer.fingerprint)]):
+        copies = [copy for copy in place() if copy]
+        for copy in copies:
+            got = gitsig.check_commit(repo, chk.commit, [copy])
+            key = gitsig.gpg_key_of(got.signer.fingerprint, copies) if got.status != "nokey" and got.signer else ""
+            if key:
+                got = gitsig.check_commit(repo, chk.commit, [key])
+                if got.status != "nokey" and got.signer:
+                    got.signer.key = key
+                    return got
     return chk
 
 
@@ -272,10 +281,6 @@ def preview_trust(http: Http, url: str, root: str | None = None) -> Preview:
             return p
         if chk.status == "nokey" and chk.signer:
             chk = _find_signer(http, repo, chk)
-            if chk.signer.key:
-                info = gitsig.gpg_key_info(chk.signer.key)
-                if info:
-                    chk.signer.name, chk.signer.email = info[0]["name"] or chk.signer.name, info[0]["email"] or chk.signer.email
         if chk.status != "good" or not chk.signer:
             p.error = (f"The signature on {commit[:7]} couldn't be verified: {chk.reason or chk.status}." if chk.status != "nokey"
                        else f"The OpenPGP key {gitsig_short(chk.signer.fingerprint if chk.signer else '')} that signed {commit[:7]} "

@@ -1046,6 +1046,43 @@ def test_a_new_signer_who_signs_with_a_subkey_is_pending_under_the_main_key_and_
     assert after_sync(env, tid, http) == ("", "", 4) and http.asked == []
 
 
+# ---------------------------------------------------------------- a file of several keys (CR1 #623)
+# A file in `.appkata/keys/` may hold several keys. How it slipped past: every test published one key a
+# file. The class is "a key taken for the signer's because of where it was found", so the signer's key
+# is the last of three in its file here, and the same file is the key server's answer.
+@needs_gpg
+@pytest.mark.parametrize("published", ["in the repository", "on the key server"])
+def test_a_signer_whose_key_is_one_of_several_in_a_file_is_named_by_it_and_only_it_is_kept(env, gnupg, published):
+    repo, db, root = env
+    alice, _ = devtools.gpg_keygen(gnupg, "Alice First <alice@example.org>")
+    carol, _ = devtools.gpg_keygen(gnupg, "Carol Second <carol@example.org>")
+    bob, _ = devtools.gpg_keygen(gnupg, "Bob Third <bob@example.org>")
+    everyone = gpg(gnupg, "--armor", "--export")
+    assert list(key_states(gnupg, everyone)) == [alice, carol, bob]
+    write(repo, TABLE + row("Xz", 5))
+    if published == "in the repository":
+        write(repo, everyone, ".appkata/keys/everyone.asc")
+    devtools.commit(repo, "first", author="Somebody", email="somebody@example.org", gpg_key=bob, gnupghome=gnupg)
+    p = sync.preview_trust(KeyServer({bob: everyone}), repo)
+    assert not p.error, p.error
+    (s,) = p.signers
+    assert (s["fingerprint"], s["name"], s["email"]) == (bob, "Bob Third", "bob@example.org")
+    assert key_states(gnupg, s["key"]) == {bob: "-"}
+    tid = sync.add_trust(db, p, root)
+    assert stored_key(db, tid, bob) == s["key"]
+
+    # a new signer out of the same file, at a sync; and the Authority's own key is not rewritten by a sync
+    write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "by carol", author="Somebody", email="somebody@example.org", gpg_key=carol, gnupghome=gnupg)
+    assert after_sync(env, tid, KeyServer({carol: everyone}))[::2] == ("unknown-signer", 5)
+    (pend,) = db.all("SELECT * FROM authorities WHERE trust_id=? AND pending=1", (tid,))
+    assert (pend["fingerprint"], pend["name"], pend["email"]) == (carol, "Carol Second", "carol@example.org")
+    assert key_states(gnupg, pend["key"]) == {carol: "-"} and stored_key(db, tid, bob) == s["key"]
+    sync.trust_signer(db, tid, carol)
+    assert after_sync(env, tid, KeyServer()) == ("", "", 4)
+    assert (stored_key(db, tid, bob), stored_key(db, tid, carol)) == (s["key"], pend["key"])
+
+
 # ---------------------------------------------------------------- where gpg runs (CR1 #625)
 # One of the gpg runs had no home of its own. How it slipped past: nothing looked at where gpg ran, only at
 # what it answered. The class is "a gpg run outside a home made for it", so the test watches every gpg
@@ -1070,8 +1107,6 @@ def test_every_gpg_run_has_a_home_made_for_it_and_the_users_own_is_never_made(en
     write(repo, TABLE + row("Xz", 5))
     write(repo, keys.key(0), ".appkata/keys/jo.asc")
     keys.commit(repo, "first")
-    assert [i["fingerprint"] for i in gitsig.gpg_key_info(keys.key(0))] == [keys.fingerprint(0)]
-    assert gitsig.gpg_key_info(keys.key(1)) == [{"fingerprint": keys.fingerprint(1), "name": "Nadia", "email": "nadia@desk.coop"}]
     p = sync.preview_trust(KeyServer(), repo)
     assert not p.error and (p.signers[0]["fingerprint"], p.signers[0]["name"]) == (keys.fingerprint(0), "Jo"), p.error
     tid = sync.add_trust(db, p, root)

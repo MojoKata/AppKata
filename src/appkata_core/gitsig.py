@@ -250,7 +250,9 @@ def gpg_program() -> str:
 
 
 def _gpg(gpg: str, home: str, *args: str, input: bytes = b"") -> subprocess.CompletedProcess:
-    """gpg in a home of AppKata's own, never the user's, and without starting an agent there."""
+    """gpg in a home of AppKata's own, and without starting an agent there. Every gpg run here goes
+    through this or is git's own under the same GNUPGHOME: one that ran without a home read a Trust's
+    key under the user's gpg.conf, and made the user's ~/.gnupg where there was none (CR1 #625)."""
     return subprocess.run([gpg, "--batch", "--quiet", "--no-autostart", *args], input=input, capture_output=True,
                           env={**os.environ, "GNUPGHOME": home})
 
@@ -296,32 +298,6 @@ def _check_gpg(repo: str, commit: str, keys: list[str], base: dict) -> Check:
 def _uid(uid: str) -> tuple[str, str]:
     m = re.match(r"^(.*?)\s*<([^>]+)>", uid or "")
     return (m.group(1), m.group(2)) if m else (uid or "", "")
-
-
-def gpg_key_info(armored: str) -> list[dict]:
-    """[{fingerprint, name, email}] for the keys in an armored block. gpg reads it in a home made for
-    the purpose, as every gpg run here does (`_gpg`): run without one it read the Trust's key under
-    the user's own gpg.conf, and made the user's ~/.gnupg where there was none (CR1 #625)."""
-    gpg = gpg_program()
-    if not gpg:
-        return []
-    home = tempfile.mkdtemp(prefix="appkata-gpg-")
-    try:
-        os.chmod(home, 0o700)
-        p = _gpg(gpg, home, "--with-colons", "--import-options", "show-only", "--import", input=armored.encode())
-    finally:
-        shutil.rmtree(home, ignore_errors=True)
-    out, cur = [], None
-    for line in p.stdout.decode("utf-8", "replace").splitlines():
-        f = line.split(":")
-        if f[0] == "pub":
-            cur = {"fingerprint": "", "name": "", "email": ""}
-            out.append(cur)
-        elif f[0] == "fpr" and cur is not None and not cur["fingerprint"]:
-            cur["fingerprint"] = f[9]
-        elif f[0] == "uid" and cur is not None and not cur["name"]:
-            cur["name"], cur["email"] = _uid(f[9].replace("\\x3a", ":"))
-    return out
 
 
 def _main_keys(listing: bytes) -> list[str]:
