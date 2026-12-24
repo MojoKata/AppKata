@@ -1763,6 +1763,9 @@ NETWORK_PATHS = [r"\\host\share\reviews", "//host/share/reviews", r"\/host\share
                  r"\\host@SSL\share\reviews", r"\\?\UNC\host\share\reviews", r"\\?\C:\share\reviews", r"\\.\pipe\share", r"  \\host\share "]
 
 
+not_on_windows = pytest.mark.skipif(os.name == "nt", reason="on Windows the lookup is real: it would ask the network for the test's made-up host")
+
+
 @pytest.fixture
 def looked(monkeypatch):
     """Every path the file system is asked about (os.path.exists, isfile and isdir all end in os.stat)."""
@@ -1787,6 +1790,7 @@ def test_a_network_path_in_an_imported_file_is_refused_before_anything_looks_at_
     assert "A Windows network path (`\\\\host\\share`) or device path (`\\\\?\\`, `\\\\.\\`) in an imported file is refused before AppKata looks at it" in r
 
 
+@not_on_windows
 def test_a_path_that_starts_with_two_slashes_is_this_computers_where_it_is_not_windows(env, monkeypatch):
     repo, db, root = env
     monkeypatch.setattr(gitsig, "WINDOWS", False, raising=False)
@@ -1795,6 +1799,7 @@ def test_a_path_that_starts_with_two_slashes_is_this_computers_where_it_is_not_w
         gitsig.locate("//host/share/reviews")
 
 
+@not_on_windows
 def test_a_network_path_the_user_gives_is_still_looked_at(env, monkeypatch, looked):
     # Add trust's box, and a Trust added from it: as it was. Whether it stays is the owner's question (#839, P1-4)
     repo, db, root = env
