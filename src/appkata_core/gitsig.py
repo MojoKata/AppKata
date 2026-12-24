@@ -113,12 +113,35 @@ def show(repo: str, commit: str, path: str) -> str:
 
 
 def commits_touching(repo: str, tip: str, path: str, since: str = "") -> list[str]:
-    rng = f"{since}..{tip}" if since else tip
-    return git(repo, "log", "--format=%H", "--reverse", "--no-merges", "--first-parent", rng, "--", path).split()
+    """Every commit of `since..tip` (of the tip's whole history without `since`) that changed `path`,
+    parents before children (R10.7). A commit changed it when its file differs from any parent's: a
+    commit on a merged branch counts like one on the main line, and so does a merge whose file isn't
+    the one of each of its parents, since it chose between them or wrote its own. A walk of the first
+    parents without the merges listed neither, so a change that came through a merge was never checked
+    and the next signed commit on top carried it in (CR1 #227).
+
+    Git's own choice of commits for a path (`git log -- path`) is no help here: it leaves out a merge
+    whose file is one parent's and follows that parent alone, which hides a merge that takes the file
+    back to an old state. So every commit is compared with each of its parents (`diff-tree -m`), by
+    their trees alone: nothing is fetched in a clone made without its files."""
+    revs = git(repo, "rev-list", "--topo-order", "--reverse", f"{since}..{tip}" if since else tip, "--")
+    if not revs.strip():
+        return []
+    out = git(repo, "--literal-pathspecs", "diff-tree", "--stdin", "-m", "--root", "-r", "--no-renames", "--", path,
+              input=revs.encode())
+    seen: dict[str, None] = {}        # a merge is printed once for each parent it differs from
+    for line in out.splitlines():
+        if line and not line.startswith(":"):
+            seen.setdefault(line.split()[0])
+    return list(seen)
 
 
 def last_commit_touching(repo: str, tip: str, path: str) -> str:
-    return git(repo, "log", "-1", "--format=%H", tip, "--", path).strip()
+    """The commit that last changed `path` (R10.7.1): the last one `commits_touching` lists, so adding a
+    Trust and following it agree on which commits changed the file. No commit between it and the tip
+    changed the file, so its file is the tip's."""
+    commits = commits_touching(repo, tip, path)
+    return commits[-1] if commits else ""
 
 
 def is_ancestor(repo: str, a: str, b: str) -> bool:
@@ -291,8 +314,13 @@ class Advance:
 
 
 def advance(repo: str, tip: str, path: str, since: str, authorities: list[Authority]) -> Advance:
-    """Walk commits that changed `path` after `since`, accepting them while each is signed by an
-    enabled Authority. The first that isn't stops the walk; nothing after it is applied."""
+    """Walk the commits that changed `path` after `since` (`commits_touching`: merged branches and
+    merges too), accepting them while each is signed by an enabled Authority. The first that isn't
+    stops the walk; nothing after it is applied.
+
+    The verified commit moves only to a descendant of the one before it. Two accepted commits on
+    branches that no accepted merge has joined yet are both signed, but the second isn't built on the
+    first: taking it would drop the first one's change, one that may already be applied."""
     if since and not is_ancestor(repo, since, tip):
         return Advance(verified=since, problem="rewritten")
     enabled = {a.fingerprint.upper(): a for a in authorities if a.enabled and not a.pending}
@@ -304,7 +332,8 @@ def advance(repo: str, tip: str, path: str, since: str, authorities: list[Author
         res.checks.append(chk)
         fpr = chk.signer.fingerprint.upper() if chk.signer else ""
         if chk.status == "good" and fpr in enabled:
-            res.verified = c
+            if not res.verified or is_ancestor(repo, res.verified, c):
+                res.verified = c
             continue
         res.stopped = chk
         if chk.status == "unsigned":

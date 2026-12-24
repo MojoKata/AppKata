@@ -107,6 +107,155 @@ def test_unsigned_trust_is_refused(env):
     assert "isn't signed" in p.error and p.path == "docs/AppKata.md"
 
 
+# ---------------------------------------------------------------- changes that arrive through a merge (CR1 #227)
+def row(app, trust):
+    return f"| {app} | https://github.com/example/{app.lower()} | foss | {trust} | 4 |\n"
+
+
+def git_(repo, *args, check=True):
+    p = subprocess.run(["git", "-C", repo, "-c", "commit.gpgsign=false", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
+                       capture_output=True, text=True)
+    assert p.returncode == 0 or not check, (args, p.stderr)
+    return p
+
+
+def merge(repo, branch, text=None, **who):
+    """A merge commit of `branch` into the branch checked out (never a fast-forward), committed and
+    signed as `devtools.commit` does it. `text` is the merged AppKata.md, where the two sides differ
+    in a way git can't join or the merge writes its own."""
+    git_(repo, "merge", "--no-ff", "--no-commit", branch, check=text is None)
+    if text is not None:
+        write(repo, text)
+    return devtools.commit(repo, f"Merge branch '{branch}'", **who)
+
+
+def side(repo, branch, start, text, message, **who):
+    """One commit that changes AppKata.md on a new branch from `start`; back on main afterwards."""
+    git_(repo, "checkout", "-q", "-b", branch, start)
+    write(repo, text)
+    c = devtools.commit(repo, message, **who)
+    git_(repo, "checkout", "-q", "main")
+    return c
+
+
+def trust_of(env, text, **who):
+    """A Trust added at one signed commit: (its id, that commit)."""
+    repo, db, root = env
+    write(repo, text)
+    first = devtools.commit(repo, "first", **who)
+    return sync.add_trust(db, sync.preview_trust(Http(), repo), root), first
+
+
+def synced(env, tid):
+    repo, db, root = env
+    sync.sync_trust(db, Http(), tid, root)
+    return db.one("SELECT * FROM trusts WHERE id=?", (tid,))
+
+
+@pytest.mark.parametrize("merge_signed", [False, True], ids=["an unsigned merge", "a merge the Authority signed"])
+def test_an_unsigned_change_that_arrives_through_a_merge_is_refused_and_stays_refused(env, merge_signed):
+    # R10.7: every commit that changed the file is signed by an enabled Authority, the ones on a merged
+    # branch too. CR1 #227: the walk left them out, so this change was applied with the Authority's
+    # next signed commit. A signed merge doesn't vouch for the unsigned commit below it.
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("LocalSend", 5), ssh_seed=A)
+    side(repo, "sneaky", first, TABLE + row("LocalSend", 5) + row("Evil", 5), "a row of my own", author="Eve", email="eve@x.org")
+    write(repo, "notes\n", "README.md")                       # the main line moves on, so the merge is a real one
+    devtools.commit(repo, "notes", ssh_seed=A)
+    merge(repo, "sneaky", **({"ssh_seed": A} if merge_signed else {"author": "Eve", "email": "eve@x.org"}))
+    t = synced(env, tid)
+    assert t["problem"] == "unsigned" and "Eve" in t["problem_detail"], dict(t)
+    assert t["verified_commit"] == first and set(rows(db, tid)) == {"LocalSend"}
+
+    # the Authority's next signed change, made on top of the merge, holds the unsigned row
+    write(repo, TABLE + row("LocalSend", 4) + row("Evil", 5))
+    devtools.commit(repo, "LocalSend 4", ssh_seed=A)
+    t = synced(env, tid)
+    assert t["problem"] == "unsigned" and t["verified_commit"] == first
+    assert set(rows(db, tid)) == {"LocalSend"} and rows(db, tid)["LocalSend"]["trust"] == 5
+
+
+def test_a_signed_change_that_arrives_through_a_signed_merge_is_applied(env):
+    # the harmless side of CR1 #227: a veto signed on a branch and merged was never applied, with no warning
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    side(repo, "veto", first, TABLE + row("Xz", 0), "Trust 0 for xz", ssh_seed=A)
+    write(repo, "notes\n", "README.md")
+    devtools.commit(repo, "notes", ssh_seed=A)
+    m = merge(repo, "veto", ssh_seed=A)
+    t = synced(env, tid)
+    assert t["problem"] == "" and t["verified_commit"] == m and rows(db, tid)["Xz"]["trust"] == 0
+
+
+def test_a_signed_change_under_an_unsigned_merge_is_refused_with_the_warning(env):
+    # a forge's merge button: the merge is the commit that changed the main line's file, and nobody signed it
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    veto = side(repo, "veto", first, TABLE + row("Xz", 0), "Trust 0 for xz", ssh_seed=A)
+    m = merge(repo, "veto", author="Forge", email="noreply@forge.example")
+    t = synced(env, tid)
+    assert t["problem"] == "unsigned" and m[:7] in t["problem_detail"], dict(t)
+    assert t["verified_commit"] == veto and rows(db, tid)["Xz"]["trust"] == 0     # the signed commit itself is applied
+
+
+def test_an_unsigned_merge_that_takes_the_file_back_is_refused(env):
+    # the merge's file is its second parent's, the old one: git's own history of a path leaves such a
+    # merge out and follows that parent, so the veto would be gone with nothing to check
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    git_(repo, "branch", "old", first)
+    write(repo, TABLE + row("Xz", 0))
+    veto = devtools.commit(repo, "Trust 0 for xz", ssh_seed=A)
+    assert synced(env, tid)["verified_commit"] == veto
+    git_(repo, "checkout", "-q", "old")
+    write(repo, "notes\n", "README.md")
+    devtools.commit(repo, "notes", author="Eve", email="eve@x.org")
+    git_(repo, "checkout", "-q", "main")
+    merge(repo, "old", text=TABLE + row("Xz", 5), author="Eve", email="eve@x.org")
+    t = synced(env, tid)
+    assert t["problem"] == "unsigned" and t["verified_commit"] == veto and rows(db, tid)["Xz"]["trust"] == 0
+    write(repo, TABLE + row("Xz", 5) + row("Krita", 5))
+    devtools.commit(repo, "Krita", ssh_seed=A)
+    t = synced(env, tid)
+    assert t["problem"] == "unsigned" and t["verified_commit"] == veto and rows(db, tid)["Xz"]["trust"] == 0
+
+
+def test_a_signed_branch_not_built_on_the_applied_change_does_not_replace_it(env):
+    # both commits are the Authority's, but the branch's was made before the veto: until a signed merge
+    # joins them, the applied file stays the one with the veto
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    write(repo, TABLE + row("Xz", 0))
+    veto = devtools.commit(repo, "Trust 0 for xz", ssh_seed=A)
+    assert synced(env, tid)["verified_commit"] == veto
+    side(repo, "krita", first, TABLE + row("Xz", 5) + row("Krita", 5), "Krita", ssh_seed=A)
+    merge(repo, "krita", text=TABLE + row("Xz", 5) + row("Krita", 5), author="Eve", email="eve@x.org")
+    t = synced(env, tid)
+    assert t["problem"] == "unsigned" and t["verified_commit"] == veto
+    assert set(rows(db, tid)) == {"Xz"} and rows(db, tid)["Xz"]["trust"] == 0
+
+
+def test_adding_a_trust_takes_the_merge_as_the_commit_that_last_changed_the_file(env):
+    # R10.7.1, and the same commits as a sync walks: the merge that brought the change in is the last
+    # one that changed the file, so it is the one that must be signed, and the one a sync starts from
+    repo, db, root = env
+    write(repo, TABLE + row("Xz", 5))
+    first = devtools.commit(repo, "first", ssh_seed=A)
+    side(repo, "veto", first, TABLE + row("Xz", 0), "Trust 0 for xz", ssh_seed=A)
+    git_(repo, "branch", "before")
+    m = merge(repo, "veto", author="Forge", email="noreply@forge.example")
+    p = sync.preview_trust(Http(), repo)
+    assert "isn't signed" in p.error and m[:7] in p.error, p.error
+
+    git_(repo, "reset", "-q", "--hard", "before")
+    m = merge(repo, "veto", ssh_seed=A)
+    p = sync.preview_trust(Http(), repo)
+    assert not p.error and p.commit == m, (p.error, p.commit)
+    tid = sync.add_trust(db, p, root)
+    t = synced(env, tid)
+    assert t["problem"] == "" and t["verified_commit"] == m and rows(db, tid)["Xz"]["trust"] == 0
+
+
 @pytest.mark.skipif(not shutil.which("gpg"), reason="gpg not installed")
 def test_gpg_trust_with_published_key(env, tmp_path):
     repo, db, root = env

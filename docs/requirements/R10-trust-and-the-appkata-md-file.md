@@ -304,6 +304,14 @@ confirms them.
 R10.7.2. **Rewritten history.** If the last verified commit is no longer an ancestor of the
 branch, for example after a force-push, the change is treated as unsigned.
 
+R10.7.3. **Merges.** A commit changed `AppKata.md` when its file differs from the file of any
+of its parents. So the commits of a merged branch are checked like those on the main line, and
+so is a merge commit whose file isn't the same as each of its parents': a merge made by a forge's
+merge button is such a commit, and is treated as unsigned unless an Authority signed it. A merge
+that an Authority signed doesn't vouch for an unsigned commit it brings in. The version applied is
+always built on the one applied before it: a signed commit on a branch that no signed merge has
+joined to that one doesn't replace it.
+
 R10.8. **Unsigned changes and unknown signers.**
 
 - A change that is unsigned, or signed by a disabled or removed Authority, is **not applied**.
