@@ -2732,6 +2732,20 @@ def test_a_revocation_certificate_published_by_itself_revokes_the_authoritys_key
     assert sync.preview_trust(KeyServer(), repo.url).error == f"The signature on {second[:7]} couldn't be verified: the signing key was revoked."
     r = " ".join(reqdocs.item("R10.7.4").split())
     assert "or by itself: the revocation certificate gpg makes with a key" in r
+    # and how a key's owner does it themselves, which is this test's order: the certificate from `openpgp-revocs.d`,
+    # never imported into the home that signs, in a commit signed with the key; or another Authority's commit
+    assert ("A key's owner publishes its revocation themselves in this order: the revocation certificate is written into the "
+            "keys folder as it is (the one gpg keeps in `openpgp-revocs.d` has a colon before its first line, which is taken "
+            "out), without being imported into the owner's own keyring; the commit that adds it is signed with the key; and "
+            "only then is the certificate imported (`gpg --import`).") in r
+    assert ("The other way is for another Authority of the Trust to publish the certificate, in a commit that Authority "
+            "signs: the owner then signs nothing.") in r
+    assert key_states(gnupg, gpg(gnupg, "--armor", "--export", fpr)) == {fpr: "-"}       # not imported: the key still signs
+    assert "gpg signs with no key it holds a revocation of" in r
+    gpg(gnupg, "--import", input=certificate(gnupg, fpr))
+    write(repo, TABLE + row("Xz", 1))
+    with pytest.raises(subprocess.CalledProcessError):                      # imported: it signs no commit any more
+        keys.commit(repo, "after the import")
 
 
 @needs_gpg

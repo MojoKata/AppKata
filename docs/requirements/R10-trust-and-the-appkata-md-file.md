@@ -452,6 +452,16 @@ AppKata's copy of each OpenPGP Authority's key in turn, each in a keyring of its
 it only for the key whose owner made it. A block that holds a key is read as that key and never
 meets the copy of another.
 
+A key's owner publishes its revocation themselves in this order: the revocation certificate is
+written into the keys folder as it is (the one gpg keeps in `openpgp-revocs.d` has a colon before
+its first line, which is taken out), without being imported into the owner's own keyring; the
+commit that adds it is signed with the key; and only then is the certificate imported
+(`gpg --import`). gpg signs with no key it holds a revocation of, so an owner who imports it first
+can no longer sign the commit that publishes it. The other way is for another Authority of the
+Trust to publish the certificate, in a commit that Authority signs: the owner then signs nothing.
+Once keys.openpgp.org has the revocation as well, a follower that hasn't applied the owner's own
+commit stops at it (above), while another Authority's commit is applied whenever it is synced.
+
 A key may name a **designated revoker**, another key that is allowed to revoke it. That revoker's
 revocation (`gpg --desig-revoke`, published as gpg writes it or inside the revoked key's export)
 counts when the revoker's key is known: published in the keys folder, or the key of another
