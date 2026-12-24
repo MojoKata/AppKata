@@ -667,7 +667,19 @@
     "tests/test_selfinstall.py",
     "tests/test_windows.py",
     "tests/test_install_review.py",
-    "tests/skips/windows.txt"
+    "tests/skips/windows.txt",
+    "tests/durations/channels.json",
+    "tests/durations/docs.json",
+    "tests/durations/install.json",
+    "tests/durations/qml.json",
+    "tests/durations/sandbox.json",
+    "tests/durations/scripts.json",
+    "tests/durations/sources.json",
+    "tests/durations/store.json",
+    "tests/durations/tooling.json",
+    "tests/durations/trust.json",
+    "tests/durations/ui-backend.json",
+    "tests/durations/windows.json"
    ],
    "depends_on": [
     "U01"
