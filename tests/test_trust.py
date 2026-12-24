@@ -10,6 +10,7 @@ import tempfile
 import pytest
 
 import devtools
+import reqdocs
 from appkata_core import gitsig, sshsig, sync
 from appkata_core.db import DB
 from appkata_core.http import Http, SourceError
@@ -1081,6 +1082,49 @@ def test_a_signer_whose_key_is_one_of_several_in_a_file_is_named_by_it_and_only_
     sync.trust_signer(db, tid, carol)
     assert after_sync(env, tid, KeyServer()) == ("", "", 4)
     assert (stored_key(db, tid, bob), stored_key(db, tid, carol)) == (s["key"], pend["key"])
+
+
+# ---------------------------------------------------------------- where a key is looked for (CR1 #262)
+# No requirement said where an OpenPGP signer's key is looked for, and `.gpg` was read by name though a
+# binary key is never taken. The test holds the code to the names R10.7.1 now gives, and R10.7.1 to them.
+@needs_gpg
+def test_a_trust_publishes_its_keys_as_armored_asc_or_pub_files_under_appkata_keys(env, gnupg):
+    repo = env[0]
+    made = {name: devtools.gpg_keygen(gnupg, f"{name} <{name}@example.org>") for name in ("asc", "pub", "below", "gpg", "txt", "bare",
+                                                                                         "elsewhere", "binary")}
+    armored = {name: pub for name, (_, pub) in made.items()}
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, armored["asc"], ".appkata/keys/a.asc")
+    write(repo, armored["pub"], ".appkata/keys/b.pub")
+    write(repo, armored["below"], ".appkata/keys/team/desk/c.asc")
+    write(repo, armored["gpg"], ".appkata/keys/d.gpg")
+    write(repo, armored["txt"], ".appkata/keys/e.txt")
+    write(repo, armored["bare"], ".appkata/keys/f")
+    write(repo, armored["elsewhere"], "keys/g.asc")
+    binary = subprocess.run(["gpg", "--batch", "--export", made["binary"][0]], env={**os.environ, "GNUPGHOME": gnupg},
+                            capture_output=True, check=True).stdout
+    with open(os.path.join(repo, ".appkata", "keys", "h.asc"), "wb") as f:
+        f.write(binary)
+    git_(repo, "add", "-A")
+    first = devtools.commit(repo, "first")
+    assert gitsig.repo_gpg_keys(repo, first) == [armored["asc"], armored["pub"], armored["below"]]
+    write(repo, armored["txt"], ".appkata/keys/later.asc")
+    assert gitsig.repo_gpg_keys(repo, first) == [armored["asc"], armored["pub"], armored["below"]]      # as that commit has them
+    assert gitsig.repo_gpg_keys(repo, devtools.commit(repo, "second")) == [armored["asc"], armored["pub"], armored["txt"], armored["below"]]
+    r = " ".join(reqdocs.item("R10.7.1").split())
+    assert "the folder `.appkata/keys/` at the root of its repository" in r and "in files named `*.asc` or `*.pub`" in r
+    assert "`https://keys.openpgp.org/vks/v1/by-fingerprint/<fingerprint>`" in r and KEY_SERVER.startswith("https://keys.openpgp.org/")
+    # what the key server is sent: the fingerprint the signature names, once, and nothing when the repository has the key
+    signer = made["elsewhere"][0]
+    write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "signed", gpg_key=signer, gnupghome=gnupg)
+    http = KeyServer()
+    assert "couldn't be found (looked in .appkata/keys/ and keys.openpgp.org)" in sync.preview_trust(http, repo).error
+    assert http.asked == [KEY_SERVER + signer]
+    write(repo, TABLE + row("Xz", 3))
+    devtools.commit(repo, "signed", gpg_key=made["asc"][0], gnupghome=gnupg)
+    http = KeyServer()
+    assert not sync.preview_trust(http, repo).error and http.asked == []
 
 
 # ---------------------------------------------------------------- where gpg runs (CR1 #625)

@@ -347,10 +347,13 @@ def gpg_key_of(fingerprint: str, copies: list[str]) -> str:
 
 
 def repo_gpg_keys(repo: str, commit: str) -> list[str]:
-    """Armored keys a Trust publishes in .appkata/keys/ (one way to find an OpenPGP signer's key)."""
+    """The armored keys a Trust publishes in .appkata/keys/, as that commit has them (R10.7.1): the
+    files named *.asc or *.pub, in the folder or below it, that hold armored public keys. `.gpg` was
+    read by name too, though a file of that name is a binary key, which was then dropped by the
+    check for armor: the name is no longer one a key is published under (CR1 #262)."""
     out = []
     for p in git(repo, "ls-tree", "-r", "--name-only", commit, "--", ".appkata/keys/", check=False).splitlines():
-        if p.endswith((".asc", ".gpg", ".pub")):
+        if p.endswith((".asc", ".pub")):
             out.append(git(repo, "show", f"{commit}:{p}", check=False))
     return [k for k in out if "BEGIN PGP PUBLIC KEY" in k]
 

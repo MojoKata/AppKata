@@ -314,6 +314,27 @@ An OpenPGP Authority is a main key, known by that key's fingerprint. A commit si
 the key's signing subkeys is signed by that Authority, and it is the main key's fingerprint and
 user ID that are shown, when a Trust is added and for a new signer (R10.8).
 
+An SSH signature carries the key it was made with (R10.7). An OpenPGP signature only names its
+key, by a fingerprint, so AppKata looks for that key, in two places and in this order:
+
+1. **The Trust's own repository.** A Trust publishes its signers' public keys in the folder
+   `.appkata/keys/` at the root of its repository: armored OpenPGP public keys (the text
+   `gpg --armor --export` writes) in files named `*.asc` or `*.pub`, one key or several to a file,
+   in the folder or a folder below it. Files of any other name, and keys that aren't armored, are
+   not read. The folder is read as the commit being checked has it.
+2. **keys.openpgp.org**, when the repository doesn't hold the key. AppKata asks it over HTTPS for
+   the key with the fingerprint the signature names
+   (`https://keys.openpgp.org/vks/v1/by-fingerprint/<fingerprint>`). That fingerprint is all the
+   request says: not the Trust, its URL or the commit. As with any request, the key server also
+   learns the address it came from and when. It is asked when a Trust is added, and at each Sync
+   for as long as a change of a Trust is signed by a key that hasn't been found (R10.8); R10.7.4
+   has the one other time it is asked.
+
+Finding a key proves nothing by itself, wherever it was found: the commit's signature must verify
+with it, and the user must confirm the key, when the Trust is added or as a new signer (R10.8). Of
+a file of several keys only the signer's key is kept. When the key is found in neither place the
+Trust is not added, and the dialog says which key was looked for and where.
+
 R10.7.2. **Rewritten history.** If the last verified commit is no longer an ancestor of the
 branch, for example after a force-push, the change is treated as unsigned.
 
