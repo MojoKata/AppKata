@@ -2012,6 +2012,45 @@ def test_a_revoked_keys_change_on_a_branch_beside_its_revocation_is_refused_whic
 
 
 @needs_gpg
+@pytest.mark.parametrize("first_parent", ["the applied change", "the revoking commit"])
+def test_a_change_already_applied_stays_applied_when_its_keys_revocation_arrives_beside_it(env, gnupg, first_parent):
+    # The owner's decision 2 of Dec 24 on #881: the same two branches as above, synced at two times. Jo's change is
+    # applied by one sync; the revocation of Jo's key, on a branch begun before that change, is merged afterwards.
+    # The version applied never goes back (R10.7.3): the change stays, the key is revoked from then on.
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    fpr = keys.fingerprint(0)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    first = keys.commit(repo, "first")
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo.url), root)
+    other = second_authority(db, tid)
+    write(repo, TABLE + row("Xz", 4))
+    theirs = keys.commit(repo, "Trust 4 for xz")
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"], rows(db, tid)["Xz"]["trust"]) == ("", theirs, 4), dict(t)      # applied
+    git_(repo, "checkout", "-q", "-b", "keys", first)
+    write(repo, revoked_copy(gnupg, fpr), ".appkata/keys/jo.asc")
+    revoking = devtools.commit(repo, "jo's key, revoked", **other)
+    git_(repo, "checkout", "-q", "main")
+    m = joined(repo, ["keys"], "its own first" if first_parent == "the applied change" else "the other one first", **other)
+    assert gitsig.commits_touching(repo, m, gitsig.signed_paths("AppKata.md"), theirs) == [revoking, m]
+    for _ in range(2):
+        t = synced(env, tid)
+        assert (t["problem"], t["verified_commit"], rows(db, tid)["Xz"]["trust"]) == ("", m, 4), dict(t)       # and it stays
+        assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"}
+    write(repo, TABLE + row("Xz", 0))
+    after = keys.commit(repo, "Trust 0 for xz")                   # the key's changes from then on are refused
+    t = synced(env, tid)
+    assert (t["problem"], t["problem_detail"]) == ("bad", f"Commit {after[:7]}: the signing key was revoked; not applied."), dict(t)
+    assert t["verified_commit"] == m and rows(db, tid)["Xz"]["trust"] == 4
+    r = " ".join(reqdocs.item("R10.7.4").split())
+    assert ("a change that an earlier sync applied stays applied when the revocation of its key arrives afterwards on a "
+            "branch beside it, since the version applied never goes back (R10.7.3), and the revocation counts for the "
+            "key's changes from then on") in r
+
+
+@needs_gpg
 @pytest.mark.parametrize("first_parent", FIRST_PARENT)
 def test_a_revoked_keys_change_is_not_applied_when_the_walk_stops_before_the_revocation_beside_it(env, gnupg, first_parent):
     # One more commit by whoever took the key, unsigned, on top of their change: the walk stops there, before it

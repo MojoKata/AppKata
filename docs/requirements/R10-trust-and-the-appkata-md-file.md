@@ -408,8 +408,11 @@ revocation doesn't take back a change its key signed under the commit that publi
 on a branch beside that commit, neither under it nor built on it, is checked too with what the
 commit takes away from the key that signed it (a revocation of the key or of a signing subkey, an
 earlier end date), whichever of the two the history lists first: a change signed by a revoked key
-counts only under the commit that publishes the revocation, never on a branch beside it. What the
-commit adds to a key, a signing subkey or a later date, counts in the history's order alone: for
+counts only under the commit that publishes the revocation, never on a branch beside it. That is
+said of the changes a sync has yet to apply: a change that an earlier sync applied stays applied
+when the revocation of its key arrives afterwards on a branch beside it, since the version
+applied never goes back (R10.7.3), and the revocation counts for the key's changes from then on.
+What the commit adds to a key, a signing subkey or a later date, counts in the history's order alone: for
 the changes listed after the commit, and not for a change on a branch beside it that the history
 lists first. Such a change stops the Trust as one whose key isn't found or has expired (R10.8),
 and it is applied once the key server has that copy of the key (R10.7.1, and below). When a
