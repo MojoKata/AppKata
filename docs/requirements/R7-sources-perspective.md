@@ -65,10 +65,13 @@ the Trusts (R10). When it is collapsed, it becomes a narrow rail with a shield i
 warning dot if any Trust needs attention.
 
 R7.6.1. A **Trust** is a git repository URL. It may be the repository root, or point to a
-specific `AppKata.md` file. The URL is an `https` or `ssh` URL, or the short SSH form
-(`git@host:path`), and nothing else: a `git://` or `http://` URL, a `file://` URL, the path of a
-folder or file on this computer and a network share are refused, and so is a `nostr://` URL until
-its signatures are checked (R10.7). An address is refused before git is run and before anything on
+specific `AppKata.md` file. The URL is an `https` or `ssh` URL, or the short SSH form with its
+user (`user@host:path`, as in `git@host:path`; any user), and nothing else: a `git://` or
+`http://` URL, a `file://` URL, the path of a folder or file on this computer and a network share
+are refused, and so is a `nostr://` URL until its signatures are checked (R10.7). The short form
+without a user (`host:path`) is refused too, since what stands before its colon may be a host, an
+alias of the user's SSH configuration or, on Windows, a drive: the message says to add the user
+or to write an `ssh://` URL. An address is refused before git is run and before anything on
 this computer or the network is asked about it, whether it was typed, came from an imported file
 (R11.2), or is the address a Trust already has; the Add trust dialog then says which addresses a
 Trust can have. A web address of a file on a forge is read as a browser shows it: the

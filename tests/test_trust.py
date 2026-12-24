@@ -3555,11 +3555,13 @@ def test_an_address_git_would_read_as_something_else_is_refused(url, tmp_path):
 
 
 def test_the_addresses_a_trust_may_have():
-    # R7.6.1: an https or an ssh URL, or the short SSH form, and a forge's web address of a file
+    # R7.6.1: an https or an ssh URL, or the short SSH form with its user (any user, and then any host: one
+    # character too, which no git reads as a drive after "user@"), and a forge's web address of a file
     loc = gitsig.Location
     for url in ("https://example.org/jo/reviews", "HTTPS://example.org/jo/reviews.git", "https://127.0.0.1:8443/jo/reviews",
                 "ssh://git@example.org/jo/reviews.git", "SSH://git@example.org:2222/jo/reviews", "git@example.org:jo/reviews.git",
-                "example.org:jo/reviews.git", "git@c:jo/reviews.git"):
+                "jo.b-c@example.org:jo/reviews.git", "deploy@reviews:jo/reviews.git", "git@c:jo/reviews.git", "git@1:reviews",
+                "git@_:reviews"):
         assert gitsig.locate(url) == loc(url, "") == gitsig.locate(f"  {url}\n"), url
     assert gitsig.locate("https://github.com/jo/reviews/blob/main/docs/AppKata.md") == loc("https://github.com/jo/reviews.git", "docs/AppKata.md", "main")
 
@@ -3580,6 +3582,11 @@ def refused(repo):
         "a folder that isn't there": os.path.join(repo, "gone"), "two slashes": "/" + repo, "a name alone": "reviews",
         "file://": "file://" + repo, "file:// in capitals": "FILE://" + repo, "file://localhost": "file://localhost" + repo,
         "a drive": "C:\\reviews", "a drive, with slashes": "c:/reviews", "a drive's own folder": "C:reviews",
+        # the short SSH form without its user (the owner's decision 8 of Dec 24 on #839, P5-3): a host, an alias, or a drive
+        "the short form without a user": "example.org:jo/reviews.git", "an alias of ssh's": "reviews:jo/reviews.git",
+        "a digit and a colon": "1:reviews", "an underscore and a colon": "_:reviews", "a letter outside ASCII and a colon": "\u00e9:reviews",
+        "a letter and a colon": "C:x", "the short form with an empty user": "@example.org:jo/reviews.git",
+        "a user and no host": "git@:jo/reviews.git", "a user that starts as an option": "-oProxyCommand=x@example.org:jo/reviews.git",
         "a share": r"\\host\share\reviews", "a share, with slashes": "//host/share/reviews", "a share, mixed": r"\/host\share",
         "a share as file://": r"file://\\host\share\reviews", "a share as file:////": "file:////host/share/reviews",
         "a WebDAV share": r"\\host@SSL\share\reviews", "a share by its long name": r"\\?\UNC\host\share\reviews",
@@ -3615,7 +3622,7 @@ def test_an_address_that_is_not_https_or_ssh_is_refused_before_anything_looks_at
     assert str(e.value) == gitsig.NOT_AN_ADDRESS
     p = sync.preview_trust(Http(), url)                                # typed
     assert p.error == ("That isn't an address a Trust can have: it is an https or ssh URL of a git repository, or the short SSH form "
-                       "(git@host:path).") and not p.signers and not p.repo_dir
+                       "with its user (git@host:path); for a short form without one (host:path), add the user or write an ssh:// URL.") and not p.signers and not p.repo_dir
     out = transfer.apply(db, Http(), {"sources": [], "trusts": [{"url": url + " ", "name": "Reviews", "authorities": mine}]}, root)      # imported
     assert out["trusts"] == 0 and out["problems"] == ["Reviews: " + gitsig.NOT_AN_ADDRESS]
     sync.sync_trust(db, Http(), tid, root)                             # and the address a Trust already has
@@ -3625,7 +3632,11 @@ def test_an_address_that_is_not_https_or_ssh_is_refused_before_anything_looks_at
     assert started == [], started
     assert not [path for path in seen if "share" in path or "reviews" in path or path in (str(repo), "/" + repo)], seen
     r = " ".join(reqdocs.item("R7.6.1").split())
-    assert "The URL is an `https` or `ssh` URL, or the short SSH form (`git@host:path`), and nothing else" in r
+    assert ("The URL is an `https` or `ssh` URL, or the short SSH form with its user (`user@host:path`, as in `git@host:path`; "
+            "any user), and nothing else") in r
+    assert ("The short form without a user (`host:path`) is refused too, since what stands before its colon may be a host, an "
+            "alias of the user's SSH configuration or, on Windows, a drive: the message says to add the user or to write an "
+            "`ssh://` URL.") in r
     assert "before anything on this computer or the network is asked about it" in r and "folder or file on this computer" in r
 
 
@@ -3785,7 +3796,7 @@ def no_clone(monkeypatch):
 def test_adding_a_trust_says_that_its_address_is_refused(env, tmp_path, no_clone):
     p = sync.preview_trust(Http(), f"--upload-pack=touch {tmp_path / 'marker'};:")
     assert p.error == ("That isn't an address a Trust can have: it is an https or ssh URL of a git repository, or the short SSH form "
-                       "(git@host:path).")              # the Add trust dialog's message: what is accepted
+                       "with its user (git@host:path); for a short form without one (host:path), add the user or write an ssh:// URL.")              # the Add trust dialog's message: what is accepted
     assert not p.signers and not p.repo_dir and not (tmp_path / "marker").exists()
 
 

@@ -79,30 +79,33 @@ def git_version() -> tuple[int, ...]:
 # ---------------------------------------------------------------- locating the file
 @dataclass
 class Location:
-    clone_url: str           # what git clones: an https or ssh URL, or the short SSH form
+    clone_url: str           # what git clones: an https or ssh URL, or the short SSH form (user@host:path)
     path: str                # AppKata.md path inside the repo ("" = look in the root, then docs/)
     ref: str = ""            # branch from a /blob/<ref>/ URL
 
 
-# What a Trust's address may be (R7.6.1): an https or an ssh URL, or the short SSH form ([user@]host:path),
-# and nothing else. Nothing that starts with "-", which git would read as an option, and no
+# What a Trust's address may be (R7.6.1): an https or an ssh URL, or the short SSH form with its user
+# (user@host:path), and nothing else. Nothing that starts with "-", which git would read as an option, and no
 # "<helper>::<address>", which runs the program git-remote-<helper>. No white space and
 # no control character anywhere in it: `\S` took a NUL, and a program can't be started with one in an
 # argument, which Python says with a ValueError that nothing here expected (#839's review, B1-2).
 _TEXT = r"[^\s\x00-\x1f\x7f]"
 # (the first character after "://" too: its class, which keeps "/" and "-" out, took a control character, B2-3)
 _URL = re.compile(rf"^(?:https|ssh)://(?![/-]){_TEXT}+$", re.I)
-_SCP = re.compile(rf"^(?:[\w.][\w.-]*@)?\w[\w.-]*:(?!//|:){_TEXT}+$")
-# One letter and a colon is a drive of this computer to git on Windows (`C:\folder`, `c:/folder`), not a host:
-# no host of one letter is taken in the short form, on any system. With a user before it (`git@c:path`) it is a host.
-_DRIVE = re.compile(r"^[A-Za-z]:")
+# The short form names its user, whoever that is. Without one (host:path) it was taken too, and what is before the
+# colon is then git's to read: a host, an alias of the user's SSH configuration, or a drive of this computer on
+# Windows (`C:\folder`, `c:/folder`). One letter and a colon was refused for that; a digit, "_" or a letter
+# outside ASCII before the colon was not, and nothing said which of them Git for Windows reads as a drive
+# (#839's review, P5-3). With a user before it (`git@c:path`, `git@1:path`) it is a host to every git.
+_SCP = re.compile(rf"^[\w.][\w.-]*@\w[\w.-]*:(?!//|:){_TEXT}+$")
 NOT_AN_ADDRESS = ("that isn't an address a Trust can have: it is an https or ssh URL of a git repository, "
-                  "or the short SSH form (git@host:path)")
+                  "or the short SSH form with its user (git@host:path); for a short form without one (host:path), "
+                  "add the user or write an ssh:// URL")
 
 
 def locate(url: str) -> Location:
     """A Trust's address is a repository or a file in one (R7.6.1): an `https` or `ssh` URL, or the short
-    SSH form, and nothing else. Anything else is refused with a GitError before git sees it and before
+    SSH form with its user, and nothing else. Anything else is refused with a GitError before git sees it and before
     anything on this computer is asked about it, whether it is typed in the Add trust box, comes from an
     imported file somebody else wrote, or is the address a Trust already has:
 
@@ -113,9 +116,10 @@ def locate(url: str) -> Location:
       on Windows, looking whether `\\\\host\\share` exists signs the user in to that host, so an imported file's
       writer got the user's name and a response to their password (#839's review, P1-4). No path is looked
       at any more, the user's own neither (the owner's decision 5 on #839);
+    - the short SSH form without a user (`host:path`) is a host, an alias or a drive, as git reads it (above);
     - `nostr://` waits for its own signature check (R10.7)."""
     u = url.strip() if isinstance(url, str) else ""
-    if not (_URL.match(u) or (_SCP.match(u) and not _DRIVE.match(u))):
+    if not (_URL.match(u) or _SCP.match(u)):
         raise GitError(NOT_AN_ADDRESS)
     m = re.match(r"^(https://[^/]+/.+?)/(?:-/)?(?:blob|raw|src/branch)/([^/]+)/(.+\.md)$", u, re.I)
     if m:
