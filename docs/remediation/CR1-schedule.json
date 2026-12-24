@@ -388,7 +388,9 @@
     "tests/test_sshsig.py",
     "tests/test_trust.py",
     "coworker",
-    "scripts/test-windows-vm.sh"
+    "scripts/test-windows-vm.sh",
+    "tests/skips/windows.txt",
+    "docs/requirements/R7-sources-perspective.md"
    ]
   },
   {
