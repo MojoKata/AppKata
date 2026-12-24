@@ -293,11 +293,9 @@ def preview_trust(http: Http, url: str, root: str | None = None) -> Preview:
 
 def _preview_trust(http: Http, url: str) -> Preview:
     try:
-        loc = gitsig.locate(url, by_user=True)
-    except gitsig.GitError as e:         # no address git may be given (CR1 #228)
+        loc = gitsig.locate(url)
+    except gitsig.GitError as e:         # no address a Trust can have (R7.6.1; CR1 #228): said as the dialog's message
         return Preview(url, "", "", "", "", error=str(e)[:1].upper() + str(e)[1:] + ".")
-    if not loc.clone_url:
-        return Preview(url, "", loc.path, "", "", error="Only files in a git repository can be trusted (local files can't be signed).")
     dest = tempfile.mkdtemp(prefix="appkata-trust-")
     try:
         tip = gitsig.fetch(loc, os.path.join(dest, "repo"))
@@ -414,7 +412,7 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None) -> None:
         return sync_own(db, tid)
     dest = trust_dir(t["url"], root)
     try:
-        tip = gitsig.fetch(gitsig.locate(t["url"], by_user=True), dest)      # an import refused what a file may not name
+        tip = gitsig.fetch(gitsig.locate(t["url"]), dest)      # the address it has is held to R7.6.1 like one typed today
         auths = authorities_for(db, tid)
         read: set[str] = set()            # the keys folders taken in by this sync, each by its tree
 

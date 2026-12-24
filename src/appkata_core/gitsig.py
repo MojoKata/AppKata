@@ -79,66 +79,48 @@ def git_version() -> tuple[int, ...]:
 # ---------------------------------------------------------------- locating the file
 @dataclass
 class Location:
-    clone_url: str           # what git clones (a URL or a local path)
+    clone_url: str           # what git clones: an https or ssh URL, or the short SSH form
     path: str                # AppKata.md path inside the repo ("" = look in the root, then docs/)
     ref: str = ""            # branch from a /blob/<ref>/ URL
 
 
-# What a Trust's address may be when it isn't a path on this computer: a URL of a transport AppKata
-# uses, or the scp form ([user@]host:path). Nothing that starts with "-", which git would read as an
-# option, and no "<helper>::<address>", which runs the program git-remote-<helper>. No white space and
+# What a Trust's address may be (R7.6.1): an https or an ssh URL, or the short SSH form ([user@]host:path),
+# and nothing else. Nothing that starts with "-", which git would read as an option, and no
+# "<helper>::<address>", which runs the program git-remote-<helper>. No white space and
 # no control character anywhere in it: `\S` took a NUL, and a program can't be started with one in an
 # argument, which Python says with a ValueError that nothing here expected (#839's review, B1-2).
 _TEXT = r"[^\s\x00-\x1f\x7f]"
 # (the first character after "://" too: its class, which keeps "/" and "-" out, took a control character, B2-3)
-_URL = re.compile(rf"^(?:https?|ssh|git)://(?![/-]){_TEXT}+$", re.I)
+_URL = re.compile(rf"^(?:https|ssh)://(?![/-]){_TEXT}+$", re.I)
 _SCP = re.compile(rf"^(?:[\w.][\w.-]*@)?\w[\w.-]*:(?!//|:){_TEXT}+$")
-NOT_AN_ADDRESS = ("that isn't a repository's address: a Trust is a folder or a file on this computer, "
-                  "or an https, http, ssh or git URL")
-NETWORK_PATH = "that is a network path or a device's, which an imported file's Trust can't be"
-WINDOWS = os.name == "nt"
+# One letter and a colon is a drive of this computer to git on Windows (`C:\folder`, `c:/folder`), not a host:
+# no host of one letter is taken in the short form, on any system. With a user before it (`git@c:path`) it is a host.
+_DRIVE = re.compile(r"^[A-Za-z]:")
+NOT_AN_ADDRESS = ("that isn't an address a Trust can have: it is an https or ssh URL of a git repository, "
+                  "or the short SSH form (git@host:path)")
 
 
-def locate(url: str, by_user: bool = False) -> Location:
-    """A Trust URL is a repository or a file in one (R7.6.1): a path that exists on this computer, or
-    a URL git is given to clone. Anything else is refused with a GitError before git sees it: the
-    text comes from the Add trust box or from an imported file somebody else wrote, and one that
-    starts with "-" was read by `git clone` as an option (`--upload-pack=<command>` runs the command:
-    CR1 #228).
+def locate(url: str) -> Location:
+    """A Trust's address is a repository or a file in one (R7.6.1): an `https` or `ssh` URL, or the short
+    SSH form, and nothing else. Anything else is refused with a GitError before git sees it and before
+    anything on this computer is asked about it, whether it is typed in the Add trust box, comes from an
+    imported file somebody else wrote, or is the address a Trust already has:
 
-    `by_user` says the address is the user's own: typed in the Add trust box, or a Trust added from
-    it. Any other (an imported file's) is refused when it is a Windows path that starts with two
-    separators, before the file system is asked anything about it: a network path (`\\\\host\\share`,
-    `//host/share`, `\\\\host@SSL\\share`, `\\\\?\\UNC\\...`) or a device's (`\\\\?\\`, `\\\\.\\`). Looking whether such a
-    path exists makes Windows connect to its host and sign the user in there, so the file's writer
-    got the user's name and a response to their password to crack or pass on, and the lookup came
-    before every check here (#839's review, P1-4)."""
+    - text that starts with "-" was read by `git clone` as an option (`--upload-pack=<command>` runs the
+      command: CR1 #228);
+    - `git://` and `http://` carry a repository with nothing that says whose it is or that it arrived as sent;
+    - a folder or a file on this computer, `file://`, and a network path were looked up before any check:
+      on Windows, looking whether `\\\\host\\share` exists signs the user in to that host, so an imported file's
+      writer got the user's name and a response to their password (#839's review, P1-4). No path is looked
+      at any more, the user's own neither (the owner's decision 5 on #839);
+    - `nostr://` waits for its own signature check (R10.7)."""
     u = url.strip() if isinstance(url, str) else ""
-    if u.startswith("file://"):
-        u = u[7:]
-    if WINDOWS and not by_user and u[:1] in ("\\", "/") and u[1:2] in ("\\", "/"):
-        raise GitError(NETWORK_PATH)
-    if u and os.path.exists(os.path.expanduser(u)):
-        p = os.path.abspath(os.path.expanduser(u))
-        if os.path.isfile(p):
-            top = git(os.path.dirname(p), "rev-parse", "--show-toplevel", check=False).strip()
-            if top:
-                # git gives the top with every link resolved, so the file's folder is resolved too before the
-                # two are compared: typed through a linked folder (Fedora Atomic's /home, macOS' /tmp) the path
-                # came out as `../link/AppKata.md`, which no tree has (#839's review, P4-1). The file keeps
-                # its own name: one that is itself a link is the file git has, wherever it leads.
-                folder = os.path.relpath(os.path.realpath(os.path.dirname(p)), top)
-                return Location(top, os.path.normpath(os.path.join(folder, os.path.basename(p))).replace(os.sep, "/"))
-            return Location("", p)            # a plain file, not in git (the user's own file)
-        return Location(p, "")
-    if u.startswith(("/", "~", "./", "../")) or (os.name == "nt" and re.match(r"^[a-z]:[\\/]", u, re.I)):
-        raise GitError("there is no folder or file at that path")
-    if not (_URL.match(u) or _SCP.match(u)):
+    if not (_URL.match(u) or (_SCP.match(u) and not _DRIVE.match(u))):
         raise GitError(NOT_AN_ADDRESS)
-    m = re.match(r"^(https?://[^/]+/.+?)/(?:-/)?(?:blob|raw|src/branch)/([^/]+)/(.+\.md)$", u, re.I)
+    m = re.match(r"^(https://[^/]+/.+?)/(?:-/)?(?:blob|raw|src/branch)/([^/]+)/(.+\.md)$", u, re.I)
     if m:
         return Location(m.group(1) + ".git" if "github.com" in m.group(1) else m.group(1), _named(m.group(3)), _named(m.group(2)))
-    m = re.match(r"^(https?://.+?)/(.+\.md)$", u, re.I)
+    m = re.match(r"^(https://.+?)/(.+\.md)$", u, re.I)
     if m and not u.endswith(".git"):
         return Location(m.group(1), _named(m.group(2)))
     return Location(u, "")

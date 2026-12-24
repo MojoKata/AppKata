@@ -11,9 +11,14 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.server
 import os
+import shutil
+import ssl
 import struct
 import subprocess
+import threading
+import urllib.parse
 
 from appkata_core import sshsig
 
@@ -98,3 +103,106 @@ def gpg_keygen(home: str, uid: str) -> tuple[str, str]:
     pub = subprocess.run(["gpg", "--batch", "--armor", "--export", fpr], env=env, capture_output=True, text=True,
                          check=True).stdout
     return fpr, pub
+
+
+# ---------------------------------------------------------------- Trust repositories, served (R7.6.1)
+# A Trust's address is an https or ssh URL and nothing else, so no test and no demo adds one from a folder: the
+# repositories a test makes are served to git over HTTPS from this computer, by git's own program for that.
+class GitServer:
+    """The git repositories below the folder `root`, served over HTTPS on 127.0.0.1 by `git http-backend`,
+    the program a web server runs for git, started here for each request as a web server starts it. The
+    certificate is made by openssl for this server alone, in the folder `at`, and `env` is what a git needs
+    in its environment to trust it. `url(repository)` is a repository's address; a work tree is served as it
+    is, so what a test commits there is what the next fetch gets.
+
+    AppKata has no switch for this: the address is one it takes from anybody, and git is told which
+    certificate to trust the way a user tells their own git."""
+
+    def __init__(self, root: str, at: str):
+        self.root = os.path.realpath(root)
+        cert, key = os.path.join(at, "server.pem"), os.path.join(at, "server.key")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+                        "-subj", "/CN=AppKata tests' git server", "-addext", "subjectAltName=IP:127.0.0.1", "-days", "30",
+                        "-keyout", key, "-out", cert], check=True, capture_output=True)
+        server = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def serve(self):
+                path, _, query = self.path.partition("?")
+                size = self.headers.get("Content-Length")
+                if size is not None:
+                    body = self.rfile.read(int(size))
+                elif "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+                    body = b""
+                    while True:
+                        n = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
+                        body += self.rfile.read(n)
+                        self.rfile.readline()
+                        if not n:
+                            break
+                else:
+                    body = b""
+                env = {**os.environ, "GIT_PROJECT_ROOT": server.root, "GIT_HTTP_EXPORT_ALL": "1", "REQUEST_METHOD": self.command,
+                       "PATH_INFO": urllib.parse.unquote(path), "QUERY_STRING": query, "CONTENT_TYPE": self.headers.get("Content-Type", ""),
+                       "CONTENT_LENGTH": str(len(body)), "REMOTE_ADDR": "127.0.0.1", "GIT_PROTOCOL": self.headers.get("Git-Protocol", ""),
+                       "HTTP_CONTENT_ENCODING": self.headers.get("Content-Encoding", "")}
+                # Popen, not subprocess.run: a test that watches what AppKata runs watches `run`, and this isn't AppKata's
+                ran = subprocess.Popen(["git", "http-backend"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+                out, _ = ran.communicate(body)
+                head, _, answer = out.partition(b"\r\n\r\n")
+                fields = [line.split(": ", 1) for line in head.decode("latin-1").split("\r\n") if ": " in line]
+                status = next((value for name, value in fields if name.lower() == "status"), "200 OK")
+                self.send_response(int(status.split()[0]), status.partition(" ")[2])
+                for name, value in fields:
+                    if name.lower() != "status":
+                        self.send_header(name, value)
+                self.send_header("Content-Length", str(len(answer)))
+                self.end_headers()
+                self.wfile.write(answer)
+            do_GET = do_POST = serve
+
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        self.httpd.socket = context.wrap_socket(self.httpd.socket, server_side=True)
+        self.httpd.daemon_threads = True
+        self.base = f"https://127.0.0.1:{self.httpd.server_address[1]}/"
+        self.env = {"GIT_SSL_CAINFO": cert, "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def url(self, repository: str) -> str:
+        return self.base + urllib.parse.quote(os.path.relpath(os.path.realpath(repository), self.root).replace(os.sep, "/"))
+
+    def close(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join(5)
+
+
+class GitRedirect:
+    """The same answers where there is no openssl to make a certificate with (the Windows tier): git itself is
+    told, in a configuration file of the test's own (`env`), to fetch `https://trust.test/<path>` from the
+    folder `root`, with the setting a user has for a mirror (`url.<base>.insteadOf`). Nothing is served, and
+    AppKata sees an https address like any other."""
+
+    def __init__(self, root: str, at: str):
+        self.root, self.base = os.path.realpath(root), "https://trust.test/"
+        config = os.path.join(at, "gitconfig")
+        with open(config, "w", encoding="utf-8") as f:
+            f.write('[url "%s/"]\n\tinsteadOf = %s\n' % (self.root.replace("\\", "/"), self.base))
+        self.env = {"GIT_CONFIG_GLOBAL": config}
+
+    def url(self, repository: str) -> str:
+        return self.base + urllib.parse.quote(os.path.relpath(os.path.realpath(repository), self.root).replace(os.sep, "/"))
+
+    def close(self) -> None:
+        pass
+
+
+def git_server(root: str, at: str):
+    """What serves the repositories below `root` to the tests: a GitServer, or a GitRedirect without openssl."""
+    return GitServer(root, at) if shutil.which("openssl") and os.name != "nt" else GitRedirect(root, at)

@@ -207,9 +207,6 @@ tests/test_trust.py::test_a_signers_key_in_files_of_many_keys_costs_its_lookup_a
 tests/test_trust.py::test_gpgs_export_is_cut_into_its_keys_by_their_own_fingerprints_or_not_at_all  # gpg not installed
 tests/test_trust.py::test_every_program_a_trusts_check_runs_is_given_a_time_to_end_by  # gpg not installed
 tests/test_trust.py::test_a_gpg_that_does_not_answer_ends_that_trusts_sync_and_the_next_trust_is_synced  # gpg not installed
-tests/test_trust.py::test_a_local_file_typed_through_a_linked_folder_is_found_as_itself  # making a symbolic link needs a privilege on Windows
-tests/test_trust.py::test_a_path_that_starts_with_two_slashes_is_this_computers_where_it_is_not_windows  # on Windows the lookup is real: it would ask the network for the test's made-up host
-tests/test_trust.py::test_a_network_path_the_user_gives_is_still_looked_at  # on Windows the lookup is real: it would ask the network for the test's made-up host
 tests/test_appimage_trim.py::*  # the AppImage build's tool, for Linux paths
 tests/test_scripts_executable.py::test_every_script_is_executable_in_git  # not a git work tree (the Windows VM's copy of the sources)
 tests/test_mutate.py::*  # mutation testing's tools, which run on Linux
