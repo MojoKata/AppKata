@@ -2997,8 +2997,7 @@ def test_while_a_quit_waits_a_second_start_is_shown_that_appkata_is_quitting_and
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "src", "appkata", "app.py"), encoding="utf-8") as f:
         source = f.read()
-    # the window's signal closes the tray icon too, and every hand-over goes through the function asked above
-    assert "backend.hideWindow.connect(tray.hide)" in source
+    # every hand-over goes through the function asked above; the tray icon's own wiring is asked in the test below
     assert "server.received.connect(lambda msg: from_other(msg, backend, show_window, open_link))" in source
     with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
         req = f.read()
@@ -3046,6 +3045,39 @@ def test_the_setups_own_reason_is_taken_whatever_appkata_waits_for_and_no_exit_c
         req = f.read()
     assert ("nothing is taken on, a link included. The reason AppKata's own setup hands over (R2.11.5) is no such start, and is "
             "still taken.") in " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
+
+
+# #845's review, U04b2-9 (e). The tray icon's closing with the window was held by a line of main()'s text, which
+# reads the same under the wrong branch. The wiring is a function now, and is run: the icon is real, its menu is
+# R1.7.2's, and a Quit that waits is what hides it.
+def test_the_tray_icon_has_its_menu_and_closes_with_the_window_of_a_quit_that_waits(be, slow, pending, monkeypatch):
+    from PySide6.QtGui import QIcon
+    from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+    from appkata import app
+    icon_did, shown, quits = [], [], []
+    monkeypatch.setattr(QSystemTrayIcon, "show", lambda self: icon_did.append("shown"))
+    monkeypatch.setattr(QSystemTrayIcon, "hide", lambda self: icon_did.append("hidden"))
+    tray = app.make_tray(QApplication.instance(), be, QIcon(), lambda view="": shown.append(view), lambda: quits.append(1))
+    try:
+        assert icon_did == ["shown"] and tray.toolTip() == "AppKata"
+        actions = [a for a in tray.contextMenu().actions() if not a.isSeparator()]
+        assert [a.text() for a in actions] == ["No updates", "Open AppKata", "Check for updates", "Quit AppKata"]       # R1.7.2
+        actions[1].trigger(), actions[3].trigger()
+        assert shown == [""] and quits == [1]                   # Quit AppKata is the window's Quit, which asks (R1.7.3)
+        did = pending("me")
+        be.restartSelf()
+        assert wait(did.runs.is_set) and icon_did == ["shown"]  # a setup running hides nothing
+        be.quitConfirmed({})                                    # the Quit waits for it: the window goes, and the icon with it
+        assert slow.hidden == [1] and icon_did == ["shown", "hidden"]
+        did.over.set()
+        assert wait(lambda: did.quits == [1])
+    finally:
+        tray.deleteLater()
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "src", "appkata", "app.py"), encoding="utf-8") as f:
+        source = f.read()
+    main = source[source.index("def main("):]
+    assert main.count("make_tray(app, backend, icon, show_window,") == 1 and "QSystemTrayIcon(" not in main    # the only icon main() makes
 
 
 def test_the_rule_of_one_appkata_says_what_a_second_start_gets_from_a_quitting_one_and_names_the_setups_own_hand_over():

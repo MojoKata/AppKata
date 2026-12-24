@@ -54,6 +54,39 @@ def from_other(msg: dict, backend, show_window, open_link) -> None:
         show_window()
 
 
+def make_tray(app, backend, icon, show_window, request_quit):
+    """The tray icon with its menu (R1.7.2), shown and wired to the backend. `request_quit` is the
+    window's Quit, which asks while something installs (R1.7.3). A function of its own, as from_other
+    is, so that a test has the wiring itself and not its text in main() (#845's review, U04b2-9)."""
+    from PySide6.QtWidgets import QMenu, QSystemTrayIcon
+    tray = QSystemTrayIcon(icon, app)
+    tray.setToolTip("AppKata")
+    menu = QMenu()
+    upd = menu.addAction("")
+    upd.triggered.connect(lambda: show_window("apps"))
+    menu.addAction("Open AppKata").triggered.connect(lambda: show_window())
+    menu.addAction("Check for updates").triggered.connect(backend.sync)
+    menu.addSeparator()
+    menu.addAction("Quit AppKata").triggered.connect(lambda: request_quit())
+
+    def refresh_tray() -> None:
+        n = backend.updateCount
+        upd.setText(f"{n} update{'s' if n != 1 else ''} available" if n else "No updates")
+        upd.setEnabled(bool(n))
+    backend.changed.connect(refresh_tray)
+    refresh_tray()
+    tray.setContextMenu(menu)
+    tray.menu = menu            # the icon doesn't own its menu: it lives as long as the icon does
+    tray.activated.connect(lambda reason: show_window() if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
+    backend.notify.connect(lambda title, text: tray.showMessage(title, text, icon))
+    tray.messageClicked.connect(lambda: show_window("apps"))
+    tray.show()
+    # a Quit that waits for an install closes the window and the tray icon with it: the icon stayed, with
+    # its Open AppKata, on an AppKata that takes nothing on and is about to go (R1.7.3; #845's review, U01-1)
+    backend.hideWindow.connect(tray.hide)
+    return tray
+
+
 def main(argv: list[str] | None = None) -> int:
     if os.name == "nt" and sys.stdout is None:      # the windowed appkata.exe: print to the console it was started from
         import ctypes
@@ -77,7 +110,7 @@ def main(argv: list[str] | None = None) -> int:
     from PySide6.QtCore import QMetaObject, Q_ARG, QTimer, QUrl
     from PySide6.QtGui import QIcon
     from PySide6.QtQml import QQmlApplicationEngine
-    from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+    from PySide6.QtWidgets import QApplication, QSystemTrayIcon
     from PySide6 import QtQuick  # noqa: F401  (registers QQuickWindow for rootObjects())
 
     from .backend import Backend
@@ -151,30 +184,7 @@ def main(argv: list[str] | None = None) -> int:
 
     tray = None
     if QSystemTrayIcon.isSystemTrayAvailable() and not a.tour:
-        tray = QSystemTrayIcon(icon, app)
-        tray.setToolTip("AppKata")
-        menu = QMenu()
-        upd = menu.addAction("")
-        upd.triggered.connect(lambda: show_window("apps"))
-        menu.addAction("Open AppKata").triggered.connect(lambda: show_window())
-        menu.addAction("Check for updates").triggered.connect(backend.sync)
-        menu.addSeparator()
-        menu.addAction("Quit AppKata").triggered.connect(lambda: QMetaObject.invokeMethod(win, "requestQuit"))   # asks while installing (R1.7.3)
-
-        def refresh_tray() -> None:
-            n = backend.updateCount
-            upd.setText(f"{n} update{'s' if n != 1 else ''} available" if n else "No updates")
-            upd.setEnabled(bool(n))
-        backend.changed.connect(refresh_tray)
-        refresh_tray()
-        tray.setContextMenu(menu)
-        tray.activated.connect(lambda reason: show_window() if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
-        backend.notify.connect(lambda title, text: tray.showMessage(title, text, icon))
-        tray.messageClicked.connect(lambda: show_window("apps"))
-        tray.show()
-        # a Quit that waits for an install closes the window and the tray icon with it: the icon stayed, with
-        # its Open AppKata, on an AppKata that takes nothing on and is about to go (R1.7.3; #845's review, U01-1)
-        backend.hideWindow.connect(tray.hide)
+        tray = make_tray(app, backend, icon, show_window, lambda: QMetaObject.invokeMethod(win, "requestQuit"))
     else:
         app.setQuitOnLastWindowClosed(True)          # no tray: closing the window quits
     win.setProperty("hasTray", tray is not None)

@@ -1144,6 +1144,21 @@ def test_a_redirect_on_this_computer_itself_is_followed_as_the_tests_servers_nee
     assert install.expected_sha256(a, [a, Asset("SHA256SUMS", sends_on + "/go")]) == (_SHA, "SHA256SUMS", "")
 
 
+# #845's review, U04b2-9 (d). The redirect above is followed with no proxy set, and 841d4df's rule (plain http: to
+# this computer takes no proxy) was asked of a first request only. A redirect's request is a new one: asked here
+# behind a proxy, to another of this computer's names, so that neither the first nor the second can be the proxy's.
+def test_a_redirect_on_this_computer_itself_is_followed_past_a_proxy_too(tmp_path, no_network, sends_on, proxy):
+    port = sends_on.rsplit(":", 1)[1]
+    _SendsOn.to = f"http://localhost:{port}/file"
+    assert install.download(sends_on + "/go", str(tmp_path / "x.AppImage")) == _SHA and (tmp_path / "x.AppImage").read_bytes() == _FILE
+    assert proxy.asked == [] and _SendsOn.asked == ["/go", "/file"] and no_network == []
+    del _SendsOn.asked[:]
+    _SendsOn.to = f"http://localhost:{port}/sums"
+    a = Asset("App.AppImage", sends_on + "/file")
+    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", sends_on + "/go")]) == (_SHA, "SHA256SUMS", "")
+    assert proxy.asked == [] and _SendsOn.asked == ["/go", "/sums"]
+
+
 class _NoTLS(urllib.request.HTTPSHandler):
     """Stands in for https: with no TLS server: answers each address from a table of
     {address: where it sends the request on, or the bytes it gives}."""
