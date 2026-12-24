@@ -259,3 +259,145 @@ Counts: fixed 3, no defect 0, remedy changed 0, set aside 0, still left 0, new 0
 7. `tests/test_sshsig.py` now takes about 6 s here (149 tests); `test_no_release_carries_the_signing_helpers` and
     `test_the_module_that_verifies_signs_nothing` sit in it because both are about the SSH signer, though #449's
     record names no test file.
+
+## Batch 4
+
+Files touched: `src/appkata_core/gitsig.py`, `src/appkata_core/sync.py`, `tests/test_trust.py`,
+`tests/skips/windows.txt`, `docs/requirements/R10-trust-and-the-appkata-md-file.md`.
+
+Counts: fixed 6 (one of them with a part of its remedy changed, #242), no defect 0, remedy changed 0, set aside 0,
+still left 0, new 3.
+
+| Finding | Outcome | Commit | Tests (all in `tests/test_trust.py`) | Shown failing |
+|---|---|---|---|---|
+| #241 | fixed (the owner's decision) | `5367ab4` | `test_an_expired_authoritys_key_is_read_again_from_the_keys_its_trust_publishes`, `..._is_asked_of_the_key_server_when_its_trust_publishes_no_newer_copy`, `..._with_no_newer_copy_anywhere_stops_the_change`, `test_a_key_that_is_not_the_authoritys_is_never_taken_for_it`, `test_a_revocation_the_trust_publishes_stops_the_keys_next_change_and_an_older_copy_does_not_undo_it`, `test_one_key_is_taken_out_of_its_copies_with_all_they_say_of_it_and_nothing_else` | `git archive 93fd12f` to the scratch folder with the new test file over it: 5 failed, 80 passed. The sixth (`..._is_not_the_authoritys_...`) passed there, as it should: it holds what must not get in. The finding was read, never run: the fixture makes a key in 2020 with a year to run (gpg's `--faked-system-time`), adds the Trust with a gpg whose clock is in 2020, and syncs today. |
+| #242 | fixed; one part of the remedy not taken | `a54b0c2` | `test_a_trust_whose_commit_a_subkey_signed_is_added_under_the_main_key` (3 cases), `test_a_new_signer_who_signs_with_a_subkey_is_pending_under_the_main_key_and_trusted_by_it` (2) | `git archive 5367ab4` with the new test file: 2 failed, 88 passed (the two with the key in the repository; with the key on the key server it worked before, as the finding says). The finding's case 2, which rested on reading, ran there: the pending signer was under the subkey's fingerprint. |
+| #625 | fixed | `5cd63fb` | `test_every_gpg_run_has_a_home_made_for_it_and_the_users_own_is_never_made` | `git archive a54b0c2` with the new test file: 1 failed, 90 passed, on `gpg --with-colons --import-options show-only --import` run with no `GNUPGHOME`. |
+| #623 | fixed | `5bcebbc` | `test_a_signer_whose_key_is_one_of_several_in_a_file_is_named_by_it_and_only_it_is_kept` (2 cases) | `git archive 5cd63fb` with the new test file: 2 failed, 91 passed ("Alice First" for Bob's fingerprint, the finding's own run). |
+| #262 | fixed (the owner's decision) | `0ae0de2` | `test_a_trust_publishes_its_keys_as_armored_asc_or_pub_files_under_appkata_keys` | `git archive 5bcebbc` with the new test file: 1 failed, 93 passed (the armored key in `d.gpg` was read). The document checks pass. |
+| #288 | fixed | `35f6538` | `test_a_commit_whose_key_is_found_nowhere_offers_nobody_as_a_signer_and_is_looked_for_again`, `test_an_authoritys_key_found_for_a_commit_is_stored_and_the_change_applied` (2 cases), `test_a_new_signers_key_that_is_found_and_does_not_make_the_signature_good_offers_nobody`; two existing tests changed to the new answer (`test_a_walk_stops_at_a_signer_who_is_no_authority[gpg]`, `test_a_new_openpgp_signer_is_pending_until_trusted[nowhere]`) | `git archive 0ae0de2` with the new test file: 6 failed, 92 passed (the four new cases and the two changed ones). The finding was read, not run: the dead end ran there (an enabled Authority, the change never applied). |
+
+**remedy changed** (a part of one, between two ways to the same behaviour)
+
+1. #242: the remedy has `gpg_key_info` list subkey fingerprints. Not taken: the lookup no longer picks a key by any
+    fingerprint. It tries each published file by itself (then the key server's answer), gpg says whether the file
+    holds the key, and the check names the main key. Nothing would read a list of subkeys. `gpg_key_info` itself is
+    gone since #623's commit (no caller left). The remedy's last sentence (no pending signer without a key, and the
+    message) is #288's remedy too and is in #288's commit.
+
+**new**
+
+1. `src/appkata_core/gitsig.py`, `advance` (the `gpg_keys = [a.key for a in authorities ...]` line): a pending
+    signer's stored key is imported beside the Authorities' keys for every check. A pending signer can make a key
+    of their own that names an Authority's main key as its subkey (gpg's "existing key"; without the Authority's
+    secret key it has no cross-signature). Case, reasoned and not run: with that key in the keyring, gpg may find
+    the Authority's signature under the pending key's subkey and refuse it ("not cross-certified"), so the
+    Authority's later commits show as bad until the pending signer is ignored. Nothing is accepted that shouldn't
+    be, and whoever can push such a commit can stop a Trust with an unsigned one anyway. `gpg_key_of` is written
+    against the same trick (`test_one_key_is_taken_out_...` builds such a key). A fix: check with the enabled
+    Authorities' keys first, and with a pending key only for a commit no Authority's key verifies. Not checked
+    against the open findings.
+2. `docs/requirements/R13-audit.md`, the **Trusts** line: "refusing a change (unsigned, disabled authority, bad
+    signature, rewritten history)" doesn't name a change whose key couldn't be found, which #288 now records as
+    refused with the reason `no-key`. The file is other units' (U13, U26, U29), so it was not changed.
+3. `docs/hardening/mutation/survivors/sources.json` (and the trust area's record): survivors are listed under
+    `_lookup_gpg_key` and `gpg_key_info`, functions that are gone, and `sync_trust`'s and `preview_trust`'s lines
+    have moved. Batch 3's doubt 2 is the same state for `sshsig.py`; left for the areas' next runs.
+
+**needs your eye**
+
+1. `5367ab4` (#241), new R10.7.4 "An OpenPGP key that changes": at every sync AppKata reads the keys the Trust
+    publishes in `.appkata/keys/`, at the tip of its branch, and adds to its copy of an Authority's key what a
+    published copy of the same key holds; a copy is of the same key by its main key's fingerprint; only what the
+    key's owner signed is added and nothing is taken away (an older copy doesn't undo a revocation or an expiry
+    date); keys.openpgp.org is asked only when an enabled Authority's key has expired and the repository had no
+    newer copy; a change signed by an expired or revoked key counts as one whose signature doesn't verify.
+2. `5367ab4`, what a user sees: a Trust whose Authority extended a key and published it goes on updating, where it
+    stopped for good at "the signing key has expired"; a Trust that publishes a revocation stops at that key's next
+    change with "the signing key was revoked". The keys are read at the tip, from commits nobody need have signed
+    (see doubt 1).
+3. `a54b0c2` (#242), R10.7.1: "An OpenPGP Authority is a main key, known by that key's fingerprint. A commit signed
+    with one of the key's signing subkeys is signed by that Authority, and it is the main key's fingerprint and user
+    ID that are shown, when a Trust is added and for a new signer (R10.8)."
+4. `5bcebbc` (#623): no requirement's text changes in that commit (R10.7.1's "Of a file of several keys only the
+    signer's key is kept" comes with #262's). What a user sees: Add trust names an OpenPGP signer by the user ID gpg
+    reads from the key that verified, as a sync always did.
+5. `0ae0de2` (#262), R10.7.1, the decision's text: the two places a key is looked for, in order; the layout of
+    `.appkata/keys/` ("armored OpenPGP public keys ... in files named `*.asc` or `*.pub`, one key or several to a
+    file, in the folder or a folder below it ... read as the commit being checked has it"); keys.openpgp.org and
+    its request (`https://keys.openpgp.org/vks/v1/by-fingerprint/<fingerprint>`), "That fingerprint is all the
+    request says: not the Trust, its URL or the commit. As with any request, the key server also learns the address
+    it came from and when", and when it is asked (a Trust being added, each Sync while a change's key hasn't been
+    found, and R10.7.4's case); that a found key proves nothing until the signature verifies and the user confirms.
+    A file named `*.gpg` is no longer read.
+6. `35f6538` (#288), R10.8: the new-signer item now says "with a signature that verifies", and a new item: "A change
+    signed with an OpenPGP key that AppKata can't find (R10.7.1) is not applied either, and the Trust row's warning
+    names the key and the commit. Nothing has verified the signature, so nobody is shown as a new signer, whatever
+    author the commit names. The key is looked for again at each Sync. Once it is found, its owner is a pending
+    new signer as above; when it turns out to be an Authority's own key, in a newer copy than AppKata had
+    (R10.7.4), that copy is kept and the change is applied."
+7. `35f6538`, what a user sees: a new problem on a Trust, `no-key`, with the row's text "The OpenPGP key
+    <16 digits> that signed <commit> couldn't be found (looked in .appkata/keys/ and keys.openpgp.org); changes from
+    it on aren't applied." (Add trust's own words), where a "New signer · not trusted" row with the commit author's
+    name was shown. The Audit gets "refused a change to" with the reason `no-key`. A new signer whose key is found
+    but revoked or expired is a bad signature with that reason, and no pending signer. An Authority who signs with a
+    subkey added since, the newer key being on the key server alone, is followed without a question.
+
+**needs a run**
+
+1. Tier 1 (CI on the push) for `tests/test_trust.py`: the 19 new OpenPGP cases ran here with gpg 2.4.5 and git 2.52
+    only. `test_one_key_is_taken_out_...` drives `gpg --expert --edit-key ... addkey` choice 13 ("Existing key")
+    through `--command-fd`, with a frozen `--faked-system-time`: another gpg may number or ask that differently. The
+    `expired` fixture uses `--faked-system-time` and `--quick-set-expire`.
+2. Tier 1 for `tests/test_forges.py::test_cancel_stops_a_trusts_key_lookup_and_the_trust_keeps_what_the_last_sync_stored`,
+    which stands in for `gitsig.advance` and `gitsig.repo_gpg_keys` and wasn't run here (the file is not one this
+    batch touched). It was read against the new loop: the stand-ins are still what `sync_trust` calls, with the same
+    arguments, and the key server is asked the same URL. And for the files that call `sync_all`.
+3. The Windows run of the unit tests: `scripts/test-windows-vm.sh --tests`, for the fourteen lines added to
+    `tests/skips/windows.txt` (every new test needs gpg on the PATH). On Windows the product's gpg is Git for
+    Windows' own: `--no-autostart`, `import-minimal`, `export-minimal` and `--delete-keys` were not run with it.
+4. The clock runs (`scripts/test-clock.sh`), if they move the system's date: the `expired` fixture needs today to
+    be after 2021, as batch 1's expired-key test does.
+
+**guard**
+
+Nothing: the guard names only the files of `docs/relay-u08/`. `tests/skips/windows.txt` is in U08's files since
+batch 1.
+
+**Doubts for the coordinator**
+
+1. #241 reads the published keys at the branch's tip, whoever committed them: the copy must arrive before the
+    commit it is needed for is checked, and a key file's commit doesn't change `AppKata.md`, so nothing asks that
+    it be signed. That is safe as far as gpg's import is: a later date, a subkey or a revocation is taken only with
+    the main key's own signature on it. What somebody with push access can do with it is publish a revocation or a
+    date the key's owner made somewhere else, nothing of their own.
+2. #241, the decision's limit: a revocation that is only on the key server is never seen (the key server is asked
+    about an Authority's key only once it has expired). A Trust that wants its followers to see one publishes it in
+    `.appkata/keys/`.
+3. #241 costs gpg runs at every sync of a Trust that has OpenPGP Authorities and publishes keys: each published
+    file is read in a home of its own for each such Authority (about four gpg runs a file, and a merge). Not
+    timed on a Trust with many keys; the whole of `tests/test_trust.py` went from 15 s to 24 s with 19 more
+    OpenPGP cases. A sync of a Trust with only SSH Authorities runs none of it.
+4. The stored OpenPGP key is now always gpg's minimal export of the one key (no third-party signatures). The key a
+    pending or first Authority gets is the merge of every copy in the place it was found (all files of the
+    repository at that commit, or the key server's answer), not just the file that matched.
+5. #262's sort note wanted the key server asked once for an unknown key, not at every sync. #288's remedy says
+    "try again next Sync", and that was taken, since nothing stores that a key was asked for and a key uploaded
+    later would never be found. R10.7.1 says it is asked at each Sync while the key isn't found. The owner's to
+    change: the fingerprint of a signer nobody approved goes to keys.openpgp.org on every Sync until the key turns up
+    or the commit is replaced.
+6. #288: the record's test of "a Trust already in the dead end" is the `no key at all` case (an enabled Authority
+    whose row has no key is given the key that is found). No code is there for it alone: it is the same path as an
+    Authority's newer key. A dead-end row stored under a *subkey's* fingerprint (#242's case 2, before this batch)
+    is not freed; no such row exists outside a developer's own data.
+7. #288: an Authority's newer key found for a commit is stored without asking, also when it came from the key
+    server and brought a new signing subkey. gpg takes a subkey only with the main key's signature, so it is the
+    Authority's own act; R10.8 says so. A pending signer's row gets the same merge.
+8. `sync_trust` now walks again after each key it fetches (at most once for a stopped commit and kind of stop), so
+    a Trust with several commits by several signers whose keys are fetched is walked several times in one sync.
+9. A good signature that has itself expired (gpg's `X`) is still reported as an expired key (batch 1's doubt 6),
+    so it now also asks the key server once a sync; the answer changes nothing.
+10. `tests/test_trust.py` reads the requirements through `tests/reqdocs.py` for two sentences (R10.7.1's names,
+    R10.8's "nobody is shown as a new signer"), as `tests/test_forges.py` does.
+11. `docs/gpg.md` (lines 61 and 91) still describes the lookup rightly, in a sentence; it was not changed (not in
+    the records' files).
