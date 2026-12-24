@@ -29,6 +29,23 @@ def parser() -> argparse.ArgumentParser:
     return ap
 
 
+def from_other(msg: dict, backend, show_window, open_link) -> None:
+    """What the running AppKata does with what a second start hands over (R1.9): its window, and for a
+    link the Add source dialog. While a Quit waits for an install to end (R1.7.3) the window says so and
+    nothing is taken on: it came back as a running AppKata's, whose Install and Update did nothing, and
+    went when the install ended (#845's review, U01-1)."""
+    if backend.says_quitting():
+        show_window()
+    elif msg.get("setupStopped"):
+        show_window()
+        backend.setupStopped(str(msg["setupStopped"]))
+    elif msg.get("link"):
+        show_window("sources")
+        open_link(msg["link"])
+    elif not msg.get("tray"):
+        show_window()
+
+
 def main(argv: list[str] | None = None) -> int:
     if os.name == "nt" and sys.stdout is None:      # the windowed appkata.exe: print to the console it was started from
         import ctypes
@@ -147,6 +164,9 @@ def main(argv: list[str] | None = None) -> int:
         backend.notify.connect(lambda title, text: tray.showMessage(title, text, icon))
         tray.messageClicked.connect(lambda: show_window("apps"))
         tray.show()
+        # a Quit that waits for an install closes the window and the tray icon with it: the icon stayed, with
+        # its Open AppKata, on an AppKata that takes nothing on and is about to go (R1.7.3; #845's review, U01-1)
+        backend.hideWindow.connect(tray.hide)
     else:
         app.setQuitOnLastWindowClosed(True)          # no tray: closing the window quits
     win.setProperty("hasTray", tray is not None)
@@ -173,16 +193,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.setup_stopped:         # AppKata's setup started this AppKata again, having installed nothing (R2.11.5)
         QTimer.singleShot(400, lambda: backend.setupStopped(a.setup_stopped))
     if server is not None:
-        def from_other(msg: dict) -> None:     # a second start hands over its link (R1.9)
-            if msg.get("setupStopped"):
-                show_window()
-                backend.setupStopped(str(msg["setupStopped"]))
-            elif msg.get("link"):
-                show_window("sources")
-                open_link(msg["link"])
-            elif not msg.get("tray"):
-                show_window()
-        server.received.connect(from_other)
+        server.received.connect(lambda msg: from_other(msg, backend, show_window, open_link))     # a second start (R1.9)
     return app.exec()
 
 

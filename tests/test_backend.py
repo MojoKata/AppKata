@@ -2640,6 +2640,62 @@ def test_a_package_install_taken_out_of_the_queue_isnt_run_when_its_turn_comes(b
     assert ran == [] and ("info", "Other: cancelled.") in slow.toasts
 
 
+# ---------------------------------------------------------------- ...and what is left of AppKata while a Quit waits (R1.7.3, R1.9; #845's review, U01-1)
+# How it slipped past: #486's tests end at the quit, and what is asked of a waiting AppKata in them is
+# an install. The window was closed by a signal only the window heard, so the tray icon stayed, and a
+# second start's hand-over is in app.py, which no test ran. The class is a way back into an AppKata that
+# is going: each way the user has of reaching it (the tray, a second start, a link) is asked here.
+
+@pytest.mark.parametrize("waits_for", ["an install", "AppKata's own setup"])
+def test_while_a_quit_waits_a_second_start_is_shown_that_appkata_is_quitting_and_nothing_is_taken_on(be, slow, pending, waits_for):
+    from appkata import app
+    shown, links = [], []
+    again = lambda msg: app.from_other(msg, be, lambda view="": shown.append(view), links.append)       # noqa: E731
+    if waits_for == "an install":
+        be._install(URL, "")
+        slow.let(URL, "downloaded")
+        assert wait(lambda: slow.at(URL) == "installing")
+        what = "the install that is running"
+    else:
+        did = pending("everyone")
+        be.restartSelf()
+        assert wait(did.runs.is_set)
+        what = "AppKata's update"
+    again({"link": "", "tray": False}), again({"link": "appkata://add/x"}), again({"tray": True})
+    assert shown == ["", "sources"] and links == ["appkata://add/x"]       # a running AppKata's answers (R1.9)
+    del shown[:], links[:], slow.toasts[:]
+    be.quitConfirmed({})
+    assert slow.hidden == [1]
+    again({"link": "", "tray": False}), again({"link": "appkata://add/y"})
+    said = ("info", f"AppKata is quitting: it closes as soon as {what} has finished. Open it again after that.")
+    assert shown == ["", ""] and links == [] and slow.toasts == [said, said]
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "src", "appkata", "app.py"), encoding="utf-8") as f:
+        source = f.read()
+    # the window's signal closes the tray icon too, and every hand-over goes through the function asked above
+    assert "backend.hideWindow.connect(tray.hide)" in source
+    assert "server.received.connect(lambda msg: from_other(msg, backend, show_window, open_link))" in source
+    with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("While a Quit waits so, the tray icon is closed with the window, and starting AppKata again (R1.9) shows the window "
+            "only to say that AppKata is quitting and what it waits for: nothing is taken on, a link included."
+            ) in " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
+
+
+def test_a_quit_that_waited_with_nothing_asked_says_in_the_log_how_long(be, slow, caplog):
+    import logging
+    caplog.set_level(logging.INFO, logger="appkata")
+    be._install(URL, "")
+    slow.let(URL, "downloaded")
+    assert wait(lambda: slow.at(URL) == "installing")
+    threading.Timer(0.3, lambda: slow.let(URL, "placed")).start()
+    be.finish_installs()
+    assert [m for m in caplog.messages if "quitting" in m] == [f"waiting for this to end before quitting: {URL}", "it ended after 0 s; quitting"]
+    del caplog.records[:]
+    be.finish_installs()                                    # nothing to wait for: nothing said
+    assert [m for m in caplog.messages if "quitting" in m] == []
+
+
 def test_the_requirement_and_the_dialog_say_what_quitting_finishes():
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:

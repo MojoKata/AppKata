@@ -72,7 +72,9 @@ the installs; so do **Restart AppKata** (R2.11.3) and **Install** in AppKata's o
 (R2.11.3.1), which quit it. Quitting stops them; a partial download is kept and resumed next time
 (R4.8.2). An install that has reached its Installing phase can't be stopped (R4.8.3): the window
 closes, that install runs to its end, and only then does AppKata exit, or restart; no queued
-install starts in the meantime. An uninstall that runs an uninstaller or a package manager
+install starts in the meantime. While a Quit waits so, the tray icon is closed with the window, and
+starting AppKata again (R1.9) shows the window only to say that AppKata is quitting and what it
+waits for: nothing is taken on, a link included. An uninstall that runs an uninstaller or a package manager
 (R15.8.2, R16.4.3), the install of the Visual C++ run-time (R15.18.3) and the sandbox's one-time
 setup or repair (R17.10) can't be stopped either: while one runs, Quit, Restart AppKata and
 Install ask the same question, which lists it under "Finished first", it runs to its end the same

@@ -152,6 +152,7 @@ class Backend(QObject):
         self._closing = False
         self._closing_lock = threading.Lock()
         self._then = None           # what follows the install that is finishing: quit, restart, install AppKata
+        self._quitting = False      # a Quit waits for it, with the window and the tray icon closed (says_quitting)
         # AppKata's own setup is running, started by Restart AppKata, and closes this AppKata when it
         # installs (_restart_self); and whether it has said why it didn't (setupStopped)
         self._setup_runs = self._setup_said = False
@@ -387,8 +388,21 @@ class Backend(QObject):
             return
         if waits:
             log.info("quitting once this has ended: %s", ", ".join(waits))
+            self._quitting = True
             self.hideWindow.emit()
         self._close_then(self._quit)
+
+    def says_quitting(self) -> bool:
+        """Whether a Quit is waiting for what can't be stopped, and if so say it in the window: a second
+        start of AppKata hands over to this one for as long as it is there (R1.9; app.py, from_other),
+        and the window it brings back is one that closes by itself and takes nothing on."""
+        waits = self._quit_waits()
+        if not (self._quitting and waits):
+            return False
+        what = "the install that is running" if waits[0] in self._busy else waits[0]
+        log.info("started again while quitting: the window says it waits for %s", ", ".join(waits))
+        self.toast.emit("info", f"AppKata is quitting: it closes as soon as {what} has finished. Open it again after that.")
+        return True
 
     def finish_installs(self) -> None:
         """Every quit ends here, whatever asked for it (app.py, aboutToQuit): wait, on the main thread and
@@ -399,11 +413,13 @@ class Backend(QObject):
         Quit of the user's has waited for the setup before it got here (_quit_waits)."""
         with self._closing_lock:
             self._closing = True
-        waits = self._installing_now()
+        waits, began = self._installing_now(), time.monotonic()
         if waits:
             log.info("waiting for this to end before quitting: %s", ", ".join(waits))
         while self._installing_now():
             time.sleep(0.05)
+        if waits:
+            log.info("it ended after %.0f s; quitting", time.monotonic() - began)
 
     @Slot()
     def declineSelfInstall(self) -> None:
