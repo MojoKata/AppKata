@@ -3021,17 +3021,20 @@ def test_an_update_stops_at_an_app_folder_that_was_loosened_and_uninstalling_rem
 # is walked to its end, with an uninstall that meets what it can't delete.
 def _cant_delete(monkeypatch, kept: str):
     """What an uninstall meets at a file that isn't the user's to delete, another account's in a
-    folder of that account's making: shutil.rmtree(ignore_errors=True) removes the rest of the
-    tree, and the file stays with the folders it is in. Windows' refusal is the stand-in here.
+    folder of that account's making: shutil.rmtree, told to take every error (ignore_errors, or
+    install's `onexc`, which on Windows removes again what was only read-only, CR1.4-74), removes
+    the rest of the tree, and the file stays with the folders it is in. Windows' refusal is the
+    stand-in here.
     Returns shutil's own rmtree, to remove the tree as an account that may."""
     import shutil
+    from appkata_core import install
     real = shutil.rmtree
 
     def rmtree(path, ignore_errors=False, **kw):
         top = str(path)[4:] if str(path).startswith("\\\\?\\") else str(path)       # install's long path, on Windows
         if not os.path.normcase(kept).startswith(os.path.normcase(top) + os.sep):
             return real(path, ignore_errors=ignore_errors, **kw)
-        assert ignore_errors
+        assert ignore_errors or kw.get("onexc") is install._not_read_only
         for d, dirs, names in os.walk(top, topdown=False):
             for n in names + dirs:
                 p = os.path.join(d, n)
