@@ -20,6 +20,7 @@ import subprocess
 import tarfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, replace
 from functools import partial
@@ -111,6 +112,10 @@ class NotFetched(InstallError):
     """An address AppKata doesn't download from (R4.4): any that isn't https:."""
 
 
+class TwoHosts(NotFetched):
+    """...or one whose host name is two different hosts (:func:`_host_as_sent`)."""
+
+
 # The whole of an address's host part when it names this computer and nothing else: `localhost` or
 # an address written out (IPv4 as it is, IPv6 in brackets), then a port in digits or none.
 _ITSELF = re.compile(r"(?:(?P<name>localhost)|(?P<v4>[0-9.]+)|\[(?P<v6>[0-9a-f:.]+)\])(?::[0-9]+)?", re.ASCII | re.IGNORECASE)
@@ -152,15 +157,53 @@ def _refusal(req: urllib.request.Request, sent_on_by: urllib.request.Request | N
     return f"AppKata downloads over https: only, and this isn't an https: address ({shown})"
 
 
+def _host_as_sent(url: str) -> str:
+    """An address with its host name as it is sent: a name written in another script
+    (`https://exämple.org/x`) in its IDNA form (`xn--exmple-cua.org`), which is ASCII, and the rest
+    of the address as written. urllib sends a host as it came, and http.client writes the Host
+    header in Latin-1 while the lookup takes the name's IDNA form: a name outside Latin-1 couldn't
+    be sent at all ("isn't a valid one (… can't be encoded)"), and one inside it reached its server
+    under a Host header that server doesn't know. Such an address is a valid one, and AppKata
+    didn't download from it (CR1, #858).
+
+    The form is http.py's (`_sent`), the one Http asks a forge by, so a host is one host to both.
+    A name IDNA 2003 and IDNA 2008 read apart (`straße.example`: http.two_hosts) has no one form
+    and is refused, as Http refuses it: its lookup took the IDNA 2003 form, `strasse.example`,
+    which is another domain, and the file came from there. A name with no IDNA form at all (an
+    empty part, a part over 63 characters, half a character) is left as written, and fails where it
+    is sent, as an address that isn't a valid one (_UNSENDABLE). So is anything that is no plain
+    `name[:port]` after an optional user part: an address in brackets, or one urllib can't split."""
+    from .http import _sent, two_hosts
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        return url
+    before, slashes, rest = url.partition("//")
+    if not host or host.isascii() or not slashes or not rest.startswith(parts.netloc):
+        return url
+    user, at, host_port = parts.netloc.rpartition("@")
+    name, colon, port = host_port.partition(":")
+    if why := two_hosts(name):
+        raise TwoHosts(f"AppKata doesn't download from this address ({one_line(url)[:200]}): {why}; "
+                         "written in its IDNA 2008 form (xn--…), it is one host")
+    try:
+        sent = _sent(name.lower())
+    except UnicodeError:
+        return url
+    return before + slashes + user + at + sent + colon + port + rest[len(parts.netloc):]
+
+
 def _request(url: str, headers: dict | None = None) -> urllib.request.Request:
     """The request for an address a release gave, refused when AppKata doesn't download from it
     (:func:`_refusal`). A release's file, the first bytes of an .exe and a checksum file were each
     opened as they came, by urllib's default opener: `file:///proc/self/cwd/<path>` copied a file
     of the user's into the app's folder as "the download", `ftp:` and `data:` worked as well, and
     a file at a plain `http:` address, or at an `https:` one that redirected to `http:`, was
-    fetched without a word, for whoever sat on the network to replace (CR1.3-10)."""
+    fetched without a word, for whoever sat on the network to replace (CR1.3-10). The host is
+    asked for in its IDNA form (:func:`_host_as_sent`)."""
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": UA, **(headers or {})})
+        req = urllib.request.Request(_host_as_sent(url), headers={"User-Agent": UA, **(headers or {})})
     except ValueError:              # no scheme at all
         raise NotFetched(f"AppKata downloads over https: only, and this isn't an https: address "
                          f"({one_line(url)[:200]})") from None
@@ -459,6 +502,9 @@ def expected_sha256(asset: Asset, assets: list[Asset]) -> tuple[frozenset[str], 
         try:
             with _opener().open(_request(sums.url), timeout=30) as r:
                 data = r.read(_SUMS_MAX + 1)
+        except TwoHosts:
+            why.append(f"couldn't read {name}: its address's host name is two different hosts")
+            continue
         except NotFetched:
             why.append(f"couldn't read {name}: it isn't at an https: address")
             continue

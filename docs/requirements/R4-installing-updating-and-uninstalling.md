@@ -268,6 +268,13 @@ there is one that couldn't be read. The one exception is plain `http:` to this c
 `https:` leads, and never through a proxy: such a request is made to this computer directly,
 whatever the proxy settings say.
 
+A host name written in another script (`https://exämple.org/app.AppImage`) is asked for in its
+IDNA form (`xn--exmple-cua.org`), as an image's address is (R3.1.1), so it is
+downloaded from like any other. A name that IDNA 2003 and IDNA 2008 read as two different hosts
+(one with `ß`, `ς` or a zero-width joiner or non-joiner in it) is not downloaded from, and the
+install says so: written in its IDNA 2008 form (`xn--…`), it is one host. A redirect names its
+host in the IDNA form already.
+
 A signature a publisher puts beside a release's file (a GPG `.asc` or `.sig`, a minisign
 `.minisig`, a sigstore bundle) is not checked.
 

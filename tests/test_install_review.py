@@ -1599,7 +1599,7 @@ def test_no_step_of_a_download_on_its_own_files_brings_anything_but_an_install_e
 _NO_SUCH_NAME = {
     "an-empty-label": "https://a..b/x.AppImage", "a-dot-first": "https://.example.org/x.AppImage",
     "a-label-of-64-characters": "https://" + "a" * 64 + ".example.org/x.AppImage",
-    "another-script": "https://exa\u2603mple.org/x.AppImage", "another-script-as-percents": "https://%E2%98%83.example.org/x.AppImage",
+    "another-script-as-percents": "https://%E2%98%83.example.org/x.AppImage",
     "half-a-character": "https://\udcff.example.org/x.AppImage", "another-scripts-dot-alone": "https://\u3002/x.AppImage",
     "with-a-port": "https://a..b:8443/x.AppImage", "with-a-user": "https://user@a..b/x.AppImage",
 }
@@ -1637,6 +1637,68 @@ def test_a_redirect_to_a_host_name_that_cant_be_encoded_fails_the_same_way(tmp_p
     a = Asset("App.AppImage", sends_on + "/file")
     assert install.expected_sha256(a, [a, Asset("SHA256SUMS", sends_on + "/go")]) == (set(), "", "couldn't read SHA256SUMS")
     assert no_network == []
+
+
+# ---------------------------------------------------------------- a host name written in another script (R4.4; CR1, #858)
+# How it slipped past: CR1.3-57's tests ask that a name which can't be sent fails as an address that isn't valid, and
+# a name in another script was one of their cases: it has an IDNA form, and is as valid as any. The class is a valid
+# address AppKata doesn't download from, so each way to write such a host is asked for the address that is sent, and
+# the request is made as far as a test can take it: the name that is looked up.
+_IN_ANOTHER_SCRIPT = {
+    "https://ex\u00e4mple.org/x.AppImage": "https://xn--exmple-cua.org/x.AppImage",                # inside Latin-1: it was sent, as a Host header no server knows
+    "https://exa\u2603mple.org/x.AppImage": "https://xn--example-cz6d.org/x.AppImage",             # outside it: "can't be encoded"
+    "https://EX\u00c4MPLE.Org/x.AppImage": "https://xn--exmple-cua.org/x.AppImage",
+    "https://\u0917\u093f\u091f.example:8443/dir/x.AppImage?a=1#f": "https://xn--31bq9g.example:8443/dir/x.AppImage?a=1#f",
+    "https://user:pw@\u65e5\u672c\u8a9e.jp/x": "https://user:pw@xn--wgv71a119e.jp/x",
+    "https://\u65e5\u672c\u8a9e\u3002jp/x": "https://xn--wgv71a119e.jp/x",                              # IDNA's own dot
+}
+# ...and what is no name in another script is sent as it is written
+_AS_WRITTEN = ["https://example.org/x.AppImage", "https://xn--exmple-cua.org/x", "https://example.org/\u00e4?\u00e4#\u00e4", "https://[::1]:8443/\u00e4",
+               "https://%E2%98%83.example.org/x", "https://a..b/x", "https://\udcff.example.org/x", "https://" + "\u00e4" * 64 + ".example.org/x",
+               "https://\u3002/x", "https://[\u00e4]/x", "http://localhost:8000/\u00e4", "x\u00e4"]
+
+
+@pytest.mark.parametrize("address", list(_IN_ANOTHER_SCRIPT), ids=[ascii(a)[:50] for a in _IN_ANOTHER_SCRIPT])
+def test_a_host_name_written_in_another_script_is_asked_for_in_its_idna_form(tmp_path, no_network, address):
+    sent = _IN_ANOTHER_SCRIPT[address]
+    host = sent.split("//")[1].split("/")[0].split("@")[-1]
+    assert "xn--" in host and host.split(":")[0] == address.split("//")[1].split("/")[0].split("@")[-1].split(":")[0].replace("\u3002", ".").lower().encode("idna").decode()
+    req = install._request(address)
+    assert (req.full_url, req.host) == (sent, sent.split("//")[1].split("/")[0])        # urllib's Host header and connection are req.host's
+    with pytest.raises(install.InstallError) as e:              # the test reaches no network: the name it would have reached
+        install.download(address, str(tmp_path / "x.AppImage"), timeout=5, retries=0)
+    # ...but for an address with a user part, which urllib sends nowhere, in any script
+    looked_up = set() if "@" in address else {host.split(":")[0]}
+    assert set(no_network) == looked_up and "can't be encoded" not in str(e.value)
+    del no_network[:]
+    assert install.head_bytes(address, timeout=5) == b"" and set(no_network) == looked_up
+
+
+def test_an_address_that_is_no_name_in_another_script_is_sent_as_it_is_written():
+    for address in _AS_WRITTEN:
+        assert install._host_as_sent(address) == address, ascii(address)
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
+        assert ("A host name written in another script (`https://ex\u00e4mple.org/app.AppImage`) is asked for in its IDNA form "
+                "(`xn--exmple-cua.org`), as an image's address is (R3.1.1), so it is downloaded from like any other. A name that IDNA "
+                "2003 and IDNA 2008 read as two different hosts (one with `\u00df`, `\u03c2` or a zero-width joiner or non-joiner in it) is not "
+                "downloaded from, and the install says so: written in its IDNA 2008 form (`xn--\u2026`), it is one host. A redirect names "
+                "its host in the IDNA form already.") in " ".join(f.read().split())
+
+
+@pytest.mark.parametrize("name", ["stra\u00dfe.example", "STRA\u1e9eE.example", "\u03bb\u03cc\u03b3\u03bf\u03c2.example", "a\u200cb.example", "a\u200db.example:8443"])
+def test_a_host_name_that_is_two_different_hosts_is_not_downloaded_from_and_says_so(tmp_path, no_network, name):
+    # as Http refuses it (R3.1.1): its lookup took the IDNA 2003 form, `strasse.example`, another domain, and the file came from there
+    address = f"https://{name}/x.AppImage"
+    with pytest.raises(install.NotFetched) as e:
+        install.download(address, str(tmp_path / "x.AppImage"), timeout=5)
+    assert str(e.value).startswith(f"AppKata doesn't download from this address ({address}): a name with ")
+    assert str(e.value).endswith(" by which browsers and registries write it; written in its IDNA 2008 form (xn--\u2026), it is one host")
+    assert os.listdir(tmp_path) == [] and install.head_bytes(address, timeout=5) == b""
+    a = Asset("App.AppImage", "https://example.org/App.AppImage")
+    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", address)]) == (
+        set(), "", "couldn't read SHA256SUMS: its address's host name is two different hosts")
+    assert no_network == []                                     # no name looked up, and no one connected to
 
 
 # The class: whatever a release gives as an address, the three requests end as they say they do
