@@ -1797,7 +1797,7 @@ def test_a_key_server_with_nothing_new_leaves_the_stored_key_and_the_change_is_a
     assert after_sync(env, tid, http) == ("", "", 4)
     assert http.asked == [KEY_SERVER + fpr] and stored_key(db, tid, fpr) == had
     r = " ".join(reqdocs.item("R10.7.4").split())
-    assert "When the key server can't be reached or has no copy, the copy AppKata has is the one used." in r
+    assert "When the key server can't be reached or has no copy, AppKata's own copy is the one used." in r
 
 
 # ---------------------------------------------------------------- the key server, when a Trust is added or imported
@@ -2085,6 +2085,8 @@ class SilentKeyServer(KeyServer):
                       "can't be connected to": Unreachable("couldn't reach keys.openpgp.org: [Errno 111] Connection refused",
                                                            timeout=False, no_answer=True),
                       "answers that it has no such key": NotFound("https://keys.openpgp.org/ not found"),
+                      **{f"has a gateway that answers {code}": Unreachable(f"keys.openpgp.org answered HTTP {code}", status=code)
+                         for code in (502, 503, 504)},
                       "answers with an error": Unreachable("keys.openpgp.org answered HTTP 500", status=500)}[how]
 
     def text(self, url, *args, **kwargs):
@@ -2093,7 +2095,8 @@ class SilentKeyServer(KeyServer):
 
 
 @needs_gpg
-@pytest.mark.parametrize("how", ["times out", "can't be connected to", "answers that it has no such key", "answers with an error"])
+@pytest.mark.parametrize("how", ["times out", "can't be connected to", "has a gateway that answers 502", "has a gateway that answers 503",
+                                 "has a gateway that answers 504", "answers that it has no such key", "answers with an error"])
 def test_a_key_server_that_gave_no_answer_is_asked_nothing_more_in_that_sync(tmp_path, gnupg, monkeypatch, serve, how):
     # Two Trusts, each with a change by Jo, an OpenPGP Authority of both, to apply; the second also has a change
     # signed with Nadia's key, which is found nowhere. Three requests in one Sync, to a key server that answers each
@@ -2106,7 +2109,7 @@ def test_a_key_server_that_gave_no_answer_is_asked_nothing_more_in_that_sync(tmp
         keys.commit(repo, "Trust 3 for xz")
     write(repos[1], TABLE + row("Xz", 0))
     theirs = keys.commit(repos[1], "Trust 0 for xz", who=1)
-    silent = how in ("times out", "can't be connected to")
+    silent = how in ("times out", "can't be connected to") or "gateway" in how          # (a gateway's answer wasn't: B3-3)
     http = SilentKeyServer(how)
     sync.sync_all(db, http, root=root)
     one, two = (db.one("SELECT * FROM trusts WHERE id=?", (tid,)) for tid in tids)
@@ -2129,8 +2132,42 @@ def test_a_key_server_that_gave_no_answer_is_asked_nothing_more_in_that_sync(tmp
     assert http.asked == ([KEY_SERVER + jo] if silent else [KEY_SERVER + jo, KEY_SERVER + nadia])
     assert rows(db, tids[1])["Xz"]["trust"] == 2
     r = " ".join(reqdocs.item("R10.7.4").split())
-    assert ("A key server that gave no answer (a request timed out or couldn't connect) is not asked again in that Sync "
-            "or import, for any key of any Trust.") in r
+    assert ("A key server that gave no answer (a request timed out, couldn't connect or ended in HTTP 502, 503 or 504) is "
+            "asked nothing more in that Sync or import.") in r
+
+
+@pytest.mark.parametrize("answer, requests, waits, after", [
+    (503, 3, [1.5, 3.0], 0), (502, 3, [1.5, 3.0], 0), (504, 3, [1.5, 3.0], 0),      # a gateway's: asked again twice, then no more
+    (500, 1, [], 1), (404, 1, [], 1), (403, 1, [], 1),                              # an answer: the next key is asked
+    ("times out", 3, [1.5, 3.0], 0), ("refuses the connection", 1, [], 0)])
+def test_what_http_itself_says_of_a_key_server_is_read_as_an_answer_or_as_none(monkeypatch, answer, requests, waits, after):
+    # #881's review, B3-3: the errors above are stand-ins' own. Here Http makes them, from what its opener raises, so
+    # what `_key_server` reads (an error's `no_answer`, `timeout` and `status`) is what Http writes. A gateway's 502,
+    # 503 or 504 is asked for again twice, like a timeout, and was then an answer: each key of a Sync paid the three
+    # requests and their 4.5 seconds.
+    import urllib.error
+    from appkata_core import http as http_
+    monkeypatch.undo()                      # the file's guard on Http.text: this Http has an opener of the test's, and no network
+    slept, seen = [], []
+
+    class Time:
+        time, monotonic = staticmethod(http_.time.time), staticmethod(http_.time.monotonic)
+        sleep = staticmethod(slept.append)
+    monkeypatch.setattr(http_, "time", Time)
+
+    def opener(request, timeout=0):
+        seen.append(request.full_url)
+        if answer == "times out":
+            raise urllib.error.URLError(TimeoutError("timed out"))
+        if answer == "refuses the connection":
+            raise urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+        raise urllib.error.HTTPError(request.full_url, answer, "an error", {}, None)
+    http = Http({}, opener=opener)
+    http._lookup = lambda host: ["93.184.216.34"]
+    server = sync.KeyServer()
+    assert sync._key_server(http, "A" * 40, server) == "" and seen == [KEY_SERVER + "A" * 40] * requests and slept == waits
+    assert sync._key_server(http, "B" * 40, server) == "" and seen[requests:] == [KEY_SERVER + "B" * 40] * after
+    assert server.no_answer == (after == 0)
 
 
 @needs_gpg
@@ -2182,7 +2219,7 @@ def test_a_key_revoked_at_the_key_server_signs_no_unapplied_change_the_commit_pu
         assert (t["problem"], t["verified_commit"], rows(db, tid)["Xz"]["trust"]) == ("", after, 4), dict(t)
         assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"}
     r = " ".join(reqdocs.item("R10.7.4").split())
-    assert "the commit in which the key's owner publishes that revocation neither" in r
+    assert "the commit in which its owner publishes that revocation neither" in r
 
 
 @needs_gpg

@@ -210,13 +210,18 @@ def trust_name(url: str, content: str) -> str:
 
 @dataclass
 class KeyServer:
-    """What one Sync knows of the key server: whether a request to it got no answer (it timed out, or couldn't
-    connect). Every Trust of a Sync is given the same one (`sync_all`), and the key server is then asked nothing
+    """What one Sync knows of the key server: whether a request to it got no answer (it timed out, couldn't
+    connect, or ended in a gateway's HTTP 502, 503 or 504). Every Trust of a Sync is given the same one (`sync_all`), and the key server is then asked nothing
     more in that Sync (R10.7.4). Each request has its time limits and is made again after a timeout, about a
     minute for a host that is down, and a sync asks for each OpenPGP Authority with a change to apply, in each
     Trust: a key server that was down held a Sync that long for every one of them. An answer that says no
-    (the key isn't there, an HTTP error) is an answer."""
+    (the key isn't there, another HTTP error) is an answer. A 502, 503 or 504 is what stands in front of the key
+    server saying that it didn't answer, and Http asks again twice for one, as it does after a timeout: it was
+    taken for an answer, so each key of the Sync paid those three requests and their waits (#881's review, B3-3)."""
     no_answer: bool = False
+
+
+NO_ANSWER = (502, 503, 504)          # what `Http.request` asks again for (its `again`)
 
 
 def _key_server(http: Http, fpr: str, server: KeyServer | None = None) -> str:
@@ -227,7 +232,7 @@ def _key_server(http: Http, fpr: str, server: KeyServer | None = None) -> str:
     try:
         return http.text(f"https://keys.openpgp.org/vks/v1/by-fingerprint/{fpr.upper()}")
     except SourceError as e:
-        if server is not None and (e.extra.get("no_answer") or e.extra.get("timeout")):
+        if server is not None and (e.extra.get("no_answer") or e.extra.get("timeout") or e.extra.get("status") in NO_ANSWER):
             server.no_answer = True
         return ""
 
