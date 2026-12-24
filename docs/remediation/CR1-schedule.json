@@ -687,7 +687,8 @@
     220,
     221,
     639,
-    804
+    804,
+    842
    ],
    "files": [
     "DEVELOP.md",
@@ -734,7 +735,8 @@
     "docs/requirements/R9-sync-and-updates.md",
     "docs/testing.md",
     "screenshots/README.md"
-   ]
+   ],
+   "oversize": "21 findings, one over unit_size: #842 (found by U08's relay) is one line of R13, a file U13 already changes"
   },
   {
    "id": "U14",
@@ -1079,7 +1081,8 @@
     724,
     726,
     786,
-    787
+    787,
+    843
    ],
    "files": [
     ".coworker/deps.json",
@@ -1121,8 +1124,10 @@
     "scripts/test-channels.sh",
     "scripts/test-sandbox.sh",
     "src/appkata_core/assets.py",
-    "tests/test_dialog_contract.py"
-   ]
+    "tests/test_dialog_contract.py",
+    "docs/hardening/mutation/survivors/trust.json"
+   ],
+   "oversize": "21 findings, one over unit_size: #843 (found by U08's relay) corrects the trust area's mutation survivors, which U21's files already hold"
   },
   {
    "id": "U22",
@@ -1503,7 +1508,8 @@
     474,
     509,
     624,
-    808
+    808,
+    841
    ],
    "files": [
     "docs/requirements/R10-trust-and-the-appkata-md-file.md",
@@ -13249,6 +13255,38 @@
    "size": "small",
    "proof": "tests/test_sshsig.py: a key blob with another curve name, and bytes appended to the key blob, the inner signature and the whole signature, are each refused as a signature that can't be read.",
    "note": "Found by U08's relay batch 2; small and in U08's own files, so fixed in U08 (batch 3)."
+  },
+  {
+   "finding": 841,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_trust.py: a pending signer's key that names an Authority's main key as its subkey leaves the Authority's commit good.",
+   "note": "Found by U08's relay batch 4 (reasoned, not run): first reproduce it."
+  },
+  {
+   "finding": 842,
+   "readiness": "ready",
+   "files": [
+    "docs/requirements/R13-audit.md"
+   ],
+   "size": "small",
+   "proof": "The document checks; R13's Trusts line names no-key.",
+   "note": "Found by U08's relay batch 4; R13 is U13's file."
+  },
+  {
+   "finding": 843,
+   "readiness": "ready",
+   "files": [
+    "docs/hardening/mutation/survivors/trust.json",
+    "tests/test_mutate.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_mutate.py holds each survivor's function to one that exists.",
+   "note": "Found by U08's relay batches 3 and 4."
   }
  ],
  "shared_files": [
