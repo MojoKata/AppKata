@@ -260,6 +260,99 @@ def test_adding_a_trust_takes_the_merge_as_the_commit_that_last_changed_the_file
     assert t["problem"] == "" and t["verified_commit"] == m and rows(db, tid)["Xz"]["trust"] == 0
 
 
+# ---------------------------------------------------------------- two commits that each changed the file last (#839's review, P1-3)
+# Two branches each bring AppKata.md to the same text and a merge that changes nothing joins them: both commits
+# changed the file last. Adding a Trust checked the one git happened to list last, which the order of the merge's
+# parents sets. How it slipped past: #227's tests of Add trust had one last change, a merge that wrote the file.
+# The class is "an answer taken from one of several equals", so each test below runs with both orders.
+def twice(repo, second, parents, before=None):
+    """`first` signed by A, then two commits on two branches that each bring the file to Trust 1, the first
+    signed by A and the second as `second` says, joined by an unsigned merge that changes nothing, its parents
+    in the order `parents` names. `before` is an older commit on the second one's branch. (first, c, d, the merge)."""
+    write(repo, TABLE + row("Xz", 5))
+    first = devtools.commit(repo, "first", ssh_seed=A)
+    git_(repo, "checkout", "-q", "-b", "other")
+    if before:
+        write(repo, TABLE + row("Xz", 3))
+        devtools.commit(repo, "an older change", **before)
+    write(repo, TABLE + row("Xz", 1))
+    d = devtools.commit(repo, "Trust 1, again", **second)
+    git_(repo, "checkout", "-q", "main")
+    write(repo, TABLE + row("Xz", 1))
+    c = devtools.commit(repo, "Trust 1", ssh_seed=A)
+    if parents == "the other one first":
+        git_(repo, "checkout", "-q", "other")
+        merge(repo, "main")
+        git_(repo, "checkout", "-q", "main")
+        git_(repo, "reset", "-q", "--hard", "other")
+    else:
+        merge(repo, "other")
+    return first, c, d, tip(repo)
+
+
+ORDERS = pytest.mark.parametrize("parents", ["its own first", "the other one first"])
+
+
+@ORDERS
+def test_adding_a_trust_checks_every_commit_that_last_changed_the_file(env, parents):
+    repo, db, root = env
+    first, c, d, m = twice(repo, {}, parents)                         # the second one isn't signed
+    assert set(gitsig.last_commits_touching(repo, m, "AppKata.md")) == {c, d}
+    p = sync.preview_trust(Http(), repo)
+    assert p.error == f"One of the 2 commits that last changed AppKata.md ({d[:7]}) isn't signed. A Trust needs signed changes.", p.error
+    assert not p.signers
+    r = " ".join(reqdocs.item("R10.7.1").split())
+    assert "each of them must be signed" in r
+
+
+@ORDERS
+@pytest.mark.parametrize("before", [None, {}], ids=["", "over an older unsigned change"])
+def test_a_trust_added_at_two_last_changes_has_both_signers_and_its_first_sync_has_nothing_to_say(env, parents, before):
+    repo, db, root = env
+    first, c, d, m = twice(repo, {"ssh_seed": B}, parents, before)
+    p = sync.preview_trust(Http(), repo)
+    assert not p.error, p.error
+    assert {s["fingerprint"]: s["commit"] for s in p.signers} == {SshKeys().fingerprint(0): c, SshKeys().fingerprint(1): d}
+    assert p.commit in (c, d)                       # a signed commit is the one shown
+    tid = sync.add_trust(db, p, root)
+    t = synced(env, tid)
+    assert (t["problem"], t["problem_detail"], t["verified_commit"]) == ("", "", m) and rows(db, tid)["Xz"]["trust"] == 1
+    write(repo, TABLE + row("Xz", 2))               # and the Trust goes on from there
+    nxt = devtools.commit(repo, "next", ssh_seed=B)
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("", nxt) and rows(db, tid)["Xz"]["trust"] == 2
+
+
+@ORDERS
+def test_an_import_checks_every_commit_that_last_changed_the_file(env, parents):
+    from appkata_core import transfer
+    repo, db, root = env
+    first, c, d, m = twice(repo, {"ssh_seed": B}, parents)
+    keys = SshKeys()
+    both = [{"kind": "ssh", "fingerprint": keys.fingerprint(who), "key": keys.key(who)} for who in (0, 1)]
+    out = transfer.apply(db, Http(), {"sources": [], "trusts": [{"url": repo, "name": "Reviews", "authorities": both[:1]}]}, root)
+    assert out["trusts"] == 0 and out["problems"] == [f"Reviews: the latest change ({d[:7]}) isn't signed by one of its authorities"]
+    out = transfer.apply(db, Http(), {"sources": [], "trusts": [{"url": repo, "name": "Reviews", "authorities": both}]}, root)
+    assert out["trusts"] == 1 and not out["problems"], out
+    tid = db.one("SELECT id FROM trusts")["id"]
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("", m) and rows(db, tid)["Xz"]["trust"] == 1
+
+
+def test_one_commit_is_the_last_change_when_the_others_are_under_it(env):
+    # a merge that wrote the file is the one last change (the test above this section), and so is a commit
+    # built on another: only commits that no other change is built on count
+    repo, db, root = env
+    first, c, d, m = twice(repo, {"ssh_seed": B}, "its own first")
+    assert gitsig.last_commits_touching(repo, c, "AppKata.md") == [c] and gitsig.last_commits_touching(repo, first, "AppKata.md") == [first]
+    write(repo, TABLE + row("Xz", 2))
+    nxt = devtools.commit(repo, "next", ssh_seed=A)
+    assert gitsig.last_commits_touching(repo, nxt, "AppKata.md") == [nxt]
+    p = sync.preview_trust(Http(), repo)
+    assert not p.error and p.commit == nxt and [s["commit"] for s in p.signers] == [nxt]
+    assert gitsig.last_commits_touching(repo, nxt, "docs/none.md") == []
+
+
 # ---------------------------------------------------------------- each outcome of a walk, with each kind of key (CR1 #255)
 needs_gpg = pytest.mark.skipif(not shutil.which("gpg"), reason="gpg not installed")
 
@@ -1256,6 +1349,288 @@ def test_every_gpg_run_has_a_home_made_for_it_and_the_users_own_is_never_made(en
     assert not [name for name in os.listdir(tempfile.tempdir) if name.startswith("appkata-gpg-")] and not os.path.exists(users)
 
 
+# ---------------------------------------------------------------- a signing subkey that ends (#839's review, P1-1, P1-2)
+# The stored key was exported with gpg's export-minimal, which leaves an expired subkey out whole, binding and
+# all: the end date its owner gave it was lost with it, and an older copy brought the subkey back without one.
+# How it slipped past: #241's tests changed a main key (a later date, a revocation), and #242's subkeys never
+# ended. The class is "what a key's owner says of a part of it, kept as said", so each way a signing subkey
+# ends has its test: retired by a date in the past, a date that was ahead and has passed, and its own date.
+THEN = "20200301T000000"
+
+
+def subkey_states(home, armored):
+    """The state of each subkey in an armored block, as gpg reads it today: "e" expired, "r" revoked, else "-"."""
+    lines = gpg(home, "--with-colons", "--import-options", "show-only", "--import", input=armored).splitlines()
+    return [line.split(":")[1] if line.split(":")[1] in ("e", "r") else "-" for line in lines if line.startswith("sub:")]
+
+
+def gpg_at(tmp_path, when):
+    """A gpg whose clock is at `when`: git signs with it, and AppKata checks with it where a test says so."""
+    wrapper = tmp_path / f"gpg-{when}"
+    wrapper.write_text(f'#!/bin/sh\nexec gpg --faked-system-time {when} "$@"\n')
+    wrapper.chmod(0o755)
+    return str(wrapper)
+
+
+@pytest.fixture
+def subkey(env, gnupg, tmp_path, monkeypatch):
+    """A Trust added in 2020 at a commit Alice signed with S, the signing subkey of her key (whose main key only
+    certifies): `make(expires)` gives (tid, the main key's fingerprint, S's, the key as it was then). Every commit
+    made afterwards is signed with a clock in 2020, as whoever holds S's secret key can."""
+    repo, db, root = env
+
+    def make(expires="never"):
+        os.makedirs(gnupg, mode=0o700)
+        gpg(gnupg, "--faked-system-time", "20200101T000000", "--passphrase", "", "--quick-gen-key", "Alice <alice@example.org>",
+            "ed25519", "cert", "never")
+        fpr = next(line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys").splitlines() if line.startswith("fpr:"))
+        gpg(gnupg, "--faked-system-time", "20200101T000100", "--passphrase", "", "--quick-add-key", fpr, "ed25519", "sign", expires)
+        sub = [line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys").splitlines() if line.startswith("fpr:")][1]
+        old = gpg(gnupg, "--armor", "--export", fpr)
+        for name, value in (("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "gpg.program"), ("GIT_CONFIG_VALUE_0", gpg_at(tmp_path, THEN))):
+            monkeypatch.setenv(name, value)
+        write(repo, TABLE + row("Xz", 5))
+        write(repo, old, ".appkata/keys/alice.asc")
+        devtools.commit(repo, "first", gpg_key=sub + "!", gnupghome=gnupg)
+        with monkeypatch.context() as m:
+            m.setattr(gitsig, "gpg_program", lambda: gpg_at(tmp_path, THEN))
+            p = sync.preview_trust(KeyServer(), repo)
+            assert not p.error and p.signers[0]["fingerprint"] == fpr, p.error
+            return sync.add_trust(db, p, root), fpr, sub, old
+    return make
+
+
+def ends(home, fpr, sub, date="2021-01-01"):
+    """Alice gives S an end date, in June 2020: the key as she then publishes it."""
+    gpg(home, "--faked-system-time", "20200601T000000", "--passphrase", "", "--quick-set-expire", fpr, date, sub)
+    return gpg(home, "--armor", "--export", fpr)
+
+
+@needs_gpg
+def test_a_signing_subkey_retired_by_an_end_date_in_the_past_stops_its_next_change(env, gnupg, subkey):
+    # R10.7.4: whoever holds S signs a change after Alice retired it; the copy that says so is in the repository
+    repo, db, _ = env
+    tid, fpr, sub, old = subkey()
+    assert subkey_states(gnupg, stored_key(db, tid, fpr)) == ["-"]
+    write(repo, ends(gnupg, fpr, sub), ".appkata/keys/alice.asc")
+    devtools.commit(repo, "the key, its subkey retired")
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "signed with the retired subkey", gpg_key=sub + "!", gnupghome=gnupg)
+    http = KeyServer()
+    problem, detail, trust = after_sync(env, tid, http)
+    assert (problem, trust) == ("bad", 5) and "the signing key has expired" in detail, (problem, detail, trust)
+    assert subkey_states(gnupg, stored_key(db, tid, fpr)) == ["e"] and key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "-"}
+
+
+@needs_gpg
+def test_a_subkeys_end_date_taken_in_while_ahead_holds_once_passed_and_an_older_copy_does_not_undo_it(env, gnupg, subkey, tmp_path,
+                                                                                                    monkeypatch):
+    repo, db, _ = env
+    tid, fpr, sub, old = subkey()
+    write(repo, ends(gnupg, fpr, sub), ".appkata/keys/alice.asc")
+    devtools.commit(repo, "the key, its subkey with an end date")
+    with monkeypatch.context() as m:                  # a sync in July 2020, when S had months to run
+        m.setattr(gitsig, "gpg_program", lambda: gpg_at(tmp_path, "20200701T000000"))
+        assert after_sync(env, tid, KeyServer()) == ("", "", 5)
+    assert subkey_states(gnupg, stored_key(db, tid, fpr)) == ["e"]            # today: the date was kept, and has passed
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "signed with S", gpg_key=sub + "!", gnupghome=gnupg)
+    problem, detail, trust = after_sync(env, tid, KeyServer())
+    assert (problem, trust) == ("bad", 5) and "the signing key has expired" in detail, (problem, detail, trust)
+    assert subkey_states(gnupg, stored_key(db, tid, fpr)) == ["e"]            # the subkey is still in the copy, with its date
+    write(repo, old, ".appkata/keys/alice.asc")                               # anyone who can push puts the old copy back
+    devtools.commit(repo, "the key as it was")
+    problem, detail, trust = after_sync(env, tid, KeyServer())
+    assert (problem, trust) == ("bad", 5) and "the signing key has expired" in detail, (problem, detail, trust)
+    assert subkey_states(gnupg, stored_key(db, tid, fpr)) == ["e"]
+    r = " ".join(reqdocs.item("R10.7.4").split())
+    assert "a signing subkey its owner retired, by revoking it or by giving it an end date that has passed, stays retired" in r
+
+
+@needs_gpg
+def test_a_signing_subkey_past_its_own_date_is_an_expired_key_and_not_one_that_could_not_be_found(env, gnupg, subkey):
+    # P1-2: S was made with a year to run; a change signed with it then is first checked today
+    repo, db, _ = env
+    tid, fpr, sub, old = subkey("1y")
+    write(repo, TABLE + row("Xz", 3))
+    signed = devtools.commit(repo, "second, signed in 2020", gpg_key=sub + "!", gnupghome=gnupg)
+    for _ in range(2):
+        http = KeyServer()
+        problem, detail, trust = after_sync(env, tid, http)
+        assert (problem, detail, trust) == ("bad", f"Commit {signed[:7]}: the signing key has expired; not applied.", 5)
+        assert http.asked == [KEY_SERVER + fpr]          # R10.7.4's one request, by the main key: the subkey's isn't sent
+        assert subkey_states(gnupg, stored_key(db, tid, fpr)) == ["e"]
+
+
+@needs_gpg
+def test_a_signature_that_has_itself_expired_says_so_and_asks_no_key_server(env, gnupg, tmp_path, monkeypatch):
+    # #839's review, B1-6: git's X (a good signature past its own end date) was read as Y (a good signature by an
+    # expired key), so the row named the key, and every Sync asked keys.openpgp.org for a newer copy of a key that
+    # has no date to move (R10.7.4: the key server is asked about an Authority's key only when the key has expired)
+    repo, db, root = env
+    os.makedirs(gnupg, mode=0o700)
+    gpg(gnupg, "--faked-system-time", "20200101T000000", "--passphrase", "", "--quick-gen-key", "Mara <mara@lindqvist.se>",
+        "ed25519", "sign", "never")
+    fpr = next(line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys").splitlines() if line.startswith("fpr:"))
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, gpg(gnupg, "--armor", "--export", fpr), ".appkata/keys/mara.asc")
+    devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    p = sync.preview_trust(KeyServer(), repo)
+    assert not p.error, p.error
+    tid = sync.add_trust(db, p, root)
+    short = tmp_path / "gpg-short"                    # a signature made in 2020 that was good for a day
+    short.write_text('#!/bin/sh\nexec gpg --faked-system-time 20200601T000000 --default-sig-expire 1d "$@"\n')
+    short.chmod(0o755)
+    write(repo, TABLE + row("Xz", 4))
+    with monkeypatch.context() as m:
+        for name, value in (("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "gpg.program"), ("GIT_CONFIG_VALUE_0", str(short))):
+            m.setenv(name, value)
+        signed = devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)
+    chk = gitsig.check_commit(repo, signed, [stored_key(db, tid, fpr)])
+    assert (chk.status, chk.reason, chk.signer.fingerprint) == ("bad", "the signature has expired", fpr)
+    assert chk.reason != gitsig.EXPIRED
+    for _ in range(2):
+        http = KeyServer({fpr: gpg(gnupg, "--armor", "--export", fpr)})
+        assert after_sync(env, tid, http) == ("bad", f"Commit {signed[:7]}: the signature has expired; not applied.", 5)
+        assert http.asked == []
+    assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "-"}
+    assert "one whose own end date has passed" in " ".join(reqdocs.item("R10.8").split())
+
+
+# ---------------------------------------------------------------- what a Trust's repository can cost a Sync (#839's review, B1-1, P1-5, B1-3)
+# Since #241 every Sync reads the keys a Trust publishes, from commits nobody need have signed: every file, whole,
+# once for each Authority, with gpg runs that nothing ended. How it slipped past: every test published one or two
+# small keys for one Authority, and no test counted what a Sync runs. The class is "work whose amount somebody
+# else's repository sets", so the tests below hold each amount: the files read and their size, the gpg runs a
+# file costs, and that every program gitsig runs is given a time to end by.
+def padded(key, size):
+    """An armored key in a file of `size` bytes: gpg reads the key, and the rest is text after it."""
+    return key + "#" * (size - len(key) - 1) + "\n"
+
+
+@needs_gpg
+def test_the_keys_a_trust_publishes_are_read_up_to_a_number_and_a_size(env, gnupg, monkeypatch):
+    repo = env[0]
+    _, pub = devtools.gpg_keygen(gnupg, "Jo <jo@desk.coop>")
+    shown, real = [], gitsig.git
+    monkeypatch.setattr(gitsig, "git", lambda r, *args, **kw: (shown.append(args), real(r, *args, **kw))[1])
+    limit = gitsig.KEY_FILE_BYTES
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, padded(pub, limit), ".appkata/keys/a-at-the-limit.asc")
+    write(repo, padded(pub, limit + 1), ".appkata/keys/b-over-it.asc")
+    write(repo, pub, ".appkata/keys/c-small.pub")
+    first = devtools.commit(repo, "first")
+    assert gitsig.repo_gpg_keys(repo, first) == [padded(pub, limit), pub]
+    assert not [args for args in shown if args[0] == "show" and "b-over-it" in args[1]]        # never read, not read and dropped
+    # all of them together: files that fit one by one are read until the next would go over the total
+    git_(repo, "rm", "-q", "-r", ".appkata/keys")
+    each = gitsig.KEY_BYTES // 4 - 1024
+    for n in range(6):
+        write(repo, padded(pub, each), f".appkata/keys/{n}.asc")
+    write(repo, pub, ".appkata/keys/z-small.asc")              # a later file that still fits is read
+    assert gitsig.repo_gpg_keys(repo, devtools.commit(repo, "second")) == [padded(pub, each)] * 4 + [pub]
+    # and a number of files, in the order of their paths
+    git_(repo, "rm", "-q", "-r", ".appkata/keys")
+    for n in range(gitsig.KEY_FILES + 6):
+        write(repo, pub + f"{n}\n", f".appkata/keys/{n:03}.asc")
+    assert gitsig.repo_gpg_keys(repo, devtools.commit(repo, "third")) == [pub + f"{n}\n" for n in range(gitsig.KEY_FILES)]
+    r = " ".join(reqdocs.item("R10.7.1").split())
+    assert (gitsig.KEY_FILES, gitsig.KEY_FILE_BYTES, gitsig.KEY_BYTES) == (64, 256 * 1024, 1024 * 1024)
+    assert "At most 64 of these files are read, in the order of their paths, none of more than 256 KiB, and 1 MiB of them in all" in r
+
+
+def gpg_runs(monkeypatch):
+    """The gpg runs AppKata makes from here on (the tests' own call "gpg" by its name)."""
+    program, real, seen = gitsig.gpg_program(), subprocess.run, []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, *args, **kw: (seen.append(cmd) if cmd[0] == program else None,
+                                                                    real(cmd, *args, **kw))[1])
+    return seen
+
+
+@needs_gpg
+def test_a_sync_reads_each_published_key_file_once_however_many_authorities_the_trust_has(env, gnupg, monkeypatch):
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    others = [devtools.gpg_keygen(gnupg, f"Signer {n} <s{n}@desk.coop>") for n in range(3)]
+    files = 12
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    for n in range(files - 1):
+        write(repo, keys.key(1), f".appkata/keys/nadia-{n}.asc")             # nobody's here: Nadia is no Authority
+    keys.commit(repo, "first")
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo), root)
+    seen = gpg_runs(monkeypatch)
+    assert after_sync(env, tid, KeyServer()) == ("", "", 5)
+    alone = len(seen)
+    for n, (fpr, pub) in enumerate(others):         # three more Authorities, enabled, disabled and pending; none has a published copy
+        db.x("INSERT INTO authorities(trust_id, kind, fingerprint, key, enabled, pending) VALUES(?,?,?,?,?,?)",
+             (tid, "gpg", fpr, pub, int(n == 0), int(n == 2)))
+    del seen[:]
+    assert after_sync(env, tid, KeyServer()) == ("", "", 5)
+    assert len(seen) == alone, (len(seen), alone)                  # it was two runs a file for each Authority
+    assert alone <= 2 * files + 12, alone                          # a file is read (2 runs); Jo's copy is taken out and merged
+
+
+def run_by_gitsig(monkeypatch):
+    """Every program gitsig starts from here on: (the command, what it was started with)."""
+    import sys
+    real, seen = subprocess.run, []
+
+    def run(cmd, *args, **kw):
+        if sys._getframe(1).f_globals.get("__name__") == "appkata_core.gitsig":
+            seen.append((cmd, kw))
+        return real(cmd, *args, **kw)
+    monkeypatch.setattr(subprocess, "run", run)
+    return seen
+
+
+@needs_gpg
+def test_every_program_a_trusts_check_runs_is_given_a_time_to_end_by(env, gnupg, monkeypatch):
+    # what runs is git and gpg on a repository and keys somebody else wrote: none may hold a Sync for good
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    seen = run_by_gitsig(monkeypatch)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    keys.commit(repo, "first")
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo), root)
+    write(repo, TABLE + row("Xz", 4))
+    keys.commit(repo, "second")
+    assert after_sync(env, tid, KeyServer()) == ("", "", 4)
+    write(repo, TABLE + row("Xz", 3))
+    keys.commit(repo, "by nadia", who=1)
+    assert after_sync(env, tid, KeyServer({keys.fingerprint(1): keys.key(1)}))[::2] == ("unknown-signer", 4)
+    ran = {" ".join(str(c) for c in cmd[:6]) for cmd, _ in seen}
+    for name in ("merge-base", "cat-file commit", "verify-commit", "--import", "--export", "clone", "fetch"):
+        assert [r for r in ran if name in r], (name, ran)                    # each kind of run was seen
+    without = sorted({" ".join(str(c) for c in cmd[:6]) for cmd, kw in seen if not kw.get("timeout")})
+    assert not without, without
+
+
+@needs_gpg
+def test_a_gpg_that_does_not_answer_ends_that_trusts_sync_and_the_next_trust_is_synced(tmp_path, gnupg, monkeypatch):
+    # R10.8: a Trust that can't be synced says so on its row and doesn't hold back the others
+    db, root, repos, tids = two_trusts(tmp_path, monkeypatch)
+    fpr, pub = devtools.gpg_keygen(gnupg, "Jo <jo@desk.coop>")
+    write(repos[0], TABLE + row("Xz", 3))
+    write(repos[0], pub, ".appkata/keys/jo.asc")
+    signed = devtools.commit(repos[0], "third", gpg_key=fpr, gnupghome=gnupg)
+    db.x("INSERT INTO authorities(trust_id, kind, fingerprint, key) VALUES(?,?,?,?)", (tids[0], "gpg", fpr, pub))
+    slow = tmp_path / "gpg-slow"
+    slow.write_text("#!/bin/sh\nexec sleep 5\n")
+    slow.chmod(0o755)
+    monkeypatch.setattr(gitsig, "gpg_program", lambda: str(slow))
+    monkeypatch.setattr(gitsig, "GPG_TIMEOUT", 0.3)
+    with pytest.raises(gitsig.GitError, match="^gpg timed out$"):
+        gitsig.gpg_key_of(fpr, [pub])
+    with pytest.raises(gitsig.GitError, match="^git verify-commit timed out$"):        # git's own run of gpg
+        gitsig.check_commit(repos[0], signed, [])
+    sync.sync_all(db, Http(), root=root)
+    one, two = (db.one("SELECT * FROM trusts WHERE id=?", (tid,)) for tid in tids)
+    assert (one["problem"], one["problem_detail"]) == ("unreachable", "gpg timed out") and rows(db, tids[0])["Xz"]["trust"] == 5
+    assert two["problem"] == "" and rows(db, tids[1])["Xz"]["trust"] == 4
+
+
 # ---------------------------------------------------------------- a Trust's address (CR1 #228)
 OPTIONS = ["--upload-pack=touch {marker};:", "-c", "-ucore.sshCommand=touch {marker}", " --template={marker}",
            "ext::sh -c 'touch {marker}'", "ext::touch%20{marker}", "fd::3", "ssh://-oProxyCommand=touch%20{marker}/x",
@@ -1300,6 +1675,48 @@ def test_a_clone_takes_its_repository_as_a_repository_whatever_it_starts_with(tm
     assert not marker.exists() and not dest.exists()
 
 
+CONTROLS = ["https://example.invalid/\x00x", "ssh://host/a\x00b", "host:rep\x00o", "https://example.org/jo/reviews\x7f",
+            "git@example.org:jo/\x1breviews.git", "https://exam\x01ple.org/jo/reviews", "\x00"]
+
+
+@pytest.mark.parametrize("url", CONTROLS)
+def test_an_address_with_a_control_character_is_refused_where_it_is_typed_and_in_an_import(url, env, monkeypatch):
+    # #839's review, B1-2: `\S` took a NUL for part of an address, and starting git with one raises a ValueError,
+    # which is no GitError: Add trust's worker ended without an answer, and an import stopped part-way
+    from appkata_core import transfer
+    repo, db, root = env
+    started = []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, *args, **kw: started.append(cmd))
+    with pytest.raises(gitsig.GitError) as e:
+        gitsig.locate(url)
+    assert str(e.value) == gitsig.NOT_AN_ADDRESS
+    assert sync.preview_trust(Http(), url).error == gitsig.NOT_AN_ADDRESS[:1].upper() + gitsig.NOT_AN_ADDRESS[1:] + "."
+    data = {"sources": [], "trusts": [{"url": url, "name": "Reviews", "authorities": [{"kind": "ssh", "fingerprint": "SHA256:x"}]},
+                                      {"url": "ftp://example.org/next", "name": "Next", "authorities": []}]}
+    out = transfer.apply(db, Http(), data, root)
+    assert out["problems"] == ["Reviews: " + gitsig.NOT_AN_ADDRESS, "Next: " + gitsig.NOT_AN_ADDRESS]        # and it went on to the next
+    assert started == []
+
+
+@pytest.mark.parametrize("error", [RuntimeError("something nobody\nexpected"), ValueError("embedded null byte"), OSError(28, "No space left"),
+                                   KeyError()], ids=lambda e: type(e).__name__)
+def test_a_preview_that_fails_unexpectedly_answers_with_its_error(env, monkeypatch, error):
+    # the thread behind Add trust has nobody to pass an error to: one that left preview_trust left the dialog waiting
+    repo = env[0]
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", ssh_seed=A)
+
+    def fetch(*args, **kw):
+        raise error
+    monkeypatch.setattr(gitsig, "fetch", fetch)
+    p = sync.preview_trust(Http(), repo)
+    said = {"RuntimeError": "something nobody expected", "ValueError": "embedded null byte", "OSError": "[Errno 28] No space left",
+            "KeyError": "KeyError"}[type(error).__name__]
+    assert p.error == f"This Trust couldn't be read: {said}." and not p.signers and not p.repo_dir
+    monkeypatch.setattr(tempfile, "mkdtemp", fetch)               # before the clone's folder is made, too
+    assert sync.preview_trust(Http(), repo).error == f"This Trust couldn't be read: {said}."
+
+
 @pytest.fixture
 def no_clone(monkeypatch):
     """git as it is, with what it was asked kept: a refused address never gets as far as a clone."""
@@ -1334,6 +1751,64 @@ def test_a_sync_of_a_trust_with_a_refused_address_shows_it_as_unreachable(env, t
     sync.sync_trust(db, Http(), tid, root)
     t = db.one("SELECT * FROM trusts WHERE id=?", (tid,))
     assert (t["problem"], t["problem_detail"]) == ("unreachable", gitsig.NOT_AN_ADDRESS) and not (tmp_path / "marker").exists()
+
+
+# ---------------------------------------------------------------- an address that is another computer's (#839's review, P1-4)
+# On Windows, looking whether a path exists opens a connection to the host a network path names, and signs the
+# user in to it. `locate` looked first and judged the address afterwards, and an imported file's address is
+# somebody else's. How it slipped past: #228 asked what git does with an address, not what looking at one does.
+# The class is "an address acted on before it is judged", so the test holds that nothing is asked of the file
+# system, by any of the names Windows gives such a path.
+NETWORK_PATHS = [r"\\host\share\reviews", "//host/share/reviews", r"\/host\share", r"file://\\host\share\reviews", "file:////host/share/reviews",
+                 r"\\host@SSL\share\reviews", r"\\?\UNC\host\share\reviews", r"\\?\C:\share\reviews", r"\\.\pipe\share", r"  \\host\share "]
+
+
+not_on_windows = pytest.mark.skipif(os.name == "nt", reason="on Windows the lookup is real: it would ask the network for the test's made-up host")
+
+
+@pytest.fixture
+def looked(monkeypatch):
+    """Every path the file system is asked about (os.path.exists, isfile and isdir all end in os.stat)."""
+    real, seen = os.stat, []
+    monkeypatch.setattr(os, "stat", lambda path, *args, **kw: (seen.append(str(path)), real(path, *args, **kw))[1])
+    return seen
+
+
+@pytest.mark.parametrize("url", NETWORK_PATHS)
+def test_a_network_path_in_an_imported_file_is_refused_before_anything_looks_at_it(url, env, monkeypatch, looked, no_clone):
+    from appkata_core import transfer
+    repo, db, root = env
+    monkeypatch.setattr(gitsig, "WINDOWS", True, raising=False)
+    data = {"sources": [], "trusts": [{"url": url, "name": "Reviews", "authorities": [{"kind": "ssh", "fingerprint": "SHA256:x"}]}]}
+    out = transfer.apply(db, Http(), data, root)
+    assert out["trusts"] == 0 and out["problems"] == ["Reviews: that is a network path or a device's, which an imported file's Trust can't be"]
+    assert not [path for path in looked if "share" in path] and not db.all("SELECT 1 FROM trusts")
+    with pytest.raises(gitsig.GitError) as e:
+        gitsig.locate(url)
+    assert str(e.value) == gitsig.NETWORK_PATH and not [path for path in looked if "share" in path]
+    r = " ".join(reqdocs.item("R7.6.1").split())
+    assert "A Windows network path (`\\\\host\\share`) or device path (`\\\\?\\`, `\\\\.\\`) in an imported file is refused before AppKata looks at it" in r
+
+
+@not_on_windows
+def test_a_path_that_starts_with_two_slashes_is_this_computers_where_it_is_not_windows(env, monkeypatch):
+    repo, db, root = env
+    monkeypatch.setattr(gitsig, "WINDOWS", False, raising=False)
+    assert gitsig.locate("/" + repo) == gitsig.Location(os.path.abspath("/" + repo), "")
+    with pytest.raises(gitsig.GitError, match="no folder or file at that path"):
+        gitsig.locate("//host/share/reviews")
+
+
+@not_on_windows
+def test_a_network_path_the_user_gives_is_still_looked_at(env, monkeypatch, looked):
+    # Add trust's box, and a Trust added from it: as it was. Whether it stays is the owner's question (#839, P1-4)
+    repo, db, root = env
+    monkeypatch.setattr(gitsig, "WINDOWS", True, raising=False)
+    assert sync.preview_trust(Http(), "//host/share/reviews").error == "There is no folder or file at that path."
+    assert "//host/share/reviews" in looked
+    tid = db.x("INSERT INTO trusts(url, name, path, enabled, verified_commit, added_at) VALUES(?,?,?,?,?,?)",
+               ("//host/share/reviews", "r", "AppKata.md", 1, "", "2026-01-01")).lastrowid
+    assert synced(env, tid)["problem_detail"] == "there is no folder or file at that path"
 
 
 def test_export_includes_trust_score(tmp_path):

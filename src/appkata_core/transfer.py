@@ -122,7 +122,8 @@ def _valid_filters(settings, url: str, problems: list[str]) -> dict:
 
 def _import_trust(db: DB, t: dict, root: str | None) -> str:
     """A Trust from an export keeps its Authorities: its current AppKata.md is accepted when the
-    commit that last changed it is signed by one of them (R10.7)."""
+    commit that last changed it is signed by one of them (R10.7), and each such commit when a merge
+    joined several (R10.7.1)."""
     try:
         loc = gitsig.locate(t["url"])     # the file may be someone else's: its URL is refused like a typed one (CR1 #228)
     except gitsig.GitError as e:
@@ -132,12 +133,13 @@ def _import_trust(db: DB, t: dict, root: str | None) -> str:
         tip = gitsig.fetch(loc, os.path.join(dest, "repo"))
         repo = os.path.join(dest, "repo")
         path = gitsig.find_file(repo, tip, t.get("path") or loc.path)
-        commit = gitsig.last_commit_touching(repo, tip, path)
+        commit, last = gitsig.trust_start(repo, tip, path)
         auths = t.get("authorities") or []
-        chk = gitsig.check_commit(repo, commit, [a["key"] for a in auths if a["kind"] == "gpg" and a.get("key")])
         fps = {a["fingerprint"].upper() for a in auths if a.get("enabled", True)}
-        if chk.status != "good" or not chk.signer or chk.signer.fingerprint.upper() not in fps:
-            return f"the latest change ({commit[:7]}) isn't signed by one of its authorities"
+        for change in last:
+            chk = gitsig.check_commit(repo, change, [a["key"] for a in auths if a["kind"] == "gpg" and a.get("key")])
+            if chk.status != "good" or not chk.signer or chk.signer.fingerprint.upper() not in fps:
+                return f"the latest change ({change[:7]}) isn't signed by one of its authorities"
         tf = trustfile.parse(gitsig.show(repo, commit, path))
         final = sync.trust_dir(t["url"], root)
         shutil.rmtree(final, ignore_errors=True)

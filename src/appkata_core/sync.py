@@ -187,9 +187,10 @@ class Preview:
     url: str
     name: str
     path: str
-    commit: str
+    commit: str                                          # the signed commit that last changed the file (the last of them)
     date: str
     signers: list[dict] = field(default_factory=list)   # {kind, fingerprint, key, name, email}
+    start: str = ""                                      # the commit the Trust starts at, when it isn't `commit` (gitsig.trust_start)
     apps: int = 0
     warnings: list[str] = field(default_factory=list)
     error: str = ""
@@ -259,8 +260,20 @@ def _take_key(db: DB, tid: int, a: gitsig.Authority, copies: list[str]) -> bool:
 
 
 def preview_trust(http: Http, url: str, root: str | None = None) -> Preview:
+    """What adding the Trust at `url` would accept, or why it can't be added (`error`). Whatever goes
+    wrong is the preview's error: the thread behind Add trust has nobody to pass one on to, and an
+    error that wasn't git's (a program that couldn't be started, a folder that couldn't be made) left
+    the dialog without an answer (#839's review, B1-2), as one Trust's ended a whole Sync (CR1 #229)."""
     try:
-        loc = gitsig.locate(url)
+        return _preview_trust(http, url)
+    except Exception as e:       # noqa: BLE001 — see above; Cancelled is no Exception
+        log.exception("trust %s: its preview couldn't be finished", url)
+        return Preview(url, "", "", "", "", error=f"This Trust couldn't be read: {one_line(str(e)) or type(e).__name__}.")
+
+
+def _preview_trust(http: Http, url: str) -> Preview:
+    try:
+        loc = gitsig.locate(url, by_user=True)
     except gitsig.GitError as e:         # no address git may be given (CR1 #228)
         return Preview(url, "", "", "", "", error=str(e)[:1].upper() + str(e)[1:] + ".")
     if not loc.clone_url:
@@ -270,25 +283,31 @@ def preview_trust(http: Http, url: str, root: str | None = None) -> Preview:
         tip = gitsig.fetch(loc, os.path.join(dest, "repo"))
         repo = os.path.join(dest, "repo")
         path = gitsig.find_file(repo, tip, loc.path)
-        commit = gitsig.last_commit_touching(repo, tip, path)
-        content = gitsig.show(repo, commit, path)
+        # every commit that last changed the file must be signed (R10.7.1): one, or several that a merge joined
+        start, last = gitsig.trust_start(repo, tip, path)
+        content = gitsig.show(repo, start, path)
         tf = trustfile.parse(content)
-        chk = gitsig.check_commit(repo, commit)
-        p = Preview(url, trust_name(url, content), path, commit, chk.date, apps=len(tf.rows), warnings=tf.warnings,
-                    repo_dir=repo)
-        if chk.status == "unsigned":
-            p.error = f"The commit that last changed {path} ({commit[:7]}) isn't signed. A Trust needs signed changes."
-            return p
-        if chk.status == "nokey" and chk.signer:
-            chk = _find_signer(http, repo, chk)
-        if chk.status != "good" or not chk.signer:
-            p.error = (f"The signature on {commit[:7]} couldn't be verified: {chk.reason or chk.status}." if chk.status != "nokey"
-                       else f"The OpenPGP key {gitsig_short(chk.signer.fingerprint if chk.signer else '')} that signed {commit[:7]} "
-                            "couldn't be found (looked in .appkata/keys/ and keys.openpgp.org).")
-            return p
-        s = chk.signer
-        p.signers.append({"kind": s.kind, "fingerprint": s.fingerprint, "key": s.key, "name": s.name or chk.author,
-                          "email": s.email or chk.author_email, "commit": commit, "date": chk.date})
+        checks = [gitsig.check_commit(repo, commit) for commit in last]
+        p = Preview(url, trust_name(url, content), path, last[-1], checks[-1].date, apps=len(tf.rows), warnings=tf.warnings,
+                    repo_dir=repo, start=start)
+        signers: dict[str, dict] = {}
+        for commit, chk in zip(last, checks):
+            if chk.status == "unsigned":
+                which = "The commit" if len(last) == 1 else f"One of the {len(last)} commits"
+                p.error = f"{which} that last changed {path} ({commit[:7]}) isn't signed. A Trust needs signed changes."
+                return p
+            if chk.status == "nokey" and chk.signer:
+                chk = _find_signer(http, repo, chk)
+            if chk.status != "good" or not chk.signer:
+                p.error = (f"The signature on {commit[:7]} couldn't be verified: {chk.reason or chk.status}." if chk.status != "nokey"
+                           else f"The OpenPGP key {gitsig_short(chk.signer.fingerprint if chk.signer else '')} that signed {commit[:7]} "
+                                "couldn't be found (looked in .appkata/keys/ and keys.openpgp.org).")
+                return p
+            s = chk.signer
+            signers[s.fingerprint.upper() if s.kind == "gpg" else s.fingerprint] = {
+                "kind": s.kind, "fingerprint": s.fingerprint, "key": s.key, "name": s.name or chk.author,
+                "email": s.email or chk.author_email, "commit": commit, "date": chk.date}
+        p.signers = list(signers.values())
         return p
     except gitsig.GitError as e:
         return Preview(url, "", loc.path, "", "", error=str(e))
@@ -304,11 +323,12 @@ def add_trust(db: DB, p: Preview, root: str | None = None) -> int:
     shutil.rmtree(dest, ignore_errors=True)
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     shutil.move(p.repo_dir, dest)
-    content = gitsig.show(dest, p.commit, p.path)
+    start = p.start or p.commit
+    content = gitsig.show(dest, start, p.path)
     tf = trustfile.parse(content)
     with db.tx():
         cur = db.x("""INSERT INTO trusts(url, name, path, verified_commit, verified_at, synced_at, warnings, added_at)
-                      VALUES(?,?,?,?,?,?,?,?)""", (p.url, p.name, p.path, p.commit, now(), now(), json.dumps(tf.warnings), now()))
+                      VALUES(?,?,?,?,?,?,?,?)""", (p.url, p.name, p.path, start, now(), now(), json.dumps(tf.warnings), now()))
         tid = cur.lastrowid
         for s in p.signers:
             db.x("""INSERT INTO authorities(trust_id, kind, fingerprint, key, name, email, first_commit, first_at,
@@ -356,13 +376,18 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None) -> None:
         return sync_own(db, tid)
     dest = trust_dir(t["url"], root)
     try:
-        tip = gitsig.fetch(gitsig.locate(t["url"]), dest)
+        tip = gitsig.fetch(gitsig.locate(t["url"], by_user=True), dest)      # an import refused what a file may not name
         auths = authorities_for(db, tid)
         # each sync takes in what the Trust now publishes of its Authorities' OpenPGP keys (R10.7.4)
         gpg_auths = [a for a in auths if a.kind == "gpg" and a.key]
+        # (the folder is anyone's who can push, so it is read within limits, and each file once for all the
+        # Authorities: only a file that holds an Authority's key is merged into it)
         published = gitsig.repo_gpg_keys(dest, tip) if gpg_auths else []
-        for a in gpg_auths if published else []:
-            _take_key(db, tid, a, published)
+        holds = gitsig.gpg_keys_in(published)
+        for a in gpg_auths:
+            copies = [copy for copy, mains in zip(published, holds) if a.fingerprint.upper() in mains]
+            if copies:
+                _take_key(db, tid, a, copies)
         # The walk, again for as long as a key fetched for the commit it stopped at may take it further:
         # - a signature whose key isn't at hand: the key is looked for (R10.7.1). An Authority's own key
         #   (one with a signing subkey its stored copy doesn't have) is stored, and the walk goes on;

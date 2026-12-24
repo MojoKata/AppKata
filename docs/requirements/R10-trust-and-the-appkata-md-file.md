@@ -308,7 +308,9 @@ outside those sizes) can't be verified: the change counts as one whose signature
 
 R10.7.1. When a Trust is added (R7.6.2), the commit that last changed `AppKata.md` must be
 signed. Its signing keys become the first Authorities, trusted on first use after the user
-confirms them.
+confirms them. When branches that each changed the file were joined by a merge that left it as
+every one of them had it, several commits changed it last: each of them must be signed, and the
+signing keys of all of them are the ones shown.
 
 An OpenPGP Authority is a main key, known by that key's fingerprint. A commit signed with one of
 the key's signing subkeys is signed by that Authority, and it is the main key's fingerprint and
@@ -321,7 +323,9 @@ key, by a fingerprint, so AppKata looks for that key, in two places and in this 
    `.appkata/keys/` at the root of its repository: armored OpenPGP public keys (the text
    `gpg --armor --export` writes) in files named `*.asc` or `*.pub`, one key or several to a file,
    in the folder or a folder below it. Files of any other name, and keys that aren't armored, are
-   not read. The folder is read as the commit being checked has it.
+   not read. The folder is read as the commit being checked has it. At most 64 of these files are
+   read, in the order of their paths, none of more than 256 KiB, and 1 MiB of them in all: a file
+   past one of those limits is not read, as if it weren't there.
 2. **keys.openpgp.org**, when the repository doesn't hold the key. AppKata asks it over HTTPS for
    the key with the fingerprint the signature names
    (`https://keys.openpgp.org/vks/v1/by-fingerprint/<fingerprint>`). That fingerprint is all the
@@ -353,19 +357,23 @@ the Trust publishes in the `.appkata/keys/` folder of its repository, at the tip
 adds to its own copy what a published copy of the same key holds that its own doesn't. A copy is of
 the same key when its main key has the Authority's fingerprint; no other key is taken for it,
 whatever name it carries. Only what the key's owner signed with that key is added, and nothing is
-ever taken away: an older copy doesn't undo a revocation or bring an earlier expiry date back. When
+ever taken away: an older copy doesn't undo a revocation or bring an earlier expiry date back. That
+holds for each of the key's subkeys too: a signing subkey its owner retired, by revoking it or by
+giving it an end date that has passed, stays retired, and stays in AppKata's copy as such, whatever
+older copy is published afterwards. When
 a change is signed by an enabled Authority's key that has expired, and the repository had no newer
 copy, AppKata asks keys.openpgp.org for the key by its fingerprint and takes that copy in the same
 way; the key server is not asked about an Authority's key at any other time. A change signed by a
-key that has expired or was revoked, as the copy then stands, counts as one whose signature
-doesn't verify (R10.8).
+key or a subkey that has expired or was revoked, as the copy then stands, counts as one whose
+signature doesn't verify (R10.8).
 
 R10.8. **Unsigned changes and unknown signers.**
 
 - A change that is unsigned, or signed by a disabled or removed Authority, is **not applied**.
   AppKata keeps using the last verified version, and the Trust row shows a warning.
 - A change whose signature doesn't verify is not applied either, with the same warning: one that
-  doesn't match the commit, and one that can't be read at all (cut short, or not what its format
+  doesn't match the commit, one whose own end date has passed (an OpenPGP signature may carry
+  one, apart from its key's), and one that can't be read at all (cut short, or not what its format
   asks). Such a signature names no new signer.
 - A Trust that can't be synced, for one of these reasons or any other, says so on its row and
   doesn't hold back the Sync of the other Trusts or of the apps.
