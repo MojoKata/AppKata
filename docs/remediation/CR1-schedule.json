@@ -661,7 +661,8 @@
     890,
     893,
     894,
-    900
+    900,
+    909
    ],
    "files": [
     "agents",
@@ -702,12 +703,13 @@
     "docs/github-workflows.md",
     "tests/test_workflows.py",
     "docs/testing.md",
-    "tests/test_skip_lists.py"
+    "tests/test_skip_lists.py",
+    "src/appkata/single.py"
    ],
    "depends_on": [
     "U01"
    ],
-   "oversize": "34 findings: 14 from the review, seven its own batches found where their fixes stopped short (#846, #848, #856, #859, #860, #861, #862), three found by its review and VM runs (#884, #885, #887), and ten the owner's walk thru (Dec 24) brought into its last round, each in code the unit already changes: #883, #889, #890, #893, #894 (the quitting and setup lines), #855, #858 (the checksum and address code), #863, #882 (quitting), #900 (its own CI)."
+   "oversize": "35 findings: 14 from the review, seven its own batches found where their fixes stopped short (#846, #848, #856, #859, #860, #861, #862), three found by its review and VM runs (#884, #885, #887), and ten the owner's walk thru (Dec 24) brought into its last round, each in code the unit already changes: #883, #889, #890, #893, #894 (the quitting and setup lines), #855, #858 (the checksum and address code), #863, #882 (quitting), #900 (its own CI); and #909, found by its CI."
   },
   {
    "id": "U54",
@@ -14140,6 +14142,18 @@
    "size": "small",
    "proof": "A test: Keep AppKata open with a kept note",
    "note": "Found by #845's or #881's round, Dec 24."
+  },
+  {
+   "finding": 909,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/single.py",
+    "docs/requirements/R1-platform-and-architecture.md",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "A process start with no name for the user",
+   "note": "Found by CI on #845 (Dec 24); fixed in 5bdf0ec."
   }
  ],
  "shared_files": [
