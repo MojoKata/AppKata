@@ -679,7 +679,8 @@
     "tests/durations/tooling.json",
     "tests/durations/trust.json",
     "tests/durations/ui-backend.json",
-    "tests/durations/windows.json"
+    "tests/durations/windows.json",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md"
    ],
    "depends_on": [
     "U01"
