@@ -151,5 +151,6 @@ Nothing: every changed file is U12's (only `docs/relay-u12/` is named, as expect
     that was `Valid` and is no longer (a certificate revoked since) does not. The SHA-256 alone already
     says the bytes are the same; the signature's part is only what Windows now thinks of the signer.
 6. `tests/test_selfinstall.py`'s new render test makes a `QGuiApplication` in the test process when
-    none is there (as `_render_png` does for `--install-self`); it passed beside `tests/test_backend.py`
-    in one run in both orders pytest took them, but the whole suite's order is CI's to show.
+    none is there (as `_render_png` does for `--install-self`); it passed run alone (no application
+    yet) and after `tests/test_backend.py` in one run (its `QApplication` already there), but the
+    whole suite's order is CI's to show.
