@@ -220,7 +220,7 @@ def string(b):
 
 
 def mpint(n):
-    return string(n.to_bytes(n.bit_length() // 8 + 1, "big"))
+    return string(n.to_bytes(n.bit_length() // 8 + 1, "big") if n else b"")        # RFC 4251, 5: zero has no bytes
 
 
 def armor(blob):
@@ -424,7 +424,7 @@ def test_a_malformed_signature_is_refused_as_one(signature, reason):
         sshsig.verify(signature, MESSAGE, "git")
 
 
-NO_KEY = list(MALFORMED)[:list(MALFORMED).index("version 2") + 1]
+NO_KEY = list(MALFORMED)[:list(MALFORMED).index("version 2") + 1] + ["a key type that isn't text"]
 
 
 @pytest.mark.parametrize("name", MALFORMED)
@@ -434,8 +434,7 @@ def test_a_malformed_signature_names_its_key_only_where_the_key_can_be_read(name
         with pytest.raises(sshsig.SshSigError):
             sshsig.signer_blob(MALFORMED[name][0])
     else:
-        expected = string(NOT_TEXT) + ED25519.blob[15:] if "key type" in name else ED25519.blob
-        assert sshsig.signer_blob(MALFORMED[name][0]) == expected
+        assert sshsig.signer_blob(MALFORMED[name][0]) == ED25519.blob
 
 
 def test_a_key_whose_type_is_not_text_has_no_key_line():
@@ -453,24 +452,136 @@ def test_a_signature_cut_short_anywhere_is_refused_as_one(made):
             sshsig.verify(armor(blob[:size]), MESSAGE, "git")
 
 
-# The curve's name inside an ECDSA key ("nistp256", after the key's type) is read and not compared, so a signature
-# verifies with another name there, as another key: the one place a byte may change. Its bytes are left out here.
-CURVE_NAME = range(10 + 4 + 4 + 19 + 4, 10 + 4 + 4 + 19 + 4 + 8)
-
-
 @pytest.mark.parametrize("made", ONE_EACH)
 def test_a_signature_with_any_one_byte_changed_is_refused_as_one(made):
     # the class of every refusal: whichever field the byte is in (a length, a name, the key, the signature), the
     # answer is sshsig's own error, and never a signature that verifies
+    # (the curve's name inside an ECDSA key was the one place a byte could change: CR1 #840)
     blob = unarmor(made.signature())
     for at in range(len(blob)):
-        if made is P256 and at in CURVE_NAME:
-            continue
         for flip in (0x01, 0x80) if made is not P256 else (0x01,):           # its check is the slow one
             changed = blob[:at] + bytes([blob[at] ^ flip]) + blob[at + 1:]
             with pytest.raises(sshsig.SshSigError):
                 sshsig.verify(armor(changed), MESSAGE, "git")
                 pytest.fail(f"byte {at} of {len(blob)} changed by {flip:#x}, and it verifies")
+
+
+# ---------------------------------------------------------------- one key, one blob (CR1 #840)
+# A signer is known by the fingerprint of the key blob inside the signature. Read loosely, a signature an Authority
+# made verified again with the same key written another way, under another fingerprint: as a signer nobody knows,
+# to be approved (R10.8), though the Authority was disabled. How it stayed: every test gave sshsig a key as OpenSSH
+# writes it, and the byte-change test above left the curve's name out. Each case below verified before.
+def written(made, key=lambda k: k, signature=lambda s: s, after_inner=b"", after_all=b""):
+    """OpenSSH's signature by `made` with its key or its signature written another way, or with bytes after a
+    last field."""
+    k, namespace, reserved, hash_name, kind, raw = fields(made.signature())
+    return armor(b"SSHSIG" + (1).to_bytes(4, "big") + string(key(k)) + string(namespace) + string(reserved) + string(hash_name)
+                 + string(string(kind) + string(signature(raw)) + after_inner) + after_all)
+
+
+def curve(name):
+    kind, _, point = strings(P256.blob, 3)
+    return lambda key: string(kind) + string(name) + string(point)
+
+
+def rsa_numbers(e=lambda b: b, n=lambda b: b):
+    kind, exponent, modulus = strings(RSA_2048.blob, 3)
+    assert exponent == b"\x01\x00\x01" and modulus[0] == 0 and modulus[1] & 0x80 and len(modulus) == 257
+    return lambda key: string(kind) + string(e(exponent)) + string(n(modulus))
+
+
+SAME_KEY = {
+    "an ECDSA key under a curve name nobody has": (P256, curve(b"nistpXYZ")),
+    "an ECDSA key under another curve's name": (P256, curve(b"nistp384")),
+    "an ECDSA key under its curve's name in capitals": (P256, curve(b"NISTP256")),
+    "an ECDSA key under no curve name": (P256, curve(b"")),
+    "an ECDSA key under its curve's name and a zero byte": (P256, curve(b"nistp256\x00")),
+    "an RSA key's exponent with a zero byte before it": (RSA_2048, rsa_numbers(e=lambda b: b"\x00" + b)),
+    "an RSA key's modulus with one more zero byte before it": (RSA_2048, rsa_numbers(n=lambda b: b"\x00" + b)),
+    "an RSA key's modulus without its zero byte": (RSA_2048, rsa_numbers(n=lambda b: b[1:])),
+    **{f"{name} key with {len(more)} byte(s) after it": (made, lambda key, more=more: key + more)
+       for name, made in (("an Ed25519", ED25519), ("an RSA", RSA_2048), ("an ECDSA", P256)) for more in (b"\x00", b"junk")},
+}
+
+
+def test_openssh_writes_a_key_the_one_way_that_is_taken():
+    for made in VERIFIED.values():
+        assert written(made) == made.signature() and sshsig.verify(written(made), MESSAGE) == made.blob
+
+
+@pytest.mark.parametrize("made, key", SAME_KEY.values(), ids=SAME_KEY.keys())
+def test_a_key_written_another_way_is_no_other_key(made, key):
+    signature = written(made, key=key)
+    assert fields(signature)[0] != made.blob and sshsig.fingerprint(fields(signature)[0]) != made.fingerprint
+    with pytest.raises(sshsig.SshSigError, match="the signature can't be read"):
+        sshsig.verify(signature, MESSAGE, "git")
+        pytest.fail("it verifies, as a key with another fingerprint")
+    with pytest.raises(sshsig.SshSigError, match="the signature can't be read"):       # and it names nobody
+        sshsig.signer_blob(signature)
+
+
+@pytest.mark.parametrize("made", ONE_EACH)
+@pytest.mark.parametrize("more", [b"\x00", b"junk", string(b""), string(b"ssh-ed25519")], ids=["a zero byte", "junk", "an empty field", "a field"])
+def test_bytes_after_a_signatures_last_field_are_refused(made, more):
+    for signature in (written(made, after_inner=more), written(made, after_all=more), written(made, after_inner=more, after_all=more)):
+        with pytest.raises(sshsig.SshSigError, match="the signature can't be read"):
+            sshsig.verify(signature, MESSAGE, "git")
+        assert sshsig.signer_blob(signature) == made.blob           # the key is as it was: the signature is what's bad
+    if made is P256:                                                # and after an ECDSA signature's two numbers
+        with pytest.raises(sshsig.SshSigError, match="the signature can't be read"):
+            sshsig.verify(written(made, signature=lambda raw: raw + more), MESSAGE, "git")
+
+
+def test_a_commit_whose_signers_key_is_written_another_way_is_bad_and_names_nobody(tmp_path):
+    repo = str(tmp_path)
+    subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)
+    assert gitsig.check_commit(repo, stored(repo, COMMIT)).signer.fingerprint == P256.fingerprint
+    head, _, rest = COMMIT.partition(b"gpgsig ")
+    signature, _, body = rest.partition(b"\n\n")
+    blob = unarmor(signature.decode().replace("\n ", "\n"))
+    key, *others = strings(blob[10:], 5)
+    assert key == P256.blob
+    for other in (curve(b"nistpXYZ")(key), key + b"\x00"):
+        again = armor(blob[:10] + string(other) + b"".join(map(string, others))).replace("\n", "\n ").encode()
+        chk = gitsig.check_commit(repo, stored(repo, head + b"gpgsig " + again + b"\n\n" + body))
+        assert (chk.status, chk.reason, chk.signer) == ("bad", "the signature can't be read", None)
+
+
+def test_an_ed25519_point_has_one_form_where_its_x_is_zero():
+    # RFC 8032, 5.1.3: the sign bit of an x that is zero is zero. The points (0, 1) and (0, -1) with the bit set
+    # were taken as the points without it: one key under two blobs. (They are keys nobody has: a signature made of
+    # the point (0, 1) and a zero verifies with them, for any message with (0, 1) and for every other with (0, -1).)
+    one = b"\x01" + bytes(31)
+    minus_one = (2 ** 255 - 20).to_bytes(32, "little")
+    signature = one + bytes(32)
+    message = next(m for m in (bytes([i]) for i in range(256))
+                   if int.from_bytes(hashlib.sha512(one + minus_one + m).digest(), "little") % ED25519_ORDER % 2 == 0)
+    assert sshsig.ed25519_verify(one, MESSAGE, signature) and sshsig.ed25519_verify(minus_one, message, signature)
+    for key, signed in ((one, MESSAGE), (minus_one, message)):
+        other = key[:31] + bytes([key[31] | 0x80])
+        assert not sshsig.ed25519_verify(other, signed, signature)
+        assert not sshsig.ed25519_verify(key, signed, other + bytes(32))        # nor as a signature's point
+    with pytest.raises(sshsig.SshSigError, match="the signature doesn't match"):
+        sshsig.verify(signature_of(string(b"ssh-ed25519") + string(one[:31] + b"\x80"), b"ssh-ed25519", signature), MESSAGE)
+
+
+def test_an_ecdsa_keys_coordinates_are_below_the_curves_prime(monkeypatch):
+    # A coordinate is a number below the prime. One written as itself plus the prime still fits its 32 bytes when
+    # it is small, and gave the same point: one key under two blobs. Such a key is one in four billion, so the
+    # test makes a point and holds that the point is refused before it is used.
+    p = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff
+    b = 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b
+    x = next(x for x in range(1, 100) if pow((x ** 3 - 3 * x + b) % p, (p - 1) // 2, p) == 1)
+    y = pow((x ** 3 - 3 * x + b) % p, (p + 1) // 4, p)
+    assert (y * y - (x ** 3 - 3 * x + b)) % p == 0 and x + p < 2 ** 256
+
+    def key(x, y):
+        return string(b"ecdsa-sha2-nistp256") + string(b"nistp256") + string(b"\x04" + x.to_bytes(32, "big") + y.to_bytes(32, "big"))
+    with pytest.raises(sshsig.SshSigError, match="the signature doesn't match"):    # the point itself: a key, of no signature here
+        sshsig.verify(signature_of(key(x, y), b"ecdsa-sha2-nistp256", mpint(1) + mpint(1)), MESSAGE)
+    monkeypatch.setattr(sshsig, "_ec_mul", lambda *a: pytest.fail("a point with a coordinate above the prime was used"))
+    with pytest.raises(sshsig.SshSigError, match="the signature doesn't match"):
+        sshsig.verify(signature_of(key(x + p, y), b"ecdsa-sha2-nistp256", mpint(1) + mpint(1)), MESSAGE)
 
 
 # ---------------------------------------------------------------- Ed25519 and ECDSA signatures

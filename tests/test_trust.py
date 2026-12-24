@@ -703,6 +703,40 @@ def test_a_sync_goes_on_past_a_trust_whose_failure_could_not_be_written(tmp_path
     assert (progress.done, progress.total) == (3, 3) and db.get("last_sync")
 
 
+# ---------------------------------------------------------------- one key, one blob (CR1 #840)
+@pytest.mark.parametrize("more", [b"\x00", b"junk"], ids=["a zero byte", "junk"])
+def test_a_disabled_authoritys_commit_is_no_new_signers_with_its_key_written_another_way(env, more):
+    # A signer is known by the fingerprint of the key blob in the signature. With bytes after the key, the same
+    # signature verified with the same key under another fingerprint: the disabled Authority's change came back as
+    # a new signer's, to be approved (R10.8). tests/test_sshsig.py has each way a key was written twice.
+    import base64
+    repo, db, root = env
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", author="Jo", email="jo@desk.coop", ssh_seed=A)
+    tid = sync.add_trust(db, sync.preview_trust(Http(), repo), root)
+    db.x("UPDATE authorities SET enabled=0 WHERE trust_id=?", (tid,))
+    write(repo, TABLE + row("Xz", 0))
+    unsigned = devtools.commit(repo, "second", author="Jo", email="jo@desk.coop")
+    raw = git_(repo, "cat-file", "commit", unsigned).stdout.encode()
+    signature = devtools.sign_ed25519(A, raw)
+    blob = base64.b64decode("".join(signature.split("\n")[1:-1]))
+    key = devtools.ed25519_pub_blob(A)
+    assert blob[10:14 + len(key)] == ssh_string(key)
+
+    def synced():
+        sync.sync_trust(db, Http(), tid, root)
+        t = db.one("SELECT * FROM trusts WHERE id=?", (tid,))
+        return t["problem"], t["problem_detail"], [a["pending"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))]
+
+    theirs = with_signature(repo, signature.encode())                   # as the Authority signed it
+    assert synced()[::2] == ("disabled", [0])
+    git_(repo, "update-ref", "HEAD", unsigned)
+    again = with_signature(repo, armored(blob[:10] + ssh_string(key + more) + blob[14 + len(key):]))
+    assert again != theirs
+    assert synced() == ("bad", f"Commit {again[:7]}: the signature can't be read; not applied.", [0])
+    assert rows(db, tid)["Xz"]["trust"] == 5
+
+
 # ---------------------------------------------------------------- a Trust followed with OpenPGP keys (CR1 #255)
 class KeyServer:
     """An Http whose only use is the key server's lookup: `keys` are what it has, by fingerprint."""

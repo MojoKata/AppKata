@@ -57,6 +57,21 @@ class _Reader:
         except UnicodeDecodeError:
             raise SshSigError(UNREADABLE) from None
 
+    def number(self) -> int:
+        """A number that isn't negative, written the one way an mpint is (RFC 4251, 5): no byte more than
+        it needs (none at all for zero), but a zero byte first where its own first bit is set. `mpint`
+        takes the other ways too, for a signature's numbers; a key's numbers are read with this, so
+        one key has one blob (`_key`)."""
+        b = self.string()
+        if b and (b[0] & 0x80 or (b[0] == 0 and (len(b) == 1 or not b[1] & 0x80))):
+            raise SshSigError(UNREADABLE)
+        return int.from_bytes(b, "big")
+
+    def end(self) -> None:
+        """Nothing follows the last field: bytes no check reads are refused (CR1 #840)."""
+        if self.i != len(self.d):
+            raise SshSigError(UNREADABLE)
+
 
 def fingerprint(pubkey_blob: bytes) -> str:
     return "SHA256:" + base64.b64encode(hashlib.sha256(pubkey_blob).digest()).decode().rstrip("=")
@@ -129,6 +144,8 @@ def _dec(s: bytes):
         raise SshSigError("bad ed25519 point")
     x = _xrecover(y)
     if (x & 1) != (s[31] >> 7):
+        if x == 0:                 # RFC 8032, 5.1.3: zero has no other sign, so the point has this one form
+            raise SshSigError("bad ed25519 point")
         x = _P - x
     p = (x, y, 1, x * y % _P)
     if (-x * x + y * y - 1 - _D * x * x * y * y) % _P:
@@ -224,7 +241,8 @@ def _p256_verify(q: bytes, msg: bytes, r: int, s: int) -> bool:
     if len(q) != 65 or q[0] != 4 or not (0 < r < n and 0 < s < n):
         return False
     qx, qy = int.from_bytes(q[1:33], "big"), int.from_bytes(q[33:], "big")
-    if (qy * qy - (qx ** 3 - 3 * qx + b)) % pm:
+    # a coordinate is a number below the prime: one above it would be the same point written again
+    if qx >= pm or qy >= pm or (qy * qy - (qx ** 3 - 3 * qx + b)) % pm:
         return False
     z = int.from_bytes(hashlib.sha256(msg).digest(), "big")
     w = pow(s, n - 2, n)
@@ -244,12 +262,40 @@ def parse_armor(armored: str) -> bytes:
         raise SshSigError(UNREADABLE) from None
 
 
+def _key(pub: bytes) -> tuple[str, tuple]:
+    """A key blob's type and its fields, read strictly; no fields for a type that isn't checked.
+
+    A signer is known by the fingerprint of the key blob inside the signature, so a key must have one
+    blob and no more. Read loosely, a commit an Authority signed verified again with the same key
+    written another way (another curve name in an ECDSA key, bytes after the last field, an RSA number
+    with zero bytes before it), as a key no Authority holds: a disabled Authority's commit came back as
+    a new signer to approve (CR1 #840). Whatever isn't written the one way OpenSSH writes it is a
+    signature that can't be read."""
+    k = _Reader(pub)
+    kind = k.text()
+    if kind == "ssh-ed25519":
+        parts = (k.string(),)
+    elif kind == "ssh-rsa":
+        parts = (k.number(), k.number())
+    elif kind == "ecdsa-sha2-nistp256":
+        if k.string() != b"nistp256":             # the curve's name, once more: the key's type has said it
+            raise SshSigError(UNREADABLE)
+        parts = (k.string(),)
+    else:
+        return kind, ()
+    k.end()
+    return kind, parts
+
+
 def signer_blob(armored: str) -> bytes:
-    """The public key blob embedded in a signature (who claims to have signed)."""
+    """The public key blob embedded in a signature (who claims to have signed): of a signature that
+    didn't verify too, but only a key that can be read (`_key`)."""
     r = _Reader(parse_armor(armored))
     if r.take(6) != MAGIC or r.u32() != 1:
         raise SshSigError("unsupported SSH signature version")
-    return r.string()
+    pub = r.string()
+    _key(pub)
+    return pub
 
 
 def verify(armored: str, message: bytes, namespace: str = "git") -> bytes:
@@ -262,6 +308,7 @@ def verify(armored: str, message: bytes, namespace: str = "git") -> bytes:
     reserved = r.string()
     halg = r.text()
     sigwrap = _Reader(r.string())
+    r.end()
     if ns != namespace:
         raise SshSigError(f"signature namespace is {ns!r}, expected {namespace!r}")
     if halg not in ("sha256", "sha512"):
@@ -270,19 +317,18 @@ def verify(armored: str, message: bytes, namespace: str = "git") -> bytes:
         _string(hashlib.new(halg, message).digest())
     sig_alg = sigwrap.text()
     sig = sigwrap.string()
-    k = _Reader(pub)
-    key_alg = k.text()
+    sigwrap.end()
+    key_alg, key = _key(pub)
     ok = False
     if key_alg == "ssh-ed25519" and sig_alg == "ssh-ed25519":
-        ok = ed25519_verify(k.string(), signed, sig)
+        ok = ed25519_verify(key[0], signed, sig)
     elif key_alg == "ssh-rsa" and sig_alg in ("rsa-sha2-256", "rsa-sha2-512"):
-        e, n = k.mpint(), k.mpint()
-        ok = _rsa_verify(e, n, signed, sig, "sha256" if sig_alg.endswith("256") else "sha512")
+        ok = _rsa_verify(key[0], key[1], signed, sig, "sha256" if sig_alg.endswith("256") else "sha512")
     elif key_alg == "ecdsa-sha2-nistp256" and sig_alg == key_alg:
-        k.string()                                   # curve name
-        q = k.string()
         sr = _Reader(sig)
-        ok = _p256_verify(q, signed, sr.mpint(), sr.mpint())
+        numbers = sr.mpint(), sr.mpint()
+        sr.end()
+        ok = _p256_verify(key[0], signed, *numbers)
     else:
         raise SshSigError(f"unsupported key type {key_alg}")
     if not ok:
