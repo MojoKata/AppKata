@@ -1366,8 +1366,10 @@ def test_a_cancelled_download_whose_file_cant_be_removed_is_still_a_cancel_and_t
     with caplog.at_level("WARNING", logger=install.log.name), pytest.raises(install.Cancelled):
         install.download(continues, str(dest), cancel=lambda: True)
     assert sorted(os.listdir(tmp_path)) == ["file.bin" + ending]    # the other was removed
-    assert [r.getMessage() for r in caplog.records] == [f"the cancelled download's {dest}{ending} couldn't be removed: "
-                                                        f"[Errno {errno.EACCES}] {os.strerror(errno.EACCES)}: '{dest}{ending}'"]
+    # the error as Python writes it: the path in quotes as repr gives it, a Windows path's backslashes doubled
+    refused = PermissionError(errno.EACCES, os.strerror(errno.EACCES), f"{dest}{ending}")
+    assert str(refused).startswith(f"[Errno {errno.EACCES}] {os.strerror(errno.EACCES)}: ")
+    assert [r.getMessage() for r in caplog.records] == [f"the cancelled download's {dest}{ending} couldn't be removed: {refused}"]
 
 
 _DOWNLOADS = {       # what an earlier download left, and whether the server still goes on from it
