@@ -1717,6 +1717,38 @@ def test_a_keys_folder_over_a_limit_stops_the_trusts_changes_and_hides_no_revoca
 
 
 @needs_gpg
+@pytest.mark.parametrize("fails", ["--batch-check=%(objectsize)", "blob"], ids=["its size", "its text"])
+def test_a_key_file_git_cannot_read_ends_the_trusts_sync_and_hides_no_revocation(env, gnupg, monkeypatch, fails):
+    # the same class, one file at a time: a key file whose size or text git didn't give (an object the clone
+    # doesn't have and couldn't fetch) was left out without a word, whatever it held
+    repo, db, root = env
+    fpr, pub = devtools.gpg_keygen(gnupg, "Gone <gone@example.org>")
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, pub, ".appkata/keys/gone.asc")
+    devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo), root)
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)
+    with open(os.path.join(gnupg, "openpgp-revocs.d", fpr + ".rev")) as f:
+        gpg(gnupg, "--import", input=f.read().replace(":-----BEGIN", "-----BEGIN"))
+    write(repo, gpg(gnupg, "--armor", "--export", fpr), ".appkata/keys/gone.asc")
+    devtools.commit(repo, "the key, revoked")
+    real, gone = gitsig.git, "0123456789" * 4                      # no object of the repository
+
+    def git(r, *args, **kw):
+        if args[:2] == ("cat-file", fails):                        # git is asked for an object it doesn't have
+            args = args[:2] + (gone,) * (fails == "blob")
+            kw = {**kw, "input": (gone + "\n").encode()} if "input" in kw else kw
+        return real(r, *args, **kw)
+    with monkeypatch.context() as m:
+        m.setattr(gitsig, "git", git)
+        problem, detail, trust = after_sync(env, tid, KeyServer())
+        assert (problem, trust) == ("unreachable", 5), (problem, detail)          # the revoked key's change was applied
+    problem, detail, trust = after_sync(env, tid, KeyServer())
+    assert (problem, trust) == ("bad", 5) and "the signing key was revoked" in detail
+
+
+@needs_gpg
 def test_a_keys_folder_over_a_limit_stops_the_lookup_of_a_signers_key(env, gnupg):
     # the other place the folder is read: for the key of a signature whose key isn't at hand, at Add trust and at a sync
     repo, db, root = env

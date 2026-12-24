@@ -566,7 +566,7 @@ def repo_gpg_keys(repo: str, commit: str) -> list[str]:
     # with escapes, which ends in no `.asc`, so a key file of such a name was never read (#839's review,
     # P2-3). A file is then asked for by its object, so no name is ever part of what git is told.
     files = []
-    for entry in git(repo, "ls-tree", "-r", "-z", commit, "--", ".appkata/keys/", check=False).split("\0"):
+    for entry in git(repo, "ls-tree", "-r", "-z", commit, "--", ".appkata/keys/").split("\0"):
         about, _, path = entry.partition("\t")
         if about.split()[1:2] == ["blob"] and path.endswith((".asc", ".pub")):
             files.append(about.split()[2])
@@ -574,16 +574,17 @@ def repo_gpg_keys(repo: str, commit: str) -> list[str]:
         raise over(f"it has {len(files)} key files (at most {KEY_FILES})")
     sizes = git(repo, "cat-file", "--batch-check=%(objectsize)", check=False,
                 input="".join(f"{blob}\n" for blob in files).encode()).splitlines() if files else []
-    if len(sizes) != len(files):
-        raise GitError("git cat-file didn't say the size of each key file")
-    # "<object> missing": not a file git can read
-    sized = [(blob, int(size)) for blob, size in zip(files, sizes) if size.isdigit()]
+    # A file git doesn't give (its answer is "<object> missing", or an error: an object the clone hasn't
+    # got and couldn't fetch) ends the read like a limit does: it was left out, whatever it held (B2-1a's class).
+    if len(sizes) != len(files) or not all(size.isdigit() for size in sizes):
+        raise GitError("a key file in .appkata/keys/ couldn't be read")
+    sized = [(blob, int(size)) for blob, size in zip(files, sizes)]
     largest = max((size for _, size in sized), default=0)
     if largest > KEY_FILE_BYTES:
         raise over(f"one of its key files has {largest} bytes (at most {KEY_FILE_BYTES})")
     if sum(size for _, size in sized) > KEY_BYTES:
         raise over(f"its key files have {sum(size for _, size in sized)} bytes in all (at most {KEY_BYTES})")
-    out = [git(repo, "cat-file", "blob", blob, check=False) for blob, _ in sized]
+    out = [git(repo, "cat-file", "blob", blob) for blob, _ in sized]
     return [k for k in out if "BEGIN PGP PUBLIC KEY" in k]
 
 
