@@ -4995,9 +4995,10 @@ def test_appkatas_own_setup_is_recorded_with_the_checksum_and_the_signature_it_w
     assert stored == rec and open(rec["pendingSetup"], "rb").read() == b"MZ the new setup"
 
 
-def test_appkatas_own_setup_is_held_from_its_check_until_it_is_started(env, server, monkeypatch):
+def test_appkatas_own_setup_is_held_from_its_check_until_it_has_ended(env, server, monkeypatch):
     # what is downloaded is what start_own_setup starts, and it holds the file as open_held gives it
-    # across the read, the signature's check and the start: each of them sees it open
+    # across the read, the signature's check, the start and the setup's whole run, which it waits
+    # for without a limit (CR1, #638): each of them sees it open
     from appkata_core import install
     rec = _own_setup_downloaded(env, server, monkeypatch)
     did, held = [], []
@@ -5013,15 +5014,16 @@ def test_appkatas_own_setup_is_held_from_its_check_until_it_is_started(env, serv
         return "NotSigned", ""
 
     def shell_execute(program, args="", elevate=False, wait=True, **how):
-        did.append(("started", program, args, elevate, wait, held[-1].closed))
+        did.append(("started and waited for", program, args, elevate, wait, how.get("timeout"), held[-1].closed))
         return 0
     monkeypatch.setattr(w, "open_held", open_held)
     monkeypatch.setattr(w, "authenticode", authenticode)
     monkeypatch.setattr(w, "shell_execute", shell_execute)
     file = rec["pendingSetup"]
     assert install.start_own_setup(rec, "/VERYSILENT") == 0
-    assert did == [("held", file), ("signature", file, False), ("started", file, "/VERYSILENT", False, False, False)]
-    assert held[0].closed                                       # and let go once Windows has started it
+    assert did == [("held", file), ("signature", file, False),
+                   ("started and waited for", file, "/VERYSILENT", False, True, float("inf"), False)]
+    assert held[0].closed                                       # and let go once the setup has ended
     del did[:]
     with open(file, "ab") as f:
         f.write(b"!")
