@@ -1904,7 +1904,9 @@ def test_a_clone_takes_its_repository_as_a_repository_whatever_it_starts_with(tm
 
 
 CONTROLS = ["https://example.invalid/\x00x", "ssh://host/a\x00b", "host:rep\x00o", "https://example.org/jo/reviews\x7f",
-            "git@example.org:jo/\x1breviews.git", "https://exam\x01ple.org/jo/reviews", "\x00"]
+            "git@example.org:jo/\x1breviews.git", "https://exam\x01ple.org/jo/reviews", "\x00",
+            # the first character after "://" had a class of its own, which took any of them but white space (B2-3)
+            "https://\x00host/x", "ssh://\x01host/x", "git://\x7fhost/r", "https://\x1bhost/x", "http://\x00", "\x01host:repo"]
 
 
 @pytest.mark.parametrize("url", CONTROLS)
