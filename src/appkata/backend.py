@@ -281,13 +281,21 @@ class Backend(QObject):
                 # only while it is still the file that was verified when it was downloaded (CR1, #326), and never
                 # elevated by AppKata: for Everyone the setup asks Windows itself, so the new AppKata it starts
                 # runs as the user (CR1, #593)
-                install.start_own_setup(rec, f"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART {scope} /RELAUNCH=1")
+                code = install.start_own_setup(rec, f"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART {scope} /RELAUNCH=1")
             except install.SetupChanged as e:
                 self._forget_pending_setup(rec)
                 self.toast.emit("error", str(e))
                 return
             except OSError as e:
                 self.toast.emit("error", f"Couldn't start the AppKata setup: {e}")
+                return
+            if code == 1223:
+                # Windows asked about the setup and was told no: it started nothing, and says so by its answer and
+                # not by an error. The answer went unread, so AppKata quit with no update and nothing to start it
+                # again (CR1, #638). Declining cancels the restart (R15.2): the setup waits for the next one.
+                log.info("Windows' prompt for AppKata's setup was declined; not restarting")
+                self.toast.emit("error", "Windows' prompt for the AppKata setup was declined, so the update wasn't installed. "
+                                         "Restart AppKata to try again.")
                 return
             from PySide6.QtWidgets import QApplication
             QApplication.quit()

@@ -2129,3 +2129,20 @@ def test_restart_appkata_starts_its_setup_as_the_user_so_the_new_appkata_is_no_a
     assert "commandline" in next(line for line in iss if line.startswith("PrivilegesRequiredOverridesAllowed=")).split("=")[1].split()
     relaunch = [line for line in iss if line.startswith("Filename:") and "Check: WantRelaunch" in line]
     assert len(relaunch) == 1 and "runasoriginaluser" in relaunch[0].split("Flags:")[1].split(";")[0].split()
+
+
+# ---------------------------------------------------------------- ...and a prompt of Windows' that is declined (R15.2; CR1, #638)
+# How it slipped past: shell_execute says a declined prompt by what it returns (1223), where every
+# other failure to start is an OSError, and restartSelf read only the errors.
+
+def test_restart_appkata_stays_open_when_windows_prompt_for_the_setup_is_declined(be, pending):
+    did = pending("everyone")
+    did.answer = 1223
+    be.restartSelf()
+    assert len(did.started) == 1 and did.quits == []                        # asked once, told no: AppKata stays
+    assert did.toasts == [("error", "Windows' prompt for the AppKata setup was declined, so the update wasn't installed. "
+                                    "Restart AppKata to try again.")]
+    assert own_install(be)[0] == "9.9.9" and own_install(be)[1]["pendingSetup"] == did.file and os.path.isfile(did.file)
+    did.answer = 0                                                          # ...and the next restart runs the same setup
+    be.restartSelf()
+    assert len(did.started) == 2 and did.started[1]["bytes"] == SETUP_BYTES and did.quits == [1] and len(did.toasts) == 1

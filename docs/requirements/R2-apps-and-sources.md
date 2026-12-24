@@ -265,7 +265,9 @@ programs can change, so the restart checks it again: AppKata keeps the SHA-256 a
 status (R15.11) it verified the download with, opens the file shared for reading alone (as R15.7.5
 does), reads it once more, and starts it before letting it go. A setup that is gone, or is no
 longer the file that was verified, is not run: AppKata stays open and says so, forgets that
-download, and offers the update again.
+download, and offers the update again. When Windows asks about the setup before starting it and
+is told no (R15.2), nothing is installed: AppKata stays open and says so, and the setup waits for
+the next restart.
 
 R2.11.6. **Track only** (R2.6.1) on AppKata's own Source turns this off on every platform: AppKata
 then only notifies, as in R2.11.4. Track only and "updates itself" (R4.10) aren't opposites:
