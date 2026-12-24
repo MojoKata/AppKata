@@ -372,7 +372,8 @@
     449,
     623,
     625,
-    840
+    840,
+    867
    ],
    "files": [
     "docs/requirements/R10-trust-and-the-appkata-md-file.md",
@@ -765,7 +766,8 @@
     687,
     723,
     810,
-    811
+    811,
+    869
    ],
    "files": [
     "docs/build.md",
@@ -1253,7 +1255,9 @@
     475,
     478,
     633,
-    643
+    643,
+    870,
+    872
    ],
    "files": [
     "docs/requirements/R10-trust-and-the-appkata-md-file.md",
@@ -1272,7 +1276,8 @@
     "src/appkata_core/scoring.py",
     "src/appkata_core/sync.py",
     "tests/test_backend.py",
-    "tests/test_core.py"
+    "tests/test_core.py",
+    "tests/test_qml_slots.py"
    ],
    "depends_on": [
     "U01"
@@ -1480,7 +1485,8 @@
     448,
     756,
     789,
-    831
+    831,
+    868
    ],
    "files": [
     "docs/requirements/R1-platform-and-architecture.md",
@@ -1501,7 +1507,10 @@
     "tests/test_dialog_contract.py",
     "tests/test_prefs.py",
     "tests/test_sandbox_ui_surfaces.py",
-    "src/appkata_core/sandbox.py"
+    "src/appkata_core/sandbox.py",
+    "src/appkata/qml/ImportDialog.qml",
+    "docs/requirements/R10-trust-and-the-appkata-md-file.md",
+    "tests/test_transfer.py"
    ],
    "depends_on": [
     "U01"
@@ -2097,7 +2106,8 @@
     559,
     560,
     578,
-    771
+    771,
+    871
    ],
    "files": [
     "docs/build.md",
@@ -2106,7 +2116,8 @@
     "scripts/test-screenshot-text.sh",
     "scripts/test-windows-vm.sh",
     "scripts/tour-data.sh",
-    "tests/test_tour_data.py"
+    "tests/test_tour_data.py",
+    "src/appkata/app.py"
    ]
   },
   {
@@ -13528,6 +13539,76 @@
    "size": "small",
    "proof": "The Windows VM: a read-only command link, shortcut and file are removed at uninstall.",
    "note": "Found by U12's relay batch 5; Windows: U22."
+  },
+  {
+   "finding": 868,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/transfer.py",
+    "src/appkata/qml/ImportDialog.qml",
+    "docs/requirements/R10-trust-and-the-appkata-md-file.md",
+    "tests/test_transfer.py"
+   ],
+   "size": "medium",
+   "proof": "tests/test_transfer.py: an import naming an Authority shows it before trusting it; a UI check of the dialog",
+   "note": "Found at #839's walk thru (item 7): an import trusts the Authorities its file names without showing them as Add trust does. The dialog file is the likelier one; the guard names what the list missed."
+  },
+  {
+   "finding": 869,
+   "readiness": "ready",
+   "files": [
+    "packaging/windows/appkata.iss",
+    "src/appkata_core/install.py",
+    "docs/requirements/R2-apps-and-sources.md"
+   ],
+   "size": "medium",
+   "proof": "A VM run of a forced Setup failure after Restart Manager's pass: AppKata opens again and says the update failed",
+   "note": "Found by #845's VM batch. The owner may move it into U12 at #845's walk thru (Q3)."
+  },
+  {
+   "finding": 870,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/qml/AppDetail.qml",
+    "tests/test_qml_slots.py"
+   ],
+   "size": "small",
+   "proof": "A QML check that the Windows-setup install gets its own line",
+   "note": "Found on the VM by #845's batch 6."
+  },
+  {
+   "finding": 871,
+   "readiness": "ready",
+   "files": [
+    "scripts/test-windows-vm.sh",
+    "docs/build.md",
+    "src/appkata/app.py"
+   ],
+   "size": "medium",
+   "proof": "The new --self-update step run on the VM: Just me, Everyone, the refusals, the open-AppKata stop",
+   "note": "How the button is pressed without a person is the owner's (#845's walk thru, Q2); the files are those of its recommendation."
+  },
+  {
+   "finding": 872,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_backend.py: Install during a pending self-update is refused with a toast; the dropped queue is restored when the setup ends with AppKata open",
+   "note": "Found by #845's VM batch."
+  },
+  {
+   "finding": 867,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_trust.py: a local path is refused as a Trust's address (#839, fa5e1c2)",
+   "note": "Filed at #839's last read; the owner's decision 5 (https and ssh only) removes local Trust addresses, so U08's fa5e1c2 fixes it."
   }
  ],
  "shared_files": [
