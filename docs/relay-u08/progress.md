@@ -83,3 +83,101 @@ Counts: fixed 3, no defect 0, remedy changed 0, set aside 0, still left 0, new 1
     as it is. A good signature that has itself expired (gpg's X) has no test.
 7. The record for #255 lists `src/appkata_core/devtools.py`; it was not changed. The expired, revoked and subkey
     keys are made by the tests' own gpg calls, since batch 3 moves the signing helpers.
+
+## Batch 2
+
+Files touched: `src/appkata_core/sshsig.py`, `src/appkata_core/gitsig.py`, `src/appkata_core/sync.py`,
+`tests/test_trust.py`, `tests/test_sshsig.py` (new), `scripts/areas.py`,
+`docs/requirements/R10-trust-and-the-appkata-md-file.md`.
+
+Counts: fixed 4 (one of them tests only), no defect 0, remedy changed 0, set aside 0, still left 0, new 2.
+
+| Finding | Outcome | Commit | Tests | Shown failing |
+|---|---|---|---|---|
+| #229 | fixed | `e994e39` | `tests/test_trust.py`: `test_an_ssh_signature_that_cannot_be_read_is_a_bad_signature` (11 cases: `check_commit`, `advance`, a Trust's sync and Add trust's preview for each), `test_a_verifier_that_fails_on_a_signature_makes_it_a_bad_one` (3 kinds of error), `test_a_trust_whose_sync_fails_unexpectedly_shows_it_and_the_trusts_after_it_are_synced`, `test_a_sync_goes_on_past_a_trust_whose_failure_could_not_be_written` | `git archive 6599d8e` to the scratch folder with the new test file over it: 11 failed, 61 passed. The six unreadable signatures that failed are the two of the finding (base64 of 1 and 5 characters, a namespace that isn't text) and their siblings (hash name, signature type, key type); the five that passed were already an `SshSigError`. |
+| #230 | fixed | `48efe05` | `tests/test_sshsig.py`: `test_an_rsa_key_larger_than_openssh_takes_is_refused_before_it_is_used` (4 sizes), `..._smaller_than_2048_bits_is_refused` (3), `test_an_rsa_exponent_longer_than_32_bits_is_refused_before_it_is_used` (3), `test_an_rsa_exponent_of_one_is_refused`, `test_an_rsa_exponent_no_key_has_is_refused` (4), `test_the_findings_own_signature_is_refused_at_once`, `test_an_rsa_signature_is_one_number_in_one_form`; still verifying: `test_an_rsa_key_of_a_size_openssh_takes_is_verified` (3), `test_an_rsa_exponent_keys_have_is_verified` (8) and OpenSSH's own RSA signatures (2048, 3072, 4096). `tests/test_trust.py`: `test_a_commit_signed_with_an_rsa_key_too_large_to_check_is_refused_with_its_reason` | `git archive e994e39` with the two test files over it: `tests/test_sshsig.py` 17 failed, 14 passed; `tests/test_trust.py` 1 failed, 72 passed. The oversized keys and the long exponents are signatures that *verified* before (made-up keys built around the signature), so the tests need no timing; the finding's own input is held by a `pow` that fails the test if it is reached. |
+| #254 | fixed (tests only) | `e09a49a` | `tests/test_sshsig.py`, 117 tests in all: OpenSSH's signatures as constants (Ed25519, RSA 2048/3072/4096, ECDSA P-256, each hash; P-384, P-521; namespace "file"; a commit git signed with `gpg.format=ssh`), each refusal, 15 malformed armors, every truncation and every one-byte change of a signature, the forms of each kind's signature, the tests' own Ed25519 signer against RFC 8032 | A test gap: they pass on the code as it is. Shown to bite by 25 hand changes to `sshsig.py`, one at a time, each failing the file: `verify` without its `ok` check, each of the three verifiers answering yes, and each single check taken out (namespace checked, namespace signed, hash name, the three key-and-signature pairings, Ed25519's s bound and length, P-256's r and s bounds, its point-on-curve check, its r comparison, RSA's hash choice, padding, size and exponent bounds and s below n, strict base64, names as text, the version, the truncation check, the fingerprint's form). |
+| #169 | fixed (text) | `38e9827` | `tests/test_trust.py`: `test_a_signature_by_an_ssh_key_of_a_type_that_is_not_checked_is_not_applied_and_names_no_signer` (4 key types) holds the new sentence | The fault was R10.7's text; the code already did what it now says, so the test passes before the commit. The document checks pass (`test_doccheck`, `test_doc_links`, `test_docs_facts`, `test_public_text`). |
+
+**new**
+
+1. `src/appkata_core/sshsig.py`, `verify` (the `k.string()   # curve name` line): the curve name inside an ECDSA key blob is
+    read and not compared with `nistp256`. Case: a P-256 signature whose key blob says `nistpXYZ` verifies, as a
+    key with another fingerprint (run: it did). The key is the same one, so nothing is accepted that shouldn't be:
+    such a commit is by no Authority. `test_a_signature_with_any_one_byte_changed_is_refused_as_one` leaves those
+    eight bytes out, with a comment; the fix lets them back in.
+2. `src/appkata_core/sshsig.py`, `verify` and `signer_blob`: bytes after the last field are never refused, in the key
+    blob (an Ed25519 key with `junk` after its 32 bytes), in the inner signature and after the whole signature
+    (run: all three verify). The first gives one key any number of fingerprints. Case: a disabled or removed
+    Authority's own signed commit, its key blob re-wrapped with bytes added, is no longer "signed by a disabled
+    authority" but a pending new signer under the same name (R10.8); the user would have to choose Trust signer.
+    Both are one class (a signature verifies with bytes in it that nothing checks) and one small fix in
+    `verify`: compare the curve name, and refuse what is left in each reader. Not fixed: found while writing
+    #254's tests, which change no source file. Not checked against the open findings.
+
+**needs your eye**
+
+1. `e994e39` (#229), R10.8, two new items: "A change whose signature doesn't verify is not applied either, with the
+    same warning: one that doesn't match the commit, and one that can't be read at all (cut short, or not what its
+    format asks). Such a signature names no new signer." and "A Trust that can't be synced, for one of these
+    reasons or any other, says so on its row and doesn't hold back the Sync of the other Trusts or of the apps."
+2. `e994e39`, what a user sees: a commit with an unreadable SSH signature shows on the Trust's row as
+    "Commit abc1234: the signature can't be read; not applied." (problem `bad`), and Add trust answers "The
+    signature on abc1234 couldn't be verified: the signature can't be read." A Trust whose sync ends in an error
+    nobody expected shows "This Trust couldn't be synced: <the error, on one line>" (problem `unreachable`, the
+    record's choice of the two), keeps what it had applied, and clears at the next sync that works.
+3. `48efe05` (#230), R10.7: "An RSA key is one of 2048 to 16384 bits, the largest OpenSSH takes, with a public
+    exponent of at most 32 bits" (#169's commit then moved the sentence into its paragraph on key types). The
+    record said to leave R10.7 as it is, since no requirement named a key size; the brief asks that a rule on which
+    commits a sync accepts be in its requirement, so it is there. See doubt 1.
+4. `48efe05`, messages: "an RSA key of N bits isn't accepted (2048 to 16384 bits are)" and "the RSA key's exponent
+    isn't accepted", as a bad signature's reason on the Trust's row and in Add trust. A key under 2048 bits said
+    "the signature doesn't match" before.
+5. `38e9827` (#169), R10.7: the SSH item is "verified by AppKata itself against the Authorities' public keys. An SSH
+    signature carries the key it was made with: the commit is accepted when the signature verifies with that key
+    and the key is an enabled Authority's, by its fingerprint. No `allowed_signers` file is built and OpenSSH isn't
+    used, because ..."; and a new paragraph: "The SSH key types that are checked are Ed25519, RSA and ECDSA P-256.
+    ... A signature made with any other SSH key (ECDSA P-384 or P-521, a hardware-backed `sk-` key, DSA, an RSA key
+    outside those sizes) can't be verified: the change counts as one whose signature doesn't verify (R10.8) and is
+    not applied, and such a key can't become an Authority."
+
+**needs a run**
+
+1. The Windows run of the unit tests, for `tests/test_sshsig.py` and the new tests of `tests/test_trust.py`:
+    `scripts/test-windows-vm.sh --tests`. None of them skips anywhere (no gpg, no OpenSSH: the signatures are
+    constants), so no line was added to `tests/skips/windows.txt` or `tests/skips/tier1.txt`. One test writes a
+    fixed commit object with `git hash-object` and holds its id.
+2. Tier 1 (CI on the push) for the two files, and for the files that call `sync_all` and weren't run here
+    (`tests/test_forges.py`, `tests/test_backend.py`): `sync.py` gained two `except Exception` branches.
+
+**guard**
+
+Nothing: the guard names only the files of `docs/relay-u08/`. `tests/test_sshsig.py` and `scripts/areas.py` are in
+U08's files.
+
+**Doubts for the coordinator**
+
+1. #230's exponent bound is 32 bits (the finding's own figure). Real keys use 65537; some very old ones 35 or 37.
+    A key with a longer exponent, which OpenSSH itself would take up to OpenSSL's limits, is now refused: a
+    Trust signed with one could not be added. None is known to exist.
+2. #230's second half (compare the fingerprint with the Authorities before verifying) was not taken, as the
+    record allows: the worst key still accepted costs 0.02 s here, and an unknown signer's signature has to be
+    verified anyway. `gitsig.py` is unchanged by that commit, though the record lists it.
+3. #229's net in `sync_trust` is wider than the remedy's "in `sync_all`": it also holds the thread behind Trust
+    signer (`backend.trustSigner`), and `sync_all` has a second one that only logs, for a failure that could not
+    be written to the Trust's row. An error in the code now shows on a Trust's row as "couldn't be synced" and in
+    the log with its traceback, where it ended the Sync with "Sync failed". `backend.previewTrust`'s bare thread
+    is as it was (the record: not in the remedy); `preview_trust` still passes on an error that isn't git's.
+4. `check_commit` now takes any `ValueError` or `struct.error` from the verifier as a bad signature. That is
+    fail-closed (nothing is applied), and it would also hide a fault of the verifier's own behind "the signature
+    can't be read"; `tests/test_sshsig.py` is what would show one.
+5. The RSA-size and RSA-exponent tests went to `tests/test_sshsig.py`, not `tests/test_trust.py` as #230's proof
+    says (its note allows it), so that file and its line in `scripts/areas.py` first appear in #230's commit and
+    #254's adds to it.
+6. The test keys were made in the scratch folder and are gone with it: the constants can't be made again
+    byte for byte, only replaced. No private key is in the repository. The fixed commit object names a tree
+    that the test's repository doesn't hold; `check_commit` doesn't need it.
+7. `test_a_signature_with_any_one_byte_changed_is_refused_as_one[ECDSA P-256]` takes about 3.3 s here (the P-256
+    check is 50 ms in pure Python, and each changed byte of r, s or the message's fields reaches it); the whole
+    file about 5.5 s.
+8. `blob_from_line` in `sshsig.py` has no caller in `src/` (a test now holds what it returns). Left as it is.
