@@ -972,9 +972,14 @@ def test_gpg_trust_with_published_key(env, gnupg):
 # later expiry date, a revocation, and what must not get in (somebody else's key, an older copy).
 def key_states(home, armored):
     """{fingerprint: "e" expired, "r" revoked or "-" neither} of the main keys in an armored block, as gpg reads it."""
-    lines = gpg(home, "--with-colons", "--import-options", "show-only", "--import", input=armored).splitlines()
-    return {nxt.split(":")[9]: line.split(":")[1] if line.split(":")[1] in ("e", "r") else "-"
-            for line, nxt in zip(lines, lines[1:]) if line.startswith("pub:")}
+    states, state = {}, None
+    for line in gpg(home, "--with-colons", "--import-options", "show-only", "--import", input=armored).splitlines():
+        kind, validity = line.split(":")[:2]
+        if kind == "pub":
+            state = validity if validity in ("e", "r") else "-"
+        elif kind == "fpr" and state:              # the main key's own: the first after its "pub", whatever is between
+            states[line.split(":")[9]], state = state, None
+    return states
 
 
 def stored_key(db, tid, fpr):
@@ -1249,6 +1254,92 @@ def test_a_signer_whose_key_is_one_of_several_in_a_file_is_named_by_it_and_only_
     sync.trust_signer(db, tid, carol)
     assert after_sync(env, tid, KeyServer()) == ("", "", 4)
     assert (stored_key(db, tid, bob), stored_key(db, tid, carol)) == (s["key"], pend["key"])
+
+
+# ---------------------------------------------------------------- a key with a designated revoker (#839's review, B3-2)
+# gpg's listing was read as "a main key's fingerprint is on the line after its `pub:` line". A key that names a
+# designated revoker has an `rvk:` line between the two, so such a key was in no list: it was "a key that couldn't
+# be found" at Add trust, and as an Authority's it never took in a published copy, its revocation neither. How it
+# slipped past: every test's key was made by `--quick-gen-key`, whose listing has nothing between the two lines.
+# The class is "a listing read by the place of its lines, not by what they are", so the reading has its own test
+# with each record gpg puts there, and each road that goes through it has one with such a key.
+def key_with_revoker(home, uid, revoker):
+    """(fingerprint, armored public key) of a new key that names the key `revoker` as its designated revoker."""
+    os.makedirs(home, mode=0o700, exist_ok=True)
+    name, email = gitsig._uid(uid)
+    gpg(home, "--gen-key", input=f"%no-protection\nKey-Type: eddsa\nKey-Curve: ed25519\nKey-Usage: sign\nName-Real: {name}\n"
+                                 f"Name-Email: {email}\nExpire-Date: 0\nRevoker: 22:{revoker}\n%commit\n")
+    listing = [line for line in gpg(home, "--with-colons", "--list-keys", uid).splitlines() if not line.startswith("tru:")]
+    assert [line.split(":")[0] for line in listing[:3]] == ["pub", "rvk", "fpr"], listing          # what this is about
+    fpr = listing[2].split(":")[9]
+    assert listing[1].split(":")[9] == revoker != fpr
+    return fpr, gpg(home, "--armor", "--export", fpr)
+
+
+def test_a_main_keys_fingerprint_is_the_first_after_its_pub_line_whatever_is_between():
+    a, b, c, d = ("%040X" % n for n in (10, 11, 12, 13))
+    pub = "pub:u:255:22:{0}:1700000000:::u:::scSC:::::ed25519:::0:"
+    listing = "\n".join([
+        "tru::1:1700000000:0:3:1:5",
+        pub.format(a[-16:]), f"fpr:::::::::{a}:", "uid:u::::1700000000::X::A <a@example.org>::::::::::0:",
+        "sub:u:255:22:1:1700000000::::::s:::::ed25519::", f"fpr:::::::::{d}:",           # a subkey's is no main key's
+        pub.format(b[-16:]), f"rvk:::22::::::{a}:80:", f"fpr:::::::::{b}:",              # one designated revoker
+        pub.format(c[-16:]), f"rvk:::22::::::{a}:80:", f"rvk:::1::::::{b}:c0:", "rev:::::::::", f"fpr:::::::::{c.lower()}:",
+        pub.format(d[-16:]), "sub:u:255:22:1:1700000000::::::s:::::ed25519::", f"fpr:::::::::{d}:",     # a key with no fpr line of its own
+    ])
+    assert gitsig._main_keys(listing.encode()) == [a, b, c]
+    assert gitsig._main_keys(listing.replace("\n", "\r\n").encode()) == [a, b, c] and gitsig._main_keys(b"") == []
+
+
+@needs_gpg
+def test_a_trust_signed_by_a_key_with_a_designated_revoker_is_added_and_followed(env, gnupg):
+    repo, db, root = env
+    jo, jo_pub = devtools.gpg_keygen(gnupg, "Jo <jo@desk.coop>")
+    fpr, pub = key_with_revoker(gnupg, "Careful <careful@desk.coop>", jo)
+    assert key_states(gnupg, pub) == {fpr: "-"}
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, jo_pub + pub, ".appkata/keys/both.asc")
+    devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    http = KeyServer()
+    p = sync.preview_trust(http, repo)
+    assert not p.error and http.asked == [], p.error               # it was "the OpenPGP key ... couldn't be found"
+    (s,) = p.signers
+    assert (s["fingerprint"], s["name"]) == (fpr, "Careful") and key_states(gnupg, s["key"]) == {fpr: "-"}
+    # each way a key is taken out of what is published gives that key, its revoker's too
+    assert gitsig.gpg_keys_of({fpr, jo}, [pub + jo_pub]).keys() == {fpr, jo}
+    assert gitsig.gpg_key_of(fpr, [jo_pub, pub + jo_pub]) == s["key"] == gitsig.gpg_key_of(fpr, [], gitsig.gpg_keys_of({fpr}, [pub])[fpr])
+    tid = sync.add_trust(db, p, root)
+    write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)
+    assert after_sync(env, tid, http) == ("", "", 4) and http.asked == []
+
+
+@needs_gpg
+def test_an_imported_authority_whose_key_has_a_designated_revoker_takes_in_its_published_revocation(env, gnupg):
+    from appkata_core import transfer
+    repo, db, root = env
+    jo, _ = devtools.gpg_keygen(gnupg, "Jo <jo@desk.coop>")
+    fpr, pub = key_with_revoker(gnupg, "Careful <careful@desk.coop>", jo)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, pub, ".appkata/keys/careful.asc")
+    devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    out = transfer.apply(db, KeyServer(), {"sources": [], "trusts": [
+        {"url": repo, "name": "Reviews", "authorities": [{"kind": "gpg", "fingerprint": fpr, "key": pub}]}]}, root)
+    assert out["trusts"] == 1 and not out["problems"], out
+    tid = db.one("SELECT id FROM trusts")["id"]
+    assert stored_key(db, tid, fpr) == pub                         # as the file gave it
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)           # signed by whoever took the key
+    with open(os.path.join(gnupg, "openpgp-revocs.d", fpr + ".rev")) as f:        # its owner's own revocation
+        gpg(gnupg, "--import", input=f.read().replace(":-----BEGIN", "-----BEGIN"))
+    revoked = gpg(gnupg, "--armor", "--export", fpr)
+    assert key_states(gnupg, revoked) == {fpr: "r"}
+    write(repo, revoked, ".appkata/keys/careful.asc")
+    devtools.commit(repo, "the key, revoked")
+    http = KeyServer()
+    problem, detail, trust = after_sync(env, tid, http)
+    assert (problem, trust) == ("bad", 5) and "the signing key was revoked" in detail, (problem, detail)      # it was applied
+    assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"} and http.asked == []
 
 
 # ---------------------------------------------------------------- names git writes in quotes (#839's review, P2-3)

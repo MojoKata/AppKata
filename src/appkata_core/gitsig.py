@@ -403,9 +403,23 @@ def _uid(uid: str) -> tuple[str, str]:
 
 
 def _main_keys(listing: bytes) -> list[str]:
-    """The fingerprints of the main keys in one of gpg's --with-colons listings."""
-    lines = listing.decode("utf-8", "replace").splitlines()
-    return [nxt.split(":")[9].upper() for line, nxt in zip(lines, lines[1:]) if line.startswith("pub:") and nxt.startswith("fpr:")]
+    """The fingerprints of the main keys in one of gpg's --with-colons listings: for each `pub:` record
+    the first `fpr:` record after it, before its first subkey's or the next key's.
+
+    gpg writes other records between the two: a key that names a designated revoker has an `rvk:`
+    line for each. The fingerprint was taken only from the line straight after `pub:`, so such a key
+    was in no list: its signature's key "couldn't be found" at Add trust, and as an Authority's it
+    took in no published copy, a revocation neither (#839's review, B3-2). This is the only place
+    one of gpg's listings is read; a signature's signer comes from git's own fields."""
+    mains, of_main = [], False
+    for line in listing.decode("utf-8", "replace").splitlines():
+        record = line.split(":")
+        if record[0] in ("pub", "sub", "sec", "ssb"):
+            of_main = record[0] == "pub"
+        elif record[0] == "fpr" and of_main and len(record) > 9:
+            mains.append(record[9].upper())
+            of_main = False
+    return mains
 
 
 def _one_key(gpg: str, want: str, copy: str, packets: bytes = b"") -> str:

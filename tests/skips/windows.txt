@@ -179,6 +179,8 @@ tests/test_trust.py::test_a_key_file_is_read_whatever_characters_its_name_holds[
 tests/test_trust.py::test_a_key_file_is_read_whatever_characters_its_name_holds[a line break]  # gpg not installed
 tests/test_trust.py::test_a_key_file_is_read_whatever_characters_its_name_holds[spaces]  # gpg not installed
 tests/test_trust.py::test_a_key_file_is_read_whatever_characters_its_name_holds[another script, the folder too]  # gpg not installed
+tests/test_trust.py::test_a_trust_signed_by_a_key_with_a_designated_revoker_is_added_and_followed  # gpg not installed
+tests/test_trust.py::test_an_imported_authority_whose_key_has_a_designated_revoker_takes_in_its_published_revocation  # gpg not installed
 tests/test_trust.py::test_a_trusts_file_is_found_in_a_folder_whatever_characters_its_name_holds[a quote]  # Windows has no file names with a quote
 tests/test_trust.py::test_a_commit_whose_key_is_found_nowhere_offers_nobody_as_a_signer_and_is_looked_for_again  # gpg not installed
 tests/test_trust.py::test_an_authoritys_key_found_for_a_commit_is_stored_and_the_change_applied  # gpg not installed
