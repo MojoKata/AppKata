@@ -2472,6 +2472,15 @@ def test_an_authoritys_last_signed_is_its_last_commit_that_was_applied(env, firs
     assert "its **Last signed**: the last commit it signed that was applied (R10.8), never one that verified and was not applied" in r
 
 
+def test_a_walks_result_is_made_with_its_fields_in_the_places_they_had():
+    # `applied` went in as the third field, before `stopped`: a result made by place, as a test in test_forges.py
+    # makes one, then had its stopped check as `applied` and its problem, a text, as `stopped`, and the sync
+    # failed on it (CI on #881's round 2). No caller in src names them by place; the order is held all the same.
+    stopped = gitsig.Check("b" * 40, "nokey", gitsig.Signer("gpg", "C" * 40))
+    adv = gitsig.Advance("a" * 40, [stopped], stopped, "unknown-signer", "why")
+    assert (adv.verified, adv.checks, adv.stopped, adv.problem, adv.detail, adv.applied) == ("a" * 40, [stopped], stopped, "unknown-signer", "why", [])
+
+
 def test_a_commit_kept_from_an_earlier_walk_of_the_sync_is_not_applied_by_a_walk_that_verifies_less(tmp_path, monkeypatch):
     # Two changes of Jo's, A1 and A2, on two branches beside R, where another Authority publishes a copy of Jo's key
     # that neither verifies with. The first walk accepts all three, refuses A1 and A2 and verifies R. The key server's

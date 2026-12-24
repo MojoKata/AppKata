@@ -1003,10 +1003,12 @@ class Advance:
     """The result of checking new commits (R10.8)."""
     verified: str                     # the last verified commit to apply
     checks: list[Check] = field(default_factory=list)
-    applied: list[Check] = field(default_factory=list)    # of `checks`, those of the commits at or under `verified`
     stopped: Check | None = None      # first commit that couldn't be accepted
     problem: str = ""                 # "" | "unsigned" | "unknown-signer" | "no-key" | "disabled" | "bad" | "keys" | "rewritten"
     detail: str = ""                  # for "keys": the limit the stopped commit's keys folder is over
+    # of `checks`, those of the commits at or under `verified`. The last field: one put between two others moves
+    # every one after it for whoever names them by their place (#881's round 2: it was third, before `stopped`)
+    applied: list[Check] = field(default_factory=list)
 
 
 def advance(repo: str, tip: str, path: str, since: str, authorities: list[Authority], took=None,
