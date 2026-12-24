@@ -4068,6 +4068,31 @@ def test_an_address_git_would_read_as_something_else_is_refused(url, tmp_path):
     assert str(e.value) == gitsig.NOT_AN_ADDRESS
 
 
+# The short form with a host that is an IPv6 address, in brackets as git wants it (#881's review, C3-1): R7.6.1 takes
+# the short form with its user, and this one was refused with "add the user". What git makes of each is below.
+IPV6_SHORT = {"git@[::1]:jo/reviews.git": ("git@::1", "jo/reviews.git"), "jo@[2001:db8::1]:reviews": ("jo@2001:db8::1", "reviews"),
+              "git@[::ffff:192.0.2.1]:r.git": ("git@::ffff:192.0.2.1", "r.git"), "git@[::1]:/srv/git/reviews.git": ("git@::1", "/srv/git/reviews.git"),
+              "git@[2001:DB8:0:0:0:0:0:1]:~/reviews": ("git@2001:DB8:0:0:0:0:0:1", "~/reviews")}
+
+
+@pytest.mark.parametrize("url", list(IPV6_SHORT) + ["git@example.org:jo/reviews.git", "git@c:jo/reviews.git"])
+def test_git_reads_the_short_form_with_a_user_as_an_ssh_address(url, tmp_path):
+    # What `locate` takes is what git is given, so git's own reading is asked: with a stand-in for ssh that writes down
+    # what it was started with and connects to nothing, `git ls-remote` starts it for that user and host (the brackets
+    # off) and asks for that path. git reads the text itself, before anything of the platform's is asked.
+    import sys
+    seen = tmp_path / "seen.json"
+    stand_in = tmp_path / "ssh.py"
+    stand_in.write_text(f"import json, sys\nopen({str(seen)!r}, 'w').write(json.dumps(sys.argv[1:]))\nsys.exit(1)\n")
+    command = f'"{sys.executable}" "{stand_in}"'.replace("\\", "/")
+    env = {**os.environ, "GIT_SSH_COMMAND": command, "GIT_SSH_VARIANT": "ssh", "GIT_TERMINAL_PROMPT": "0"}
+    assert gitsig.locate(url).clone_url == url
+    subprocess.run(["git", "ls-remote", "--", gitsig.locate(url).clone_url], env=env, capture_output=True, timeout=60)
+    args = json.loads(seen.read_text())
+    user_host, path = IPV6_SHORT.get(url) or url.split(":", 1)
+    assert args[-2:] == [user_host, f"git-upload-pack '{path}'"] and "-p" not in args, args
+
+
 def test_the_addresses_a_trust_may_have():
     # R7.6.1: an https or an ssh URL, or the short SSH form with its user (any user, and then any host: one
     # character too, which no git reads as a drive after "user@"), and a forge's web address of a file
@@ -4075,7 +4100,7 @@ def test_the_addresses_a_trust_may_have():
     for url in ("https://example.org/jo/reviews", "HTTPS://example.org/jo/reviews.git", "https://127.0.0.1:8443/jo/reviews",
                 "ssh://git@example.org/jo/reviews.git", "SSH://git@example.org:2222/jo/reviews", "git@example.org:jo/reviews.git",
                 "jo.b-c@example.org:jo/reviews.git", "deploy@reviews:jo/reviews.git", "git@c:jo/reviews.git", "git@1:reviews",
-                "git@_:reviews"):
+                "git@_:reviews", *IPV6_SHORT):
         assert gitsig.locate(url) == loc(url, "") == gitsig.locate(f"  {url}\n"), url
     assert gitsig.locate("https://github.com/jo/reviews/blob/main/docs/AppKata.md") == loc("https://github.com/jo/reviews.git", "docs/AppKata.md", "main")
 
@@ -4101,6 +4126,13 @@ def refused(repo):
         "a digit and a colon": "1:reviews", "an underscore and a colon": "_:reviews", "a letter outside ASCII and a colon": "\u00e9:reviews",
         "a letter and a colon": "C:x", "the short form with an empty user": "@example.org:jo/reviews.git",
         "a user and no host": "git@:jo/reviews.git", "a user that starts as an option": "-oProxyCommand=x@example.org:jo/reviews.git",
+        # brackets are for an IPv6 address after a user (#881's review, C3-1): git takes any text in them, a port too
+        "brackets with no user": "[::1]:jo/reviews.git", "the user in the brackets": "[git@::1]:jo/reviews.git",
+        "a bracket that isn't closed": "git@[::1:jo/reviews.git", "a name in brackets": "git@[example.org]:jo/reviews.git",
+        "a name and a port in brackets": "git@[example.org:2222]:jo/reviews.git", "a number and a port in brackets": "git@[1:22]:reviews",
+        "an IPv4 address in brackets": "git@[192.0.2.1]:reviews", "an option in brackets": "git@[-oProxyCommand=x]:reviews",
+        "an IPv6 address with a zone": "git@[fe80::1%eth0]:reviews", "empty brackets": "git@[]:reviews",
+        "text after the bracket": "git@[::1]x:reviews", "no path after the brackets": "git@[::1]:", "a URL after the brackets": "git@[::1]://reviews",
         "a share": r"\\host\share\reviews", "a share, with slashes": "//host/share/reviews", "a share, mixed": r"\/host\share",
         "a share as file://": r"file://\\host\share\reviews", "a share as file:////": "file:////host/share/reviews",
         "a WebDAV share": r"\\host@SSL\share\reviews", "a share by its long name": r"\\?\UNC\host\share\reviews",
@@ -4147,7 +4179,7 @@ def test_an_address_that_is_not_https_or_ssh_is_refused_before_anything_looks_at
     assert not [path for path in seen if "share" in path or "reviews" in path or path in (str(repo), "/" + repo)], seen
     r = " ".join(reqdocs.item("R7.6.1").split())
     assert ("The URL is an `https` or `ssh` URL, or the short SSH form with its user (`user@host:path`, as in `git@host:path`; "
-            "any user), and nothing else") in r
+            "any user, and a host that is an IPv6 address in brackets, `git@[::1]:path`), and nothing else") in r
     assert ("The short form without a user (`host:path`) is refused too, since what stands before its colon may be a host, an "
             "alias of the user's SSH configuration or, on Windows, a drive: the message says to add the user or to write an "
             "`ssh://` URL.") in r

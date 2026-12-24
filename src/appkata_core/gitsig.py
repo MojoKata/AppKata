@@ -5,6 +5,7 @@ pure Python (sshsig), OpenPGP ones with gpg in a keyring that holds only the Tru
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import os
 import re
 import shutil
@@ -98,9 +99,29 @@ _URL = re.compile(rf"^(?:https|ssh)://(?![/-]){_TEXT}+$", re.I)
 # outside ASCII before the colon was not, and nothing said which of them Git for Windows reads as a drive
 # (#839's review, P5-3). With a user before it (`git@c:path`, `git@1:path`) it is a host to every git.
 _SCP = re.compile(rf"^[\w.][\w.-]*@\w[\w.-]*:(?!//|:){_TEXT}+$")
+# A host that is an IPv6 address is written in brackets there (`git@[::1]:path`), and git reads that as SSH on every
+# platform: its first colon has no slash before it, and what starts it is no drive (connect.c's
+# `url_is_local_not_ssh`), and git takes the brackets off for ssh. `_SCP` has no bracket, so it was refused, with
+# the message below telling its writer to add the user it had (#881's review, C3-1). What stands in the brackets
+# is an IPv6 address and nothing else (`_short_form`): git also takes `[host:port]` there, and any text at all.
+_SCP6 = re.compile(rf"^[\w.][\w.-]*@\[([0-9A-Fa-f:.]+)\]:(?!//|:){_TEXT}+$")
 NOT_AN_ADDRESS = ("that isn't an address a Trust can have: it is an https or ssh URL of a git repository, "
                   "or the short SSH form with its user (git@host:path); for a short form without one (host:path), "
                   "add the user or write an ssh:// URL")
+
+
+def _short_form(u: str) -> bool:
+    """Whether `u` is the short SSH form with its user, its host a name or an IPv6 address in brackets."""
+    if _SCP.match(u):
+        return True
+    m = _SCP6.match(u)
+    if not m:
+        return False
+    try:
+        ipaddress.IPv6Address(m.group(1))
+    except ValueError:
+        return False
+    return True
 
 
 def locate(url: str) -> Location:
@@ -116,10 +137,11 @@ def locate(url: str) -> Location:
       on Windows, looking whether `\\\\host\\share` exists signs the user in to that host, so an imported file's
       writer got the user's name and a response to their password (#839's review, P1-4). No path is looked
       at any more, the user's own neither (the owner's decision 5 on #839);
-    - the short SSH form without a user (`host:path`) is a host, an alias or a drive, as git reads it (above);
+    - the short SSH form without a user (`host:path`) is a host, an alias or a drive, as git reads it (above),
+      and so is one with its host in brackets (`[::1]:path`);
     - `nostr://` waits for its own signature check (R10.7)."""
     u = url.strip() if isinstance(url, str) else ""
-    if not (_URL.match(u) or _SCP.match(u)):
+    if not (_URL.match(u) or _short_form(u)):
         raise GitError(NOT_AN_ADDRESS)
     m = re.match(r"^(https://[^/]+/.+?)/(?:-/)?(?:blob|raw|src/branch)/([^/]+)/(.+\.md)$", u, re.I)
     if m:
