@@ -5032,12 +5032,21 @@ def test_appkatas_own_setup_is_held_from_its_check_until_it_has_ended(env, serve
     assert did == [("held", file)] and held[1].closed           # read as held, and nothing asked of Windows about another file
 
     def refused(file):
-        raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+        e = PermissionError(13, "The process cannot access the file because it is being used by another process")
+        e.winerror = refused.code                               # as Python has Windows' error there
+        raise e
     monkeypatch.setattr(w, "open_held", refused)
     # ...which says nothing of the file: not run, and no SetupChanged, whose end is the file deleted (#845's review, U01-4)
-    with pytest.raises(install.SetupUnchecked, match="another program has the file open. Restart AppKata to try again"):
-        install.start_own_setup(rec, "/VERYSILENT")
+    for refused.code in (32, 33):
+        with pytest.raises(install.SetupUnchecked, match="another program has the file open. Restart AppKata to try again"):
+            install.start_own_setup(rec, "/VERYSILENT")
     assert not issubclass(install.SetupUnchecked, install.SetupChanged) and os.path.isfile(file)
+    # ...and only Windows' word for "open elsewhere" is that: an open refused for good is no setup to keep (#845's review, N5)
+    for refused.code in (5, 225, 2, None):
+        with pytest.raises(install.SetupChanged, match="can't be opened .*; update again") as e:
+            install.start_own_setup(rec, "/VERYSILENT")
+        assert "another program" not in str(e.value)
+    assert install._OPEN_ELSEWHERE == (32, 33)
 
     def gone(file):
         raise FileNotFoundError(2, "The system cannot find the file specified")

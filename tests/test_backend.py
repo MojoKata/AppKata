@@ -2128,12 +2128,19 @@ def test_restart_appkata_runs_no_setup_that_isnt_the_one_verified_and_says_why(b
     assert not own["restartNeeded"]
 
 
+def _windows_error(code, text):
+    """What Windows' CreateFile raises for `code`, as Python has it there (off Windows an OSError keeps no winerror)."""
+    e = PermissionError(13, text)
+    e.winerror = code
+    return e
+
+
 def _in_use(did, monkeypatch):
     from appkata_core import windows
 
     def refused(file):
         if did.signature == "in use":
-            raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+            raise _windows_error(32, "The process cannot access the file because it is being used by another process")
         return held(file)
     held, did.signature = windows.open_held, "in use"
     monkeypatch.setattr(windows, "open_held", refused)
@@ -2164,13 +2171,52 @@ def test_restart_appkata_keeps_a_setup_it_couldnt_check_and_runs_it_once_it_can(
     assert [s["bytes"] for s in did.started] == [SETUP_BYTES] and did.quits == []
 
 
+# #845's review, N5. How it slipped past: the test above holds a refusal that clears. One that doesn't was asked
+# nowhere, and the fix it tests took every error of the open for the one it was written for. Each of Windows'
+# errors for an open is asked here for what becomes of the setup: kept only for the two that pass.
+@pytest.mark.parametrize("code, text, kept", [
+    (32, "The process cannot access the file because it is being used by another process", True),
+    (33, "The process cannot access the file because another process has locked a portion of the file", True),
+    (5, "Access is denied", False),
+    (225, "Operation did not complete successfully because the file contains a virus or potentially unwanted software", False),
+    (None, "Permission denied", False),
+])
+def test_a_setup_that_can_never_be_opened_is_forgotten_and_offered_again_and_only_one_open_elsewhere_is_kept(be, pending, code, text, kept,
+                                                                                                             monkeypatch):
+    from appkata_core import __version__, windows
+
+    def refused(file):
+        raise _windows_error(code, text) if code else PermissionError(13, text)
+    did = pending("everyone")
+    monkeypatch.setattr(windows, "open_held", refused)
+    for _ in range(2):                                          # the second Restart AppKata, where there is one, says the same
+        be.restartSelf()
+        assert wait(lambda: len(did.toasts) >= 2 and not be._closing)
+        assert did.started == [] and did.quits == []
+        version, rec = own_install(be)
+        own = next(a for a in be._apps if a.get("self"))
+        if kept:
+            assert did.toasts[-1] == ("error", "Couldn't check the downloaded AppKata setup: another program has the file open. "
+                                               "Restart AppKata to try again.")
+            assert version == "9.9.9" and rec["pendingSetup"] == did.file and os.path.isfile(did.file) and own["restartNeeded"]
+            del did.toasts[:]
+        else:
+            # said with Windows' own words for it and no cause that wasn't established, and "update again" can be done
+            assert did.toasts[-1] == ("error", f"The downloaded AppKata setup can't be opened ({text}), so it wasn't run; update again.")
+            assert version == __version__ and "pendingSetup" not in rec and not os.path.isfile(did.file) and not own["restartNeeded"]
+            break
+
+
 def test_the_requirement_says_what_becomes_of_a_setup_that_couldnt_be_checked():
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
         req = f.read()
-    assert ("A setup AppKata couldn't check just then (another program has the file open, or Windows' signature check gave no answer "
-            "for a setup that was signed) is not run either, and is kept: AppKata stays open and says so, and the setup waits for the "
-            "next restart.") in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+    said = " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+    assert ("A setup AppKata couldn't check just then (another program has the file open, which is Windows' sharing or lock violation "
+            "and no other error, or Windows' signature check gave no answer for a setup that was signed) is not run either, and is "
+            "kept: AppKata stays open and says so, and the setup waits for the next restart.") in said
+    assert ("A setup that is gone, can't be opened, or is no longer the file that was verified, is not run: AppKata stays open and "
+            "says so, forgets that download, and offers the update again.") in said
 
 
 @pytest.mark.parametrize("error", [OSError(5, "Access is denied"), RuntimeError("something else")], ids=["Windows' error", "any other"])

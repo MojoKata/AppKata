@@ -1596,6 +1596,11 @@ class SetupUnchecked(InstallError):
     says it is another file, so it isn't run and it is kept."""
 
 
+# Windows' errors for a file another program has open in a way that keeps this one out: a sharing
+# violation, and a lock on part of it. They pass when that program is done.
+_OPEN_ELSEWHERE = (32, 33)
+
+
 def start_own_setup(rec: dict, args: str) -> int:
     """Start AppKata's own downloaded setup (R2.11.5), `rec` being AppKata's install record, and
     wait for it to end; only while it is still the file that was verified when it was downloaded. That was once, and the
@@ -1629,7 +1634,13 @@ def start_own_setup(rec: dict, args: str) -> int:
     (PowerShell failed or ran out of time) where the record has the setup as signed. Neither says
     anything about the file, whose SHA-256, where it was read, is the one verified: both ended as
     a setup that had changed, which is deleted and downloaded again (#845's review, U01-4). It
-    isn't run, since no check passed, and it waits for the next restart."""
+    isn't run, since no check passed, and it waits for the next restart.
+
+    Of the errors opening the file, only Windows' own word for "open elsewhere" is that
+    (_OPEN_ELSEWHERE), since it passes. Every other one was taken for it too: a file Windows denies
+    access to, or one a virus scanner blocks, lasts, so the setup was kept and refused at every
+    Restart AppKata, each time naming a cause that wasn't established, with no "update again" to end
+    it (#845's review, N5). Those are a setup that can't be run: a SetupChanged, as before."""
     from . import windows
     setup, want = rec.get("pendingSetup") or "", rec.get("pendingSha256") or ""
     if not os.path.isfile(setup):
@@ -1642,8 +1653,11 @@ def start_own_setup(rec: dict, args: str) -> int:
         raise SetupChanged("The downloaded AppKata setup is gone; update again.") from None
     except OSError as e:
         log.warning("couldn't hold %s: %s", setup, e)
-        raise SetupUnchecked("Couldn't check the downloaded AppKata setup: another program has the file open. "
-                             "Restart AppKata to try again.") from None
+        if getattr(e, "winerror", None) in _OPEN_ELSEWHERE:
+            raise SetupUnchecked("Couldn't check the downloaded AppKata setup: another program has the file open. "
+                                 "Restart AppKata to try again.") from None
+        raise SetupChanged(f"The downloaded AppKata setup can't be opened ({e.strerror or e}), "
+                           "so it wasn't run; update again.") from None
     with held as f:
         if windows.checked_length(f, want) is None:
             raise SetupChanged("The downloaded AppKata setup changed after AppKata checked it, so it wasn't run; update again.")
