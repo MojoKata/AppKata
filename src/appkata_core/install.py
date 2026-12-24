@@ -185,8 +185,25 @@ def _opener() -> urllib.request.OpenerDirector:
 # one of http.client's own, which are no OSErrors. An answer sent in chunks has no length to fall
 # short of, so its break is only ever an `IncompleteRead`, and one caught nowhere: no retry, no
 # resume, and "IncompleteRead(65536 bytes read)" shown as a crash (CR1.3-16). One of them is no
-# break: `InvalidURL`, of an address http.client won't send at all, which download() says as that.
+# break: `InvalidURL`, of an address http.client won't send at all, which download() says as that
+# (_UNSENDABLE).
 _BROKEN = (OSError, http.client.HTTPException)
+
+# What an address that can't be sent at all raises, with no connection made for it: http.client's
+# `InvalidURL` (a space or a control character in it, a port that is no number), and a
+# `UnicodeError` of a host name that can't be encoded, which is a ValueError and none of _BROKEN.
+# The name is encoded twice on its way, as a Host header (Latin-1) and for its lookup (IDNA, which
+# takes no empty label and none over 63 characters), so `https://a..b/x` and a name in another
+# script each came out of download(), head_bytes() and expected_sha256() as Python's own
+# UnicodeEncodeError, caught by nothing on the way up (CR1.3-57). So did a path with a character
+# that isn't ASCII and isn't written as percents: the request's first line is encoded too.
+_UNSENDABLE = (http.client.InvalidURL, UnicodeError)
+
+
+def _why_unsendable(e: BaseException) -> str:
+    if isinstance(e, UnicodeEncodeError) and isinstance(e.object, str):
+        return f"{one_line(e.object)[:200]!r} can't be encoded: {one_line(e.reason)[:200]}"
+    return one_line(str(e))[:200]
 
 
 def _how_it_broke(e: BaseException) -> str:
@@ -273,9 +290,9 @@ def download(url: str, dest: str, progress=None, cancel=None, timeout: float = 6
                 if attempt <= retries:
                     continue
             raise InstallError(f"download failed: HTTP {e.code}") from None
-        except http.client.InvalidURL as e:     # no connection that broke: trying again asks nothing new, and nothing came to resume
-            # whose address it is, http.client alone says: the file's own, one it was sent on to, or a proxy's from the user's settings
-            raise InstallError(f"download failed: an address on the way to this file isn't a valid one ({one_line(str(e))[:200]}); "
+        except _UNSENDABLE as e:                # no connection that broke: trying again asks nothing new, and nothing came to resume
+            # whose address it is, the error alone says: the file's own, one it was sent on to, or a proxy's from the user's settings
+            raise InstallError(f"download failed: an address on the way to this file isn't a valid one ({_why_unsendable(e)}); "
                                f"the file's own address is {one_line(url)[:200]}") from None
         except _BROKEN as e:
             attempt += 1
@@ -319,7 +336,7 @@ def head_bytes(url: str, n: int = 1 << 20, timeout: float = 30) -> bytes:
     try:
         with _opener().open(_request(url, {"Range": f"bytes=0-{n - 1}"}), timeout=timeout) as r:
             return r.read(n)
-    except (*_BROKEN, NotFetched):
+    except (*_BROKEN, *_UNSENDABLE, NotFetched):
         return b""
 
 
@@ -352,7 +369,7 @@ def expected_sha256(asset: Asset, assets: list[Asset]) -> tuple[str, str, str]:
         except urllib.error.HTTPError as e:
             why.append(f"couldn't read {name} (HTTP {e.code})")
             continue
-        except _BROKEN:
+        except (*_BROKEN, *_UNSENDABLE):
             why.append(f"couldn't read {name}")
             continue
         cut = len(data) > _SUMS_MAX

@@ -894,6 +894,8 @@ def no_network(monkeypatch):
         return real_connect(sock, address)
 
     def lookup(host, *a, **k):
+        if isinstance(host, str):
+            host.encode("idna")                 # as the real one does first: a name that can't be encoded is looked up nowhere
         if host not in ("127.0.0.1", "::1", "localhost"):
             reached.append(host)
             raise OSError("the test reaches no network")
@@ -1043,6 +1045,78 @@ def test_an_https_address_and_a_redirect_from_it_to_another_are_downloaded_from(
     a = Asset("App.AppImage", "https://example.org/x.AppImage")
     assert install.expected_sha256(a, [a, Asset("SHA256SUMS", "https://example.org/SHA256SUMS")]) == (_SHA, "SHA256SUMS", "")
     assert no_network == []
+
+
+# ---------------------------------------------------------------- a host name that can't be encoded (R4.4, R4.8.2; CR1.3-57)
+# How it slipped past: the addresses that can't be asked for, above, are the ones http.client
+# refuses by its own InvalidURL (a space, a control character, a port that is no number). A host
+# name is encoded after that, twice: as the Host header (Latin-1) and for its lookup (IDNA), and
+# what either raises is a UnicodeError, a ValueError that nothing between the socket and the
+# install's thread caught. `no_network`'s lookup refused every name before the real one would have
+# encoded it, so no test's address could raise it either: it encodes first now, as the real one does.
+_NO_SUCH_NAME = {
+    "an-empty-label": "https://a..b/x.AppImage", "a-dot-first": "https://.example.org/x.AppImage",
+    "a-label-of-64-characters": "https://" + "a" * 64 + ".example.org/x.AppImage",
+    "another-script": "https://exa\u2603mple.org/x.AppImage", "another-script-as-percents": "https://%E2%98%83.example.org/x.AppImage",
+    "half-a-character": "https://\udcff.example.org/x.AppImage", "another-scripts-dot-alone": "https://\u3002/x.AppImage",
+    "with-a-port": "https://a..b:8443/x.AppImage", "with-a-user": "https://user@a..b/x.AppImage",
+}
+
+
+@pytest.mark.parametrize("address", list(_NO_SUCH_NAME.values()), ids=list(_NO_SUCH_NAME))
+def test_an_address_whose_host_name_cant_be_encoded_fails_as_an_address_that_isnt_valid(tmp_path, no_network, monkeypatch, address):
+    waits, dl = [], tmp_path / "dl"
+    dl.mkdir()
+    monkeypatch.setattr(install.time, "sleep", waits.append)
+    with pytest.raises(install.InstallError) as e:
+        install.download(address, str(dl / "file.bin"))
+    said = re.fullmatch(r"download failed: an address on the way to this file isn't a valid one \('(.+)' can't be encoded: (.+)\); "
+                        r"the file's own address is (.+)", str(e.value))
+    assert said and said.group(3) == install.one_line(address), str(e.value)
+    assert said.group(1).encode("ascii", "backslashreplace").decode() in address.encode("ascii", "backslashreplace").decode().replace("%E2%98%83", "\\u2603")
+    assert waits == [] and os.listdir(dl) == []         # not tried again, and nothing kept to resume
+    assert install.head_bytes(address) == b""
+    a = Asset("App.AppImage", "https://example.org/App.AppImage")
+    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", address)]) == ("", "", "couldn't read SHA256SUMS")
+    assert no_network == []
+
+
+def test_a_redirect_to_a_host_name_that_cant_be_encoded_fails_the_same_way(tmp_path, no_network, sends_on, monkeypatch):
+    """The name can be any address's on the way, as an InvalidURL's can: here the one the server sends the request on to."""
+    waits = []
+    monkeypatch.setattr(install.time, "sleep", waits.append)
+    _SendsOn.to = "https://a..b/x.AppImage"
+    with pytest.raises(install.InstallError) as e:
+        install.download(sends_on + "/go", str(tmp_path / "x.AppImage"))
+    assert str(e.value) == ("download failed: an address on the way to this file isn't a valid one ('a..b' can't be encoded: label empty); "
+                            f"the file's own address is {sends_on}/go")
+    assert waits == [] and os.listdir(tmp_path) == [] and install.head_bytes(sends_on + "/go") == b""
+    a = Asset("App.AppImage", sends_on + "/file")
+    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", sends_on + "/go")]) == ("", "", "couldn't read SHA256SUMS")
+    assert no_network == []
+
+
+# The class: whatever a release gives as an address, the three requests end as they say they do
+# (an install error, no bytes, a checksum file that couldn't be read), never as an exception of
+# Python's own from under them. Each of these is refused, can't be sent or reaches no one.
+_ODD_ADDRESSES = [
+    *_NO_SUCH_NAME.values(), "https://exa mple.org/x", "https://example.org:abc/x", "https://example.org:99999999/x", "https://[::1/x",
+    "https://[zz]/x", "https://user@/x", "https://:443/x", "https://a\u00ad.b/x", "https://xn--a.example.org/x", "https://xn--.example.org/x",
+    "https://example.org\\@b/x", "https://example.org/\udcff", "https://example.org/\u2603?\u2603#\u2603", "https://-/x", "https://a_b/x",
+    "https://" + "a." * 130 + "org/x", "https://\x00/x", "https://exa\nmple.org/x", "https://%00/x", "https://./x", "https://../x", "https://*/x",
+    "https://\u212a.example.org/x", "https://example.org:-1/x", "https://example.org:\u0661/x", "https://[fe80::1%25eth0]/x",
+]
+
+
+@pytest.mark.parametrize("address", _ODD_ADDRESSES, ids=[repr(a)[:50] for a in _ODD_ADDRESSES])
+def test_no_address_brings_anything_but_an_install_error_out_of_a_request(tmp_path, no_network, address):
+    with pytest.raises(install.InstallError):
+        install.download(address, str(tmp_path / "x.AppImage"), timeout=5)
+    assert install.head_bytes(address, timeout=5) == b""
+    a = Asset("App.AppImage", "https://example.org/App.AppImage")
+    hex_, source, why = install.expected_sha256(a, [a, Asset("SHA256SUMS", address)])
+    assert (hex_, source) == ("", "") and why.startswith("couldn't read SHA256SUMS")
+    assert not [r for r in no_network if isinstance(r, tuple)]         # a name may be looked up; no one is connected to
 
 
 def test_every_request_install_makes_is_made_by_the_one_function_that_checks_its_address():
