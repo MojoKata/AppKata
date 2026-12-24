@@ -1604,11 +1604,22 @@ def _remove_path(path: str) -> None:
 
 
 def _remove_tree(path: str) -> None:
-    """Remove a folder AppKata made, with whatever is in it (a deep archive's paths too, R15.16)."""
+    """Remove a folder AppKata made, with whatever is in it (a deep archive's paths too, R15.16).
+
+    An app's folder is the app's to write when it runs unsandboxed, and an archive's folders come
+    with the modes the archive gave them, so it can hold folders their owner may not open or
+    change: `mkdir -p a/b; chmod 000 a` is one line. Such a tree stayed, whole or in part: the
+    uninstall named it as not removed, and an update or Remove left a version no record names
+    any more without a word (CR1.3-61). As for the private home (CR1.5-20), its folders are made
+    the owner's again, never through a link, and the removal is tried once more. Linux only: on
+    Windows a folder's own mode keeps nothing in it."""
     if OS == "windows":
         from .windows import long_path
         path = long_path(path)
     shutil.rmtree(path, ignore_errors=True)
+    if OS == "linux" and os.path.lexists(path):
+        sandbox._give_folders_back(path)
+        shutil.rmtree(path, ignore_errors=True)
 
 
 def _check_before_placing(prev: dict, app: dict, portable: "Portable", app_id: str, target: str, kind: str = "") -> None:
@@ -2516,7 +2527,7 @@ def uninstall(db: DB, url: str, confirmed: bool = False, progress=None, cancel=N
     root = os.path.realpath(rec.get("root") or apps_dir())
     for f in rec.get("files", []):
         if os.path.isdir(f) and os.path.realpath(f).startswith(root + os.sep):
-            shutil.rmtree(f, ignore_errors=True)
+            _remove_tree(f)
         elif os.path.isfile(f) and (os.path.basename(f).startswith("appkata-") or _is_menu_file(f)):
             os.remove(f)
     left = [p for p in dict.fromkeys(rec.get("files", []) + rec.get("links", [])) if os.path.lexists(p)]

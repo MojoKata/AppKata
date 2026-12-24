@@ -3156,6 +3156,72 @@ def test_uninstalling_says_what_it_did_not_remove(env, server, tmp_path, monkeyp
     assert Backend._left_note(["/a", "/b"]) == " Not removed: /a, /b."
 
 
+# ---------------------------------------------------------------- a folder its app made hard to remove (R4.7; CR1.3-61)
+# How it slipped past: as for the private home (CR1.5-20), every test's app folder was one a file
+# manager could delete. An app that runs unsandboxed writes its own folder, and an archive's folders
+# come with the archive's modes, so a version's folder can hold folders their owner may not open
+# or change. The class is every removal of a folder AppKata made for an app, so the tests are of the
+# three that remove a version: the uninstall, the update that keeps no more of them, and Remove.
+def _made_hard_to_remove(folder, outside):
+    """A version's `folder` as its app can leave it: a folder no one may open with more inside, two
+    nested read-only folders, and links to a file and to a read-only folder of the user's in
+    `outside`. Returns what puts the modes back, for pytest's own cleanup whatever was left."""
+    (outside / "kept").mkdir(parents=True, exist_ok=True)
+    (outside / "kept" / "notes.txt").write_text("NOTES")
+    (outside / "file.txt").write_text("FILE")
+    for d in ("a/b", "locked/inner"):
+        (folder / d).mkdir(parents=True)
+    for f in ("a/b/f", "locked/inner/f"):
+        (folder / f).write_text("x")
+        (folder / f).chmod(0o444)
+    (folder / "to-folder").symlink_to(outside / "kept")
+    (folder / "locked" / "inner" / "to-file").symlink_to(outside / "file.txt")
+    (folder / "a" / "b" / "to-folder").symlink_to(outside / "kept")
+    (outside / "kept").chmod(0o500)
+    (outside / "file.txt").chmod(0o400)
+    for d in ("locked/inner", "locked"):
+        (folder / d).chmod(0o500)
+    (folder / "a").chmod(0o000)
+
+    def put_back():
+        for d in (outside / "kept", folder / "a", folder / "locked", folder / "locked" / "inner"):
+            if d.is_dir() and not d.is_symlink():
+                d.chmod(0o700)
+    return put_back
+
+
+def _the_users_own_is_as_it_was(outside):
+    return (os.stat(outside / "kept").st_mode & 0o777 == 0o500 and os.stat(outside / "file.txt").st_mode & 0o777 == 0o400
+            and os.listdir(outside / "kept") == ["notes.txt"] and (outside / "file.txt").read_text() == "FILE")
+
+
+@linux_only
+@pytest.mark.parametrize("removed_by", ["the uninstall", "an update that keeps no more versions", "Remove, of a kept version"])
+def test_a_version_whose_folders_no_one_may_open_or_change_is_removed_whole_and_nothing_outside_it(env, server, tmp_path, removed_by):
+    p = install.Portable(folder=str(tmp_path / "apps"), keep=1 if removed_by.startswith("Remove") else 0)
+    a = _tarball(server, "tool-1.0.tar.gz", {"tool-1.0/tool": 0o755})
+    rec = install.install(env, {**APP, "installVersion": "1.0"}, a, "tarball", [a], portable=p)
+    home, first, outside = tmp_path / "apps" / "demo-tool", type(tmp_path)(rec["current"]["path"]), tmp_path / "users"
+    assert first.is_dir() and home in first.parents
+    put_back = _made_hard_to_remove(first, outside)
+    try:
+        if removed_by == "the uninstall":
+            assert install.uninstall(env, APP["url"]) == []                 # nothing to name as not removed (R4.7)
+            assert not os.path.lexists(home) and env.one("SELECT * FROM installs") is None
+        else:
+            b = _tarball(server, "tool-2.0.tar.gz", {"tool-2.0/tool": 0o755})
+            rec = install.install(env, {**APP, "installVersion": "2.0"}, b, "tarball", [b], portable=p)
+            if removed_by.startswith("Remove"):
+                assert [k["path"] for k in rec["kept"]] == [str(first)] and first.is_dir()
+                install.remove_version(env, APP["url"], "1.0")
+                rec = json.loads(env.one("SELECT record FROM installs")["record"])
+            assert rec["kept"] == [] and not os.path.lexists(first) and os.path.isdir(rec["current"]["path"])
+            assert install.uninstall(env, APP["url"]) == [] and not os.path.lexists(home)
+        assert _the_users_own_is_as_it_was(outside)         # a link in it was removed as a link: what it led to is as it was
+    finally:
+        put_back()
+
+
 # ---------------------------------------------------------------- the installed version, until the new one is in (CR1.3-13)
 
 # a release's file name for every version, and the versions: what each is kept as
