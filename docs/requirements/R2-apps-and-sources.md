@@ -279,7 +279,8 @@ with the setup's exit code, and the setup waits for the next restart. The setup 
 account (R15.4.4), whose AppKata it can't close: it asks before it replaces or deletes a file, ends
 with the installed version as it was, and tells the AppKata that waits for it why (it starts `appkata.exe
 --setup-stopped=other-account` as the user who pressed the button, which hands the reason over), where it says "AppKata is open
-in another account" and the setup waits for the next restart. Run by hand, the setup says the same
+in another account" and the setup waits for the next restart. AppKata gives that reason half a minute to
+arrive after the setup has ended, and says the setup's exit code only when none came. Run by hand, the setup says the same
 and installs nothing. Nor does it delete or replace a file under an AppKata that is still open in
 any session once Restart Manager has had its turn (one that couldn't be closed, or that the setup
 was told to leave open): `appkata.exe` is the first file it replaces, which Windows refuses while

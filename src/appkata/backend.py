@@ -156,6 +156,7 @@ class Backend(QObject):
         # AppKata's own setup is running, started by Restart AppKata, and closes this AppKata when it
         # installs (_restart_self); and whether it has said why it didn't (setupStopped)
         self._setup_runs = self._setup_said = False
+        self._setup_reason = threading.Event()      # the setup has said why it installed nothing (setupStopped)
         # what is at work that is no install and can't be stopped either (_start_held): (what it is, as a
         # sentence names it; how "Quit while installing?" lists it)
         self._work: list[tuple[str, str]] = []
@@ -504,7 +505,14 @@ class Backend(QObject):
 
     # How long a setup that has ended is given to say why it installed nothing (seconds): it says so
     # through an AppKata it starts just before it ends (--setup-stopped), which takes a moment to get here.
+    # A setup that refused before it changed anything (exit code 7, appkata.iss's PrepareToInstall) is the
+    # one that has a reason to say, and the AppKata that brings it is a whole start of appkata.exe: on a
+    # slow disk, or with the new process being scanned, that is more than the 3 seconds all of them got,
+    # and the exit code's line, wrong for it, was said first and the reason after it (#845's review,
+    # U01-5). The wait ends when the reason is here, so the longer one costs only a setup that never says.
     SETUP_REASON_WAIT = 3.0
+    SETUP_REFUSAL_WAIT = 30.0
+    SETUP_REFUSED = 7
 
     def _restart_self(self) -> bool:
         """True when this AppKata is closing: it quits, or (Windows) its setup is running and closes it."""
@@ -521,6 +529,7 @@ class Backend(QObject):
             if self._setup_runs:
                 return True
             self._setup_runs, self._setup_said = True, False
+            self._setup_reason.clear()
             self.busyChanged.emit()         # Quit asks from here on (quitAsks), and lists the setup
             scope = "/ALLUSERS" if rec.get("scope") == "everyone" else "/CURRENTUSER"
 
@@ -531,7 +540,7 @@ class Backend(QObject):
                     # runs as the user (CR1, #593)
                     end = install.start_own_setup(rec, f"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART {scope} /RELAUNCH=1")
                     if end != 1223:
-                        time.sleep(self.SETUP_REASON_WAIT)
+                        self._setup_reason.wait(self.SETUP_REFUSAL_WAIT if end == self.SETUP_REFUSED else self.SETUP_REASON_WAIT)
                 except Exception as e:      # noqa: BLE001  (whatever kept it from starting is said, and AppKata is open again)
                     end = e
                 self._setupEnded.emit(end)
@@ -594,6 +603,7 @@ class Backend(QObject):
         app.py), which reaches this AppKata, still open: the user who pressed Restart AppKata is told.
         The setup still waits, so the button is there to press again (R2.11.5; CR1, #671)."""
         self._setup_said = True
+        self._setup_reason.set()
         log.warning("AppKata's setup installed nothing: %s", why)
         self.toast.emit("error", install.SETUP_STOPPED.get(why) or "The AppKata setup didn't install the update. "
                                                                     "Restart AppKata to try again.")

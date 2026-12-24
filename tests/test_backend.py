@@ -2264,7 +2264,7 @@ def test_restart_appkata_stays_open_for_its_setup_to_close_it_and_starts_nothing
 @pytest.mark.parametrize("scope", ["me", "everyone"])
 def test_a_quit_while_appkatas_setup_runs_asks_first_and_keeps_the_setup_held_until_it_has_ended(be, slow, pending, scope, monkeypatch):
     from PySide6.QtWidgets import QApplication
-    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05)
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 0.05)
     did = pending(scope)
     monkeypatch.setattr(QApplication, "quit", staticmethod(lambda: did.quits.append(list(did.open))))
     asks = []
@@ -2314,7 +2314,7 @@ def test_a_quit_that_waited_for_appkatas_setup_leaves_what_the_setup_was_stopped
 
 
 def test_install_appkata_while_appkatas_setup_runs_asks_and_waits_as_quit_does(be, slow, pending, monkeypatch):
-    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05)
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 0.05)
     did = pending("me")
     ran = []
     monkeypatch.setattr(be, "_install_self", lambda delete: ran.append(delete) or True)
@@ -2346,7 +2346,7 @@ def test_the_requirements_say_what_a_quit_does_while_appkatas_setup_runs():
 @pytest.mark.parametrize("scope, why", [("me", ""), ("everyone", ": Windows' prompt for it was declined, or the setup failed")])
 @pytest.mark.parametrize("code", [1, 2, 5, 7])
 def test_a_setup_that_ends_with_appkata_still_open_installed_nothing_and_appkata_says_so(be, slow, pending, scope, why, code, monkeypatch):
-    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05)
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 0.05)
     did = pending(scope)
     did.answer = code                                           # as a setup whose UAC prompt was declined: it ends, having closed nothing
     be.restartSelf()
@@ -2366,7 +2366,7 @@ def test_a_setup_that_ends_with_appkata_still_open_installed_nothing_and_appkata
 
 
 def test_a_setup_that_installed_and_left_appkata_open_is_said_as_installed(be, pending, monkeypatch):
-    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05)
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 0.05)
     did = pending("me")
     did.answer = 0
     be.restartSelf()
@@ -2379,7 +2379,7 @@ def test_a_setup_that_installed_and_left_appkata_open_is_said_as_installed(be, p
 @pytest.mark.parametrize("why", sorted(__import__("appkata_core.install", fromlist=["x"]).SETUP_STOPPED))
 def test_a_setup_that_says_why_it_stopped_is_said_once_in_its_own_words(be, pending, first, why, monkeypatch):
     from appkata_core import install
-    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.4 if first == "the setup's end" else 0.05)
+    monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 0.4 if first == "the setup's end" else 0.05)
     did = pending("everyone")
     if first == "the reason":
         be.restartSelf()
@@ -2394,6 +2394,39 @@ def test_a_setup_that_says_why_it_stopped_is_said_once_in_its_own_words(be, pend
     assert wait(lambda: not be._closing)
     assert did.toasts[1:] == [("error", install.SETUP_STOPPED[why])] and did.quits == []
     assert own_install(be)[1]["pendingSetup"] == did.file and os.path.isfile(did.file)
+
+
+# #845's review, U01-5. How it slipped past: the test above hands the reason over inside the wait it sets, and
+# the wait was one number for every exit code. A reason that takes longer than the others' wait was asked nowhere.
+def test_a_setup_that_refused_is_given_the_time_its_reason_takes_to_arrive_and_only_the_reason_is_said(be, pending, monkeypatch):
+    from appkata.backend import Backend
+    from appkata_core import install
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20, raising=False)
+    did = pending("everyone")
+    did.answer = 7                                              # Setup's refusal before it changes anything (PrepareToInstall)
+    be.restartSelf()
+    assert wait(lambda: did.started)
+    assert not wait(lambda: len(did.toasts) > 1, 0.6)           # past every other code's wait: nothing wrong is said meanwhile
+    began = time.monotonic()
+    be.setupStopped("other-account")                            # the AppKata the setup started gets here at last
+    assert wait(lambda: not be._closing) and time.monotonic() - began < 5      # ...and the wait is over with it
+    assert did.toasts[1:] == [("error", install.SETUP_STOPPED["other-account"])] and did.quits == []
+    did.answer = 5                                              # any other code has no reason coming: said after the short wait
+    be.restartSelf()
+    assert wait(lambda: len(did.toasts) == 4 and not be._closing, 3)
+    assert "(exit code 5)" in did.toasts[3][1]
+    did.answer = 7                                              # a refusal whose reason never comes is said by its code, in the end
+    monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 0.3)
+    be.restartSelf()
+    assert wait(lambda: len(did.toasts) == 6 and not be._closing, 3) and "(exit code 7)" in did.toasts[5][1]
+    assert (Backend.SETUP_REFUSED, Backend.SETUP_REASON_WAIT) == (7, 3.0) and Backend.SETUP_REFUSAL_WAIT >= 30
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("AppKata gives that reason half a minute to arrive after the setup has ended, and says the setup's exit code only when "
+            "none came.") in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+    with open(os.path.join(here, "packaging", "windows", "appkata.iss"), encoding="utf-8") as f:
+        assert "A message here ends a silent Setup with exit code 7" in f.read()
 
 
 # ---------------------------------------------------------------- ...and AppKata open in another account (R15.4.4; CR1, #671)
@@ -2692,17 +2725,18 @@ def test_a_package_install_taken_out_of_the_queue_isnt_run_when_its_turn_comes(b
 # is going: each way the user has of reaching it (the tray, a second start, a link) is asked here.
 
 @pytest.mark.parametrize("waits_for", ["an install", "AppKata's own setup"])
-def test_while_a_quit_waits_a_second_start_is_shown_that_appkata_is_quitting_and_nothing_is_taken_on(be, slow, pending, waits_for):
+def test_while_a_quit_waits_a_second_start_is_shown_that_appkata_is_quitting_and_nothing_is_taken_on(be, slow, pending, waits_for, monkeypatch):
     from appkata import app
     shown, links = [], []
     again = lambda msg: app.from_other(msg, be, lambda view="": shown.append(view), links.append)       # noqa: E731
+    did = pending("everyone")
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05)
     if waits_for == "an install":
         be._install(URL, "")
         slow.let(URL, "downloaded")
         assert wait(lambda: slow.at(URL) == "installing")
         what = "the install that is running"
     else:
-        did = pending("everyone")
         be.restartSelf()
         assert wait(did.runs.is_set)
         what = "AppKata's update"
@@ -2714,6 +2748,9 @@ def test_while_a_quit_waits_a_second_start_is_shown_that_appkata_is_quitting_and
     again({"link": "", "tray": False}), again({"link": "appkata://add/y"})
     said = ("info", f"AppKata is quitting: it closes as soon as {what} has finished. Open it again after that.")
     assert shown == ["", ""] and links == [] and slow.toasts == [said, said]
+    # what it waited for ends, and AppKata goes: here, where the quit is this test's own to see, and not in the next one
+    slow.let(URL, "placed"), did.over.set()
+    assert wait(lambda: did.quits == [1])
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "src", "appkata", "app.py"), encoding="utf-8") as f:
         source = f.read()
