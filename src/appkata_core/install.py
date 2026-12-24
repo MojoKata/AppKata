@@ -1677,6 +1677,13 @@ class SetupUnchecked(InstallError):
 _OPEN_ELSEWHERE = (32, 33)
 
 
+def _read_refused(e: OSError) -> bool:
+    """Whether an error reading a file that is open is another program's hold on it: a
+    PermissionError (errno 13, EACCES; Windows' lock violation reaches Python as one, with or
+    without Windows' own code), or Windows' sharing or lock violation by its code."""
+    return isinstance(e, PermissionError) or getattr(e, "winerror", None) in _OPEN_ELSEWHERE
+
+
 def start_own_setup(rec: dict, args: str) -> int:
     """Start AppKata's own downloaded setup (R2.11.5), `rec` being AppKata's install record, and
     wait for it to end; only while it is still the file that was verified when it was downloaded. That was once, and the
@@ -1716,7 +1723,16 @@ def start_own_setup(rec: dict, args: str) -> int:
     (_OPEN_ELSEWHERE), since it passes. Every other one was taken for it too: a file Windows denies
     access to, or one a virus scanner blocks, lasts, so the setup was kept and refused at every
     Restart AppKata, each time naming a cause that wasn't established, with no "update again" to end
-    it (#845's review, N5). Those are a setup that can't be run: a SetupChanged, as before."""
+    it (#845's review, N5). Those are a setup that can't be run: a SetupChanged, as before.
+
+    Of the errors reading the file once it is open, a refusal is "open elsewhere" too
+    (_read_refused): a PermissionError, whatever Windows' code, or its sharing or lock violation.
+    A program that holds a lock on a part of the file doesn't fail the open: the read is where
+    Windows refuses, and Python has it as errno 13 with no Windows code at all (seen on the VM, a
+    byte-range lock on a read handle). The read was outside the open's `try`, so that came out as
+    Windows failing to start the setup: kept, as it should be, and said as "Couldn't start the
+    AppKata setup: [Errno 13] Permission denied" (CR1, #890). The open passed, so the file is this
+    user's to read, and a refusal after that is another program's hold, which passes."""
     from . import windows
     setup, want = rec.get("pendingSetup") or "", rec.get("pendingSha256") or ""
     if not os.path.isfile(setup):
@@ -1735,7 +1751,15 @@ def start_own_setup(rec: dict, args: str) -> int:
         raise SetupChanged(f"The downloaded AppKata setup can't be opened ({e.strerror or e}), "
                            "so it wasn't run; update again.") from None
     with held as f:
-        if windows.checked_length(f, want) is None:
+        try:
+            length = windows.checked_length(f, want)
+        except OSError as e:
+            if not _read_refused(e):
+                raise
+            log.warning("couldn't read %s, which is open: %s", setup, e)
+            raise SetupUnchecked("Couldn't check the downloaded AppKata setup: another program has the file open. "
+                                 "Restart AppKata to try again.") from None
+        if length is None:
             raise SetupChanged("The downloaded AppKata setup changed after AppKata checked it, so it wasn't run; update again.")
         status, _ = windows.authenticode(setup)
         # Its bytes are the ones downloaded (the SHA-256 just read), so the signature is asked one thing: has

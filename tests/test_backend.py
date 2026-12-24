@@ -2229,13 +2229,56 @@ def test_a_setup_that_can_never_be_opened_is_forgotten_and_offered_again_and_onl
             break
 
 
+# CR1, #890 (seen on the Windows VM). How it slipped past: the test above stands in the open, and every refusal it
+# knows is the open's. A lock on a part of the file passes the open and refuses the read, which no test made fail, and
+# the stand-in for "a lock violation" (33 at the open) is a case Windows doesn't produce. The class is a refusal at a
+# step after the one that was tested, so the read itself fails here, with each error the VM and Windows' table give it.
+def _vm_saw():
+    return PermissionError(13, "Permission denied")             # a byte-range lock: errno 13, and no Windows code
+
+
+@pytest.mark.parametrize("error, kept, says", [
+    (_vm_saw, True, ""),
+    (lambda: _windows_error(33, "The process cannot access the file because another process has locked a portion of the file"), True, ""),
+    (lambda: _windows_error(32, "The process cannot access the file because it is being used by another process"), True, ""),
+    (lambda: _windows_error(5, "Access is denied"), True, ""),
+    (lambda: OSError(5, "Input/output error"), True, "Couldn't start the AppKata setup: [Errno 5] Input/output error"),
+], ids=["errno 13 and no Windows code, as the VM saw", "a lock violation", "a sharing violation", "access denied on a read", "another error of the read"])
+def test_a_read_of_the_held_setup_that_windows_refuses_is_a_file_open_in_another_program_and_the_setup_is_kept(be, pending, error, kept, says,
+                                                                                                                monkeypatch, caplog):
+    from appkata_core import windows
+    refuse, read = [True], windows.checked_length
+
+    def checked_length(f, sha256):
+        if refuse[0]:
+            f.read(1)                                           # the open passed, and the read is where it stops
+            raise error()
+        return read(f, sha256)
+    did = pending("everyone")
+    monkeypatch.setattr(windows, "checked_length", checked_length)
+    be.restartSelf()
+    assert wait(lambda: len(did.toasts) >= 2 and not be._closing)
+    assert did.started == [] and did.quits == [] and did.open == []          # nothing run, and the file let go
+    assert did.toasts[-1] == ("error", says or "Couldn't check the downloaded AppKata setup: another program has the file open. "
+                                               "Restart AppKata to try again.")
+    version, rec = own_install(be)                              # kept either way: nothing says it is another file
+    assert version == "9.9.9" and rec["pendingSetup"] == did.file and os.path.isfile(did.file)
+    assert next(a for a in be._apps if a.get("self"))["restartNeeded"]
+    if not says:
+        assert [r.levelname for r in caplog.records if "couldn't be checked and wasn't run" in r.getMessage()] == ["WARNING"]
+    refuse[0] = False                                           # the other program is done: the next Restart AppKata runs it
+    be.restartSelf()
+    assert wait(did.runs.is_set) and [s["bytes"] for s in did.started] == [SETUP_BYTES]
+
+
 def test_the_requirement_says_what_becomes_of_a_setup_that_couldnt_be_checked():
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
         req = f.read()
     said = " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
     assert ("A setup AppKata couldn't check just then (another program has the file open, which is Windows' sharing or lock violation "
-            "and no other error, or Windows' signature check gave no answer for a setup that was signed) is not run either, and is "
+            "when the file is opened and no other error then, or Windows' refusal of a read once it is open, as for a lock on a part "
+            "of it; or Windows' signature check gave no answer for a setup that was signed) is not run either, and is "
             "kept: AppKata stays open and says so, and the setup waits for the next restart.") in said
     assert ("A setup that is gone, can't be opened, or is no longer the file that was verified, is not run: AppKata stays open and "
             "says so, forgets that download, and offers the update again.") in said

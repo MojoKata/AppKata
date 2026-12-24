@@ -280,7 +280,8 @@ AppKata keeps what it would have said in its record, beside the setup, and says 
 window next opens after a start; then it is dropped. A setup that is gone, can't be opened, or is no
 longer the file that was verified, is not run: AppKata stays open and says so, forgets that
 download, and offers the update again. A setup AppKata couldn't check just then (another program
-has the file open, which is Windows' sharing or lock violation and no other error, or Windows' signature check gave no answer for a setup that was signed) is not
+has the file open, which is Windows' sharing or lock violation when the file is opened and no other
+error then, or Windows' refusal of a read once it is open, as for a lock on a part of it; or Windows' signature check gave no answer for a setup that was signed) is not
 run either, and is kept: AppKata stays open and says so, and the setup waits for the next restart. A setup that wasn't
 signed at the download, or whose signature Windows couldn't check then, was verified by its SHA-256
 alone: a signature that checks at the restart changes nothing, and it is run. When Windows asks about the setup before starting it and
