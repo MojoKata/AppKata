@@ -1675,6 +1675,48 @@ def test_a_clone_takes_its_repository_as_a_repository_whatever_it_starts_with(tm
     assert not marker.exists() and not dest.exists()
 
 
+CONTROLS = ["https://example.invalid/\x00x", "ssh://host/a\x00b", "host:rep\x00o", "https://example.org/jo/reviews\x7f",
+            "git@example.org:jo/\x1breviews.git", "https://exam\x01ple.org/jo/reviews", "\x00"]
+
+
+@pytest.mark.parametrize("url", CONTROLS)
+def test_an_address_with_a_control_character_is_refused_where_it_is_typed_and_in_an_import(url, env, monkeypatch):
+    # #839's review, B1-2: `\S` took a NUL for part of an address, and starting git with one raises a ValueError,
+    # which is no GitError: Add trust's worker ended without an answer, and an import stopped part-way
+    from appkata_core import transfer
+    repo, db, root = env
+    started = []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, *args, **kw: started.append(cmd))
+    with pytest.raises(gitsig.GitError) as e:
+        gitsig.locate(url)
+    assert str(e.value) == gitsig.NOT_AN_ADDRESS
+    assert sync.preview_trust(Http(), url).error == gitsig.NOT_AN_ADDRESS[:1].upper() + gitsig.NOT_AN_ADDRESS[1:] + "."
+    data = {"sources": [], "trusts": [{"url": url, "name": "Reviews", "authorities": [{"kind": "ssh", "fingerprint": "SHA256:x"}]},
+                                      {"url": "ftp://example.org/next", "name": "Next", "authorities": []}]}
+    out = transfer.apply(db, Http(), data, root)
+    assert out["problems"] == ["Reviews: " + gitsig.NOT_AN_ADDRESS, "Next: " + gitsig.NOT_AN_ADDRESS]        # and it went on to the next
+    assert started == []
+
+
+@pytest.mark.parametrize("error", [RuntimeError("something nobody\nexpected"), ValueError("embedded null byte"), OSError(28, "No space left"),
+                                   KeyError()], ids=lambda e: type(e).__name__)
+def test_a_preview_that_fails_unexpectedly_answers_with_its_error(env, monkeypatch, error):
+    # the thread behind Add trust has nobody to pass an error to: one that left preview_trust left the dialog waiting
+    repo = env[0]
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", ssh_seed=A)
+
+    def fetch(*args, **kw):
+        raise error
+    monkeypatch.setattr(gitsig, "fetch", fetch)
+    p = sync.preview_trust(Http(), repo)
+    said = {"RuntimeError": "something nobody expected", "ValueError": "embedded null byte", "OSError": "[Errno 28] No space left",
+            "KeyError": "KeyError"}[type(error).__name__]
+    assert p.error == f"This Trust couldn't be read: {said}." and not p.signers and not p.repo_dir
+    monkeypatch.setattr(tempfile, "mkdtemp", fetch)               # before the clone's folder is made, too
+    assert sync.preview_trust(Http(), repo).error == f"This Trust couldn't be read: {said}."
+
+
 @pytest.fixture
 def no_clone(monkeypatch):
     """git as it is, with what it was asked kept: a refused address never gets as far as a clone."""

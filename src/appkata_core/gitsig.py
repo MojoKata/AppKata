@@ -71,9 +71,12 @@ class Location:
 
 # What a Trust's address may be when it isn't a path on this computer: a URL of a transport AppKata
 # uses, or the scp form ([user@]host:path). Nothing that starts with "-", which git would read as an
-# option, and no "<helper>::<address>", which runs the program git-remote-<helper>.
-_URL = re.compile(r"^(?:https?|ssh|git)://[^\s/-]\S*$", re.I)
-_SCP = re.compile(r"^(?:[\w.][\w.-]*@)?\w[\w.-]*:(?!//|:)\S+$")
+# option, and no "<helper>::<address>", which runs the program git-remote-<helper>. No white space and
+# no control character anywhere in it: `\S` took a NUL, and a program can't be started with one in an
+# argument, which Python says with a ValueError that nothing here expected (#839's review, B1-2).
+_TEXT = r"[^\s\x00-\x1f\x7f]"
+_URL = re.compile(rf"^(?:https?|ssh|git)://[^\s/-]{_TEXT}*$", re.I)
+_SCP = re.compile(rf"^(?:[\w.][\w.-]*@)?\w[\w.-]*:(?!//|:){_TEXT}+$")
 NOT_AN_ADDRESS = ("that isn't a repository's address: a Trust is a folder or a file on this computer, "
                   "or an https, http, ssh or git URL")
 NETWORK_PATH = "that is a network path or a device's, which an imported file's Trust can't be"

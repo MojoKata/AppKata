@@ -260,6 +260,18 @@ def _take_key(db: DB, tid: int, a: gitsig.Authority, copies: list[str]) -> bool:
 
 
 def preview_trust(http: Http, url: str, root: str | None = None) -> Preview:
+    """What adding the Trust at `url` would accept, or why it can't be added (`error`). Whatever goes
+    wrong is the preview's error: the thread behind Add trust has nobody to pass one on to, and an
+    error that wasn't git's (a program that couldn't be started, a folder that couldn't be made) left
+    the dialog without an answer (#839's review, B1-2), as one Trust's ended a whole Sync (CR1 #229)."""
+    try:
+        return _preview_trust(http, url)
+    except Exception as e:       # noqa: BLE001 — see above; Cancelled is no Exception
+        log.exception("trust %s: its preview couldn't be finished", url)
+        return Preview(url, "", "", "", "", error=f"This Trust couldn't be read: {one_line(str(e)) or type(e).__name__}.")
+
+
+def _preview_trust(http: Http, url: str) -> Preview:
     try:
         loc = gitsig.locate(url, by_user=True)
     except gitsig.GitError as e:         # no address git may be given (CR1 #228)
