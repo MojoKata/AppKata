@@ -310,6 +310,10 @@ R10.7.1. When a Trust is added (R7.6.2), the commit that last changed `AppKata.m
 signed. Its signing keys become the first Authorities, trusted on first use after the user
 confirms them.
 
+An OpenPGP Authority is a main key, known by that key's fingerprint. A commit signed with one of
+the key's signing subkeys is signed by that Authority, and it is the main key's fingerprint and
+user ID that are shown, when a Trust is added and for a new signer (R10.8).
+
 R10.7.2. **Rewritten history.** If the last verified commit is no longer an ancestor of the
 branch, for example after a force-push, the change is treated as unsigned.
 

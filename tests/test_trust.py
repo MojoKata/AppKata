@@ -979,6 +979,73 @@ def test_one_key_is_taken_out_of_its_copies_with_all_they_say_of_it_and_nothing_
     assert os.listdir(tempfile.tempdir) == []
 
 
+# ---------------------------------------------------------------- a signer who signs with a subkey (CR1 #242)
+# A signature names the key that made it, a signing subkey for many people, and the key was looked for
+# under that fingerprint among main keys. How it slipped past: every test's key signed with its main key.
+# The class is "the key a signature names isn't the key a signer is known by", so the tests below walk
+# each way a key is found, for a Trust being added and for a new signer of one.
+def key_with_subkey(home, uid):
+    """(the main key's fingerprint, its signing subkey's, the armored key)."""
+    fpr, _ = devtools.gpg_keygen(home, uid)
+    gpg(home, "--passphrase", "", "--quick-add-key", fpr, "ed25519", "sign", "never")
+    main, sub = [line.split(":")[9] for line in gpg(home, "--with-colons", "--list-keys", fpr).splitlines() if line.startswith("fpr:")]
+    assert main == fpr
+    return fpr, sub, gpg(home, "--armor", "--export", fpr)
+
+
+@needs_gpg
+@pytest.mark.parametrize("published", ["in the repository", "on the key server", "nowhere"])
+def test_a_trust_whose_commit_a_subkey_signed_is_added_under_the_main_key(env, gnupg, published):
+    repo, db, root = env
+    fpr, sub, pub = key_with_subkey(gnupg, "Mara Lindqvist <mara@lindqvist.se>")
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, GpgKeys(gnupg).key(1), ".appkata/keys/a-nadia.asc")          # another key, in a file read before Mara's
+    if published == "in the repository":
+        write(repo, pub, ".appkata/keys/mara.asc")
+    first = devtools.commit(repo, "first", author="M", email="m@example.org", gpg_key=sub + "!", gnupghome=gnupg)
+    assert gitsig.check_commit(repo, first).signer.fingerprint == sub         # all that the signature itself says
+    http = KeyServer({sub: pub} if published == "on the key server" else {})
+    p = sync.preview_trust(http, repo)
+    assert http.asked == ([] if published == "in the repository" else [KEY_SERVER + sub])
+    if published == "nowhere":
+        assert p.signers == [] and p.error == (f"The OpenPGP key {sub[-16:]} that signed {first[:7]} couldn't be found "
+                                               "(looked in .appkata/keys/ and keys.openpgp.org).")
+        return
+    assert not p.error, p.error
+    (s,) = p.signers
+    assert (s["kind"], s["fingerprint"], s["name"], s["email"]) == ("gpg", fpr, "Mara Lindqvist", "mara@lindqvist.se")
+    assert set(key_states(gnupg, s["key"])) >= {fpr}
+    tid = sync.add_trust(db, p, root)
+    write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "second", gpg_key=sub + "!", gnupghome=gnupg)
+    assert after_sync(env, tid, KeyServer()) == ("", "", 4)
+
+
+@needs_gpg
+@pytest.mark.parametrize("published", ["in the repository", "on the key server"])
+def test_a_new_signer_who_signs_with_a_subkey_is_pending_under_the_main_key_and_trusted_by_it(env, gnupg, published):
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    keys.commit(repo, "first")
+    p = sync.preview_trust(KeyServer(), repo)
+    tid = sync.add_trust(db, p, root)
+    fpr, sub, pub = key_with_subkey(gnupg, "Mara Lindqvist <mara@lindqvist.se>")
+    write(repo, TABLE + row("Xz", 4))
+    if published == "in the repository":
+        write(repo, pub, ".appkata/keys/mara.asc")
+    devtools.commit(repo, "by mara", author="M", email="m@example.org", gpg_key=sub + "!", gnupghome=gnupg)
+    http = KeyServer({sub: pub} if published == "on the key server" else {})
+    assert after_sync(env, tid, http)[::2] == ("unknown-signer", 5)
+    (pend,) = db.all("SELECT * FROM authorities WHERE trust_id=? AND pending=1", (tid,))
+    assert (pend["kind"], pend["fingerprint"], pend["name"], pend["email"]) == ("gpg", fpr, "Mara Lindqvist", "mara@lindqvist.se")
+    assert set(key_states(gnupg, pend["key"])) >= {fpr}
+    sync.trust_signer(db, tid, pend["fingerprint"])
+    http = KeyServer()
+    assert after_sync(env, tid, http) == ("", "", 4) and http.asked == []
+
+
 # ---------------------------------------------------------------- a Trust's address (CR1 #228)
 OPTIONS = ["--upload-pack=touch {marker};:", "-c", "-ucore.sshCommand=touch {marker}", " --template={marker}",
            "ext::sh -c 'touch {marker}'", "ext::touch%20{marker}", "fd::3", "ssh://-oProxyCommand=touch%20{marker}/x",

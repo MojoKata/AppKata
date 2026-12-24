@@ -215,11 +215,25 @@ def _key_server(http: Http, fpr: str) -> str:
         return ""
 
 
-def _lookup_gpg_key(http: Http, repo: str, commit: str, fpr: str) -> str:
-    for k in gitsig.repo_gpg_keys(repo, commit):
-        if any(i["fingerprint"].upper() == fpr.upper() for i in gitsig.gpg_key_info(k)):
-            return k
-    return _key_server(http, fpr)
+def _find_signer(http: Http, repo: str, chk: gitsig.Check) -> gitsig.Check:
+    """Look for the key of an OpenPGP signature that named one AppKata doesn't have (a "nokey" check),
+    and check the commit again with it: first among the keys the Trust publishes at that commit,
+    then at keys.openpgp.org. The check made with the key, which is then its signer's `key`; `chk`
+    itself when the key is found nowhere.
+
+    A signature names the key that made it, and that is a signing subkey for anyone who signs with
+    one, while a signer is known by the main key (R10.7.1). So no published key is picked by the
+    fingerprint the signature names: each file is tried, gpg says whether it holds the key, and the
+    check it then makes names the main key. Picking by fingerprint found no key for a subkey's
+    signature, though the key was there (CR1 #242). A file is tried by itself, so what one file
+    holds can't get in the way of another's key."""
+    for copies in (lambda: gitsig.repo_gpg_keys(repo, chk.commit), lambda: [_key_server(http, chk.signer.fingerprint)]):
+        for key in copies():
+            got = gitsig.check_commit(repo, chk.commit, [key]) if key else chk
+            if got.status != "nokey" and got.signer:
+                got.signer.key = key
+                return got
+    return chk
 
 
 def _take_key(db: DB, tid: int, a: gitsig.Authority, copies: list[str]) -> bool:
@@ -257,14 +271,11 @@ def preview_trust(http: Http, url: str, root: str | None = None) -> Preview:
             p.error = f"The commit that last changed {path} ({commit[:7]}) isn't signed. A Trust needs signed changes."
             return p
         if chk.status == "nokey" and chk.signer:
-            key = _lookup_gpg_key(http, repo, commit, chk.signer.fingerprint)
-            if key:
-                chk = gitsig.check_commit(repo, commit, [key])
-                if chk.signer:
-                    chk.signer.key = key
-                    info = gitsig.gpg_key_info(key)
-                    if info:
-                        chk.signer.name, chk.signer.email = info[0]["name"] or chk.signer.name, info[0]["email"] or chk.signer.email
+            chk = _find_signer(http, repo, chk)
+            if chk.signer.key:
+                info = gitsig.gpg_key_info(chk.signer.key)
+                if info:
+                    chk.signer.name, chk.signer.email = info[0]["name"] or chk.signer.name, info[0]["email"] or chk.signer.email
         if chk.status != "good" or not chk.signer:
             p.error = (f"The signature on {commit[:7]} couldn't be verified: {chk.reason or chk.status}." if chk.status != "nokey"
                        else f"The OpenPGP key {gitsig_short(chk.signer.fingerprint if chk.signer else '')} that signed {commit[:7]} "
@@ -357,12 +368,7 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None) -> None:
                 adv = gitsig.advance(dest, tip, t["path"], t["verified_commit"] or "", auths)
         # an OpenPGP signer we don't have the key for yet: look it up once, then re-check
         if adv.stopped and adv.stopped.status == "nokey" and adv.stopped.signer:
-            key = _lookup_gpg_key(http, dest, adv.stopped.commit, adv.stopped.signer.fingerprint)
-            if key:
-                chk = gitsig.check_commit(dest, adv.stopped.commit, [key])
-                if chk.signer:
-                    chk.signer.key = key
-                adv.stopped = chk
+            adv.stopped = _find_signer(http, dest, adv.stopped)
         problem, detail = adv.problem, ""
         pending = 0
         if adv.stopped:
