@@ -1,7 +1,0 @@
-# Batch 5 of the relay for CR1's unit U12: what batch 4 found in U12's own files
-# One line an item, in the order to take them: its issue, what it is. Each record: gh issue view <n> -R MojoKata/AppKata --json title,body,comments
-
-#862  |  Low: nothing refuses a second uninstall of an app while its first runs, or an install meanwhile
-#860  |  Low: a download's file steps outside its retry still fail as a raw OSError (#856's sibling)
-#859  |  Low: a lone surrogate in a release's text breaks the install's error, toast and log line
-#861  |  Low: on Windows a read-only file stops an uninstall's removal of its folder (#761's sibling; its Windows proof is listed for the coordinator's VM run)
