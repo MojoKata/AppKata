@@ -17,6 +17,7 @@ batch. You push nothing and write nothing on GitHub.
 | 2 | #671 (decided), #486 (decided), #658, #846 | Windows Setup with AppKata open in another account, quitting mid-install, Setup on arm64 |
 | 3 | #749, #750, #753, #766 | a release's checksum files and the download's path |
 | 4 | #751, #752, #761, #848, #856 | download addresses, and an install folder an app makes unremovable |
+| 5 | #862, #860, #859, #861 | what batch 4 found in U12's own files |
 
 `docs/relay/` and every `docs/relay-*/` folder but `docs/relay-u12/` belong to others: never read or change them.
 
