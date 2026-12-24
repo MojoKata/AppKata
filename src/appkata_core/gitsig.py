@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
@@ -218,15 +219,20 @@ def check_commit(repo: str, commit: str, gpg_keys: list[str] | None = None) -> C
     if not sig:
         return Check(status="unsigned", **base)
     if sshsig.ARMOR_BEGIN in sig:
+        # A signature that can't be read is a bad one like any that doesn't match (R10.8). sshsig says
+        # so with an SshSigError; any other error of the kinds parsing raises is taken the same way,
+        # since the bytes are their writer's choice and an error passed on from here ended the Sync
+        # of every Trust and app (CR1 #229).
         try:
             blob = sshsig.verify(sig, payload, "git")
-        except sshsig.SshSigError as e:
+        except (ValueError, struct.error) as e:
             try:
                 blob = sshsig.signer_blob(sig)
                 signer = Signer("ssh", sshsig.fingerprint(blob), sshsig.key_line(blob))
-            except sshsig.SshSigError:
+            except (ValueError, struct.error):
                 signer = None
-            return Check(status="bad", signer=signer, reason=str(e), **base)
+            reason = str(e) if isinstance(e, sshsig.SshSigError) else sshsig.UNREADABLE
+            return Check(status="bad", signer=signer, reason=reason, **base)
         return Check(status="good", signer=Signer("ssh", sshsig.fingerprint(blob), sshsig.key_line(blob),
                                                    meta[0], base["author_email"]), **base)
     if "BEGIN PGP SIGNATURE" in sig:

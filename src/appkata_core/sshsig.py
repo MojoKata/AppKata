@@ -17,7 +17,12 @@ MAGIC = b"SSHSIG"
 
 
 class SshSigError(ValueError):
-    pass
+    """Why a signature isn't accepted. Every way a signature can fail to be read ends in one: its
+    bytes are whatever the commit's writer chose, and an error of another kind was caught by nobody
+    and ended the whole Sync (CR1 #229)."""
+
+
+UNREADABLE = "the signature can't be read"
 
 
 # ---------------------------------------------------------------- wire format
@@ -45,13 +50,20 @@ class _Reader:
     def mpint(self) -> int:
         return int.from_bytes(self.string(), "big", signed=False)
 
+    def text(self) -> str:
+        """A string that is a name: a key type, a namespace, a hash."""
+        try:
+            return self.string().decode()
+        except UnicodeDecodeError:
+            raise SshSigError(UNREADABLE) from None
+
 
 def fingerprint(pubkey_blob: bytes) -> str:
     return "SHA256:" + base64.b64encode(hashlib.sha256(pubkey_blob).digest()).decode().rstrip("=")
 
 
 def key_line(pubkey_blob: bytes) -> str:
-    kind = _Reader(pubkey_blob).string().decode()
+    kind = _Reader(pubkey_blob).text()
     return f"{kind} {base64.b64encode(pubkey_blob).decode()}"
 
 
@@ -228,7 +240,10 @@ def parse_armor(armored: str) -> bytes:
     if ARMOR_BEGIN not in body or ARMOR_END not in body:
         raise SshSigError("not an SSH signature")
     inner = body.split(ARMOR_BEGIN, 1)[1].split(ARMOR_END, 1)[0]
-    return base64.b64decode("".join(inner.split()))
+    try:
+        return base64.b64decode("".join(inner.split()), validate=True)
+    except ValueError:             # binascii.Error: a length base64 can't have, a character it doesn't use
+        raise SshSigError(UNREADABLE) from None
 
 
 def signer_blob(armored: str) -> bytes:
@@ -245,9 +260,9 @@ def verify(armored: str, message: bytes, namespace: str = "git") -> bytes:
     if r.take(6) != MAGIC or r.u32() != 1:
         raise SshSigError("unsupported SSH signature version")
     pub = r.string()
-    ns = r.string().decode()
+    ns = r.text()
     reserved = r.string()
-    halg = r.string().decode()
+    halg = r.text()
     sigwrap = _Reader(r.string())
     if ns != namespace:
         raise SshSigError(f"signature namespace is {ns!r}, expected {namespace!r}")
@@ -255,10 +270,10 @@ def verify(armored: str, message: bytes, namespace: str = "git") -> bytes:
         raise SshSigError(f"unsupported hash {halg}")
     signed = MAGIC + _string(ns.encode()) + _string(reserved) + _string(halg.encode()) + \
         _string(hashlib.new(halg, message).digest())
-    sig_alg = sigwrap.string().decode()
+    sig_alg = sigwrap.text()
     sig = sigwrap.string()
     k = _Reader(pub)
-    key_alg = k.string().decode()
+    key_alg = k.text()
     ok = False
     if key_alg == "ssh-ed25519" and sig_alg == "ssh-ed25519":
         ok = ed25519_verify(k.string(), signed, sig)

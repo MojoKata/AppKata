@@ -378,6 +378,12 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None) -> None:
     except gitsig.GitError as e:
         log.warning("trust %s: %s", t["name"], e)
         db.x("UPDATE trusts SET synced_at=?, problem='unreachable', problem_detail=? WHERE id=?", (now(), str(e), tid))
+    except Exception as e:       # noqa: BLE001 — anything else is this Trust's problem too, shown on its row: what
+        # it had applied is kept, and whoever asked (a Sync with Trusts and apps still to do, the
+        # thread behind Trust signer) goes on. One Trust's error ended the whole Sync (CR1 #229).
+        log.exception("trust %s: its sync couldn't be finished", t["name"])
+        db.x("UPDATE trusts SET synced_at=?, problem='unreachable', problem_detail=? WHERE id=?",
+             (now(), f"This Trust couldn't be synced: {one_line(str(e)) or type(e).__name__}", tid))
 
 
 def authorities_for(db: DB, tid: int) -> list[gitsig.Authority]:
@@ -454,6 +460,9 @@ def sync_all(db: DB, http: Http, progress: Progress | None = None, root: str | N
                 sync_trust(db, http, tid, root)
         except Cancelled:
             return
+        except Exception:        # noqa: BLE001 — sync_trust puts a Trust's error on its row; this is what it
+            # couldn't (a database that can't be written). The Trusts after it and the apps are still synced
+            log.exception("trust %s: its sync couldn't be finished", progress.current)
         progress.done += 1
         on_item and on_item()
     apps = catalog_urls(db)

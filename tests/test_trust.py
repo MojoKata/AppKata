@@ -531,6 +531,145 @@ def test_a_signature_of_no_known_format_is_bad(env):
     assert (chk.status, chk.signer, chk.reason) == ("bad", None, "unknown signature format")
 
 
+# ---------------------------------------------------------------- an SSH signature that can't be read (CR1 #229)
+def ssh_string(b):
+    return len(b).to_bytes(4, "big") + b
+
+
+def armored(blob):
+    import base64
+    return (sshsig.ARMOR_BEGIN + "\n" + base64.b64encode(blob).decode() + "\n" + sshsig.ARMOR_END).encode()
+
+
+def sshsig_blob(key_type=b"ssh-ed25519", namespace=b"git", hash_name=b"sha512", signature_type=b"ssh-ed25519"):
+    """An SSH signature's fields in their order (PROTOCOL.sshsig), each one whatever its writer likes."""
+    key = ssh_string(key_type) + ssh_string(b"\x01" * 32)
+    return (b"SSHSIG" + (1).to_bytes(4, "big") + ssh_string(key) + ssh_string(namespace) + ssh_string(b"") + ssh_string(hash_name)
+            + ssh_string(ssh_string(signature_type) + ssh_string(b"\x02" * 64)))
+
+
+def with_signature(repo, signature):
+    """HEAD's commit with `signature` as its gpgsig header: what anyone who can push a commit can write."""
+    raw = subprocess.run(["git", "-C", repo, "cat-file", "commit", "HEAD"], capture_output=True, check=True).stdout
+    head, _, body = raw.partition(b"\n\n")
+    signed = head + b"\ngpgsig " + signature.replace(b"\n", b"\n ") + b"\n\n" + body
+    new = subprocess.run(["git", "-C", repo, "hash-object", "-t", "commit", "-w", "--stdin"], input=signed, capture_output=True,
+                         check=True).stdout.decode().strip()
+    git_(repo, "update-ref", "HEAD", new)
+    return new
+
+
+NOT_TEXT = b"\xff\xfe"
+ARMOR = (sshsig.ARMOR_BEGIN + "\n%s\n" + sshsig.ARMOR_END).encode()
+UNREADABLE = {
+    "one character of base64": ARMOR % b"A",                          # the finding's first: binascii.Error
+    "five characters of base64": ARMOR % b"U1NIU",
+    "no base64 at all": ARMOR % b"!!!!",
+    "nothing inside": ARMOR % b"",
+    "no end line": (sshsig.ARMOR_BEGIN + "\nU1NIU0lH").encode(),
+    "cut short": armored(sshsig_blob()[:40]),
+    "a namespace that isn't text": armored(sshsig_blob(namespace=NOT_TEXT)),      # the finding's second: UnicodeDecodeError
+    "a hash name that isn't text": armored(sshsig_blob(hash_name=NOT_TEXT)),
+    "a signature type that isn't text": armored(sshsig_blob(signature_type=NOT_TEXT)),
+    "a key type that isn't text": armored(sshsig_blob(key_type=NOT_TEXT)),
+    "another version": armored(sshsig_blob().replace(b"SSHSIG\x00\x00\x00\x01", b"SSHSIG\x00\x00\x00\x02", 1)),
+}
+
+
+@pytest.mark.parametrize("signature", UNREADABLE.values(), ids=UNREADABLE.keys())
+def test_an_ssh_signature_that_cannot_be_read_is_a_bad_signature(env, signature):
+    # R10.8: such a change is not applied and its Trust shows a warning. CR1 #229: sshsig raised what
+    # check_commit didn't catch (binascii.Error, UnicodeDecodeError), so the sync of every Trust and app ended there
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "second")
+    hostile = with_signature(repo, signature)
+    chk = gitsig.check_commit(repo, hostile)
+    assert chk.status == "bad" and chk.reason and "codec" not in chk.reason and "base64" not in chk.reason, chk
+    adv = gitsig.advance(repo, hostile, "AppKata.md", first, [gitsig.Authority("ssh", sshsig.fingerprint(sshsig.ed25519_pub_blob(A)))])
+    assert (adv.verified, adv.problem, adv.stopped.commit) == (first, "bad", hostile)
+    t = synced(env, tid)
+    assert t["problem"] == "bad" and hostile[:7] in t["problem_detail"] and t["verified_commit"] == first
+    assert rows(db, tid)["Xz"]["trust"] == 5
+    p = sync.preview_trust(Http(), repo)                 # and Add trust gets its answer (the dialog waited for ever)
+    assert "couldn't be verified" in p.error and not p.signers
+
+
+@pytest.mark.parametrize("error", [ValueError("not a number"), UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
+                                   __import__("struct").error("unpack requires a buffer of 4 bytes")], ids=lambda e: type(e).__name__)
+def test_a_verifier_that_fails_on_a_signature_makes_it_a_bad_one(env, monkeypatch, error):
+    # check_commit's own net, whatever sshsig lets through: the signature's bytes are their writer's choice
+    repo = env[0]
+    write(repo, TABLE + row("Xz", 5))
+    c = devtools.commit(repo, "first", ssh_seed=A)
+
+    def fails(*args):
+        raise error
+    monkeypatch.setattr(sshsig, "verify", fails)
+    chk = gitsig.check_commit(repo, c)
+    assert (chk.status, chk.reason) == ("bad", "the signature can't be read")
+    assert chk.signer.fingerprint == sshsig.fingerprint(sshsig.ed25519_pub_blob(A))        # the key it claims to be by
+    monkeypatch.setattr(sshsig, "signer_blob", fails)
+    chk = gitsig.check_commit(repo, c)
+    assert (chk.status, chk.reason, chk.signer) == ("bad", "the signature can't be read", None)
+
+
+def two_trusts(tmp_path, monkeypatch):
+    """Two Trusts of one database, each with a signed change to apply, and a Sync that does only the Trusts."""
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path / "data"))
+    db, root, repos, tids = DB(str(tmp_path / "data" / "appkata.db")), str(tmp_path / "data"), [], []
+    for name in ("one", "two"):
+        repo = str(tmp_path / name)
+        subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)
+        tids.append(trust_of((repo, db, root), TABLE + row("Xz", 5), ssh_seed=A)[0])
+        write(repo, TABLE + row("Xz", 4))
+        devtools.commit(repo, "second", ssh_seed=A)
+        repos.append(repo)
+    monkeypatch.setattr(sync, "sync_app", lambda *a, **k: None)
+    monkeypatch.setattr(sync, "sync_channels", lambda *a, **k: None)
+    return db, root, repos, tids
+
+
+def test_a_trust_whose_sync_fails_unexpectedly_shows_it_and_the_trusts_after_it_are_synced(tmp_path, monkeypatch):
+    # CR1 #229: sync_trust caught only git's errors, and sync_all none, so one Trust's failure ended the Sync
+    # for the Trusts after it and for every app
+    db, root, repos, tids = two_trusts(tmp_path, monkeypatch)
+    real = gitsig.advance
+
+    def advance(dest, *args):
+        if dest == sync.trust_dir(repos[0], root):
+            raise RuntimeError("something nobody\nexpected")
+        return real(dest, *args)
+    monkeypatch.setattr(gitsig, "advance", advance)
+    progress = sync.Progress()
+    sync.sync_all(db, Http(), progress, root=root)
+    one, two = (db.one("SELECT * FROM trusts WHERE id=?", (tid,)) for tid in tids)
+    assert (one["problem"], one["problem_detail"]) == ("unreachable", "This Trust couldn't be synced: something nobody expected")
+    assert rows(db, tids[0])["Xz"]["trust"] == 5 and one["verified_commit"]            # what it had is kept
+    assert two["problem"] == "" and rows(db, tids[1])["Xz"]["trust"] == 4
+    assert (progress.done, progress.total) == (3, 3) and db.get("last_sync")          # the Sync went on to the one app, and ended
+    monkeypatch.setattr(gitsig, "advance", real)
+    sync.sync_all(db, Http(), root=root)
+    one = db.one("SELECT * FROM trusts WHERE id=?", (tids[0],))
+    assert (one["problem"], one["problem_detail"]) == ("", "") and rows(db, tids[0])["Xz"]["trust"] == 4
+
+
+def test_a_sync_goes_on_past_a_trust_whose_failure_could_not_be_written(tmp_path, monkeypatch):
+    db, root, repos, tids = two_trusts(tmp_path, monkeypatch)
+    real = sync.sync_trust
+
+    def sync_trust(db_, http, tid, root_=None):
+        if tid == tids[0]:
+            raise RuntimeError("the database is locked")
+        return real(db_, http, tid, root_)
+    monkeypatch.setattr(sync, "sync_trust", sync_trust)
+    progress = sync.Progress()
+    sync.sync_all(db, Http(), progress, root=root)
+    assert rows(db, tids[0])["Xz"]["trust"] == 5 and rows(db, tids[1])["Xz"]["trust"] == 4
+    assert (progress.done, progress.total) == (3, 3) and db.get("last_sync")
+
+
 # ---------------------------------------------------------------- a Trust followed with OpenPGP keys (CR1 #255)
 class KeyServer:
     """An Http whose only use is the key server's lookup: `keys` are what it has, by fingerprint."""
