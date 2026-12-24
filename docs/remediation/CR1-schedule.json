@@ -386,7 +386,9 @@
     "tests/test_audit_log_explore.py",
     "tests/test_install_review.py",
     "tests/test_sshsig.py",
-    "tests/test_trust.py"
+    "tests/test_trust.py",
+    "coworker",
+    "scripts/test-windows-vm.sh"
    ]
   },
   {
@@ -1163,14 +1165,16 @@
    "name": "The elevated step's process: nothing of the user's environment shapes it",
    "findings": [
     835,
-    837
+    837,
+    838
    ],
    "files": [
     "src/appkata_core/windows.py",
     "tests/test_windows.py",
     "docs/requirements/R15-windows.md",
     "tests/skips/tier1.txt",
-    "tests/skips/windows.txt"
+    "tests/skips/windows.txt",
+    "scripts/test-windows-vm.sh"
    ]
   },
   {
@@ -13217,6 +13221,18 @@
    "size": "small",
    "proof": "tests/test_windows.py: a script added to after it is built, run_script_elevated under another name, and shell_execute(elevate=True) off the list each fail.",
    "note": "Filed from the one read of #815's last round, under the owner's stopping rule; with #835, whose design covers what reaches an elevated step."
+  },
+  {
+   "finding": 838,
+   "readiness": "ready",
+   "files": [
+    "scripts/test-windows-vm.sh",
+    "tests/test_windows.py",
+    "tests/skips/windows.txt"
+   ],
+   "size": "medium",
+   "proof": "The Windows VM: test-windows-vm.sh --tests runs tests/test_windows.py a second time in the limited session, and the tests whose setup needs administrator rights skip there with their reason.",
+   "note": "Filed from #815's run without administrator rights (2026-12-23); the owner's walk thru of 5:57 PM, item 8 (A): in U53."
   }
  ],
  "shared_files": [
