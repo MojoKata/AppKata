@@ -369,9 +369,15 @@ R10.8. **Unsigned changes and unknown signers.**
   asks). Such a signature names no new signer.
 - A Trust that can't be synced, for one of these reasons or any other, says so on its row and
   doesn't hold back the Sync of the other Trusts or of the apps.
-- A change signed by a key that isn't an Authority is also not applied. The key appears in
-  the Trust Detail panel as a pending new signer (R7.6.6). Choosing **Trust signer** adds it as
-  an Authority and applies the change.
+- A change signed by a key that isn't an Authority, with a signature that verifies, is also not
+  applied. The key appears in the Trust Detail panel as a pending new signer (R7.6.6). Choosing
+  **Trust signer** adds it as an Authority and applies the change.
+- A change signed with an OpenPGP key that AppKata can't find (R10.7.1) is not applied either,
+  and the Trust row's warning names the key and the commit. Nothing has verified the signature,
+  so nobody is shown as a new signer, whatever author the commit names. The key is looked for
+  again at each Sync. Once it is found, its owner is a pending new signer as above; when it turns
+  out to be an Authority's own key, in a newer copy than AppKata had (R10.7.4), that copy is kept
+  and the change is applied.
 - Disabling an Authority doesn't affect commits verified before it was disabled.
 
 R10.9. **Authority identities.**

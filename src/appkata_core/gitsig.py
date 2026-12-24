@@ -374,13 +374,15 @@ class Advance:
     verified: str                     # the last verified commit to apply
     checks: list[Check] = field(default_factory=list)
     stopped: Check | None = None      # first commit that couldn't be accepted
-    problem: str = ""                 # "" | "unsigned" | "unknown-signer" | "disabled" | "bad" | "rewritten"
+    problem: str = ""                 # "" | "unsigned" | "unknown-signer" | "no-key" | "disabled" | "bad" | "rewritten"
 
 
 def advance(repo: str, tip: str, path: str, since: str, authorities: list[Authority]) -> Advance:
     """Walk the commits that changed `path` after `since` (`commits_touching`: merged branches and
     merges too), accepting them while each is signed by an enabled Authority. The first that isn't
-    stops the walk; nothing after it is applied.
+    stops the walk; nothing after it is applied. An OpenPGP signature is checked with the keys the
+    `authorities` carry, a pending one's too: "unknown-signer" is a signature that verified, by a
+    key that is no Authority yet, and "no-key" one whose key isn't among them.
 
     The verified commit moves only to a descendant of the one before it. Two accepted commits on
     branches that no accepted merge has joined yet are both signed, but the second isn't built on the
@@ -404,8 +406,13 @@ def advance(repo: str, tip: str, path: str, since: str, authorities: list[Author
             res.problem = "unsigned"
         elif chk.status == "good" and fpr in known:
             res.problem = "disabled"
-        elif chk.status in ("good", "nokey") and fpr and fpr not in known:
+        elif chk.status == "good" and fpr not in known:
             res.problem = "unknown-signer"
+        elif chk.status == "nokey" and fpr:
+            # A signature that names a key none of `authorities` has: nothing was verified, so nobody
+            # is a new signer yet, whatever name the commit carries. It was an unknown signer, offered
+            # for trusting under the commit author's name (CR1 #288).
+            res.problem = "no-key"
         else:
             res.problem = "bad"
         break

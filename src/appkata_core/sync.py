@@ -363,17 +363,40 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None) -> None:
         published = gitsig.repo_gpg_keys(dest, tip) if gpg_auths else []
         for a in gpg_auths if published else []:
             _take_key(db, tid, a, published)
-        adv = gitsig.advance(dest, tip, t["path"], t["verified_commit"] or "", auths)
-        # an Authority's key that has expired, and the repository had no newer copy: the key server's
-        s = adv.stopped
-        if s and s.signer and s.reason == gitsig.EXPIRED:
-            a = next((a for a in gpg_auths if a.enabled and not a.pending
-                      and a.fingerprint.upper() == s.signer.fingerprint.upper()), None)
-            if a and _take_key(db, tid, a, [_key_server(http, a.fingerprint)]):
-                adv = gitsig.advance(dest, tip, t["path"], t["verified_commit"] or "", auths)
-        # an OpenPGP signer we don't have the key for yet: look it up once, then re-check
-        if adv.stopped and adv.stopped.status == "nokey" and adv.stopped.signer:
-            adv.stopped = _find_signer(http, dest, adv.stopped)
+        # The walk, again for as long as a key fetched for the commit it stopped at may take it further:
+        # - a signature whose key isn't at hand: the key is looked for (R10.7.1). An Authority's own key
+        #   (one with a signing subkey its stored copy doesn't have) is stored, and the walk goes on;
+        #   anybody else's makes its owner a new signer to approve, with that key, once the walk has
+        #   checked the signature with it.
+        # - an enabled Authority's key that has expired, with no newer copy in the repository: the key
+        #   server's copy (R10.7.4).
+        # A key that was found used to be checked once and then dropped: the stop stayed what it had
+        # been without the key, and an Authority's found key was never stored (CR1 #288).
+        found: dict[str, str] = {}        # new signers' keys, by fingerprint
+        tried: set[tuple[str, str]] = set()
+        while True:
+            adv = gitsig.advance(dest, tip, t["path"], t["verified_commit"] or "", auths)
+            s = adv.stopped
+            if not (s and s.signer and s.signer.kind == "gpg") or (s.status, s.commit) in tried:
+                break
+            tried.add((s.status, s.commit))
+            if s.status == "nokey":
+                signer = _find_signer(http, dest, s).signer
+                if not signer.key:
+                    break
+                a = next((a for a in auths if a.kind == "gpg" and a.fingerprint.upper() == signer.fingerprint.upper()), None)
+                if a is None:
+                    found[signer.fingerprint.upper()] = signer.key
+                    auths.append(gitsig.Authority("gpg", signer.fingerprint, signer.key, enabled=False, pending=True))
+                elif not _take_key(db, tid, a, [signer.key]):
+                    break
+            elif s.reason == gitsig.EXPIRED:
+                a = next((a for a in gpg_auths if a.enabled and not a.pending
+                          and a.fingerprint.upper() == s.signer.fingerprint.upper()), None)
+                if not (a and _take_key(db, tid, a, [_key_server(http, a.fingerprint)])):
+                    break
+            else:
+                break
         problem, detail = adv.problem, ""
         pending = 0
         if adv.stopped:
@@ -388,9 +411,13 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None) -> None:
                         first_at, last_commit, last_at, pending_commits) VALUES(?,?,?,?,?,?,0,1,?,?,?,?,?)
                         ON CONFLICT(trust_id, fingerprint) DO UPDATE SET pending_commits=excluded.pending_commits,
                         last_commit=excluded.last_commit, last_at=excluded.last_at""",
-                     (tid, s.signer.kind, s.signer.fingerprint, s.signer.key, s.signer.name or s.author,
+                     (tid, s.signer.kind, s.signer.fingerprint, s.signer.key or found.get(s.signer.fingerprint.upper(), ""),
+                      s.signer.name or s.author,
                       s.signer.email or s.author_email, s.commit, s.date, later[-1] if later else s.commit, s.date, pending))
                 detail = f"{s.signer.email or s.author_email} signed {pending} change{'s' if pending != 1 else ''} since {adv.verified[:7]}"
+            elif adv.problem == "no-key" and s.signer:
+                detail = (f"The OpenPGP key {gitsig_short(s.signer.fingerprint)} that signed {s.commit[:7]} couldn't be found "
+                          "(looked in .appkata/keys/ and keys.openpgp.org); changes from it on aren't applied.")
             elif adv.problem == "unsigned":
                 detail = f"Commit {s.commit[:7]} by {s.author} isn't signed; changes from it on aren't applied."
             elif adv.problem == "disabled":

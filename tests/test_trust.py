@@ -378,10 +378,12 @@ def test_a_walk_stops_at_a_signer_who_is_no_authority(env, keys):
     theirs = keys.commit(repo, "by somebody else", who=1)
     for authorities in ([authority(keys)], [authority(keys), authority(keys, 1, pending=True)]):     # R7.6.6: pending is unknown
         adv = gitsig.advance(repo, tip(repo), "AppKata.md", first, authorities)
-        assert (adv.verified, adv.problem) == (first, "unknown-signer")
         assert adv.stopped.commit == theirs and adv.stopped.signer.fingerprint == keys.fingerprint(1)
-        # an SSH signature carries its key; an OpenPGP one names it, and is checked once the key is there
-        assert adv.stopped.status == ("good" if keys.kind == "ssh" or len(authorities) == 2 else "nokey")
+        # an SSH signature carries its key; an OpenPGP one names it, and is checked once the key is there. Until
+        # then nothing is verified and nobody is a new signer (R10.8, CR1 #288)
+        checked = keys.kind == "ssh" or len(authorities) == 2
+        assert (adv.verified, adv.problem, adv.stopped.status) == (first, "unknown-signer" if checked else "no-key",
+                                                                   "good" if checked else "nokey")
 
 
 def test_a_walk_stops_at_a_disabled_authority(env, keys):
@@ -776,12 +778,13 @@ def test_a_new_openpgp_signer_is_pending_until_trusted(env, gnupg, published):
     sync.sync_trust(db, http, tid, root)
     t = db.one("SELECT * FROM trusts WHERE id=?", (tid,))
     pend = db.one("SELECT * FROM authorities WHERE trust_id=? AND pending=1", (tid,))
+    assert bool(http.asked) == (published != "in the repository")       # the repository's own keys come first
+    if published == "nowhere":           # nothing was verified: nobody to trust yet (CR1 #288, the tests further down)
+        assert (t["problem"], pend, rows(db, tid)["Xz"]["trust"]) == ("no-key", None, 5)
+        return
     assert t["problem"] == "unknown-signer" and rows(db, tid)["Xz"]["trust"] == 5
     assert (pend["kind"], pend["fingerprint"], pend["pending_commits"]) == ("gpg", keys.fingerprint(1), 1)
-    assert bool(pend["key"]) == (published != "nowhere")
-    assert bool(http.asked) == (published != "in the repository")       # the repository's own keys come first
-    if published == "nowhere":
-        return
+    assert pend["key"]
     sync.trust_signer(db, tid, pend["fingerprint"])
     sync.sync_trust(db, KeyServer(), tid, root)
     assert db.one("SELECT problem FROM trusts WHERE id=?", (tid,))["problem"] == "" and rows(db, tid)["Xz"]["trust"] == 4
@@ -1125,6 +1128,90 @@ def test_a_trust_publishes_its_keys_as_armored_asc_or_pub_files_under_appkata_ke
     devtools.commit(repo, "signed", gpg_key=made["asc"][0], gnupghome=gnupg)
     http = KeyServer()
     assert not sync.preview_trust(http, repo).error and http.asked == []
+
+
+# ---------------------------------------------------------------- a key that can't be found, and one found later (CR1 #288)
+# A commit whose OpenPGP key was found nowhere was still "a new signer", under whatever name its author wrote, and
+# a key found for a commit was checked once and thrown away. How it slipped past: the one test of a missing key
+# asserted the pending signer it got. The class is "the walk's answer and the key lookup's answer disagree", so
+# each answer a lookup can have is followed here to what the Trust shows and to the next sync.
+def audit_of(db, kind):
+    return [r["action"] for r in db.all("SELECT * FROM audit WHERE kind=? ORDER BY id", (kind,))]
+
+
+@needs_gpg
+def test_a_commit_whose_key_is_found_nowhere_offers_nobody_as_a_signer_and_is_looked_for_again(env, gnupg):
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    keys.commit(repo, "first")
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo), root)
+    write(repo, TABLE + row("Xz", 0))
+    theirs = devtools.commit(repo, "second", author="Jo", email="jo@desk.coop", gpg_key=keys.fingerprint(1), gnupghome=gnupg)
+    nadia = keys.fingerprint(1)
+    for _ in range(2):                     # and again at the next sync: it is asked for each time
+        http = KeyServer()
+        assert after_sync(env, tid, http) == ("no-key", f"The OpenPGP key {nadia[-16:]} that signed {theirs[:7]} couldn't be found "
+                                              "(looked in .appkata/keys/ and keys.openpgp.org); changes from it on aren't applied.", 5)
+        assert http.asked == [KEY_SERVER + nadia]
+        assert [a["fingerprint"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))] == [keys.fingerprint(0)]
+    assert audit_of(db, "authority") == [] and audit_of(db, "trust") == ["refused a change to"]
+    assert "so nobody is shown as a new signer, whatever author the commit names" in " ".join(reqdocs.item("R10.8").split())
+    # the key turns up: its owner is a new signer, by the key's own name, and is trusted like any other
+    assert after_sync(env, tid, KeyServer({nadia: keys.key(1)}))[::2] == ("unknown-signer", 5)
+    (pend,) = db.all("SELECT * FROM authorities WHERE trust_id=? AND pending=1", (tid,))
+    assert (pend["fingerprint"], pend["name"], pend["email"], pend["pending_commits"]) == (nadia, "Nadia", "nadia@desk.coop", 1)
+    assert key_states(gnupg, pend["key"]) == {nadia: "-"} and audit_of(db, "authority") == ["found a new signer,"]
+    sync.trust_signer(db, tid, nadia)
+    http = KeyServer()
+    assert after_sync(env, tid, http) == ("", "", 0) and http.asked == []
+
+
+@needs_gpg
+@pytest.mark.parametrize("stored", ["without the subkey", "no key at all"])
+def test_an_authoritys_key_found_for_a_commit_is_stored_and_the_change_applied(env, gnupg, stored):
+    # An Authority signs with a subkey added since (the newer key is on the key server alone), or its row has no key
+    repo, db, root = env
+    fpr, pub = devtools.gpg_keygen(gnupg, "Mara Lindqvist <mara@lindqvist.se>")
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer({fpr: pub}), repo), root)
+    gpg(gnupg, "--passphrase", "", "--quick-add-key", fpr, "ed25519", "sign", "never")
+    sub = [line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys", fpr).splitlines() if line.startswith("fpr:")][1]
+    newer = gpg(gnupg, "--armor", "--export", fpr)
+    if stored == "no key at all":
+        db.x("UPDATE authorities SET key='' WHERE trust_id=?", (tid,))
+    write(repo, TABLE + row("Xz", 4))
+    second = devtools.commit(repo, "second", gpg_key=sub + "!", gnupghome=gnupg)
+    write(repo, TABLE + row("Xz", 3))
+    devtools.commit(repo, "third", gpg_key=sub + "!", gnupghome=gnupg)
+    http = KeyServer()
+    assert after_sync(env, tid, http)[::2] == ("no-key", 5) and http.asked == [KEY_SERVER + sub]
+    http = KeyServer({sub: newer})
+    assert after_sync(env, tid, http) == ("", "", 3) and http.asked == [KEY_SERVER + sub]         # asked once, for both commits
+    (a,) = db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))
+    assert (a["fingerprint"], a["enabled"], a["pending"], a["pending_commits"]) == (fpr, 1, 0, 0)
+    assert a["key"] == gitsig.gpg_key_of(fpr, [newer]) and audit_of(db, "authority") == []
+    assert second != a["last_commit"] == tip(repo)
+
+
+@needs_gpg
+def test_a_new_signers_key_that_is_found_and_does_not_make_the_signature_good_offers_nobody(env, gnupg):
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    keys.commit(repo, "first")
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo), root)
+    write(repo, TABLE + row("Xz", 0))
+    theirs = keys.commit(repo, "by nadia", who=1)
+    nadia = keys.fingerprint(1)
+    with open(os.path.join(gnupg, "openpgp-revocs.d", nadia + ".rev")) as f:
+        gpg(gnupg, "--import", input=f.read().replace(":-----BEGIN", "-----BEGIN"))
+    http = KeyServer({nadia: gpg(gnupg, "--armor", "--export", nadia)})
+    assert after_sync(env, tid, http) == ("bad", f"Commit {theirs[:7]}: the signing key was revoked; not applied.", 5)
+    assert db.all("SELECT * FROM authorities WHERE trust_id=? AND pending=1", (tid,)) == [] and audit_of(db, "authority") == []
 
 
 # ---------------------------------------------------------------- where gpg runs (CR1 #625)
