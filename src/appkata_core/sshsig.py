@@ -159,6 +159,23 @@ def _eq(p, q) -> bool:
     return (x1 * z2 - x2 * z1) % _P == 0 and (y1 * z2 - y2 * z1) % _P == 0
 
 
+# The y of the curve's eight points of small order: (0, 1), (0, -1), the two with y = 0, and the four of order 8.
+# A key is a point of the large subgroup; one of these eight is nobody's key, and a signature anyone can write
+# verifies with it for one message in eight, or for every message (the point (0, 1) and a zero). OpenSSH takes
+# them, and so did this: such a "key" could be offered as a new signer (#839's review, CR1 #840's rest; the
+# owner's decision 3).
+_SMALL_ORDER_Y = frozenset({0, 1, _P - 1,
+                            int.from_bytes(bytes.fromhex("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05"), "little"),
+                            int.from_bytes(bytes.fromhex("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a"), "little")})
+
+
+def ed25519_small_order(pub: bytes) -> bool:
+    """Whether 32 bytes are one of the eight points of small order, in any way of writing one: with the sign
+    bit either way (a y stands for two points, or for one whose x is zero), and with y written as itself
+    plus the prime, which still fits for 0 and 1."""
+    return len(pub) == 32 and (int.from_bytes(pub, "little") & ((1 << 255) - 1)) % _P in _SMALL_ORDER_Y
+
+
 def ed25519_verify(pub: bytes, msg: bytes, sig: bytes) -> bool:
     if len(sig) != 64:
         return False
@@ -275,6 +292,8 @@ def _key(pub: bytes) -> tuple[str, tuple]:
     kind = k.text()
     if kind == "ssh-ed25519":
         parts = (k.string(),)
+        if ed25519_small_order(parts[0]):         # no key: a signature that names one can't be read, and names nobody
+            raise SshSigError(UNREADABLE)
     elif kind == "ssh-rsa":
         parts = (k.number(), k.number())
     elif kind == "ecdsa-sha2-nistp256":

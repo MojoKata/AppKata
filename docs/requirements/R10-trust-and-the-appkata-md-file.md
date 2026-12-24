@@ -305,7 +305,10 @@ The SSH key types that are checked are Ed25519, RSA and ECDSA P-256. An RSA key 
 to 16384 bits, the largest OpenSSH takes, with a public exponent of at most 32 bits. A signature
 made with any other SSH key (ECDSA P-384 or P-521, a hardware-backed `sk-` key, DSA, an RSA key
 outside those sizes) can't be verified: the change counts as one whose signature doesn't verify
-(R10.8) and is not applied, and such a key can't become an Authority.
+(R10.8) and is not applied, and such a key can't become an Authority. An Ed25519 key that is
+one of the curve's eight points of small order is no key, though OpenSSH takes it: a signature
+anyone can write verifies with one. A signature that names such a key can't be read (R10.8),
+however the point is written, and names no signer.
 
 R10.7.1. When a Trust is added (R7.6.2), the commit that last changed `AppKata.md` or the keys
 folder, whichever changed later, must be signed. Its signing keys become the first Authorities,

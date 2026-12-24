@@ -14,6 +14,7 @@ from dataclasses import dataclass
 import pytest
 
 import devtools
+import reqdocs
 from appkata_core import gitsig, sshsig
 
 MESSAGE = (b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Jo <jo@desk.coop> 1766534400 +0000\n"
@@ -561,8 +562,74 @@ def test_an_ed25519_point_has_one_form_where_its_x_is_zero():
         other = key[:31] + bytes([key[31] | 0x80])
         assert not sshsig.ed25519_verify(other, signed, signature)
         assert not sshsig.ed25519_verify(key, signed, other + bytes(32))        # nor as a signature's point
-    with pytest.raises(sshsig.SshSigError, match="the signature doesn't match"):
+    with pytest.raises(sshsig.SshSigError, match="the signature can't be read"):         # and neither form is a key (the test below)
         sshsig.verify(signature_of(string(b"ssh-ed25519") + string(one[:31] + b"\x80"), b"ssh-ed25519", signature), MESSAGE)
+
+
+# CR1 #840's tests held that a key has one blob; an Ed25519 "key" that is a point of small order was still taken,
+# as OpenSSH takes it: a signature anyone can write verifies with it, for one message in eight or for all of them,
+# so a commit could offer such a key as a new signer (the owner's decision 3 on #839). How it slipped past: the
+# verifier was held to RFC 8032's checks of a signature, which say nothing of the key. The class is "a key
+# that is no key", so every point of small order is here, in every way 32 bytes can write one.
+ED25519_PRIME = 2 ** 255 - 19
+
+
+def point(y, sign=0):
+    """32 bytes for the point with that y and that sign bit, as hexadecimal digits."""
+    return (y | sign << 255).to_bytes(32, "little").hex()
+
+
+SMALL_ORDER = [point(1),                                                                    # (0, 1), of order 1
+               point(ED25519_PRIME - 1),                                                    # (0, -1), of order 2
+               point(0), point(0, 1),                                                       # y = 0: two points of order 4
+               "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",          # four points of order 8
+               "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+               "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+               "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa"]
+OTHER_FORMS = [point(1, 1), point(ED25519_PRIME - 1, 1),                                    # (0, 1) and (0, -1) with the sign bit
+               point(ED25519_PRIME), point(ED25519_PRIME, 1),                               # y = 0 and y = 1 written plus the prime,
+               point(ED25519_PRIME + 1), point(ED25519_PRIME + 1, 1)]                       # with the sign bit either way
+
+
+def test_the_eight_points_of_small_order_are_those_eight():
+    identity = (0, 1, 1, 0)
+    points = [sshsig._dec(bytes.fromhex(written)) for written in SMALL_ORDER]
+    assert len({sshsig._enc(p) for p in points}) == 8 == len(SMALL_ORDER)
+    orders = [next(n for n in (1, 2, 4, 8) if sshsig._eq(sshsig._mul(n, p), identity)) for p in points]
+    assert orders == [1, 2, 4, 4, 8, 8, 8, 8]
+    assert all(sshsig.ed25519_small_order(bytes.fromhex(written)) for written in SMALL_ORDER + OTHER_FORMS)
+    for seed in (b"\x11" * 32, b"\x22" * 32):                    # and a key is none of them, cut or lengthened neither
+        key = devtools.ed25519_keypair(seed)[1]
+        assert not sshsig.ed25519_small_order(key) and not sshsig._eq(sshsig._mul(8, sshsig._dec(key)), identity)
+        assert not sshsig.ed25519_small_order(key[:31]) and not sshsig.ed25519_small_order(bytes(31)) and not sshsig.ed25519_small_order(bytes(33))
+    assert sshsig.verify(ED25519.signature(), MESSAGE) == ED25519.blob
+
+
+@pytest.mark.parametrize("written", SMALL_ORDER + OTHER_FORMS)
+def test_an_ed25519_key_of_small_order_is_a_signature_that_cannot_be_read(written, tmp_path):
+    key = bytes.fromhex(written)
+    assert len(key) == 32
+    blob = string(b"ssh-ed25519") + string(key)
+    signature = b"\x01" + bytes(63)                  # the point (0, 1) and a zero: s*B = R + h*A wherever h*A is (0, 1)
+    head = b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Eve <eve@x.org> 1766534400 +0000\ncommitter Eve <eve@x.org> 1766534400 +0000\n"
+    if written in SMALL_ORDER:                       # a message it verified for: one in eight at most, so one is looked for
+        message = next(m for m in (head + b"\nfirst %d\n" % n for n in range(400))
+                       if sshsig.ed25519_verify(key, signed_data(m), signature))
+    else:
+        message = head + b"\nfirst\n"
+    armored = signature_of(blob, b"ssh-ed25519", signature)
+    with pytest.raises(sshsig.SshSigError) as e:
+        sshsig.verify(armored, message)              # it returned the key, as the signer's
+    assert str(e.value) == sshsig.UNREADABLE
+    with pytest.raises(sshsig.SshSigError):
+        sshsig.signer_blob(armored)                  # nor is anybody named by it
+    repo = str(tmp_path)
+    subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)
+    headers, _, body = message.partition(b"\n\n")
+    commit = stored(repo, headers + b"\ngpgsig " + armored.replace("\n", "\n ").encode() + b"\n\n" + body)
+    chk = gitsig.check_commit(repo, commit)
+    assert (chk.status, chk.reason, chk.signer) == ("bad", "the signature can't be read", None)
+    assert "one of the curve's eight points of small order" in " ".join(reqdocs.item("R10.7").split())
 
 
 def test_an_ecdsa_keys_coordinates_are_below_the_curves_prime(monkeypatch):
