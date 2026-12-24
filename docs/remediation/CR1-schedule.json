@@ -675,6 +675,22 @@
    "oversize": "21 findings: 14 from the review, and seven its own batches found where their fixes stopped short (#846, #848, #856, #859, #860, #861, #862), cheapest fixed while the unit is in them"
   },
   {
+   "id": "U54",
+   "name": "Follow-ups to U08: a revocation across branches, and the cost of the merge rule",
+   "findings": [
+    873,
+    874,
+    875,
+    876
+   ],
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "src/appkata_core/sync.py",
+    "tests/test_trust.py",
+    "docs/requirements/R10-trust-and-the-appkata-md-file.md"
+   ]
+  },
+  {
    "id": "U13",
    "name": "Documents: process guides, the requirements' own rules and their wording",
    "findings": [
@@ -2107,7 +2123,8 @@
     560,
     578,
     771,
-    871
+    871,
+    877
    ],
    "files": [
     "docs/build.md",
@@ -13609,6 +13626,66 @@
    "size": "small",
    "proof": "tests/test_trust.py: a local path is refused as a Trust's address (#839, fa5e1c2)",
    "note": "Filed at #839's last read; the owner's decision 5 (https and ssh only) removes local Trust addresses, so U08's fa5e1c2 fixes it."
+  },
+  {
+   "finding": 873,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "src/appkata_core/sync.py",
+    "tests/test_trust.py",
+    "docs/requirements/R10-trust-and-the-appkata-md-file.md"
+   ],
+   "size": "medium",
+   "proof": "tests/test_trust.py: a revoked key's commit on a branch beside the revocation, refused in both merge parent orders, for a follower that last synced before it",
+   "note": "Left by #839's pass 5 (P5-1, latent). R10.7.4 says how a revocation counts across branches."
+  },
+  {
+   "finding": 874,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "src/appkata_core/sync.py",
+    "tests/test_trust.py",
+    "docs/requirements/R10-trust-and-the-appkata-md-file.md"
+   ],
+   "size": "medium",
+   "proof": "A history of 1600 merges: Add trust and a sync each a bounded number of git runs (pass 5's probe: 40.2 s at fa5e1c2, 0.04 s at ac704c4)",
+   "note": "Left by #839's pass 5 (P5-2, regression of 7438ac1)."
+  },
+  {
+   "finding": 875,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "src/appkata_core/sync.py",
+    "tests/test_trust.py",
+    "docs/requirements/R10-trust-and-the-appkata-md-file.md"
+   ],
+   "size": "small",
+   "proof": "The new cases fail on fa5e1c2 where they meet #873, and pass with its fix",
+   "note": "Left by #839's pass 5 (U11B5-3); goes with #873."
+  },
+  {
+   "finding": 876,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_trust.py: an SSH Authority whose fingerprint differs only in case is not taken as the signer",
+   "note": "Left by #839's pass 5 (U11B5-4, latent)."
+  },
+  {
+   "finding": 877,
+   "readiness": "ready",
+   "files": [
+    "scripts/test-windows-vm.sh"
+   ],
+   "size": "small",
+   "proof": "The script run in a checkout with no build folder gets past the source zip",
+   "note": "Seen at #839's VM run."
   }
  ],
  "shared_files": [
