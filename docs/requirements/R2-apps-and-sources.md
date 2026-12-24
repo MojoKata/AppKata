@@ -276,7 +276,11 @@ account (R15.4.4), whose AppKata it can't close: it asks before it replaces or d
 with the installed version as it was, and tells the AppKata that waits for it why (it starts `appkata.exe
 --setup-stopped=other-account` as the user who pressed the button, which hands the reason over), where it says "AppKata is open
 in another account" and the setup waits for the next restart. Run by hand, the setup says the same
-and installs nothing. A downloaded setup that hasn't been run waits for **Restart AppKata** over a quit
+and installs nothing. Nor does it delete or replace a file under an AppKata that is still open in
+any session once Restart Manager has had its turn (one that couldn't be closed, or that the setup
+was told to leave open): `appkata.exe` is the first file it replaces, which Windows refuses while
+that program runs, and it deletes nothing of the older version before that, so the silent setup
+ends there with the installed version as it was (R15.10). A downloaded setup that hasn't been run waits for **Restart AppKata** over a quit
 and the next start of AppKata; once the version it installs is the one running, AppKata deletes
 the setup and keeps nothing of it.
 

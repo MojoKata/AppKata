@@ -2295,9 +2295,38 @@ def test_the_setup_asks_before_it_changes_anything_whether_appkata_is_open_in_an
     assert rest == [] and a.setup_stopped in install.SETUP_STOPPED and a.link == ""
     assert "AppKata is open in another account" in install.SETUP_STOPPED[a.setup_stopped]
     # only a program of the folder the setup installs to, in a session that isn't the setup's own
-    check = re.search(r"^function OpenInAnotherAccount: Boolean;.*?^end;", iss, re.M | re.S).group(0)
+    assert "Open(True)" in re.search(r"^function OpenInAnotherAccount: Boolean;.*?^end;", iss, re.M | re.S).group(0)
+    check = re.search(r"^function Open\(Elsewhere: Boolean\): Boolean;.*?^end;", iss, re.M | re.S).group(0)
     assert "ExpandConstant('{app}\\appkata.exe')" in check and "ProcessIdToSessionId(GetCurrentProcessId, Mine)" in check
-    assert "(CompareText(One.ExecutablePath, Exe) = 0) and (Session <> Integer(Mine))" in check
+    assert "(CompareText(One.ExecutablePath, Exe) = 0) and ((Session <> Integer(Mine)) or not Elsewhere)" in check
+
+
+# ...and one that is still open in any session when the setup comes to change its files (CR1, #671's
+# other half). How it slipped past: #671's question is asked before Restart Manager's pass, where the
+# setup's own session's AppKata is rightly still open, so it can't count it; and after the pass the
+# setup has no step that can stop it (the VM run: an exception in a Check or a BeforeInstall is logged
+# and the setup goes on). What it did there needs Windows: Setup with /NOCLOSEAPPLICATIONS under an
+# open AppKata left 79 of its 1864 files and ended on the first file in use. The class is anything the
+# setup changes under a running AppKata, and the one thing that holds it is Windows' own refusal to
+# replace a running program's file: so that file is the first the setup changes, and nothing is
+# deleted before it.
+
+def test_the_first_thing_the_setup_changes_is_the_file_windows_wont_replace_under_an_open_appkata():
+    import re
+    iss = _setup_script()
+    assert not re.search(r"^\[(Install|Uninstall)Delete\]", iss, re.M), "the setup deletes before it has replaced appkata.exe"
+    files = re.search(r"^\[Files\]\n(.*?)^\[", iss, re.M | re.S).group(1)
+    lines = [line for line in files.splitlines() if line.strip() and not line.startswith(";")]
+    first, rest = lines[0], lines[1:]
+    # appkata.exe alone, first, and the older version's files go only after it has been replaced
+    assert re.match(r'Source: "[^"*]*\\appkata\.exe"; DestDir: "\{app\}";', first) and first.endswith("; AfterInstall: DeleteOlder")
+    # ...and no other line installs it again, or deletes anything
+    assert rest and all('Excludes: "\\appkata.exe"' in line and "Install: " not in line for line in rest), rest
+    older = re.search(r"^procedure DeleteOlder;.*?^end;", iss, re.M | re.S)
+    assert older, "the setup has no DeleteOlder"
+    body = older.group(0)
+    assert re.search(r"if Open\(False\) then\s+Log\([^;]*\)\s+else\s+DelTree\(ExpandConstant\('\{app\}\\_internal'\), True, True, True\);", body)
+    assert iss.count("DelTree(") == 2                   # this one, and the uninstaller's of the user's data, which asks
 
 
 def test_appkata_takes_no_reason_for_a_stopped_setup_that_it_doesnt_know(capsys):

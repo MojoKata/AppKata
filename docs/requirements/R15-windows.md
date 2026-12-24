@@ -326,6 +326,12 @@ overrides allowed:
   handler.
 - Its uninstaller removes AppKata, offers to remove `%LOCALAPPDATA%\AppKata`, and leaves the
   apps AppKata installed in place, saying so.
+- It deletes or replaces no file of an installed AppKata while that AppKata is open, in any
+  account. It closes the one in its own session (Restart Manager). Then `appkata.exe` is the first
+  file it replaces, which Windows refuses while an AppKata of that folder runs, and the older
+  version's files it no longer has are deleted only after that: where an AppKata is still open, a
+  silent setup ends with the installed version as it was (exit code 5), and one run by hand says
+  the file is in use and offers to try again (R2.11.5).
 - Updates: R2.11.5.
 
 R15.11. **Authenticode** (R4.4). AppKata checks `.exe`, `.msi` and `.msix` downloads with
