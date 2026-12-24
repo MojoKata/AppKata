@@ -1395,7 +1395,7 @@ class SetupChanged(InstallError):
     """AppKata's own downloaded setup isn't the file that was verified (:func:`start_own_setup`)."""
 
 
-def start_own_setup(rec: dict, args: str, elevate: bool = False) -> int:
+def start_own_setup(rec: dict, args: str) -> int:
     """Start AppKata's own downloaded setup (R2.11.5), `rec` being AppKata's install record, only
     while it is still the file that was verified when it was downloaded. That was once, and the
     setup then waits in the updates folder, which any program of the user's can write in, until
@@ -1403,7 +1403,14 @@ def start_own_setup(rec: dict, args: str, elevate: bool = False) -> int:
     (CR1, #326). So the file is opened and held as it is (windows.open_held), read once more for
     the SHA-256 the record keeps, its signature judged once more against the record's, and started
     before it is let go: no other program writes to it or puts another in its place between the
-    check and the start. Returns windows.shell_execute's answer (1223: Windows' prompt for the
+    check and the start.
+
+    It is started with the user's own rights, never with the `runas` verb, for Everyone too: the
+    setup then asks Windows for administrator rights itself (appkata.iss: `PrivilegesRequired=lowest`,
+    with `/ALLUSERS` on its command line), and keeps a first process that runs as the user, which
+    is the one its `runasoriginaluser` starts the new AppKata from. Started elevated, the setup had
+    no user to go back to, and the new AppKata ran with the administrator's rights, as did every
+    installer and app started from it (CR1, #593). Returns windows.shell_execute's answer (1223: Windows' prompt for the
     file was declined). A SetupChanged when the file is gone, can't be held, is another file, or
     its record keeps no SHA-256 to hold it to: nothing was started. An OSError when Windows
     couldn't start it."""
@@ -1427,7 +1434,7 @@ def start_own_setup(rec: dict, args: str, elevate: bool = False) -> int:
             log.warning("%s: its signature was %r when it was downloaded and is %r now", setup, rec.get("pendingSignature"), status)
             raise SetupChanged("The downloaded AppKata setup's digital signature no longer checks as it did, "
                                "so it wasn't run; update again.")
-        return windows.shell_execute(setup, args, elevate=elevate, wait=False)
+        return windows.shell_execute(setup, args, elevate=False, wait=False)
 
 
 def _elevated_refusal(code: int) -> None:

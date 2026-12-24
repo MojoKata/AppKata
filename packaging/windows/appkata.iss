@@ -54,7 +54,9 @@ Root: HKA; Subkey: "Software\Classes\appkata\DefaultIcon"; ValueType: string; Va
 Root: HKA; Subkey: "Software\Classes\appkata\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\appkata.exe"" ""%1"""
 
 [Run]
-; after a self-update (R2.11.5): start the new version as the user who ran Setup
+; after a self-update (R2.11.5): start the new version as the user who ran Setup. runasoriginaluser
+; has a user to go back to only when Setup asked for administrator rights itself: AppKata starts
+; Setup without them, for Everyone too (/ALLUSERS), never with "Run as administrator" (CR1, #593).
 Filename: "{app}\appkata.exe"; Flags: nowait runasoriginaluser; Check: WantRelaunch
 Filename: "{app}\appkata.exe"; Description: "Open AppKata"; Flags: postinstall nowait skipifsilent runasoriginaluser; Check: not WantRelaunch
 

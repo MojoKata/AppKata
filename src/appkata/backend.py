@@ -278,9 +278,10 @@ class Backend(QObject):
         if rec.get("pendingSetup"):         # Windows: run the new setup silently; it starts AppKata again (R2.11.5)
             scope = "/ALLUSERS" if rec.get("scope") == "everyone" else "/CURRENTUSER"
             try:
-                # only while it is still the file that was verified when it was downloaded (CR1, #326)
-                install.start_own_setup(rec, f"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART {scope} /RELAUNCH=1",
-                                        elevate=rec.get("scope") == "everyone")
+                # only while it is still the file that was verified when it was downloaded (CR1, #326), and never
+                # elevated by AppKata: for Everyone the setup asks Windows itself, so the new AppKata it starts
+                # runs as the user (CR1, #593)
+                install.start_own_setup(rec, f"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART {scope} /RELAUNCH=1")
             except install.SetupChanged as e:
                 self._forget_pending_setup(rec)
                 self.toast.emit("error", str(e))

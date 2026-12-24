@@ -2107,3 +2107,25 @@ def test_restart_appkata_keeps_a_setup_windows_couldnt_start(be, pending):
     be.restartSelf()
     assert len(did.started) == 1 and did.quits == [] and did.toasts == [("error", "Couldn't start the AppKata setup: [Errno 5] Access is denied")]
     assert own_install(be)[0] == "9.9.9" and own_install(be)[1]["pendingSetup"] == did.file and os.path.isfile(did.file)
+
+
+# ---------------------------------------------------------------- ...for Everyone, without administrator rights of AppKata's asking (CR1, #593)
+# How it slipped past: /RELAUNCH and the setup's [Run] line were in no test, and the VM run installs
+# for Just me alone, where nothing is elevated. What the two halves need of each other (the setup's
+# runasoriginaluser has a user to go back to only when the setup itself asked Windows for
+# administrator rights) was written in neither.
+
+@pytest.mark.parametrize("scope, word", [("me", "/CURRENTUSER"), ("everyone", "/ALLUSERS")])
+def test_restart_appkata_starts_its_setup_as_the_user_so_the_new_appkata_is_no_administrator(be, pending, scope, word):
+    did = pending(scope)
+    be.restartSelf()
+    assert [(s["elevate"], s["args"]) for s in did.started] == [(False, SETUP_ARGS.format(word))] and did.quits == [1]
+    # the other half, in the setup: it may raise itself when its command line says so, and it starts the
+    # new AppKata as the user who started it
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "packaging", "windows", "appkata.iss"), encoding="utf-8") as f:
+        iss = f.read().splitlines()
+    assert "PrivilegesRequired=lowest" in iss
+    assert "commandline" in next(line for line in iss if line.startswith("PrivilegesRequiredOverridesAllowed=")).split("=")[1].split()
+    relaunch = [line for line in iss if line.startswith("Filename:") and "Check: WantRelaunch" in line]
+    assert len(relaunch) == 1 and "runasoriginaluser" in relaunch[0].split("Flags:")[1].split(";")[0].split()
