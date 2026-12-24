@@ -308,7 +308,9 @@ outside those sizes) can't be verified: the change counts as one whose signature
 
 R10.7.1. When a Trust is added (R7.6.2), the commit that last changed `AppKata.md` must be
 signed. Its signing keys become the first Authorities, trusted on first use after the user
-confirms them.
+confirms them. When branches that each changed the file were joined by a merge that left it as
+every one of them had it, several commits changed it last: each of them must be signed, and the
+signing keys of all of them are the ones shown.
 
 An OpenPGP Authority is a main key, known by that key's fingerprint. A commit signed with one of
 the key's signing subkeys is signed by that Authority, and it is the main key's fingerprint and

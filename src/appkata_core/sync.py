@@ -187,9 +187,10 @@ class Preview:
     url: str
     name: str
     path: str
-    commit: str
+    commit: str                                          # the signed commit that last changed the file (the last of them)
     date: str
     signers: list[dict] = field(default_factory=list)   # {kind, fingerprint, key, name, email}
+    start: str = ""                                      # the commit the Trust starts at, when it isn't `commit` (gitsig.trust_start)
     apps: int = 0
     warnings: list[str] = field(default_factory=list)
     error: str = ""
@@ -270,25 +271,31 @@ def preview_trust(http: Http, url: str, root: str | None = None) -> Preview:
         tip = gitsig.fetch(loc, os.path.join(dest, "repo"))
         repo = os.path.join(dest, "repo")
         path = gitsig.find_file(repo, tip, loc.path)
-        commit = gitsig.last_commit_touching(repo, tip, path)
-        content = gitsig.show(repo, commit, path)
+        # every commit that last changed the file must be signed (R10.7.1): one, or several that a merge joined
+        start, last = gitsig.trust_start(repo, tip, path)
+        content = gitsig.show(repo, start, path)
         tf = trustfile.parse(content)
-        chk = gitsig.check_commit(repo, commit)
-        p = Preview(url, trust_name(url, content), path, commit, chk.date, apps=len(tf.rows), warnings=tf.warnings,
-                    repo_dir=repo)
-        if chk.status == "unsigned":
-            p.error = f"The commit that last changed {path} ({commit[:7]}) isn't signed. A Trust needs signed changes."
-            return p
-        if chk.status == "nokey" and chk.signer:
-            chk = _find_signer(http, repo, chk)
-        if chk.status != "good" or not chk.signer:
-            p.error = (f"The signature on {commit[:7]} couldn't be verified: {chk.reason or chk.status}." if chk.status != "nokey"
-                       else f"The OpenPGP key {gitsig_short(chk.signer.fingerprint if chk.signer else '')} that signed {commit[:7]} "
-                            "couldn't be found (looked in .appkata/keys/ and keys.openpgp.org).")
-            return p
-        s = chk.signer
-        p.signers.append({"kind": s.kind, "fingerprint": s.fingerprint, "key": s.key, "name": s.name or chk.author,
-                          "email": s.email or chk.author_email, "commit": commit, "date": chk.date})
+        checks = [gitsig.check_commit(repo, commit) for commit in last]
+        p = Preview(url, trust_name(url, content), path, last[-1], checks[-1].date, apps=len(tf.rows), warnings=tf.warnings,
+                    repo_dir=repo, start=start)
+        signers: dict[str, dict] = {}
+        for commit, chk in zip(last, checks):
+            if chk.status == "unsigned":
+                which = "The commit" if len(last) == 1 else f"One of the {len(last)} commits"
+                p.error = f"{which} that last changed {path} ({commit[:7]}) isn't signed. A Trust needs signed changes."
+                return p
+            if chk.status == "nokey" and chk.signer:
+                chk = _find_signer(http, repo, chk)
+            if chk.status != "good" or not chk.signer:
+                p.error = (f"The signature on {commit[:7]} couldn't be verified: {chk.reason or chk.status}." if chk.status != "nokey"
+                           else f"The OpenPGP key {gitsig_short(chk.signer.fingerprint if chk.signer else '')} that signed {commit[:7]} "
+                                "couldn't be found (looked in .appkata/keys/ and keys.openpgp.org).")
+                return p
+            s = chk.signer
+            signers[s.fingerprint.upper() if s.kind == "gpg" else s.fingerprint] = {
+                "kind": s.kind, "fingerprint": s.fingerprint, "key": s.key, "name": s.name or chk.author,
+                "email": s.email or chk.author_email, "commit": commit, "date": chk.date}
+        p.signers = list(signers.values())
         return p
     except gitsig.GitError as e:
         return Preview(url, "", loc.path, "", "", error=str(e))
@@ -304,11 +311,12 @@ def add_trust(db: DB, p: Preview, root: str | None = None) -> int:
     shutil.rmtree(dest, ignore_errors=True)
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     shutil.move(p.repo_dir, dest)
-    content = gitsig.show(dest, p.commit, p.path)
+    start = p.start or p.commit
+    content = gitsig.show(dest, start, p.path)
     tf = trustfile.parse(content)
     with db.tx():
         cur = db.x("""INSERT INTO trusts(url, name, path, verified_commit, verified_at, synced_at, warnings, added_at)
-                      VALUES(?,?,?,?,?,?,?,?)""", (p.url, p.name, p.path, p.commit, now(), now(), json.dumps(tf.warnings), now()))
+                      VALUES(?,?,?,?,?,?,?,?)""", (p.url, p.name, p.path, start, now(), now(), json.dumps(tf.warnings), now()))
         tid = cur.lastrowid
         for s in p.signers:
             db.x("""INSERT INTO authorities(trust_id, kind, fingerprint, key, name, email, first_commit, first_at,

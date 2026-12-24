@@ -181,12 +181,43 @@ def commits_touching(repo: str, tip: str, path: str, since: str = "") -> list[st
     return list(seen)
 
 
-def last_commit_touching(repo: str, tip: str, path: str) -> str:
-    """The commit that last changed `path` (R10.7.1): the last one `commits_touching` lists, so adding a
-    Trust and following it agree on which commits changed the file. No commit between it and the tip
-    changed the file, so its file is the tip's."""
-    commits = commits_touching(repo, tip, path)
-    return commits[-1] if commits else ""
+def last_commits_touching(repo: str, tip: str, path: str) -> list[str]:
+    """The commits that last changed `path` (R10.7.1): those `commits_touching` lists that no other of
+    them is built on, in its order. No commit between one of them and the tip changed the file, so
+    the file of each is the tip's.
+
+    It is one commit, unless branches that each changed the file were joined by a merge whose file
+    is every parent's (two people made the same change; a branch was merged that already had it).
+    Then each of them changed it last, and none stands for the others: taking the last one git
+    lists let the order of that merge's parents choose which commit Add trust checked, so a Trust
+    was refused or added by it, and one added at the signed commit stopped at the other at its
+    first sync (#839's review, P1-3)."""
+    changed = commits_touching(repo, tip, path)
+    if len(changed) < 2:
+        return changed
+    parents = {line.split()[0]: line.split()[1:] for line in git(repo, "rev-list", "--parents", tip, "--").splitlines() if line}
+
+    def reached(start: list[str], stop_at_changes: bool) -> set[str]:
+        seen, todo, changes = set(), list(start), set(changed)
+        while todo:
+            c = todo.pop()
+            if c not in seen:
+                seen.add(c)
+                if not (stop_at_changes and c in changes):
+                    todo.extend(parents.get(c, []))
+        return seen
+    first = reached([tip], True) & set(changed)         # the first change met on each way down from the tip
+    under = reached([p for c in first for p in parents.get(c, [])], False)        # one of them may be under another
+    return [c for c in changed if c in first and c not in under]
+
+
+def trust_start(repo: str, tip: str, path: str) -> tuple[str, list[str]]:
+    """(the commit a Trust starts at, the commits that last changed `path`), for adding a Trust and for
+    importing one: every one of those commits must be signed. The Trust starts at the one such
+    commit, and at the tip when there are several: its file is theirs, and every one of them is
+    under it, so the first sync has none of them, nor what is under them, left to walk."""
+    last = last_commits_touching(repo, tip, path)
+    return (last[0] if len(last) == 1 else tip if last else ""), last
 
 
 def is_ancestor(repo: str, a: str, b: str) -> bool:

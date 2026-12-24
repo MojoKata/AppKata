@@ -260,6 +260,99 @@ def test_adding_a_trust_takes_the_merge_as_the_commit_that_last_changed_the_file
     assert t["problem"] == "" and t["verified_commit"] == m and rows(db, tid)["Xz"]["trust"] == 0
 
 
+# ---------------------------------------------------------------- two commits that each changed the file last (#839's review, P1-3)
+# Two branches each bring AppKata.md to the same text and a merge that changes nothing joins them: both commits
+# changed the file last. Adding a Trust checked the one git happened to list last, which the order of the merge's
+# parents sets. How it slipped past: #227's tests of Add trust had one last change, a merge that wrote the file.
+# The class is "an answer taken from one of several equals", so each test below runs with both orders.
+def twice(repo, second, parents, before=None):
+    """`first` signed by A, then two commits on two branches that each bring the file to Trust 1, the first
+    signed by A and the second as `second` says, joined by an unsigned merge that changes nothing, its parents
+    in the order `parents` names. `before` is an older commit on the second one's branch. (first, c, d, the merge)."""
+    write(repo, TABLE + row("Xz", 5))
+    first = devtools.commit(repo, "first", ssh_seed=A)
+    git_(repo, "checkout", "-q", "-b", "other")
+    if before:
+        write(repo, TABLE + row("Xz", 3))
+        devtools.commit(repo, "an older change", **before)
+    write(repo, TABLE + row("Xz", 1))
+    d = devtools.commit(repo, "Trust 1, again", **second)
+    git_(repo, "checkout", "-q", "main")
+    write(repo, TABLE + row("Xz", 1))
+    c = devtools.commit(repo, "Trust 1", ssh_seed=A)
+    if parents == "the other one first":
+        git_(repo, "checkout", "-q", "other")
+        merge(repo, "main")
+        git_(repo, "checkout", "-q", "main")
+        git_(repo, "reset", "-q", "--hard", "other")
+    else:
+        merge(repo, "other")
+    return first, c, d, tip(repo)
+
+
+ORDERS = pytest.mark.parametrize("parents", ["its own first", "the other one first"])
+
+
+@ORDERS
+def test_adding_a_trust_checks_every_commit_that_last_changed_the_file(env, parents):
+    repo, db, root = env
+    first, c, d, m = twice(repo, {}, parents)                         # the second one isn't signed
+    assert set(gitsig.last_commits_touching(repo, m, "AppKata.md")) == {c, d}
+    p = sync.preview_trust(Http(), repo)
+    assert p.error == f"One of the 2 commits that last changed AppKata.md ({d[:7]}) isn't signed. A Trust needs signed changes.", p.error
+    assert not p.signers
+    r = " ".join(reqdocs.item("R10.7.1").split())
+    assert "each of them must be signed" in r
+
+
+@ORDERS
+@pytest.mark.parametrize("before", [None, {}], ids=["", "over an older unsigned change"])
+def test_a_trust_added_at_two_last_changes_has_both_signers_and_its_first_sync_has_nothing_to_say(env, parents, before):
+    repo, db, root = env
+    first, c, d, m = twice(repo, {"ssh_seed": B}, parents, before)
+    p = sync.preview_trust(Http(), repo)
+    assert not p.error, p.error
+    assert {s["fingerprint"]: s["commit"] for s in p.signers} == {SshKeys().fingerprint(0): c, SshKeys().fingerprint(1): d}
+    assert p.commit in (c, d)                       # a signed commit is the one shown
+    tid = sync.add_trust(db, p, root)
+    t = synced(env, tid)
+    assert (t["problem"], t["problem_detail"], t["verified_commit"]) == ("", "", m) and rows(db, tid)["Xz"]["trust"] == 1
+    write(repo, TABLE + row("Xz", 2))               # and the Trust goes on from there
+    nxt = devtools.commit(repo, "next", ssh_seed=B)
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("", nxt) and rows(db, tid)["Xz"]["trust"] == 2
+
+
+@ORDERS
+def test_an_import_checks_every_commit_that_last_changed_the_file(env, parents):
+    from appkata_core import transfer
+    repo, db, root = env
+    first, c, d, m = twice(repo, {"ssh_seed": B}, parents)
+    keys = SshKeys()
+    both = [{"kind": "ssh", "fingerprint": keys.fingerprint(who), "key": keys.key(who)} for who in (0, 1)]
+    out = transfer.apply(db, Http(), {"sources": [], "trusts": [{"url": repo, "name": "Reviews", "authorities": both[:1]}]}, root)
+    assert out["trusts"] == 0 and out["problems"] == [f"Reviews: the latest change ({d[:7]}) isn't signed by one of its authorities"]
+    out = transfer.apply(db, Http(), {"sources": [], "trusts": [{"url": repo, "name": "Reviews", "authorities": both}]}, root)
+    assert out["trusts"] == 1 and not out["problems"], out
+    tid = db.one("SELECT id FROM trusts")["id"]
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("", m) and rows(db, tid)["Xz"]["trust"] == 1
+
+
+def test_one_commit_is_the_last_change_when_the_others_are_under_it(env):
+    # a merge that wrote the file is the one last change (the test above this section), and so is a commit
+    # built on another: only commits that no other change is built on count
+    repo, db, root = env
+    first, c, d, m = twice(repo, {"ssh_seed": B}, "its own first")
+    assert gitsig.last_commits_touching(repo, c, "AppKata.md") == [c] and gitsig.last_commits_touching(repo, first, "AppKata.md") == [first]
+    write(repo, TABLE + row("Xz", 2))
+    nxt = devtools.commit(repo, "next", ssh_seed=A)
+    assert gitsig.last_commits_touching(repo, nxt, "AppKata.md") == [nxt]
+    p = sync.preview_trust(Http(), repo)
+    assert not p.error and p.commit == nxt and [s["commit"] for s in p.signers] == [nxt]
+    assert gitsig.last_commits_touching(repo, nxt, "docs/none.md") == []
+
+
 # ---------------------------------------------------------------- each outcome of a walk, with each kind of key (CR1 #255)
 needs_gpg = pytest.mark.skipif(not shutil.which("gpg"), reason="gpg not installed")
 
