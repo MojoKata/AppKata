@@ -615,6 +615,21 @@ def test_a_verifier_that_fails_on_a_signature_makes_it_a_bad_one(env, monkeypatc
     assert (chk.status, chk.reason, chk.signer) == ("bad", "the signature can't be read", None)
 
 
+def test_a_commit_signed_with_an_rsa_key_too_large_to_check_is_refused_with_its_reason(env):
+    # CR1 #230: the key is the signature's own, and checking with one of this size took as long as its writer liked.
+    # tests/test_sshsig.py has the sizes and the exponents; this is what the Trust's row says
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "second")
+    key = ssh_string(b"ssh-rsa") + ssh_string((65537).to_bytes(3, "big")) + ssh_string(b"\x00\x80" + b"\x00" * 32766 + b"\x01")
+    hostile = with_signature(repo, armored(b"SSHSIG" + (1).to_bytes(4, "big") + ssh_string(key) + ssh_string(b"git") + ssh_string(b"")
+                                           + ssh_string(b"sha512") + ssh_string(ssh_string(b"rsa-sha2-512") + ssh_string(b"\x01" * 32768))))
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("bad", first) and rows(db, tid)["Xz"]["trust"] == 5
+    assert t["problem_detail"] == f"Commit {hostile[:7]}: an RSA key of 262144 bits isn't accepted (2048 to 16384 bits are); not applied."
+
+
 def two_trusts(tmp_path, monkeypatch):
     """Two Trusts of one database, each with a signed change to apply, and a Sync that does only the Trusts."""
     monkeypatch.setenv("APPKATA_DATA", str(tmp_path / "data"))

@@ -45,7 +45,7 @@ CODE = {
 }
 
 TESTS = {
-    "trust": ["tests/test_trust.py", "tests/test_version_reviews.py"],
+    "trust": ["tests/test_trust.py", "tests/test_sshsig.py", "tests/test_version_reviews.py"],
     # URLs, versions, assets, metadata, AppKata.md and scoring: mostly the Sources' parsing
     "sources": ["tests/test_core.py", "tests/test_forges.py"],
     "install": ["tests/test_appkind.py", "tests/test_install_review.py", "tests/test_launch.py",

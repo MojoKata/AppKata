@@ -178,11 +178,26 @@ _DIGEST_INFO = {"sha256": bytes.fromhex("3031300d060960864801650304020105000420"
                 "sha512": bytes.fromhex("3051300d060960864801650304020305000440")}
 
 
+# The key a signature is checked with is the one inside it, so its size is its writer's choice, and
+# so was the cost of the `pow` below, which grows with the modulus times the exponent: one commit
+# with a made-up key of a few hundred kilobits kept every follower's Sync in it for hours (CR1 #230).
+# The modulus is held to what OpenSSH takes (SSH_RSA_MINIMUM_MODULUS_SIZE is lower, 1024; its
+# maximum is this one), and the exponent to 32 bits, as keys have (65537 nearly always): odd and
+# over 1, since with 1 a "signature" is the padded hash itself, whatever the modulus.
+RSA_MIN_BITS, RSA_MAX_BITS, RSA_EXPONENT_BITS = 2048, 16384, 32
+
+
 def _rsa_verify(e: int, n: int, msg: bytes, sig: bytes, hname: str) -> bool:
-    k = (n.bit_length() + 7) // 8
-    if len(sig) != k or n.bit_length() < 2048:
+    bits = n.bit_length()
+    if not RSA_MIN_BITS <= bits <= RSA_MAX_BITS:
+        raise SshSigError(f"an RSA key of {bits} bits isn't accepted ({RSA_MIN_BITS} to {RSA_MAX_BITS} bits are)")
+    if e < 3 or e % 2 == 0 or e.bit_length() > RSA_EXPONENT_BITS:
+        raise SshSigError("the RSA key's exponent isn't accepted")
+    k = (bits + 7) // 8
+    s = int.from_bytes(sig, "big")
+    if len(sig) != k or s >= n:        # one signature has one form: as long as the key, and a number below it
         return False
-    em = pow(int.from_bytes(sig, "big"), e, n).to_bytes(k, "big")
+    em = pow(s, e, n).to_bytes(k, "big")
     t = _DIGEST_INFO[hname] + hashlib.new(hname, msg).digest()
     return em == b"\x00\x01" + b"\xff" * (k - len(t) - 3) + b"\x00" + t
 

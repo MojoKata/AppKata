@@ -295,7 +295,9 @@ commit must be signed by an enabled Authority of the Trust. Accepted signature t
 
 X.509 is not supported. Signatures are verified locally; the forge's "Verified" badge is not
 used. SSH signatures are checked by AppKata itself (Ed25519, RSA, ECDSA P-256), because
-`ssh-keygen -Y` needs OpenSSH 8.2+ and some supported systems ship older ones.
+`ssh-keygen -Y` needs OpenSSH 8.2+ and some supported systems ship older ones. An RSA key is one
+of 2048 to 16384 bits, the largest OpenSSH takes, with a public exponent of at most 32 bits: a
+signature made with any other RSA key doesn't verify (R10.8).
 
 R10.7.1. When a Trust is added (R7.6.2), the commit that last changed `AppKata.md` must be
 signed. Its signing keys become the first Authorities, trusted on first use after the user
