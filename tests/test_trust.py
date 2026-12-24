@@ -969,6 +969,60 @@ def test_a_walk_stops_at_a_signature_that_does_not_match(env, keys):
         assert adv.stopped.signer is None and adv.stopped.reason == "the signature doesn't match"
 
 
+def test_an_ssh_fingerprint_that_differs_only_in_case_is_another_key(env):
+    # CR1 #876: an SSH fingerprint is base64, where "a" and "A" are different digits. The walk and an import
+    # compared every fingerprint in capitals, so such a key was the Authority; Add trust already kept them apart.
+    repo, db, root = env
+    keys = SshKeys()
+    repo, first = started(env, keys)
+    write(repo, TABLE + row("Xz", 4))
+    second = keys.commit(repo, "second")
+    fpr = keys.fingerprint(0)
+    other = fpr[:7] + fpr[7:].swapcase()
+    assert fpr.startswith("SHA256:") and other != fpr and other.upper() == fpr.upper()
+    adv = gitsig.advance(repo, second, "AppKata.md", first, [gitsig.Authority("ssh", other)])
+    assert (adv.verified, adv.problem, adv.stopped.commit) == (first, "unknown-signer", second)          # it was verified
+    adv = gitsig.advance(repo, second, "AppKata.md", first, [gitsig.Authority("ssh", other, enabled=False)])
+    assert (adv.verified, adv.problem) == (first, "unknown-signer")                                      # nor is it that one, disabled
+    adv = gitsig.advance(repo, second, "AppKata.md", first, [gitsig.Authority("ssh", fpr)])
+    assert (adv.verified, adv.problem) == (second, "")
+    assert gitsig.same_key("ssh", other) != gitsig.same_key("ssh", fpr) and gitsig.same_key("gpg", "ab12") == gitsig.same_key("gpg", "AB12")
+    assert "An SSH fingerprint is compared as it is written" in " ".join(reqdocs.item("R10.7").split())
+
+
+def test_an_import_takes_no_ssh_key_for_an_authoritys_by_a_fingerprint_that_differs_in_case(env):
+    from appkata_core import transfer
+    repo, db, root = env
+    keys = SshKeys()
+    repo, first = started(env, keys)
+    fpr = keys.fingerprint(0)
+    other = fpr[:7] + fpr[7:].swapcase()
+    mine = {"sources": [], "trusts": [{"url": repo.url, "name": "Reviews", "authorities": [{"kind": "ssh", "fingerprint": other, "key": keys.key(0)}]}]}
+    out = transfer.apply(db, Http(), mine, root)
+    assert (out["trusts"], out["problems"]) == (0, [f"Reviews: the latest change ({first[:7]}) isn't signed by one of its authorities"])      # it was added
+    mine["trusts"][0]["authorities"][0]["fingerprint"] = fpr
+    out = transfer.apply(db, Http(), mine, root)
+    assert (out["trusts"], out["problems"]) == (1, []), out
+
+
+@needs_gpg
+def test_an_openpgp_fingerprint_is_the_same_key_in_either_case(env, gnupg):
+    # the other half of CR1 #876: hex digits, which gpg writes in capitals and people in either
+    from appkata_core import transfer
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    repo, first = started(env, keys)
+    write(repo, TABLE + row("Xz", 4))
+    second = keys.commit(repo, "second")
+    fpr = keys.fingerprint(0)
+    assert fpr.lower() != fpr
+    adv = gitsig.advance(repo, second, "AppKata.md", first, [gitsig.Authority("gpg", fpr.lower(), keys.key(0))])
+    assert (adv.verified, adv.problem) == (second, "")
+    mine = {"sources": [], "trusts": [{"url": repo.url, "name": "Reviews", "authorities": [{"kind": "gpg", "fingerprint": fpr.lower(), "key": keys.key(0)}]}]}
+    out = transfer.apply(db, KeyServer(), mine, root)
+    assert (out["trusts"], out["problems"]) == (1, []), out
+
+
 def test_a_walk_refuses_a_history_without_the_verified_commit(env, keys):
     repo, first = started(env, keys)
     git_(repo, "checkout", "-q", "--orphan", "other")

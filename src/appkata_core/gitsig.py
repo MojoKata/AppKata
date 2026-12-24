@@ -957,6 +957,14 @@ class Authority:
     pending: bool = False      # a new signer the user hasn't approved: still unknown (R7.6.6)
 
 
+def same_key(kind: str, fingerprint: str) -> str:
+    """What two keys of one kind are compared by: an OpenPGP fingerprint is hex digits, the same key in either
+    case, and is compared in capitals; an SSH one is `SHA256:` and base64, where a capital and a small letter
+    are different digits, and is compared as it is. Every fingerprint was put in capitals, so two SSH keys
+    whose fingerprints differ only in case were one Authority (CR1 #876)."""
+    return fingerprint.upper() if kind == "gpg" else fingerprint
+
+
 @dataclass
 class Advance:
     """The result of checking new commits (R10.8)."""
@@ -1008,8 +1016,8 @@ def advance(repo: str, tip: str, path: str, since: str, authorities: list[Author
     that only as the first point above says."""
     if since and not is_ancestor(repo, since, tip):
         return Advance(verified=since, problem="rewritten")
-    enabled = {a.fingerprint.upper(): a for a in authorities if a.enabled and not a.pending}
-    known = {a.fingerprint.upper(): a for a in authorities if not a.pending}
+    enabled = {same_key(a.kind, a.fingerprint) for a in authorities if a.enabled and not a.pending}
+    known = {same_key(a.kind, a.fingerprint) for a in authorities if not a.pending}
     accepted = {} if accepted is None else accepted
     order, parents, _ = _touching(repo, tip, signed_paths(path), since)
     res = Advance(verified=since)
@@ -1018,7 +1026,7 @@ def advance(repo: str, tip: str, path: str, since: str, authorities: list[Author
         return [a.key for a in authorities if a.kind == "gpg" and a.key]
 
     def problem(chk: Check) -> str:
-        fpr = chk.signer.fingerprint.upper() if chk.signer else ""
+        fpr = same_key(chk.signer.kind, chk.signer.fingerprint) if chk.signer else ""
         if chk.status == "unsigned":
             return "unsigned"
         if chk.status == "good":
@@ -1033,7 +1041,7 @@ def advance(repo: str, tip: str, path: str, since: str, authorities: list[Author
         if c in accepted:
             continue
         chk = check_commit(repo, c, keys())
-        if not (chk.status == "good" and chk.signer.fingerprint.upper() in enabled):
+        if not (chk.status == "good" and same_key(chk.signer.kind, chk.signer.fingerprint) in enabled):
             res.stopped, res.problem, refused = chk, problem(chk), [c]
             break
         had = [(a, a.key) for a in authorities]

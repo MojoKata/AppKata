@@ -292,7 +292,9 @@ of the Trust. Accepted signature types:
 - **GPG**, verified against the Authority's public key.
 - **SSH**, verified by AppKata itself against the Authorities' public keys. An SSH signature
   carries the key it was made with: the commit is accepted when the signature verifies with that
-  key and the key is an enabled Authority's, by its fingerprint. No `allowed_signers` file is
+  key and the key is an enabled Authority's, by its fingerprint. An SSH fingerprint is compared
+  as it is written: it is base64, where a capital and a small letter are different digits (an
+  OpenPGP fingerprint is hex digits, the same key in either case). No `allowed_signers` file is
   built and OpenSSH isn't used, because `ssh-keygen -Y` needs OpenSSH 8.2+ and some supported
   systems ship older ones.
 - **Nostr**, for ngit Trusts, where the repository state event is signed by a maintainer's

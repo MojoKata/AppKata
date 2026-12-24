@@ -147,10 +147,11 @@ def _import_trust(db: DB, t: dict, root: str | None) -> str:
         revoked = gitsig.revocations_taken({a["fingerprint"].upper(): a["key"] for a in with_key}, published) if with_key else {}
         for a in with_key:
             a["key"] = revoked.get(a["fingerprint"].upper(), a["key"])
-        fps = {a["fingerprint"].upper() for a in auths if a.get("enabled", True)}
+        # (an SSH fingerprint as it is: in capitals, as these were compared, two that differ in case are one: CR1 #876)
+        fps = {gitsig.same_key(a["kind"], a["fingerprint"]) for a in auths if a.get("enabled", True)}
         for change in last:
             chk = gitsig.check_commit(repo, change, [a["key"] for a in auths if a["kind"] == "gpg" and a.get("key")])
-            if chk.status != "good" or not chk.signer or chk.signer.fingerprint.upper() not in fps:
+            if chk.status != "good" or not chk.signer or gitsig.same_key(chk.signer.kind, chk.signer.fingerprint) not in fps:
                 return f"the latest change ({change[:7]}) isn't signed by one of its authorities"
         tf = trustfile.parse(gitsig.show(repo, commit, path))
         final = sync.trust_dir(t["url"], root)

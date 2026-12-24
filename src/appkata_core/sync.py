@@ -326,7 +326,7 @@ def _preview_trust(http: Http, url: str) -> Preview:
                                 "couldn't be found (looked in .appkata/keys/ and keys.openpgp.org).")
                 return p
             s = chk.signer
-            signers[s.fingerprint.upper() if s.kind == "gpg" else s.fingerprint] = {
+            signers[gitsig.same_key(s.kind, s.fingerprint)] = {
                 "kind": s.kind, "fingerprint": s.fingerprint, "key": s.key, "name": s.name or chk.author,
                 "email": s.email or chk.author_email, "commit": commit, "date": chk.date}
         # The folder of the commit a Trust starts at is the first one its keys are read from (R10.7.4), whatever
