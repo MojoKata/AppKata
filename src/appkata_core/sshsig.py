@@ -1,8 +1,8 @@
-"""SSH signatures (git's gpg.format=ssh) verified in pure Python, so trust checks don't
-depend on the installed OpenSSH (ssh-keygen -Y needs 8.2+; Windows 10 and RHEL 8 ship older).
+"""SSH signatures (git's gpg.format=ssh) verified in pure Python (R10.7), so a Trust's checks don't
+depend on the installed OpenSSH (ssh-keygen -Y needs 8.2+, and Windows 10 ships an older one).
 
-Supports ssh-ed25519, rsa-sha2-256/512 and ecdsa-sha2-nistp256 (PROTOCOL.sshsig).
-Ed25519 signing is included for tests and demo data only.
+Supports ssh-ed25519, rsa-sha2-256/512 and ecdsa-sha2-nistp256 (PROTOCOL.sshsig). This module only
+verifies: nothing in it signs or takes a private key.
 """
 
 from __future__ import annotations
@@ -156,23 +156,6 @@ def ed25519_verify(pub: bytes, msg: bytes, sig: bytes) -> bool:
     return _eq(_mul(s, _B), _add(r, _mul(h, a)))
 
 
-def ed25519_keypair(seed: bytes) -> tuple[bytes, bytes]:
-    """(seed, public key) — for tests and demo data."""
-    h = hashlib.sha512(seed).digest()
-    a = int.from_bytes(h[:32], "little") & ((1 << 254) - 8) | (1 << 254)
-    return seed, _enc(_mul(a, _B))
-
-
-def ed25519_sign(seed: bytes, msg: bytes) -> bytes:
-    h = hashlib.sha512(seed).digest()
-    a = int.from_bytes(h[:32], "little") & ((1 << 254) - 8) | (1 << 254)
-    pub = _enc(_mul(a, _B))
-    r = int.from_bytes(hashlib.sha512(h[32:] + msg).digest(), "little") % _L
-    rp = _enc(_mul(r, _B))
-    k = int.from_bytes(hashlib.sha512(rp + pub + msg).digest(), "little") % _L
-    return rp + ((r + k * a) % _L).to_bytes(32, "little")
-
-
 # ---------------------------------------------------------------- rsa, ecdsa p-256
 _DIGEST_INFO = {"sha256": bytes.fromhex("3031300d060960864801650304020105000420"),
                 "sha512": bytes.fromhex("3051300d060960864801650304020305000440")}
@@ -305,20 +288,3 @@ def verify(armored: str, message: bytes, namespace: str = "git") -> bytes:
     if not ok:
         raise SshSigError("the signature doesn't match")
     return pub
-
-
-def sign_ed25519(seed: bytes, message: bytes, namespace: str = "git") -> str:
-    """An armored SSHSIG (tests and demo data)."""
-    _, pub = ed25519_keypair(seed)
-    pub_blob = _string(b"ssh-ed25519") + _string(pub)
-    signed = MAGIC + _string(namespace.encode()) + _string(b"") + _string(b"sha512") + \
-        _string(hashlib.sha512(message).digest())
-    sig = _string(b"ssh-ed25519") + _string(ed25519_sign(seed, signed))
-    blob = MAGIC + struct.pack(">I", 1) + _string(pub_blob) + _string(namespace.encode()) + _string(b"") + \
-        _string(b"sha512") + _string(sig)
-    b64 = base64.b64encode(blob).decode()
-    return "\n".join([ARMOR_BEGIN] + [b64[i:i + 70] for i in range(0, len(b64), 70)] + [ARMOR_END])
-
-
-def ed25519_pub_blob(seed: bytes) -> bytes:
-    return _string(b"ssh-ed25519") + _string(ed25519_keypair(seed)[1])

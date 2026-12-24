@@ -303,7 +303,7 @@ def build(d: str) -> None:
     for k in ("rp", "tk", "ab", "ln", "sv"):          # earlier-approved members
         name, email, seed = PEOPLE[k]
         from appkata_core import sshsig
-        blob = sshsig.ed25519_pub_blob(seed)
+        blob = devtools.ed25519_pub_blob(seed)
         db.x("""INSERT INTO authorities(trust_id, kind, fingerprint, key, name, email, first_commit, first_at, last_commit, last_at)
                 VALUES(?,?,?,?,?,?,?,?,?,?)""", (tid, "ssh", sshsig.fingerprint(blob), sshsig.key_line(blob), name, email,
                                                  p.commit, "2025-03-12T09:00:00Z", p.commit, "2025-03-12T09:00:00Z"))
@@ -325,7 +325,7 @@ def build(d: str) -> None:
     tid = sync.add_trust(db, p)
     name, email, seed = PEOPLE["ay"]
     from appkata_core import sshsig
-    blob = sshsig.ed25519_pub_blob(seed)
+    blob = devtools.ed25519_pub_blob(seed)
     db.x("INSERT INTO authorities(trust_id, kind, fingerprint, key, name, email, first_commit, first_at) VALUES(?,?,?,?,?,?,?,?)",
          (tid, "ssh", sshsig.fingerprint(blob), sshsig.key_line(blob), name, email, p.commit, "2025-06-01T08:00:00Z"))
 

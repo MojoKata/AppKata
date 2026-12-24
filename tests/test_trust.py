@@ -282,7 +282,7 @@ class SshKeys:
         self.seeds = [A, B]
 
     def fingerprint(self, who):
-        return sshsig.fingerprint(sshsig.ed25519_pub_blob(self.seeds[who]))
+        return sshsig.fingerprint(devtools.ed25519_pub_blob(self.seeds[who]))
 
     def key(self, who):
         return devtools.ssh_key_line(self.seeds[who])
@@ -587,7 +587,7 @@ def test_an_ssh_signature_that_cannot_be_read_is_a_bad_signature(env, signature)
     hostile = with_signature(repo, signature)
     chk = gitsig.check_commit(repo, hostile)
     assert chk.status == "bad" and chk.reason and "codec" not in chk.reason and "base64" not in chk.reason, chk
-    adv = gitsig.advance(repo, hostile, "AppKata.md", first, [gitsig.Authority("ssh", sshsig.fingerprint(sshsig.ed25519_pub_blob(A)))])
+    adv = gitsig.advance(repo, hostile, "AppKata.md", first, [gitsig.Authority("ssh", sshsig.fingerprint(devtools.ed25519_pub_blob(A)))])
     assert (adv.verified, adv.problem, adv.stopped.commit) == (first, "bad", hostile)
     t = synced(env, tid)
     assert t["problem"] == "bad" and hostile[:7] in t["problem_detail"] and t["verified_commit"] == first
@@ -609,7 +609,7 @@ def test_a_verifier_that_fails_on_a_signature_makes_it_a_bad_one(env, monkeypatc
     monkeypatch.setattr(sshsig, "verify", fails)
     chk = gitsig.check_commit(repo, c)
     assert (chk.status, chk.reason) == ("bad", "the signature can't be read")
-    assert chk.signer.fingerprint == sshsig.fingerprint(sshsig.ed25519_pub_blob(A))        # the key it claims to be by
+    assert chk.signer.fingerprint == sshsig.fingerprint(devtools.ed25519_pub_blob(A))        # the key it claims to be by
     monkeypatch.setattr(sshsig, "signer_blob", fails)
     chk = gitsig.check_commit(repo, c)
     assert (chk.status, chk.reason, chk.signer) == ("bad", "the signature can't be read", None)

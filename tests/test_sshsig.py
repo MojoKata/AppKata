@@ -7,12 +7,13 @@ is put together by the test, field by field, with nothing of sshsig's own."""
 
 import base64
 import hashlib
+import inspect
 import subprocess
 from dataclasses import dataclass
 
 import pytest
 
-from appkata_core import gitsig, sshsig
+from appkata_core import devtools, gitsig, sshsig
 
 MESSAGE = (b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Jo <jo@desk.coop> 1766534400 +0000\n"
            b"committer Jo <jo@desk.coop> 1766534400 +0000\n\nfirst\n")
@@ -490,15 +491,15 @@ def test_an_ed25519_signature_is_one_number_in_one_form():
 
 
 def test_the_ed25519_signer_of_the_tests_makes_what_the_verifier_and_the_format_ask():
-    # sign_ed25519 signs the test and demo commits: its signatures have the fields OpenSSH's have, and are the
+    # devtools.sign_ed25519 signs the test and demo commits: its signatures have the fields OpenSSH's have, and are the
     # one signature the key has for a message (Ed25519 has no random part)
     seed = b"\x11" * 32
-    signature = sshsig.sign_ed25519(seed, MESSAGE)
+    signature = devtools.sign_ed25519(seed, MESSAGE)
     key, namespace, reserved, hash_name, kind, raw = fields(signature)
-    assert (key, namespace, reserved, hash_name, kind) == (sshsig.ed25519_pub_blob(seed), b"git", b"", b"sha512", b"ssh-ed25519")
+    assert (key, namespace, reserved, hash_name, kind) == (devtools.ed25519_pub_blob(seed), b"git", b"", b"sha512", b"ssh-ed25519")
     assert [fields(ED25519.signature())[i] for i in (1, 2, 3, 4)] == [namespace, reserved, hash_name, kind]
-    assert sshsig.verify(signature, MESSAGE) == key and signature == sshsig.sign_ed25519(seed, MESSAGE)
-    assert sshsig.sign_ed25519(b"\x22" * 32, MESSAGE) != signature and len(raw) == 64
+    assert sshsig.verify(signature, MESSAGE) == key and signature == devtools.sign_ed25519(seed, MESSAGE)
+    assert devtools.sign_ed25519(b"\x22" * 32, MESSAGE) != signature and len(raw) == 64
     lines = signature.split("\n")
     assert lines[0] == sshsig.ARMOR_BEGIN and lines[-1] == sshsig.ARMOR_END and max(map(len, lines)) <= 70
     # RFC 8032, 7.1, test 1: the key of a known seed, and its signature of the empty message
@@ -506,8 +507,20 @@ def test_the_ed25519_signer_of_the_tests_makes_what_the_verifier_and_the_format_
     public = bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
     expected = bytes.fromhex("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46b"
                              "d25bf5f0595bbe24655141438e7a100b")
-    assert sshsig.ed25519_keypair(seed) == (seed, public) and sshsig.ed25519_sign(seed, b"") == expected
+    assert devtools.ed25519_keypair(seed) == (seed, public) and devtools.ed25519_sign(seed, b"") == expected
     assert sshsig.ed25519_verify(public, b"", expected) and not sshsig.ed25519_verify(public, b"x", expected)
+
+
+def test_the_module_that_verifies_signs_nothing():
+    # CR1 #252: the signer of the tests and the demo data was in sshsig itself, the module a Trust's checks rest
+    # on, and so in every release. Nothing held it out: the tests used it from there. The class: a function of
+    # sshsig that takes a private key (a seed), or makes a signature, whatever it is called.
+    functions = {name: f for name, f in vars(sshsig).items() if inspect.isfunction(f) and f.__module__ == sshsig.__name__}
+    assert "verify" in functions and "ed25519_verify" in functions
+    assert [name for name, f in functions.items() if {"seed", "private", "secret"} & set(inspect.signature(f).parameters)] == []
+    assert [name for name in functions if "keypair" in name or name.lstrip("_").startswith("sign_")
+            or name.endswith("_sign")] == []
+    assert "(R10.7)" in sshsig.__doc__               # and it says which requirement it builds (docs/REVIEW.md)
 
 
 def test_an_ecdsa_signature_has_two_numbers_within_the_curves_order():
