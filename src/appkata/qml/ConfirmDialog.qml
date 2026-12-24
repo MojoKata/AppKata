@@ -148,7 +148,10 @@ Dialog {
     Text {
         visible: root.kind === "quit"
         width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 13
-        text: "Installing: " + Object.keys(backend.busy).map(u => (backend.detail(u).name || u) + " (" + Theme.busyLabel(backend.busy[u]) + ")").join(", ")
+        // the installs, then what else a quit finishes first: an uninstall, the Visual C++ run-time, the sandbox's setup (R1.7.3)
+        text: [Object.keys(backend.busy).length
+                   ? "Installing: " + Object.keys(backend.busy).map(u => (backend.detail(u).name || u) + " (" + Theme.busyLabel(backend.busy[u]) + ")").join(", ") : "",
+               backend.finishing.length ? "Finished first: " + backend.finishing.join(", ") : ""].filter(line => line).join("\n")
     }
     footer: [
         FButton { text: root.kind === "plan" && root.args.refused ? "Close" : "Cancel"; onClicked: root.close() },

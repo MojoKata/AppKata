@@ -47,8 +47,8 @@ ApplicationWindow {
         function onHideWindow() { win.hide() }      // R1.7.3: quitting waits, with the window closed, for the install that can't be stopped
     }
     function closeWindow() { if (hasTray) win.hide(); else requestQuit() }    // R1.7.1
-    function requestQuit() {        // R1.7.3: ask first while something installs
-        if (backend.installing) { win.show(); win.raise(); confirm.ask("quit", {}) } else Qt.quit()
+    function requestQuit() {        // R1.7.3: ask first while something installs, or other work runs that a quit finishes first
+        if (backend.quitAsks) { win.show(); win.raise(); confirm.ask("quit", {}) } else Qt.quit()
     }
     Shortcut { sequence: Qt.platform.os === "osx" ? StandardKey.Quit : "Alt+Q"; context: Qt.ApplicationShortcut; onActivated: win.requestQuit() }
     function showDetail(url) { detailUrl = url }

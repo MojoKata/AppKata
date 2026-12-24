@@ -2419,6 +2419,130 @@ def test_the_requirement_and_the_dialog_say_what_quitting_finishes():
         assert "app.aboutToQuit.connect(closing)" in f.read()
 
 
+# ---------------------------------------------------------------- quitting while other work runs (R1.7.3; CR1, #848)
+# How it slipped past: #486's tests hold an install, and the rule was written for what is in the busy
+# list. The backend's other workers that change the computer are threads of the same kind in no busy
+# entry, so nothing counted them. The class is work a quit cuts, so each of them is held here on its real
+# thread, and asked the same things an install is: the question, the three ends, and the quit nothing
+# asked about.
+_HELD = {
+    "an uninstall": ("the uninstall of Demo", "Demo (Uninstalling…)"),
+    "the Visual C++ run-time's install": ("the Visual C++ run-time's install", "Microsoft Visual C++ Run-time (Installing…)"),
+    "the sandbox's setup": ("the sandbox's setup", "Sandbox support (Setting up…)"),
+    "the sandbox's setup, asked by an install": ("the sandbox's setup", "Sandbox support (Setting up…)"),
+    "the sandbox's repair": ("the sandbox's repair", "Sandbox support (Repairing…)"),
+}
+
+
+@pytest.fixture(params=list(_HELD))
+def held(request, be, slow, monkeypatch):
+    """One kind of work that is no install, stopped where the test holds it: `start()` asks the backend
+    for it as the window does, `at` is how far its step got (["running"], then "ended"), `go()` lets it
+    end; `what` and `shown` are its names. With `slow`'s quits, hidden window, questions and toasts."""
+    from appkata_core import install
+    w = types.SimpleNamespace(which=request.param, gate=threading.Event(), at=[], installs=[])
+    w.what, w.shown = _HELD[w.which]
+    w.go = w.gate.set
+
+    def step(*a, **k):
+        w.at.append("running")
+        assert w.gate.wait(20)
+        w.at.append("ended")
+        return [] if w.which == "an uninstall" else "ok"
+    monkeypatch.setattr(be, "_heal_launchers", lambda actor: [])
+    queue = be._install
+
+    def _install(*a, **k):                  # the install a setup was asked for: kept, and given to the real queue only while
+        w.installs.append(a)                # AppKata is closing, for its own no
+        if be._closing:
+            queue(*a, **k)
+    monkeypatch.setattr(be, "_install", _install)
+    if w.which == "an uninstall":           # a package's: the one that gets a thread on Linux (the package manager takes a while)
+        monkeypatch.setattr(be, "_app", lambda url: {"url": url, "name": "Demo", "installed": "1.0", "installKind": "deb"})
+        monkeypatch.setattr(install, "uninstall", step)
+        w.start = lambda: be.uninstall(URL)
+    elif w.which == "the Visual C++ run-time's install":
+        monkeypatch.setattr(install, "install_msvcrt", step)
+        w.start = be.installMsvcrt
+    elif w.which == "the sandbox's repair":
+        monkeypatch.setattr(sandbox, "other_bwrap_profiles", lambda: [])
+        monkeypatch.setattr(sandbox, "remove_profile", step)
+        w.start = be.repairSandboxSupport
+    else:
+        monkeypatch.setattr(sandbox, "install_profile", step)
+        w.start = be.setupSandboxSupport if w.which == "the sandbox's setup" else lambda: be.answerSandboxSetup({"url": URL, "name": "Demo"}, True)
+    yield w
+    w.go()
+
+
+def test_quitting_lets_work_that_is_no_install_end_with_the_window_closed_and_starts_none(be, slow, held):
+    assert not be.quitAsks and be.finishing == []
+    held.start()
+    assert wait(lambda: held.at == ["running"])
+    assert be.quitAsks and be.finishing == [held.shown] and be._installing_now() == [held.what]     # Quit asks, and names it
+    be.restartSelf()                                        # so do the two that quit AppKata on their way
+    be.installSelf(False)
+    assert slow.asked == [{"then": "restart"}, {"then": "installSelf", "deleteDownload": False}] and slow.quits == []
+    be.quitConfirmed({})                                    # Quit AppKata, in "Quit while installing?"
+    assert slow.hidden == [1] and slow.quits == []          # the window closes; AppKata is still there
+    assert not wait(lambda: slow.quits, 0.3)
+    held.start()                                            # ...and starts no other in the meantime
+    assert not wait(lambda: len(held.at) > 1, 0.3) and be.finishing == [held.shown]
+    held.go()
+    assert wait(lambda: slow.quits)
+    assert held.at == ["running", "ended"] and len(slow.quits) == 1 and be.finishing == [] and not be.quitAsks
+    assert not be.busy and slow.at(URL) == ""               # the install that asked for the setup isn't begun by an AppKata that is going
+
+
+def test_every_quit_waits_for_work_that_is_no_install(be, slow, held):
+    # app.py calls this from aboutToQuit, whatever asked for the quit: the main thread waits
+    held.start()
+    assert wait(lambda: held.at == ["running"])
+    threading.Timer(0.4, held.go).start()
+    be.finish_installs()
+    assert held.at == ["running", "ended"]                  # it came back only once the work had ended
+    assert wait(lambda: be.finishing == [])
+
+
+def test_a_restart_waits_for_work_that_is_no_install_and_says_which(be, slow, held, monkeypatch):
+    done = []
+    monkeypatch.setattr(be, "_restart_self", lambda: done.append(list(held.at)) or True)
+    held.start()
+    assert wait(lambda: held.at == ["running"])
+    be.quitConfirmed({"then": "restart"})                   # Restart AppKata, in "Quit while installing?"
+    assert slow.toasts == [("info", f"AppKata restarts as soon as {held.what} has finished.")]
+    assert slow.hidden == [] and not wait(lambda: done, 0.3)
+    held.go()
+    assert wait(lambda: done) and done == [["running", "ended"]]
+
+
+def test_work_that_is_no_install_and_has_ended_holds_no_quit_and_asks_nothing(be, slow, held):
+    held.go()
+    held.start()
+    assert wait(lambda: held.at == ["running", "ended"] and be.finishing == [])
+    assert not be.quitAsks
+    be.restartSelf()                                        # nothing is asked: it goes on to the restart (with no setup here, it quits)
+    assert slow.asked == []
+    if held.which.endswith("asked by an install"):
+        assert wait(lambda: held.installs) and held.installs[0][0] == URL      # the install the setup was asked for goes on
+
+
+def test_the_requirement_and_the_window_say_what_else_quitting_finishes():
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
+        req = f.read()
+    said = " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
+    assert ("An uninstall that runs an uninstaller or a package manager (R15.8.2, R16.4.3), the install of the Visual C++ run-time "
+            "(R15.18.3) and the sandbox's one-time setup or repair (R17.10) can't be stopped either: while one runs, Quit, Restart "
+            'AppKata and Install ask the same question, which lists it under "Finished first", it runs to its end the same way, and '
+            "no other is started in the meantime.") in said
+    with open(os.path.join(here, "src", "appkata", "qml", "ConfirmDialog.qml"), encoding="utf-8") as f:
+        assert 'backend.finishing.length ? "Finished first: " + backend.finishing.join(", ") : ""' in f.read()
+    with open(os.path.join(here, "src", "appkata", "qml", "Main.qml"), encoding="utf-8") as f:
+        window = f.read()
+    assert "if (backend.quitAsks) {" in window and "backend.installing" not in window
+
+
 # ---------------------------------------------------------------- AppKata's downloaded setup, at the next start (R2.11.5; CR1, #846)
 # How it slipped past: the tests of Restart AppKata end at the quit. None started AppKata again over the
 # record the restart leaves, so nothing asked what a start makes of a setup that has been run, or of one

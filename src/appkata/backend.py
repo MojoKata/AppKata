@@ -151,6 +151,9 @@ class Backend(QObject):
         self._closing = False
         self._closing_lock = threading.Lock()
         self._then = None           # what follows the install that is finishing: quit, restart, install AppKata
+        # what is at work that is no install and can't be stopped either (_start_held): (what it is, as a
+        # sentence names it; how "Quit while installing?" lists it)
+        self._work: list[tuple[str, str]] = []
         self._preview_assets: dict[str, list] = {}
         self._sync = sync.Progress()
         self._syncing = False
@@ -223,7 +226,7 @@ class Backend(QObject):
 
     @Slot(bool)
     def installSelf(self, delete_download: bool) -> None:
-        if self._busy:          # it quits this AppKata: ask as Quit does (R1.7.3; CR1, #486)
+        if self._busy or self._work:    # it quits this AppKata: ask as Quit does (R1.7.3; CR1, #486)
             self.quitConfirm.emit({"then": "installSelf", "deleteDownload": bool(delete_download)})
             return
         self._install_self(delete_download)
@@ -248,12 +251,54 @@ class Backend(QObject):
     # was a version folder half placed that no record names, or a package manager or installer left to
     # finish with no record of what it installed. So quitting closes the window and lets that one install
     # end: nothing new starts, nothing else reaches its Installing phase, and only then does AppKata go.
+    #
+    # An install is not all that a quit cut. An uninstall on its own thread (an uninstaller, a package
+    # manager), the Visual C++ run-time's install and the sandbox's setup and repair were daemon threads
+    # too, in no busy entry: quitting cut them wherever they were (an uninstaller run and the app's record
+    # still there; a profile half installed), "Quit while installing?" wasn't asked for them, and Restart
+    # AppKata started the new setup under them (CR1, #848). They are held the same way (_start_held): asked
+    # about, finished first, and none started once AppKata is closing.
 
     def _installing_now(self) -> list[str]:
-        """The apps whose install can no longer be stopped (R4.8.3): at most one (R4.8.1). By the mark
-        _to_installing leaves and not by the phase's name: a package install that then waits for another
-        package manager to finish shows as Waiting again, and is no less begun."""
-        return [url for url, b in self._busy.copy().items() if b.get("committed")]
+        """What can no longer be stopped: the app whose install is in its Installing phase (R4.8.3), at
+        most one (R4.8.1), then the other work that is held (_start_held), each by its name. The install by
+        the mark _to_installing leaves and not by the phase's name: a package install that then waits for
+        another package manager to finish shows as Waiting again, and is no less begun."""
+        return [url for url, b in self._busy.copy().items() if b.get("committed")] + [what for what, _ in list(self._work)]
+
+    def _start_held(self, what: str, shown: str, work) -> bool:
+        """Start `work` on a thread of its own as work a quit waits for (R1.7.3): `what` names it in a
+        sentence ("the uninstall of Demo"), `shown` in "Quit while installing?"'s list. Not while AppKata
+        is closing: False, and nothing is started. Under the lock _close_then and finish_installs take, as
+        _to_installing is, so the work is either seen by them or never starts."""
+        held = (what, shown)
+        with self._closing_lock:
+            if self._closing:
+                log.info("%s: not started, AppKata is quitting", what)
+                return False
+            self._work.append(held)
+        self.busyChanged.emit()
+
+        def run():
+            try:
+                work()
+            finally:
+                with self._closing_lock:
+                    self._work.remove(held)
+                self.busyChanged.emit()         # queued from here: _settle runs on the main thread
+        threading.Thread(target=run, daemon=True).start()
+        return True
+
+    @Property("QVariant", notify=busyChanged)
+    def finishing(self):
+        """What "Quit while installing?" lists beside the installs: the work a quit finishes first that is
+        no install, as it is shown ("Demo (Uninstalling…)")."""
+        return [shown for _, shown in list(self._work)]
+
+    @Property(bool, notify=busyChanged)
+    def quitAsks(self) -> bool:
+        """Whether Quit asks first (R1.7.3): an install is running or queued, or held work is running."""
+        return bool(self._busy or self._work)
 
     def _to_installing(self, url: str, **more) -> None:
         """A worker's step into its Installing phase, on its own thread. Not while AppKata is closing: the
@@ -296,24 +341,25 @@ class Backend(QObject):
         waits = self._installing_now()
         if how.get("then") in ("restart", "installSelf"):
             if waits:
-                self.toast.emit("info", "AppKata restarts as soon as the install that is running has finished.")
+                what = "the install that is running" if waits[0] in self._busy else waits[0]
+                self.toast.emit("info", f"AppKata restarts as soon as {what} has finished.")
             delete = bool(how.get("deleteDownload"))
             self._close_then(self._restart_self if how["then"] == "restart" else lambda: self._install_self(delete))
             return
         if waits:
-            log.info("quitting once %s is installed", ", ".join(waits))
+            log.info("quitting once this has ended: %s", ", ".join(waits))
             self.hideWindow.emit()
         self._close_then(self._quit)
 
     def finish_installs(self) -> None:
         """Every quit ends here, whatever asked for it (app.py, aboutToQuit): wait, on the main thread and
-        with the window closed, for an install in its Installing phase. Most often there is none: Quit and
-        Restart AppKata have waited for it already (_close_then)."""
+        with the window closed, for an install in its Installing phase and for held work (_start_held).
+        Most often there is none: Quit and Restart AppKata have waited for it already (_close_then)."""
         with self._closing_lock:
             self._closing = True
         waits = self._installing_now()
         if waits:
-            log.info("waiting for %s to be installed before quitting", ", ".join(waits))
+            log.info("waiting for this to end before quitting: %s", ", ".join(waits))
         while self._installing_now():
             time.sleep(0.05)
 
@@ -391,7 +437,7 @@ class Backend(QObject):
     @Slot()
     def restartSelf(self) -> None:
         """Start the newly installed AppKata and quit this one (R2.11.3)."""
-        if self._busy:          # it quits this AppKata: ask as Quit does (R1.7.3; CR1, #486)
+        if self._busy or self._work:    # it quits this AppKata: ask as Quit does (R1.7.3; CR1, #486)
             self.quitConfirm.emit({"then": "restart"})
             return
         self._restart_self()
@@ -1484,7 +1530,7 @@ class Backend(QObject):
             except install.InstallError as e:
                 self._toast.emit("error", f"Visual C++ run-time: {e}")
             self._refresh.emit()
-        threading.Thread(target=work, daemon=True).start()
+        self._start_held("the Visual C++ run-time's install", "Microsoft Visual C++ Run-time (Installing…)", work)
 
     @Slot(str)
     def cancelInstall(self, url: str) -> None:
@@ -1558,7 +1604,9 @@ class Backend(QObject):
             self._refresh.emit()
         from appkata_core.platform import OS
         if OS == "windows" or (a and (a.get("ch") or a.get("installKind") in ("deb", "rpm"))):
-            threading.Thread(target=work, daemon=True).start()     # installers, UAC and package managers take a while
+            # installers, UAC and package managers take a while: on a thread, which a quit waits for (R1.7.3)
+            name = a["name"] if a else "an app"
+            self._start_held(f"the uninstall of {name}", f"{name} (Uninstalling…)", work)
         else:
             work()
 
@@ -2978,7 +3026,9 @@ class Backend(QObject):
         """The one-time AppArmor setup behind a single pkexec prompt (R17.10): Settings' Set up… and App
         Detail's Enable…. Asking for it clears a "Not now" given at an install (review 2, F12)."""
         self.setPref("sandboxSetupDeclined", False)
-        threading.Thread(target=self._run_setup, daemon=True).start()
+        self._start_held(*self._SETUP, self._run_setup)
+
+    _SETUP = ("the sandbox's setup", "Sandbox support (Setting up…)")       # as _start_held names it
 
     def _run_setup(self) -> bool:
         """The setup itself, on a worker thread; whether it worked."""
@@ -3025,7 +3075,7 @@ class Backend(QObject):
         def work():
             self._run_setup()
             self._setupThenInstall.emit(info)
-        threading.Thread(target=work, daemon=True).start()
+        self._start_held(*self._SETUP, work)
 
     def _install_after_prompt(self, info) -> None:
         info = dict(_plain(info))
@@ -3048,7 +3098,7 @@ class Backend(QObject):
                 self._toast.emit("error", f"Sandbox repair: {e}")
             self.prefsChanged.emit()
             self._refresh.emit()
-        threading.Thread(target=work, daemon=True).start()
+        self._start_held("the sandbox's repair", "Sandbox support (Repairing…)", work)
 
     @Slot(str, bool)
     def uninstallSandbox(self, url: str, remove_home: bool) -> None:
