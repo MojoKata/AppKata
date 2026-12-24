@@ -4964,3 +4964,70 @@ def test_a_scan_for_foreign_installs_goes_on_without_the_stores_apps_when_window
     found = w.inventory()
     assert found["sketcher"] == ("Microsoft Store (Vendor.Sketcher)", "3.1") and found["painttool"][1] == "2.0" and "appkatatesteditor" in found
     assert "the Microsoft Store" not in caplog.text
+
+
+# ---------------------------------------------------------------- AppKata's own setup, from its download to the restart (R2.11.5; CR1, #326)
+# The setup is verified when it is downloaded and run when the user restarts AppKata, from a folder
+# any program of the user's can write in. The record kept its path and not what had been verified,
+# so the restart had nothing to hold the file to.
+
+def _own_setup_downloaded(env, server, monkeypatch, status="NotSigned", signer=""):
+    from appkata_core import install
+    monkeypatch.setattr(install, "OS", "windows")
+    monkeypatch.setattr(w, "authenticode", lambda path: (status, signer))
+    root, base = server
+    (root / "AppKata-9.9.9-setup.exe").write_bytes(b"MZ the new setup")
+    a = Asset("AppKata-9.9.9-setup.exe", base + "/AppKata-9.9.9-setup.exe")
+    return install.install(env, {**APP, "selfSetup": True}, a, "exe", [a])
+
+
+@pytest.mark.parametrize("status, signer, verified", [("NotSigned", "", "unverified"), ("Valid", "AppKata", "signed"), ("", "", "unverified")])
+def test_appkatas_own_setup_is_recorded_with_the_checksum_and_the_signature_it_was_verified_with(env, server, monkeypatch, status, signer, verified):
+    import hashlib
+    import json
+    rec = _own_setup_downloaded(env, server, monkeypatch, status, signer)
+    assert rec["pendingSha256"] == hashlib.sha256(b"MZ the new setup").hexdigest()
+    assert (rec["pendingSignature"], rec["verified"], rec["signer"]) == (status, verified, signer)
+    stored = json.loads(env.one("SELECT record FROM installs WHERE url=?", (APP["url"],))["record"])
+    assert stored == rec and open(rec["pendingSetup"], "rb").read() == b"MZ the new setup"
+
+
+def test_appkatas_own_setup_is_held_from_its_check_until_it_is_started(env, server, monkeypatch):
+    # what is downloaded is what start_own_setup starts, and it holds the file as open_held gives it
+    # across the read, the signature's check and the start: each of them sees it open
+    from appkata_core import install
+    rec = _own_setup_downloaded(env, server, monkeypatch)
+    did, held = [], []
+    opened = w.open_held
+
+    def open_held(file):
+        held.append(opened(file))
+        did.append(("held", file))
+        return held[-1]
+
+    def authenticode(path):
+        did.append(("signature", path, held[-1].closed))
+        return "NotSigned", ""
+
+    def shell_execute(program, args="", elevate=False, wait=True, **how):
+        did.append(("started", program, args, elevate, wait, held[-1].closed))
+        return 0
+    monkeypatch.setattr(w, "open_held", open_held)
+    monkeypatch.setattr(w, "authenticode", authenticode)
+    monkeypatch.setattr(w, "shell_execute", shell_execute)
+    file = rec["pendingSetup"]
+    assert install.start_own_setup(rec, "/VERYSILENT") == 0
+    assert did == [("held", file), ("signature", file, False), ("started", file, "/VERYSILENT", False, False, False)]
+    assert held[0].closed                                       # and let go once Windows has started it
+    del did[:]
+    with open(file, "ab") as f:
+        f.write(b"!")
+    with pytest.raises(install.SetupChanged, match="changed after AppKata checked it"):
+        install.start_own_setup(rec, "/VERYSILENT")
+    assert did == [("held", file)] and held[1].closed           # read as held, and nothing asked of Windows about another file
+
+    def refused(file):
+        raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+    monkeypatch.setattr(w, "open_held", refused)
+    with pytest.raises(install.SetupChanged, match="can't be read"):
+        install.start_own_setup(rec, "/VERYSILENT")

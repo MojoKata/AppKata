@@ -1983,3 +1983,127 @@ def test_removing_a_source_with_its_app_says_a_refused_plan_as_an_error_and_remo
     be.removeSource(URL, True)
     assert toasts == [("error", NEEDED)] and refusing == []
     assert be.db.one("SELECT 1 FROM sources WHERE url=?", (URL,)) and be.db.one("SELECT 1 FROM installs WHERE url=?", (URL,))
+
+
+# ---------------------------------------------------------------- Restart AppKata, on Windows (R2.11.5; CR1, #326)
+# How it slipped past: no test called restartSelf, or read a record with a pendingSetup, at all. The
+# setup's one check was the download's, in install.install, and nothing said what the restart does
+# with the file days later. So the tests here are of the whole road from the button: what is
+# started, with which words, and what the user is left with when it isn't.
+
+SETUP_BYTES = b"MZ AppKata's next setup"
+SETUP_ARGS = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART {} /RELAUNCH=1"
+
+
+@pytest.fixture
+def pending(be, tmp_path, monkeypatch):
+    """AppKata installed by its Windows setup, with its next version's setup downloaded, verified and
+    waiting for Restart AppKata. `pending(scope, **record)` stores it, and returns what the restart
+    did: `started` (each shell_execute), `quits`, `toasts`, and the setup's `file`."""
+    import hashlib
+    from PySide6.QtWidgets import QApplication
+    from appkata_core import APPKATA_REPO, windows
+    did = types.SimpleNamespace(started=[], quits=[], toasts=[], file=str(tmp_path / "updates" / "AppKata-9.9.9-setup.exe"), answer=0,
+                                signature="NotSigned")
+    os.makedirs(os.path.dirname(did.file))
+    with open(did.file, "wb") as f:
+        f.write(SETUP_BYTES)
+
+    def shell_execute(program, args="", elevate=False, wait=True, **how):
+        with open(program, "rb") as f:
+            did.started.append({"program": program, "bytes": f.read(), "args": args, "elevate": elevate, "wait": wait})
+        if isinstance(did.answer, Exception):
+            raise did.answer
+        return did.answer
+    monkeypatch.setattr(windows, "shell_execute", shell_execute)
+    monkeypatch.setattr(windows, "authenticode", lambda path: (did.signature, ""))
+    monkeypatch.setattr(QApplication, "quit", staticmethod(lambda: did.quits.append(1)))
+    be.toast.connect(lambda kind, text: did.toasts.append((kind, text)))
+
+    def store(scope="me", **record):
+        rec = {"installer": "inno", "entry": {"hive": "HKLM" if scope == "everyone" else "HKCU", "key": "AppKata_is1"}, "scope": scope,
+               "selfSetup": True, "files": [], "links": [], "verified": "checksum", "signer": "", "pendingSetup": did.file,
+               "pendingSha256": hashlib.sha256(SETUP_BYTES).hexdigest(), "pendingSignature": "NotSigned", **record}
+        be.db.x("INSERT OR REPLACE INTO installs(url, name, version, date, asset, kind, record, installed_at) VALUES(?,?,?,?,?,?,?,?)",
+                (APPKATA_REPO, "AppKata", "9.9.9", "", os.path.basename(did.file), "exe",
+                 json.dumps({k: v for k, v in rec.items() if v is not None}), now()))
+        be.reload()
+        return did
+    return store
+
+
+def own_install(be):
+    from appkata_core import APPKATA_REPO
+    row = be.db.one("SELECT version, record FROM installs WHERE url=?", (APPKATA_REPO,))
+    return row["version"], json.loads(row["record"])
+
+
+@pytest.mark.parametrize("scope, word", [("me", "/CURRENTUSER"), ("everyone", "/ALLUSERS")])
+def test_restart_appkata_runs_the_setup_that_was_verified_and_quits(be, pending, scope, word):
+    did = pending(scope)
+    be.restartSelf()
+    assert [(s["program"], s["bytes"], s["args"], s["wait"]) for s in did.started] == [(did.file, SETUP_BYTES, SETUP_ARGS.format(word), False)]
+    assert did.quits == [1] and did.toasts == []
+    assert own_install(be)[0] == "9.9.9" and own_install(be)[1]["pendingSetup"] == did.file     # still the version to restart into
+
+
+def _another_file(did):
+    with open(did.file, "wb") as f:
+        f.write(b"MZ another one's setup!")             # as long as the verified one, to the byte
+    assert os.path.getsize(did.file) == len(SETUP_BYTES)
+
+
+def _longer(did):
+    with open(did.file, "ab") as f:
+        f.write(b"and more")
+
+
+def _gone(did):
+    os.remove(did.file)
+
+
+def _a_folder(did):
+    os.remove(did.file)
+    os.mkdir(did.file)
+
+
+def _signature_changed(did):
+    did.signature = "HashMismatch"
+
+
+def _as_verified(did):
+    pass
+
+
+@pytest.mark.parametrize("record, since, says", [
+    ({}, _another_file, "changed after AppKata checked it"),
+    ({}, _longer, "changed after AppKata checked it"),
+    ({}, _gone, "is gone"),
+    ({}, _a_folder, "is gone"),
+    ({"pendingSha256": None}, _as_verified, "kept no checksum"),
+    ({"pendingSha256": ""}, _as_verified, "kept no checksum"),
+    ({"pendingSignature": "Valid", "verified": "signed", "signer": "AppKata"}, _as_verified, "digital signature no longer checks"),
+    ({}, _signature_changed, "digital signature no longer checks"),
+], ids=["another file", "a longer file", "gone", "a folder", "no checksum kept", "an empty checksum", "no longer signed", "signature broken"])
+@pytest.mark.parametrize("scope", ["me", "everyone"])
+def test_restart_appkata_runs_no_setup_that_isnt_the_one_verified_and_says_why(be, pending, scope, record, since, says):
+    did = pending(scope, **record)
+    since(did)
+    be.restartSelf()
+    assert did.started == [] and did.quits == []                            # nothing run, and AppKata stays
+    assert len(did.toasts) == 1 and did.toasts[0][0] == "error" and says in did.toasts[0][1] and "update again" in did.toasts[0][1]
+    # ...and "update again" can be done: AppKata is the version that runs again, with no setup waiting
+    from appkata_core import __version__
+    version, rec = own_install(be)
+    assert version == __version__ and not {"pendingSetup", "pendingSha256", "pendingSignature"} & set(rec) and rec["scope"] == scope
+    assert not os.path.isfile(did.file)
+    own = next(a for a in be._apps if a.get("self"))
+    assert not own["restartNeeded"]
+
+
+def test_restart_appkata_keeps_a_setup_windows_couldnt_start(be, pending):
+    did = pending("me")
+    did.answer = OSError(5, "Access is denied")
+    be.restartSelf()
+    assert len(did.started) == 1 and did.quits == [] and did.toasts == [("error", "Couldn't start the AppKata setup: [Errno 5] Access is denied")]
+    assert own_install(be)[0] == "9.9.9" and own_install(be)[1]["pendingSetup"] == did.file and os.path.isfile(did.file)

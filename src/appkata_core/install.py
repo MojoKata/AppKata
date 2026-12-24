@@ -1391,6 +1391,45 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
         log.warning("%s: no Uninstall entry appeared; AppKata can't uninstall it", app["name"])
     return rec
 
+class SetupChanged(InstallError):
+    """AppKata's own downloaded setup isn't the file that was verified (:func:`start_own_setup`)."""
+
+
+def start_own_setup(rec: dict, args: str, elevate: bool = False) -> int:
+    """Start AppKata's own downloaded setup (R2.11.5), `rec` being AppKata's install record, only
+    while it is still the file that was verified when it was downloaded. That was once, and the
+    setup then waits in the updates folder, which any program of the user's can write in, until
+    the user restarts AppKata: it was run from there on its path alone, with nothing checked again
+    (CR1, #326). So the file is opened and held as it is (windows.open_held), read once more for
+    the SHA-256 the record keeps, its signature judged once more against the record's, and started
+    before it is let go: no other program writes to it or puts another in its place between the
+    check and the start. Returns windows.shell_execute's answer (1223: Windows' prompt for the
+    file was declined). A SetupChanged when the file is gone, can't be held, is another file, or
+    its record keeps no SHA-256 to hold it to: nothing was started. An OSError when Windows
+    couldn't start it."""
+    from . import windows
+    setup, want = rec.get("pendingSetup") or "", rec.get("pendingSha256") or ""
+    if not os.path.isfile(setup):
+        raise SetupChanged("The downloaded AppKata setup is gone; update again.")
+    if not want:
+        raise SetupChanged("AppKata kept no checksum of its downloaded setup, so it wasn't run; update again.")
+    try:
+        held = windows.open_held(setup)
+    except OSError as e:
+        log.warning("couldn't hold %s: %s", setup, e)
+        raise SetupChanged("The downloaded AppKata setup can't be read (another program has it open?), "
+                           "so it wasn't run; update again.") from None
+    with held as f:
+        if windows.checked_length(f, want) is None:
+            raise SetupChanged("The downloaded AppKata setup changed after AppKata checked it, so it wasn't run; update again.")
+        status, _ = windows.authenticode(setup)
+        if windows.signature_verdict(status) != windows.signature_verdict(rec.get("pendingSignature") or ""):
+            log.warning("%s: its signature was %r when it was downloaded and is %r now", setup, rec.get("pendingSignature"), status)
+            raise SetupChanged("The downloaded AppKata setup's digital signature no longer checks as it did, "
+                               "so it wasn't run; update again.")
+        return windows.shell_execute(setup, args, elevate=elevate, wait=False)
+
+
 def _elevated_refusal(code: int) -> None:
     """Raise for what windows.run_elevated() and run_held() say of a file they didn't start (R15.7.5)."""
     from . import windows
@@ -1618,7 +1657,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
     os.makedirs(tmpdir, exist_ok=True)
     check_not_running(prev.get("target", ""), app["name"])
     ok = keep = False
-    signer = ""
+    signer = status = ""
     undo = None             # takes a portable install back, from its first change until its record is stored
     retired: list[dict] = []        # the versions the new record no longer names: removed once it is stored (R4.6)
     try:
@@ -1656,7 +1695,10 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
                 os.remove(os.path.join(updates, old))
             pending = _in_folder(updates, name)
             shutil.move(file, pending)
-            rec = {**prev, "pendingSetup": pending, "verified": verified, "signer": signer}
+            # ...which can be days later, from a folder any program of the user's can write in: the record
+            # keeps what was verified, and the restart holds the file to it (start_own_setup; CR1, #326)
+            rec = {**prev, "pendingSetup": pending, "pendingSha256": got, "pendingSignature": status,
+                   "verified": verified, "signer": signer}
             db.x("""INSERT OR REPLACE INTO installs(url, name, version, date, asset, kind, record, installed_at)
                     VALUES(?,?,?,?,?,?,?,?)""",
                  (app["url"], app["name"], rel_version, app.get("date", ""), asset.name, kind, json.dumps(rec), now()))

@@ -256,21 +256,35 @@ class Backend(QObject):
                   (APPKATA_REPO, "AppKata", APPKATA_VERSION, "", "", "exe", json.dumps(rec), now()))
         log.info("adopted AppKata %s installed by its setup (%s)", APPKATA_VERSION, rec["scope"])
 
+    def _forget_pending_setup(self, rec: dict) -> None:
+        """AppKata's downloaded setup can't be run (install.start_own_setup): AppKata is again the
+        version that runs, with its update to install, so "update again" is there to press. The
+        record went on naming the new version, whose only button was Restart AppKata, and that
+        one could only say the same again."""
+        log.warning("AppKata's downloaded setup %s is not run and is forgotten", rec.get("pendingSetup"))
+        try:
+            os.remove(rec.get("pendingSetup") or "")
+        except OSError:
+            pass
+        kept = {k: v for k, v in rec.items() if k not in ("pendingSetup", "pendingSha256", "pendingSignature")}
+        self.db.x("UPDATE installs SET version=?, record=? WHERE url=?", (APPKATA_VERSION, json.dumps(kept), APPKATA_REPO))
+        self.reload()
+
     @Slot()
     def restartSelf(self) -> None:
         """Start the newly installed AppKata and quit this one (R2.11.3)."""
         row = self.db.one("SELECT record FROM installs WHERE url=?", (APPKATA_REPO,))
         rec = json.loads(row["record"] or "{}") if row else {}
         if rec.get("pendingSetup"):         # Windows: run the new setup silently; it starts AppKata again (R2.11.5)
-            from appkata_core import windows
-            setup = rec["pendingSetup"]
-            if not os.path.exists(setup):
-                self.toast.emit("error", "The downloaded AppKata setup is gone; update again.")
-                return
             scope = "/ALLUSERS" if rec.get("scope") == "everyone" else "/CURRENTUSER"
             try:
-                windows.shell_execute(setup, f"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART {scope} /RELAUNCH=1",
-                                      elevate=rec.get("scope") == "everyone", wait=False)
+                # only while it is still the file that was verified when it was downloaded (CR1, #326)
+                install.start_own_setup(rec, f"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART {scope} /RELAUNCH=1",
+                                        elevate=rec.get("scope") == "everyone")
+            except install.SetupChanged as e:
+                self._forget_pending_setup(rec)
+                self.toast.emit("error", str(e))
+                return
             except OSError as e:
                 self.toast.emit("error", f"Couldn't start the AppKata setup: {e}")
                 return

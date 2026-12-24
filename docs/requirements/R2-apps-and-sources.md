@@ -258,7 +258,12 @@ R2.11.5. **Installed with its Windows setup** (R15.10; the path end to end is [G
 start, from its own Uninstall registry entry. It downloads and verifies the new
 `AppKata-<version>-setup.exe` like any update, then shows the same **Restart AppKata** button.
 Restarting runs the setup silently, for the same scope (R15.4), and starts the new version when it
-finishes.
+finishes. The setup waits for that restart in AppKata's data folder (R1.8), which the user's other
+programs can change, so the restart checks it again: AppKata keeps the SHA-256 and the signature's
+status (R15.11) it verified the download with, opens the file shared for reading alone (as R15.7.5
+does), reads it once more, and starts it before letting it go. A setup that is gone, or is no
+longer the file that was verified, is not run: AppKata stays open and says so, forgets that
+download, and offers the update again.
 
 R2.11.6. **Track only** (R2.6.1) on AppKata's own Source turns this off on every platform: AppKata
 then only notifies, as in R2.11.4. Track only and "updates itself" (R4.10) aren't opposites:
