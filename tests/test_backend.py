@@ -2209,6 +2209,95 @@ def test_restart_appkata_stays_open_for_its_setup_to_close_it_and_starts_nothing
     assert wait(lambda: did.held == [[did.file]] and did.open == [])
 
 
+# ---------------------------------------------------------------- ...and a Quit while the setup runs (R1.7.3; CR1, #326; #845's review, B1)
+# How it slipped past: #638 has AppKata stay open while its setup runs, and #326's hold is a thread's of
+# that AppKata. The tests of each end with the setup's end; none quit AppKata in between, where Quit read
+# two lists the setup is in neither of. The class is a quit under work this process holds something for:
+# every road a quit comes by is asked here, the user's (the question, then the wait) and the one that
+# must not wait, which is the setup's own close of AppKata.
+
+@pytest.mark.parametrize("scope", ["me", "everyone"])
+def test_a_quit_while_appkatas_setup_runs_asks_first_and_keeps_the_setup_held_until_it_has_ended(be, slow, pending, scope, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05)
+    did = pending(scope)
+    monkeypatch.setattr(QApplication, "quit", staticmethod(lambda: did.quits.append(list(did.open))))
+    asks = []
+    be.busyChanged.connect(lambda: asks.append(be.quitAsks))
+    assert not be.quitAsks and be.finishing == []
+    be.restartSelf()
+    assert wait(did.runs.is_set)
+    # Quit (⋮, the tray, the shortcut) asks "Quit while installing?" from the moment the setup is started, and lists it
+    assert asks == [True] and be.quitAsks and be.finishing == ["AppKata's update (Installing…)"]
+    be.quitConfirmed({})                                        # Quit AppKata, in that dialog
+    assert slow.hidden == [1]                                   # the window closes; AppKata, and its hold on the file, stay
+    assert not wait(lambda: did.quits, 0.4) and did.open == [did.file] and be._closing
+    did.over.set()                                              # the setup ends, having closed nothing
+    assert wait(lambda: did.quits)
+    assert did.quits == [[]] and did.held == [[did.file]]       # held to the setup's end, and AppKata quit only after it
+    assert not be.quitAsks and be.finishing == []
+
+
+def test_the_close_appkatas_setup_asks_for_waits_for_no_setup(be, pending):
+    # Restart Manager's close of AppKata comes in as any quit nothing asked about does (app.py, aboutToQuit):
+    # were it to wait for the setup, the setup would wait for AppKata and AppKata for the setup
+    did = pending("everyone")
+    be.restartSelf()
+    assert wait(did.runs.is_set)
+    began = time.monotonic()
+    be.finish_installs()
+    assert time.monotonic() - began < 2 and did.open == [did.file] and did.quits == []
+
+
+def test_a_quit_that_waited_for_appkatas_setup_leaves_what_the_setup_was_stopped_for_done(be, slow, pending, monkeypatch):
+    # a setup that isn't the file verified is forgotten on the way out too, and AppKata still quits
+    did = pending("me")
+    held = threading.Event()
+    start = __import__("appkata_core.install", fromlist=["x"]).start_own_setup
+
+    def start_own_setup(rec, args):
+        assert held.wait(20)
+        return start(rec, args)
+    monkeypatch.setattr(__import__("appkata_core.install", fromlist=["x"]), "start_own_setup", start_own_setup)
+    be.restartSelf()
+    assert be.quitAsks                                          # before the worker has opened the file: no moment a Quit slips through
+    be.quitConfirmed({})
+    _another_file(did)
+    held.set()
+    assert wait(lambda: did.quits == [1])
+    assert did.started == [] and not os.path.isfile(did.file) and "pendingSetup" not in own_install(be)[1]
+
+
+def test_install_appkata_while_appkatas_setup_runs_asks_and_waits_as_quit_does(be, slow, pending, monkeypatch):
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05)
+    did = pending("me")
+    ran = []
+    monkeypatch.setattr(be, "_install_self", lambda delete: ran.append(delete) or True)
+    be.restartSelf()
+    assert wait(did.runs.is_set)
+    be.installSelf(True)
+    assert slow.asked == [{"then": "installSelf", "deleteDownload": True}] and ran == []
+    be.quitConfirmed(slow.asked[0])
+    assert not wait(lambda: ran, 0.3)
+    did.over.set()
+    assert wait(lambda: ran == [True])
+
+
+def test_the_requirements_say_what_a_quit_does_while_appkatas_setup_runs():
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
+        req = f.read()
+    said = " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
+    assert ("Nor can AppKata's own Windows setup once Restart AppKata has started it (R2.11.5): while it runs, Quit and Install ask "
+            'the same question, which lists it as "AppKata\'s update", and AppKata quits when the setup has ended, unless the '
+            "setup closes it first.") in said
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    said = " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+    assert ("A Quit while the setup runs asks first and then waits for the setup's end with the window closed (R1.7.3), so the "
+            "file stays held; the close the setup itself asks for is never kept waiting.") in said
+
+
 @pytest.mark.parametrize("scope, why", [("me", ""), ("everyone", ": Windows' prompt for it was declined, or the setup failed")])
 @pytest.mark.parametrize("code", [1, 2, 5, 7])
 def test_a_setup_that_ends_with_appkata_still_open_installed_nothing_and_appkata_says_so(be, slow, pending, scope, why, code, monkeypatch):

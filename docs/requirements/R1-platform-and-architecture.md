@@ -76,7 +76,10 @@ install starts in the meantime. An uninstall that runs an uninstaller or a packa
 (R15.8.2, R16.4.3), the install of the Visual C++ run-time (R15.18.3) and the sandbox's one-time
 setup or repair (R17.10) can't be stopped either: while one runs, Quit, Restart AppKata and
 Install ask the same question, which lists it under "Finished first", it runs to its end the same
-way, and no other is started in the meantime.
+way, and no other is started in the meantime. Nor can AppKata's own Windows setup once Restart
+AppKata has started it (R2.11.5): while it runs, Quit and Install ask the same question, which
+lists it as "AppKata's update", and AppKata quits when the setup has ended, unless the setup closes
+it first.
 
 R1.7.4. A setting starts AppKata in the tray at login (R11.1.1). It is off by default.
 

@@ -265,7 +265,9 @@ asks Windows for them itself (R15.2), with a UAC prompt that names the setup, an
 it starts runs as the user, without administrator rights. The setup waits for that restart in AppKata's data folder (R1.8), which the user's other
 programs can change, so the restart checks it again: AppKata keeps the SHA-256 and the signature's
 status (R15.11) it verified the download with, opens the file shared for reading alone (as R15.7.5
-does), reads it once more, starts it, and lets it go only when the setup has ended or has closed AppKata. A setup that is gone, or is no
+does), reads it once more, starts it, and lets it go only when the setup has ended or has closed AppKata.
+A Quit while the setup runs asks first and then waits for the setup's end with the window closed
+(R1.7.3), so the file stays held; the close the setup itself asks for is never kept waiting. A setup that is gone, or is no
 longer the file that was verified, is not run: AppKata stays open and says so, forgets that
 download, and offers the update again. When Windows asks about the setup before starting it and
 is told no (R15.2), nothing is installed: AppKata stays open and says so, and the setup waits for
