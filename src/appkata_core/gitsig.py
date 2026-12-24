@@ -1003,6 +1003,7 @@ class Advance:
     """The result of checking new commits (R10.8)."""
     verified: str                     # the last verified commit to apply
     checks: list[Check] = field(default_factory=list)
+    applied: list[Check] = field(default_factory=list)    # of `checks`, those of the commits at or under `verified`
     stopped: Check | None = None      # first commit that couldn't be accepted
     problem: str = ""                 # "" | "unsigned" | "unknown-signer" | "no-key" | "disabled" | "bad" | "keys" | "rewritten"
     detail: str = ""                  # for "keys": the limit the stopped commit's keys folder is over
@@ -1131,6 +1132,17 @@ def advance(repo: str, tip: str, path: str, since: str, authorities: list[Author
     reach = min([max(built[c], 0) for c in unread] + [len(line)])
     res.verified = line[reach - 1] if reach else since
     res.checks = [*kept.values()] + ([res.stopped] if res.stopped else [])
+    # Of those, the commits that are applied: the verified commit and what it is built on. The rest were accepted
+    # and are not applied: a commit on a branch not yet joined to the verified line, one the verified commit was
+    # held back from (above), and one an earlier walk of this sync accepted that lies after this walk's stop. What
+    # is said of a signer's applied changes ("Last signed") was said of every accepted commit (#881's review, B2-2).
+    under, todo = set(), [res.verified] if res.verified in kept else []
+    while todo:
+        c = todo.pop()
+        if c not in under:
+            under.add(c)
+            todo.extend(parents.get(c, []))
+    res.applied = [chk for c, chk in kept.items() if c in under]
     return res
 
 

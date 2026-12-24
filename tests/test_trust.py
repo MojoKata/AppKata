@@ -2325,6 +2325,80 @@ def test_a_walk_that_stops_applies_nothing_that_has_an_unchecked_change_beside_i
     assert set(rows(db, tid)) == ({"Xz"} if first_parent == "the line the walk stops on" else {"Xz", "Krita"}) and rows(db, tid)["Xz"]["trust"] == 5
 
 
+# An Authority's "Last signed" (R7.6.4) named commits that weren't applied (#881's review, B2-2 and B2b-3; the owner's
+# decision 3 of Dec 24): it was set from every commit a walk accepted, and a walk accepts commits it doesn't apply.
+# How it slipped past: nothing said what "Last signed" names, and the tests that read it had every accepted commit
+# applied. The class is "said of what was applied, read from what was accepted", so each way an accepted commit
+# stays unapplied has its case: held back by the stop rule, on a branch the verified line hasn't joined, and kept
+# from an earlier walk of the same sync after this walk's stop.
+@pytest.mark.parametrize("first_parent", ["the line the walk stops on", "the branch beside it"])
+def test_an_authoritys_last_signed_is_its_last_commit_that_was_applied(env, first_parent):
+    # the history of the test above, with main's signed change by a second Authority: accepted in both orders,
+    # and applied in neither (held back from it, or on the line the branch's commit isn't built on)
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    keys = SshKeys()
+    second_authority(db, tid)
+    krita = side(repo, "krita", first, TABLE + row("Xz", 5) + row("Krita", 5), "Krita", ssh_seed=A)
+    write(repo, TABLE + row("Xz", 4))
+    four = devtools.commit(repo, "Trust 4", ssh_seed=B)
+    write(repo, TABLE + row("Xz", 4) + row("Evil", 5))
+    unsigned = devtools.commit(repo, "a row of my own", author="Eve", email="eve@x.org")
+    m = joined(repo, ["krita"], "its own first" if first_parent == "the line the walk stops on" else "the other one first",
+               TABLE + row("Xz", 4) + row("Evil", 5) + row("Krita", 5), **FORGE)
+    applied = first if first_parent == "the line the walk stops on" else krita
+    adv = gitsig.advance(repo, m, "AppKata.md", first, sync.authorities_for(db, tid))
+    assert four in [chk.commit for chk in adv.checks] and adv.verified == applied          # accepted, and not applied
+    for _ in range(2):
+        t = synced(env, tid)
+        assert (t["problem"], t["verified_commit"]) == ("unsigned", applied), dict(t)
+        last = {a["fingerprint"]: a["last_commit"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))}
+        assert last == {keys.fingerprint(0): applied, keys.fingerprint(1): None}, first_parent          # it was `four` for the second
+    assert [chk.commit for chk in adv.applied] == [krita][:applied == krita]
+    # once the unsigned commit is gone and the merge is signed, all of it is applied, and each has its last commit
+    git_(repo, "reset", "-q", "--hard", four)
+    m = joined(repo, [krita], "its own first", TABLE + row("Xz", 4) + row("Krita", 5), ssh_seed=A)       # the commit: the branch may have moved
+    t = synced(env, tid)
+    last = {a["fingerprint"]: a["last_commit"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))}
+    assert (t["problem"], t["verified_commit"]) == ("", m) and last == {keys.fingerprint(0): m, keys.fingerprint(1): four}, dict(t)
+    r = " ".join(reqdocs.item("R7.6.4").split())
+    assert "its **Last signed**: the last commit it signed that was applied (R10.8), never one that verified and was not applied" in r
+
+
+def test_a_commit_kept_from_an_earlier_walk_of_the_sync_is_not_applied_by_a_walk_that_verifies_less(tmp_path, monkeypatch):
+    # Two changes of Jo's, A1 and A2, on two branches beside R, where another Authority publishes a copy of Jo's key
+    # that neither verifies with. The first walk accepts all three, refuses A1 and A2 and verifies R. The key server's
+    # copy changes the stored key and the sync walks again: that walk stops at A1 and verifies `first` (#881's
+    # review, D2-2), with R, which the first walk accepted, still among its checks. R is not applied then, and is
+    # not what its signer signed last. gpg's answers are stood in for, as in the walks' tests above.
+    table = {"AppKata.md": TABLE + row("Xz", 5), KEY_FILE: "v1\n"}
+    repo = str(tmp_path / "repo")
+    first, r, a1, a2, m = imported(repo, [([], table), ([0], {**table, KEY_FILE: "v2\n"}), ([0], {**table, "AppKata.md": TABLE + row("Xz", 0)}),
+                                          ([0], {**table, "AppKata.md": TABLE + row("Xz", 1)}),
+                                          ([2, 3, 1], {"AppKata.md": TABLE + row("Xz", 0), KEY_FILE: "v2\n"})])
+    assert gitsig.commits_touching(repo, m, gitsig.signed_paths("AppKata.md"), first) == [a1, a2, r, m]
+    jo, other = gitsig.Authority("gpg", "AB" * 20, "v1"), gitsig.Authority("ssh", SshKeys().fingerprint(0))
+
+    def check(repo, commit, keys=None):
+        if commit in (a1, a2):
+            return gitsig.Check(commit, "good", gitsig.Signer("gpg", jo.fingerprint)) if jo.key == "v1" else \
+                gitsig.Check(commit, "bad", gitsig.Signer("gpg", jo.fingerprint), reason=gitsig.EXPIRED)
+        return gitsig.Check(commit, "good", gitsig.Signer("ssh", other.fingerprint)) if commit == r else gitsig.Check(commit, "unsigned")
+    monkeypatch.setattr(gitsig, "check_commit", check)
+
+    def took(commit):
+        if commit == r:
+            jo.key = "v2"
+    accepted = {}
+    got = gitsig.advance(repo, m, "AppKata.md", first, [jo, other], took, accepted)
+    assert (got.verified, got.stopped.commit, [chk.commit for chk in got.checks]) == (r, a1, [r, a1])
+    assert [chk.commit for chk in got.applied] == [r]                     # verified, so applied: its signer's last signed
+    jo.key = "v3"
+    got = gitsig.advance(repo, m, "AppKata.md", first, [jo, other], took, accepted)
+    assert (got.verified, got.stopped.commit, [chk.commit for chk in got.checks]) == (first, a1, [r, a1])
+    assert got.applied == []                                              # R is kept, and not applied by this walk
+
+
 def test_a_trust_is_added_at_the_last_change_of_its_file_or_its_keys_folder(env):
     # R10.7.1 with the folder signed: the commit that must be signed is the last that changed either, at Add trust
     # and at an import, and it is the commit the Trust starts at

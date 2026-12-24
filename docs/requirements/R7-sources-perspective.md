@@ -107,7 +107,8 @@ R7.6.4. Hovering an avatar shows a popup with details of the signer:
 - Name and avatar.
 - Email, or NIP-05 for Nostr keys.
 - Key type (GPG, SSH or Nostr) and fingerprint.
-- When the key was first and last seen.
+- When the key was first seen, and its **Last signed**: the last commit it signed that was
+  applied (R10.8), never one that verified and was not applied.
 - Whether it is enabled.
 
 The popup closes by itself about 3 seconds after the pointer leaves.

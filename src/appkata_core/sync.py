@@ -535,8 +535,10 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None) -> None:
                 detail = f"Commit {s.commit[:7]}: {s.reason or 'bad signature'}; not applied."
         elif adv.problem == "rewritten":
             detail = "The history was rewritten (force-pushed); the last verified version is kept."
-        for chk in adv.checks:
-            if chk is not adv.stopped and chk.status == "good" and chk.signer:
+        # An Authority's last signed commit is the last of its commits that is applied (R7.6.4): `adv.applied`, never
+        # every commit the walk accepted, which named commits that weren't applied (#881's review, B2-2)
+        for chk in adv.applied:
+            if chk.status == "good" and chk.signer:
                 db.x("UPDATE authorities SET last_commit=?, last_at=? WHERE trust_id=? AND fingerprint=?",
                      (chk.commit, chk.date, tid, chk.signer.fingerprint))
         content = gitsig.show(dest, adv.verified, t["path"]) if adv.verified else ""
