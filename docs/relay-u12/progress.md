@@ -743,3 +743,223 @@ Nothing: every changed file is U12's (only `docs/relay-u12/` is named, as expect
 8. #862: the mark is cleared in the worker's `finally`, before the worker's `_refresh` reaches the main
     thread: for that moment the list still shows the app as installed and an Uninstall pressed then starts
     one, which ends as "not installed". As before the fix, and only that moment wide.
+
+## Batch 6 (the VM)
+
+Fable 5.2, high effort. Nothing was taken over: the worktree was clean at the start. This batch had the
+Windows 10 VM (`win10`: 22H2, UAC on, an administrator's elevation given without a prompt, the console
+session's `limited` task with the filtered token) and built Setup here (`scripts/build-windows.sh`,
+Inno Setup 6.7.1). Two Setups were run: "old", CI's `windows` artifact of `880af2d` (run 51512830840,
+SHA-256 `7af2c10a…`, checked), and "new", built here; the last one, `6e6e9ebe…`, is built from `2010520`,
+and the two commits after it change tests only.
+
+**Files touched:** `src/appkata/backend.py`, `src/appkata_core/install.py`, `packaging/windows/appkata.iss`,
+`docs/requirements/R2-apps-and-sources.md`, `docs/requirements/R15-windows.md`, `docs/build.md`,
+`tests/test_backend.py`, `tests/test_windows.py`, `tests/test_install_review.py`.
+
+**Counts:** fixed 2 (#638's Everyone case: batch 1's *new* 1; #671's same-session gap: batch 2's *new* 2,
+with its remedy changed, see below), no defect 0, set aside 0, still left 0, new 5. Two tests-only commits
+for what the VM's run of the suite showed.
+
+| Finding | Outcome | Commit | Tests | Shown failing |
+|---|---|---|---|---|
+| #638 (Everyone) | fixed, way A | `3b7adff`, and `5b93d2d` (a test of `tests/test_windows.py`, left out of the first: *doubts* 1) | `tests/test_backend.py`: `test_restart_appkata_stays_open_for_its_setup_to_close_it_and_starts_nothing_meanwhile` (2), `test_a_setup_that_ends_with_appkata_still_open_installed_nothing_and_appkata_says_so` (8), `test_a_setup_that_installed_and_left_appkata_open_is_said_as_installed`, `test_a_setup_that_says_why_it_stopped_is_said_once_in_its_own_words` (2), `test_restart_appkata_keeps_a_setup_windows_couldnt_start[any other]`; the restart tests that ended at a quit now end at a setup that runs | `git archive 880af2d` with the test file over it, `-k "restart_appkata or setup or a_restart"`: 39 failed (the 13 new cases, and 26 cases of the tests changed to the new way: each waited for a setup that the code before had started and quit on) |
+| #671 (same session) | fixed, remedy changed | `2010520` | `tests/test_backend.py`: `test_the_first_thing_the_setup_changes_is_the_file_windows_wont_replace_under_an_open_appkata`, and `test_the_setup_asks_before_it_changes_anything_whether_appkata_is_open_in_another_account` (its question is now `Open(Elsewhere)`) | `git archive 3b7adff` with the test file over it: both failed. The proof is the VM's (below): the Linux test only holds the script's order |
+| #860 | its test corrected | `b56bc1d` | `test_a_cancelled_download_whose_file_cant_be_removed_is_still_a_cancel_and_the_log_says_what_stayed` (2) | the VM's run of the suite on `2010520`: both failed (the expected line had the path's backslashes single, Python writes them doubled) |
+
+The checks before each commit: `tests/test_backend.py` whole with `APPKATA_SKIPS=tier1` (274 passed at
+#638, 275 at #671), `tests/test_windows.py` whole (390 passed, 9 listed skips, at `5b93d2d`),
+`tests/test_install_review.py` whole (943 passed, at `b56bc1d`), the four document tests with
+`tests/test_docs_facts.py` (37 passed), and the guard (nothing but `docs/relay-u12/`).
+
+**The facts, as the VM showed them**
+
+1. **Restart Manager closes AppKata under `/VERYSILENT`** (the fact way A rests on): yes, in all four
+    cases. Setup run unelevated in the console session with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+    /RELAUNCH=1` over a running AppKata: Just me with the window open, Just me in the tray alone
+    (`--tray`), Everyone (`/ALLUSERS`: Setup elevates itself, AppKata is not elevated) with the window,
+    Everyone in the tray alone. Each time the log has "RestartManager found an application using one of
+    our files: appkata.exe", "Shutting down applications using our files.", the old process is gone 6 to
+    7 seconds later, Setup's first process ends with 0 only after the whole install, and the new AppKata
+    runs.
+2. **#593**: the AppKata that an unelevated Setup `/ALLUSERS /RELAUNCH=1` starts is **not elevated**
+    (`TokenElevation` 0, a limited token); the one a Setup started with administrator rights starts
+    (as `runas` did before `893dfa4`: a task `/rl HIGHEST` in the console) **is** (`TokenElevation` 1, the
+    full token). The finding's claim and its fix, both run.
+3. **A Setup whose Restart Manager pass fails** (AppKata's process suspended, so it can't answer):
+    "Some applications could not be shut down.", "Defaulting to Abort for suppressed message box",
+    exit code 5 after 25 seconds, **nothing changed** (1864 files). So batch 2's *new* 2 as it was
+    written (a failed close, then `[InstallDelete]`) does not happen in a `/SUPPRESSMSGBOXES` Setup.
+4. **A Setup told to leave AppKata open** (`/NOCLOSEAPPLICATIONS`; the wizard's "Do not close the
+    applications" is the same road), old Setup, Just me: `[InstallDelete]` ran, "DeleteFile: The
+    existing file appears to be in use (5)" four times, Abort, exit code 5, and **79 of 1864 files left**
+    (74 of `_internal`'s 1859) under the AppKata still running. That is the gap.
+5. **Nothing in `[Code]` can stop Setup after the pass.** A `Check:` on the `[InstallDelete]` line is
+    asked once before the pass (for the list of files Restart Manager is given) and again when the line
+    is reached; an exception raised in it is logged ("Exception message: Internal error: Expression
+    error ...") and Setup goes on to the next entry (`RaiseException` in both calls, `Abort` in the
+    first). The same in a `BeforeInstall:` of `[Files]`, for both: logged, and the file is installed
+    all the same.
+    `CurStepChanged(ssInstall)` does end Setup (`Abort` there: exit code 3, nothing changed) but runs
+    before "Shutting down applications". `unins000.exe` is written before the first `[Files]` entry.
+
+**What each fix is**
+
+1. #638, way A. `restartSelf` goes through `_close_then`, so AppKata is closing (no install starts)
+    from the button on. `_restart_self` starts a worker that calls `install.start_own_setup`, which now
+    waits for the setup's first process (`shell_execute(wait=True, timeout=inf)`, `windows.py`
+    untouched) with the download held open the whole time, and returns the exit code. AppKata doesn't
+    quit: Setup's pass closes it. What comes back to an AppKata still open goes to `_setup_ended` on the
+    main thread: a `SetupChanged` (forgotten, as before), an error starting it, 1223, or an exit code,
+    which is toasted unless the setup said why itself (`setupStopped`, through the hand-over; the
+    worker waits `SETUP_REASON_WAIT`, 3 seconds, for that). `_setup_runs` keeps a second Restart AppKata
+    from starting a second setup.
+2. #671, remedy changed. Neither way the progress file named: the `Check:` can't stop Setup (fact 5),
+    and closing AppKata from `PrepareToInstall` would have Setup shut programs down by Restart Manager
+    calls of its own and still check before the pass that matters. `appkata.exe` is now the first line
+    of `[Files]`, alone (the wildcard line excludes it), and `_internal` is deleted by its `AfterInstall`
+    (`DeleteOlder`) in place of `[InstallDelete]`. Windows replaces no running program's file, so an
+    AppKata of that folder that is still open, in any session, stops Setup at the first file it would
+    change. `OpenInAnotherAccount`'s WMI question became `Open(Elsewhere)`; `DeleteOlder` asks
+    `Open(False)` for the user who chose "Skip this file" at Setup's box.
+
+**The VM's runs of the fixes** (new Setup; "pressed" is a click on Restart AppKata in the app's details,
+with AppKata's record made to say version 9.9.9's setup is downloaded: the file in
+`<data>\updates\`, its SHA-256 and `NotSigned`)
+
+1. Just me, Restart AppKata pressed: toast "Starting the AppKata setup: …", the App log's
+    "run: …setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /RELAUNCH=1", AppKata closed
+    by Setup, the new AppKata started 9 seconds after the press.
+2. Everyone, pressed: the same with `/ALLUSERS`; the new AppKata started 11 seconds later, **not
+    elevated**; the marker file put in `_internal` as "a file of an older version" gone, 1864 files.
+    Run again on the last Setup (`6e6e9ebe…`): the same.
+3. **The decline's road**, Just me and Everyone, pressed with a stand-in for the setup that ends with
+    exit code 1 having closed nothing (a copy of `whoami.exe`, its SHA-256 and `Valid` in the record):
+    AppKata stays open, the App log has "exit code 1" and 3 seconds later "AppKata's setup ended with
+    exit code 1 and installed nothing", the toast is "The AppKata setup ended without installing the
+    update (exit code 1). Restart AppKata to try again." (seen on the screen for Just me), the record
+    still names the setup and Restart AppKata is still the button. **No prompt was declined**: with
+    `ConsentPromptBehaviorAdmin` 0 there is none, and I did not change the VM's setting. What Inno
+    Setup's first process ends with when its own UAC prompt is declined was not measured; the fix
+    reads only that it ended with AppKata still open.
+4. The same road with the real Setup: #671's refusal (run 6) ends Setup with 7 one second after the
+    press, and the waiting AppKata says the setup's own reason once.
+5. #326, pressed with a byte appended to the waiting setup: toast "The downloaded AppKata setup
+    changed after AppKata checked it, so it wasn't run; update again.", AppKata open, the record back
+    at 0.1.0 with no pending field, the file deleted. And with the stand-in's record saying
+    `NotSigned` for a file Windows calls `Valid`: "…digital signature no longer checks as it did…",
+    the same end. That run also shows `Get-AuthenticodeSignature` answering (`Valid`) for a file
+    AppKata holds open shared for reading alone.
+6. #671 with a second account: a temporary local account, its AppKata (`C:\Program Files\AppKata\appkata.exe
+    --tray`) started by a scheduled task, so in session 0 while the console is session 1 (not signed in
+    by RDP: no client here). The account, its task, its right to run tasks and its profile are removed
+    again (the profile needed the VM restarted once).
+    - Pressed in the console's AppKata: Setup's exit code 7, both AppKatas untouched (same process ids),
+        1865 files (the 1864 and the marker), the App log "AppKata's setup installed nothing:
+        other-account" then "ended with exit code 7, having said why", one toast: "AppKata is open in
+        another account, so the update wasn't installed. …", Restart AppKata still shown.
+    - By hand with no AppKata in the console (`… /ALLUSERS /RELAUNCH=1 /LOG`, unelevated): exit code 7,
+        the log's "PrepareToInstall failed: AppKata is open in another account on this computer, …",
+        and `appkata.exe --setup-stopped=other-account` running in the console, not elevated.
+    - By hand, `/SILENT`: the Preparing to Install page shows the message, and a box with the same.
+    - The other account's AppKata ended: the same command installs (exit 0) and starts the new AppKata.
+7. #671's same-session gap, new Setup, AppKata open and `/NOCLOSEAPPLICATIONS`: Just me and Everyone,
+    exit code 5, **1864 files and the marker still there**, `appkata.exe --version` exits 0 afterwards;
+    the log's first "Dest filename" after `unins000.exe` is `appkata.exe`, in use. Without
+    `/SUPPRESSMSGBOXES` (`/SILENT`): Setup's own box naming `C:\Program Files\AppKata\appkata.exe`,
+    "Try again", "Skip this file (not recommended)", "Cancel installation". AppKata suspended: fact 3's
+    end, nothing changed. AppKata closable: the update installs and the marker goes.
+8. #861: `tests/test_install_review.py -k read_only` in the VM on `8bed8b5`'s `install.py`: 7 failed
+    (the three "as this system has it" among them); on the current code the 6 and the 1 pass. By hand:
+    ripgrep installed from its `.zip` through `install.install`, `attrib +R` on its `rg.exe` and on its
+    `doc` folder, `install.uninstall`: nothing "not removed", folder and command link gone.
+9. The tests the batches listed by name, `-v` in the VM: 130 passed, 6 skipped (a sandbox test the
+    selection also took, a listed skip): #753's 1 MB file, #766's three, #751's 9 + 1 + 35, #752's 30 proxy
+    cases, #856's 7 + 1, #860's 7 + 4, #859's 5 + 6 + 5, #861's 6 + 1.
+10. `sh scripts/test-windows-vm.sh --tests --e2e` on `2010520`: the six real installs PASS; the suite
+    3 failed, 3791 passed, 3678 skipped (the three: #860's test twice, and the test `5b93d2d` corrects).
+    On the final code (`b56bc1d`, the last Setup): the six real installs PASS; the suite 3794 passed,
+    3678 skipped, none failed; Setup's install for the current user, the start and the uninstall PASS.
+
+**new**
+
+1. `packaging/windows/appkata.iss`, `[Run]`: Setup starts AppKata again only when it has installed. A
+    Setup that fails **after** its pass has closed AppKata (a file it can't write, a full disk) leaves
+    AppKata closed with nothing said: #638's shape, for a failure instead of a decline. Not run. A
+    `[Code]` step can't see the failure coming; `DeinitializeSetup` runs at every end and could start
+    the installed AppKata with `--setup-stopped=<why>` when `/RELAUNCH=1` and the install didn't succeed.
+2. `src/appkata/qml/AppDetail.qml:357` (not U12's file): for AppKata installed by its Windows setup the
+    details say "AppKata updates itself like any portable app and keeps older versions for a quick
+    rollback." It doesn't there: the setup replaces the one installed version. Seen on the VM's screen.
+3. `scripts/test-windows-vm.sh`: no step runs AppKata's own update (an Everyone install, Restart
+    AppKata, the refusals). This batch did it by hand, with a click at the button's place on the
+    screen. A step needs a way to press the button without a person (for the owner, below).
+4. Inno Setup's own: a Setup ended from outside while its "file in use" box is open leaves its
+    `is-*.tmp` beside `appkata.exe` (4.4 MB), which no later Setup or uninstall removes. Seen once, of my
+    own doing.
+5. `src/appkata/backend.py`, `_restart_self`: while the setup runs AppKata is closing, so a click on
+    Install or Update does nothing and says nothing for those seconds (as since #486), and after a
+    setup that ended without installing, a queued install that was dropped at the press is not put back.
+
+**needs your eye**
+
+1. `3b7adff` (#638), R2.11.5: "AppKata doesn't quit for it: it stays open, starting no install, until
+    the setup, once it is allowed to install, closes it just before it replaces its files (Windows'
+    Restart Manager)."; "…starts it, and lets it go only when the setup has ended or has closed
+    AppKata."; "A setup that ends with AppKata still open has installed nothing, whatever stopped it
+    (for Everyone, its own UAC prompt declined; a failure of its own): AppKata stays open, says so
+    with the setup's exit code, and the setup waits for the next restart."; and the other account's
+    reason now reaches "the AppKata that waits for it".
+    What the user sees: AppKata's window stays for the 6 to 10 seconds until Setup closes it, with the
+    toast "Starting the AppKata setup: AppKata closes when it installs the update, and opens again.";
+    for Everyone the UAC prompt now comes with AppKata still on screen. New toasts: "The AppKata setup
+    ended without installing the update (exit code N). Restart AppKata to try again." (Just me), "…the
+    update: Windows' prompt for it was declined, or the setup failed (exit code N). …" (Everyone), and
+    "The AppKata setup has finished. Quit AppKata and open it again to use the new version." (exit code
+    0 with AppKata still open, which I know no way to reach).
+2. `2010520` (#671), R15.10's new line: "It deletes or replaces no file of an installed AppKata while
+    that AppKata is open, in any account. It closes the one in its own session (Restart Manager). Then
+    `appkata.exe` is the first file it replaces, which Windows refuses while an AppKata of that folder
+    runs, and the older version's files it no longer has are deleted only after that: where an AppKata
+    is still open, a silent setup ends with the installed version as it was (exit code 5), and one run
+    by hand says the file is in use and offers to try again (R2.11.5)." R2.11.5 says the same in a
+    sentence. `[InstallDelete]` is gone from the script; `docs/build.md` says why.
+
+**needs a run** (what is still unproven)
+
+1. A UAC prompt that is really declined (run 3 says what stood in for it).
+2. SmartScreen's warning for a setup with the Mark of the Web (the 1223 branch): no file here has it.
+3. #486 and #848 by hand on a desktop (batch 2's 4, batch 4's 3), #766's held file by hand (batch 3's
+    3), #761 on Linux (batch 4's 4): not run. `tests/test_backend.py` is skipped whole on Windows, so
+    #848's 21 and this batch's tests have CI's tier 1 as their only run besides this machine's.
+4. CI's Windows build of the new `appkata.iss` (the Setup here was built by the same script).
+
+**guard**
+
+Nothing: every changed file is U12's (only `docs/relay-u12/` is named, as expected).
+
+**Doubts**
+
+1. `3b7adff` was committed on a run of `tests/test_backend.py` alone; it broke a test of
+    `tests/test_windows.py` (#326's, which held the start to `wait=False`), which the VM's run showed
+    and `5b93d2d` corrects. Between the two commits that one test fails.
+2. The VM proofs of runs 1 to 7 were made on Setups built from the working tree before the two
+    commits were split; the last Setup, built from `2010520`, differs from the one they ran on in a
+    wider `except` in the worker and in comments, and runs 2 and 10 are on it.
+3. Way A makes Restart Manager the only thing that closes AppKata for its own update. A user who has
+    set nothing can't turn it off, but the close is Windows' end-of-session message to a Qt program:
+    what AppKata does with it (it exits within 7 seconds, `aboutToQuit` and all) is Qt's, and no test
+    here holds it. The VM runs are the proof, on Windows 10 22H2 alone.
+4. The setup's exit code in the toast is Inno Setup's (1 to 8), which says little to a user. I kept it
+    because it is the one fact AppKata has; the decline is named only as a maybe, for Everyone.
+5. The 3 second wait for the setup's own reason: a `--setup-stopped` that takes longer to reach
+    AppKata (a slow start of `appkata.exe`) gives two toasts, the exit code's and then the reason.
+6. `DeleteOlder` deletes `_internal` whole once `appkata.exe` is replaced, as `[InstallDelete]` did:
+    a Setup that then fails leaves an install without it, as before. With "Skip this file" chosen for
+    `appkata.exe` and AppKata still open, the older files stay and the new ones are written over
+    them where Windows lets them be: that user's choice at a box that says "not recommended".
+7. The second account's AppKata ran in session 0, by a task, not in a desktop session of its own.
+    Setup's question is about the session number alone, so I take it as the same; fast user switching
+    itself was not run.
+8. The claim `cr1-u12` was made on the VM by this worktree's runs (the claim's name is the checkout
+    folder's) and is released at the end.
