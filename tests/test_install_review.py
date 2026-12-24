@@ -6,6 +6,7 @@ import hashlib
 import http.server
 import io
 import json
+import logging
 import os
 import re
 import shlex
@@ -1464,7 +1465,8 @@ def test_an_address_whose_host_name_cant_be_encoded_fails_as_an_address_that_isn
     said = re.fullmatch(r"download failed: an address on the way to this file isn't a valid one \('(.+)' can't be encoded: (.+)\); "
                         r"the file's own address is (.+)", str(e.value))
     assert said and said.group(3) == install.one_line(address), str(e.value)
-    assert said.group(1).encode("ascii", "backslashreplace").decode() in address.encode("ascii", "backslashreplace").decode().replace("%E2%98%83", "\\u2603")
+    # the name as it is shown: half a character in it is U+FFFD there (CR1.3-74), as in the address
+    assert said.group(1).encode("ascii", "backslashreplace").decode() in said.group(3).encode("ascii", "backslashreplace").decode().replace("%E2%98%83", "\\u2603")
     assert waits == [] and os.listdir(dl) == []         # not tried again, and nothing kept to resume
     assert install.head_bytes(address) == b""
     a = Asset("App.AppImage", "https://example.org/App.AppImage")
@@ -1501,13 +1503,66 @@ _ODD_ADDRESSES = [
 
 @pytest.mark.parametrize("address", _ODD_ADDRESSES, ids=[repr(a)[:50] for a in _ODD_ADDRESSES])
 def test_no_address_brings_anything_but_an_install_error_out_of_a_request(tmp_path, no_network, address):
-    with pytest.raises(install.InstallError):
+    with pytest.raises(install.InstallError) as e:
         install.download(address, str(tmp_path / "x.AppImage"), timeout=5)
     assert install.head_bytes(address, timeout=5) == b""
     a = Asset("App.AppImage", "https://example.org/App.AppImage")
     hex_, source, why = install.expected_sha256(a, [a, Asset("SHA256SUMS", address)])
     assert (hex_, source) == ("", "") and why.startswith("couldn't read SHA256SUMS")
+    assert str(e.value).encode("utf-8") and why.encode("utf-8")        # and what each says can be written, whatever the address held (CR1.3-74)
     assert not [r for r in no_network if isinstance(r, tuple)]         # a name may be looked up; no one is connected to
+
+
+# ---------------------------------------------------------------- half a character in a release's text (R4; CR1.3-74)
+# How it slipped past: the tests of text that isn't the project's to shape (CR1.3-7) give it line
+# breaks and control characters, which a line-based file can't hold, and compare strings in
+# memory. Half a character is fine in memory and fails only where the text is written as UTF-8:
+# the log's file, a menu entry, the database. No test wrote what one_line gave. The class is text
+# of someone else's that can't be written, so each test here writes it where the application does.
+_HALVES = {"a byte that isn't UTF-8": "\udcff", "the first low half": "\udc00", "the last low half": "\udfff",
+           "the first high half": "\ud800", "the last high half": "\udbff"}
+_WITH_A_HALF = ["{}", "De{}mo", "{}{}", "Demo {}", "{}\n{}", "\U0001f600{}", "{} \x00 {}"]
+
+
+@pytest.mark.parametrize("half", list(_HALVES.values()), ids=list(_HALVES))
+def test_one_line_gives_text_that_can_be_written_whatever_halves_of_characters_it_was_given(half):
+    for text in (t.format(half, half) for t in _WITH_A_HALF):
+        got = install.one_line(text)
+        assert got.encode("utf-8").decode("utf-8") == got == " ".join(text.replace(half, "\ufffd").replace("\x00", " ").split()), ascii(text)
+        assert install.desktop_value(text).encode("utf-8")              # a menu entry's Name and Comment (:func:`_desktop_entry`)
+    whole = "a \U0001f600 b\u00e9 \ufffd"                                # a whole character outside the BMP is no half, and stays
+    assert install.one_line(whole) == whole
+
+
+_ADDRESSES_WITH_A_HALF = ["https://\udcff.example.org/x.AppImage", "https://example.org/\udcff", "http://example.org/\ud800.AppImage",
+                          "ftp://\udbff/x", "\udfff", "https://exa mple.org/\udc00"]
+
+
+@pytest.mark.parametrize("address", _ADDRESSES_WITH_A_HALF, ids=[ascii(a) for a in _ADDRESSES_WITH_A_HALF])
+def test_an_install_error_of_an_address_with_half_a_character_is_a_line_the_app_log_keeps(tmp_path, no_network, address):
+    """As the backend logs an install that failed, with the App log's own handler: the line was
+    lost there (logging's handleError), and the failure's reason with it."""
+    from appkata_core import applog
+    handler, lost = applog.TwoFileHandler(str(tmp_path / "logs")), []
+    handler.handleError = lost.append
+    logger = logging.getLogger("appkata.test.half")
+    logger.addHandler(handler)
+    logger.propagate = False
+    try:
+        with pytest.raises(install.InstallError) as e:
+            install.download(address, str(tmp_path / "x.AppImage"), timeout=5)
+        a = Asset("App.AppImage", "https://example.org/App.AppImage")
+        why = install.expected_sha256(a, [a, Asset("\udcffSHA256SUMS.txt", address)])[2]
+        logger.warning("install %s %s failed: %s", "Demo", "1.0", e.value)
+        logger.warning("Demo 1.0 is unverified: %s", why)
+    finally:
+        logger.removeHandler(handler)
+        handler.close()
+    with open(handler.path, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    assert lost == [] and lines == [f"install Demo 1.0 failed: {e.value}", f"Demo 1.0 is unverified: {why}"]
+    assert "\ufffd" in lines[0] and why.startswith("couldn't read \ufffdSHA256SUMS.txt") and not install._HALF.search(lines[0] + why)
+    assert not [r for r in no_network if isinstance(r, tuple)]
 
 
 def test_every_request_install_makes_is_made_by_the_one_function_that_checks_its_address():
@@ -1955,6 +2010,19 @@ def test_sync_stores_a_projects_name_and_summary_as_one_line_each(env, tmp_path,
     assert row["name"] == ("Foo MimeType=x-scheme-handler/https; Terminal=true" if metainfo else "tool Terminal=true")
     assert row["summary"] == ('A tool Exec=sh -c "touch /tmp/pwned" [X]' if metainfo else "A forge's description Exec=sh")
     assert all(len(v.splitlines()) == 1 for v in (row["name"], row["summary"]))
+
+
+@pytest.mark.parametrize("half", list(_HALVES.values()), ids=list(_HALVES))
+def test_sync_stores_a_project_whose_name_holds_half_a_character(env, tmp_path, monkeypatch, half):
+    # CR1.3-74: a forge's JSON can hold one ("\\udcff"), and the database, which is UTF-8, can't:
+    # the project's sync ended on Python's own "surrogates not allowed"
+    from appkata_core import sync
+    forge = _HostileForge(f"to{half}ol", "A tool for\nthings", "")
+    monkeypatch.setattr(sync.forges, "forge_for", lambda http, repo, kind: forge)
+    monkeypatch.setattr(sync.forges, "detect", lambda http, host: "github")
+    sync.sync_app(env, None, "https://github.com/demo/tool", root=str(tmp_path / "data"))
+    row = env.one("SELECT name, summary, error FROM apps WHERE url=?", ("https://github.com/demo/tool",))
+    assert (row["name"], row["summary"], row["error"] or "") == ("to\ufffdol", "A tool for things", "")
 
 
 # ---------------------------------------------------------------- the command link's name (CR1.5-31)

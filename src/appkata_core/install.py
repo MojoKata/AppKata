@@ -520,12 +520,24 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _NOT_UTF8 = re.compile("[\udc80-\udcff]")     # a byte that isn't UTF-8, as Python gives it (a surrogate escape)
 
 
+# Half of a character: a code point of UTF-16's surrogate range, which is text only as one of a
+# pair and which Python keeps alone ("\udcff" in a release's JSON is one, and so is a byte that
+# isn't UTF-8, _NOT_UTF8)
+_HALF = re.compile("[\ud800-\udfff]")
+
+
 def one_line(text: str) -> str:
     """Text someone else wrote (a project's name or summary, a review's), as one line: every control
     character and line separator becomes a space, and each run of whitespace one space. A value
     written into a line-based file, a menu entry above all, then can't end its line and start
-    another (CR1.3-7: a summary's line break put the project's own `Exec=` into the entry)."""
-    return " ".join(_CONTROL.sub(" ", text or "").split())
+    another (CR1.3-7: a summary's line break put the project's own `Exec=` into the entry).
+
+    And as text that can be written: half of a character (:data:`_HALF`) becomes U+FFFD, the
+    replacement character. Kept, it went with the text into an install's error, its toast and its
+    log line, a menu entry and the database, and writing it as UTF-8 fails: the App log lost the
+    line that said why an install failed, and a project whose name held one couldn't be synced
+    (CR1.3-74). What a caller stores without this function is still as it came."""
+    return " ".join(_CONTROL.sub(" ", _HALF.sub("\ufffd", text or "")).split())
 
 
 def desktop_value(text: str) -> str:
@@ -664,7 +676,7 @@ def _desktop_entry(app_id: str, name: str, exec_path: str, icon: str, summary: s
     exec_value = _menu_exec(exec_path, *(["--appkata-menu"] if launcher else []))
     path = _menu_entry_path(app_id)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    icon = "" if _CONTROL.search(icon) else icon
+    icon = "" if _CONTROL.search(icon) or _HALF.search(icon) else icon      # a path the entry can't hold: no icon, never another path
     text = ("[Desktop Entry]\nType=Application\n"
             f"Name={desktop_value(name) or app_id}\nComment={desktop_value(one_line(summary)[:120])}\nExec={exec_value}\n"
             + (f"Icon={desktop_value(icon)}\n" if icon else "") + "Categories=Utility;\nX-AppKata=true\n")
