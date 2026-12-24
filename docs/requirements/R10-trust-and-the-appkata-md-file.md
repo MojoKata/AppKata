@@ -404,9 +404,14 @@ adds to its own copy what a published copy of the same key holds that its own do
 key's owner publishes so counts from the commit that publishes it: the changes after that commit
 are checked with it, and a change before it in the history was checked without it, so a
 revocation doesn't take back a change its key signed under the commit that publishes it. A change
-on a branch beside that commit, neither under it nor built on it, is checked with what the commit
-publishes too, whichever of the two the history lists first: a change signed by a revoked key
-counts only under the commit that publishes the revocation, never on a branch beside it. When a
+on a branch beside that commit, neither under it nor built on it, is checked too with what the
+commit takes away from the key that signed it (a revocation of the key or of a signing subkey, an
+earlier end date), whichever of the two the history lists first: a change signed by a revoked key
+counts only under the commit that publishes the revocation, never on a branch beside it. What the
+commit adds to a key, a signing subkey or a later date, counts in the history's order alone: for
+the changes listed after the commit, and not for a change on a branch beside it that the history
+lists first. Such a change stops the Trust as one whose key isn't found or has expired (R10.8),
+and it is applied once the key server has that copy of the key (R10.7.1, and below). When a
 Trust stops at a change (R10.8), a change that wasn't reached may be such a publication, unless it
 is built on the change the Trust stopped at; so the version applied is then the last verified one
 that every such change is built on. The

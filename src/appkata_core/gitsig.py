@@ -997,8 +997,9 @@ def advance(repo: str, tip: str, path: str, since: str, authorities: list[Author
     that commit, problem "keys": nothing of such a folder is read, so the commit can't be the one the next
     is checked from (R10.7.1).
 
-    What a commit publishes of a key counts for every commit that isn't under it, the ones on a branch
-    beside it too (R10.7.4). Git lists two commits that neither is built on in the order of the parents
+    What a commit takes away from a key (a revocation, an earlier date) counts for every commit that isn't
+    under it, the ones on a branch beside it too; what it adds counts for the commits the walk comes to after
+    it (R10.7.4). Git lists two commits that neither is built on in the order of the parents
     of the merge that joins them, which is that merge's writer's choice: a change signed with a stolen
     key, on a branch beside the commit that publishes the key's revocation, was checked before the
     revocation was read wherever the merge named its branch first, and was applied (CR1 #873). So:

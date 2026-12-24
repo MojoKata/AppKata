@@ -1833,6 +1833,51 @@ def synced_with(env, tid, http):
     return db.one("SELECT * FROM trusts WHERE id=?", (tid,))
 
 
+@needs_gpg
+@pytest.mark.parametrize("first_parent", ["the publishing commit", "the subkey's commit"])
+def test_what_a_commit_adds_to_a_key_counts_in_the_historys_order_alone(env, gnupg, first_parent):
+    # R10.7.4 said a change beside a publishing commit is checked with what it publishes "whichever of the two the
+    # history lists first", of everything a commit publishes. That holds for what takes something away from a key:
+    # a commit that didn't verify is where the walk stops, before it reads the commit that would add what it needs
+    # (#881's review, B2-1). So the order is pinned for an addition, and what gets the change applied.
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    fpr = keys.fingerprint(0)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    first = keys.commit(repo, "first")
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo.url), root)
+    other = second_authority(db, tid)
+    gpg(gnupg, "--passphrase", "", "--quick-add-key", fpr, "ed25519", "sign", "never")
+    sub = [line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys", fpr).splitlines() if line.startswith("fpr:")][1]
+    write(repo, gpg(gnupg, "--armor", "--export", fpr), ".appkata/keys/jo.asc")
+    publishing = devtools.commit(repo, "jo's key, with its new subkey", **other)
+    git_(repo, "checkout", "-q", "-b", "krita", first)
+    write(repo, TABLE + row("Xz", 4))
+    theirs = devtools.commit(repo, "Trust 4 for xz", gpg_key=sub + "!", gnupghome=gnupg)
+    git_(repo, "checkout", "-q", "main")
+    m = joined(repo, ["krita"], "its own first" if first_parent == "the publishing commit" else "the other one first", **other)
+    walk = [publishing, theirs, m] if first_parent == "the publishing commit" else [theirs, publishing, m]
+    assert gitsig.commits_touching(repo, m, gitsig.signed_paths("AppKata.md"), first) == walk
+    for _ in range(2):
+        http = KeyServer()
+        t = synced_with(env, tid, http)
+        if first_parent == "the publishing commit":
+            assert (t["problem"], t["verified_commit"], rows(db, tid)["Xz"]["trust"], http.asked) == ("", m, 4, []), dict(t)
+        else:
+            assert (t["problem"], t["verified_commit"], rows(db, tid)["Xz"]["trust"]) == ("no-key", first, 5), dict(t)
+            assert f"that signed {theirs[:7]} couldn't be found" in t["problem_detail"] and http.asked == [KEY_SERVER + sub]
+    # and the key server's copy lets it through
+    t = synced_with(env, tid, KeyServer({sub: gpg(gnupg, "--armor", "--export", fpr)}))
+    assert (t["problem"], t["verified_commit"], rows(db, tid)["Xz"]["trust"]) == ("", m, 4), dict(t)
+    r = " ".join(reqdocs.item("R10.7.4").split())
+    assert ("is checked too with what the commit takes away from the key that signed it (a revocation of the key or of a "
+            "signing subkey, an earlier end date), whichever of the two the history lists first") in r
+    assert ("What the commit adds to a key, a signing subkey or a later date, counts in the history's order alone: for the "
+            "changes listed after the commit, and not for a change on a branch beside it that the history lists first.") in r
+    assert "it is applied once the key server has that copy of the key" in r
+
+
 @pytest.mark.parametrize("first_parent", ["the line the walk stops on", "the branch beside it"])
 def test_a_walk_that_stops_applies_nothing_that_has_an_unchecked_change_beside_it(env, first_parent):
     # the same rule with no key in it (R10.7.4): main has a signed change and then an unsigned one, a branch from
