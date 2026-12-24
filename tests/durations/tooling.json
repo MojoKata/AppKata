@@ -1,6 +1,6 @@
 {
- "short": 0.043,
+ "short": 0.044,
  "tests": {
-  "tests/test_imports_on_windows.py::test_every_test_module_loads_without_posix_only_modules_and_signals": 1.1
+  "tests/test_imports_on_windows.py::test_every_test_module_loads_without_posix_only_modules_and_signals": 1.2
  }
 }

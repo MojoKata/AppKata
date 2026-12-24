@@ -17,7 +17,7 @@ def test_a_skip_the_list_doesnt_name_fails_and_so_does_a_listed_test_that_ran(mo
     # The list is patched for the verdicts alone, inside the test: the report of this test is judged
     # by conftest's hook after its body, against the real list, and a list read while SKIPS still
     # named tmp_path stayed in listed's cache, empty, for every test after it in the process
-    # (tier 1 in 4 parts: two listed Windows-only skips of the same part failed as unlisted).
+    # (tier 1 in parts: two listed Windows-only skips of the same part failed as unlisted).
     with monkeypatch.context() as m:
         m.setattr(conftest, "SKIPS", str(tmp_path))
         conftest.listed.cache_clear()

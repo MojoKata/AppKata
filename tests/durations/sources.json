@@ -1,6 +1,8 @@
 {
- "short": 0.015,
+ "short": 0.016,
  "tests": {
-  "tests/test_core.py::test_every_pattern_run_on_a_files_name_ends_at_once_on_a_name_of_64_000_characters": 3.5
+  "tests/test_core.py::test_a_slow_pattern_put_back_where_the_guard_didnt_look_is_counted_and_timed[beside_re2]": 1.2,
+  "tests/test_core.py::test_a_slow_pattern_put_back_where_the_guard_didnt_look_is_counted_and_timed[in_a_lambda]": 1.1,
+  "tests/test_core.py::test_every_pattern_run_on_a_files_name_ends_at_once_on_a_name_of_64_000_characters": 7.4
  }
 }

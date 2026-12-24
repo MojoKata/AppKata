@@ -1,6 +1,6 @@
 {
- "short": 0.073,
+ "short": 0.08,
  "tests": {
-  "tests/test_public_text.py::test_no_private_name_in_any_tracked_file": 2.9
+  "tests/test_public_text.py::test_no_private_name_in_any_tracked_file": 2.8
  }
 }
