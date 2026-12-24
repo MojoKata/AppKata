@@ -35,6 +35,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
+sys.path.append(os.path.join(HERE, "..", "tests"))          # devtools: the signing helpers, which no release carries
 
 
 def on_the_releases_python():
@@ -56,7 +57,8 @@ def on_the_releases_python():
 if __name__ == "__main__":
     on_the_releases_python()
 
-from appkata_core import APPKATA_REPO, devtools, sync  # noqa: E402
+import devtools  # noqa: E402
+from appkata_core import APPKATA_REPO, sync  # noqa: E402
 from appkata_core.db import DB, now  # noqa: E402
 from appkata_core.http import Http  # noqa: E402
 

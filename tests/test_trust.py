@@ -8,7 +8,8 @@ import subprocess
 
 import pytest
 
-from appkata_core import devtools, gitsig, sshsig, sync
+import devtools
+from appkata_core import gitsig, sshsig, sync
 from appkata_core.db import DB
 from appkata_core.http import Http, SourceError
 

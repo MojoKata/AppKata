@@ -34,7 +34,7 @@ CODE = {
     "sandbox": _core("sandbox", "dbus"),
     "channels": _core("channels", "flatpak", "pkgbackend", "appstream") + _gui("channelui"),
     # the core package's __init__ too: the version and AppKata's own repository, read everywhere
-    "store": _core("catalog", "db", "audit", "applog", "platform", "devtools", "__init__") + _gui("prefs", "single"),
+    "store": _core("catalog", "db", "audit", "applog", "platform", "__init__") + _gui("prefs", "single"),
     # the GUI package's __init__ and __main__ too: how the app starts
     "ui-backend": _gui("backend", "app", "tour", "layout", "__init__", "__main__"),
     # QML, which coverage.py doesn't measure: the area holds its files, without a figure

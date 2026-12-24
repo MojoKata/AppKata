@@ -1,7 +1,11 @@
-"""Test and demo helpers: SSH-signed commits made without OpenSSH, by an Ed25519 signer of its own.
+"""Test and demo helpers: SSH-signed commits made without OpenSSH, by an Ed25519 signer of its own,
+and OpenPGP keys and commits made with gpg.
 
-The signer is for tests and demo data only: its key comes straight from a seed, and it is not
-constant-time. It uses sshsig's Ed25519 arithmetic and wire format, which the verifier needs anyway."""
+It is here, and not in the product's packages, so that no release carries it (CR1 #449): the tests
+import it as `devtools` (pytest puts this folder on the path), and scripts/demo_data.py adds the
+folder itself. The signer is for tests and demo data only: its key comes straight from a seed, and
+it is not constant-time. It uses sshsig's Ed25519 arithmetic and wire format, which the verifier
+needs anyway."""
 
 from __future__ import annotations
 
@@ -11,7 +15,7 @@ import os
 import struct
 import subprocess
 
-from . import sshsig
+from appkata_core import sshsig
 
 
 def _run(repo: str, *args: str, input: bytes | None = None, env: dict | None = None) -> bytes:

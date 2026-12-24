@@ -227,7 +227,8 @@ def test_autostart_and_links(tmp_path, monkeypatch):
 def test_export_import_roundtrip(tmp_path, monkeypatch):
     """Sources, app settings and Trusts with their Authorities; tokens never (R11.2)."""
     import subprocess
-    from appkata_core import devtools, sync, transfer
+    import devtools
+    from appkata_core import sync, transfer
     monkeypatch.setenv("APPKATA_DATA", str(tmp_path / "data"))
     repo = str(tmp_path / "rev")
     subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)

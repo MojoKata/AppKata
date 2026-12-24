@@ -13,7 +13,8 @@ from dataclasses import dataclass
 
 import pytest
 
-from appkata_core import devtools, gitsig, sshsig
+import devtools
+from appkata_core import gitsig, sshsig
 
 MESSAGE = (b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Jo <jo@desk.coop> 1766534400 +0000\n"
            b"committer Jo <jo@desk.coop> 1766534400 +0000\n\nfirst\n")
@@ -521,6 +522,24 @@ def test_the_module_that_verifies_signs_nothing():
     assert [name for name in functions if "keypair" in name or name.lstrip("_").startswith("sign_")
             or name.endswith("_sign")] == []
     assert "(R10.7)" in sshsig.__doc__               # and it says which requirement it builds (docs/REVIEW.md)
+
+
+def test_no_release_carries_the_signing_helpers():
+    # CR1 #449: devtools, the tests' and the demo data's helper, was a module of appkata_core, so every release
+    # carried a signer nothing in the product calls. A release is made of the packages under src/ (pyproject.toml's
+    # packages.find, and both builds), so it is held there: no file of them is the helper, names it, or signs.
+    import importlib.util
+    import os
+    assert importlib.util.find_spec("appkata_core.devtools") is None and importlib.util.find_spec("appkata.devtools") is None
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+    modules = [os.path.join(folder, f) for folder, _, files in os.walk(src) for f in files if f.endswith(".py")]
+    assert len(modules) > 40 and os.path.join(src, "appkata_core", "sshsig.py") in modules
+    for path in modules:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        for word in ("devtools", "ed25519_sign", "sign_ed25519", "ed25519_keypair", "quick-gen-key"):
+            assert word not in text, (os.path.relpath(path, src), word)
+    assert os.path.dirname(os.path.abspath(devtools.__file__)) == os.path.dirname(os.path.abspath(__file__))
 
 
 def test_an_ecdsa_signature_has_two_numbers_within_the_curves_order():

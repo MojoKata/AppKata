@@ -19,7 +19,8 @@ import urllib.response
 
 import pytest
 
-from appkata_core import assets, devtools, forges, install, review
+import devtools
+from appkata_core import assets, forges, install, review
 from appkata_core.db import DB
 from appkata_core.forges import Asset
 
