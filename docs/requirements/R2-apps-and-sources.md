@@ -271,7 +271,9 @@ A Quit while the setup runs asks first and then waits for the setup's end with t
 (R1.7.3), so the file stays held; the close the setup itself asks for is never kept waiting. When the
 setup such a Quit waits for installs nothing, for any of the reasons below, the Quit is kept: AppKata
 quits, with why nothing was installed in the App log (R14.2) and said in no window, and what is
-said below of the setup's file holds, so a setup that still waits is there at the next start. A setup that is gone, can't be opened, or is no
+said below of the setup's file holds, so a setup that still waits is there at the next start.
+AppKata keeps what it would have said in its record, beside the setup, and says it once when its
+window next opens after a start; then it is dropped. A setup that is gone, can't be opened, or is no
 longer the file that was verified, is not run: AppKata stays open and says so, forgets that
 download, and offers the update again. A setup AppKata couldn't check just then (another program
 has the file open, which is Windows' sharing or lock violation and no other error, or Windows' signature check gave no answer for a setup that was signed) is not
@@ -286,7 +288,11 @@ account (R15.10), whose AppKata it can't close: it asks before it replaces or de
 with the installed version as it was, and tells the AppKata that waits for it why (it starts `appkata.exe
 --setup-stopped=other-account` as the user who pressed the button, which hands the reason over), where it says "AppKata is open
 in another account" and the setup waits for the next restart. AppKata gives that reason half a minute to
-arrive after the setup has ended, and says the setup's exit code only when none came. Run by hand, the setup says the same
+arrive after the setup has ended, and says the setup's exit code only when none came. When no
+AppKata is open to take the reason (a Quit that waited for the setup goes ahead when the setup ends,
+which is before that start arrives), that start opens no window: it keeps the reason in AppKata's
+record, in place of what was kept there for the setup's exit code, and the next start says it once
+the same way. Run by hand, the setup says the same
 and installs nothing. Nor does it delete or replace a file under an AppKata that is still open in
 any session once Restart Manager has had its turn (one that couldn't be closed, or that the setup
 was told to leave open): `appkata.exe` is the first file it replaces, which Windows refuses while

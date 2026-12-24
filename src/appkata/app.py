@@ -39,10 +39,12 @@ def from_other(msg: dict, backend, show_window, open_link) -> None:
     and is taken first, whatever AppKata waits for: asked after the quitting, it was answered as a
     second start while a Quit waited for that very setup, the reason was dropped, and the setup's exit
     code was said half a minute later in its place (#845's review, N1). A Quit that waits for the setup
-    goes ahead as soon as the reason is here and the setup has ended, so the window stays closed then
-    and the reason is in the App log."""
+    goes ahead when the setup's process ends, without waiting for its reason (backend._restart_self),
+    so the window stays closed; a reason that gets here before that is in the App log and is kept for
+    the next start to say, and one that comes after AppKata has gone finds no AppKata to hand over to
+    (setup_stopped_unheard; #845's review, P3-1; CR1, #889)."""
     if msg.get("setupStopped"):
-        if not backend.quit_waits():
+        if not backend.quit_asked():
             show_window()
         backend.setupStopped(str(msg["setupStopped"]))
     elif backend.says_quitting():
@@ -52,6 +54,24 @@ def from_other(msg: dict, backend, show_window, open_link) -> None:
         open_link(msg["link"])
     elif not msg.get("tray"):
         show_window()
+
+
+def setup_stopped_unheard(why: str) -> int:
+    """`appkata --setup-stopped=<why>` with no AppKata running to hand the reason to: the one that
+    waited for the setup has quit (a Quit that waited for it goes when the setup's process ends, which
+    on Windows is before this start gets here). The reason is kept in AppKata's record, beside the
+    setup, for the next start to say once, and no window opens: this start was a first start, and
+    opened a whole AppKata to say it, after the user had confirmed Quit (R2.11.5; CR1, #889)."""
+    import logging
+    from appkata_core.db import DB
+    from appkata_core.install import SETUP_STOPPED
+    from appkata_core.platform import data_dir
+    from .backend import keep_setup_note
+    os.makedirs(data_dir(), exist_ok=True)
+    kept = keep_setup_note(DB(os.path.join(data_dir(), "appkata.db")), SETUP_STOPPED[why])
+    logging.getLogger("appkata").warning("AppKata's setup installed nothing: %s. No AppKata is open: %s", why,
+                                         "it is said at the next start" if kept else "AppKata has no record to keep it in")
+    return 0
 
 
 def make_tray(app, backend, icon, show_window, request_quit):
@@ -153,6 +173,8 @@ def main(argv: list[str] | None = None) -> int:
         from .single import hand_over, listen
         if hand_over({"link": link, "tray": bool(a.tray), "setupStopped": a.setup_stopped or ""}):
             return 0
+        if a.setup_stopped:     # the setup's own start, and no AppKata to tell: kept for the next start (R2.11.5)
+            return setup_stopped_unheard(a.setup_stopped)
         server = listen()
 
     backend = Backend(heal=not a.tour)
@@ -208,8 +230,6 @@ def main(argv: list[str] | None = None) -> int:
         QTimer.singleShot(400, lambda: QMetaObject.invokeMethod(win, "openDeepLink", Q_ARG("QVariant", url)))
     if link:
         open_link(link)
-    if a.setup_stopped:         # AppKata's setup started this AppKata again, having installed nothing (R2.11.5)
-        QTimer.singleShot(400, lambda: backend.setupStopped(a.setup_stopped))
     if server is not None:
         server.received.connect(lambda msg: from_other(msg, backend, show_window, open_link))     # a second start (R1.9)
     return app.exec()

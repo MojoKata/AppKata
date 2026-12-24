@@ -383,7 +383,9 @@ scripts/build-windows.sh     # → releases/AppKata-<version>-setup.exe + .sha25
      Everyone install, which Restart Manager can't close. It then installs nothing (exit code 7
      when silent) and, with `/RELAUNCH=1`, starts the installed AppKata again with
      `--setup-stopped=other-account`, which tells the user why (R2.11.5): it hands the reason to
-     the AppKata that is waiting for Setup.
+     the AppKata that is waiting for Setup. When none is open (a Quit that waited for Setup has
+     gone ahead), that start opens no window and keeps the reason in AppKata's record, for the
+     next start to say once.
    - `appkata.exe` is the first line of `[Files]`, alone, and the older version's files
      (`_internal`) are deleted by its `AfterInstall` (`DeleteOlder`), not by `[InstallDelete]`,
      which runs before any file. Windows replaces no running program's file, so an AppKata of

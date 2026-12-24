@@ -34,6 +34,7 @@ ApplicationWindow {
     property alias audit: auditView
 
     Component.onCompleted: Theme.mode = themeOverride || backend.prefs.theme || "system"
+    onVisibleChanged: if (visible) backend.windowShown()     // what was kept for the window to say (R2.11.5)
     Connections {
         target: backend
         function onPrefsChanged() { if (!themeOverride) Theme.mode = backend.prefs.theme || "system" }

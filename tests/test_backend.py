@@ -2370,8 +2370,12 @@ def test_a_setup_that_has_ended_is_nothing_a_quit_asks_about_or_waits_for(be, sl
     assert be._closing and len(slow.toasts) == 1                # what it ended with isn't said yet, and no install starts
     be.restartSelf()                                            # ...nor a second setup beside the wait
     assert not wait(lambda: len(did.started) > 1, 0.3)
+    assert "setupNote" not in own_install(be)[1]
     be.quitConfirmed({})                                        # a Quit now (Main.qml quits without asking) goes at once
     assert did.quits == [1] and slow.hidden == []
+    # ...before what the setup ended with was said, so that is kept for the next start (#845's walk thru, N2)
+    assert own_install(be)[1]["setupNote"] == ("The AppKata setup ended without installing the update: Windows' prompt for it was "
+                                               f"declined, or the setup failed (exit code {code}). Restart AppKata to try again.")
 
 
 def test_a_quit_that_waits_for_appkatas_setup_goes_when_the_setup_ends_and_not_after_the_wait_for_its_reason(be, slow, pending, monkeypatch):
@@ -2422,38 +2426,58 @@ def test_a_quit_that_waited_for_appkatas_setup_leaves_what_the_setup_was_stopped
 # never crossed. Here every end that installs nothing meets a waiting Quit, and each is asked what it leaves.
 def _changed(did, monkeypatch):
     _another_file(did)
-    return "WARNING", "is not run and is forgotten", False
+    says = "The downloaded AppKata setup changed after AppKata checked it, so it wasn't run; update again."
+    return "WARNING", "AppKata's downloaded setup wasn't run: " + says, False, says
+
+
+def _file_gone(did, monkeypatch):
+    _gone(did)
+    says = "The downloaded AppKata setup is gone; update again."
+    return "WARNING", "AppKata's downloaded setup wasn't run: " + says, False, says
+
+
+def _no_checksum(did, monkeypatch):       # the record as the test stored it: with no SHA-256 of the setup
+    says = "AppKata kept no checksum of its downloaded setup, so it wasn't run; update again."
+    return "WARNING", "AppKata's downloaded setup wasn't run: " + says, False, says
 
 
 def _open_elsewhere(did, monkeypatch):
-    _in_use(did, monkeypatch)
-    return "WARNING", "couldn't be checked and wasn't run", True
+    says = _in_use(did, monkeypatch)
+    return "WARNING", "couldn't be checked and wasn't run", True, says
 
 
 def _not_started(did, monkeypatch):
     did.answer = OSError(5, "Access is denied")
-    return "WARNING", "Windows couldn't start AppKata's setup: [Errno 5] Access is denied", True
+    return ("WARNING", "Windows couldn't start AppKata's setup: [Errno 5] Access is denied", True,
+            "Couldn't start the AppKata setup: [Errno 5] Access is denied")
 
 
 def _prompt_declined(did, monkeypatch):
     did.answer = 1223
-    return "INFO", "Windows' prompt for AppKata's setup was declined; not restarting", True
+    return ("INFO", "Windows' prompt for AppKata's setup was declined; not restarting", True,
+            "Windows' prompt for the AppKata setup was declined, so the update wasn't installed. Restart AppKata to try again.")
 
 
 def _ended_with_5(did, monkeypatch):
     did.answer = 5
-    return "INFO", "AppKata's setup ended with exit code 5 and this AppKata is still open", True
+    return ("INFO", "AppKata's setup ended with exit code 5 and this AppKata is still open", True,
+            "The AppKata setup ended without installing the update: Windows' prompt for it was declined, or the setup failed "
+            "(exit code 5). Restart AppKata to try again.")
 
 
-@pytest.mark.parametrize("ends", [_changed, _open_elsewhere, _not_started, _prompt_declined, _ended_with_5],
-                         ids=["not the file verified", "open in another program", "Windows couldn't start it", "Windows' prompt declined",
-                              "its own exit code"])
+# #845's walk thru, N2 (B), and pass 3's P3-2. The App log was all a Quit that waited left, and for three ends
+# (the file gone, no checksum kept, changed after the check) it had what became of the setup and not why: the
+# test asked for one line of the log per end, and for those the line it asked for names no cause. Each end is
+# asked here for its cause in the log and for the sentence kept for the next start, in the record, beside the setup.
+@pytest.mark.parametrize("ends", [_changed, _file_gone, _no_checksum, _open_elsewhere, _not_started, _prompt_declined, _ended_with_5],
+                         ids=["changed after the check", "gone", "no checksum kept", "open in another program", "Windows couldn't start it",
+                              "Windows' prompt declined", "its own exit code"])
 def test_a_quit_that_waited_for_a_setup_that_installed_nothing_is_kept_and_the_app_log_says_why(be, slow, pending, ends, monkeypatch, caplog):
     import logging
     from appkata_core import install
     caplog.set_level(logging.INFO, logger="appkata")
     monkeypatch.setattr(be, "SETUP_REASON_WAIT", 20), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20)
-    did, held, start = pending("everyone"), threading.Event(), install.start_own_setup
+    did, held, start = pending("everyone", **({"pendingSha256": None} if ends is _no_checksum else {})), threading.Event(), install.start_own_setup
 
     def start_own_setup(rec, args):
         assert held.wait(20)
@@ -2462,19 +2486,105 @@ def test_a_quit_that_waited_for_a_setup_that_installed_nothing_is_kept_and_the_a
     be.restartSelf()
     be.quitConfirmed({})
     assert slow.hidden == [1] and did.quits == []
-    level, logged, kept = ends(did, monkeypatch)
+    del slow.toasts[:]
+    level, logged, kept, says = ends(did, monkeypatch)
     held.set()
     assert wait(lambda: did.quits == [1], 4)                    # the Quit is kept: AppKata goes, and no window comes back for it
     assert slow.asked == [] and slow.hidden == [1]
     assert [r.levelname for r in caplog.records if logged in r.getMessage()] == [level]     # ...and the App log has why
     version, rec = own_install(be)
     assert (rec.get("pendingSetup") == did.file and os.path.isfile(did.file) and version == "9.9.9") == kept   # there at the next start
+    # what it would have said is in no toast of a window that is closed: it is kept, beside the setup, for the next start
+    assert slow.toasts == [] and rec["setupNote"] == says
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
         req = f.read()
     assert ("When the setup such a Quit waits for installs nothing, for any of the reasons below, the Quit is kept: AppKata quits, "
             "with why nothing was installed in the App log (R14.2) and said in no window, and what is said below of the setup's "
-            "file holds, so a setup that still waits is there at the next start.") in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+            "file holds, so a setup that still waits is there at the next start. AppKata keeps what it would have said in its "
+            "record, beside the setup, and says it once when its window next opens after a start; then it is dropped."
+            ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
+# #845's walk thru, N2 (B): the other half, the next start. The window itself is asked, over a real backend, as #885's
+# test asks it: what was kept is said when the window opens, once, and is in the record no longer.
+def _main_window(be):
+    from PySide6 import QtQuick  # noqa: F401
+    from PySide6.QtCore import QUrl
+    from PySide6.QtQml import QQmlApplicationEngine
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    engine = QQmlApplicationEngine()
+    for name, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", True), ("platformOs", "linux")):
+        engine.rootContext().setContextProperty(name, value)
+    engine.load(QUrl.fromLocalFile(os.path.join(here, "src", "appkata", "qml", "Main.qml")))
+    return engine, engine.rootObjects()[0]
+
+
+def _close_main_window(engine, win):
+    from PySide6.QtCore import QCoreApplication, QEvent
+    win.hide()
+    win.deleteLater(), engine.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
+
+
+def test_why_a_setup_installed_nothing_is_said_once_when_the_window_next_opens_and_then_dropped(be, pending, caplog):
+    import logging
+    from appkata import backend
+    caplog.set_level(logging.INFO, logger="appkata")
+    did = pending("everyone")
+    says = "AppKata is open in another account, so the update wasn't installed. Quit AppKata in that account, then Restart AppKata to try again."
+    engine, win = _main_window(be)
+    try:
+        win.show()                                              # a start with nothing kept says nothing
+        assert not wait(lambda: did.toasts, 0.2)
+        win.hide()
+        assert backend.keep_setup_note(be.db, "an earlier one") and backend.keep_setup_note(be.db, says)    # the latest is the one kept
+        assert own_install(be)[1]["setupNote"] == says
+        win.show()                                              # as a start does (app.py, show_window), or the tray's Open AppKata
+        assert wait(lambda: did.toasts) and did.toasts == [("error", says)]
+        version, rec = own_install(be)
+        assert "setupNote" not in rec and (version, rec["pendingSetup"]) == ("9.9.9", did.file)     # dropped, and the setup still waits
+        assert "said at this start, why AppKata's setup installed nothing: " + says in caplog.messages
+        win.hide(), win.show()
+        assert not wait(lambda: len(did.toasts) > 1, 0.2)       # once
+    finally:
+        _close_main_window(engine, win)
+
+
+def test_a_note_is_kept_only_in_a_record_appkata_has(be):
+    from appkata import backend
+    assert not backend.keep_setup_note(be.db, "x")              # AppKata run from its source, or not adopted: nothing to keep it in
+    be.windowShown()
+
+
+# CR1, #889 (seen on the Windows VM, 2 runs of 2). How it slipped past: the setup's own start was tested as a
+# hand-over to a running AppKata (from_other), and main()'s other branch, no AppKata to hand over to, was run by
+# no test. The class is a start that isn't the user's answered as one, so the start itself is run here, as its own
+# process, with no AppKata running: it ends by itself, and what it leaves is asked.
+def test_a_setups_reason_that_finds_no_appkata_running_opens_no_window_and_is_kept_for_the_next_start(be, pending, tmp_path):
+    import subprocess
+    import sys
+    from appkata_core import install
+    did = pending("everyone")
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p), "QT_QPA_PLATFORM": "offscreen"}
+    cmd = [sys.executable, "-m", "appkata.app", "--setup-stopped=other-account", "--data-dir", str(tmp_path)]
+    try:        # an AppKata that opens runs until it is quit: the start that keeps the reason ends by itself
+        ran = subprocess.run(cmd, env=env, cwd=here, capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        pytest.fail("the setup's own start opened an AppKata, which was still running after 30 s")
+    assert ran.returncode == 0, ran.stderr
+    version, rec = own_install(be)
+    assert rec["setupNote"] == install.SETUP_STOPPED["other-account"]
+    assert (version, rec["pendingSetup"]) == ("9.9.9", did.file) and os.path.isfile(did.file)      # the setup still waits
+    logs = "".join(open(f, encoding="utf-8").read() for f in glob.glob(str(tmp_path / "logs" / "*")))        # the App log (R14.2)
+    assert "AppKata's setup installed nothing: other-account. No AppKata is open: it is said at the next start" in logs
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("When no AppKata is open to take the reason (a Quit that waited for the setup goes ahead when the setup ends, which is "
+            "before that start arrives), that start opens no window: it keeps the reason in AppKata's record, in place of what was "
+            "kept there for the setup's exit code, and the next start says it once the same way."
+            ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
 
 
 # #845's review, U04b2-4. How it slipped past: the test above ends the setup in a way that is said without a
@@ -3115,7 +3225,9 @@ def test_the_setups_own_reason_is_taken_whatever_appkata_waits_for_and_no_exit_c
     # as the setup starts it, just before it ends: `appkata.exe --setup-stopped=other-account` (app.py, main)
     again({"link": "", "tray": False, "setupStopped": "other-account"})
     reason = ("error", install.SETUP_STOPPED["other-account"])
-    assert be._setup_said and slow.toasts == [reason]           # taken, and no "AppKata is quitting" in its place
+    # taken, and no "AppKata is quitting" in its place: said in the window, or kept for the next start where a Quit closed it
+    said = [] if quit_waits else [reason]
+    assert be._setup_said and slow.toasts == said and own_install(be)[1].get("setupNote") == (reason[1] if quit_waits else None)
     assert shown == ([] if quit_waits else [""]) and links == []        # the window of a Quit that waits stays closed
     assert "AppKata's setup installed nothing: other-account" in caplog.messages
     began = time.monotonic()
@@ -3124,7 +3236,8 @@ def test_the_setups_own_reason_is_taken_whatever_appkata_waits_for_and_no_exit_c
         assert wait(lambda: did.quits == [1]) and time.monotonic() - began < 5     # the Quit goes ahead, not after the reason's wait
     else:
         assert wait(lambda: not be._closing) and did.quits == []
-    assert time.monotonic() - began < 5 and slow.toasts == [reason]            # ...and the exit code's line is said nowhere
+    assert time.monotonic() - began < 5 and slow.toasts == said                # ...and the exit code's line is said nowhere,
+    assert own_install(be)[1].get("setupNote") == (reason[1] if quit_waits else None)          # nor kept in the reason's place
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
         req = f.read()
@@ -3516,6 +3629,12 @@ def test_after_its_own_update_appkata_keeps_nothing_of_the_setup_that_installed_
     assert not next(a for a in be._apps if a.get("self"))["restartNeeded"]
     be._adopt_windows_setup()                   # and the start after that has nothing to do
     assert own_install(be) == (version, rec)
+
+
+def test_after_its_own_update_appkata_says_nothing_of_an_earlier_try_that_installed_nothing(be, started_again):
+    from appkata_core import __version__
+    started_again(__version__, setupNote="The AppKata setup ended without installing the update (exit code 5). Restart AppKata to try again.")
+    assert "setupNote" not in own_install(be)[1]
 
 
 def test_a_downloaded_setup_that_hasnt_been_run_waits_for_restart_appkata_over_a_start(be, started_again):

@@ -33,6 +33,24 @@ log = logging.getLogger("appkata.gui")
 
 # what AppKata's record keeps of its own downloaded setup until it is run (install.install, R2.11.5)
 PENDING_SETUP = ("pendingSetup", "pendingSha256", "pendingSignature")
+# ...and, beside it, why that setup installed nothing when no window was there to say it in: one
+# sentence, said once when AppKata's window next opens, then dropped (R2.11.5; keep_setup_note)
+SETUP_NOTE = "setupNote"
+
+
+def keep_setup_note(db, text: str) -> bool:
+    """Keep why AppKata's own setup installed nothing in AppKata's record, beside the setup, for the
+    next start to say (Backend.windowShown). For an outcome that has no window to be said in: a Quit
+    waited for the setup with the window closed, or the setup's reason found no AppKata running
+    (app.py, setup_stopped_unheard). The latest one is the one kept. False when AppKata has no record."""
+    with db.lock:
+        row = db.one("SELECT record FROM installs WHERE url=?", (APPKATA_REPO,))
+        if not row:
+            return False
+        rec = json.loads(row["record"] or "{}")
+        rec[SETUP_NOTE] = text
+        db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(rec), APPKATA_REPO))
+    return True
 
 
 def _plain_readme(md: str) -> str:
@@ -158,6 +176,8 @@ class Backend(QObject):
         # AppKata's own setup (_restart_self): begun from Restart AppKata until what it ended with has been said
         # (_setup_ended), and running for the first part of that, until its process has ended
         self._setup_begun = self._setup_runs = self._setup_said = False
+        # (its exit code, AppKata's record then) from the setup's end until what it ended with has been said
+        self._setup_over: tuple | None = None
         self._setup_reason = threading.Event()      # the setup has said why it installed nothing (setupStopped)
         # what is at work that is no install and can't be stopped either (_start_held): (what it is, as a
         # sentence names it; how "Quit while installing?" lists it)
@@ -398,7 +418,14 @@ class Backend(QObject):
             self._quitting = True
             self.busyChanged.emit()         # the window, should a second start bring it back, shows only that (quittingSays)
             self.hideWindow.emit()
+        elif self._setup_over:              # its setup has ended and AppKata goes before saying what it ended with
+            self._keep_exit_code()
         self._close_then(self._quit)
+
+    def quit_asked(self) -> bool:
+        """Whether a Quit was confirmed with something to wait for: the window is closed from then until
+        AppKata goes, the moment between the end of what it waited for and the quit included."""
+        return self._quitting
 
     def quit_waits(self) -> bool:
         """Whether a Quit is waiting, with the window and the tray icon closed, for what can't be stopped."""
@@ -495,6 +522,7 @@ class Backend(QObject):
             if row["version"] == APPKATA_VERSION:
                 if waiting:
                     kept = self._without_setup(old)
+                    kept.pop(SETUP_NOTE, None)      # why an earlier try installed nothing: it is installed now
                     if kept != old:
                         self.db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(kept), APPKATA_REPO))
                     if "pendingSetup" not in kept:
@@ -574,7 +602,7 @@ class Backend(QObject):
             # install starts under a setup that is about to end it.
             if self._setup_begun:
                 return True
-            self._setup_begun, self._setup_runs, self._setup_said = True, True, False
+            self._setup_begun, self._setup_runs, self._setup_said, self._setup_over = True, True, False, None
             self._setup_reason.clear()
             self.busyChanged.emit()         # Quit asks from here on (quitAsks), and lists the setup
             scope = "/ALLUSERS" if rec.get("scope") == "everyone" else "/CURRENTUSER"
@@ -590,6 +618,12 @@ class Backend(QObject):
                         # that waited for it goes ahead now (_settle, queued to the main thread), with the exit
                         # code in the App log. Installs stay closed until _setup_ended has said the rest.
                         log.info("AppKata's setup ended with exit code %s and this AppKata is still open", end)
+                        # That Quit ends AppKata before _setup_ended is reached, so what it would have said is
+                        # kept from here for the next start, unless the setup's own reason is in already. A
+                        # reason that comes later, to this AppKata or to none, takes its place (R2.11.5; CR1, #889).
+                        self._setup_over = (end, rec)
+                        if self._quitting:
+                            self._keep_exit_code()
                         self._setup_runs = False
                         self.busyChanged.emit()
                         self._setup_reason.wait(self.SETUP_REFUSAL_WAIT if end == self.SETUP_REFUSED else self.SETUP_REASON_WAIT)
@@ -610,13 +644,22 @@ class Backend(QObject):
 
     def _setup_ended(self, end) -> None:
         """AppKata's own setup is not running and this AppKata is still open, so nothing was installed:
-        say why, and be open for installs again. With a Quit waiting for the setup (_quit_waits) the window
-        is closed and AppKata quits from here, so what is said is said in the App log, by every branch: the
-        user's Quit is kept, and the next start still has the setup (R2.11.5; #845's review, N2). `end` is what the worker got: the setup's exit code,
+        say why, and be open for installs again. `end` is what the worker got: the setup's exit code,
         1223 when Windows' own prompt for the file was declined, or the error that kept it from starting.
+        With a Quit waiting for the setup (_quit_waits) the order is another (#845's review, N2, P3-1):
+        - a setup that ended with an exit code let that Quit go from the worker, when its process ended
+          and before the wait for its reason (_restart_self), so AppKata has quit and this is not reached:
+          the App log has the worker's line with the exit code, and the worker kept the sentence for the
+          next start. A reason that arrives after AppKata has gone is kept by the start that brings it
+          (app.py, setup_stopped_unheard; CR1, #889);
+        - 1223 and an error that kept the setup from starting come here with AppKata still running, its
+          window closed: every branch says its cause in the App log and keeps its sentence for the next
+          start in place of the toast (_tell), and AppKata quits from the signal at the end.
+        The user's Quit is kept either way, and the next start still has the setup (R2.11.5).
         The setup waits for the next Restart AppKata, one that couldn't be checked too (SetupUnchecked),
         but one that is no longer the file that was verified."""
         self._setup_begun = self._setup_runs = False
+        self._setup_over = None
         if self._then is None:          # no quit waits for it (_quit_waits): open for installs again
             with self._closing_lock:
                 self._closing = False
@@ -635,23 +678,26 @@ class Backend(QObject):
         row = self.db.one("SELECT record FROM installs WHERE url=?", (APPKATA_REPO,))
         rec = json.loads(row["record"] or "{}") if row else {}
         if isinstance(end, install.SetupChanged):
+            # the cause, which three of them had in no log: the file gone, no checksum kept, changed after the
+            # check. The line that forgets the setup says what became of it, not why (#845's review, P3-2)
+            log.warning("AppKata's downloaded setup wasn't run: %s", end)
             self._forget_pending_setup(rec)
-            self.toast.emit("error", str(end))
+            self._tell(str(end))
         elif isinstance(end, install.SetupUnchecked):       # not run, and kept: it says nothing of the file
             log.warning("AppKata's downloaded setup couldn't be checked and wasn't run: %s", end)
-            self.toast.emit("error", str(end))
+            self._tell(str(end))
         elif isinstance(end, Exception):
-            if isinstance(end, OSError):    # in the App log as every other end is: it is all a Quit that waited leaves (R2.11.5)
+            if isinstance(end, OSError):    # in the App log as every other end is (R2.11.5)
                 log.warning("Windows couldn't start AppKata's setup: %s", end)
             else:
                 log.error("starting AppKata's setup: %r", end)
-            self.toast.emit("error", f"Couldn't start the AppKata setup: {end}")
+            self._tell(f"Couldn't start the AppKata setup: {end}")
         elif end == 1223:
             # Windows asked about the setup before starting it and was told no: it started nothing, and says
             # so by its answer and not by an error (CR1, #638). Declining cancels the restart (R15.2).
             log.info("Windows' prompt for AppKata's setup was declined; not restarting")
-            self.toast.emit("error", "Windows' prompt for the AppKata setup was declined, so the update wasn't installed. "
-                                     "Restart AppKata to try again.")
+            self._tell("Windows' prompt for the AppKata setup was declined, so the update wasn't installed. "
+                       "Restart AppKata to try again.")
         elif self._setup_said:
             log.info("AppKata's setup ended with exit code %s, having said why", end)
         elif end == 0:
@@ -660,20 +706,63 @@ class Backend(QObject):
         else:
             # the setup's own prompt for administrator rights declined (Everyone), or a failure of its own
             log.warning("AppKata's setup ended with exit code %s and installed nothing", end)
-            why = ": Windows' prompt for it was declined, or the setup failed" if rec.get("scope") == "everyone" else ""
-            self.toast.emit("error", f"The AppKata setup ended without installing the update{why} (exit code {end}). "
-                                     "Restart AppKata to try again.")
+            self._tell(self._exit_code_says(end, rec))
+
+    @staticmethod
+    def _exit_code_says(end, rec: dict) -> str:
+        why = ": Windows' prompt for it was declined, or the setup failed" if rec.get("scope") == "everyone" else ""
+        return f"The AppKata setup ended without installing the update{why} (exit code {end}). Restart AppKata to try again."
+
+    def _keep_exit_code(self) -> None:
+        """Keep, for the next start, what AppKata's setup ended with: for a quit that goes before
+        _setup_ended has said it. Not exit code 0, which installed, and not when the setup's own reason
+        is in, which says more. Under the database's lock, as setupStopped sets that, so that of the two
+        the reason is the one kept, whichever thread comes first."""
+        with self.db.lock:
+            over = self._setup_over
+            if over and over[0] != 0 and not self._setup_said:
+                keep_setup_note(self.db, self._exit_code_says(*over))
+
+    def _tell(self, text: str) -> None:
+        """Say why AppKata's own setup installed nothing: in the window, or, while a Quit waits with the
+        window closed (quitConfirmed), kept in AppKata's record for the next start to say once
+        (R2.11.5). It was a toast in a hidden window of an AppKata about to go, so the user who had
+        pressed Restart AppKata and then Quit was never told (#845's review, N2)."""
+        if self._quitting:
+            keep_setup_note(self.db, text)
+        else:
+            self.toast.emit("error", text)
+
+    @Slot()
+    def windowShown(self) -> None:
+        """AppKata's window has opened (Main.qml): what was kept for it is said, once, and dropped. That
+        is why AppKata's own setup installed nothing, where it had no window to be said in (R2.11.5;
+        keep_setup_note). Not while a Quit waits: that window says only that AppKata is quitting."""
+        if self._quitting:
+            return
+        with self.db.lock:
+            row = self.db.one("SELECT record FROM installs WHERE url=?", (APPKATA_REPO,))
+            try:
+                rec = json.loads(row["record"] or "{}") if row else {}
+            except ValueError:
+                return
+            text = rec.pop(SETUP_NOTE, None) if isinstance(rec, dict) else None
+            if text is None:
+                return
+            self.db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(rec), APPKATA_REPO))
+        log.info("said at this start, why AppKata's setup installed nothing: %s", text)
+        self.toast.emit("error", str(text))
 
     @Slot(str)
     def setupStopped(self, why: str) -> None:
         """AppKata's own setup installed nothing and started AppKata again, saying why (`--setup-stopped`,
         app.py), which reaches this AppKata, still open: the user who pressed Restart AppKata is told.
         The setup still waits, so the button is there to press again (R2.11.5; CR1, #671)."""
-        self._setup_said = True
+        with self.db.lock:              # the worker's own note for a Quit that waits, if it comes, comes before this one
+            self._setup_said = True
         self._setup_reason.set()
         log.warning("AppKata's setup installed nothing: %s", why)
-        self.toast.emit("error", install.SETUP_STOPPED.get(why) or "The AppKata setup didn't install the update. "
-                                                                    "Restart AppKata to try again.")
+        self._tell(install.SETUP_STOPPED.get(why) or "The AppKata setup didn't install the update. Restart AppKata to try again.")
 
     @Property(str, constant=True)
     def selfUrl(self):
