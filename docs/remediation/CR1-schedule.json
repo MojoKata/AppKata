@@ -707,7 +707,25 @@
     "src/appkata_core/sync.py",
     "tests/test_trust.py",
     "docs/requirements/R10-trust-and-the-appkata-md-file.md",
+    "src/appkata_core/transfer.py",
+    "docs/requirements/R7-sources-perspective.md"
+   ]
+  },
+  {
+   "id": "U55",
+   "name": "A Trust's sync judges each file by its owner",
+   "findings": [
+    899
+   ],
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "src/appkata_core/sync.py",
+    "tests/test_trust.py",
+    "docs/requirements/R10-trust-and-the-appkata-md-file.md",
     "src/appkata_core/transfer.py"
+   ],
+   "depends_on": [
+    "U54"
    ]
   },
   {
@@ -13919,6 +13937,20 @@
    "size": "small",
    "proof": "A test of show_window after a maximized hide; a VM run",
    "note": "Found by #845's round-2 VM run."
+  },
+  {
+   "finding": 899,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "src/appkata_core/sync.py",
+    "tests/test_trust.py",
+    "docs/requirements/R10-trust-and-the-appkata-md-file.md",
+    "src/appkata_core/transfer.py"
+   ],
+   "size": "large",
+   "proof": "R10.7/R10.8 rewritten first for the owner to read; tests of each owner case (a merge that keeps an older parent's file among them), revocations wherever they sit, a history rewrite, the contributor flow",
+   "note": "The owner's model, decided in #881's walk thru (Dec 24). Re-asks #839's 2 and 6 and #881's 1, 4, 5 and 6 under it."
   }
  ],
  "shared_files": [
