@@ -651,7 +651,17 @@
     862,
     884,
     885,
-    887
+    887,
+    883,
+    889,
+    855,
+    858,
+    863,
+    882,
+    890,
+    893,
+    894,
+    900
    ],
    "files": [
     "agents",
@@ -684,12 +694,17 @@
     "tests/durations/trust.json",
     "tests/durations/ui-backend.json",
     "tests/durations/windows.json",
-    "docs/requirements/R4-installing-updating-and-uninstalling.md"
+    "docs/requirements/R4-installing-updating-and-uninstalling.md",
+    "src/appkata_core/windows.py",
+    ".github/workflows/ci.yml",
+    "tests/parts.py",
+    "scripts/ci_times.py",
+    "docs/github-workflows.md"
    ],
    "depends_on": [
     "U01"
    ],
-   "oversize": "24 findings: 14 from the review, seven its own batches found where their fixes stopped short (#846, #848, #856, #859, #860, #861, #862), cheapest fixed while the unit is in them, and three found by its review and VM runs (#884, #885, #887)."
+   "oversize": "34 findings: 14 from the review, seven its own batches found where their fixes stopped short (#846, #848, #856, #859, #860, #861, #862), three found by its review and VM runs (#884, #885, #887), and ten the owner's walk thru (Dec 24) brought into its last round, each in code the unit already changes: #883, #889, #890, #893, #894 (the quitting and setup lines), #855, #858 (the checksum and address code), #863, #882 (quitting), #900 (its own CI)."
   },
   {
    "id": "U54",
@@ -822,13 +837,10 @@
     810,
     811,
     869,
-    882,
     886,
-    890,
     892,
-    893,
-    894,
-    895
+    895,
+    901
    ],
    "files": [
     "docs/build.md",
@@ -850,8 +862,7 @@
     "tests/test_core.py",
     "tests/test_selfinstall.py",
     "tests/test_backend.py"
-   ],
-   "oversize": "Three over the limit: #890, #892, #893, #894 and #895, small leftovers of U12's review (#845) in the files U14 already changes, are fixed with them rather than in a unit of their own."
+   ]
   },
   {
    "id": "U15",
@@ -13793,7 +13804,7 @@
    ],
    "size": "medium",
    "proof": "A VM run: Quit during the setup, the setup installs, AppKata isn't opened again",
-   "note": "Found by #845's round 1. Whether a Quit wins over the relaunch is the owner's (#845's walk thru)."
+   "note": "Found by #845's round 1. Whether a Quit wins over the relaunch is the owner's (#845's walk thru). Decided while away (Dec 24): a confirmed Quit wins over the setup's relaunch; moved to U12's round."
   },
   {
    "finding": 884,
@@ -13951,6 +13962,93 @@
    "size": "large",
    "proof": "R10.7/R10.8 rewritten first for the owner to read; tests of each owner case (a merge that keeps an older parent's file among them), revocations wherever they sit, a history rewrite, the contributor flow",
    "note": "The owner's model, decided in #881's walk thru (Dec 24). Re-asks #839's 2 and 6 and #881's 1, 4, 5 and 6 under it."
+  },
+  {
+   "finding": 883,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/qml/Main.qml",
+    "src/appkata/backend.py",
+    "src/appkata/app.py",
+    "docs/requirements/R1-platform-and-architecture.md",
+    "tests/test_backend.py"
+   ],
+   "size": "medium",
+   "proof": "A QML test of Keep AppKata open; a VM run at the stand-in prompt",
+   "note": "Decided while away (Dec 24): B, Keep AppKata open in the quitting window."
+  },
+  {
+   "finding": 889,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/app.py",
+    "src/appkata/backend.py",
+    "docs/requirements/R2-apps-and-sources.md",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "Tests of a --setup-stopped start with no AppKata running; a VM run",
+   "note": "Decided while away (Dec 24): N2's B settles it."
+  },
+  {
+   "finding": 855,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md",
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "Checksum tests of the BSD form",
+   "note": "Decided while away (Dec 24): A, read the BSD form; beside N4 in the same code."
+  },
+  {
+   "finding": 858,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md",
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "A test of a host in another script encoded as IDNA",
+   "note": "Decided while away (Dec 24): A, encode it in _request, R4.2 saying so; beside #751."
+  },
+  {
+   "finding": 863,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "docs/requirements/R1-platform-and-architecture.md",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "Tests: a Quit waits for an import and a review's push",
+   "note": "Decided while away (Dec 24): A, quitting waits for them too."
+  },
+  {
+   "finding": 900,
+   "readiness": "ready",
+   "files": [
+    ".github/workflows/ci.yml",
+    "tests/parts.py",
+    "scripts/ci_times.py",
+    "docs/github-workflows.md"
+   ],
+   "size": "small",
+   "proof": "A CI run with five parts, each under the budget",
+   "note": "Decided while away (Dec 24): A, a fifth part."
+  },
+  {
+   "finding": 901,
+   "readiness": "ready",
+   "files": [
+    "packaging/windows/appkata.iss",
+    "docs/requirements/R15-windows.md"
+   ],
+   "size": "small",
+   "proof": "A VM run with WMI's service stopped",
+   "note": "Pass 1's F1; filed while away (Dec 24)."
   }
  ],
  "shared_files": [
@@ -14061,26 +14159,6 @@
   {
    "finding": 832,
    "why": "The owner's walk thru of 2026-12-23 (item 5, B): left as recorded. Compiled filters and their answers are kept for the run, so only a starved start or sync is left, where the next allocation of anything fails too."
-  },
-  {
-   "finding": 855,
-   "why": "A feature (R4.4 names no line format): whether AppKata reads the BSD form of a checksum file is the owner's, asked at #845's walk thru."
-  },
-  {
-   "finding": 858,
-   "why": "A feature (encoding a host as IDNA): the owner's, asked at #845's walk thru."
-  },
-  {
-   "finding": 863,
-   "why": "R1.7.3 says quitting stops all background work: whether an import and a review's push are waited for too is the owner's, asked at #845's walk thru."
-  },
-  {
-   "finding": 889,
-   "why": "Waits on the owner's answer to #845's N2 (refine): where a setup's outcome is said when a Quit was waiting."
-  },
-  {
-   "finding": 883,
-   "why": "Waits on the owner's answer in #845's walk thru (refine): a Quit waiting at an unanswered UAC prompt has no limit; the recommended remedy adds a control (Keep AppKata open) no requirement describes."
   }
  ]
 }
