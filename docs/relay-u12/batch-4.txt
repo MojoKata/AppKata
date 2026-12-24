@@ -5,3 +5,4 @@
 #752  |  Low: http://127.0.0.1:80@host/ passes as this computer
 #761  |  Low: an app can make its own install folder unremovable at uninstall
 #848  |  Low (new, from batch 2): quitting still cuts an uninstall, the runtime's install and the sandbox's setup
+#856  |  Low (new, from batch 3): a local write failure of a download is retried and said as a broken connection

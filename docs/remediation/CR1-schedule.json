@@ -642,7 +642,8 @@
     766,
     722,
     846,
-    848
+    848,
+    856
    ],
    "files": [
     "docs/build.md",
@@ -951,7 +952,9 @@
     758,
     805,
     806,
-    834
+    834,
+    853,
+    854
    ],
    "files": [
     "DEVELOP.md",
@@ -2161,7 +2164,8 @@
    "name": "A labelled corpus of real releases, the gate for file-name rules",
    "findings": [
     813,
-    823
+    823,
+    852
    ],
    "files": [
     "tests/test_core.py",
@@ -13349,6 +13353,50 @@
    "size": "small",
    "proof": "tests/test_trust.py: an SSH fingerprint is matched as written, case and all.",
    "note": "#839's pr-review pass 1 B1-5 (latent, Low, no case reaches it), filed under the stopping rule."
+  },
+  {
+   "finding": 856,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_install_review.py: a writer that raises ENOSPC fails the download at once, said as the folder's error.",
+   "note": "Found by U12's relay batch 3; #766's class in U12's own files: its batch 4."
+  },
+  {
+   "finding": 852,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/assets.py",
+    "tests/test_core.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_core.py: a file the release names as a path finds its own App.AppImage.sha256.",
+   "note": "Found by U12's relay batch 3; assets.py is U52's."
+  },
+  {
+   "finding": 853,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "tests/test_install_review.py",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md"
+   ],
+   "size": "small",
+   "proof": "tests/test_install_review.py: two lines ending in the file's name with different digests: the list doesn't list it.",
+   "note": "Found by U12's relay batch 3; changes what R4.4's check does (R4.4 says so)."
+  },
+  {
+   "finding": 854,
+   "readiness": "ready",
+   "files": [
+    "docs/requirements/R4-installing-updating-and-uninstalling.md"
+   ],
+   "size": "small",
+   "proof": "The document checks; R4.4 names both rules.",
+   "note": "Found by U12's relay batch 3; R4 is U18's among others."
   }
  ],
  "shared_files": [
@@ -13459,6 +13507,10 @@
   {
    "finding": 832,
    "why": "The owner's walk thru of 2026-12-23 (item 5, B): left as recorded. Compiled filters and their answers are kept for the run, so only a starved start or sync is left, where the next allocation of anything fails too."
+  },
+  {
+   "finding": 855,
+   "why": "A feature (R4.4 names no line format): whether AppKata reads the BSD form of a checksum file is the owner's, asked at #845's walk thru."
   }
  ]
 }
