@@ -70,9 +70,10 @@ R1.7.3. Quitting stops all background work. While an install is running or queue
 (from ⋮, the tray, or the shortcut, R5.4) first asks "Quit while installing?" (R5.8), listing
 the installs; so do **Restart AppKata** (R2.11.3) and **Install** in AppKata's own install dialog
 (R2.11.3.1), which quit it. Quitting stops them; a partial download is kept and resumed next time
-(R4.8.2). An install that has reached its Installing phase can't be stopped (R4.8.3): the window
-closes, that install runs to its end, and only then does AppKata exit, or restart; no queued
-install starts in the meantime. While a Quit waits so, the tray icon is closed with the window, and
+(R4.8.2). An install that has reached its Installing phase can't be stopped (R4.8.3): that install
+runs to its end, and only then does AppKata exit, or restart; no queued install starts in the
+meantime. Quit closes the window while it waits; Restart AppKata and Install leave it open and say
+what they wait for ("AppKata restarts as soon as the install that is running has finished."). While a Quit waits so, the tray icon is closed with the window, and
 starting AppKata again (R1.9) shows the window only to say that AppKata is quitting and what it
 waits for: nothing is taken on, a link included. An uninstall that runs an uninstaller or a package manager
 (R15.8.2, R16.4.3), the install of the Visual C++ run-time (R15.18.3) and the sandbox's one-time

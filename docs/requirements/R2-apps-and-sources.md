@@ -276,7 +276,7 @@ is told no (R15.2), nothing is installed: AppKata stays open and says so, and th
 the next restart. A setup that ends with AppKata still open has installed nothing, whatever stopped
 it (for Everyone, its own UAC prompt declined; a failure of its own): AppKata stays open, says so
 with the setup's exit code, and the setup waits for the next restart. The setup changes nothing while AppKata is open in another
-account (R15.4.4), whose AppKata it can't close: it asks before it replaces or deletes a file, ends
+account (R15.10), whose AppKata it can't close: it asks before it replaces or deletes a file, ends
 with the installed version as it was, and tells the AppKata that waits for it why (it starts `appkata.exe
 --setup-stopped=other-account` as the user who pressed the button, which hands the reason over), where it says "AppKata is open
 in another account" and the setup waits for the next restart. AppKata gives that reason half a minute to

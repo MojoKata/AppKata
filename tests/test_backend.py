@@ -2429,7 +2429,7 @@ def test_a_setup_that_refused_is_given_the_time_its_reason_takes_to_arrive_and_o
         assert "A message here ends a silent Setup with exit code 7" in f.read()
 
 
-# ---------------------------------------------------------------- ...and AppKata open in another account (R15.4.4; CR1, #671)
+# ---------------------------------------------------------------- ...and AppKata open in another account (R15.10; CR1, #671)
 # How it slipped past: the VM run has one account, and no test read what the setup does before it
 # deletes: nothing in it asked whether the files it replaces were anyone's to replace just then.
 # What Setup itself does needs Windows (the VM, with a second account signed in); here, the two
@@ -2439,6 +2439,20 @@ def _setup_script():
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "packaging", "windows", "appkata.iss"), encoding="utf-8") as f:
         return f.read()
+
+
+def test_the_requirement_cites_the_setups_own_rule_for_an_appkata_open_in_another_account():
+    # #845's review, B7: R2.11.5 cited R15.4.4, which is about what another user's AppKata shows of an Everyone app
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    said = " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+    assert "The setup changes nothing while AppKata is open in another account (R15.10), whose AppKata it can't close" in said
+    assert "R15.4.4" not in said
+    with open(os.path.join(here, "docs", "requirements", "R15-windows.md"), encoding="utf-8") as f:
+        req = f.read()
+    rule = " ".join(req[req.index("R15.10. "):req.index("R15.11. ")].split())
+    assert "It deletes or replaces no file of an installed AppKata while that AppKata is open, in any account." in rule
 
 
 def test_the_setup_asks_before_it_changes_anything_whether_appkata_is_open_in_another_account():
@@ -2783,8 +2797,14 @@ def test_the_requirement_and_the_dialog_say_what_quitting_finishes():
     with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
         req = f.read()
     said = " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
-    assert ("An install that has reached its Installing phase can't be stopped (R4.8.3): the window closes, that install runs "
-            "to its end, and only then does AppKata exit, or restart") in said
+    # #845's review, B7: "the window closes" was said of all three, and only Quit closes it (quitConfirmed, ConfirmDialog)
+    assert ("An install that has reached its Installing phase can't be stopped (R4.8.3): that install runs to its end, and only "
+            "then does AppKata exit, or restart; no queued install starts in the meantime. Quit closes the window while it waits; "
+            "Restart AppKata and Install leave it open and say what they wait for (\"AppKata restarts as soon as the install that "
+            "is running has finished.\").") in said
+    assert "the window closes" not in said
+    with open(os.path.join(here, "src", "appkata", "backend.py"), encoding="utf-8") as f:
+        assert 'self.toast.emit("info", f"AppKata restarts as soon as {what} has finished.")' in f.read()
     with open(os.path.join(here, "src", "appkata", "qml", "ConfirmDialog.qml"), encoding="utf-8") as f:
         dialog = f.read()
     assert 'else if (root.kind === "quit") backend.quitConfirmed(x)' in dialog and "Qt.quit()" not in dialog
