@@ -485,11 +485,11 @@ R10.8. **Unsigned changes and unknown signers.**
   applied. The key appears in the Trust Detail panel as a pending new signer (R7.6.6). Choosing
   **Trust signer** adds it as an Authority and applies the change.
 - A change signed with an OpenPGP key that AppKata can't find (R10.7.1) is not applied either,
-  and the Trust row's warning names the key and the commit. Nothing has verified the signature,
-  so nobody is shown as a new signer, whatever author the commit names. The key is looked for
-  again at each Sync. Once it is found, its owner is a pending new signer as above; when it turns
-  out to be an Authority's own key, in a newer copy than AppKata had (R10.7.4), that copy is kept
-  and the change is applied.
+  and the Trust row's warning names the key, the commit and where it was looked for: the key
+  server only when it answered. Nothing has verified the signature, so nobody is shown as a new
+  signer, whatever author the commit names. The key is looked for again at each Sync. Once it is
+  found, its owner is a pending new signer as above; when it is an Authority's own key, in a
+  newer copy than AppKata had (R10.7.4), that copy is kept and the change is applied.
 - Disabling an Authority doesn't affect commits verified before it was disabled.
 
 R10.9. **Authority identities.**

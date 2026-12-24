@@ -2115,22 +2115,32 @@ def test_a_key_server_that_gave_no_answer_is_asked_nothing_more_in_that_sync(tmp
     one, two = (db.one("SELECT * FROM trusts WHERE id=?", (tid,)) for tid in tids)
     # nothing is lost by it: Jo's changes are applied with the stored key, and Nadia's is the change whose key isn't found
     assert (one["problem"], rows(db, tids[0])["Xz"]["trust"]) == ("", 3)
-    assert (two["problem"], rows(db, tids[1])["Xz"]["trust"]) == ("no-key", 3) and f"that signed {theirs[:7]} couldn't be found" in two["problem_detail"]
+    # and its row says where the key was looked for: the key server only when it answered (R10.8). It said "looked in
+    # .appkata/keys/ and keys.openpgp.org" of a key server that was never asked for this key (#881's review, B3-6)
+    looked = "looked in .appkata/keys/; keys.openpgp.org gave no answer" if silent else "looked in .appkata/keys/ and keys.openpgp.org"
+    row_says = f"The OpenPGP key {nadia[-16:]} that signed {{}} couldn't be found ({looked}); changes from it on aren't applied."
+    assert (two["problem"], two["problem_detail"], rows(db, tids[1])["Xz"]["trust"]) == ("no-key", row_says.format(theirs[:7]), 3)
     assert http.asked == ([KEY_SERVER + jo] if silent else [KEY_SERVER + jo, KEY_SERVER + jo, KEY_SERVER + nadia])       # it was three
     # the next Sync asks again: what it knows of the key server is one Sync's
     del http.asked[:]
     sync.sync_all(db, http, root=root)
     assert http.asked == [KEY_SERVER + nadia]                     # the one change left to apply
+    # (the request for this very key is now the one without an answer, where the key server is silent: the row says so too)
+    assert db.one("SELECT problem_detail FROM trusts WHERE id=?", (tids[1],))["problem_detail"] == row_says.format(theirs[:7])
     # and a Trust synced by itself (Trust signer) has its own: Jo's next change and Nadia's ask once, or each
     git_(repos[1], "reset", "-q", "--hard", "HEAD~1")
     write(repos[1], TABLE + row("Xz", 2))
     keys.commit(repos[1], "Trust 2 for xz")
     write(repos[1], TABLE + row("Xz", 0))
-    keys.commit(repos[1], "Trust 0 for xz", who=1)
+    again = keys.commit(repos[1], "Trust 0 for xz", who=1)
     del http.asked[:]
     sync.sync_trust(db, http, tids[1], root)
     assert http.asked == ([KEY_SERVER + jo] if silent else [KEY_SERVER + jo, KEY_SERVER + nadia])
     assert rows(db, tids[1])["Xz"]["trust"] == 2
+    assert db.one("SELECT problem_detail FROM trusts WHERE id=?", (tids[1],))["problem_detail"] == row_says.format(again[:7])
+    r = " ".join(reqdocs.item("R10.8").split())
+    assert ("the Trust row's warning names the key, the commit and where it was looked for: the key server only when it "
+            "answered.") in r
     r = " ".join(reqdocs.item("R10.7.4").split())
     assert ("A key server that gave no answer (a request timed out, couldn't connect or ended in HTTP 502, 503 or 504) is "
             "asked nothing more in that Sync or import.") in r
@@ -2168,6 +2178,22 @@ def test_what_http_itself_says_of_a_key_server_is_read_as_an_answer_or_as_none(m
     assert sync._key_server(http, "A" * 40, server) == "" and seen == [KEY_SERVER + "A" * 40] * requests and slept == waits
     assert sync._key_server(http, "B" * 40, server) == "" and seen[requests:] == [KEY_SERVER + "B" * 40] * after
     assert server.no_answer == (after == 0)
+
+
+@needs_gpg
+@pytest.mark.parametrize("how", ["times out", "has a gateway that answers 503", "answers that it has no such key"])
+def test_add_trust_says_where_a_key_that_wasnt_found_was_looked_for(env, gnupg, how):
+    # R10.7.1: "the dialog says which key was looked for and where". The key server is one of the places only when
+    # it answered (the row's sibling: #881's review, B3-6)
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    write(repo, TABLE + row("Xz", 5))
+    first = keys.commit(repo, "first")                 # no keys folder: the key is looked for at the key server
+    http = SilentKeyServer(how)
+    looked = "looked in .appkata/keys/ and keys.openpgp.org" if how.startswith("answers") else "looked in .appkata/keys/; keys.openpgp.org gave no answer"
+    assert sync.preview_trust(http, repo.url).error == (f"The OpenPGP key {keys.fingerprint(0)[-16:]} that signed {first[:7]} "
+                                                        f"couldn't be found ({looked}).")
+    assert http.asked == [KEY_SERVER + keys.fingerprint(0)]
 
 
 @needs_gpg

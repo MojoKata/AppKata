@@ -237,6 +237,15 @@ def _key_server(http: Http, fpr: str, server: KeyServer | None = None) -> str:
         return ""
 
 
+def _looked(server: KeyServer) -> str:
+    """Where a key that wasn't found was looked for, as the Trust's row and the Add trust dialog say it (R10.7.1,
+    R10.8): the key server only when it was asked and answered. Once it had given a request of the Sync no answer it
+    isn't asked (`_key_server`), and the row of a Trust synced after that still said "looked in .appkata/keys/ and
+    keys.openpgp.org", which reads as "the key isn't published there" (#881's review, B3-6). The same was said
+    when the request for this very key was the one without an answer, at a sync and in the dialog."""
+    return "looked in .appkata/keys/; keys.openpgp.org gave no answer" if server.no_answer else "looked in .appkata/keys/ and keys.openpgp.org"
+
+
 def _find_signer(http: Http, repo: str, chk: gitsig.Check, at: str, server: KeyServer | None = None,
                  asked: set[str] | None = None) -> gitsig.Check:
     """Look for the key of an OpenPGP signature that named one AppKata doesn't have (a "nokey" check),
@@ -366,7 +375,7 @@ def _preview_trust(http: Http, url: str) -> Preview:
             if chk.status != "good" or not chk.signer:
                 p.error = (f"The signature on {commit[:7]} couldn't be verified: {chk.reason or chk.status}." if chk.status != "nokey"
                            else f"The OpenPGP key {gitsig_short(chk.signer.fingerprint if chk.signer else '')} that signed {commit[:7]} "
-                                "couldn't be found (looked in .appkata/keys/ and keys.openpgp.org).")
+                                f"couldn't be found ({_looked(server)}).")
                 return p
             s = chk.signer
             signers[gitsig.same_key(s.kind, s.fingerprint)] = {
@@ -587,7 +596,7 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None, key_server
                 detail = f"{s.signer.email or s.author_email} signed {pending} change{'s' if pending != 1 else ''} since {adv.verified[:7]}"
             elif adv.problem == "no-key" and s.signer:
                 detail = (f"The OpenPGP key {gitsig_short(s.signer.fingerprint)} that signed {s.commit[:7]} couldn't be found "
-                          "(looked in .appkata/keys/ and keys.openpgp.org); changes from it on aren't applied.")
+                          f"({_looked(key_server)}); changes from it on aren't applied.")
             elif adv.problem == "unsigned":
                 detail = f"Commit {s.commit[:7]} by {s.author} isn't signed; changes from it on aren't applied."
             elif adv.problem == "disabled":
