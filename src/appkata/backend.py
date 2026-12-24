@@ -393,12 +393,16 @@ class Backend(QObject):
             self.hideWindow.emit()
         self._close_then(self._quit)
 
+    def quit_waits(self) -> bool:
+        """Whether a Quit is waiting, with the window and the tray icon closed, for what can't be stopped."""
+        return bool(self._quitting and self._quit_waits())
+
     def says_quitting(self) -> bool:
         """Whether a Quit is waiting for what can't be stopped, and if so say it in the window: a second
         start of AppKata hands over to this one for as long as it is there (R1.9; app.py, from_other),
         and the window it brings back is one that closes by itself and takes nothing on."""
         waits = self._quit_waits()
-        if not (self._quitting and waits):
+        if not self.quit_waits():
             return False
         what = "the install that is running" if waits[0] in self._busy else waits[0]
         log.info("started again while quitting: the window says it waits for %s", ", ".join(waits))

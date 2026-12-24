@@ -2001,13 +2001,13 @@ def pending(be, tmp_path, monkeypatch):
     waiting for Restart AppKata. `pending(scope, **record)` stores it, and returns what the restart
     did: `started` (each shell_execute), `quits`, `toasts`, and the setup's `file`. The setup that is
     started runs until the test ends, as one that goes on to close AppKata does (`runs`: it is
-    running now); `answer` is the exit code it ends with at once, where the test gives it one, or
-    what Windows said of starting it. `held`: what was open of the file, at each step."""
+    running now; `over` ends it, with the exit code `ends`); `answer` is the exit code it ends with
+    at once, where the test gives it one, or what Windows said of starting it. `held`: what was open of the file, at each step."""
     import hashlib
     from PySide6.QtWidgets import QApplication
     from appkata_core import APPKATA_REPO, windows
     did = types.SimpleNamespace(started=[], quits=[], toasts=[], file=str(tmp_path / "updates" / "AppKata-9.9.9-setup.exe"), answer=None,
-                                signature="NotSigned", runs=threading.Event(), over=threading.Event(), held=[], open=[])
+                                signature="NotSigned", runs=threading.Event(), over=threading.Event(), held=[], open=[], ends=0)
     os.makedirs(os.path.dirname(did.file))
     with open(did.file, "wb") as f:
         f.write(SETUP_BYTES)
@@ -2022,7 +2022,7 @@ def pending(be, tmp_path, monkeypatch):
             did.runs.set()
             assert did.over.wait(60)
             did.held.append(list(did.open))             # what was still held when the setup ended
-            return 0
+            return did.ends
         return did.answer
 
     open_held = windows.open_held
@@ -2827,6 +2827,47 @@ def test_while_a_quit_waits_a_second_start_is_shown_that_appkata_is_quitting_and
     assert ("While a Quit waits so, the tray icon is closed with the window, and starting AppKata again (R1.9) shows the window "
             "only to say that AppKata is quitting and what it waits for: nothing is taken on, a link included."
             ) in " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
+
+
+# #845's review, N1. How it slipped past: the test above hands over what a user's start does (nothing, a link),
+# and the setup's own start was tested only on an AppKata that isn't quitting. The class is a hand-over that
+# isn't the user's, answered as one: each kind of message is asked here in both states.
+@pytest.mark.parametrize("quit_waits", [False, True], ids=["AppKata stays", "a Quit waits for the setup"])
+def test_the_setups_own_reason_is_taken_whatever_appkata_waits_for_and_no_exit_code_is_said_in_its_place(be, slow, pending, quit_waits,
+                                                                                                         monkeypatch, caplog):
+    import logging
+    from appkata import app
+    from appkata_core import install
+    caplog.set_level(logging.INFO, logger="appkata")
+    shown, links = [], []
+    again = lambda msg: app.from_other(msg, be, lambda view="": shown.append(view), links.append)       # noqa: E731
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 20), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20)
+    did = pending("everyone")
+    did.ends = 7                                                # Setup's refusal before it changes anything (PrepareToInstall)
+    be.restartSelf()
+    assert wait(did.runs.is_set)
+    if quit_waits:
+        be.quitConfirmed({})
+        assert slow.hidden == [1]
+    del slow.toasts[:]
+    # as the setup starts it, just before it ends: `appkata.exe --setup-stopped=other-account` (app.py, main)
+    again({"link": "", "tray": False, "setupStopped": "other-account"})
+    reason = ("error", install.SETUP_STOPPED["other-account"])
+    assert be._setup_said and slow.toasts == [reason]           # taken, and no "AppKata is quitting" in its place
+    assert shown == ([] if quit_waits else [""]) and links == []        # the window of a Quit that waits stays closed
+    assert "AppKata's setup installed nothing: other-account" in caplog.messages
+    began = time.monotonic()
+    did.over.set()                                              # the setup ends, with exit code 7
+    if quit_waits:
+        assert wait(lambda: did.quits == [1]) and time.monotonic() - began < 5     # the Quit goes ahead, not after the reason's wait
+    else:
+        assert wait(lambda: not be._closing) and did.quits == []
+    assert time.monotonic() - began < 5 and slow.toasts == [reason]            # ...and the exit code's line is said nowhere
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("nothing is taken on, a link included. The reason AppKata's own setup hands over (R2.11.5) is no such start, and is "
+            "still taken.") in " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
 
 
 def test_a_quit_that_waited_with_nothing_asked_says_in_the_log_how_long(be, slow, caplog):

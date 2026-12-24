@@ -33,12 +33,20 @@ def from_other(msg: dict, backend, show_window, open_link) -> None:
     """What the running AppKata does with what a second start hands over (R1.9): its window, and for a
     link the Add source dialog. While a Quit waits for an install to end (R1.7.3) the window says so and
     nothing is taken on: it came back as a running AppKata's, whose Install and Update did nothing, and
-    went when the install ended (#845's review, U01-1)."""
-    if backend.says_quitting():
-        show_window()
-    elif msg.get("setupStopped"):
-        show_window()
+    went when the install ended (#845's review, U01-1).
+
+    The reason AppKata's own setup hands over (`--setup-stopped`, R2.11.5) is no start of the user's,
+    and is taken first, whatever AppKata waits for: asked after the quitting, it was answered as a
+    second start while a Quit waited for that very setup, the reason was dropped, and the setup's exit
+    code was said half a minute later in its place (#845's review, N1). A Quit that waits for the setup
+    goes ahead as soon as the reason is here and the setup has ended, so the window stays closed then
+    and the reason is in the App log."""
+    if msg.get("setupStopped"):
+        if not backend.quit_waits():
+            show_window()
         backend.setupStopped(str(msg["setupStopped"]))
+    elif backend.says_quitting():
+        show_window()
     elif msg.get("link"):
         show_window("sources")
         open_link(msg["link"])
