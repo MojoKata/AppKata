@@ -12,12 +12,8 @@ from appkata_core import __version__
 QML_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qml")
 
 
-def main(argv: list[str] | None = None) -> int:
-    if os.name == "nt" and sys.stdout is None:      # the windowed appkata.exe: print to the console it was started from
-        import ctypes
-        if ctypes.windll.kernel32.AttachConsole(-1):
-            sys.stdout = open("CONOUT$", "w")
-            sys.stderr = open("CONOUT$", "w")
+def parser() -> argparse.ArgumentParser:
+    from appkata_core.install import SETUP_STOPPED
     ap = argparse.ArgumentParser(prog="appkata", description="AppKata: a FOSS app store built on git.")
     ap.add_argument("--data-dir", help="use this folder for the database and caches (tests and demos)")
     ap.add_argument("--theme", choices=["system", "dark", "light"], help="override the saved theme for this run")
@@ -26,8 +22,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tour-only", default="", metavar="NAMES", help="with --tour: only these screens (comma-separated)")
     ap.add_argument("--install-self", action="store_true",
                     help="install this AppImage into the install folder and the app menu, then exit (R2.11.3.1)")
+    ap.add_argument("--setup-stopped", choices=sorted(SETUP_STOPPED), metavar="WHY",
+                    help="say why AppKata's own setup installed nothing: the setup starts AppKata with it (R2.11.5)")
     ap.add_argument("--version", action="version", version=f"appkata {__version__}")
     ap.add_argument("link", nargs="?", default="", help="an appkata://add/<url> link (R11.3)")
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    if os.name == "nt" and sys.stdout is None:      # the windowed appkata.exe: print to the console it was started from
+        import ctypes
+        if ctypes.windll.kernel32.AttachConsole(-1):
+            sys.stdout = open("CONOUT$", "w")
+            sys.stderr = open("CONOUT$", "w")
+    ap = parser()
     a, qt_args = ap.parse_known_args(argv)
     if a.data_dir:
         os.environ["APPKATA_DATA"] = os.path.abspath(a.data_dir)
@@ -85,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     server = None
     if not a.tour:          # one AppKata at a time (R1.9)
         from .single import hand_over, listen
-        if hand_over({"link": link, "tray": bool(a.tray)}):
+        if hand_over({"link": link, "tray": bool(a.tray), "setupStopped": a.setup_stopped or ""}):
             return 0
         server = listen()
 
@@ -155,9 +163,14 @@ def main(argv: list[str] | None = None) -> int:
         QTimer.singleShot(400, lambda: QMetaObject.invokeMethod(win, "openDeepLink", Q_ARG("QVariant", url)))
     if link:
         open_link(link)
+    if a.setup_stopped:         # AppKata's setup started this AppKata again, having installed nothing (R2.11.5)
+        QTimer.singleShot(400, lambda: backend.setupStopped(a.setup_stopped))
     if server is not None:
         def from_other(msg: dict) -> None:     # a second start hands over its link (R1.9)
-            if msg.get("link"):
+            if msg.get("setupStopped"):
+                show_window()
+                backend.setupStopped(str(msg["setupStopped"]))
+            elif msg.get("link"):
                 show_window("sources")
                 open_link(msg["link"])
             elif not msg.get("tray"):

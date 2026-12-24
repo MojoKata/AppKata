@@ -310,6 +310,15 @@ class Backend(QObject):
         from PySide6.QtWidgets import QApplication
         QApplication.quit()
 
+    @Slot(str)
+    def setupStopped(self, why: str) -> None:
+        """AppKata's own setup installed nothing and started this AppKata again, saying why
+        (`--setup-stopped`, app.py): the user who pressed Restart AppKata is told. The setup still
+        waits, so the button is there to press again (R2.11.5; CR1, #671)."""
+        log.warning("AppKata's setup installed nothing: %s", why)
+        self.toast.emit("error", install.SETUP_STOPPED.get(why) or "The AppKata setup didn't install the update. "
+                                                                    "Restart AppKata to try again.")
+
     @Property(str, constant=True)
     def selfUrl(self):
         return APPKATA_REPO

@@ -2146,3 +2146,62 @@ def test_restart_appkata_stays_open_when_windows_prompt_for_the_setup_is_decline
     did.answer = 0                                                          # ...and the next restart runs the same setup
     be.restartSelf()
     assert len(did.started) == 2 and did.started[1]["bytes"] == SETUP_BYTES and did.quits == [1] and len(did.toasts) == 1
+
+
+# ---------------------------------------------------------------- ...and AppKata open in another account (R15.4.4; CR1, #671)
+# How it slipped past: the VM run has one account, and no test read what the setup does before it
+# deletes: nothing in it asked whether the files it replaces were anyone's to replace just then.
+# What Setup itself does needs Windows (the VM, with a second account signed in); here, the two
+# halves are held to each other: the word the setup starts AppKata with is one AppKata knows.
+
+def _setup_script():
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "packaging", "windows", "appkata.iss"), encoding="utf-8") as f:
+        return f.read()
+
+
+def test_the_setup_asks_before_it_changes_anything_whether_appkata_is_open_in_another_account():
+    import re
+    from appkata import app
+    from appkata_core import install
+    iss = _setup_script()
+    # PrepareToInstall is Inno Setup's step before Restart Manager, [InstallDelete] and [Files]: what it
+    # returns ends the setup with the install as it was
+    step = re.search(r"^function PrepareToInstall\(var NeedsRestart: Boolean\): String;.*?^end;", iss, re.M | re.S)
+    assert step, "the setup has no PrepareToInstall"
+    body = step.group(0)
+    asked = re.search(r"if OpenInAnotherAccount then\s+begin(.*?)^  end;", body, re.M | re.S)
+    assert asked and re.search(r"Result := '[^']*AppKata is open in another account", asked.group(1))
+    # ...and AppKata's own update (/RELAUNCH=1) starts the installed AppKata again, as the user, told why
+    again = re.search(r"if WantRelaunch then\s+ExecAsOriginalUser\(ExpandConstant\('\{app\}\\appkata\.exe'\), '([^']*)'", asked.group(1))
+    assert again, "the setup doesn't start AppKata again"
+    said = again.group(1)
+    assert said.startswith("--setup-stopped=")
+    a, rest = app.parser().parse_known_args([said])
+    assert rest == [] and a.setup_stopped in install.SETUP_STOPPED and a.link == ""
+    assert "AppKata is open in another account" in install.SETUP_STOPPED[a.setup_stopped]
+    # only a program of the folder the setup installs to, in a session that isn't the setup's own
+    check = re.search(r"^function OpenInAnotherAccount: Boolean;.*?^end;", iss, re.M | re.S).group(0)
+    assert "ExpandConstant('{app}\\appkata.exe')" in check and "ProcessIdToSessionId(GetCurrentProcessId, Mine)" in check
+    assert "(CompareText(One.ExecutablePath, Exe) = 0) and (Session <> Integer(Mine))" in check
+
+
+def test_appkata_takes_no_reason_for_a_stopped_setup_that_it_doesnt_know(capsys):
+    from appkata import app
+    with pytest.raises(SystemExit):
+        app.parser().parse_known_args(["--setup-stopped=because"])
+    assert "--setup-stopped" in capsys.readouterr().err
+    assert app.parser().parse_known_args([])[0].setup_stopped is None
+
+
+def test_appkata_started_again_by_its_stopped_setup_says_why_and_the_setup_still_waits(be, pending):
+    did = pending("everyone")
+    be.setupStopped("other-account")
+    assert did.toasts == [("error", "AppKata is open in another account, so the update wasn't installed. "
+                                    "Quit AppKata in that account, then Restart AppKata to try again.")]
+    assert did.started == [] and did.quits == []
+    # the update is as it was before the button: its setup is there, and Restart AppKata is the button
+    assert own_install(be)[0] == "9.9.9" and own_install(be)[1]["pendingSetup"] == did.file and os.path.isfile(did.file)
+    assert next(a for a in be._apps if a.get("self"))["restartNeeded"]
+    be.restartSelf()
+    assert [(s["bytes"], s["args"]) for s in did.started] == [(SETUP_BYTES, SETUP_ARGS.format("/ALLUSERS"))] and did.quits == [1]

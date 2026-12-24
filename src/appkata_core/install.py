@@ -1437,6 +1437,16 @@ def start_own_setup(rec: dict, args: str) -> int:
         return windows.shell_execute(setup, args, elevate=False, wait=False)
 
 
+# Why AppKata's own setup installed nothing, as the setup says it to the AppKata it starts again
+# (`appkata.exe --setup-stopped=<why>`, packaging/windows/appkata.iss), and what AppKata then tells
+# the user (R2.11.5). The setup stops before it changes anything, so the version that was installed
+# is whole and its downloaded setup still waits for Restart AppKata (CR1, #671).
+SETUP_STOPPED = {
+    "other-account": "AppKata is open in another account, so the update wasn't installed. "
+                     "Quit AppKata in that account, then Restart AppKata to try again.",
+}
+
+
 def _elevated_refusal(code: int) -> None:
     """Raise for what windows.run_elevated() and run_held() say of a file they didn't start (R15.7.5)."""
     from . import windows

@@ -61,9 +61,76 @@ Filename: "{app}\appkata.exe"; Flags: nowait runasoriginaluser; Check: WantRelau
 Filename: "{app}\appkata.exe"; Description: "Open AppKata"; Flags: postinstall nowait skipifsilent runasoriginaluser; Check: not WantRelaunch
 
 [Code]
+function GetCurrentProcessId: DWORD;
+  external 'GetCurrentProcessId@kernel32.dll stdcall';
+function ProcessIdToSessionId(dwProcessId: DWORD; var pSessionId: DWORD): BOOL;
+  external 'ProcessIdToSessionId@kernel32.dll stdcall';
+
 function WantRelaunch: Boolean;
 begin
   Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
+{ An Everyone install is every account's AppKata (R15.4.4). One open in another account (fast user
+  switching, Remote Desktop) is in another Windows session, and Restart Manager closes no program
+  of another session ("Session Mismatch"): Setup went on, [InstallDelete] took most of _internal
+  from under it, the first file in use ended Setup, and what was left started for no one (CR1, #671).
+  True when an appkata.exe of the folder Setup installs to runs in a session that isn't Setup's.
+  One in Setup's own session is not counted: Restart Manager closes it, or it is the AppKata that
+  started Setup and is quitting. Without administrator rights Windows names no other account's
+  program, and none is counted. }
+function OpenInAnotherAccount: Boolean;
+var
+  Mine: DWORD;
+  Session: Integer;
+  Exe: String;
+  Locator, Services, Found, One: Variant;
+  I: Integer;
+begin
+  Result := False;
+  Exe := ExpandConstant('{app}\appkata.exe');
+  try
+    if ProcessIdToSessionId(GetCurrentProcessId, Mine) then
+    begin
+      Locator := CreateOleObject('WbemScripting.SWbemLocator');
+      Services := Locator.ConnectServer('', 'root\CIMV2');
+      Found := Services.ExecQuery('SELECT SessionId, ExecutablePath FROM Win32_Process WHERE Name = "appkata.exe"');
+      for I := 0 to Found.Count - 1 do
+      begin
+        One := Found.ItemIndex(I);
+        if not VarIsNull(One.ExecutablePath) then
+        begin
+          Session := One.SessionId;
+          if (CompareText(One.ExecutablePath, Exe) = 0) and (Session <> Integer(Mine)) then
+          begin
+            Log('AppKata is open in another account: ' + Exe + ' runs in session ' + IntToStr(Session));
+            Result := True;
+          end;
+        end;
+      end;
+    end;
+  except
+    Log('Could not list the running programs: ' + GetExceptionMessage);
+  end;
+end;
+
+{ Asked before Setup changes anything: before Restart Manager's pass, [InstallDelete] and [Files].
+  A message here ends a silent Setup with exit code 7 and the install as it was. AppKata's own
+  update (/RELAUNCH=1) has quit by now, so the AppKata that is installed is started again for the
+  user who pressed the button, told why there is no update (--setup-stopped, R2.11.5). }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code: Integer;
+begin
+  Result := '';
+  if OpenInAnotherAccount then
+  begin
+    Result := 'AppKata is open in another account on this computer, so it can''t be replaced. ' +
+              'Quit AppKata in that account (or sign that account out), then run this setup again.';
+    if WantRelaunch then
+      ExecAsOriginalUser(ExpandConstant('{app}\appkata.exe'), '--setup-stopped=other-account', '',
+                         SW_SHOWNORMAL, ewNoWait, Code);
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

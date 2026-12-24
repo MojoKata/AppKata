@@ -376,6 +376,11 @@ scripts/build-windows.sh     # → releases/AppKata-<version>-setup.exe + .sha25
      own updates use it. Setup starts it as the user who started Setup (`runasoriginaluser`),
      which it can do only when it asked for administrator rights itself: so AppKata starts Setup
      without them, with `/ALLUSERS` for Everyone, and never elevated (R2.11.5).
+   - Before it changes anything (`PrepareToInstall`), Setup asks Windows whether an `appkata.exe`
+     of the folder it installs to runs in another session: another account's AppKata on an
+     Everyone install, which Restart Manager can't close. It then installs nothing (exit code 7
+     when silent) and, with `/RELAUNCH=1`, starts the installed AppKata again with
+     `--setup-stopped=other-account`, which tells the user why (R2.11.5).
    - The uninstaller removes the start-at-login entry, offers to delete `%LOCALAPPDATA%\AppKata`
      (No by default, and kept when silent), and says the apps AppKata installed stay installed.
 

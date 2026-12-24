@@ -267,7 +267,12 @@ does), reads it once more, and starts it before letting it go. A setup that is g
 longer the file that was verified, is not run: AppKata stays open and says so, forgets that
 download, and offers the update again. When Windows asks about the setup before starting it and
 is told no (R15.2), nothing is installed: AppKata stays open and says so, and the setup waits for
-the next restart.
+the next restart. The setup changes nothing while AppKata is open in another
+account (R15.4.4), whose AppKata it can't close: it asks before it replaces or deletes a file, ends
+with the installed version as it was, and starts that AppKata again (`appkata.exe
+--setup-stopped=other-account`) for the user who pressed the button, where it says "AppKata is open
+in another account" and the setup waits for the next restart. Run by hand, the setup says the same
+and installs nothing.
 
 R2.11.6. **Track only** (R2.6.1) on AppKata's own Source turns this off on every platform: AppKata
 then only notifies, as in R2.11.4. Track only and "updates itself" (R4.10) aren't opposites:
