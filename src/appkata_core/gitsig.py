@@ -114,7 +114,12 @@ def locate(url: str, by_user: bool = False) -> Location:
         if os.path.isfile(p):
             top = git(os.path.dirname(p), "rev-parse", "--show-toplevel", check=False).strip()
             if top:
-                return Location(top, os.path.relpath(p, top).replace(os.sep, "/"))
+                # git gives the top with every link resolved, so the file's folder is resolved too before the
+                # two are compared: typed through a linked folder (Fedora Atomic's /home, macOS' /tmp) the path
+                # came out as `../link/AppKata.md`, which no tree has (#839's review, P4-1). The file keeps
+                # its own name: one that is itself a link is the file git has, wherever it leads.
+                folder = os.path.relpath(os.path.realpath(os.path.dirname(p)), top)
+                return Location(top, os.path.normpath(os.path.join(folder, os.path.basename(p))).replace(os.sep, "/"))
             return Location("", p)            # a plain file, not in git (the user's own file)
         return Location(p, "")
     if u.startswith(("/", "~", "./", "../")) or (os.name == "nt" and re.match(r"^[a-z]:[\\/]", u, re.I)):

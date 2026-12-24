@@ -2241,6 +2241,40 @@ def test_a_trust_is_added_for_the_file_its_address_names_or_not_at_all(env, fold
         assert said in " ".join(reqdocs.item(rid).split()), (rid, said)
 
 
+links_need_a_privilege = pytest.mark.skipif(os.name == "nt", reason="making a symbolic link needs a privilege on Windows")
+
+
+@links_need_a_privilege
+def test_a_local_file_typed_through_a_linked_folder_is_found_as_itself(env, tmp_path):
+    # #839's review, P4-1: git gives a repository's top with every link resolved, and the file's path was taken
+    # from the path as typed, so through a linked folder (Fedora Atomic's /home, macOS' /tmp) it came out as
+    # `../link/AppKata.md`, which no tree has: since P3-2's refusal, "no ../link/AppKata.md in the repository".
+    repo, db, root = env
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, TABLE + row("Xz", 3), "docs/AppKata.md")
+    devtools.commit(repo, "first", ssh_seed=A)
+    link = str(tmp_path / "link")
+    os.symlink(repo, link, target_is_directory=True)
+    top = os.path.realpath(repo)
+    for typed, path, trust in (("AppKata.md", "AppKata.md", 5), ("docs/AppKata.md", "docs/AppKata.md", 3),
+                               ("docs/../AppKata.md", "AppKata.md", 5)):
+        for through in (link, repo):                    # the same file whichever way its folder is reached
+            assert gitsig.locate(os.path.join(through, typed)) == gitsig.Location(top, path), (through, typed)
+        p = sync.preview_trust(Http(), os.path.join(link, typed))
+        assert not p.error and (p.path, p.apps) == (path, 1), p.error
+        tid = sync.add_trust(db, p, root)
+        assert rows(db, tid)["Xz"]["trust"] == trust                           # that file's row
+    # a linked folder inside the repository is the folder it leads to, as git sees the file there
+    os.symlink(os.path.join(repo, "docs"), os.path.join(repo, "papers"), target_is_directory=True)
+    assert gitsig.locate(os.path.join(link, "papers", "AppKata.md")) == gitsig.Location(top, "docs/AppKata.md")
+    # only the folder is resolved: a file that is itself a link keeps its own name, wherever it leads
+    outside = tmp_path / "elsewhere" / "other.md"
+    outside.parent.mkdir()
+    outside.write_text(TABLE)
+    os.symlink(str(outside), os.path.join(repo, "docs", "alias.md"))
+    assert gitsig.locate(os.path.join(link, "docs", "alias.md")) == gitsig.Location(top, "docs/alias.md")
+
+
 def test_a_clone_takes_its_repository_as_a_repository_whatever_it_starts_with(tmp_path, monkeypatch):
     # the finding's own run: with a colon in the folder's path git took the folder for a URL and ran the
     # "--upload-pack" it had read as an option. `locate` refuses such an address; `fetch` holds on its own
