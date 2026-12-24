@@ -65,7 +65,9 @@ the Trusts (R10). When it is collapsed, it becomes a narrow rail with a shield i
 warning dot if any Trust needs attention.
 
 R7.6.1. A **Trust** is a git repository URL. It may be the repository root, or point to a
-specific `AppKata.md` file.
+specific `AppKata.md` file. The URL is an `https`, `http`, `ssh` or `git` URL, the short SSH
+form (`git@host:path`), or the path of a folder or file on this computer. Anything else is
+refused before git is run, whether it was typed or came from an imported file (R11.2).
 
 R7.6.2. **Adding a Trust.** The **+ Add trust** button opens a dialog:
 

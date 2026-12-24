@@ -54,12 +54,25 @@ class Location:
     ref: str = ""            # branch from a /blob/<ref>/ URL
 
 
+# What a Trust's address may be when it isn't a path on this computer: a URL of a transport AppKata
+# uses, or the scp form ([user@]host:path). Nothing that starts with "-", which git would read as an
+# option, and no "<helper>::<address>", which runs the program git-remote-<helper>.
+_URL = re.compile(r"^(?:https?|ssh|git)://[^\s/-]\S*$", re.I)
+_SCP = re.compile(r"^(?:[\w.][\w.-]*@)?\w[\w.-]*:(?!//|:)\S+$")
+NOT_AN_ADDRESS = ("that isn't a repository's address: a Trust is a folder or a file on this computer, "
+                  "or an https, http, ssh or git URL")
+
+
 def locate(url: str) -> Location:
-    """A Trust URL is a repository or a file in one (R7.6.1)."""
-    u = url.strip()
+    """A Trust URL is a repository or a file in one (R7.6.1): a path that exists on this computer, or
+    a URL git is given to clone. Anything else is refused with a GitError before git sees it: the
+    text comes from the Add trust box or from an imported file somebody else wrote, and one that
+    starts with "-" was read by `git clone` as an option (`--upload-pack=<command>` runs the command:
+    CR1 #228)."""
+    u = url.strip() if isinstance(url, str) else ""
     if u.startswith("file://"):
         u = u[7:]
-    if os.path.exists(os.path.expanduser(u)):
+    if u and os.path.exists(os.path.expanduser(u)):
         p = os.path.abspath(os.path.expanduser(u))
         if os.path.isfile(p):
             top = git(os.path.dirname(p), "rev-parse", "--show-toplevel", check=False).strip()
@@ -67,6 +80,10 @@ def locate(url: str) -> Location:
                 return Location(top, os.path.relpath(p, top).replace(os.sep, "/"))
             return Location("", p)            # a plain file, not in git (the user's own file)
         return Location(p, "")
+    if u.startswith(("/", "~", "./", "../")) or (os.name == "nt" and re.match(r"^[a-z]:[\\/]", u, re.I)):
+        raise GitError("there is no folder or file at that path")
+    if not (_URL.match(u) or _SCP.match(u)):
+        raise GitError(NOT_AN_ADDRESS)
     m = re.match(r"^(https?://[^/]+/.+?)/(?:-/)?(?:blob|raw|src/branch)/([^/]+)/(.+\.md)$", u, re.I)
     if m:
         return Location(m.group(1) + ".git" if "github.com" in m.group(1) else m.group(1), m.group(3), m.group(2))
@@ -84,7 +101,8 @@ def fetch(loc: Location, dest: str) -> str:
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         tmp = dest + ".tmp"
         shutil.rmtree(tmp, ignore_errors=True)
-        git(None, "clone", "--quiet", "--no-checkout", "--filter=blob:none", loc.clone_url, tmp)
+        # "--": what follows is the repository and the folder, whatever they start with (CR1 #228)
+        git(None, "clone", "--quiet", "--no-checkout", "--filter=blob:none", "--", loc.clone_url, tmp)
         os.replace(tmp, dest)
     ref = f"refs/remotes/origin/{loc.ref}" if loc.ref else "refs/remotes/origin/HEAD"
     tip = git(dest, "rev-parse", "--verify", "--quiet", ref + "^{commit}", check=False).strip()

@@ -218,7 +218,10 @@ def _lookup_gpg_key(http: Http, repo: str, commit: str, fpr: str) -> str:
 
 
 def preview_trust(http: Http, url: str, root: str | None = None) -> Preview:
-    loc = gitsig.locate(url)
+    try:
+        loc = gitsig.locate(url)
+    except gitsig.GitError as e:         # no address git may be given (CR1 #228)
+        return Preview(url, "", "", "", "", error=str(e)[:1].upper() + str(e)[1:] + ".")
     if not loc.clone_url:
         return Preview(url, "", loc.path, "", "", error="Only files in a git repository can be trusted (local files can't be signed).")
     dest = tempfile.mkdtemp(prefix="appkata-trust-")
@@ -317,10 +320,9 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None) -> None:
     t = db.one("SELECT * FROM trusts WHERE id=?", (tid,))
     if t["own"]:
         return sync_own(db, tid)
-    loc = gitsig.locate(t["url"])
     dest = trust_dir(t["url"], root)
     try:
-        tip = gitsig.fetch(loc, dest)
+        tip = gitsig.fetch(gitsig.locate(t["url"]), dest)
         auths = authorities_for(db, tid)
         adv = gitsig.advance(dest, tip, t["path"], t["verified_commit"] or "", auths)
         # an OpenPGP signer we don't have the key for yet: look it up once, then re-check

@@ -123,7 +123,10 @@ def _valid_filters(settings, url: str, problems: list[str]) -> dict:
 def _import_trust(db: DB, t: dict, root: str | None) -> str:
     """A Trust from an export keeps its Authorities: its current AppKata.md is accepted when the
     commit that last changed it is signed by one of them (R10.7)."""
-    loc = gitsig.locate(t["url"])
+    try:
+        loc = gitsig.locate(t["url"])     # the file may be someone else's: its URL is refused like a typed one (CR1 #228)
+    except gitsig.GitError as e:
+        return str(e)
     dest = tempfile.mkdtemp(prefix="appkata-import-")
     try:
         tip = gitsig.fetch(loc, os.path.join(dest, "repo"))

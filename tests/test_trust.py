@@ -599,6 +599,86 @@ def test_gpg_trust_with_published_key(env, gnupg):
     assert r["rating"] == 4 and json.loads(r["tags"]) == ["foss"]
 
 
+# ---------------------------------------------------------------- a Trust's address (CR1 #228)
+OPTIONS = ["--upload-pack=touch {marker};:", "-c", "-ucore.sshCommand=touch {marker}", " --template={marker}",
+           "ext::sh -c 'touch {marker}'", "ext::touch%20{marker}", "fd::3", "ssh://-oProxyCommand=touch%20{marker}/x",
+           "-oProxyCommand=x@example.org:r.git", "ftp://example.org/reviews.git", "https://", "https:// example.org/r", "", "  ", None]
+
+
+@pytest.mark.parametrize("url", OPTIONS)
+def test_an_address_git_would_read_as_something_else_is_refused(url, tmp_path):
+    # R7.6.1: a Trust is a git repository URL. An option, a helper to run and a transport AppKata doesn't use aren't
+    with pytest.raises(gitsig.GitError) as e:
+        gitsig.locate(url.format(marker=tmp_path / "marker") if url else url)
+    assert str(e.value) == gitsig.NOT_AN_ADDRESS
+
+
+def test_the_addresses_a_trust_may_have(env, tmp_path):
+    repo = env[0]
+    write(repo, TABLE, "docs/AppKata.md")
+    loc = gitsig.Location
+    assert gitsig.locate(repo) == loc(repo, "") == gitsig.locate("file://" + repo) == gitsig.locate(f"  {repo}\n")
+    inside = gitsig.locate(os.path.join(repo, "docs", "AppKata.md"))
+    assert os.path.samefile(inside.clone_url, repo) and (inside.path, inside.ref) == ("docs/AppKata.md", "")
+    plain = tmp_path / "mine.md"
+    plain.write_text(TABLE)
+    assert gitsig.locate(str(plain)) == loc("", str(plain))
+    with pytest.raises(gitsig.GitError, match="no folder or file at that path"):
+        gitsig.locate(str(tmp_path / "gone"))
+    for url in ("https://example.org/jo/reviews", "http://example.org/jo/reviews.git", "ssh://git@example.org/jo/reviews.git",
+                "git://example.org/jo/reviews.git", "git@example.org:jo/reviews.git", "example.org:jo/reviews.git",
+                "SSH://git@example.org:2222/jo/reviews"):
+        assert gitsig.locate(url) == loc(url, ""), url
+    assert gitsig.locate("https://github.com/jo/reviews/blob/main/docs/AppKata.md") == loc("https://github.com/jo/reviews.git", "docs/AppKata.md", "main")
+
+
+def test_a_clone_takes_its_repository_as_a_repository_whatever_it_starts_with(tmp_path, monkeypatch):
+    # the finding's own run: with a colon in the folder's path git took the folder for a URL and ran the
+    # "--upload-pack" it had read as an option. `locate` refuses such an address; `fetch` holds on its own
+    marker = tmp_path / "marker"
+    monkeypatch.chdir(tmp_path)              # git makes its work tree folder here before it connects
+    dest = tmp_path / ("ab" if os.name == "nt" else "a:b") / "repo"
+    with pytest.raises(gitsig.GitError):
+        gitsig.fetch(gitsig.Location(f"--upload-pack=touch {marker};:", ""), str(dest))
+    assert not marker.exists() and not dest.exists()
+
+
+@pytest.fixture
+def no_clone(monkeypatch):
+    """git as it is, with what it was asked kept: a refused address never gets as far as a clone."""
+    asked, real = [], gitsig.git
+    monkeypatch.setattr(gitsig, "git", lambda repo, *args, **kw: (asked.append(args), real(repo, *args, **kw))[1])
+    yield
+    assert not [a for a in asked if a[0] in ("clone", "fetch")], asked
+
+
+def test_adding_a_trust_says_that_its_address_is_refused(env, tmp_path, no_clone):
+    p = sync.preview_trust(Http(), f"--upload-pack=touch {tmp_path / 'marker'};:")
+    assert p.error == "That isn't a repository's address: a Trust is a folder or a file on this computer, or an https, http, ssh or git URL."
+    assert not p.signers and not p.repo_dir and not (tmp_path / "marker").exists()
+
+
+def test_an_import_says_that_a_trusts_address_is_refused(env, tmp_path, no_clone):
+    # R11.2: the file may be someone else's, and a Trust's URL in it was cloned before anything was checked
+    from appkata_core import transfer
+    repo, db, root = env
+    data = {"sources": [], "trusts": [{"url": f"--upload-pack=touch {tmp_path / 'marker'};:", "name": "Reviews",
+                                       "authorities": [{"kind": "ssh", "fingerprint": "SHA256:x"}]}]}
+    out = transfer.apply(db, Http(), data, root)
+    assert out["trusts"] == 0 and out["problems"] == ["Reviews: " + gitsig.NOT_AN_ADDRESS]
+    assert not db.all("SELECT 1 FROM trusts") and not (tmp_path / "marker").exists()
+
+
+def test_a_sync_of_a_trust_with_a_refused_address_shows_it_as_unreachable(env, tmp_path, no_clone):
+    from appkata_core.db import now
+    repo, db, root = env
+    tid = db.x("INSERT INTO trusts(url, name, path, enabled, verified_commit, added_at) VALUES(?,?,?,?,?,?)",
+               (f"--upload-pack=touch {tmp_path / 'marker'};:", "r", "AppKata.md", 1, "", now())).lastrowid
+    sync.sync_trust(db, Http(), tid, root)
+    t = db.one("SELECT * FROM trusts WHERE id=?", (tid,))
+    assert (t["problem"], t["problem_detail"]) == ("unreachable", gitsig.NOT_AN_ADDRESS) and not (tmp_path / "marker").exists()
+
+
 def test_export_includes_trust_score(tmp_path):
     from appkata_core import transfer
     from appkata_core.db import DB, now
