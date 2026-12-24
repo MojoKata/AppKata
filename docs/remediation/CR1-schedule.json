@@ -640,7 +640,8 @@
     753,
     761,
     766,
-    722
+    722,
+    846
    ],
    "files": [
     "docs/build.md",
@@ -13301,6 +13302,17 @@
    "size": "medium",
    "proof": "CI: the tier 1 image is built once a run and each part starts pytest within seconds; a slow image build no longer fails ci-times.",
    "note": "Seen in #839's CI runs on 2026-12-23."
+  },
+  {
+   "finding": 846,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_backend.py: after a successful self-update the record has no pending fields and the setup file is gone.",
+   "note": "Found by U12's relay batch 1; small and in U12's own files: its batch 2."
   }
  ],
  "shared_files": [

@@ -14,7 +14,7 @@ batch. You push nothing and write nothing on GitHub.
 | Batch | Findings | What |
 |---|---|---|
 | 1 | #326, #593, #638, #722 | AppKata's own update: the download checked again before Restart, the new AppKata's token after an Everyone install, a declined prompt, the icon's write |
-| 2 | #671 (decided), #486 (decided), #658 | Windows Setup with AppKata open in another account, quitting mid-install, Setup on arm64 |
+| 2 | #671 (decided), #486 (decided), #658, #846 | Windows Setup with AppKata open in another account, quitting mid-install, Setup on arm64 |
 | 3 | #749, #750, #753, #766 | a release's checksum files and the download's path |
 | 4 | #751, #752, #761 | download addresses, and an install folder an app makes unremovable |
 
