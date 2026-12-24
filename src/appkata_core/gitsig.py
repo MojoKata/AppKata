@@ -344,8 +344,13 @@ def _check_gpg(repo: str, commit: str, keys: list[str], base: dict) -> Check:
             return Check(status="good", signer=signer, **base)
         if code == "E":
             return Check(status="nokey", signer=signer, reason="the signing key isn't known", **base)
-        if code in ("X", "Y"):
+        if code == "Y":
             return Check(status="bad", signer=signer, reason=EXPIRED, **base)
+        if code == "X":
+            # the signature's own end date has passed (its signer gave it one), with a key that is in
+            # its dates: no copy of the key changes that. It had the expired key's reason, so each
+            # Sync asked the key server for an Authority's key because of it (#839's review, B1-6)
+            return Check(status="bad", signer=signer, reason="the signature has expired", **base)
         if code == "R":
             return Check(status="bad", signer=signer, reason="the signing key was revoked", **base)
         return Check(status="bad", signer=signer, reason="the signature doesn't match", **base)

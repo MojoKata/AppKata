@@ -1462,6 +1462,41 @@ def test_a_signing_subkey_past_its_own_date_is_an_expired_key_and_not_one_that_c
         assert subkey_states(gnupg, stored_key(db, tid, fpr)) == ["e"]
 
 
+@needs_gpg
+def test_a_signature_that_has_itself_expired_says_so_and_asks_no_key_server(env, gnupg, tmp_path, monkeypatch):
+    # #839's review, B1-6: git's X (a good signature past its own end date) was read as Y (a good signature by an
+    # expired key), so the row named the key, and every Sync asked keys.openpgp.org for a newer copy of a key that
+    # has no date to move (R10.7.4: the key server is asked about an Authority's key only when the key has expired)
+    repo, db, root = env
+    os.makedirs(gnupg, mode=0o700)
+    gpg(gnupg, "--faked-system-time", "20200101T000000", "--passphrase", "", "--quick-gen-key", "Mara <mara@lindqvist.se>",
+        "ed25519", "sign", "never")
+    fpr = next(line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys").splitlines() if line.startswith("fpr:"))
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, gpg(gnupg, "--armor", "--export", fpr), ".appkata/keys/mara.asc")
+    devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    p = sync.preview_trust(KeyServer(), repo)
+    assert not p.error, p.error
+    tid = sync.add_trust(db, p, root)
+    short = tmp_path / "gpg-short"                    # a signature made in 2020 that was good for a day
+    short.write_text('#!/bin/sh\nexec gpg --faked-system-time 20200601T000000 --default-sig-expire 1d "$@"\n')
+    short.chmod(0o755)
+    write(repo, TABLE + row("Xz", 4))
+    with monkeypatch.context() as m:
+        for name, value in (("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "gpg.program"), ("GIT_CONFIG_VALUE_0", str(short))):
+            m.setenv(name, value)
+        signed = devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)
+    chk = gitsig.check_commit(repo, signed, [stored_key(db, tid, fpr)])
+    assert (chk.status, chk.reason, chk.signer.fingerprint) == ("bad", "the signature has expired", fpr)
+    assert chk.reason != gitsig.EXPIRED
+    for _ in range(2):
+        http = KeyServer({fpr: gpg(gnupg, "--armor", "--export", fpr)})
+        assert after_sync(env, tid, http) == ("bad", f"Commit {signed[:7]}: the signature has expired; not applied.", 5)
+        assert http.asked == []
+    assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "-"}
+    assert "one whose own end date has passed" in " ".join(reqdocs.item("R10.8").split())
+
+
 # ---------------------------------------------------------------- what a Trust's repository can cost a Sync (#839's review, B1-1, P1-5, B1-3)
 # Since #241 every Sync reads the keys a Trust publishes, from commits nobody need have signed: every file, whole,
 # once for each Authority, with gpg runs that nothing ended. How it slipped past: every test published one or two

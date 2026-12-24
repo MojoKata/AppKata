@@ -372,7 +372,8 @@ R10.8. **Unsigned changes and unknown signers.**
 - A change that is unsigned, or signed by a disabled or removed Authority, is **not applied**.
   AppKata keeps using the last verified version, and the Trust row shows a warning.
 - A change whose signature doesn't verify is not applied either, with the same warning: one that
-  doesn't match the commit, and one that can't be read at all (cut short, or not what its format
+  doesn't match the commit, one whose own end date has passed (an OpenPGP signature may carry
+  one, apart from its key's), and one that can't be read at all (cut short, or not what its format
   asks). Such a signature names no new signer.
 - A Trust that can't be synced, for one of these reasons or any other, says so on its row and
   doesn't hold back the Sync of the other Trusts or of the apps.
