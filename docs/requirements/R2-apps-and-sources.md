@@ -269,6 +269,10 @@ status (R15.11) it verified the download with, opens the file shared for reading
 does), reads it once more, starts it, and lets it go only when the setup has ended or has closed AppKata.
 A Quit while the setup runs asks first and then waits for the setup's end with the window closed
 (R1.7.3), so the file stays held; the close the setup itself asks for is never kept waiting. When the
+setup such a Quit waits for installs, the Quit wins over the setup's start of the new version:
+AppKata notes in its record that a Quit waits (**Keep AppKata open**, R1.7.3, takes the note back),
+the setup starts the new version with `--after-update`, and a start with that argument that finds
+the note opens no window and ends, so AppKata is updated and closed. Every start drops the note. When the
 setup such a Quit waits for installs nothing, for any of the reasons below, the Quit is kept: AppKata
 quits, with why nothing was installed in the App log (R14.2) and said in no window, and what is
 said below of the setup's file holds, so a setup that still waits is there at the next start.

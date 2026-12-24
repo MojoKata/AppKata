@@ -24,6 +24,8 @@ def parser() -> argparse.ArgumentParser:
                     help="install this AppImage into the install folder and the app menu, then exit (R2.11.3.1)")
     ap.add_argument("--setup-stopped", choices=sorted(SETUP_STOPPED), metavar="WHY",
                     help="say why AppKata's own setup installed nothing: the setup starts AppKata with it (R2.11.5)")
+    ap.add_argument("--after-update", action="store_true",
+                    help="open no window if Quit was confirmed while AppKata's own setup ran: the setup starts AppKata with it (R2.11.5)")
     ap.add_argument("--version", action="version", version=f"appkata {__version__}")
     ap.add_argument("link", nargs="?", default="", help="an appkata://add/<url> link (R11.3)")
     return ap
@@ -72,6 +74,23 @@ def setup_stopped_unheard(why: str) -> int:
     logging.getLogger("appkata").warning("AppKata's setup installed nothing: %s. No AppKata is open: %s", why,
                                          "it is said at the next start" if kept else "AppKata has no record to keep it in")
     return 0
+
+
+def quit_kept_over_update() -> bool:
+    """`appkata --after-update`, as AppKata's own setup starts the version it has installed
+    (appkata.iss, [Run], with /RELAUNCH=1): whether this start ends here, opening nothing. It does when
+    a Quit the user confirmed waited for that setup, which AppKata's record says (backend.quitConfirmed):
+    the setup went on to close that AppKata and install, and its relaunch opened AppKata again after the
+    user's last word was Quit (R2.11.5; CR1, #882). The note is for this start alone, and is dropped."""
+    import logging
+    from appkata_core.db import DB
+    from appkata_core.platform import data_dir
+    from .backend import take_quit_waited
+    os.makedirs(data_dir(), exist_ok=True)
+    if not take_quit_waited(DB(os.path.join(data_dir(), "appkata.db"))):
+        return False
+    logging.getLogger("appkata").info("AppKata's setup installed this version after a Quit that waited for it: not opening")
+    return True
 
 
 def make_tray(app, backend, icon, show_window, request_quit):
@@ -157,6 +176,8 @@ def main(argv: list[str] | None = None) -> int:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("AppKata.AppKata")    # R15.14
         quiet_subprocesses()
         use_system_certificates()
+    if a.after_update and not a.tour and quit_kept_over_update():       # a confirmed Quit wins over the setup's relaunch (R2.11.5)
+        return 0
     app = QApplication([sys.argv[0]] + qt_args)
     app.setApplicationName("AppKata")
     app.setApplicationVersion(__version__)

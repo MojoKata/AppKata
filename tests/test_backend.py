@@ -2421,6 +2421,93 @@ def test_a_quit_that_waited_for_appkatas_setup_leaves_what_the_setup_was_stopped
     assert did.started == [] and not os.path.isfile(did.file) and "pendingSetup" not in own_install(be)[1]
 
 
+# CR1, #882 (the owner's decision: a confirmed Quit wins over the setup's relaunch). How it slipped past: the Quit
+# under a setup was tested up to the setup's end with AppKata still open, and a setup that installs ends this
+# AppKata and starts another, which no test ran. The class is what the user last asked for lost across a restart
+# they didn't ask for, so both sides are asked: what the quitting AppKata leaves, and what each kind of start does
+# with it, the setup's own run as a process.
+def _starts(tmp_path, *args):
+    import subprocess
+    import sys
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p), "QT_QPA_PLATFORM": "offscreen"}
+    cmd = [sys.executable, "-m", "appkata.app", *args, "--data-dir", str(tmp_path)]
+    try:        # an AppKata that opens runs until it is quit: a start that opens nothing ends by itself
+        return subprocess.run(cmd, env=env, cwd=here, capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return None
+
+
+def test_a_quit_confirmed_while_appkatas_setup_runs_wins_over_the_setups_start_of_the_new_version(be, slow, pending, tmp_path, monkeypatch):
+    from appkata import app, backend
+    did = pending("everyone")
+    be.restartSelf()
+    assert wait(did.runs.is_set) and "quitWaited" not in own_install(be)[1]
+    be.quitConfirmed({})                                        # Quit AppKata, in "Quit while installing?"
+    assert slow.hidden == [1] and own_install(be)[1]["quitWaited"] is True     # the record says a Quit waits for the setup
+    # The setup installs: it closes this AppKata (Restart Manager), replaces its files and starts the new version,
+    # as appkata.iss's [Run] does with /RELAUNCH=1. That start opens nothing and ends, and the note is gone.
+    ran = _starts(tmp_path, "--after-update")
+    assert ran is not None, "the setup's start of the new version opened an AppKata, which was still running after 30 s"
+    assert ran.returncode == 0, ran.stderr
+    version, rec = own_install(be)
+    assert "quitWaited" not in rec and (version, rec["pendingSetup"]) == ("9.9.9", did.file)    # nothing else of the record touched
+    logs = "".join(open(f, encoding="utf-8").read() for f in glob.glob(str(tmp_path / "logs" / "*")))
+    assert "AppKata's setup installed this version after a Quit that waited for it: not opening" in logs
+    # ...once: with no note the same start is a plain one, which opens AppKata
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    assert not app.quit_kept_over_update()
+    backend.note_quit_waited(be.db, True)
+    assert app.quit_kept_over_update() and not app.quit_kept_over_update()
+    assert app.parser().parse_known_args(["--after-update"])[0].after_update and not app.parser().parse_known_args([])[0].after_update
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "appkata", "app.py"), encoding="utf-8") as f:
+        main = f.read().split("def main(")[1]
+    # main() asks before it hands over or opens anything
+    assert main.index("if a.after_update and not a.tour and quit_kept_over_update():") < main.index("QApplication(") < main.index("hand_over(")
+    did.over.set()
+    assert wait(lambda: did.quits == [1])
+
+
+@pytest.mark.parametrize("then", ["Keep AppKata open", "the setup installs nothing and AppKata is started again", "no Quit"])
+def test_only_the_setups_own_start_after_a_quit_that_waited_opens_no_window(be, slow, pending, then, monkeypatch):
+    from appkata import backend
+    did = pending("everyone")
+    did.ends = 5
+    be.restartSelf()
+    assert wait(did.runs.is_set)
+    if then == "no Quit":
+        assert "quitWaited" not in own_install(be)[1] and not backend.take_quit_waited(be.db)
+        return
+    be.quitConfirmed({})
+    assert own_install(be)[1]["quitWaited"] is True
+    if then == "Keep AppKata open":
+        be.keepOpen()                                           # the Quit is cancelled, and the note with it (R1.7.3)
+        assert "quitWaited" not in own_install(be)[1] and not backend.take_quit_waited(be.db)
+        return
+    did.over.set()                                              # the setup ends with exit code 5: AppKata quits, the note still there
+    assert wait(lambda: did.quits == [1]) and own_install(be)[1]["quitWaited"] is True
+    be._ensure_self()                                           # the next start, the user's, which opens AppKata: the note is dropped
+    version, rec = own_install(be)
+    assert "quitWaited" not in rec and (version, rec["pendingSetup"]) == ("9.9.9", did.file) and "(exit code 5)" in rec["setupNote"]
+
+
+def test_the_setup_starts_the_version_it_installed_as_its_own_start_and_the_requirement_says_what_that_start_does():
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "packaging", "windows", "appkata.iss"), encoding="utf-8") as f:
+        iss = f.read().splitlines()
+    relaunch = [line for line in iss if line.startswith("Filename:") and "Check: WantRelaunch" in line]
+    assert relaunch == ['Filename: "{app}\\appkata.exe"; Parameters: "--after-update"; Flags: nowait runasoriginaluser; Check: WantRelaunch']
+    # a setup run by hand opens AppKata as a plain start, from its last page
+    assert [line for line in iss if line.startswith("Filename:") and "--after-update" not in line] == [
+        'Filename: "{app}\\appkata.exe"; Description: "Open AppKata"; Flags: postinstall nowait skipifsilent runasoriginaluser; Check: not WantRelaunch']
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("When the setup such a Quit waits for installs, the Quit wins over the setup's start of the new version: AppKata notes in "
+            "its record that a Quit waits (**Keep AppKata open**, R1.7.3, takes the note back), the setup starts the new version with "
+            "`--after-update`, and a start with that argument that finds the note opens no window and ends, so AppKata is updated and "
+            "closed. Every start drops the note.") in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
 # #845's review, N2. How it slipped past: each way a setup installs nothing was tested with AppKata staying, where
 # "stays open and says so" holds, and the Quit that waits was tested with a setup that ends well. The two were
 # never crossed. Here every end that installs nothing meets a waiting Quit, and each is asked what it leaves.
@@ -2562,17 +2649,11 @@ def test_a_note_is_kept_only_in_a_record_appkata_has(be):
 # no test. The class is a start that isn't the user's answered as one, so the start itself is run here, as its own
 # process, with no AppKata running: it ends by itself, and what it leaves is asked.
 def test_a_setups_reason_that_finds_no_appkata_running_opens_no_window_and_is_kept_for_the_next_start(be, pending, tmp_path):
-    import subprocess
-    import sys
     from appkata_core import install
     did = pending("everyone")
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p), "QT_QPA_PLATFORM": "offscreen"}
-    cmd = [sys.executable, "-m", "appkata.app", "--setup-stopped=other-account", "--data-dir", str(tmp_path)]
-    try:        # an AppKata that opens runs until it is quit: the start that keeps the reason ends by itself
-        ran = subprocess.run(cmd, env=env, cwd=here, capture_output=True, text=True, timeout=30)
-    except subprocess.TimeoutExpired:
-        pytest.fail("the setup's own start opened an AppKata, which was still running after 30 s")
+    ran = _starts(tmp_path, "--setup-stopped=other-account")
+    assert ran is not None, "the setup's own start opened an AppKata, which was still running after 30 s"
     assert ran.returncode == 0, ran.stderr
     version, rec = own_install(be)
     assert rec["setupNote"] == install.SETUP_STOPPED["other-account"]

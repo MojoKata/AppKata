@@ -65,7 +65,8 @@ Root: HKA; Subkey: "Software\Classes\appkata\shell\open\command"; ValueType: str
 ; after a self-update (R2.11.5): start the new version as the user who ran Setup. runasoriginaluser
 ; has a user to go back to only when Setup asked for administrator rights itself: AppKata starts
 ; Setup without them, for Everyone too (/ALLUSERS), never with "Run as administrator" (CR1, #593).
-Filename: "{app}\appkata.exe"; Flags: nowait runasoriginaluser; Check: WantRelaunch
+; --after-update: when a Quit the user confirmed waited for this Setup, that start opens no window (CR1, #882).
+Filename: "{app}\appkata.exe"; Parameters: "--after-update"; Flags: nowait runasoriginaluser; Check: WantRelaunch
 Filename: "{app}\appkata.exe"; Description: "Open AppKata"; Flags: postinstall nowait skipifsilent runasoriginaluser; Check: not WantRelaunch
 
 [Code]

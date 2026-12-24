@@ -36,6 +36,39 @@ PENDING_SETUP = ("pendingSetup", "pendingSha256", "pendingSignature")
 # ...and, beside it, why that setup installed nothing when no window was there to say it in: one
 # sentence, said once when AppKata's window next opens, then dropped (R2.11.5; keep_setup_note)
 SETUP_NOTE = "setupNote"
+# ...and that a Quit the user confirmed waited for that setup: when the setup then installs and starts
+# the new AppKata, that start opens no window (R2.11.5; note_quit_waited, take_quit_waited)
+QUIT_WAITED = "quitWaited"
+
+
+def note_quit_waited(db, waited: bool) -> None:
+    """Write, or take back, in AppKata's record that a confirmed Quit waits for AppKata's own setup."""
+    with db.lock:
+        row = db.one("SELECT record FROM installs WHERE url=?", (APPKATA_REPO,))
+        try:
+            rec = json.loads(row["record"] or "{}") if row else None
+        except ValueError:
+            rec = None
+        if not isinstance(rec, dict) or bool(rec.get(QUIT_WAITED)) == waited:
+            return
+        rec = {**rec, QUIT_WAITED: True} if waited else {k: v for k, v in rec.items() if k != QUIT_WAITED}
+        db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(rec), APPKATA_REPO))
+
+
+def take_quit_waited(db) -> bool:
+    """Whether AppKata's record says a confirmed Quit waited for its own setup, which every start
+    asks and no start leaves there: the note is dropped. It is for one start alone, the one the
+    setup makes of the version it installed (app.py, quit_kept_over_update), and any other start
+    finds it only when that setup installed nothing, where it means nothing any more."""
+    with db.lock:
+        row = db.one("SELECT record FROM installs WHERE url=?", (APPKATA_REPO,))
+        try:
+            waited = bool(row and json.loads(row["record"] or "{}").get(QUIT_WAITED))
+        except (ValueError, AttributeError):
+            return False
+        if waited:
+            note_quit_waited(db, False)
+    return waited
 
 
 def keep_setup_note(db, text: str) -> bool:
@@ -238,6 +271,7 @@ class Backend(QObject):
                       (APPKATA_REPO, "AppKata", APPKATA_VERSION, "", os.path.basename(image), "appimage", json.dumps(rec), now()))
             log.info("adopted the running AppImage %s", image)
         self._adopt_windows_setup()
+        take_quit_waited(self.db)       # a start that opens AppKata: a Quit that waited for its setup is over (R2.11.5)
         if selfinstall.installed(self.db):          # links and autostart follow the stable link (R2.11.3.1)
             desktop.LAUNCH_OVERRIDE = json.loads(self.db.one("SELECT record FROM installs WHERE url=?", (APPKATA_REPO,))["record"])["exec"]
 
@@ -417,6 +451,10 @@ class Backend(QObject):
         if waits:
             log.info("quitting once this has ended: %s", ", ".join(waits))
             self._quitting = True
+            if self._setup_runs:
+                # The setup may yet install, and then starts the new AppKata: the user's last word was Quit, and
+                # AppKata opened again (CR1, #882). The record says a Quit waited, and that start reads it.
+                note_quit_waited(self.db, True)
             self.busyChanged.emit()         # the window, should a second start bring it back, shows only that (quittingSays)
             self.hideWindow.emit()
         elif self._setup_over:              # its setup has ended and AppKata goes before saying what it ended with
@@ -435,6 +473,7 @@ class Backend(QObject):
             return
         log.info("the Quit is cancelled (Keep AppKata open); it waited for %s", ", ".join(self._quit_waits()) or "nothing any more")
         self._quitting, self._then = False, None
+        note_quit_waited(self.db, False)        # the setup's relaunch opens AppKata again, as with no Quit (CR1, #882)
         with self._closing_lock:
             self._closing = self._setup_begun       # its own setup still closes AppKata when it installs
         self.busyChanged.emit()         # the window is a running AppKata's again (quittingSays), and Quit asks again
