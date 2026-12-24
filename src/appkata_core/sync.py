@@ -232,12 +232,22 @@ def _find_signer(http: Http, repo: str, chk: gitsig.Check) -> gitsig.Check:
     A file may hold several keys, and the signer's is one of them. The key kept is that one alone,
     with what the place's other copies of it add (`gpg_key_of`), and the signer's name is the one
     gpg read from the key that verified. The whole file used to be kept as the signer's key, and
-    Add trust named the signer by the file's first key (CR1 #623)."""
+    Add trust named the signer by the file's first key (CR1 #623).
+
+    The signer's key is cut out of each copy as a Sync cuts its Authorities' keys out
+    (`gitsig.gpg_keys_of`): a file costs three gpg runs whatever it holds. Each copy was given whole
+    to `gpg_key_of`, which deleted every other key in it, a gpg run each, and a folder within its
+    limits holds thousands of small keys (#839's review, P3-1)."""
     for place in (lambda: gitsig.repo_gpg_keys(repo, chk.commit), lambda: [_key_server(http, chk.signer.fingerprint)]):
         copies = [copy for copy in place() if copy]
+        keys: dict[str, str] = {}         # the place's key for a main key's fingerprint, made once
         for copy in copies:
             got = gitsig.check_commit(repo, chk.commit, [copy])
-            key = gitsig.gpg_key_of(got.signer.fingerprint, copies) if got.status != "nokey" and got.signer else ""
+            fpr = got.signer.fingerprint.upper() if got.status != "nokey" and got.signer else ""
+            if fpr and fpr not in keys:
+                parts = gitsig.gpg_keys_of({fpr}, copies).get(fpr)
+                keys[fpr] = gitsig.gpg_key_of(fpr, [], parts) if parts else ""
+            key = keys.get(fpr, "")
             if key:
                 got = gitsig.check_commit(repo, chk.commit, [key])
                 if got.status != "nokey" and got.signer:
@@ -401,6 +411,7 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None) -> None:
         # been without the key, and an Authority's found key was never stored (CR1 #288).
         found: dict[str, str] = {}        # new signers' keys, by fingerprint
         tried: set[tuple[str, str]] = set()
+        over: gitsig.KeysOverLimit | None = None      # the folder of the commit the walk stopped at, over a limit
         while True:
             adv = gitsig.advance(dest, tip, t["path"], t["verified_commit"] or "", auths)
             s = adv.stopped
@@ -408,7 +419,15 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None) -> None:
                 break
             tried.add((s.status, s.commit))
             if s.status == "nokey":
-                signer = _find_signer(http, dest, s).signer
+                try:
+                    signer = _find_signer(http, dest, s).signer
+                except gitsig.KeysOverLimit as e:
+                    # The folder this commit's key is looked for in is over a limit (R10.7.1): the key isn't
+                    # found, and the walk stops here like at any commit whose key isn't, keeping what it
+                    # verified below. It ended the whole sync, as the tip's folder does, and the Authority's
+                    # changes under this commit were dropped with it (#839's review, P3-3).
+                    over = e
+                    break
                 if not signer.key:
                     break
                 a = next((a for a in auths if a.kind == "gpg" and a.fingerprint.upper() == signer.fingerprint.upper()), None)
@@ -428,7 +447,10 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None) -> None:
         pending = 0
         if adv.stopped:
             s = adv.stopped
-            if adv.problem == "unknown-signer" and s.signer:
+            if over:
+                problem = "keys"
+                detail = f"{over}. The key that signed {s.commit[:7]} is looked for there: changes from that commit on aren't applied."
+            elif adv.problem == "unknown-signer" and s.signer:
                 later = gitsig.commits_touching(dest, tip, t["path"], adv.verified)
                 pending = len(later)
                 if not db.one("SELECT 1 FROM authorities WHERE trust_id=? AND fingerprint=?", (tid, s.signer.fingerprint)):
@@ -471,9 +493,10 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None) -> None:
                  (adv.verified, now() if adv.verified != t["verified_commit"] else t["verified_at"], now(),
                   problem, detail, json.dumps(tf.warnings), tid))
     except gitsig.KeysOverLimit as e:
-        # The Trust's keys folder is over a limit, at the tip or at a commit whose signer's key was looked
-        # for in it (R10.7.1): nothing of it was read, so nothing is known of what it says of an Authority's
-        # key, a revocation too. No change is applied until it is within its limits; what was applied stays.
+        # The Trust's keys folder is over a limit at the tip (R10.7.1, R10.7.4): nothing of it was read, so
+        # nothing is known of what it says of an Authority's key, a revocation too. No change is applied
+        # until it is within its limits; what was applied stays. (Over a limit at a commit whose signer's
+        # key is looked for, it is that commit's stop, above.)
         log.warning("trust %s: %s", t["name"], e)
         db.x("UPDATE trusts SET synced_at=?, problem='keys', problem_detail=? WHERE id=?",
              (now(), f"{e}. No change is applied while it is.", tid))

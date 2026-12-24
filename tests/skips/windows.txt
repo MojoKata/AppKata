@@ -180,6 +180,8 @@ tests/test_trust.py::test_a_key_file_is_read_whatever_characters_its_name_holds[
 tests/test_trust.py::test_a_key_file_is_read_whatever_characters_its_name_holds[a line break]  # gpg not installed
 tests/test_trust.py::test_a_key_file_is_read_whatever_characters_its_name_holds[spaces]  # gpg not installed
 tests/test_trust.py::test_a_key_file_is_read_whatever_characters_its_name_holds[another script, the folder too]  # gpg not installed
+tests/test_trust.py::test_a_trust_signed_by_a_key_with_a_designated_revoker_is_added_and_followed  # gpg not installed
+tests/test_trust.py::test_an_imported_authority_whose_key_has_a_designated_revoker_takes_in_its_published_revocation  # gpg not installed
 tests/test_trust.py::test_a_trusts_file_is_found_in_a_folder_whatever_characters_its_name_holds[a quote]  # Windows has no file names with a quote
 tests/test_trust.py::test_a_commit_whose_key_is_found_nowhere_offers_nobody_as_a_signer_and_is_looked_for_again  # gpg not installed
 tests/test_trust.py::test_an_authoritys_key_found_for_a_commit_is_stored_and_the_change_applied  # gpg not installed
@@ -195,8 +197,12 @@ tests/test_trust.py::test_a_keys_folder_over_a_limit_stops_the_trusts_changes_an
 tests/test_trust.py::test_a_key_file_git_cannot_read_ends_the_trusts_sync_and_hides_no_revocation[its size]  # gpg not installed
 tests/test_trust.py::test_a_key_file_git_cannot_read_ends_the_trusts_sync_and_hides_no_revocation[its text]  # gpg not installed
 tests/test_trust.py::test_a_keys_folder_over_a_limit_stops_the_lookup_of_a_signers_key  # gpg not installed
+tests/test_trust.py::test_a_keys_folder_over_a_limit_where_a_signer_is_looked_for_stops_at_that_commit_and_keeps_what_was_verified[one file too many]  # gpg not installed
+tests/test_trust.py::test_a_keys_folder_over_a_limit_where_a_signer_is_looked_for_stops_at_that_commit_and_keeps_what_was_verified[a file over the size]  # gpg not installed
+tests/test_trust.py::test_a_keys_folder_over_a_limit_where_a_signer_is_looked_for_stops_at_that_commit_and_keeps_what_was_verified[too much in all]  # gpg not installed
 tests/test_trust.py::test_a_sync_reads_each_published_key_file_once_however_many_authorities_the_trust_has  # gpg not installed
 tests/test_trust.py::test_published_files_that_each_hold_every_authoritys_key_cost_a_sync_one_reading_each  # gpg not installed
+tests/test_trust.py::test_a_signers_key_in_files_of_many_keys_costs_its_lookup_a_few_gpg_runs_a_file  # gpg not installed
 tests/test_trust.py::test_gpgs_export_is_cut_into_its_keys_by_their_own_fingerprints_or_not_at_all  # gpg not installed
 tests/test_trust.py::test_every_program_a_trusts_check_runs_is_given_a_time_to_end_by  # gpg not installed
 tests/test_trust.py::test_a_gpg_that_does_not_answer_ends_that_trusts_sync_and_the_next_trust_is_synced  # gpg not installed

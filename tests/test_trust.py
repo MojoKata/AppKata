@@ -972,9 +972,14 @@ def test_gpg_trust_with_published_key(env, gnupg):
 # later expiry date, a revocation, and what must not get in (somebody else's key, an older copy).
 def key_states(home, armored):
     """{fingerprint: "e" expired, "r" revoked or "-" neither} of the main keys in an armored block, as gpg reads it."""
-    lines = gpg(home, "--with-colons", "--import-options", "show-only", "--import", input=armored).splitlines()
-    return {nxt.split(":")[9]: line.split(":")[1] if line.split(":")[1] in ("e", "r") else "-"
-            for line, nxt in zip(lines, lines[1:]) if line.startswith("pub:")}
+    states, state = {}, None
+    for line in gpg(home, "--with-colons", "--import-options", "show-only", "--import", input=armored).splitlines():
+        kind, validity = line.split(":")[:2]
+        if kind == "pub":
+            state = validity if validity in ("e", "r") else "-"
+        elif kind == "fpr" and state:              # the main key's own: the first after its "pub", whatever is between
+            states[line.split(":")[9]], state = state, None
+    return states
 
 
 def stored_key(db, tid, fpr):
@@ -1249,6 +1254,92 @@ def test_a_signer_whose_key_is_one_of_several_in_a_file_is_named_by_it_and_only_
     sync.trust_signer(db, tid, carol)
     assert after_sync(env, tid, KeyServer()) == ("", "", 4)
     assert (stored_key(db, tid, bob), stored_key(db, tid, carol)) == (s["key"], pend["key"])
+
+
+# ---------------------------------------------------------------- a key with a designated revoker (#839's review, B3-2)
+# gpg's listing was read as "a main key's fingerprint is on the line after its `pub:` line". A key that names a
+# designated revoker has an `rvk:` line between the two, so such a key was in no list: it was "a key that couldn't
+# be found" at Add trust, and as an Authority's it never took in a published copy, its revocation neither. How it
+# slipped past: every test's key was made by `--quick-gen-key`, whose listing has nothing between the two lines.
+# The class is "a listing read by the place of its lines, not by what they are", so the reading has its own test
+# with each record gpg puts there, and each road that goes through it has one with such a key.
+def key_with_revoker(home, uid, revoker):
+    """(fingerprint, armored public key) of a new key that names the key `revoker` as its designated revoker."""
+    os.makedirs(home, mode=0o700, exist_ok=True)
+    name, email = gitsig._uid(uid)
+    gpg(home, "--gen-key", input=f"%no-protection\nKey-Type: eddsa\nKey-Curve: ed25519\nKey-Usage: sign\nName-Real: {name}\n"
+                                 f"Name-Email: {email}\nExpire-Date: 0\nRevoker: 22:{revoker}\n%commit\n")
+    listing = [line for line in gpg(home, "--with-colons", "--list-keys", uid).splitlines() if not line.startswith("tru:")]
+    assert [line.split(":")[0] for line in listing[:3]] == ["pub", "rvk", "fpr"], listing          # what this is about
+    fpr = listing[2].split(":")[9]
+    assert listing[1].split(":")[9] == revoker != fpr
+    return fpr, gpg(home, "--armor", "--export", fpr)
+
+
+def test_a_main_keys_fingerprint_is_the_first_after_its_pub_line_whatever_is_between():
+    a, b, c, d = ("%040X" % n for n in (10, 11, 12, 13))
+    pub = "pub:u:255:22:{0}:1700000000:::u:::scSC:::::ed25519:::0:"
+    listing = "\n".join([
+        "tru::1:1700000000:0:3:1:5",
+        pub.format(a[-16:]), f"fpr:::::::::{a}:", "uid:u::::1700000000::X::A <a@example.org>::::::::::0:",
+        "sub:u:255:22:1:1700000000::::::s:::::ed25519::", f"fpr:::::::::{d}:",           # a subkey's is no main key's
+        pub.format(b[-16:]), f"rvk:::22::::::{a}:80:", f"fpr:::::::::{b}:",              # one designated revoker
+        pub.format(c[-16:]), f"rvk:::22::::::{a}:80:", f"rvk:::1::::::{b}:c0:", "rev:::::::::", f"fpr:::::::::{c.lower()}:",
+        pub.format(d[-16:]), "sub:u:255:22:1:1700000000::::::s:::::ed25519::", f"fpr:::::::::{d}:",     # a key with no fpr line of its own
+    ])
+    assert gitsig._main_keys(listing.encode()) == [a, b, c]
+    assert gitsig._main_keys(listing.replace("\n", "\r\n").encode()) == [a, b, c] and gitsig._main_keys(b"") == []
+
+
+@needs_gpg
+def test_a_trust_signed_by_a_key_with_a_designated_revoker_is_added_and_followed(env, gnupg):
+    repo, db, root = env
+    jo, jo_pub = devtools.gpg_keygen(gnupg, "Jo <jo@desk.coop>")
+    fpr, pub = key_with_revoker(gnupg, "Careful <careful@desk.coop>", jo)
+    assert key_states(gnupg, pub) == {fpr: "-"}
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, jo_pub + pub, ".appkata/keys/both.asc")
+    devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    http = KeyServer()
+    p = sync.preview_trust(http, repo)
+    assert not p.error and http.asked == [], p.error               # it was "the OpenPGP key ... couldn't be found"
+    (s,) = p.signers
+    assert (s["fingerprint"], s["name"]) == (fpr, "Careful") and key_states(gnupg, s["key"]) == {fpr: "-"}
+    # each way a key is taken out of what is published gives that key, its revoker's too
+    assert gitsig.gpg_keys_of({fpr, jo}, [pub + jo_pub]).keys() == {fpr, jo}
+    assert gitsig.gpg_key_of(fpr, [jo_pub, pub + jo_pub]) == s["key"] == gitsig.gpg_key_of(fpr, [], gitsig.gpg_keys_of({fpr}, [pub])[fpr])
+    tid = sync.add_trust(db, p, root)
+    write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)
+    assert after_sync(env, tid, http) == ("", "", 4) and http.asked == []
+
+
+@needs_gpg
+def test_an_imported_authority_whose_key_has_a_designated_revoker_takes_in_its_published_revocation(env, gnupg):
+    from appkata_core import transfer
+    repo, db, root = env
+    jo, _ = devtools.gpg_keygen(gnupg, "Jo <jo@desk.coop>")
+    fpr, pub = key_with_revoker(gnupg, "Careful <careful@desk.coop>", jo)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, pub, ".appkata/keys/careful.asc")
+    devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    out = transfer.apply(db, KeyServer(), {"sources": [], "trusts": [
+        {"url": repo, "name": "Reviews", "authorities": [{"kind": "gpg", "fingerprint": fpr, "key": pub}]}]}, root)
+    assert out["trusts"] == 1 and not out["problems"], out
+    tid = db.one("SELECT id FROM trusts")["id"]
+    assert stored_key(db, tid, fpr) == pub                         # as the file gave it
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)           # signed by whoever took the key
+    with open(os.path.join(gnupg, "openpgp-revocs.d", fpr + ".rev")) as f:        # its owner's own revocation
+        gpg(gnupg, "--import", input=f.read().replace(":-----BEGIN", "-----BEGIN"))
+    revoked = gpg(gnupg, "--armor", "--export", fpr)
+    assert key_states(gnupg, revoked) == {fpr: "r"}
+    write(repo, revoked, ".appkata/keys/careful.asc")
+    devtools.commit(repo, "the key, revoked")
+    http = KeyServer()
+    problem, detail, trust = after_sync(env, tid, http)
+    assert (problem, trust) == ("bad", 5) and "the signing key was revoked" in detail, (problem, detail)      # it was applied
+    assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"} and http.asked == []
 
 
 # ---------------------------------------------------------------- names git writes in quotes (#839's review, P2-3)
@@ -1781,6 +1872,57 @@ def test_a_keys_folder_over_a_limit_stops_the_lookup_of_a_signers_key(env, gnupg
         assert [a["fingerprint"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))] == [keys.fingerprint(0)]
 
 
+# B2-1a's stop was one stop for both places the folder is read: a folder over a limit at a commit whose signer's
+# key is looked for ended the whole sync, so the Authority's changes the walk had verified below that commit
+# were dropped with it, where every other stop at a commit keeps them (#839's review, P3-3). How it slipped
+# past: the test above has no verified change under the commit it stops at. The class is "one answer for
+# two places that differ": at the tip the folder may hold a revocation, so nothing is applied; a commit's
+# folder is asked for one signer's key, and what was verified before that commit never depended on it.
+@needs_gpg
+@pytest.mark.parametrize("which", LIMITS)
+def test_a_keys_folder_over_a_limit_where_a_signer_is_looked_for_stops_at_that_commit_and_keeps_what_was_verified(env, gnupg, which):
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    keys.commit(repo, "first")
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo), root)
+    write(repo, TABLE + row("Xz", 4))
+    by_jo = keys.commit(repo, "the Authority's change")
+    over(repo, keys.key(1), which)                           # anyone who can push: the folder filled, in an unsigned commit,
+    devtools.commit(repo, "a full folder")
+    write(repo, TABLE + row("Xz", 0))                        # then a change signed with a key of their own, published there,
+    write(repo, keys.key(1), ".appkata/keys/nadia.asc")
+    by_nadia = keys.commit(repo, "somebody else's change", who=1)
+    git_(repo, "rm", "-q", ".appkata/keys/0*.asc")           # and the folder cleared: at the tip it is within its limits
+    devtools.commit(repo, "the folder, cleared")
+    http = KeyServer({keys.fingerprint(1): keys.key(1)})
+
+    def state():
+        problem, detail, trust = after_sync(env, tid, http)
+        return problem, detail, trust, db.one("SELECT verified_commit FROM trusts WHERE id=?", (tid,))["verified_commit"]
+    for _ in range(2):
+        problem, detail, trust, verified = state()
+        assert (problem, trust, verified) == ("keys", 4, by_jo), (problem, detail, trust)      # the Authority's change was dropped
+        said = LIMITS[which].replace("65 key files", "66 key files")         # the 64, the Authority's and the signer's own
+        assert detail.startswith(f"The keys folder (.appkata/keys/) is over its limits at {by_nadia[:7]}: {said}"), detail
+        assert detail.endswith(f"The key that signed {by_nadia[:7]} is looked for there: changes from that commit on aren't applied.")
+        assert [a["fingerprint"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))] == [keys.fingerprint(0)]
+        assert http.asked == []                              # the key server is no way around the folder
+    assert audit_of(db, "trust")[-2:] == ["applied signed changes from", "refused a change to"]          # each once
+    # as at any stop at a commit, what comes after it isn't applied, the Authority's own neither
+    write(repo, TABLE + row("Xz", 2))
+    keys.commit(repo, "the Authority's next change")
+    assert state()[::2] == ("keys", 4) and state()[3] == by_jo
+    # and a folder over a limit at the tip is still the whole Trust's stop: nothing is applied, what was stays
+    over(repo, keys.key(1), which)
+    full = devtools.commit(repo, "a full folder again")
+    problem, detail, trust, verified = state()
+    assert (problem, trust, verified) == ("keys", 4, by_jo) and f"at {full[:7]}: " in detail and detail.endswith("No change is applied while it is.")
+    r = " ".join(reqdocs.item("R10.7.1").split())
+    assert "the Trust stops at that commit" in r and "the changes verified before it are applied" in r
+
+
 def gpg_runs(monkeypatch):
     """The gpg runs AppKata makes from here on (the tests' own call "gpg" by its name)."""
     program, real, seen = gitsig.gpg_program(), subprocess.run, []
@@ -1851,6 +1993,51 @@ def test_published_files_that_each_hold_every_authoritys_key_cost_a_sync_one_rea
     assert len(seen) <= 3 * files + 4 * 7, len(seen)
     assert {fpr: key_states(gnupg, stored_key(db, tid, fpr)) for fpr, _ in made} == \
         {fpr: {fpr: "r" if fpr == last else "-"} for fpr, _ in made}
+
+
+@needs_gpg
+def test_a_signers_key_in_files_of_many_keys_costs_its_lookup_a_few_gpg_runs_a_file(env, gnupg, monkeypatch):
+    # #839's review, P3-1: the two tests above count a Sync's merge of its Authorities' keys. The other road that
+    # reads the folder, the lookup of a signature's key that isn't at hand (Add trust, and a sync's new signer), still
+    # took the signer's key out of each file by deleting every other key in it, one gpg run each: the folder's limits
+    # are of files and bytes, and a megabyte holds thousands of small keys. Same class; the amount held here is
+    # the keys in a file, on each road that looks a signer up.
+    repo, db, root = env
+    crowd = 24
+    made = [devtools.gpg_keygen(gnupg, f"Signer {n} <s{n}@desk.coop>") for n in range(crowd)]
+    every = gpg(gnupg, "--armor", "--export")
+    assert len(key_states(gnupg, every)) == crowd
+    (jo, jo_pub), (nadia, nadia_pub) = made[-1], made[0]
+    files = 3
+    write(repo, TABLE + row("Xz", 5))
+    for n in range(files):
+        write(repo, every + f"file {n}\n", f".appkata/keys/all-{n}.asc")
+    devtools.commit(repo, "first", gpg_key=jo, gnupghome=gnupg)
+    seen = gpg_runs(monkeypatch)
+    http = KeyServer()
+    p = sync.preview_trust(http, repo)
+    assert not p.error and http.asked == [], p.error
+    (s,) = p.signers
+    assert s["fingerprint"] == jo and key_states(gnupg, s["key"]) == {jo: "-"}
+    # a file: tried for the signature (1 run), then imported, listed and exported (3); the key: merged (3) and tried (1);
+    # and the first check, with no key. It was 23 more runs for each file that holds the key.
+    bound = 4 * files + 5
+    assert len(seen) <= bound, (len(seen), bound)
+    tid = sync.add_trust(db, p, root)
+    write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "by nadia", gpg_key=nadia, gnupghome=gnupg)
+    del seen[:]
+    assert after_sync(env, tid, http)[::2] == ("unknown-signer", 5) and http.asked == []
+    (pend,) = db.all("SELECT * FROM authorities WHERE trust_id=? AND pending=1", (tid,))
+    assert pend["fingerprint"] == nadia and key_states(gnupg, pend["key"]) == {nadia: "-"}
+    # the sync's own reading of the files for its Authority (3 runs a file, 7 for the Authority), the lookup, and two walks
+    assert len(seen) <= 3 * files + 7 + bound + 4, len(seen)
+    # and where a key is still taken out the long way (the cut doesn't give it), the others go in one run, not one each
+    del seen[:]
+    assert key_states(gnupg, gitsig._one_key(gitsig.gpg_program(), jo, every)) == {jo: "-"}
+    assert [[arg for arg in cmd if arg.startswith("--") and arg not in ("--batch", "--quiet", "--no-autostart")][-1] for cmd in seen] == \
+        ["--import", "--list-keys", "--delete-keys", "--export"]
+    assert len(seen[2]) - seen[2].index("--delete-keys") - 1 == crowd - 1
 
 
 @needs_gpg
@@ -1963,6 +2150,95 @@ def test_the_addresses_a_trust_may_have(env, tmp_path):
                 "SSH://git@example.org:2222/jo/reviews"):
         assert gitsig.locate(url) == loc(url, ""), url
     assert gitsig.locate("https://github.com/jo/reviews/blob/main/docs/AppKata.md") == loc("https://github.com/jo/reviews.git", "docs/AppKata.md", "main")
+
+
+# ---------------------------------------------------------------- the file an address names (#839's review, P3-2)
+# A forge's address of a file is a web URL, and a browser's address bar gives it percent-encoded: `a%20b`,
+# `r%C3%A9zensionen`. Its path was looked for as written, wasn't found, and the root's AppKata.md was taken
+# in its place without a word: a Trust added for a file its address doesn't name. How it slipped past: P2-3's
+# tests gave the folder's name decoded, as a path on this computer, and no test named a file that isn't there.
+# The class is "a fallback for one case that answers another": looking in the root and docs/ is for an address
+# that names no file (R7.6.2), so each form of an address that names one is held to that file or to a refusal.
+WEB = "https://example.org/jo/reviews/blob/"
+ENCODED = {"an accent": ("main/r%C3%A9zensionen/AppKata.md", "main", "r\u00e9zensionen/AppKata.md"),
+           "a space": ("main/a%20b/AppKata.md", "main", "a b/AppKata.md"),
+           "a percent sign": ("main/100%25/AppKata.md", "main", "100%/AppKata.md"),
+           "lower-case escapes": ("main/r%c3%a9zensionen/AppKata.md", "main", "r\u00e9zensionen/AppKata.md"),
+           "the branch too": ("r%C3%A9vision/docs/AppKata.md", "r\u00e9vision", "docs/AppKata.md"),
+           "nothing encoded": ("main/docs/AppKata.md", "main", "docs/AppKata.md"),
+           "no escape at all": ("main/50%/x%zz/AppKata.md", "main", "50%/x%zz/AppKata.md")}
+
+
+@pytest.mark.parametrize("rest, ref, path", ENCODED.values(), ids=ENCODED.keys())
+def test_a_forge_address_names_its_file_and_branch_percent_encoded_as_a_browser_gives_it(rest, ref, path):
+    assert gitsig.locate(WEB + rest) == gitsig.Location("https://example.org/jo/reviews", path, ref)
+    assert gitsig.locate("https://example.org/" + rest.split("/", 1)[1]) == gitsig.Location("https://example.org", path)    # with no branch
+
+
+@pytest.mark.parametrize("rest", ["main/a%00b/AppKata.md", "main/a%0Ab/AppKata.md", "main/docs/AppKata%7F.md", "ma%1Fin/docs/AppKata.md",
+                                  "main/%09/AppKata.md"])
+def test_an_address_whose_encoded_path_holds_a_control_character_is_refused(rest):
+    with pytest.raises(gitsig.GitError, match="isn't a repository's address"):
+        gitsig.locate(WEB + rest)
+    if rest.startswith("main/"):
+        with pytest.raises(gitsig.GitError, match="isn't a repository's address"):
+            gitsig.locate("https://example.org/" + rest[5:])
+
+
+@pytest.fixture
+def folders(env, monkeypatch):
+    """A repository with an AppKata.md in its root and in two folders, each with its own row, and every
+    clone made from it, whatever address is asked for: (the repository, its commit)."""
+    repo = env[0]
+    for n, folder in enumerate(("", "r\u00e9zensionen/", "a b/")):
+        write(repo, TABLE + row("Xz", 5 - n), folder + "AppKata.md")
+    first = devtools.commit(repo, "first", ssh_seed=A)
+    real = gitsig.fetch
+    monkeypatch.setattr(gitsig, "fetch", lambda loc, dest: real(gitsig.Location(repo, loc.path, loc.ref), dest))
+    return repo, first
+
+
+def test_the_file_an_address_names_is_the_one_looked_for_and_no_other(folders):
+    repo, first = folders
+    found = lambda hint: gitsig.find_file(repo, first, hint)                   # noqa: E731
+    assert found("") == "AppKata.md"                                           # an address that names no file (R7.6.2)
+    for rest, _, path in (ENCODED["an accent"], ENCODED["a space"]):
+        assert found(gitsig.locate(WEB + rest).path) == path
+    # the name is matched without regard to case, as the root's and docs/'s are
+    assert found("R\u00c9ZENSIONEN/appkata.md") == "r\u00e9zensionen/AppKata.md" and found("appkata.MD") == "AppKata.md"
+    for hint in ("nothere/AppKata.md", "r%C3%A9zensionen/AppKata.md", "a b/Other.md", "a b"):
+        with pytest.raises(gitsig.GitError) as e:                              # it was the root's AppKata.md
+            found(hint)
+        assert str(e.value) == f"no {hint} in the repository"
+    git_(repo, "rm", "-q", "AppKata.md")
+    write(repo, TABLE, "Docs/APPKATA.md")
+    second = devtools.commit(repo, "second", ssh_seed=A)
+    assert gitsig.find_file(repo, second, "") == "Docs/APPKATA.md"
+    git_(repo, "rm", "-q", "-r", "Docs")
+    third = devtools.commit(repo, "third", ssh_seed=A)
+    with pytest.raises(gitsig.GitError, match="no AppKata.md in the repository root or docs/ folder"):
+        gitsig.find_file(repo, third, "")
+
+
+def test_a_trust_is_added_for_the_file_its_address_names_or_not_at_all(env, folders):
+    from appkata_core import transfer
+    repo, db, root = env
+    p = sync.preview_trust(Http(), WEB + "main/nothere/AppKata.md")
+    assert p.error == "no nothere/AppKata.md in the repository" and not p.signers       # it was the root's, with no error
+    out = transfer.apply(db, Http(), {"sources": [], "trusts": [
+        {"url": WEB + "main/a%20b/AppKata.md", "path": "gone/AppKata.md", "name": "Reviews",
+         "authorities": [{"kind": "ssh", "fingerprint": SshKeys().fingerprint(0), "key": SshKeys().key(0)}]}]}, root)
+    assert out["trusts"] == 0 and out["problems"] == ["Reviews: no gone/AppKata.md in the repository"], out
+    p = sync.preview_trust(Http(), WEB + "main/a%20b/AppKata.md")
+    assert not p.error and (p.path, p.apps) == ("a b/AppKata.md", 1), p.error
+    tid = sync.add_trust(db, p, root)
+    assert rows(db, tid)["Xz"]["trust"] == 3                                   # that folder's row, not the root's
+    write(repo, TABLE + row("Xz", 1), "a b/AppKata.md")
+    devtools.commit(repo, "second", ssh_seed=A)
+    t = synced(env, tid)
+    assert (t["problem"], t["path"]) == ("", "a b/AppKata.md") and rows(db, tid)["Xz"]["trust"] == 1
+    for rid, said in (("R7.6.1", "percent-encoded"), ("R7.6.1", "that file must exist"), ("R7.6.2", "it is that file and no other")):
+        assert said in " ".join(reqdocs.item(rid).split()), (rid, said)
 
 
 def test_a_clone_takes_its_repository_as_a_repository_whatever_it_starts_with(tmp_path, monkeypatch):

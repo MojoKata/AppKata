@@ -67,7 +67,11 @@ warning dot if any Trust needs attention.
 R7.6.1. A **Trust** is a git repository URL. It may be the repository root, or point to a
 specific `AppKata.md` file. The URL is an `https`, `http`, `ssh` or `git` URL, the short SSH
 form (`git@host:path`), or the path of a folder or file on this computer. Anything else is
-refused before git is run, whether it was typed or came from an imported file (R11.2). A Windows
+refused before git is run, whether it was typed or came from an imported file (R11.2). A web
+address of a file on a forge is read as a browser shows it: the percent-encoded characters in
+its branch and its path (`%20` for a space, `%C3%A9` for é) stand for the characters themselves.
+When the URL points to a file, that file must exist in the repository, its name matched without
+regard to case: AppKata never takes another `AppKata.md` in its place. A Windows
 network path (`\\host\share`) or device path (`\\?\`, `\\.\`) in an imported file is refused
 before AppKata looks at it: looking for a folder on another computer signs the user in to that
 computer.
@@ -76,7 +80,8 @@ R7.6.2. **Adding a Trust.** The **+ Add trust** button opens a dialog:
 
 1. Enter a URL.
 2. For a root URL, AppKata looks for `AppKata.md` in the root, then in `docs/`. The file must
-   exist.
+   exist. For a URL that points to a file (R7.6.1) it is that file and no other: when the
+   repository has no such file, the dialog says so.
 3. AppKata checks that the commits that last changed `AppKata.md` are signed (R10.7).
 4. It shows each signing key: its type, its fingerprint, and the identity it maps to.
 5. The user picks the Trust's **Score** (R7.6.8; default 3 stars).

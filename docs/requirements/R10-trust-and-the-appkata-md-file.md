@@ -327,8 +327,13 @@ key, by a fingerprint, so AppKata looks for that key, in two places and in this 
    of more than 256 KiB, and 1 MiB of them in all, are what the folder may hold. Over one of those
    limits nothing in it is read, since no part of it can stand for the whole: a Trust can't be
    added while the commit that is checked has such a folder, and at a sync it is the Trust's
-   problem, which its row shows with the limit and the commit. Until the folder is within its
-   limits no change of the Trust is applied, and AppKata keeps using the last verified version.
+   problem, which its row shows with the limit and the commit. When it is the folder at the tip
+   of the branch, which every sync reads (R10.7.4), no change of the Trust is applied until the
+   folder is within its limits, and AppKata keeps using the last verified version. When it is the
+   folder of a commit whose signer's key is looked for, the Trust stops at that commit, as it does
+   at a change whose key isn't found (R10.8): the changes verified before it are applied, and that
+   commit and the ones after it are not. A commit keeps its folder whatever later commits do, so
+   that stop doesn't end when the folder is cleared.
 2. **keys.openpgp.org**, when the repository doesn't hold the key. AppKata asks it over HTTPS for
    the key with the fingerprint the signature names
    (`https://keys.openpgp.org/vks/v1/by-fingerprint/<fingerprint>`). That fingerprint is all the
