@@ -2469,12 +2469,24 @@ def test_a_quit_that_waited_for_appkatas_setup_leaves_what_the_setup_was_stopped
 # AppKata and starts another, which no test ran. The class is what the user last asked for lost across a restart
 # they didn't ask for, so both sides are asked: what the quitting AppKata leaves, and what each kind of start does
 # with it, the setup's own run as a process.
-def _starts(tmp_path, *args):
+# A user the system has no name for: no entry in the password database, and no name in the environment (a
+# container run as a bare uid, as CI's is). The start is made in a process whose `pwd` answers as it does there.
+_NO_NAME = ("import pwd, runpy, sys\n"
+            "def none(uid): raise KeyError(f'getpwuid(): uid not found: {uid}')\n"
+            "pwd.getpwuid = none\n"
+            "sys.argv[0] = 'appkata'\n"
+            "runpy.run_module('appkata.app', run_name='__main__')\n")
+_NAMES = ("LOGNAME", "USER", "LNAME", "USERNAME")              # where getpass looks before the password database
+
+
+def _starts(tmp_path, *args, named=True):
     import subprocess
     import sys
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p), "QT_QPA_PLATFORM": "offscreen"}
-    cmd = [sys.executable, "-m", "appkata.app", *args, "--data-dir", str(tmp_path)]
+    if not named:
+        env = {k: v for k, v in env.items() if k not in _NAMES}
+    cmd = [sys.executable, *(["-m", "appkata.app"] if named else ["-c", _NO_NAME]), *args, "--data-dir", str(tmp_path)]
     try:        # an AppKata that opens runs until it is quit: a start that opens nothing ends by itself
         return subprocess.run(cmd, env=env, cwd=here, capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired:
@@ -2687,15 +2699,50 @@ def test_a_note_is_kept_only_in_a_record_appkata_has(be):
     be.windowShown()
 
 
+# Found by CI (run 51678134113, tier 1's part 4): the test below failed there and nowhere else. CI's container runs
+# as a uid with no entry in the password database and no name in the environment, and the name of the socket by
+# which one AppKata finds another (single.server_name) asked for the user's name: KeyError, then OSError, before any
+# start got as far as its window. Every start but the tour's takes that road, and no test ran a start as a process
+# until this round, so none had met it. The class is a start that needs the system's word for something it can do
+# without, so the name is asked for here with each thing getpass reads taken away, and the start is made that way too.
+def test_the_one_appkata_of_a_user_the_system_has_no_name_for_is_found_by_the_users_number(monkeypatch):
+    import getpass
+    from appkata import single
+    named = single.server_name()
+    assert named.startswith("appkata-") and named == single.server_name()
+    for name in _NAMES:
+        monkeypatch.delenv(name, raising=False)
+    for error in (KeyError("getpwuid(): uid not found: 1001"), OSError("No username set in the environment"), ImportError("pwd")):
+        def no_name(error=error):
+            raise error
+        monkeypatch.setattr(getpass, "getuser", no_name)
+        mine = single.server_name()                             # no crash: the user's number stands in for the name
+        assert mine.startswith("appkata-") and mine == single.server_name() and mine != named
+        monkeypatch.setattr(os, "getuid", lambda: os.getpid() + 1, raising=False)        # another such user's is another socket
+        assert single.server_name() != mine
+        monkeypatch.undo()
+        for name in _NAMES:
+            monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("APPKATA_DATA", "/another/folder")       # and it is still one per data folder
+    monkeypatch.setattr(getpass, "getuser", no_name)
+    assert single.server_name() != mine
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("The user is told by name, or by the system's number for the user where it has no name for it (a container run as a "
+            "bare user id), so AppKata starts there too.") in " ".join(req[req.index("R1.9. "):].split())
+
+
 # CR1, #889 (seen on the Windows VM, 2 runs of 2). How it slipped past: the setup's own start was tested as a
 # hand-over to a running AppKata (from_other), and main()'s other branch, no AppKata to hand over to, was run by
 # no test. The class is a start that isn't the user's answered as one, so the start itself is run here, as its own
 # process, with no AppKata running: it ends by itself, and what it leaves is asked.
-def test_a_setups_reason_that_finds_no_appkata_running_opens_no_window_and_is_kept_for_the_next_start(be, pending, tmp_path):
+@pytest.mark.parametrize("named", [True, False], ids=["a user with a name", "a user the system has no name for"])
+def test_a_setups_reason_that_finds_no_appkata_running_opens_no_window_and_is_kept_for_the_next_start(be, pending, tmp_path, named):
     from appkata_core import install
     did = pending("everyone")
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    ran = _starts(tmp_path, "--setup-stopped=other-account")
+    ran = _starts(tmp_path, "--setup-stopped=other-account", named=named)
     assert ran is not None, "the setup's own start opened an AppKata, which was still running after 30 s"
     assert ran.returncode == 0, ran.stderr
     version, rec = own_install(be)
