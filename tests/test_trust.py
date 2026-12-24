@@ -2,14 +2,15 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 
 import pytest
 
-from appkata_core import devtools, sync
+from appkata_core import devtools, gitsig, sshsig, sync
 from appkata_core.db import DB
-from appkata_core.http import Http
+from appkata_core.http import Http, SourceError
 
 A, B = b"\x11" * 32, b"\x22" * 32
 TABLE = "| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n"
@@ -256,10 +257,332 @@ def test_adding_a_trust_takes_the_merge_as_the_commit_that_last_changed_the_file
     assert t["problem"] == "" and t["verified_commit"] == m and rows(db, tid)["Xz"]["trust"] == 0
 
 
-@pytest.mark.skipif(not shutil.which("gpg"), reason="gpg not installed")
-def test_gpg_trust_with_published_key(env, tmp_path):
-    repo, db, root = env
+# ---------------------------------------------------------------- each outcome of a walk, with each kind of key (CR1 #255)
+needs_gpg = pytest.mark.skipif(not shutil.which("gpg"), reason="gpg not installed")
+
+
+def gpg(home, *args, input=None):
+    return subprocess.run(["gpg", "--batch", "--quiet", *args], env={**os.environ, "GNUPGHOME": home}, input=input,
+                          capture_output=True, text=True, check=True).stdout
+
+
+@pytest.fixture
+def gnupg(tmp_path):
+    """A gpg home of the test's own, and its agent stopped afterwards."""
     home = str(tmp_path / "gnupg")
+    yield home
+    if os.path.isdir(home) and shutil.which("gpgconf"):
+        subprocess.run(["gpgconf", "--kill", "all"], env={**os.environ, "GNUPGHOME": home}, capture_output=True)
+
+
+class SshKeys:
+    kind = "ssh"
+
+    def __init__(self):
+        self.seeds = [A, B]
+
+    def fingerprint(self, who):
+        return sshsig.fingerprint(sshsig.ed25519_pub_blob(self.seeds[who]))
+
+    def key(self, who):
+        return devtools.ssh_key_line(self.seeds[who])
+
+    def commit(self, repo, message, who=0):
+        return devtools.commit(repo, message, ssh_seed=self.seeds[who])
+
+
+class GpgKeys:
+    kind = "gpg"
+
+    def __init__(self, home):
+        self.home = home
+        self.made = [devtools.gpg_keygen(home, uid) for uid in ("Jo <jo@desk.coop>", "Nadia <nadia@desk.coop>")]
+
+    def fingerprint(self, who):
+        return self.made[who][0]
+
+    def key(self, who):
+        return self.made[who][1]
+
+    def commit(self, repo, message, who=0):
+        return devtools.commit(repo, message, gpg_key=self.made[who][0], gnupghome=self.home)
+
+
+@pytest.fixture(params=["ssh", pytest.param("gpg", marks=needs_gpg)])
+def keys(request, gnupg):
+    """Two signers of one kind of key: 0 is the Trust's Authority, 1 is somebody else."""
+    return SshKeys() if request.param == "ssh" else GpgKeys(gnupg)
+
+
+def authority(keys, who=0, **state):
+    return gitsig.Authority(keys.kind, keys.fingerprint(who), keys.key(who), **state)
+
+
+def started(env, keys):
+    """The repository with the Authority's first commit, the one a Trust was added at."""
+    repo = env[0]
+    write(repo, TABLE + row("Xz", 5))
+    return repo, keys.commit(repo, "first")
+
+
+def tip(repo):
+    return git_(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+def resign(repo, text):
+    """HEAD's commit with another AppKata.md under the signature it had: what a signature is there to catch."""
+    write(repo, text)
+    tree = git_(repo, "write-tree").stdout.strip().encode()
+    raw = subprocess.run(["git", "-C", repo, "cat-file", "commit", "HEAD"], capture_output=True, check=True).stdout
+    forged = subprocess.run(["git", "-C", repo, "hash-object", "-t", "commit", "-w", "--stdin"], capture_output=True, check=True,
+                            input=re.sub(rb"\Atree [0-9a-f]+", b"tree " + tree, raw)).stdout.decode().strip()
+    git_(repo, "update-ref", "HEAD", forged)
+    return forged
+
+
+def test_a_walk_checks_the_commits_that_changed_the_file_and_no_others(env, keys):
+    repo, first = started(env, keys)
+    write(repo, "notes\n", "README.md")
+    devtools.commit(repo, "notes, by anyone")                 # unsigned, and not a change to the file
+    write(repo, TABLE + row("Xz", 4))
+    second = keys.commit(repo, "second")
+    write(repo, "more notes\n", "README.md")
+    devtools.commit(repo, "more notes")
+    adv = gitsig.advance(repo, tip(repo), "AppKata.md", first, [authority(keys)])
+    assert (adv.verified, adv.problem, adv.stopped) == (second, "", None)
+    assert [c.commit for c in adv.checks] == [second] and adv.checks[0].status == "good"
+    assert adv.checks[0].signer.kind == keys.kind and adv.checks[0].signer.fingerprint == keys.fingerprint(0)
+    assert gitsig.advance(repo, tip(repo), "AppKata.md", second, [authority(keys)]).checks == []
+
+
+def test_a_walk_stops_at_an_unsigned_commit(env, keys):
+    repo, first = started(env, keys)
+    write(repo, TABLE + row("Xz", 4))
+    second = keys.commit(repo, "second")
+    write(repo, TABLE + row("Xz", 0))
+    unsigned = devtools.commit(repo, "unsigned", author="Eve", email="eve@x.org")
+    write(repo, TABLE + row("Xz", 3))
+    keys.commit(repo, "after it")
+    adv = gitsig.advance(repo, tip(repo), "AppKata.md", first, [authority(keys)])
+    assert (adv.verified, adv.problem) == (second, "unsigned")            # what came before it is applied
+    assert adv.stopped.commit == unsigned and adv.stopped.author == "Eve" and adv.stopped.signer is None
+    assert [c.commit for c in adv.checks] == [second, unsigned]            # and nothing after it is looked at
+
+
+def test_a_walk_stops_at_a_signer_who_is_no_authority(env, keys):
+    repo, first = started(env, keys)
+    write(repo, TABLE + row("Xz", 4))
+    theirs = keys.commit(repo, "by somebody else", who=1)
+    for authorities in ([authority(keys)], [authority(keys), authority(keys, 1, pending=True)]):     # R7.6.6: pending is unknown
+        adv = gitsig.advance(repo, tip(repo), "AppKata.md", first, authorities)
+        assert (adv.verified, adv.problem) == (first, "unknown-signer")
+        assert adv.stopped.commit == theirs and adv.stopped.signer.fingerprint == keys.fingerprint(1)
+        # an SSH signature carries its key; an OpenPGP one names it, and is checked once the key is there
+        assert adv.stopped.status == ("good" if keys.kind == "ssh" or len(authorities) == 2 else "nokey")
+
+
+def test_a_walk_stops_at_a_disabled_authority(env, keys):
+    repo, first = started(env, keys)
+    write(repo, TABLE + row("Xz", 4))
+    theirs = keys.commit(repo, "by the disabled one", who=1)
+    adv = gitsig.advance(repo, tip(repo), "AppKata.md", first, [authority(keys), authority(keys, 1, enabled=False)])
+    assert (adv.verified, adv.problem, adv.stopped.commit) == (first, "disabled", theirs)
+    # R10.8: commits verified before it was disabled stay; here the walk starts after them
+    assert gitsig.advance(repo, tip(repo), "AppKata.md", theirs, [authority(keys), authority(keys, 1, enabled=False)]).problem == ""
+
+
+def test_a_walk_stops_at_a_signature_that_does_not_match(env, keys):
+    repo, first = started(env, keys)
+    write(repo, TABLE + row("Xz", 4))
+    keys.commit(repo, "second")
+    forged = resign(repo, TABLE + row("Xz", 4) + row("Evil", 5))
+    adv = gitsig.advance(repo, tip(repo), "AppKata.md", first, [authority(keys)])
+    assert (adv.verified, adv.problem) == (first, "bad")
+    assert adv.stopped.commit == forged and adv.stopped.status == "bad" and adv.stopped.reason
+    if keys.kind == "ssh":       # an SSH signature carries the key it claims to be by
+        assert adv.stopped.signer.fingerprint == keys.fingerprint(0)
+    else:                        # gpg names a bad signature's key only by its short id
+        assert adv.stopped.signer is None and adv.stopped.reason == "the signature doesn't match"
+
+
+def test_a_walk_refuses_a_history_without_the_verified_commit(env, keys):
+    repo, first = started(env, keys)
+    git_(repo, "checkout", "-q", "--orphan", "other")
+    write(repo, TABLE + row("Xz", 0))
+    keys.commit(repo, "a new first commit")
+    adv = gitsig.advance(repo, tip(repo), "AppKata.md", first, [authority(keys)])
+    assert (adv.verified, adv.problem, adv.checks, adv.stopped) == (first, "rewritten", [], None)      # R10.7.2
+
+
+def test_a_bad_ssh_signature_in_a_trusts_history_is_refused_with_its_reason(env):
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "second", ssh_seed=A)
+    forged = resign(repo, TABLE + row("Xz", 4) + row("Evil", 5))
+    t = synced(env, tid)
+    assert t["problem"] == "bad" and forged[:7] in t["problem_detail"] and t["verified_commit"] == first
+    assert set(rows(db, tid)) == {"Xz"} and rows(db, tid)["Xz"]["trust"] == 5
+
+
+# ---------------------------------------------------------------- what gpg says of a signature (CR1 #255)
+def checked(repo, *keys):
+    return gitsig.check_commit(repo, tip(repo), list(keys))
+
+
+@needs_gpg
+def test_an_openpgp_signature_is_checked_only_against_the_keys_given(env, gnupg):
+    repo = env[0]
+    fpr, pub = devtools.gpg_keygen(gnupg, "Mara Lindqvist <mara@lindqvist.se>")
+    _, other_pub = devtools.gpg_keygen(gnupg, "Nadia <nadia@desk.coop>")
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", author="M", email="m@example.org", gpg_key=fpr, gnupghome=gnupg)
+    for given in ([], [other_pub]):               # the key isn't known: the signature names it, and proves nothing yet
+        chk = checked(repo, *given)
+        assert (chk.status, chk.signer.kind, chk.signer.fingerprint) == ("nokey", "gpg", fpr), given
+        assert chk.reason == "the signing key isn't known"
+    chk = checked(repo, other_pub, pub)
+    assert (chk.status, chk.signer.fingerprint, chk.reason) == ("good", fpr, "")
+    assert (chk.signer.name, chk.signer.email) == ("Mara Lindqvist", "mara@lindqvist.se")       # the key's, not the commit's
+    assert (chk.author, chk.author_email) == ("M", "m@example.org")
+
+
+@needs_gpg
+def test_a_commit_signed_by_an_expired_openpgp_key_is_bad(env, gnupg, tmp_path, monkeypatch):
+    repo = env[0]
+    os.makedirs(gnupg, mode=0o700)
+    then = ["--faked-system-time", "20200101T000000"]
+    gpg(gnupg, *then, "--passphrase", "", "--quick-gen-key", "Old <old@example.org>", "ed25519", "sign", "1y")
+    fpr = next(line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys").splitlines() if line.startswith("fpr:"))
+    pub = gpg(gnupg, "--armor", "--export", fpr)
+    wrapper = tmp_path / "gpg-then"                # git signs with a gpg whose clock is in the key's year
+    wrapper.write_text('#!/bin/sh\nexec gpg --faked-system-time 20200601T000000 "$@"\n')
+    wrapper.chmod(0o755)
+    write(repo, TABLE + row("Xz", 5))
+    with monkeypatch.context() as m:
+        for name, value in (("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "gpg.program"), ("GIT_CONFIG_VALUE_0", str(wrapper))):
+            m.setenv(name, value)
+        devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    chk = checked(repo, pub)
+    assert (chk.status, chk.reason, chk.signer.fingerprint) == ("bad", "the signing key has expired", fpr)
+    adv = gitsig.advance(repo, tip(repo), "AppKata.md", "", [gitsig.Authority("gpg", fpr, pub)])
+    assert (adv.verified, adv.problem) == ("", "bad")
+
+
+@needs_gpg
+def test_a_commit_signed_by_a_revoked_openpgp_key_is_bad(env, gnupg):
+    repo = env[0]
+    fpr, pub = devtools.gpg_keygen(gnupg, "Gone <gone@example.org>")
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    assert checked(repo, pub).status == "good"
+    with open(os.path.join(gnupg, "openpgp-revocs.d", fpr + ".rev")) as f:        # gpg makes it with the key
+        gpg(gnupg, "--import", input=f.read().replace(":-----BEGIN", "-----BEGIN"))
+    revoked = gpg(gnupg, "--armor", "--export", fpr)
+    chk = checked(repo, revoked)
+    assert (chk.status, chk.reason, chk.signer.fingerprint) == ("bad", "the signing key was revoked", fpr)
+    adv = gitsig.advance(repo, tip(repo), "AppKata.md", "", [gitsig.Authority("gpg", fpr, revoked)])
+    assert (adv.verified, adv.problem) == ("", "bad")
+
+
+@needs_gpg
+def test_a_commit_signed_by_a_subkey_is_its_main_keys(env, gnupg):
+    repo = env[0]
+    fpr, _ = devtools.gpg_keygen(gnupg, "Sub <sub@example.org>")
+    gpg(gnupg, "--passphrase", "", "--quick-add-key", fpr, "ed25519", "sign", "never")
+    fprs = [line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys", fpr).splitlines() if line.startswith("fpr:")]
+    assert fprs[0] == fpr and len(fprs) == 2
+    pub = gpg(gnupg, "--armor", "--export", fpr)
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", gpg_key=fprs[1] + "!", gnupghome=gnupg)
+    chk = checked(repo, pub)
+    assert (chk.status, chk.signer.fingerprint) == ("good", fpr)          # the Authority is the main key (R10.7.1)
+    adv = gitsig.advance(repo, tip(repo), "AppKata.md", "", [gitsig.Authority("gpg", fpr, pub)])
+    assert (adv.verified, adv.problem) == (tip(repo), "")
+
+
+def test_an_openpgp_signature_without_gpg_is_a_key_that_is_not_known(env, monkeypatch):
+    repo = env[0]
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first")
+    raw = subprocess.run(["git", "-C", repo, "cat-file", "commit", "HEAD"], capture_output=True, check=True).stdout
+    head, _, body = raw.partition(b"\n\n")
+    signed = head + b"\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n iHUEABYKAB0=\n -----END PGP SIGNATURE-----\n\n" + body
+    new = subprocess.run(["git", "-C", repo, "hash-object", "-t", "commit", "-w", "--stdin"], input=signed, capture_output=True,
+                         check=True).stdout.decode().strip()
+    git_(repo, "update-ref", "HEAD", new)
+    monkeypatch.setattr(gitsig, "gpg_program", lambda: "")
+    chk = checked(repo)
+    assert (chk.status, chk.signer, chk.reason) == ("nokey", None, "gpg isn't installed")
+    adv = gitsig.advance(repo, new, "AppKata.md", "", [])
+    assert (adv.verified, adv.problem, adv.stopped.commit) == ("", "bad", new)      # nobody is named, so nobody to trust
+
+
+def test_a_signature_of_no_known_format_is_bad(env):
+    repo = env[0]
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first")
+    raw = subprocess.run(["git", "-C", repo, "cat-file", "commit", "HEAD"], capture_output=True, check=True).stdout
+    head, _, body = raw.partition(b"\n\n")
+    signed = head + b"\ngpgsig -----BEGIN SIGNED MESSAGE-----\n MIIB\n -----END SIGNED MESSAGE-----\n\n" + body      # X.509
+    new = subprocess.run(["git", "-C", repo, "hash-object", "-t", "commit", "-w", "--stdin"], input=signed, capture_output=True,
+                         check=True).stdout.decode().strip()
+    chk = gitsig.check_commit(repo, new)
+    assert (chk.status, chk.signer, chk.reason) == ("bad", None, "unknown signature format")
+
+
+# ---------------------------------------------------------------- a Trust followed with OpenPGP keys (CR1 #255)
+class KeyServer:
+    """An Http whose only use is the key server's lookup: `keys` are what it has, by fingerprint."""
+
+    def __init__(self, keys=None):
+        self.keys, self.asked = keys or {}, []
+
+    def text(self, url, *args, **kwargs):
+        self.asked.append(url)
+        fpr = url.rsplit("/", 1)[-1]
+        if fpr not in self.keys:
+            raise SourceError("not found")
+        return self.keys[fpr]
+
+
+@needs_gpg
+@pytest.mark.parametrize("published", ["in the repository", "on the key server", "nowhere"])
+def test_a_new_openpgp_signer_is_pending_until_trusted(env, gnupg, published):
+    # R10.8 with an OpenPGP key: the change isn't applied, the signer is pending (with its key where one is
+    # found), and Trust signer applies it
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    keys.commit(repo, "first")
+    p = sync.preview_trust(KeyServer(), repo)
+    assert not p.error and p.signers[0]["fingerprint"] == keys.fingerprint(0), p.error
+    tid = sync.add_trust(db, p, root)
+
+    write(repo, TABLE + row("Xz", 4))
+    if published == "in the repository":
+        write(repo, keys.key(1), ".appkata/keys/nadia.asc")
+    keys.commit(repo, "by nadia", who=1)
+    http = KeyServer({keys.fingerprint(1): keys.key(1)} if published == "on the key server" else {})
+    sync.sync_trust(db, http, tid, root)
+    t = db.one("SELECT * FROM trusts WHERE id=?", (tid,))
+    pend = db.one("SELECT * FROM authorities WHERE trust_id=? AND pending=1", (tid,))
+    assert t["problem"] == "unknown-signer" and rows(db, tid)["Xz"]["trust"] == 5
+    assert (pend["kind"], pend["fingerprint"], pend["pending_commits"]) == ("gpg", keys.fingerprint(1), 1)
+    assert bool(pend["key"]) == (published != "nowhere")
+    assert bool(http.asked) == (published != "in the repository")       # the repository's own keys come first
+    if published == "nowhere":
+        return
+    sync.trust_signer(db, tid, pend["fingerprint"])
+    sync.sync_trust(db, KeyServer(), tid, root)
+    assert db.one("SELECT problem FROM trusts WHERE id=?", (tid,))["problem"] == "" and rows(db, tid)["Xz"]["trust"] == 4
+
+
+@needs_gpg
+def test_gpg_trust_with_published_key(env, gnupg):
+    repo, db, root = env
+    home = gnupg
     fpr, pub = devtools.gpg_keygen(home, "Mara Lindqvist <mara@lindqvist.se>")
     write(repo, TABLE + "| KeePassXC | https://github.com/keepassxreboot/keepassxc | foss, offline | 5 | 5 |\n")
     write(repo, pub, ".appkata/keys/mara.asc")
