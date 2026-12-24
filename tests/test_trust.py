@@ -1251,6 +1251,46 @@ def test_a_signer_whose_key_is_one_of_several_in_a_file_is_named_by_it_and_only_
     assert (stored_key(db, tid, bob), stored_key(db, tid, carol)) == (s["key"], pend["key"])
 
 
+# ---------------------------------------------------------------- names git writes in quotes (#839's review, P2-3)
+# git lists a path that holds a character outside ASCII, a quote or a backslash in quotes, with escapes, unless it is
+# asked for the names as they are (`-z`). So such a key file's name didn't end in `.asc`, and such a folder's
+# AppKata.md wasn't the one asked for: neither was ever read. How it slipped past: every test's names were plain
+# ASCII. The class is "a program's text for people read as data", so each listing of a Trust's files has its test.
+ODD = {"an accent": "jos\u00e9.asc", "a quote": 'jo"x.asc', "a backslash": "jo\\x.asc", "a line break": "two\nlines.asc",
+       "spaces": " spaced .pub", "another script, the folder too": "\u65e5\u672c/\u9375.asc"}
+no_such_name_on_windows = pytest.mark.skipif(os.name == "nt", reason="Windows has no file names with a quote")
+
+
+@needs_gpg
+@pytest.mark.parametrize("name", ODD.values(), ids=ODD.keys())
+def test_a_key_file_is_read_whatever_characters_its_name_holds(env, gnupg, name):
+    repo, db, root = env
+    fpr, pub = devtools.gpg_keygen(gnupg, "Jo <jo@desk.coop>")
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, pub, ".appkata/keys/" + name)
+    first = devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    assert gitsig.repo_gpg_keys(repo, first) == [pub]
+    http = KeyServer()
+    p = sync.preview_trust(http, repo)
+    assert not p.error and [s["fingerprint"] for s in p.signers] == [fpr] and http.asked == [], p.error
+
+
+@pytest.mark.parametrize("folder", ["r\u00e9zensionen", pytest.param('the "best"', marks=no_such_name_on_windows), "\u65e5\u672c"],
+                         ids=["an accent", "a quote", "another script"])
+def test_a_trusts_file_is_found_in_a_folder_whatever_characters_its_name_holds(env, folder):
+    repo, db, root = env
+    write(repo, TABLE + row("Xz", 5), folder + "/AppKata.md")
+    first = devtools.commit(repo, "first", ssh_seed=A)
+    assert gitsig.find_file(repo, first, folder + "/AppKata.md") == folder + "/AppKata.md"
+    p = sync.preview_trust(Http(), os.path.join(repo, folder, "AppKata.md"))
+    assert not p.error and p.path == folder + "/AppKata.md", p.error
+    tid = sync.add_trust(db, p, root)
+    write(repo, TABLE + row("Xz", 2), folder + "/AppKata.md")
+    devtools.commit(repo, "second", ssh_seed=A)
+    t = synced(env, tid)
+    assert t["problem"] == "" and rows(db, tid)["Xz"]["trust"] == 2
+
+
 # ---------------------------------------------------------------- where a key is looked for (CR1 #262)
 # No requirement said where an OpenPGP signer's key is looked for, and `.gpg` was read by name though a
 # binary key is never taken. The test holds the code to the names R10.7.1 now gives, and R10.7.1 to them.
@@ -1613,7 +1653,8 @@ def test_the_keys_a_trust_publishes_are_read_whole_or_not_at_all(env, gnupg, mon
     with pytest.raises(gitsig.KeysOverLimit) as e:
         gitsig.repo_gpg_keys(repo, devtools.commit(repo, "one byte more"))
     assert LIMITS["a file over the size"] in str(e.value)
-    assert not [args for args in shown if args[0] == "show"]          # nothing of the folder is read, the files within the limits neither
+    assert [args for args in shown if args[0] == "cat-file"] == [("cat-file", "--batch-check=%(objectsize)")]       # the sizes, and
+    # nothing of the folder is read, the files within the limits neither
     # all of them together, at the limit and then one byte over it
     git_(repo, "rm", "-q", "-r", ".appkata/keys")
     for n in range(4):
@@ -1633,7 +1674,7 @@ def test_the_keys_a_trust_publishes_are_read_whole_or_not_at_all(env, gnupg, mon
     with pytest.raises(gitsig.KeysOverLimit) as e:
         gitsig.repo_gpg_keys(repo, devtools.commit(repo, "one file more"))
     assert LIMITS["one file too many"] in str(e.value)
-    assert not [args for args in shown if args[0] in ("show", "cat-file")]       # not even a size is asked
+    assert [args[0] for args in shown] == ["ls-tree"]                # not even a size is asked
     r = " ".join(reqdocs.item("R10.7.1").split())
     assert (gitsig.KEY_FILES, gitsig.KEY_FILE_BYTES, gitsig.KEY_BYTES) == (64, 256 * 1024, 1024 * 1024)
     assert "At most 64 of these files, none of more than 256 KiB, and 1 MiB of them in all" in r

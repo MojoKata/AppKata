@@ -173,6 +173,13 @@ tests/test_trust.py::test_a_new_signer_who_signs_with_a_subkey_is_pending_under_
 tests/test_trust.py::test_every_gpg_run_has_a_home_made_for_it_and_the_users_own_is_never_made  # gpg not installed
 tests/test_trust.py::test_a_signer_whose_key_is_one_of_several_in_a_file_is_named_by_it_and_only_it_is_kept  # gpg not installed
 tests/test_trust.py::test_a_trust_publishes_its_keys_as_armored_asc_or_pub_files_under_appkata_keys  # gpg not installed
+tests/test_trust.py::test_a_key_file_is_read_whatever_characters_its_name_holds[an accent]  # gpg not installed
+tests/test_trust.py::test_a_key_file_is_read_whatever_characters_its_name_holds[a quote]  # gpg not installed
+tests/test_trust.py::test_a_key_file_is_read_whatever_characters_its_name_holds[a backslash]  # gpg not installed
+tests/test_trust.py::test_a_key_file_is_read_whatever_characters_its_name_holds[a line break]  # gpg not installed
+tests/test_trust.py::test_a_key_file_is_read_whatever_characters_its_name_holds[spaces]  # gpg not installed
+tests/test_trust.py::test_a_key_file_is_read_whatever_characters_its_name_holds[another script, the folder too]  # gpg not installed
+tests/test_trust.py::test_a_trusts_file_is_found_in_a_folder_whatever_characters_its_name_holds[a quote]  # Windows has no file names with a quote
 tests/test_trust.py::test_a_commit_whose_key_is_found_nowhere_offers_nobody_as_a_signer_and_is_looked_for_again  # gpg not installed
 tests/test_trust.py::test_an_authoritys_key_found_for_a_commit_is_stored_and_the_change_applied  # gpg not installed
 tests/test_trust.py::test_a_new_signers_key_that_is_found_and_does_not_make_the_signature_good_offers_nobody  # gpg not installed

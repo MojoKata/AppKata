@@ -150,8 +150,11 @@ def fetch(loc: Location, dest: str) -> str:
 
 
 def find_file(repo: str, tip: str, hint: str) -> str:
-    """AppKata.md in the root or in docs/ (R7.6.2)."""
-    files = set(git(repo, "ls-tree", "-r", "--name-only", tip).splitlines())
+    """AppKata.md in the root or in docs/ (R7.6.2), or where the Trust's address says. The names are
+    asked for as they are (`-z`): in git's lines for people a path that holds a character outside
+    ASCII, a quote or a backslash is written in quotes with escapes, so a file in a folder of such
+    a name was never the one looked for (#839's review, P2-3)."""
+    files = set(git(repo, "ls-tree", "-r", "-z", "--name-only", tip).split("\0"))
     for cand in ([hint] if hint else []) + ["AppKata.md", "docs/AppKata.md"]:
         if cand in files:
             return cand
@@ -558,22 +561,29 @@ def repo_gpg_keys(repo: str, commit: str) -> list[str]:
     pusher's choice."""
     def over(what: str) -> KeysOverLimit:
         return KeysOverLimit(f"The keys folder (.appkata/keys/) is over its limits at {commit[:7]}: {what}")
-    names = [p for p in git(repo, "ls-tree", "-r", "--name-only", commit, "--", ".appkata/keys/", check=False).splitlines()
-             if p.endswith((".asc", ".pub"))]
-    if len(names) > KEY_FILES:
-        raise over(f"it has {len(names)} key files (at most {KEY_FILES})")
+    # The files as git has them, each "<mode> <type> <object>\t<path>" and ended by a NUL (`-z`): in its lines
+    # for people git writes a path that holds a character outside ASCII, a quote or a backslash in quotes
+    # with escapes, which ends in no `.asc`, so a key file of such a name was never read (#839's review,
+    # P2-3). A file is then asked for by its object, so no name is ever part of what git is told.
+    files = []
+    for entry in git(repo, "ls-tree", "-r", "-z", commit, "--", ".appkata/keys/", check=False).split("\0"):
+        about, _, path = entry.partition("\t")
+        if about.split()[1:2] == ["blob"] and path.endswith((".asc", ".pub")):
+            files.append(about.split()[2])
+    if len(files) > KEY_FILES:
+        raise over(f"it has {len(files)} key files (at most {KEY_FILES})")
     sizes = git(repo, "cat-file", "--batch-check=%(objectsize)", check=False,
-                input="".join(f"{commit}:{p}\n" for p in names).encode()).splitlines() if names else []
-    if len(sizes) != len(names):
+                input="".join(f"{blob}\n" for blob in files).encode()).splitlines() if files else []
+    if len(sizes) != len(files):
         raise GitError("git cat-file didn't say the size of each key file")
-    # "<name> missing": not a file git can read at that commit
-    sized = [(p, int(size)) for p, size in zip(names, sizes) if size.isdigit()]
+    # "<object> missing": not a file git can read
+    sized = [(blob, int(size)) for blob, size in zip(files, sizes) if size.isdigit()]
     largest = max((size for _, size in sized), default=0)
     if largest > KEY_FILE_BYTES:
         raise over(f"one of its key files has {largest} bytes (at most {KEY_FILE_BYTES})")
     if sum(size for _, size in sized) > KEY_BYTES:
         raise over(f"its key files have {sum(size for _, size in sized)} bytes in all (at most {KEY_BYTES})")
-    out = [git(repo, "show", f"{commit}:{p}", check=False) for p, _ in sized]
+    out = [git(repo, "cat-file", "blob", blob, check=False) for blob, _ in sized]
     return [k for k in out if "BEGIN PGP PUBLIC KEY" in k]
 
 
