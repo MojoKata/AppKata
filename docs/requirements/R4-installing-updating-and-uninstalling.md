@@ -242,7 +242,10 @@ R4.4. **Verifying downloads.** Before installing, AppKata:
 The checksum is a SHA-256: the forge's own digest of the file when it gives one, else the one a
 checksum file of the release lists for it. A release can have several, and each is read until one
 lists the file: the file's own first (`<file>.sha256`, `<file>.sha256sum`), then the release's
-lists (`SHA256SUMS`, `checksums.txt`) in the release's order. A checksum of another kind
+lists (`SHA256SUMS`, `checksums.txt`) in the release's order. A list's line is the file's when it
+names the file as the release does, or when one of the two gives the file's name alone and the
+other a path that ends in it (`./dist/app.AppImage` for `app.AppImage`); a line for a file of that
+name in another folder is another file's. A checksum of another kind
 (`<file>.sha512`, `SHA512SUMS`) is not read.
 
 When a release has checksum files and none of them gives the file's SHA-256, the file is installed

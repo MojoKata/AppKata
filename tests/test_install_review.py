@@ -223,7 +223,12 @@ _LISTED_AS = {
     "a path, listed by that path": ("dist/App.AppImage", f"{_OTHER}  dist/Other.AppImage\n{_SHA}  dist/App.AppImage\n", True),       # the finding's case
     "a path, listed by the file's own name": ("dist/App.AppImage", f"{_SHA}  App.AppImage\n", True),
     "a path, listed from the build's folder": ("dist/App.AppImage", f"{_SHA} *./dist/App.AppImage\n", True),
-    "a path, listed under another folder": ("dist/App.AppImage", f"{_SHA}  out/linux/App.AppImage\n", True),
+    # #845's review, U01-3: a path against another path is another file, whatever the two end in. Each case here was
+    # held to the other file's digest, and its install stopped as not matching a checksum the list doesn't give for it
+    "a path, and the list has only a file of that name in another folder": ("dist/App.AppImage", f"{_SHA}  out/linux/App.AppImage\n", False),
+    "one of two files of one name, and the list has only the other's path": ("windows/App.AppImage", f"{_SHA}  linux/App.AppImage\n", False),
+    "a path, and the list has only that name under a longer path": ("dist/App.AppImage", f"{_SHA}  ./out/dist/App.AppImage\n", False),
+    "a path by backslashes, and the list has only another folder's": ("windows\\App.AppImage", f"{_SHA}  linux/App.AppImage\n", False),
     "a path by backslashes, listed by that path": ("dist\\App.AppImage", f"{_SHA}  dist\\App.AppImage\n", True),
     "a path by backslashes, listed with slashes": ("dist\\App.AppImage", f"{_SHA}  dist/App.AppImage\n", True),
     "a name, listed by a path": ("App.AppImage", f"{_SHA}  ./dist/App.AppImage\n", True),
@@ -247,6 +252,11 @@ def test_a_file_is_found_in_a_checksum_list_by_the_releases_name_for_it_or_by_it
     Every test's release named its file by a plain name. Here each way to name the file, on each
     side."""
     name, text, listed = _LISTED_AS[named]
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
+        assert ("A list's line is the file's when it names the file as the release does, or when one of the two gives the file's name "
+                "alone and the other a path that ends in it (`./dist/app.AppImage` for `app.AppImage`); a line for a file of that name "
+                "in another folder is another file's.") in " ".join(f.read().split())
     root, base = server
     (root / "SHA256SUMS").write_text(text, newline="\n")
     a = Asset(name, base + "/App.AppImage")

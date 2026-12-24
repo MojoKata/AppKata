@@ -495,7 +495,10 @@ def _sha256_in(text: str, name: str, own: bool = False) -> str:
     its last part, and compared with the release's name whole, so a file the release named
     `dist/app.AppImage` was found on no line, however the list wrote it, and was installed
     Unverified beside a list that had it (CR1.3-55). The whole name goes first, so of two files of
-    one name in two folders each gets its own line.
+    one name in two folders each gets its own line. The file name alone decides only where one of
+    the two names is nothing else: between two paths it made `linux/app.bin`'s line the line of
+    `windows/app.bin`, which the list doesn't name, and that file was held to the other's digest
+    and stopped as not matching its checksum (#845's review, U01-3).
 
     Each line is split at its first run of spaces, once, and nothing here is matched by a pattern
     that can try a line's spaces more than one way: the pattern that read a line (the digest,
@@ -510,7 +513,10 @@ def _sha256_in(text: str, name: str, own: bool = False) -> str:
             if listed := listed[1:] if listed.startswith("*") else listed:      # sha256sum's mark of a file read as binary
                 lines.append((_listed_as(listed), words[0].lower()))
     mine = _listed_as(name)
-    for same in (lambda listed: listed == mine, lambda listed: listed.rsplit("/", 1)[-1] == mine.rsplit("/", 1)[-1]):
+
+    def by_its_own_name(listed: str) -> bool:
+        return ("/" not in listed or "/" not in mine) and listed.rsplit("/", 1)[-1] == mine.rsplit("/", 1)[-1]
+    for same in (lambda listed: listed == mine, by_its_own_name):
         if found := next((digest for listed, digest in lines if same(listed)), ""):
             return found
     return text.strip().lower() if own and _SHA256_HEX.fullmatch(text.strip()) else ""
