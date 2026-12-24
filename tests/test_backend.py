@@ -71,6 +71,19 @@ def be(tmp_path, monkeypatch):
     assert raised == []
 
 
+@pytest.fixture(autouse=True)
+def no_setup_outlives_its_test(request):
+    """No test leaves a stand-in of AppKata's own setup behind (CR1, #884): not its worker, and not the end
+    the worker hands to the main thread, which is delivered when an event loop next runs, in another test.
+    How it slipped past: `be` waits for its workers, but the setup's worker ends by queuing its report, and
+    nothing asked whether that had been taken. One such report let a quit go in the test after it. Asked
+    after every test of this file, whatever fixture started the setup."""
+    be = request.getfixturevalue("be") if "be" in request.fixturenames else None
+    yield
+    assert [t.name for t in threading.enumerate() if t.name == "own-setup"] == [], "a stand-in setup's worker is still running"
+    assert be is None or not be._setup_begun, "a stand-in setup's end is still to be delivered"
+
+
 def source(be, *releases):
     """The Demo app as a Source that has been synced."""
     be.db.x("INSERT INTO sources(url, settings, added_at) VALUES(?,?,?)", (URL, "{}", now()))
@@ -2054,7 +2067,16 @@ def pending(be, tmp_path, monkeypatch):
         be.reload()
         return did
     yield store
+    # Every setup started here ends here, and what it ended with is said here (CR1, #884): the stand-in is let go,
+    # the wait for its reason is over, its worker has returned, and the end it queued for the main thread is
+    # delivered to this test's backend. Letting the stand-in go was all this did: the worker then waited for a
+    # reason (3 seconds, or what the test set) and reported inside whichever test ran next.
     did.over.set()
+    be._setup_reason.set()
+    for t in threading.enumerate():
+        if t.name == "own-setup":
+            t.join(timeout=10)
+    assert wait(lambda: not be._setup_begun), "a stand-in setup's end was not delivered"
 
 
 def own_install(be):
@@ -2350,8 +2372,6 @@ def test_a_setup_that_has_ended_is_nothing_a_quit_asks_about_or_waits_for(be, sl
     assert not wait(lambda: len(did.started) > 1, 0.3)
     be.quitConfirmed({})                                        # a Quit now (Main.qml quits without asking) goes at once
     assert did.quits == [1] and slow.hidden == []
-    be._setup_reason.set()                                      # the wait over: this test's own worker ends in it
-    assert wait(lambda: not getattr(be, "_setup_begun", be._setup_runs))
 
 
 def test_a_quit_that_waits_for_appkatas_setup_goes_when_the_setup_ends_and_not_after_the_wait_for_its_reason(be, slow, pending, monkeypatch):
@@ -2364,11 +2384,7 @@ def test_a_quit_that_waits_for_appkatas_setup_goes_when_the_setup_ends_and_not_a
     assert slow.hidden == [1] and not wait(lambda: did.quits, 0.3)
     began = time.monotonic()
     did.over.set()
-    try:
-        assert wait(lambda: did.quits == [1], 3) and time.monotonic() - began < 3
-    finally:
-        be._setup_reason.set()
-        assert wait(lambda: not getattr(be, "_setup_begun", be._setup_runs))
+    assert wait(lambda: did.quits == [1], 3) and time.monotonic() - began < 3
 
 
 def test_the_close_appkatas_setup_asks_for_waits_for_no_setup(be, pending):
@@ -2453,8 +2469,6 @@ def test_a_quit_that_waited_for_a_setup_that_installed_nothing_is_kept_and_the_a
     assert [r.levelname for r in caplog.records if logged in r.getMessage()] == [level]     # ...and the App log has why
     version, rec = own_install(be)
     assert (rec.get("pendingSetup") == did.file and os.path.isfile(did.file) and version == "9.9.9") == kept   # there at the next start
-    be._setup_reason.set()
-    assert wait(lambda: not be._setup_begun)
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
         req = f.read()
