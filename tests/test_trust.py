@@ -447,7 +447,40 @@ def test_a_history_of_many_merges_costs_a_walk_the_same_few_git_runs_as_one_of_a
     # (at 48 they were 241, 241, 247 and 244 for the side branches, and 2, 2, 152 and 5 for the unrelated work)
 
 
-def test_which_merges_bring_nothing_new_is_the_requirements_rule_on_generated_histories(tmp_path):
+def test_the_merge_button_for_a_branch_begun_before_the_last_change_costs_a_walk_only_the_commits_after_it(tmp_path, monkeypatch):
+    # The walk's work in Python, which the test above doesn't count: the commits it reads. A merge that has what only
+    # some of its parents have stays in `since..tip` until the next change, and for each such merge every walk read
+    # the Trust's whole history, the part under `since` too (#881's review, U01-2). How it slipped past: the cost
+    # test counts git's runs in two shapes, neither with such a merge above `since`. So: the same merges over a
+    # short and a long history under `since`, and the commits read are those of `since..tip` in both.
+    paths, sides, read = gitsig.signed_paths("AppKata.md"), 4, {}
+    for depth in (3, 60):
+        old, now = {"AppKata.md": TABLE + row("Xz", 5)}, {"AppKata.md": TABLE + row("Xz", 4)}
+        commits = [([], old)] + [([0], old) for _ in range(sides)]           # the root, and work begun there about something else
+        for n in range(depth):
+            commits.append(([len(commits) - 1 if n else 0], old))            # the main line
+        commits.append(([len(commits) - 1], now))                           # the file's last change
+        since = len(commits) - 1
+        for k in range(sides):
+            commits.append(([len(commits) - 1, 1 + k], now))                # the merge button, for each of them
+        repo = str(tmp_path / str(depth))
+        names = imported(repo, commits)
+        real, held = gitsig._history, []
+        monkeypatch.setattr(gitsig, "_history", lambda *args: (held.append(real(*args)), held[-1])[1])
+        seen = git_runs(monkeypatch)
+        assert gitsig.commits_touching(repo, names[-1], paths, names[since]) == []
+        got = gitsig.advance(repo, names[-1], "AppKata.md", names[since], [gitsig.Authority("ssh", SshKeys().fingerprint(0))])
+        assert (got.verified, got.problem, got.checks) == (names[since], "", [])
+        read[depth] = [len(parents) for parents, _ in held]
+        assert len(seen) == 5 and all(cmd[0] == "git" for cmd in seen)     # two for each, and whether `since` is under the tip
+        monkeypatch.undo()
+        # what it answers is what the whole history says, which is read where no `since` is given
+        assert gitsig.commits_touching(repo, names[-1], paths) == [names[0], names[since]]
+    assert read[3] == read[60] == [2 * sides, 2 * sides], read             # the branches' commits and their merges
+    # (they were [8, 13, 8, 13] and [8, 70, 8, 70]: the whole history again for each)
+
+
+def test_which_merges_bring_nothing_new_is_the_requirements_rule_on_generated_histories(tmp_path, monkeypatch):
     # R10.7.3, word for word, on the histories' own record of what each commit has: a commit changed the file or the
     # folder when what it has differs from any parent's, unless it is a merge that has what one parent has while
     # every other parent has the same or adds no commit that changed them to that parent's history
@@ -456,7 +489,15 @@ def test_which_merges_bring_nothing_new_is_the_requirements_rule_on_generated_hi
     assert "where every other parent either has that same file or brought no change of its own: none of the commits it adds" in r
     rng = random.Random(874)
     paths = gitsig.signed_paths("AppKata.md")
-    asked = 0
+    asked, told = 0, {"from since..tip": 0, "from the whole history": 0}
+    real = gitsig._changes
+
+    def changes(parents, differs, since=""):
+        got = real(parents, differs, since)
+        if since and any(len(differs.get(c, [])) not in (0, len(above)) for c, above in parents.items() if len(above) > 1):
+            told["from the whole history" if got is None else "from since..tip"] += 1      # with a merge whose answer is asked
+        return got
+    monkeypatch.setattr(gitsig, "_changes", changes)
     for case in range(24):
         commits = [([], {"AppKata.md": "0\n"})]
         for n in range(1, 30):
@@ -481,13 +522,17 @@ def test_which_merges_bring_nothing_new_is_the_requirements_rule_on_generated_hi
                     for kept in parents)
                 changed.append(any(has != commits[p][1] for p in parents) and not nothing_new)
         names = imported(str(tmp_path / str(case)), commits)
-        for top, since in [(29, None), (29, 0)] + [(top, rng.choice(sorted(under[top]))) for top in rng.sample(range(10, 30), 6)]:
+        # from every commit under the tip for some of them: a merge above `since` is told from `since..tip` where it
+        # can be, whatever lies under `since` (#881's review, U01-2)
+        widest = max(range(30), key=lambda n: len(under[n]))
+        every = [(widest, since) for since in sorted(under[widest])]
+        for top, since in [(29, None), (29, 0)] + [(top, rng.choice(sorted(under[top]))) for top in rng.sample(range(10, 30), 6)] + every:
             want = [names[c] for c in sorted(under[top] - (under[since] if since is not None else set())) if changed[c]]
             got = gitsig.commits_touching(str(tmp_path / str(case)), names[top], paths, names[since] if since is not None else "")
             assert sorted(got) == sorted(want), (case, top, since)
             assert all(names.index(a) < names.index(b) or names.index(b) not in under[names.index(a)] for k, a in enumerate(got) for b in got[k + 1:])
             asked += 1
-    assert asked == 24 * 8
+    assert asked > 24 * (8 + 15) and min(told.values()) > 100, (asked, told)       # both ways, against the same record
 
 
 # ---------------------------------------------------------------- merges over the keys folder alone (CR1 #875)

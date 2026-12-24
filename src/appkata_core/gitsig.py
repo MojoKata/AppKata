@@ -215,14 +215,19 @@ def _touching(repo: str, tip: str, paths: str | list[str], since: str = "") -> t
     nothing new ran git several times for each merge, and for a merge that joined an old side branch once
     more over all of the main line below it: a history of 1600 such merges, which anyone who can push makes
     without a key, held every sync for 40 seconds, and one of many more for as long as its writer liked, since
-    each run has its time to end by and their sum had none (CR1 #874)."""
+    each run has its time to end by and their sum had none (CR1 #874).
+
+    Four only where a merge's answer can't be told from `since..tip` (`_changes`). They were four for every
+    merge of `since..tip` that has what only some of its parents have, the merge button's for a branch begun
+    before the file's last change too: such a merge stays in `since..tip` until the next change, so every
+    sync, and every walk of it, read the Trust's whole history into Python (#881's review, U01-2)."""
     paths = [paths] if isinstance(paths, str) else list(paths)
     parents, differs = _history(repo, [f"{since}..{tip}" if since else tip], paths)
-    changes = _changes(parents, differs, whole=not since)
+    changes = _changes(parents, differs, since)
     if changes is None:
-        # a merge of `since..tip` has what some of its parents have and not what the others have: whether one of
-        # the others brought a change of its own is a question about its history, the part under `since` too
-        changes = _changes(*_history(repo, [tip], paths), whole=True)
+        # a merge of `since..tip` has what a parent has whose history leaves out part of what lies under `since`,
+        # and another parent's has more of that part: whether it holds a change is a question about that history
+        changes = _changes(*_history(repo, [tip], paths))
     return [c for c in parents if c in changes], parents, differs
 
 
@@ -258,10 +263,10 @@ def _history(repo: str, revs: list[str], paths: list[str]) -> tuple[dict[str, li
     raise GitError("git's comparison of the Trust's commits couldn't be read")       # not one answer for each pair asked
 
 
-def _changes(parents: dict[str, list[str]], differs: dict[str, list[str]], whole: bool) -> set[str] | None:
+def _changes(parents: dict[str, list[str]], differs: dict[str, list[str]], since: str = "") -> set[str] | None:
     """The commits of `parents` that changed what `differs` is about (R10.7.3): a commit of one parent, or
-    none, that differs from it, and a merge that differs from a parent unless it brings nothing new. None
-    when that can't be told from these commits alone: `whole` says they are a whole history, and they aren't.
+    none, that differs from it, and a merge that differs from a parent unless it brings nothing new. `parents`
+    is a whole history, or the commits of `since..tip`. None when a merge's answer can't be told from those.
 
     A merge brings nothing new when what it has is what one of its parents has, and each other parent either
     has the same or brought no change of its own: every commit in that parent's history that changed
@@ -276,34 +281,58 @@ def _changes(parents: dict[str, list[str]], differs: dict[str, list[str]], whole
 
     One pass, parents before children, with no git run: each commit carries the set of the changes in its
     history, as the bits of a number, and a merge's question is whether one parent's set holds another's.
-    A set is dropped once the last child of its commit has been seen."""
+    A set is dropped once the last child of its commit has been seen.
+
+    Of `since..tip` the pass has only the changes above `since`. What lies under `since` is in the history of
+    every commit built on `since`, so a parent that is built on it has every change there that another parent
+    could bring: the merge button's merge into a line that has `since`, for a branch however old, is told from
+    these commits. A parent that isn't built on `since` has of that part what lies under the commits its
+    history leaves `since..tip` at (`outside`): no less than another parent that leaves at no other commits
+    and isn't built on `since` either. Anything else is not told (None)."""
     merges = [c for c, above in parents.items() if len(above) > 1 and c in differs]
     if not any(len(differs[c]) < len(parents[c]) for c in merges):
         return set(differs)             # no merge has what only some of its parents have: every one that differs chose or wrote
-    if not whole:
-        return None
     children: dict[str, int] = {}
     for above in parents.values():
         for p in above:
             children[p] = children.get(p, 0) + 1
     changes: dict[str, None] = {}
-    under: dict[str, int] = {}          # the changes in a commit's history, itself too: bit n is the nth change
+    # of a commit's history, itself too: its changes among `parents` (bit n is the nth change), the commits outside
+    # `parents` it comes to (bit n is the nth of `outside`), and whether `since` is in it
+    under: dict[str, tuple[int, int, bool]] = {}
+    outside: dict[str, int] = {}
+
+    def has(p: str) -> tuple[int, int, bool]:
+        if p in parents:
+            return under[p]
+        return (0, 0, True) if p == since else (0, 1 << outside.setdefault(p, len(outside)), False)
+
+    def new_to(kept: tuple[int, int, bool], others: list[tuple[int, int, bool]]) -> bool | None:
+        """Whether one of `others` has a change that `kept` hasn't; None when that isn't told."""
+        if any(mine & ~kept[0] for mine, _, _ in others):
+            return True
+        if kept[2] or not any(on or out & ~kept[1] for _, out, on in others):
+            return False
+        return None
     for c, above in parents.items():
-        mine = 0
+        of = {p: has(p) for p in above}
+        mine, out, on = 0, 0, False
         for p in above:
-            mine |= under.get(p, 0)
+            mine, out, on = mine | of[p][0], out | of[p][1], on or of[p][2]
         differ = differs.get(c, [])
         if differ and len(above) > 1 and len(differ) < len(above):
             # what it has is what the parents it doesn't differ from have: nothing new when one of those has every
             # change the differing ones brought
-            changed = not any(all(not under.get(other, 0) & ~under.get(kept, 0) for other in differ)
-                              for kept in above if kept not in differ)
+            told = [new_to(of[kept], [of[other] for other in differ]) for kept in above if kept not in differ]
+            if False not in told and None in told:
+                return None
+            changed = False not in told
         else:
             changed = bool(differ)
         if changed:
             mine |= 1 << len(changes)
             changes[c] = None
-        under[c] = mine
+        under[c] = (mine, out, on)
         for p in above:
             children[p] -= 1
             if not children[p]:
