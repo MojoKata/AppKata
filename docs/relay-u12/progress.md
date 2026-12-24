@@ -320,3 +320,118 @@ Nothing: every changed file is U12's (only `docs/relay-u12/` is named, as expect
 8. `tests/skips/windows.txt` lists `tests/test_backend.py::*` (no PySide6 in the Windows test run), so no
     test of this file, batch 1's or mine, runs on the VM: batch 1's *needs a run* 1 holds for
     `tests/test_windows.py` alone.
+
+## Batch 3
+
+Fable 5.2, high effort. Nothing was taken over: the worktree was clean at the start.
+
+**Files touched:** `src/appkata_core/install.py`, `tests/test_install_review.py`.
+
+**Counts:** fixed 4, no defect 0, remedy changed 0, set aside 0, still left 0, new 4.
+
+| Finding | Outcome | Commit | Tests (`tests/test_install_review.py`) | Shown failing |
+|---|---|---|---|---|
+| #749 | fixed | `c2ab861` | `test_a_file_is_found_in_a_checksum_list_by_the_releases_name_for_it_or_by_its_own` (13) | `git archive 02cabb8` with the test file over it: 7 failed (every case of a release naming its file as a path that the list has), 6 passed (a plain name, backslashes listed the same way on Linux, and the three lines that aren't the file's) |
+| #750 | fixed | `97c4377` | `test_a_digest_with_no_file_name_is_a_files_checksum_only_in_that_files_own_checksum_file` (44: 11 releases, 4 line endings) | `git archive c2ab861` with the test file over it: 24 failed (the 6 releases with a bare digest in a list), 20 passed (the digest in the file's own checksum file, which was right) |
+| #753 | fixed | `5c44e67` | `test_a_checksum_file_of_1_mb_is_read_at_once_whatever_its_lines_hold`, `test_the_lines_of_a_checksum_list_that_name_a_file` (22) | `git archive 97c4377` with the test file over it: the 1 MB test failed, stopped at its 120 s with the finding's shape, the first, still being read; the 22 passed (they hold what a line names, which the fix must not change) |
+| #766 | fixed | `3393716` | `test_a_download_with_something_that_isnt_a_file_at_one_of_its_paths_fails_naming_it_and_asks_for_nothing` (12 on Linux, 6 on Windows), `test_a_download_replaces_a_file_at_its_path_and_one_it_cant_replace_fails_naming_it`, `test_an_install_whose_download_has_a_folder_at_its_path_fails_as_an_install_error_that_names_it` | `git archive 5c44e67` with the test file over it: all 14 failed (`IsADirectoryError` raw at the path and at `.part.json`, "tried again, as if the connection had broken" at `.part`, `PermissionError` raw at the move) |
+
+The checks before each commit: `tests/test_install_review.py` whole with `APPKATA_SKIPS=tier1` (693 passed at
+#749, 737 at #750, 760 at #753, 774 at #766; about 5.5 minutes each, in the background), the four document
+tests (26 passed each time), and the guard (nothing but `docs/relay-u12/`).
+
+**What each fix is**
+
+1. #749: `_sha256_in` compares a list's name with the release's as each is written (`/` for `\`, no leading
+    `./`: `_listed_as`), and when no line has the whole name, by the file name each ends in. The whole name
+    goes first, so of two files of one name in two folders each gets its own line.
+2. #750: `_sha256_in(text, name, own)`: a digest alone counts only with `own`, which `expected_sha256` sets
+    for `<file>.sha256` and `<file>.sha256sum` (the names `assets.checksums_for` puts first), compared
+    without case as it does.
+3. #753: each line is split once at its first run of spaces (`line.split(None, 1)`, the finding's first
+    remedy); the first part is the digest when it is 64 hex digits, the rest the name, right-stripped, one
+    leading `*` off. The bare digest is found by `text.strip()`. No pattern runs over a line's spaces.
+4. #766: `download()` asks `_in_the_way` about its three paths (the file, `.part`, `.part.json`) before the
+    first request: anything `lstat` doesn't call a regular file is an `InstallError` naming it and its path.
+    The move into place is in a `try`: an `OSError` there is an `InstallError` with the system's reason.
+
+**new**
+
+1. `src/appkata_core/assets.py:620`, `checksums_for` (not U12's file): #749's sibling. The file's own
+    checksum file is looked for under the release's whole name for the file plus `.sha256`, so for a file
+    the release names `dist/App.AppImage` a checksum file named `App.AppImage.sha256` is none of its
+    checksum files: installed Unverified with no reason given (it isn't even "couldn't be read").
+    `expected_sha256`'s `own` follows the same names on purpose, so the two change together.
+2. `src/appkata_core/install.py:416`, `_sha256_in`: when no line has the release's whole name and two lines
+    end in the same file name with different digests (`arm64/App.AppImage` and `x86_64/App.AppImage`, the
+    release naming its file `App.AppImage`), the first is taken, and the other platform's file is stopped as
+    not matching its checksum. As it was before #749 (the list's side was always cut to its last part); the
+    right answer there is probably "doesn't list this file", which is a change to what R4.4's check does.
+3. `src/appkata_core/install.py:250` and `:280`, `download`: a local failure writing the partial file (disk
+    full, no permission in the downloads folder) is an `OSError` inside the `try`, so it is taken as a
+    broken connection: three more tries with their waits, then "download failed: [Errno 28] No space left
+    on device; press Update again to resume". #766's class (a local file fault said as something else), for
+    a case no folder check sees.
+4. `src/appkata_core/install.py:383`, `_sha256_in`: a checksum file in the BSD form
+    (`SHA256 (App.AppImage) = <digest>`, what `shasum --tag` and BSD's `sha256` write) gives
+    nothing: "SHA256SUMS doesn't list this file". Held as it is by `test_the_lines_of_a_checksum_list_that_name_a_file`.
+    A feature more than a fault; R4.4 names no line format.
+
+Fixed in the commits, same function (each said in its commit):
+- `3393716`: a folder at `<path>.part` was retried four times as a broken connection (or failed raw where
+    the address had changed), and one at `<path>.part.json` failed raw. The one check covers the three paths.
+- `5c44e67`: nothing else, but one edge moved: a line whose name is only `*` names no file (it named a file
+    called `*`).
+
+**needs your eye**
+
+1. `97c4377` (#750): a release of **one** file whose `SHA256SUMS` or `checksums.txt` holds the digest alone
+    is now installed Unverified ("SHA256SUMS doesn't list this file") where it was checked. That is the
+    finding's remedy ("never in a list"). No requirement text changed: see *doubts* 1.
+2. `3393716` (#766), two new messages the user sees as the install's error:
+    "download failed: a folder is at <path>, where AppKata keeps this download; move or delete it, then try
+    again" (also "something that isn't a file is at ...", for a link or a device), and "download failed: the
+    file that was downloaded couldn't replace the one at <path> (<the system's reason>); close a program
+    that has it open, or delete it, then try again".
+3. `c2ab861` (#749): nothing new on screen; a file named as a path now shows as checked where its list has it.
+
+**needs a run**
+
+1. CI's tier 1 and its Windows tests for the four commits. The new tests have no skip on any system (none
+    is added to `tests/skips/`); on Windows the first #766 test runs its 6 folder cases only (no link, no
+    named pipe), by its parameters and not by a skip.
+2. The Windows VM's `--tests` run (`scripts/test-windows-vm.sh --tests`) must show
+    `test_a_checksum_file_of_1_mb_is_read_at_once_whatever_its_lines_hold` passing (it starts a second
+    Python with `PYTHONPATH` set to `src`), and the three #766 tests: `lstat` of a folder, and
+    `install()` ending with the folder still there after `_drop` fails on it.
+3. #766's held file is faked in the test (`os.replace` raising `PermissionError`). The real thing, on the
+    Windows VM by hand: start an app's install, and once `<data>\downloads\<app>\<file>` exists hold it open
+    from another program without delete sharing (PowerShell `[IO.File]::Open(path, 'Open', 'Read', 'None')`),
+    then install again: the toast must be the second message above, with Windows' own reason in it.
+
+**guard**
+
+Nothing: both changed files are U12's (only `docs/relay-u12/` is named, as expected).
+
+**Doubts**
+
+1. R4.4's text is unchanged, and two rules now live in the code alone: that a digest with no file name is
+    read only from the file's own checksum file (#750), and that a list's line is the file's by the
+    release's whole name first, then by the file name it ends in (#749). The records list no requirement
+    file, and `docs/requirements/R4-installing-updating-and-uninstalling.md` is in thirteen other units'
+    files and none of U12's, so I didn't touch it. A sentence I would add after "in the release's order":
+    "A line names the file by the release's name for it or by the file name that ends in; a digest with no
+    file name counts only in the file's own checksum file."
+2. #749, how wide the second match is: `dist/App.AppImage` is found on a line `out/linux/App.AppImage`
+    (another folder, the same file name). The remedy says "by the file's own name", and a list made in a
+    build folder does name it that way; the cost is *new* 2's case.
+3. #766: a link at the download's path is refused like a folder, though `os.replace` would have replaced
+    it. The remedy says "anything but a regular file"; a link at `.part` is the one that matters (the
+    download was written through it).
+4. #766: after the held-file failure the complete `.part` stays. The next try sends a Range request past
+    its end: a server that answers 416 has the download start over, one that answers 206 with nothing
+    (the tests' server) uses the part as it is. Either way it ends right; the first costs a second download.
+5. #766: `install()` still runs `_drop` on the path after the failure, so a folder there logs "couldn't
+    remove the download ..." once more. Harmless, and it is the line that says why it is still there.
+6. #753's test stops its child at 120 s and fails a shape that took over 5 s; a read is a few
+    milliseconds, so I don't expect a loaded CI machine to reach either.
