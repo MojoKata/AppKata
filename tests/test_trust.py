@@ -1945,6 +1945,51 @@ def test_published_files_that_each_hold_every_authoritys_key_cost_a_sync_one_rea
 
 
 @needs_gpg
+def test_a_signers_key_in_files_of_many_keys_costs_its_lookup_a_few_gpg_runs_a_file(env, gnupg, monkeypatch):
+    # #839's review, P3-1: the two tests above count a Sync's merge of its Authorities' keys. The other road that
+    # reads the folder, the lookup of a signature's key that isn't at hand (Add trust, and a sync's new signer), still
+    # took the signer's key out of each file by deleting every other key in it, one gpg run each: the folder's limits
+    # are of files and bytes, and a megabyte holds thousands of small keys. Same class; the amount held here is
+    # the keys in a file, on each road that looks a signer up.
+    repo, db, root = env
+    crowd = 24
+    made = [devtools.gpg_keygen(gnupg, f"Signer {n} <s{n}@desk.coop>") for n in range(crowd)]
+    every = gpg(gnupg, "--armor", "--export")
+    assert len(key_states(gnupg, every)) == crowd
+    (jo, jo_pub), (nadia, nadia_pub) = made[-1], made[0]
+    files = 3
+    write(repo, TABLE + row("Xz", 5))
+    for n in range(files):
+        write(repo, every + f"file {n}\n", f".appkata/keys/all-{n}.asc")
+    devtools.commit(repo, "first", gpg_key=jo, gnupghome=gnupg)
+    seen = gpg_runs(monkeypatch)
+    http = KeyServer()
+    p = sync.preview_trust(http, repo)
+    assert not p.error and http.asked == [], p.error
+    (s,) = p.signers
+    assert s["fingerprint"] == jo and key_states(gnupg, s["key"]) == {jo: "-"}
+    # a file: tried for the signature (1 run), then imported, listed and exported (3); the key: merged (3) and tried (1);
+    # and the first check, with no key. It was 23 more runs for each file that holds the key.
+    bound = 4 * files + 5
+    assert len(seen) <= bound, (len(seen), bound)
+    tid = sync.add_trust(db, p, root)
+    write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "by nadia", gpg_key=nadia, gnupghome=gnupg)
+    del seen[:]
+    assert after_sync(env, tid, http)[::2] == ("unknown-signer", 5) and http.asked == []
+    (pend,) = db.all("SELECT * FROM authorities WHERE trust_id=? AND pending=1", (tid,))
+    assert pend["fingerprint"] == nadia and key_states(gnupg, pend["key"]) == {nadia: "-"}
+    # the sync's own reading of the files for its Authority (3 runs a file, 7 for the Authority), the lookup, and two walks
+    assert len(seen) <= 3 * files + 7 + bound + 4, len(seen)
+    # and where a key is still taken out the long way (the cut doesn't give it), the others go in one run, not one each
+    del seen[:]
+    assert key_states(gnupg, gitsig._one_key(gitsig.gpg_program(), jo, every)) == {jo: "-"}
+    assert [[arg for arg in cmd if arg.startswith("--") and arg not in ("--batch", "--quiet", "--no-autostart")][-1] for cmd in seen] == \
+        ["--import", "--list-keys", "--delete-keys", "--export"]
+    assert len(seen[2]) - seen[2].index("--delete-keys") - 1 == crowd - 1
+
+
+@needs_gpg
 def test_gpgs_export_is_cut_into_its_keys_by_their_own_fingerprints_or_not_at_all(gnupg):
     made = [devtools.gpg_keygen(gnupg, f"Signer {n} <s{n}@desk.coop>") for n in range(3)]
     export = subprocess.run(["gpg", "--batch", "--quiet", "--export"], env={**os.environ, "GNUPGHOME": gnupg}, capture_output=True,

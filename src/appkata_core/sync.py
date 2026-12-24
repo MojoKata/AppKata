@@ -232,12 +232,22 @@ def _find_signer(http: Http, repo: str, chk: gitsig.Check) -> gitsig.Check:
     A file may hold several keys, and the signer's is one of them. The key kept is that one alone,
     with what the place's other copies of it add (`gpg_key_of`), and the signer's name is the one
     gpg read from the key that verified. The whole file used to be kept as the signer's key, and
-    Add trust named the signer by the file's first key (CR1 #623)."""
+    Add trust named the signer by the file's first key (CR1 #623).
+
+    The signer's key is cut out of each copy as a Sync cuts its Authorities' keys out
+    (`gitsig.gpg_keys_of`): a file costs three gpg runs whatever it holds. Each copy was given whole
+    to `gpg_key_of`, which deleted every other key in it, a gpg run each, and a folder within its
+    limits holds thousands of small keys (#839's review, P3-1)."""
     for place in (lambda: gitsig.repo_gpg_keys(repo, chk.commit), lambda: [_key_server(http, chk.signer.fingerprint)]):
         copies = [copy for copy in place() if copy]
+        keys: dict[str, str] = {}         # the place's key for a main key's fingerprint, made once
         for copy in copies:
             got = gitsig.check_commit(repo, chk.commit, [copy])
-            key = gitsig.gpg_key_of(got.signer.fingerprint, copies) if got.status != "nokey" and got.signer else ""
+            fpr = got.signer.fingerprint.upper() if got.status != "nokey" and got.signer else ""
+            if fpr and fpr not in keys:
+                parts = gitsig.gpg_keys_of({fpr}, copies).get(fpr)
+                keys[fpr] = gitsig.gpg_key_of(fpr, [], parts) if parts else ""
+            key = keys.get(fpr, "")
             if key:
                 got = gitsig.check_commit(repo, chk.commit, [key])
                 if got.status != "nokey" and got.signer:

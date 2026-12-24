@@ -434,8 +434,11 @@ def _one_key(gpg: str, want: str, copy: str, packets: bytes = b"") -> str:
         mains = _main_keys(_gpg(gpg, home, "--with-colons", "--list-keys").stdout)
         if want not in mains:
             return ""
-        for other in mains:
-            if other != want and _gpg(gpg, home, "--yes", "--delete-keys", other).returncode != 0:
+        # The others go in as few runs as a command line holds (Windows' is 32,767 characters), not in a run
+        # each: a file may hold thousands of small keys within the folder's limits (#839's review, P3-1).
+        others = [other for other in mains if other != want]
+        for at in range(0, len(others), 500):
+            if _gpg(gpg, home, "--yes", "--delete-keys", *others[at:at + 500]).returncode != 0:
                 return ""
         # export-clean, not export-minimal: minimal leaves an expired subkey out whole, and with it the
         # end date its owner gave it (see gpg_key_of)
