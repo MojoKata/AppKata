@@ -218,13 +218,40 @@ def last_commits_touching(repo: str, tip: str, path: str) -> list[str]:
     return [c for c in changed if c in first and c not in under]
 
 
+def joined_at(repo: str, tip: str, commits: list[str]) -> str:
+    """The oldest commit of the tip's history that has every one of `commits` in its own: the merge
+    that joined them. When several commits joined them, none of them before another (each of two
+    branches merged the other), it is the oldest that has all of those, and so on up: one commit,
+    whatever the order of any merge's parents, and the tip at the latest."""
+    history = [line.split() for line in git(repo, "rev-list", "--topo-order", "--reverse", "--parents", tip, "--").splitlines() if line]
+    want = list(dict.fromkeys(commits))
+    while len(want) > 1:
+        bit, every = {c: 1 << n for n, c in enumerate(want)}, (1 << len(want)) - 1
+        has: dict[str, int] = {}            # which of `want` a commit has in its history, itself too (parents come first)
+        oldest = []
+        for c, *parents in history:
+            has[c] = bit.get(c, 0)
+            for p in parents:
+                has[c] |= has.get(p, 0)
+            if has[c] == every and not any(has.get(p) == every for p in parents):
+                oldest.append(c)
+        want = oldest or [tip]
+    return want[0] if want else ""
+
+
 def trust_start(repo: str, tip: str, path: str) -> tuple[str, list[str]]:
     """(the commit a Trust starts at, the commits that last changed `path`), for adding a Trust and for
     importing one: every one of those commits must be signed. The Trust starts at the one such
-    commit, and at the tip when there are several: its file is theirs, and every one of them is
-    under it, so the first sync has none of them, nor what is under them, left to walk."""
+    commit, and when there are several at the commit that joined them (`joined_at`): its file is
+    theirs and the tip's, since no commit above a last change changed the file, and every change
+    is under it, so the first sync has none of them, nor what is under them, left to walk.
+
+    Like a single last change, that commit is moved only by a rewrite of the history the file's
+    changes are in (R10.7.2). With several the Trust used to start at the tip, any commit at all,
+    about anything: once its author amended it and pushed again, it was no ancestor of the branch,
+    and every sync said the history was rewritten, for good (#839's review, B2-2)."""
     last = last_commits_touching(repo, tip, path)
-    return (last[0] if len(last) == 1 else tip if last else ""), last
+    return joined_at(repo, tip, last), last
 
 
 def is_ancestor(repo: str, a: str, b: str) -> bool:

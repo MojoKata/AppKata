@@ -339,6 +339,68 @@ def test_an_import_checks_every_commit_that_last_changed_the_file(env, parents):
     assert (t["problem"], t["verified_commit"]) == ("", m) and rows(db, tid)["Xz"]["trust"] == 1
 
 
+# With several last changes the Trust started at the branch's tip, whatever commit that was: one about anything, by
+# anybody, which its author may amend and push again as nobody may a commit of the file's history. It was then no
+# ancestor of the branch, and every sync said the history was rewritten (#839's review, B2-2). How it slipped
+# past: P1-3's tests added the Trust with the merge at the tip. The class is "a place in the history kept that the
+# file's history doesn't hold in place", so the tests put a commit on top and rewrite it, for each way a Trust starts.
+def amended(repo):
+    """The tip made again with another message (what `git commit --amend` and a forced push do); the new tip."""
+    git_(repo, "commit", "-q", "--amend", "--allow-empty", "-m", "docs: notes, reworded")
+    return tip(repo)
+
+
+@ORDERS
+@pytest.mark.parametrize("how", ["added", "imported"])
+def test_a_trust_started_at_several_last_changes_goes_on_when_a_commit_above_them_is_rewritten(env, parents, how):
+    from appkata_core import transfer
+    repo, db, root = env
+    first, c, d, m = twice(repo, {"ssh_seed": B}, parents)
+    write(repo, "notes\n", "NOTES.md")
+    top = devtools.commit(repo, "docs: notes")                        # unsigned, and not about AppKata.md
+    assert gitsig.trust_start(repo, top, "AppKata.md") == (m, gitsig.last_commits_touching(repo, top, "AppKata.md"))
+    if how == "added":
+        tid = sync.add_trust(db, sync.preview_trust(Http(), repo), root)
+    else:
+        keys = SshKeys()
+        both = [{"kind": "ssh", "fingerprint": keys.fingerprint(who), "key": keys.key(who)} for who in (0, 1)]
+        out = transfer.apply(db, Http(), {"sources": [], "trusts": [{"url": repo, "name": "Reviews", "authorities": both}]}, root)
+        assert out["trusts"] == 1 and not out["problems"], out
+        tid = db.one("SELECT id FROM trusts")["id"]
+    assert db.one("SELECT verified_commit FROM trusts WHERE id=?", (tid,))["verified_commit"] == m        # the merge that joined them
+    assert amended(repo) != top
+    t = synced(env, tid)
+    assert (t["problem"], t["problem_detail"], t["verified_commit"]) == ("", "", m) and rows(db, tid)["Xz"]["trust"] == 1
+    write(repo, TABLE + row("Xz", 2))
+    nxt = devtools.commit(repo, "next", ssh_seed=A)
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("", nxt) and rows(db, tid)["Xz"]["trust"] == 2
+    # a rewrite of what the Trust stands on is still one (R10.7.2)
+    git_(repo, "reset", "-q", "--hard", c)
+    t = synced(env, tid)
+    assert t["problem"] == "rewritten" and t["verified_commit"] == nxt and rows(db, tid)["Xz"]["trust"] == 2
+
+
+def test_a_trust_starts_where_its_last_changes_are_all_joined_whichever_merge_did_it_first(env):
+    # the two last changes joined twice, by two merges that a third joins: neither of the two is before the
+    # other, so the start is the commit that has both, whichever way round its parents are
+    repo, db, root = env
+    first, c, d, m1 = twice(repo, {"ssh_seed": B}, "its own first")
+    git_(repo, "checkout", "-q", "-b", "again", d)
+    m2 = merge(repo, c)
+    for mine, theirs in ((m1, m2), (m2, m1)):
+        git_(repo, "checkout", "-q", "-B", "main", mine)
+        m3 = merge(repo, theirs)
+        write(repo, "notes\n", "NOTES.md")
+        top = devtools.commit(repo, "docs: notes")
+        start, last = gitsig.trust_start(repo, top, "AppKata.md")
+        assert (start, set(last)) == (m3, {c, d})
+        assert gitsig.show(repo, start, "AppKata.md") == gitsig.show(repo, top, "AppKata.md")
+        assert gitsig.commits_touching(repo, top, "AppKata.md", start) == []
+    assert gitsig.trust_start(repo, m1, "AppKata.md")[0] == m1 and gitsig.trust_start(repo, c, "AppKata.md") == (c, [c])
+    assert gitsig.trust_start(repo, c, "docs/none.md") == ("", [])
+
+
 def test_one_commit_is_the_last_change_when_the_others_are_under_it(env):
     # a merge that wrote the file is the one last change (the test above this section), and so is a commit
     # built on another: only commits that no other change is built on count
