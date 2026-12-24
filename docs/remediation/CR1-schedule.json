@@ -1517,7 +1517,9 @@
     624,
     808,
     841,
-    847
+    847,
+    850,
+    851
    ],
    "files": [
     "docs/requirements/R10-trust-and-the-appkata-md-file.md",
@@ -13397,6 +13399,28 @@
    "size": "small",
    "proof": "The document checks; R4.4 names both rules.",
    "note": "Found by U12's relay batch 3; R4 is U18's among others."
+  },
+  {
+   "finding": 850,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_trust.py: in a blob-less clone a key file over the limit is skipped without being fetched (clone with --filter=blob:limit, size check with GIT_NO_LAZY_FETCH=1).",
+   "note": "Found by #839's round 1; gitsig.py, after U08: U29."
+  },
+  {
+   "finding": 851,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_trust.py: a child that forks a sleeper holding the pipe is ended with its group on a timeout.",
+   "note": "Found by #839's round 1; gitsig.py, after U08: U29."
   }
  ],
  "shared_files": [
