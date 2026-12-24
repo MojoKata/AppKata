@@ -13,6 +13,8 @@ import os
 import re
 import sys
 
+import pytest
+
 from appkata_core import sandbox as sb, trustfile
 import reqdocs
 import written
@@ -252,6 +254,14 @@ def _facts() -> dict:
              for where, text in (("1.1", _req("R1.1")), ("15.1", _req("R15.1")), ("15.10", _req("R15.10")),
                                  ("build.md's platform table", row and row.group(1)))}
     f["the Windows 10 release the documents name, and Setup's"] = (named, dict.fromkeys(named, releases.get(build.group(1)) if build else None))
+    # ...and the processors Setup installs on: x64 Windows alone (R1.1, R15.1). Setup said x64compatible,
+    # which is Windows 11 on arm64 too, and R15.10 named MinVersion as its only refusal (CR1, #658)
+    iss = _read("packaging/windows/appkata.iss")
+    said = re.search(r"refuses Windows on arm64 \(`ArchitecturesAllowed=(\w+)`", re.sub(r"\s+", " ", _req("R15.10")))
+    setup = dict(re.findall(r"^(ArchitecturesAllowed|ArchitecturesInstallIn64BitMode)=(.*)$", iss, re.M))
+    arm_too = "nor is Windows on arm64" in re.sub(r"\s+", " ", _req("R1.1")) and "x64 only" in _req("R15.1")
+    f["the processors Setup installs on, and the one R15.10 says it does"] = (
+        setup, dict.fromkeys(("ArchitecturesAllowed", "ArchitecturesInstallIn64BitMode"), "x64os" if arm_too and said and said.group(1) == "x64os" else None))
     readme = next((l for l in _read("DEVELOP.md").splitlines() if l.startswith("| App sandboxing")), "")
     f["DEVELOP.md: sandboxing's status"] = ("Planned" if "| Planned" in readme else "implemented", "implemented")
     doc = _read(A1)
@@ -339,6 +349,22 @@ def test_the_harness_catches_setup_and_the_documents_naming_different_windows_10
     monkeypatch.setitem(globals(), "_read", lambda rel: real(rel).replace("MinVersion=10.0.19045", "MinVersion=10.0.17763"))
     named, setup = _facts()["the Windows 10 release the documents name, and Setup's"]
     assert set(setup.values()) == {"1809"} and set(named.values()) == {"22H2"}, (named, setup)
+
+
+@pytest.mark.parametrize("moved", [
+    ("ArchitecturesAllowed=x64os", "ArchitecturesAllowed=x64compatible"),                           # Windows 11 on arm64 too
+    ("ArchitecturesInstallIn64BitMode=x64os", "ArchitecturesInstallIn64BitMode=x64compatible"),
+    ("ArchitecturesAllowed=x64os\n", ""),                                                           # every processor: Inno Setup's default
+    ("refuses Windows on arm64", "prefers no Windows on arm64"),                                    # the requirement no longer says it
+], ids=["allowed", "64-bit mode", "no line", "R15.10"])
+def test_the_harness_catches_setup_installing_on_a_processor_the_documents_say_it_refuses(monkeypatch, moved):
+    # How it slipped past (CR1, #658): Setup's refusals were held to the documents for the Windows release
+    # alone; the processor was a word in the script that no test read, and no arm64 Windows is there to run.
+    real = _read
+    assert any(moved[0] in real(rel) for rel in ("packaging/windows/appkata.iss", REQ))
+    monkeypatch.setitem(globals(), "_read", lambda rel: real(rel).replace(*moved))
+    setup, said = _facts()["the processors Setup installs on, and the one R15.10 says it does"]
+    assert setup != said, (setup, said)
 
 
 def test_the_documented_dev_setup_installs_the_releases_pyside6():

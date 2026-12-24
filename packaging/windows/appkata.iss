@@ -21,8 +21,11 @@ DisableProgramGroupPage=yes
 DisableDirPage=auto
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=commandline dialog
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+; x64 Windows alone (R1.1, R15.10). x64compatible is also Windows 11 on arm64, which runs x64 programs
+; by emulation and which AppKata doesn't support: Setup installed there, though it refuses the
+; older Windows 10 that isn't supported either (CR1, #658).
+ArchitecturesAllowed=x64os
+ArchitecturesInstallIn64BitMode=x64os
 MinVersion=10.0.19045
 OutputDir=..\..\releases
 OutputBaseFilename=AppKata-{#AppVersion}-setup

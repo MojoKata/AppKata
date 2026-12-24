@@ -320,6 +320,8 @@ overrides allowed:
 - Just me by default, into `%LOCALAPPDATA%\Programs\AppKata`; or Everyone, into `Program Files`.
 - It refuses a Windows older than Windows 10 22H2 (`MinVersion=10.0.19045`, R1.1). It doesn't
   check the updates installed.
+- It refuses Windows on arm64 (`ArchitecturesAllowed=x64os`, R1.1), Windows 11's included, which
+  could run the x64 AppKata by emulation.
 - It adds the Start-menu shortcut (with AppKata's AppUserModelID, R15.14) and the `appkata://`
   handler.
 - Its uninstaller removes AppKata, offers to remove `%LOCALAPPDATA%\AppKata`, and leaves the
