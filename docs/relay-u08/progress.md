@@ -181,3 +181,81 @@ U08's files.
     check is 50 ms in pure Python, and each changed byte of r, s or the message's fields reaches it); the whole
     file about 5.5 s.
 8. `blob_from_line` in `sshsig.py` has no caller in `src/` (a test now holds what it returns). Left as it is.
+
+## Batch 3
+
+Files touched: `src/appkata_core/sshsig.py`, `src/appkata_core/devtools.py` (moved to `tests/devtools.py`),
+`scripts/demo_data.py`, `scripts/areas.py`, `tests/test_sshsig.py`, `tests/test_trust.py`,
+`tests/test_install_review.py`, `tests/test_audit_log_explore.py`,
+`docs/hardening/mutation/baseline-store.json`, `docs/hardening/mutation/survivors/store.json`.
+
+Counts: fixed 3, no defect 0, remedy changed 0, set aside 0, still left 0, new 0.
+
+| Finding | Outcome | Commit | Tests | Shown failing |
+|---|---|---|---|---|
+| #252 | fixed | `5b5d3c2` | `tests/test_sshsig.py`: `test_the_module_that_verifies_signs_nothing` (no function of `sshsig` takes a seed or a private key, or is named as a signer or a key maker; its docstring cites R10.7). The existing tests hold the move: every SSH commit of `tests/test_trust.py`, and `test_the_ed25519_signer_of_the_tests_...` (RFC 8032's vector), now through `devtools`. | `git archive d5a4903` to the scratch folder with the new test file over it: the new test failed, naming the four functions (and the signer's own test, which calls them at their new place). |
+| #449 | fixed | `84414a9` | `tests/test_sshsig.py`: `test_no_release_carries_the_signing_helpers` (no `appkata_core.devtools`, and no module under `src/` is the helper, names it, or holds a signer or gpg's key maker). `tests/test_mutate.py`, `tests/test_areas.py`, `tests/test_imports_on_windows.py` and `tests/test_demo_remake.py` pass with the module at `tests/devtools.py`. | `git archive 5b5d3c2` with the new test file over it: the file can't be collected (`No module named 'devtools'`); with `tests/devtools.py` put there too, the new test alone fails (1 failed, 118 passed). |
+| #840 | fixed | `0187442` | `tests/test_sshsig.py`: `test_a_key_written_another_way_is_no_other_key` (14 cases: five curve names, three RSA numbers, bytes after each kind's key), `test_bytes_after_a_signatures_last_field_are_refused` (12: the inner signature, the whole one, ECDSA's two numbers), `test_a_commit_whose_signers_key_is_written_another_way_is_bad_and_names_nobody`, `test_an_ed25519_point_has_one_form_where_its_x_is_zero`, `test_an_ecdsa_keys_coordinates_are_below_the_curves_prime`, `test_openssh_writes_a_key_the_one_way_that_is_taken`; the byte-change test no longer leaves the curve name out. `tests/test_trust.py`: `test_a_disabled_authoritys_commit_is_no_new_signers_with_its_key_written_another_way` (2). | `git archive 84414a9` with the two test files over it: 33 failed, 195 passed. The finding was read, not run: the `test_trust.py` test ran it end to end there (the Trust showed `unknown-signer`, not `bad`). |
+
+**needs your eye**
+
+1. `5b5d3c2` (#252): no requirement's text changes. `sshsig.py`'s docstring cites R10.7 and no longer names RHEL 8.
+2. `84414a9` (#449): nothing a user sees. `scripts/demo_data.py` now adds `tests/` to its path (last on it) to
+    import `devtools`; a checkout without `tests/` can't build demo data. The store area's mutation baseline was
+    edited by hand (see guard 1 and doubt 2).
+3. `0187442` (#840): no requirement's text changes: R10.8 already says a signature "that can't be read at all
+    (cut short, or not what its format asks)" is not applied and names no new signer, and R10.7 that a key is an
+    Authority's "by its fingerprint". What a user sees: a commit whose SSH signature has its key written any way
+    but OpenSSH's, or bytes after a last field, shows "Commit abc1234: the signature can't be read; not applied."
+    (problem `bad`) where it showed a new signer to approve; and such a signature names no claimed signer.
+4. `0187442` also refuses three things the finding doesn't name, of its class (one key under two blobs), all in
+    `sshsig.py`: an RSA key's numbers not written as an mpint is (zero bytes before, or the modulus without its
+    zero byte); an ECDSA coordinate not below the curve's prime; an Ed25519 point with x zero and its sign bit
+    set. OpenSSH writes none of them.
+
+**needs a run**
+
+1. Tier 1 (CI on the push): the whole suite with `devtools` at `tests/devtools.py`. Run here: `tests/test_sshsig.py`,
+    `tests/test_trust.py`, `tests/test_install_review.py`, `tests/test_audit_log_explore.py`, `tests/test_mutate.py`,
+    `tests/test_imports_on_windows.py`, `tests/test_demo_remake.py`, `tests/test_areas.py` and the document checks.
+    The coverage job: the store area loses `devtools.py`, a file the tests ran nearly whole, so its figures
+    (floor 76.3 lines, 65.2 branches in `tests/coverage-floor.json`) may fall under the floor; not measured here.
+2. The demo data built from scratch, which no test here does (`build` signs every demo Trust through
+    `devtools`): `scripts/demo_data.py build build/demo` (CI's tour job remakes it, since the script changed).
+    Only its import and `devtools.ssh_key_line` were run by hand.
+3. The Windows run of the unit tests: `scripts/test-windows-vm.sh --tests`. It unpacks every file git lists, so
+    `tests/devtools.py` is there; none of the new tests skips anywhere.
+4. #449's own proof, a search of the built packages (CI's AppImage and Windows build artifacts) for `devtools.py`
+    and the signing functions: not done here (no build is run on this machine).
+
+**guard**
+
+1. `docs/hardening/mutation/baseline-store.json` and `docs/hardening/mutation/survivors/store.json` (no other unit
+    claims them: add them to U08's files). `tests/test_mutate.py` holds every file a baseline names to exist, so
+    the moved module's entry and its 41 survivors were taken out, and the area's totals lowered by the file's own
+    counts (300 changes: 252 killed, 41 survived, 7 no tests). Written with `mutate.dump_survivors`, so the form
+    is the script's.
+
+**Doubts for the coordinator**
+
+1. `tests/devtools.py` reaches into `sshsig`'s private names (`_enc`, `_mul`, `_B`, `_L`, `_string`) for the
+    Ed25519 arithmetic, as the record says the signer would. A change to those in `sshsig.py` now breaks a file
+    outside `src/`; RFC 8032's vector in `tests/test_sshsig.py` is what would show it.
+2. The trust area's mutation record (`survivors/trust.json`) still lists 11 survivors in `sshsig.py` functions that
+    no longer exist there (`ed25519_keypair`, `ed25519_sign`, `sign_ed25519`). The file exists, so the test passes,
+    and `mutate.py stale` already calls the module changed (every batch changed it). Left for the area's next run.
+    The store record's hand edit could instead be the area run again.
+3. #840: `signer_blob` now raises for a key whose type isn't text, where it returned the blob (one existing test
+    case changed to say so). `gitsig.check_commit` showed no signer for it before either (`key_line` raised).
+4. #840: an ECDSA signature's own two numbers (r, s) are still read loosely (`mpint`), and a signature's point R in
+    Ed25519 is not part of any fingerprint: a signature can still be written more than one way (ECDSA's s and
+    n - s always could), which changes the commit's id and nothing else. Only the key decides who signed.
+5. #840: Ed25519 keys of small order ((0, 1), (0, -1) and the six others) are still taken as keys, as OpenSSH
+    takes them: a signature anyone can write verifies with them. It gives nothing a made-up key doesn't (the signer
+    is unknown, and pending), unless a user approves such a key as an Authority. Not refused; the new test's
+    comment says so. A new finding if the owner wants them refused.
+6. #840: the alternative (fingerprint the parsed fields) was not taken: the fingerprint must stay the one
+    `ssh-keygen -l` prints, and strict reading gives that.
+7. `tests/test_sshsig.py` now takes about 6 s here (149 tests); `test_no_release_carries_the_signing_helpers` and
+    `test_the_module_that_verifies_signs_nothing` sit in it because both are about the SSH signer, though #449's
+    record names no test file.
