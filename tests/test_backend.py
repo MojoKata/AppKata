@@ -3559,6 +3559,57 @@ def test_a_setup_that_cant_be_deleted_stays_named_and_the_next_start_deletes_it(
             "at the next start.") in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
 
 
+# CR1, #887 (found by #845's VM run). How it slipped past: every start in these tests is of the scope its record
+# already has. The record lives in the data folder, which an uninstall leaves, so a start can find a record of
+# another installation than the one running: each state of the record a start can meet is asked here for the
+# scope it ends with, and for the word the next update's setup is run with.
+@pytest.mark.parametrize("state", ["this version, adopted", "a newer version's setup waiting", "an older version"])
+@pytest.mark.parametrize("was, now", [("everyone", "me"), ("me", "everyone")])
+def test_a_start_reads_appkatas_scope_from_where_it_is_installed_now_and_the_next_update_is_run_for_it(be, started_again, pending, state,
+                                                                                                      was, now, monkeypatch):
+    from appkata_core import APPKATA_REPO, __version__, windows
+    hive = {"me": "HKCU", "everyone": "HKLM"}
+    monkeypatch.setattr(windows, "uninstall_entries",
+                        lambda: {hive[now] + "\\AppKata": {"key": windows.APPKATA_UNINSTALL_KEY, "hive": hive[now], "DisplayVersion": "x"}})
+    did = pending(was)                                          # the record the other installation left in the data folder
+    version = {"this version, adopted": __version__, "a newer version's setup waiting": "9.9.9", "an older version": "0.0.1"}[state]
+    be.db.x("UPDATE installs SET version=? WHERE url=?", (version, APPKATA_REPO))
+    assert (own_install(be)[1]["scope"], own_install(be)[1]["entry"]["hive"]) == (was, hive[was])
+    be._adopt_windows_setup()                                   # as every start does
+    be.reload()
+    rec = own_install(be)[1]
+    assert (rec["scope"], rec["entry"]["hive"]) == (now, hive[now])
+    if state == "a newer version's setup waiting":              # ...and Restart AppKata runs it for the scope installed
+        assert rec["pendingSetup"] == did.file
+        be.restartSelf()
+        assert wait(did.runs.is_set)
+        assert [s["args"] for s in did.started] == [SETUP_ARGS.format("/CURRENTUSER" if now == "me" else "/ALLUSERS")]
+    be._adopt_windows_setup()                                   # a start that finds the scope as recorded writes nothing
+    assert own_install(be)[1] == rec
+
+
+def test_with_both_scopes_installed_appkata_is_the_one_whose_folder_it_runs_from(be, started_again, pending, monkeypatch, tmp_path):
+    import sys
+    from appkata_core import APPKATA_REPO, __version__, windows
+    folders = {"HKCU": tmp_path / "me" / "AppKata", "HKLM": tmp_path / "everyone" / "AppKata"}
+    monkeypatch.setattr(windows, "uninstall_entries", lambda: {
+        h + "\\AppKata": {"key": windows.APPKATA_UNINSTALL_KEY, "hive": h, "InstallLocation": str(folders[h]) + os.sep} for h in ("HKCU", "HKLM")})
+    pending("me")
+    be.db.x("UPDATE installs SET version=? WHERE url=?", (__version__, APPKATA_REPO))
+    for h, scope in (("HKLM", "everyone"), ("HKCU", "me"), ("HKLM", "everyone")):
+        monkeypatch.setattr(sys, "executable", str(folders[h] / "appkata.exe"))
+        be._adopt_windows_setup()
+        assert (own_install(be)[1]["scope"], own_install(be)[1]["entry"]["hive"]) == (scope, h)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "elsewhere" / "appkata.exe"))     # neither's folder: the first entry, as before
+    be._adopt_windows_setup()
+    assert own_install(be)[1]["scope"] == "me"
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("The scope (R15.4) is read at every start, from the entry of the folder AppKata runs from, so after a reinstall in the "
+            "other scope its updates are that scope's.") in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
 @pytest.mark.parametrize("version, gone", [("0.0.1", False), ("9.9.9", True)], ids=["an older version's", "its file gone"])
 def test_a_downloaded_setup_that_is_no_update_any_more_is_forgotten_with_its_file(be, started_again, version, gone):
     from appkata_core import __version__

@@ -255,7 +255,8 @@ R2.11.4. **Run from source (development, R1.2) or from another build**, AppKata 
 update shows as usual, and **Update** opens the project's releases page instead of installing.
 
 R2.11.5. **Installed with its Windows setup** (R15.10; the path end to end is [G#61](https://github.com/MojoKata/AppKata/issues/61)), AppKata adopts its installation on first
-start, from its own Uninstall registry entry. It downloads and verifies the new
+start, from its own Uninstall registry entry. The scope (R15.4) is read at every start, from the entry
+of the folder AppKata runs from, so after a reinstall in the other scope its updates are that scope's. It downloads and verifies the new
 `AppKata-<version>-setup.exe` like any update, then shows the same **Restart AppKata** button.
 Restarting runs the setup silently, for the same scope (R15.4), and the setup starts the new version
 when it finishes. AppKata doesn't quit for it: it stays open, starting no install, until the setup,

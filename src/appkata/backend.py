@@ -462,11 +462,25 @@ class Backend(QObject):
         if OS != "windows" or not getattr(sys, "frozen", False):
             return
         from appkata_core import windows
-        e = next((x for x in windows.uninstall_entries().values() if x["key"] == windows.APPKATA_UNINSTALL_KEY), None)
+        # The entry of the installation this AppKata runs from: Just me and Everyone each have one, under the
+        # same key in HKCU and in HKLM, and both can be there. The first found was taken, which is HKCU's.
+        mine = [x for x in windows.uninstall_entries().values() if x["key"] == windows.APPKATA_UNINSTALL_KEY]
+        here = os.path.normcase(os.path.dirname(os.path.abspath(sys.executable)))
+        e = next((x for x in mine if x.get("InstallLocation")
+                  and os.path.normcase(os.path.abspath(x["InstallLocation"])) == here), mine[0] if mine else None)
         if not e:
             return
+        scope = "everyone" if e["hive"] == "HKLM" else "me"
         row = self.db.one("SELECT version, record FROM installs WHERE url=?", (APPKATA_REPO,))
         old = json.loads(row["record"] or "{}") if row else {}
+        # The scope is where AppKata is installed now, read at every start, and not what the record says. The
+        # record is in the user's data folder, which outlives an uninstall: after Everyone was uninstalled and
+        # Just me installed at the same version, the record was adopted already and kept "everyone" with
+        # HKLM's entry, so the next update's setup would have been run with /ALLUSERS (CR1, #887).
+        if row and old.get("entry") and (old.get("scope"), old["entry"].get("hive")) != (scope, e["hive"]):
+            log.info("AppKata is installed for %s now (its record said %s): the record follows", scope, old.get("scope"))
+            old = {**old, "entry": e, "scope": scope}
+            self.db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(old), APPKATA_REPO))
         # A downloaded setup of AppKata's own (pendingSetup, with what it was verified by) is one of three
         # things at a start, and each start says which (CR1, #846):
         # - the one that installed the version now running: done with. Its fields stayed in the record for
@@ -488,7 +502,7 @@ class Backend(QObject):
                 return
             if waiting and os.path.isfile(waiting) and vcmp.newer(row["version"], APPKATA_VERSION):
                 return
-        rec = {"installer": "inno", "entry": e, "scope": "everyone" if e["hive"] == "HKLM" else "me", "selfSetup": True,
+        rec = {"installer": "inno", "entry": e, "scope": scope, "selfSetup": True,
                "verified": "adopted", "files": [], "links": [], **{k: v for k, v in self._without_setup(old).items() if k in PENDING_SETUP}}
         self.db.x("INSERT OR REPLACE INTO installs(url, name, version, date, asset, kind, record, installed_at) VALUES(?,?,?,?,?,?,?,?)",
                   (APPKATA_REPO, "AppKata", APPKATA_VERSION, "", "", "exe", json.dumps(rec), now()))
