@@ -1,5 +1,5 @@
 {
- "short": 0.138,
+ "short": 0.142,
  "tests": {
   "tests/test_dialog_contract.py::test_the_password_service_ask_never_holds_the_window": 5.4
  }

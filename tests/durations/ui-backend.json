@@ -1,17 +1,22 @@
 {
- "short": 0.112,
+ "short": 0.123,
  "tests": {
   "tests/test_backend.py::test_a_downloaded_setup_that_hasnt_been_run_waits_for_restart_appkata_over_a_start": 3.0,
   "tests/test_backend.py::test_appkata_started_again_by_its_stopped_setup_says_why_and_the_setup_still_waits": 3.0,
-  "tests/test_backend.py::test_no_worker_thread_of_the_application_makes_a_timer": 1.3,
+  "tests/test_backend.py::test_no_worker_thread_of_the_application_makes_a_timer": 1.6,
   "tests/test_backend.py::test_restart_appkata_asks_quit_while_installing_and_restarts_once_the_install_has_ended[downloading]": 3.0,
-  "tests/test_backend.py::test_restart_appkata_asks_quit_while_installing_and_restarts_once_the_install_has_ended[installing]": 3.3,
+  "tests/test_backend.py::test_restart_appkata_asks_quit_while_installing_and_restarts_once_the_install_has_ended[installing]": 3.4,
+  "tests/test_backend.py::test_restart_appkata_keeps_a_setup_it_couldnt_check_and_runs_it_once_it_can[everyone-the file is open elsewhere]": 3.0,
+  "tests/test_backend.py::test_restart_appkata_keeps_a_setup_it_couldnt_check_and_runs_it_once_it_can[everyone-the signature check gives no answer]": 3.0,
+  "tests/test_backend.py::test_restart_appkata_keeps_a_setup_it_couldnt_check_and_runs_it_once_it_can[me-the file is open elsewhere]": 3.0,
+  "tests/test_backend.py::test_restart_appkata_keeps_a_setup_it_couldnt_check_and_runs_it_once_it_can[me-the signature check gives no answer]": 3.0,
   "tests/test_backend.py::test_restart_appkata_runs_the_setup_that_was_verified[everyone-/ALLUSERS]": 3.0,
   "tests/test_backend.py::test_restart_appkata_runs_the_setup_that_was_verified[me-/CURRENTUSER]": 3.0,
   "tests/test_backend.py::test_restart_appkata_starts_its_setup_as_the_user_so_the_new_appkata_is_no_administrator[everyone-/ALLUSERS]": 3.0,
   "tests/test_backend.py::test_restart_appkata_starts_its_setup_as_the_user_so_the_new_appkata_is_no_administrator[me-/CURRENTUSER]": 3.0,
   "tests/test_backend.py::test_restart_appkata_stays_open_for_its_setup_to_close_it_and_starts_nothing_meanwhile[everyone]": 3.6,
   "tests/test_backend.py::test_restart_appkata_stays_open_for_its_setup_to_close_it_and_starts_nothing_meanwhile[me]": 3.6,
-  "tests/test_backend.py::test_restart_appkata_stays_open_when_windows_prompt_for_the_setup_is_declined": 3.0
+  "tests/test_backend.py::test_restart_appkata_stays_open_when_windows_prompt_for_the_setup_is_declined": 3.0,
+  "tests/test_backend.py::test_the_close_appkatas_setup_asks_for_waits_for_no_setup": 3.0
  }
 }
