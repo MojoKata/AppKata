@@ -110,15 +110,27 @@ class NotFetched(InstallError):
     """An address AppKata doesn't download from (R4.4): any that isn't https:."""
 
 
+# The whole of an address's host part when it names this computer and nothing else: `localhost` or
+# an address written out (IPv4 as it is, IPv6 in brackets), then a port in digits or none.
+_ITSELF = re.compile(r"(?:(?P<name>localhost)|(?P<v4>[0-9.]+)|\[(?P<v6>[0-9a-f:.]+)\])(?::[0-9]+)?", re.ASCII | re.IGNORECASE)
+
+
 def _loopback(host: str) -> bool:
     """Whether a request's host, as urllib has it (`name`, `name:port`, `[address]:port`), is this
-    computer itself by its own words: `localhost`, or a loopback address written out."""
-    colon, bracket = host.rfind(":"), host.rfind("]")
-    name = (host[:colon] if colon > bracket else host).strip("[]").lower()
-    if name == "localhost":
+    computer itself by its own words: `localhost`, or a loopback address written out, and nothing
+    beside it but a port. urllib's host is everything up to the path, a user part included, and
+    the name was read as what stands before its last colon: of `127.0.0.1:80@example.org` that is
+    `127.0.0.1`, so `http://127.0.0.1:80@example.org/x` passed as this computer's own, and a proxy
+    from the environment was asked for it and fetched it from example.org over plain http, which
+    R4.4 refuses (CR1.3-58). The whole host is matched now: anything more in it (a user part, a
+    second colon, a port that is no number) and it isn't this computer by its own words."""
+    m = _ITSELF.fullmatch(host)
+    if not m:
+        return False
+    if m["name"]:
         return True
     try:
-        return ipaddress.ip_address(name).is_loopback
+        return (ipaddress.IPv4Address(m["v4"]) if m["v4"] else ipaddress.IPv6Address(m["v6"])).is_loopback
     except ValueError:
         return False
 

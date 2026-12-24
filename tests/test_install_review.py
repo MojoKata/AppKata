@@ -823,7 +823,8 @@ def test_the_exe_probe_and_the_checksum_fetch_take_a_broken_answer_as_no_answer(
 @pytest.mark.parametrize("address, reason", [          # the reason is http.client's own: what of its words names the fault
     ("{base}/my file.AppImage", "'/my file.AppImage'"),
     ("{base}/file\x7f.AppImage", "'/file\\x7f.AppImage'"),
-    ("{base}x/file.AppImage", "nonnumeric port: '{port}x'"),
+    # an https: address: over plain http a port that is no number isn't this computer's own address, and is refused as such (CR1.3-58)
+    ("https://127.0.0.1:{port}x/file.AppImage", "nonnumeric port: '{port}x'"),
 ], ids=["a-space", "a-control-character", "a-port-that-is-no-number"])
 def test_a_download_from_an_address_that_cant_be_asked_for_fails_at_once_and_names_it(server, tmp_path, monkeypatch, address, reason):
     root, base = server
@@ -831,7 +832,7 @@ def test_a_download_from_an_address_that_cant_be_asked_for_fails_at_once_and_nam
     waits, dl = [], tmp_path / "dl"
     dl.mkdir()
     monkeypatch.setattr(install.time, "sleep", waits.append)
-    url = address.format(base=base)
+    url = address.format(base=base, port=base.rsplit(":", 1)[1])
     with pytest.raises(install.InstallError) as e:
         install.download(url, str(dl / "file.bin"))
     said = re.fullmatch(r"download failed: an address on the way to this file isn't a valid one \((.+)\); the file's own address is (.+)", str(e.value))
@@ -878,6 +879,14 @@ _NOT_HTTPS = [
     "http://0x7f.0.0.1/x.AppImage", "http://2130706433/x.AppImage", "http://0.0.0.0/x.AppImage", "http:///x.AppImage",
     "https:///x.AppImage", "https:x.AppImage", "//example.org/x.AppImage", "example.org/x.AppImage", "/x.AppImage", "x.AppImage", "",
     "gopher://example.org/x", "jar:file://{path}!/x", "ws://127.0.0.1/x",
+    # CR1.3-58: this computer's own address as the user part of another's, with the colon that made it read as host and port
+    "http://127.0.0.1:80@example.org/x.AppImage", "http://localhost:80@example.org/x.AppImage", "http://[::1]:80@example.org/x.AppImage",
+    "http://127.0.0.1:80@example.org:8080/x.AppImage", "http://127.0.0.1:@example.org/x.AppImage", "http://localhost:x@example.org/x.AppImage",
+    "http://127.0.0.1:80@[2001:db8::7]/x.AppImage", "http://user@127.0.0.1/x.AppImage", "http://user:pw@localhost:8000/x.AppImage",
+    "http://127.0.0.1\\@example.org/x.AppImage", "http://127.0.0.1:80\\@example.org/x.AppImage", "http://127.0.0.1:80:80/x.AppImage",
+    "http://127.0.0.1:/x.AppImage", "http://127.0.0.1:80x/x.AppImage", "http://[::1]x/x.AppImage", "http://]127.0.0.1[/x.AppImage",
+    "http://[127.0.0.1]/x.AppImage", "http://::1/x.AppImage", "http://127.0.0.1:\u0668\u0660/x.AppImage", "http://\uff11\uff12\uff17.0.0.1/x.AppImage",
+    "http://127.0.0.1 /x.AppImage", "http://127.0.0.1%2f@example.org/x.AppImage", "http://127.0.0.1;example.org/x.AppImage",
 ]
 
 
@@ -946,9 +955,78 @@ def test_nothing_is_fetched_from_an_address_that_isnt_https(tmp_path, no_network
     ("localhost.example.org", False), ("example.org@127.0.0.1", False), ("127.0.0.1@example.org", False), ("192.168.1.5", False),
     ("10.0.0.1:80", False), ("0.0.0.0", False), ("[::]", False), ("[2001:db8::7]:80", False), ("127.1", False), ("0x7f.0.0.1", False),
     ("2130706433", False), ("localhost.", False), ("", False), (":80", False),
+    ("127.0.0.1:80@example.org", False), ("localhost:80@example.org", False), ("[::1]:80@example.org", False), ("127.0.0.1:@example.org", False),
+    ("127.0.0.1:80@example.org:8080", False), ("user@127.0.0.1", False), ("user:pw@localhost:80", False), ("127.0.0.1:80:80", False),
+    ("127.0.0.1:", False), ("127.0.0.1:80x", False), ("[::1]x", False), ("]127.0.0.1[", False), ("[127.0.0.1]", False), ("::1", False),
+    ("[localhost]", False), ("127.0.0.1:\u0668\u0660", False), ("\uff11\uff12\uff17.0.0.1", False), ("127.0.0.1 ", False), ("127.0.0.1\n", False),
+    ("[::ffff:127.0.0.1]", True), ("[0:0:0:0:0:0:0:1]:80", True), ("LOCALHOST", True), ("127.0.0.1:0080", True),
 ])
 def test_the_one_host_plain_http_is_used_to_is_this_computer_by_its_own_words(host, itself):
     assert install._loopback(host) is itself
+
+
+# CR1.3-58. How it slipped past: the table above has this computer's address as another's user part
+# (`127.0.0.1@example.org`) and never with a colon in it, and the colon is what the reading turned
+# on: the name was what stands before the host's last colon. The class is a host read one way here
+# and another way by whoever is asked for it, so the two tests below hold the whole host part to
+# one reading: every address made of a user part, a host and a port is taken as this computer's
+# own only when it is exactly one of its names with a port in digits or none, and a proxy, which
+# reads the address for itself, is asked for none that isn't.
+_USER_PARTS = ["", "u@", "u:p@", "127.0.0.1@", "127.0.0.1:80@", "localhost:80@", "[::1]:80@", ":@", "@", "127.0.0.1:80@u@"]
+_HOSTS = {"127.0.0.1": True, "localhost": True, "[::1]": True, "127.9.9.9": True, "example.org": False, "192.0.2.7": False,
+          "[2001:db8::7]": False, "127.0.0.1.example.org": False, "": False}
+_PORTS = {"": True, ":80": True, ":8000": True, ":": False, ":x": False, ":80:80": False, ":80@": False}
+
+
+def test_plain_http_is_asked_for_only_where_the_whole_host_part_is_this_computer_and_a_port():
+    for user in _USER_PARTS:
+        for host, itself in _HOSTS.items():
+            for port, a_port in _PORTS.items():
+                address, taken = f"http://{user}{host}{port}/x.AppImage", True
+                try:
+                    install._request(address)
+                except install.NotFetched:
+                    taken = False
+                assert taken is (user == "" and itself and a_port), address
+
+
+class _Proxy(http.server.BaseHTTPRequestHandler):
+    """A proxy that answers whatever it is asked for, and keeps what that was."""
+    asked = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        self.asked.append(self.path)
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(_FILE)))
+        self.end_headers()
+        self.wfile.write(_FILE)
+
+
+@pytest.fixture
+def proxy(monkeypatch):
+    _Proxy.asked = []
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Proxy)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    for name in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY", "REQUEST_METHOD"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{httpd.server_address[1]}")
+    yield _Proxy
+    httpd.shutdown()
+
+
+@pytest.mark.parametrize("no_proxy", ["", "localhost,127.0.0.1"])
+@pytest.mark.parametrize("address", [a for a in _NOT_HTTPS if a.startswith("http://") and "@" in a])
+def test_a_proxy_is_asked_for_no_plain_http_address_with_this_computers_name_in_its_user_part(tmp_path, no_network, proxy, monkeypatch, address, no_proxy):
+    """The finding's own run: behind an http proxy, which every request goes through unless
+    `no_proxy` names its host, `http://127.0.0.1:80@example.org/x` was asked of the proxy, which
+    fetched it from example.org over plain http; the file it gave was "the download"."""
+    if no_proxy:
+        monkeypatch.setenv("no_proxy", no_proxy)
+    assert _refused_everywhere(address, tmp_path / "dl", at_once=True) == "couldn't read SHA256SUMS: it isn't at an https: address"
+    assert proxy.asked == [] and no_network == []
 
 
 class _SendsOn(http.server.BaseHTTPRequestHandler):
