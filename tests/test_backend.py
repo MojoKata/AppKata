@@ -2401,6 +2401,68 @@ def test_a_quit_that_waited_for_appkatas_setup_leaves_what_the_setup_was_stopped
     assert did.started == [] and not os.path.isfile(did.file) and "pendingSetup" not in own_install(be)[1]
 
 
+# #845's review, N2. How it slipped past: each way a setup installs nothing was tested with AppKata staying, where
+# "stays open and says so" holds, and the Quit that waits was tested with a setup that ends well. The two were
+# never crossed. Here every end that installs nothing meets a waiting Quit, and each is asked what it leaves.
+def _changed(did, monkeypatch):
+    _another_file(did)
+    return "WARNING", "is not run and is forgotten", False
+
+
+def _open_elsewhere(did, monkeypatch):
+    _in_use(did, monkeypatch)
+    return "WARNING", "couldn't be checked and wasn't run", True
+
+
+def _not_started(did, monkeypatch):
+    did.answer = OSError(5, "Access is denied")
+    return "WARNING", "Windows couldn't start AppKata's setup: [Errno 5] Access is denied", True
+
+
+def _prompt_declined(did, monkeypatch):
+    did.answer = 1223
+    return "INFO", "Windows' prompt for AppKata's setup was declined; not restarting", True
+
+
+def _ended_with_5(did, monkeypatch):
+    did.answer = 5
+    return "INFO", "AppKata's setup ended with exit code 5 and this AppKata is still open", True
+
+
+@pytest.mark.parametrize("ends", [_changed, _open_elsewhere, _not_started, _prompt_declined, _ended_with_5],
+                         ids=["not the file verified", "open in another program", "Windows couldn't start it", "Windows' prompt declined",
+                              "its own exit code"])
+def test_a_quit_that_waited_for_a_setup_that_installed_nothing_is_kept_and_the_app_log_says_why(be, slow, pending, ends, monkeypatch, caplog):
+    import logging
+    from appkata_core import install
+    caplog.set_level(logging.INFO, logger="appkata")
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 20), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20)
+    did, held, start = pending("everyone"), threading.Event(), install.start_own_setup
+
+    def start_own_setup(rec, args):
+        assert held.wait(20)
+        return start(rec, args)
+    monkeypatch.setattr(install, "start_own_setup", start_own_setup)
+    be.restartSelf()
+    be.quitConfirmed({})
+    assert slow.hidden == [1] and did.quits == []
+    level, logged, kept = ends(did, monkeypatch)
+    held.set()
+    assert wait(lambda: did.quits == [1], 4)                    # the Quit is kept: AppKata goes, and no window comes back for it
+    assert slow.asked == [] and slow.hidden == [1]
+    assert [r.levelname for r in caplog.records if logged in r.getMessage()] == [level]     # ...and the App log has why
+    version, rec = own_install(be)
+    assert (rec.get("pendingSetup") == did.file and os.path.isfile(did.file) and version == "9.9.9") == kept   # there at the next start
+    be._setup_reason.set()
+    assert wait(lambda: not be._setup_begun)
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("When the setup such a Quit waits for installs nothing, for any of the reasons below, the Quit is kept: AppKata quits, "
+            "with why nothing was installed in the App log (R14.2) and said in no window, and what is said below of the setup's "
+            "file holds, so a setup that still waits is there at the next start.") in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
 # #845's review, U04b2-4. How it slipped past: the test above ends the setup in a way that is said without a
 # hitch. The quit hung on the last line of the function that says it, and no test had that function fail.
 @pytest.mark.parametrize("fails", ["forgetting the setup", "reading the record"])

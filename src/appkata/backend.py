@@ -585,7 +585,9 @@ class Backend(QObject):
 
     def _setup_ended(self, end) -> None:
         """AppKata's own setup is not running and this AppKata is still open, so nothing was installed:
-        say why, and be open for installs again. `end` is what the worker got: the setup's exit code,
+        say why, and be open for installs again. With a Quit waiting for the setup (_quit_waits) the window
+        is closed and AppKata quits from here, so what is said is said in the App log, by every branch: the
+        user's Quit is kept, and the next start still has the setup (R2.11.5; #845's review, N2). `end` is what the worker got: the setup's exit code,
         1223 when Windows' own prompt for the file was declined, or the error that kept it from starting.
         The setup waits for the next Restart AppKata, one that couldn't be checked too (SetupUnchecked),
         but one that is no longer the file that was verified."""
@@ -614,7 +616,9 @@ class Backend(QObject):
             log.warning("AppKata's downloaded setup couldn't be checked and wasn't run: %s", end)
             self.toast.emit("error", str(end))
         elif isinstance(end, Exception):
-            if not isinstance(end, OSError):
+            if isinstance(end, OSError):    # in the App log as every other end is: it is all a Quit that waited leaves (R2.11.5)
+                log.warning("Windows couldn't start AppKata's setup: %s", end)
+            else:
                 log.error("starting AppKata's setup: %r", end)
             self.toast.emit("error", f"Couldn't start the AppKata setup: {end}")
         elif end == 1223:

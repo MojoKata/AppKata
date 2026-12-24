@@ -267,7 +267,10 @@ programs can change, so the restart checks it again: AppKata keeps the SHA-256 a
 status (R15.11) it verified the download with, opens the file shared for reading alone (as R15.7.5
 does), reads it once more, starts it, and lets it go only when the setup has ended or has closed AppKata.
 A Quit while the setup runs asks first and then waits for the setup's end with the window closed
-(R1.7.3), so the file stays held; the close the setup itself asks for is never kept waiting. A setup that is gone, can't be opened, or is no
+(R1.7.3), so the file stays held; the close the setup itself asks for is never kept waiting. When the
+setup such a Quit waits for installs nothing, for any of the reasons below, the Quit is kept: AppKata
+quits, with why nothing was installed in the App log (R14.2) and said in no window, and what is
+said below of the setup's file holds, so a setup that still waits is there at the next start. A setup that is gone, can't be opened, or is no
 longer the file that was verified, is not run: AppKata stays open and says so, forgets that
 download, and offers the update again. A setup AppKata couldn't check just then (another program
 has the file open, which is Windows' sharing or lock violation and no other error, or Windows' signature check gave no answer for a setup that was signed) is not
