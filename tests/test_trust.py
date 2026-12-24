@@ -1388,6 +1388,187 @@ def test_a_revocation_published_on_a_branch_counts_for_the_merge_that_joins_it(e
     assert rows(db, tid)["Xz"]["trust"] in (4, 5) and key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"}
 
 
+# ---------------------------------------------------------------- a revoked key's change beside its revocation (CR1 #873)
+# A revocation counted for the commits the walk came to after the commit that publishes it, and git lists two
+# commits that neither is built on in the order of the parents of the merge that joins them: whoever held a
+# stolen key signed a change on a branch begun before the revocation, named that branch first in the merge, and
+# the change was applied. How it slipped past: the one test of a branch had the merge signed by the revoked key,
+# never a commit beside the revocation, and its two cases walked one order (CR1 #875). The class is "what a
+# commit is checked with depends on the order git lists unordered commits in", so each test here builds one
+# history in both orders of the joining merge's parents, says which order the walk has, and asserts the commit
+# and the version applied. The invariant: no commit that isn't under the publishing commit is applied with a key
+# that commit revokes.
+FIRST_PARENT = ["the revoking commit", "the revoked key's commit"]
+
+
+def beside_a_revocation(env, gnupg, first_parent, revoked_by="another Authority", merge_by="nobody", on_top=""):
+    """A Trust added at `first`, Jo's key revoked on main (`revoking`), a change signed with that key on a branch
+    begun at `first` (`theirs`), with an unsigned commit on top of it when `on_top` says so, and the merge that
+    joins the two, its first parent as named: (tid, Jo's fingerprint, {name: commit}), the walk's order checked."""
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    fpr = keys.fingerprint(0)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    c = {"first": keys.commit(repo, "first")}
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo.url), root)
+    other, stolen = second_authority(db, tid), {"gpg_key": fpr, "gnupghome": gnupg}
+    write(repo, revoked_copy(gnupg, fpr), ".appkata/keys/jo.asc")
+    c["revoking"] = devtools.commit(repo, "jo's key, revoked", **(stolen if revoked_by == "the key's owner" else other))
+    git_(repo, "checkout", "-q", "-b", "taken", c["first"])
+    write(repo, TABLE + row("Xz", 0))
+    c["theirs"] = devtools.commit(repo, "Trust 0 for xz", author="Eve", email="eve@x.org", **stolen)
+    branch = ["theirs"]
+    if on_top:
+        write(repo, TABLE + row("Xz", 0) + row("Evil", 5))
+        c["on top"] = devtools.commit(repo, "a row of my own", author="Eve", email="eve@x.org")
+        branch.append("on top")
+    git_(repo, "checkout", "-q", "main")
+    who = {"author": "Eve", "email": "eve@x.org", **(stolen if merge_by == "the revoked key" else {})}
+    c["merge"] = joined(repo, ["taken"], "its own first" if first_parent == "the revoking commit" else "the other one first", **who)
+    assert git_(repo, "rev-list", "--parents", "-1", c["merge"]).stdout.split()[1] == c["revoking" if first_parent == "the revoking commit" else branch[-1]]
+    walk = ["revoking", *branch] if first_parent == "the revoking commit" else [*branch, "revoking"]
+    assert gitsig.commits_touching(repo, c["merge"], gitsig.signed_paths("AppKata.md"), c["first"]) == [c[name] for name in [*walk, "merge"]]
+    return tid, fpr, c
+
+
+@needs_gpg
+@pytest.mark.parametrize("first_parent", FIRST_PARENT)
+@pytest.mark.parametrize("merge_by", ["nobody", "the revoked key"])
+@pytest.mark.parametrize("revoked_by", ["the key's owner", "another Authority"])
+def test_a_revoked_keys_change_on_a_branch_beside_its_revocation_is_refused_whichever_the_merge_names_first(
+        env, gnupg, first_parent, merge_by, revoked_by):
+    repo, db, root = env
+    tid, fpr, c = beside_a_revocation(env, gnupg, first_parent, revoked_by, merge_by)
+    for _ in range(2):                     # and at the next sync, which starts from the revoking commit
+        t = synced(env, tid)
+        assert (t["problem"], t["problem_detail"]) == ("bad", f"Commit {c['theirs'][:7]}: the signing key was revoked; not applied."), dict(t)
+        assert t["verified_commit"] == c["revoking"] and rows(db, tid)["Xz"]["trust"] == 5           # it was theirs, and 0
+        assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"}
+    last = {a["fingerprint"]: a["last_commit"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))}
+    assert last[fpr] == c["revoking" if revoked_by == "the key's owner" else "first"]         # never the refused commit
+    r = " ".join(reqdocs.item("R10.7.4").split())
+    assert ("a change signed by a revoked key counts only under the commit that publishes the revocation, "
+            "never on a branch beside it") in r
+
+
+@needs_gpg
+@pytest.mark.parametrize("first_parent", FIRST_PARENT)
+def test_a_revoked_keys_change_is_not_applied_when_the_walk_stops_before_the_revocation_beside_it(env, gnupg, first_parent):
+    # One more commit by whoever took the key, unsigned, on top of their change: the walk stops there, before it
+    # comes to the revoking commit when the merge names their branch first. What it didn't reach may publish a
+    # revocation of a key it accepted, so nothing with such a commit beside it is applied.
+    repo, db, root = env
+    tid, fpr, c = beside_a_revocation(env, gnupg, first_parent, on_top="an unsigned commit")
+    said = {"the revoking commit": (c["revoking"], "bad", f"Commit {c['theirs'][:7]}: the signing key was revoked; not applied.", "r"),
+            "the revoked key's commit": (c["first"], "unsigned",
+                                         f"Commit {c['on top'][:7]} by Eve isn't signed; changes from it on aren't applied.", "-")}[first_parent]
+    for _ in range(2):
+        t = synced(env, tid)
+        assert (t["verified_commit"], t["problem"], t["problem_detail"]) == said[:3], dict(t)        # it was theirs, and 0
+        assert rows(db, tid)["Xz"]["trust"] == 5 and key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: said[3]}
+    r = " ".join(reqdocs.item("R10.7.4").split())
+    assert "the version applied is then the last verified one that every such change is built on" in r
+
+
+@needs_gpg
+def test_a_walk_made_again_for_a_found_key_still_refuses_a_revoked_keys_change_beside_its_revocation(env, gnupg):
+    # A sync walks again once it has found a key for the commit a walk stopped at (R10.7.1): here a subkey that
+    # whoever took Jo's key added to it, and signed their second commit with. The second walk went on from the
+    # commit the first had verified, their first one, and never looked back at it.
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    fpr = keys.fingerprint(0)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    first = keys.commit(repo, "first")
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo.url), root)
+    other = second_authority(db, tid)
+    write(repo, revoked_copy(gnupg, fpr), ".appkata/keys/jo.asc")
+    revoking = devtools.commit(repo, "jo's key, revoked", **other)
+    gpg(gnupg, "--passphrase", "", "--quick-add-key", fpr, "ed25519", "sign", "never")
+    sub = [line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys", fpr).splitlines() if line.startswith("fpr:")][1]
+    git_(repo, "checkout", "-q", "-b", "taken", first)
+    write(repo, TABLE + row("Xz", 0))
+    theirs = keys.commit(repo, "Trust 0 for xz")
+    write(repo, TABLE + row("Xz", 1))
+    second = devtools.commit(repo, "Trust 1 for xz", gpg_key=sub + "!", gnupghome=gnupg)
+    git_(repo, "checkout", "-q", "main")
+    m = joined(repo, ["taken"], "the other one first", author="Eve", email="eve@x.org")
+    assert gitsig.commits_touching(repo, m, gitsig.signed_paths("AppKata.md"), first) == [theirs, second, revoking, m]
+    http = KeyServer({sub: gpg(gnupg, "--armor", "--export", fpr)})
+    t = synced_with(env, tid, http)
+    assert http.asked == [KEY_SERVER + sub]                    # the key was found, and the walk made again
+    assert (t["problem"], t["problem_detail"]) == ("bad", f"Commit {theirs[:7]}: the signing key was revoked; not applied."), dict(t)
+    assert t["verified_commit"] == revoking and rows(db, tid)["Xz"]["trust"] == 5           # it was their second, and 1
+    assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"}
+
+
+@needs_gpg
+def test_a_walk_made_again_for_a_found_key_keeps_what_the_walk_before_it_accepted(env, gnupg):
+    # Jo publishes the revocation of Jo's key on a branch, in a commit signed with that key: accepted, with the copy
+    # that isn't revoked yet (R10.7.4). A commit on another branch is signed with a subkey Nadia added since, so the
+    # key is looked for and the walk made again. That walk checked Jo's commit a second time, now with the
+    # revocation it had published itself, and the Trust stopped at it for good.
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    jo, nadia = keys.fingerprint(0), keys.fingerprint(1)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    first = keys.commit(repo, "first")
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo.url), root)
+    other = second_authority(db, tid)
+    db.x("INSERT INTO authorities(trust_id, kind, fingerprint, key, enabled, pending) VALUES(?,?,?,?,1,0)", (tid, "gpg", nadia, keys.key(1)))
+    git_(repo, "checkout", "-q", "-b", "keys", first)
+    write(repo, revoked_copy(gnupg, jo), ".appkata/keys/jo.asc")
+    revoking = keys.commit(repo, "jo's key, revoked")
+    gpg(gnupg, "--passphrase", "", "--quick-add-key", nadia, "ed25519", "sign", "never")
+    sub = [line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys", nadia).splitlines() if line.startswith("fpr:")][1]
+    git_(repo, "checkout", "-q", "-b", "krita", first)
+    write(repo, "notes\n", ".appkata/keys/notes.asc")
+    theirs = devtools.commit(repo, "notes", gpg_key=sub + "!", gnupghome=gnupg)
+    git_(repo, "checkout", "-q", "main")
+    write(repo, TABLE + row("Xz", 4))
+    four = devtools.commit(repo, "Trust 4", **other)
+    m = joined(repo, ["keys", "krita"], "", **other)
+    assert gitsig.commits_touching(repo, m, gitsig.signed_paths("AppKata.md"), first) == [four, revoking, theirs, m]
+    http = KeyServer({sub: gpg(gnupg, "--armor", "--export", nadia)})
+    t = synced_with(env, tid, http)
+    assert http.asked == [KEY_SERVER + sub]                    # the key was found, and the walk made again
+    assert (t["problem"], t["problem_detail"], t["verified_commit"]) == ("", "", m), dict(t)         # it was "bad", at Jo's commit
+    assert rows(db, tid)["Xz"]["trust"] == 4 and key_states(gnupg, stored_key(db, tid, jo)) == {jo: "r"}
+
+
+def synced_with(env, tid, http):
+    repo, db, root = env
+    sync.sync_trust(db, http, tid, root)
+    return db.one("SELECT * FROM trusts WHERE id=?", (tid,))
+
+
+@pytest.mark.parametrize("first_parent", ["the line the walk stops on", "the branch beside it"])
+def test_a_walk_that_stops_applies_nothing_that_has_an_unchecked_change_beside_it(env, first_parent):
+    # the same rule with no key in it (R10.7.4): main has a signed change and then an unsigned one, a branch from
+    # before both has a signed one. Where the walk comes to the branch only after its stop, the branch's commit is
+    # one it didn't reach, beside main's signed change: that change is not applied, though it was accepted.
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    krita = side(repo, "krita", first, TABLE + row("Xz", 5) + row("Krita", 5), "Krita", ssh_seed=A)
+    write(repo, TABLE + row("Xz", 4))
+    four = devtools.commit(repo, "Trust 4", ssh_seed=A)
+    write(repo, TABLE + row("Xz", 4) + row("Evil", 5))
+    unsigned = devtools.commit(repo, "a row of my own", author="Eve", email="eve@x.org")
+    m = joined(repo, ["krita"], "its own first" if first_parent == "the line the walk stops on" else "the other one first",
+               TABLE + row("Xz", 4) + row("Evil", 5) + row("Krita", 5), **FORGE)
+    walk = gitsig.commits_touching(repo, m, gitsig.signed_paths("AppKata.md"), first)
+    assert walk == ([four, unsigned, krita, m] if first_parent == "the line the walk stops on" else [krita, four, unsigned, m])
+    adv = gitsig.advance(repo, m, "AppKata.md", first, sync.authorities_for(db, tid))
+    assert [chk.commit for chk in adv.checks] == walk[:walk.index(unsigned) + 1]          # nothing after the stop is checked
+    t = synced(env, tid)
+    assert (t["problem"], t["problem_detail"]) == ("unsigned", f"Commit {unsigned[:7]} by Eve isn't signed; changes from it on aren't applied.")
+    assert t["verified_commit"] == (first if first_parent == "the line the walk stops on" else krita)
+    assert set(rows(db, tid)) == ({"Xz"} if first_parent == "the line the walk stops on" else {"Xz", "Krita"}) and rows(db, tid)["Xz"]["trust"] == 5
+
+
 def test_a_trust_is_added_at_the_last_change_of_its_file_or_its_keys_folder(env):
     # R10.7.1 with the folder signed: the commit that must be signed is the last that changed either, at Add trust
     # and at an import, and it is the commit the Trust starts at

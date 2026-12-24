@@ -401,7 +401,13 @@ has it and then as each commit it verifies has it, in the order of the history (
 adds to its own copy what a published copy of the same key holds that its own doesn't. What a
 key's owner publishes so counts from the commit that publishes it: the changes after that commit
 are checked with it, and a change before it in the history was checked without it, so a
-revocation doesn't take back a change its key signed under the commit that publishes it. The
+revocation doesn't take back a change its key signed under the commit that publishes it. A change
+on a branch beside that commit, neither under it nor built on it, is checked with what the commit
+publishes too, whichever of the two the history lists first: a change signed by a revoked key
+counts only under the commit that publishes the revocation, never on a branch beside it. When a
+Trust stops at a change (R10.8), a change that wasn't reached may be such a publication, unless it
+is built on the change the Trust stopped at; so the version applied is then the last verified one
+that every such change is built on. The
 commit that publishes a copy is checked like any other, with the copy AppKata has by then: the
 owner of a revoked key publishes the revocation in a commit signed with that key, which AppKata's
 copy doesn't yet know as revoked, or another Authority publishes it; and a key that is already

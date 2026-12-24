@@ -451,15 +451,18 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None) -> None:
         #   server's copy (R10.7.4).
         # A key that was found used to be checked once and then dropped: the stop stayed what it had
         # been without the key, and an Authority's found key was never stored (CR1 #288).
-        # Each walk goes on from the commit the one before it verified: what that one accepted was checked
-        # with the keys as they were then, and isn't checked again with what a later commit published.
+        # Each walk starts where the first did and keeps what the ones before it accepted (`accepted`): that was
+        # checked with the keys as they were then, and isn't checked again with what a later commit published,
+        # except where that commit is beside it (R10.7.4, `gitsig.advance`). The walks went on from the commit
+        # the one before had verified and checked the rest anew: a commit accepted on a branch not yet joined
+        # was checked a second time with what it had published itself, so a revocation that its key's owner
+        # published there, signed with that key, stopped the Trust at its own commit (found with CR1 #873).
         found: dict[str, str] = {}        # new signers' keys, by fingerprint
         tried: set[tuple[str, str]] = set()
-        good: list[gitsig.Check] = []
+        accepted: dict[str, gitsig.Check] = {}
         while True:
-            adv = gitsig.advance(dest, tip, t["path"], since, auths, took)
-            good += [chk for chk in adv.checks if chk is not adv.stopped and chk.status == "good" and chk.signer]
-            since, s = adv.verified, adv.stopped
+            adv = gitsig.advance(dest, tip, t["path"], since, auths, took, accepted)
+            s = adv.stopped
             if not (s and s.signer and s.signer.kind == "gpg") or (s.status, s.commit) in tried:
                 break
             tried.add((s.status, s.commit))
@@ -514,9 +517,10 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None) -> None:
                 detail = f"Commit {s.commit[:7]}: {s.reason or 'bad signature'}; not applied."
         elif adv.problem == "rewritten":
             detail = "The history was rewritten (force-pushed); the last verified version is kept."
-        for chk in good:
-            db.x("UPDATE authorities SET last_commit=?, last_at=? WHERE trust_id=? AND fingerprint=?",
-                 (chk.commit, chk.date, tid, chk.signer.fingerprint))
+        for chk in adv.checks:
+            if chk is not adv.stopped and chk.status == "good" and chk.signer:
+                db.x("UPDATE authorities SET last_commit=?, last_at=? WHERE trust_id=? AND fingerprint=?",
+                     (chk.commit, chk.date, tid, chk.signer.fingerprint))
         content = gitsig.show(dest, adv.verified, t["path"]) if adv.verified else ""
         tf = trustfile.parse(content)
         if adv.verified and adv.verified != t["verified_commit"]:

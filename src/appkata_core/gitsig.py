@@ -203,10 +203,16 @@ def commits_touching(repo: str, tip: str, paths: str | list[str], since: str = "
     whose file is one parent's and follows that parent alone, which hides a merge that takes the file
     back to an old state. So every commit is compared with each of its parents (`diff-tree -m`), by
     their trees alone: nothing is fetched in a clone made without its files."""
+    return _touching(repo, tip, paths, since)[0]
+
+
+def _touching(repo: str, tip: str, paths: str | list[str], since: str = "") -> tuple[list[str], dict[str, list[str]]]:
+    """(what `commits_touching` lists, {commit: its parents} of every commit of `since..tip`), both parents
+    before children: the walk's commits, and what says which of them is built on which (`advance`)."""
     paths = [paths] if isinstance(paths, str) else list(paths)
     parents, differ = _differing(repo, [f"{since}..{tip}" if since else tip], paths)
     known: dict[str, bool] = {}
-    return [c for c in differ if len(parents[c]) < 2 or not _brings_nothing(repo, c, parents[c], paths, known)]
+    return [c for c in differ if len(parents[c]) < 2 or not _brings_nothing(repo, c, parents[c], paths, known)], parents
 
 
 def _differing(repo: str, revs: list[str], paths: list[str]) -> tuple[dict[str, list[str]], list[str]]:
@@ -907,7 +913,8 @@ class Advance:
     detail: str = ""                  # for "keys": the limit the stopped commit's keys folder is over
 
 
-def advance(repo: str, tip: str, path: str, since: str, authorities: list[Authority], took=None) -> Advance:
+def advance(repo: str, tip: str, path: str, since: str, authorities: list[Authority], took=None,
+            accepted: dict[str, Check] | None = None) -> Advance:
     """Walk the commits that changed the Trust's file at `path` or its keys folder after `since`
     (`commits_touching` of `signed_paths`: merged branches and
     merges too), accepting them while each is signed by an enabled Authority. The first that isn't
@@ -926,39 +933,114 @@ def advance(repo: str, tip: str, path: str, since: str, authorities: list[Author
     history: the folder at the tip, which anyone who can push writes, is never what a commit is checked
     with (#839's review, B2-1b). When the folder is over a limit there (a KeysOverLimit) the walk stops at
     that commit, problem "keys": nothing of such a folder is read, so the commit can't be the one the next
-    is checked from (R10.7.1)."""
+    is checked from (R10.7.1).
+
+    What a commit publishes of a key counts for every commit that isn't under it, the ones on a branch
+    beside it too (R10.7.4). Git lists two commits that neither is built on in the order of the parents
+    of the merge that joins them, which is that merge's writer's choice: a change signed with a stolen
+    key, on a branch beside the commit that publishes the key's revocation, was checked before the
+    revocation was read wherever the merge named its branch first, and was applied (CR1 #873). So:
+
+    - when an accepted commit changes an Authority's key, each commit accepted before it that isn't under
+      it and that this key signed is checked again with the key as it now is (`_refused_beside`). One
+      that no longer verifies is where the walk stops, and it and what is built on it are not applied;
+    - when the walk stops, a commit it didn't reach may be such a publication, unless it is built on a
+      commit the walk refused: nothing it publishes is read. So the verified commit moves no further
+      than the last accepted commit that every such commit is built on.
+
+    `accepted` is what the earlier walks of the same sync accepted, {commit: its check}, and is added to:
+    a sync walks again from the same `since` once it has found a key for the commit a walk stopped at,
+    and a commit is checked once, with the keys as they were when the walk first came to it, and after
+    that only as the first point above says."""
     if since and not is_ancestor(repo, since, tip):
         return Advance(verified=since, problem="rewritten")
     enabled = {a.fingerprint.upper(): a for a in authorities if a.enabled and not a.pending}
     known = {a.fingerprint.upper(): a for a in authorities if not a.pending}
+    accepted = {} if accepted is None else accepted
+    order, parents = _touching(repo, tip, signed_paths(path), since)
     res = Advance(verified=since)
-    for c in commits_touching(repo, tip, signed_paths(path), since):
-        chk = check_commit(repo, c, [a.key for a in authorities if a.kind == "gpg" and a.key])
-        res.checks.append(chk)
+
+    def keys() -> list[str]:
+        return [a.key for a in authorities if a.kind == "gpg" and a.key]
+
+    def problem(chk: Check) -> str:
         fpr = chk.signer.fingerprint.upper() if chk.signer else ""
-        if chk.status == "good" and fpr in enabled:
-            if took:
-                try:
-                    took(c)
-                except KeysOverLimit as e:
-                    res.stopped, res.problem, res.detail = chk, "keys", str(e)
-                    break
-            if not res.verified or is_ancestor(repo, res.verified, c):
-                res.verified = c
-            continue
-        res.stopped = chk
         if chk.status == "unsigned":
-            res.problem = "unsigned"
-        elif chk.status == "good" and fpr in known:
-            res.problem = "disabled"
-        elif chk.status == "good" and fpr not in known:
-            res.problem = "unknown-signer"
-        elif chk.status == "nokey" and fpr:
-            # A signature that names a key none of `authorities` has: nothing was verified, so nobody
-            # is a new signer yet, whatever name the commit carries. It was an unknown signer, offered
-            # for trusting under the commit author's name (CR1 #288).
-            res.problem = "no-key"
-        else:
-            res.problem = "bad"
-        break
+            return "unsigned"
+        if chk.status == "good":
+            return "disabled" if fpr in known else "unknown-signer"
+        # A signature that names a key none of `authorities` has: nothing was verified, so nobody
+        # is a new signer yet, whatever name the commit carries. It was an unknown signer, offered
+        # for trusting under the commit author's name (CR1 #288).
+        return "no-key" if chk.status == "nokey" and fpr else "bad"
+    refused: list[str] = []           # the commits this walk refused: where it stopped
+    at = len(order)
+    for at, c in enumerate(order):
+        if c in accepted:
+            continue
+        chk = check_commit(repo, c, keys())
+        if not (chk.status == "good" and chk.signer.fingerprint.upper() in enabled):
+            res.stopped, res.problem, refused = chk, problem(chk), [c]
+            break
+        had = [(a, a.key) for a in authorities]
+        if took:
+            try:
+                took(c)
+            except KeysOverLimit as e:
+                res.stopped, res.problem, res.detail, refused = chk, "keys", str(e), [c]
+                break
+        accepted[c] = chk
+        changed = {a.fingerprint.upper() for a, key in had if a.key != key}
+        beside = _refused_beside(repo, c, order[:at], parents, accepted, changed, keys()) if changed else []
+        if beside:
+            res.stopped, res.problem, refused = beside[0], problem(beside[0]), [again.commit for again in beside]
+            break
+    # what is built on a refused commit is refused with it
+    lost = set(refused)
+    for c, above in parents.items():
+        if c not in lost and any(p in lost for p in above):
+            lost.add(c)
+    for c in lost & set(accepted):
+        del accepted[c]
+    kept = {c: accepted[c] for c in order[:at + 1] if c in accepted}
+    # The line the verified commit moves along: each accepted commit that is built on the one before it, from
+    # `since` on. `built[c]` is how many of the line's commits c is built on (they are one line, so the first
+    # that many), -1 for a commit that isn't built on `since`.
+    line: list[str] = []
+    built: dict[str, int] = {}
+    for c, above in parents.items():
+        on = max([built.get(p, 0 if p == since else -1) for p in above], default=-1) if since else \
+            max([built.get(p, 0) for p in above], default=0)
+        if on == len(line) and c in kept:
+            line.append(c)
+            on += 1
+        built[c] = on
+    # and no further than what every commit the walk didn't reach is built on (see above)
+    unread = [c for c in order[at + 1:] if c not in lost and c not in accepted]
+    reach = min([max(built[c], 0) for c in unread] + [len(line)])
+    res.verified = line[reach - 1] if reach else since
+    res.checks = [*kept.values()] + ([res.stopped] if res.stopped else [])
     return res
+
+
+def _refused_beside(repo: str, publishing: str, before: list[str], parents: dict[str, list[str]], accepted: dict[str, Check],
+                    changed: set[str], keys: list[str]) -> list[Check]:
+    """The checks, made again with `keys`, of the accepted commits of `before` that no longer verify now that
+    the commit `publishing` changed the keys of the Authorities `changed` (their fingerprints): of those
+    commits, the ones one of these keys signed that aren't under `publishing` (R10.7.4). A commit under it
+    was checked with the key as it was before, and stays: a revocation doesn't take back what its key
+    signed under the commit that publishes it."""
+    under, todo = {publishing}, [publishing]
+    while todo:
+        for p in parents.get(todo.pop(), []):
+            if p not in under:
+                under.add(p)
+                todo.append(p)
+    out = []
+    for c in before:
+        signer = accepted[c].signer if c in accepted else None
+        if signer and c not in under and signer.kind == "gpg" and signer.fingerprint.upper() in changed:
+            again = check_commit(repo, c, keys)
+            if again.status != "good":
+                out.append(again)
+    return out
