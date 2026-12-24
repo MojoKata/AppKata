@@ -1508,8 +1508,24 @@ def padded(key, size):
     return key + "#" * (size - len(key) - 1) + "\n"
 
 
+def over(repo, pub, which):
+    """Key files that put `.appkata/keys/` over one of its limits, each named to sort before every other."""
+    if which == "one file too many":
+        for n in range(gitsig.KEY_FILES):
+            write(repo, "", f".appkata/keys/{n:03}.asc")              # whatever is in them: 64 and the Trust's own
+    elif which == "a file over the size":
+        write(repo, padded(pub, gitsig.KEY_FILE_BYTES + 1), ".appkata/keys/000.asc")
+    else:
+        for n in range(4):
+            write(repo, padded(pub, gitsig.KEY_BYTES // 4), f".appkata/keys/{n:03}.asc")
+
+
+LIMITS = {"one file too many": "it has 65 key files (at most 64)", "a file over the size": "one of its key files has 262145 bytes (at most 262144)",
+          "too much in all": "its key files have "}
+
+
 @needs_gpg
-def test_the_keys_a_trust_publishes_are_read_up_to_a_number_and_a_size(env, gnupg, monkeypatch):
+def test_the_keys_a_trust_publishes_are_read_whole_or_not_at_all(env, gnupg, monkeypatch):
     repo = env[0]
     _, pub = devtools.gpg_keygen(gnupg, "Jo <jo@desk.coop>")
     shown, real = [], gitsig.git
@@ -1517,26 +1533,108 @@ def test_the_keys_a_trust_publishes_are_read_up_to_a_number_and_a_size(env, gnup
     limit = gitsig.KEY_FILE_BYTES
     write(repo, TABLE + row("Xz", 5))
     write(repo, padded(pub, limit), ".appkata/keys/a-at-the-limit.asc")
-    write(repo, padded(pub, limit + 1), ".appkata/keys/b-over-it.asc")
     write(repo, pub, ".appkata/keys/c-small.pub")
+    write(repo, "x" * (limit + 1), ".appkata/keys/notes.txt")           # no key file: its size is nobody's limit
     first = devtools.commit(repo, "first")
     assert gitsig.repo_gpg_keys(repo, first) == [padded(pub, limit), pub]
-    assert not [args for args in shown if args[0] == "show" and "b-over-it" in args[1]]        # never read, not read and dropped
-    # all of them together: files that fit one by one are read until the next would go over the total
+    write(repo, padded(pub, limit + 1), ".appkata/keys/b-over-it.asc")
+    del shown[:]
+    with pytest.raises(gitsig.KeysOverLimit) as e:
+        gitsig.repo_gpg_keys(repo, devtools.commit(repo, "one byte more"))
+    assert LIMITS["a file over the size"] in str(e.value)
+    assert not [args for args in shown if args[0] == "show"]          # nothing of the folder is read, the files within the limits neither
+    # all of them together, at the limit and then one byte over it
     git_(repo, "rm", "-q", "-r", ".appkata/keys")
-    each = gitsig.KEY_BYTES // 4 - 1024
-    for n in range(6):
-        write(repo, padded(pub, each), f".appkata/keys/{n}.asc")
-    write(repo, pub, ".appkata/keys/z-small.asc")              # a later file that still fits is read
-    assert gitsig.repo_gpg_keys(repo, devtools.commit(repo, "second")) == [padded(pub, each)] * 4 + [pub]
-    # and a number of files, in the order of their paths
+    for n in range(4):
+        write(repo, padded(pub, gitsig.KEY_BYTES // 4), f".appkata/keys/{n}.asc")
+    assert gitsig.repo_gpg_keys(repo, devtools.commit(repo, "second")) == [padded(pub, gitsig.KEY_BYTES // 4)] * 4
+    write(repo, "\n", ".appkata/keys/z.asc")
+    with pytest.raises(gitsig.KeysOverLimit) as e:
+        gitsig.repo_gpg_keys(repo, devtools.commit(repo, "one byte more"))
+    assert f"its key files have {gitsig.KEY_BYTES + 1} bytes in all (at most {gitsig.KEY_BYTES})" in str(e.value)
+    # and their number
     git_(repo, "rm", "-q", "-r", ".appkata/keys")
-    for n in range(gitsig.KEY_FILES + 6):
+    for n in range(gitsig.KEY_FILES):
         write(repo, pub + f"{n}\n", f".appkata/keys/{n:03}.asc")
     assert gitsig.repo_gpg_keys(repo, devtools.commit(repo, "third")) == [pub + f"{n}\n" for n in range(gitsig.KEY_FILES)]
+    write(repo, "", ".appkata/keys/one-more.pub")
+    del shown[:]
+    with pytest.raises(gitsig.KeysOverLimit) as e:
+        gitsig.repo_gpg_keys(repo, devtools.commit(repo, "one file more"))
+    assert LIMITS["one file too many"] in str(e.value)
+    assert not [args for args in shown if args[0] in ("show", "cat-file")]       # not even a size is asked
     r = " ".join(reqdocs.item("R10.7.1").split())
     assert (gitsig.KEY_FILES, gitsig.KEY_FILE_BYTES, gitsig.KEY_BYTES) == (64, 256 * 1024, 1024 * 1024)
-    assert "At most 64 of these files are read, in the order of their paths, none of more than 256 KiB, and 1 MiB of them in all" in r
+    assert "At most 64 of these files, none of more than 256 KiB, and 1 MiB of them in all" in r
+    assert "nothing in it is read" in r and "no change of the Trust is applied" in r
+
+
+# The limits above read the first 64 files in the order of their paths, and what came after was left unread "as if
+# it weren't there": so whoever can push hid a file by naming others to sort before it, and a revocation the Trust
+# published was never taken in (#839's review, B2-1a). How it slipped past: the limits' test held what is read, and
+# no test asked what a file left unread had to say. The class is "part of an answer taken for the whole", so
+# each limit is tried against the one file that matters most, and at each place the folder is read.
+@needs_gpg
+@pytest.mark.parametrize("which", LIMITS)
+def test_a_keys_folder_over_a_limit_stops_the_trusts_changes_and_hides_no_revocation(env, gnupg, which):
+    repo, db, root = env
+    fpr, pub = devtools.gpg_keygen(gnupg, "Gone <gone@example.org>")
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, pub, ".appkata/keys/gone.asc")
+    first = devtools.commit(repo, "first", gpg_key=fpr, gnupghome=gnupg)
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo), root)
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "second", gpg_key=fpr, gnupghome=gnupg)           # signed by whoever took the key
+    with open(os.path.join(gnupg, "openpgp-revocs.d", fpr + ".rev")) as f:
+        gpg(gnupg, "--import", input=f.read().replace(":-----BEGIN", "-----BEGIN"))
+    write(repo, gpg(gnupg, "--armor", "--export", fpr), ".appkata/keys/gone.asc")
+    over(repo, pub, which)                                                  # and who also fills the folder, in the same push
+    full = devtools.commit(repo, "the key, revoked")
+    http = KeyServer()
+    for _ in range(2):
+        problem, detail, trust = after_sync(env, tid, http)
+        assert (problem, trust) == ("keys", 5), (problem, detail)           # not applied, and not "no problem"
+        assert detail.startswith(f"The keys folder (.appkata/keys/) is over its limits at {full[:7]}: {LIMITS[which]}"), detail
+        assert detail.endswith("No change is applied while it is.")
+        assert db.one("SELECT verified_commit FROM trusts WHERE id=?", (tid,))["verified_commit"] == first
+    git_(repo, "rm", "-q", ".appkata/keys/0*.asc")                          # the owner clears it: the revocation is read
+    devtools.commit(repo, "the folder, cleared")
+    problem, detail, trust = after_sync(env, tid, http)
+    assert (problem, trust) == ("bad", 5) and "the signing key was revoked" in detail
+    assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"} and http.asked == []
+
+
+@needs_gpg
+def test_a_keys_folder_over_a_limit_stops_the_lookup_of_a_signers_key(env, gnupg):
+    # the other place the folder is read: for the key of a signature whose key isn't at hand, at Add trust and at a sync
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    over(repo, keys.key(0), "one file too many")
+    first = keys.commit(repo, "first")
+    http = KeyServer({keys.fingerprint(0): keys.key(0)})
+    p = sync.preview_trust(http, repo)
+    assert p.error == f"The keys folder (.appkata/keys/) is over its limits at {first[:7]}: it has 65 key files (at most 64)." and not p.signers
+    assert http.asked == []                              # the key server is no way around it
+    git_(repo, "rm", "-q", ".appkata/keys/0*.asc")
+    devtools.commit(repo, "the folder, cleared")
+    assert sync.preview_trust(http, repo).error == p.error          # it is read as the commit that is checked has it
+    write(repo, TABLE + row("Xz", 5) + row("Yq", 4))
+    keys.commit(repo, "second")
+    p = sync.preview_trust(http, repo)
+    assert not p.error and http.asked == [], p.error
+    tid = sync.add_trust(db, p, root)
+    write(repo, TABLE + row("Xz", 3))
+    write(repo, keys.key(1), ".appkata/keys/nadia.asc")
+    over(repo, keys.key(1), "one file too many")
+    new = keys.commit(repo, "a new signer's", who=1)
+    git_(repo, "rm", "-q", ".appkata/keys/0*.asc")       # within its limits at the tip: it is read as the commit checked has it
+    devtools.commit(repo, "the folder, cleared")
+    for _ in range(2):
+        problem, detail, trust = after_sync(env, tid, http)
+        assert (problem, trust) == ("keys", 5) and f"at {new[:7]}: it has 66 key files" in detail, (problem, detail)
+        assert [a["fingerprint"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))] == [keys.fingerprint(0)]
 
 
 def gpg_runs(monkeypatch):

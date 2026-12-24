@@ -24,6 +24,10 @@ class GitError(Exception):
     pass
 
 
+class KeysOverLimit(GitError):
+    """A Trust's `.appkata/keys/` holds more than is read of one (R10.7.1); its text says where and which limit."""
+
+
 def git(repo: str | None, *args: str, env: dict | None = None, check: bool = True, input: bytes | None = None,
         timeout: int = GIT_TIMEOUT) -> str:
     cmd = ["git"] + (["-C", repo] if repo else []) + list(args)
@@ -448,30 +452,36 @@ def repo_gpg_keys(repo: str, commit: str) -> list[str]:
     check for armor: the name is no longer one a key is published under (CR1 #262).
 
     The folder is whoever's pushed it, in commits nobody need have signed, and it is read at every
-    Sync (R10.7.4). So only so much of it is read: the first KEY_FILES such files in the order of
-    their paths, none of more than KEY_FILE_BYTES, and KEY_BYTES of them in all. A file past a
-    limit is left unread, as if it weren't there, and the log says so. Every file was read whole,
-    whatever its size and however many there were, and each was then gpg's to parse (#839's review,
-    P1-5, B1-1). A file's size is asked before it is read; in a clone made without its files git
-    still fetches the file to say it, once, into the clone."""
-    import logging
-    log = logging.getLogger("appkata.git")
+    Sync (R10.7.4). So only so much of it is read: KEY_FILES such files, none of more than
+    KEY_FILE_BYTES, and KEY_BYTES of them in all. Every file was read whole, whatever its size and
+    however many there were, and each was then gpg's to parse (#839's review, P1-5, B1-1). A file's
+    size is asked before it is read; in a clone made without its files git still fetches the file to
+    say it, once, into the clone.
+
+    A folder over one of those limits is read not at all: a KeysOverLimit, which is the Trust's
+    problem until the folder is within them. The limits used to take the first files in the order of
+    their paths and leave the rest unread with a line in the log, so files named to sort first hid
+    the one that held an Authority's revocation, and the revoked key's changes were applied (#839's
+    review, B2-1a). No part of the folder can stand for all of it: which part is read would be its
+    pusher's choice."""
+    def over(what: str) -> KeysOverLimit:
+        return KeysOverLimit(f"The keys folder (.appkata/keys/) is over its limits at {commit[:7]}: {what}")
     names = [p for p in git(repo, "ls-tree", "-r", "--name-only", commit, "--", ".appkata/keys/", check=False).splitlines()
              if p.endswith((".asc", ".pub"))]
     if len(names) > KEY_FILES:
-        log.warning("%s: .appkata/keys/ has %d key files; the first %d are read", repo, len(names), KEY_FILES)
-    names = names[:KEY_FILES]
+        raise over(f"it has {len(names)} key files (at most {KEY_FILES})")
     sizes = git(repo, "cat-file", "--batch-check=%(objectsize)", check=False,
                 input="".join(f"{commit}:{p}\n" for p in names).encode()).splitlines() if names else []
-    out, total = [], 0
-    for p, size in zip(names, sizes):
-        if not size.isdigit():          # "<name> missing": not a file git can read at that commit
-            continue
-        if int(size) > KEY_FILE_BYTES or total + int(size) > KEY_BYTES:
-            log.warning("%s: the key file %s isn't read: %s bytes (%d a file and %d in all are)", repo, p, size, KEY_FILE_BYTES, KEY_BYTES)
-            continue
-        total += int(size)
-        out.append(git(repo, "show", f"{commit}:{p}", check=False))
+    if len(sizes) != len(names):
+        raise GitError("git cat-file didn't say the size of each key file")
+    # "<name> missing": not a file git can read at that commit
+    sized = [(p, int(size)) for p, size in zip(names, sizes) if size.isdigit()]
+    largest = max((size for _, size in sized), default=0)
+    if largest > KEY_FILE_BYTES:
+        raise over(f"one of its key files has {largest} bytes (at most {KEY_FILE_BYTES})")
+    if sum(size for _, size in sized) > KEY_BYTES:
+        raise over(f"its key files have {sum(size for _, size in sized)} bytes in all (at most {KEY_BYTES})")
+    out = [git(repo, "show", f"{commit}:{p}", check=False) for p, _ in sized]
     return [k for k in out if "BEGIN PGP PUBLIC KEY" in k]
 
 

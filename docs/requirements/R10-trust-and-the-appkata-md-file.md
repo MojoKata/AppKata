@@ -323,9 +323,12 @@ key, by a fingerprint, so AppKata looks for that key, in two places and in this 
    `.appkata/keys/` at the root of its repository: armored OpenPGP public keys (the text
    `gpg --armor --export` writes) in files named `*.asc` or `*.pub`, one key or several to a file,
    in the folder or a folder below it. Files of any other name, and keys that aren't armored, are
-   not read. The folder is read as the commit being checked has it. At most 64 of these files are
-   read, in the order of their paths, none of more than 256 KiB, and 1 MiB of them in all: a file
-   past one of those limits is not read, as if it weren't there.
+   not read. The folder is read as the commit being checked has it. At most 64 of these files, none
+   of more than 256 KiB, and 1 MiB of them in all, are what the folder may hold. Over one of those
+   limits nothing in it is read, since no part of it can stand for the whole: a Trust can't be
+   added while the commit that is checked has such a folder, and at a sync it is the Trust's
+   problem, which its row shows with the limit and the commit. Until the folder is within its
+   limits no change of the Trust is applied, and AppKata keeps using the last verified version.
 2. **keys.openpgp.org**, when the repository doesn't hold the key. AppKata asks it over HTTPS for
    the key with the fingerprint the signature names
    (`https://keys.openpgp.org/vks/v1/by-fingerprint/<fingerprint>`). That fingerprint is all the
