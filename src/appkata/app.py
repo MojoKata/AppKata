@@ -104,6 +104,7 @@ def make_tray(app, backend, icon, show_window, request_quit):
     # a Quit that waits for an install closes the window and the tray icon with it: the icon stayed, with
     # its Open AppKata, on an AppKata that takes nothing on and is about to go (R1.7.3; #845's review, U01-1)
     backend.hideWindow.connect(tray.hide)
+    backend.showWindow.connect(tray.show)       # ...and is back when that Quit is cancelled (Keep AppKata open; CR1, #883)
     return tray
 
 

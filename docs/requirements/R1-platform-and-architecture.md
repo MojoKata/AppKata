@@ -76,7 +76,11 @@ meantime. Quit closes the window while it waits; Restart AppKata and Install lea
 what they wait for ("AppKata restarts as soon as the install that is running has finished."). While a Quit waits so, the tray icon is closed with the window, and
 starting AppKata again (R1.9) shows the window only to say that AppKata is quitting and what it
 waits for: nothing is taken on, a link included. The reason AppKata's own setup hands over
-(R2.11.5) is no such start, and is still taken. An uninstall that runs an uninstaller or a package manager
+(R2.11.5) is no such start, and is still taken. The window that says AppKata is quitting has two
+buttons, **Keep AppKata open** and **Close window**. Keep AppKata open cancels the Quit: the window
+stays, the tray icon is back, and what the Quit waited for goes on (an install to its end; AppKata's
+own setup, its file still held, R2.11.5); installs the Quit stopped stay stopped. The wait has no
+time limit, so this is the way out of a Quit that waits for a setup left at Windows' prompt. An uninstall that runs an uninstaller or a package manager
 (R15.8.2, R16.4.3), the install of the Visual C++ run-time (R15.18.3) and the sandbox's one-time
 setup or repair (R17.10) can't be stopped either: while one runs, Quit, Restart AppKata and
 Install ask the same question, which lists it under "Finished first", it runs to its end the same

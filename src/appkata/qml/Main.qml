@@ -47,6 +47,7 @@ ApplicationWindow {
         function onSandboxSetupNeeded(info) { win.show(); win.raise(); confirm.ask("sandboxSetup", info) }  // R17.10
         function onQuitConfirm(info) { win.show(); win.raise(); confirm.ask("quit", info) }     // R1.7.3: Restart AppKata, Install AppKata
         function onHideWindow() { win.hide() }      // R1.7.3: quitting waits, with the window closed, for the install that can't be stopped
+        function onShowWindow() { win.show(); win.raise() }     // R1.7.3: that Quit was cancelled (Keep AppKata open)
     }
     function closeWindow() { if (hasTray) win.hide(); else requestQuit() }    // R1.7.1
     function requestQuit() {        // R1.7.3: ask first while something installs, or other work runs that a quit finishes first
@@ -142,7 +143,8 @@ ApplicationWindow {
     // While a Quit waits for what can't be stopped, the window a second start brings back shows only that, and
     // takes nothing on (R1.7.3): over the header too, whose menu has Quit and Install AppKata, with the views
     // under it disabled so that no key reaches a button either. It was a whole window under a toast, and its
-    // Restart AppKata did nothing when pressed (CR1, #885).
+    // Restart AppKata did nothing when pressed (CR1, #885). Its one way back is Keep AppKata open, which cancels
+    // the Quit: a Quit that waited for a setup left at Windows' prompt waited without limit (CR1, #883).
     Rectangle {
         id: quittingCover; objectName: "quittingCover"
         anchors.fill: parent; z: 15
@@ -157,7 +159,11 @@ ApplicationWindow {
                 text: backend.quittingSays; color: Theme.muted; font.pixelSize: 14
                 width: parent.width; wrapMode: Text.WordWrap; horizontalAlignment: Text.AlignHCenter
             }
-            FButton { objectName: "quittingClose"; text: "Close window"; anchors.horizontalCenter: parent.horizontalCenter; onClicked: win.hide() }
+            Row {
+                spacing: 10; anchors.horizontalCenter: parent.horizontalCenter
+                FButton { objectName: "quittingKeep"; text: "Keep AppKata open"; onClicked: backend.keepOpen() }
+                FButton { objectName: "quittingClose"; text: "Close window"; primary: true; onClicked: win.hide() }
+            }
         }
     }
     Popup {

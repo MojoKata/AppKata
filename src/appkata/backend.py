@@ -135,6 +135,7 @@ class Backend(QObject):
     sandboxSetupNeeded = Signal("QVariant")      # {url, name, version, choice, ...}: "Set up the sandbox?" (R17.10)
     quitConfirm = Signal("QVariant")             # {then}: "Quit while installing?", asked by Restart AppKata and Install AppKata (R1.7.3)
     hideWindow = Signal()                        # quitting waits for an install to end: the window closes now (R1.7.3)
+    showWindow = Signal()                        # ...and that Quit was cancelled: the window and the tray icon are back (keepOpen)
     _setupThenInstall = Signal("QVariant")
     _setupEnded = Signal(object)                 # AppKata's own setup ended with AppKata still open: its exit code, or why it didn't start
     _planned = Signal("QVariant")                # {url, choice}: a first install with nothing to ask, from its plan's worker (R4.9.1);
@@ -421,6 +422,23 @@ class Backend(QObject):
         elif self._setup_over:              # its setup has ended and AppKata goes before saying what it ended with
             self._keep_exit_code()
         self._close_then(self._quit)
+
+    @Slot()
+    def keepOpen(self) -> None:
+        """Keep AppKata open, in the window of a Quit that waits (Main.qml): the Quit is cancelled.
+        The window and the tray icon are back, and what the Quit waited for goes on as it would have
+        without it: an install to its end, AppKata's own setup still running, its file still held by
+        this AppKata (_restart_self), and installs open again unless that setup is about to close it.
+        A Quit that waited for a setup left at Windows' prompt waited for good, unseen, and the one
+        window that showed it had no way back (CR1, #883). Stopped downloads stay stopped (R1.7.3)."""
+        if not self._quitting:
+            return
+        log.info("the Quit is cancelled (Keep AppKata open); it waited for %s", ", ".join(self._quit_waits()) or "nothing any more")
+        self._quitting, self._then = False, None
+        with self._closing_lock:
+            self._closing = self._setup_begun       # its own setup still closes AppKata when it installs
+        self.busyChanged.emit()         # the window is a running AppKata's again (quittingSays), and Quit asks again
+        self.showWindow.emit()
 
     def quit_asked(self) -> bool:
         """Whether a Quit was confirmed with something to wait for: the window is closed from then until

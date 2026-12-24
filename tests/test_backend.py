@@ -3183,7 +3183,7 @@ def test_the_window_brought_back_while_a_quit_waits_shows_only_that_and_offers_n
             QTest.mouseClick(win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(x, y))
         QMetaObject_call(win, "requestQuit")                      # the shortcut, and the tray's Quit AppKata: asked and answered already
         assert not wait(lambda: confirm.property("visible"), 0.3) and did.quits == [] and win.isVisible()
-        close = cover.findChild(QObject, "quittingClose")         # its one button closes the window again, and nothing else
+        close = cover.findChild(QObject, "quittingClose")         # Close window closes the window again, and nothing else
         centre = close.mapToScene(close.boundingRect().center()).toPoint()
         QTest.mouseClick(win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, centre)
         assert wait(lambda: not win.isVisible()) and did.quits == []
@@ -3194,6 +3194,77 @@ def test_the_window_brought_back_while_a_quit_waits_shows_only_that_and_offers_n
         win.hide()
         win.deleteLater(), engine.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
+
+
+# CR1, #883 (the owner's decision B). How it slipped past: a Quit's wait was tested with a setup that ends, and one
+# left at Windows' prompt doesn't: the wait had no limit and the only window that showed it had no way back. The
+# class is a wait with no way out, so the way out is asked here for each thing a Quit waits for, in the window
+# itself over a real backend and with a real tray icon's wiring: what is back, and what goes on untouched.
+@pytest.mark.parametrize("waits_for", ["an install", "AppKata's own setup"])
+def test_keep_appkata_open_cancels_a_quit_that_waits_and_what_it_waited_for_goes_on(be, slow, pending, waits_for, monkeypatch):
+    from PySide6.QtCore import QObject, Qt
+    from PySide6.QtGui import QIcon
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+    from appkata import app
+    did = pending("everyone")
+    icon_did = []
+    monkeypatch.setattr(QSystemTrayIcon, "show", lambda self: icon_did.append("shown"))
+    monkeypatch.setattr(QSystemTrayIcon, "hide", lambda self: icon_did.append("hidden"))
+    engine, win = _main_window(be)
+    tray = app.make_tray(QApplication.instance(), be, QIcon(), lambda view="": win.show(), lambda: QMetaObject_call(win, "requestQuit"))
+    try:
+        win.show()
+        cover, header, body, confirm = (win.findChild(QObject, name) for name in ("quittingCover", "headerBar", "body", "confirm"))
+        if waits_for == "an install":
+            be._install(URL, "")
+            slow.let(URL, "downloaded")
+            assert wait(lambda: slow.at(URL) == "installing")
+        else:
+            be.restartSelf()
+            assert wait(did.runs.is_set) and did.open == [did.file]
+        be.quitConfirmed({})                                      # Quit AppKata, in "Quit while installing?"
+        assert slow.hidden == [1] and wait(lambda: not win.isVisible()) and icon_did == ["shown", "hidden"]
+        win.show()                                                # a second start brings the window back (app.py, from_other)
+        assert wait(cover.isVisible)
+        keep = cover.findChild(QObject, "quittingKeep")
+        assert keep.property("text") == "Keep AppKata open" and keep.isVisible()
+        QTest.mouseClick(win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                         keep.mapToScene(keep.boundingRect().center()).toPoint())
+        # the Quit is cancelled: the window is a running AppKata's again, and the tray icon is back
+        assert wait(lambda: not cover.isVisible()) and win.isVisible() and header.isEnabled() and body.isEnabled()
+        assert be.quittingSays == "" and not be.quit_asked() and not be.quit_waits() and icon_did == ["shown", "hidden", "shown"]
+        assert did.quits == [] and slow.quits == []
+        if waits_for == "an install":
+            assert slow.at(URL) == "installing" and not be._closing         # it goes on, and installs are open again
+            slow.let(URL, "placed")
+            assert wait(lambda: settled(be)) and slow.at(URL) == "placed"
+        else:
+            # the setup goes on, its file still held by this AppKata, which it is still about to close: no install starts
+            assert did.runs.is_set() and did.open == [did.file] and be._setup_runs and be._closing
+            assert be.quitAsks and be.finishing == ["AppKata's update (Installing…)"]
+            QMetaObject_call(win, "requestQuit")                  # Quit asks again, as before it was first answered
+            assert wait(lambda: confirm.property("opened"))
+            QMetaObject_call(confirm, "close")
+            did.ends = 5
+            did.over.set()                                        # the setup ends, having installed nothing: said in the window
+            assert wait(lambda: not be._setup_begun) and did.held == [[did.file]] and did.open == []
+            assert slow.toasts[-1][0] == "error" and "(exit code 5)" in slow.toasts[-1][1] and "setupNote" not in own_install(be)[1]
+        assert not wait(lambda: did.quits or slow.quits, 0.3)     # and AppKata doesn't quit when what the Quit waited for ends
+        assert win.isVisible() and not be._closing
+        be.keepOpen()                                             # with no Quit waiting it does nothing
+        assert icon_did == ["shown", "hidden", "shown"]
+    finally:
+        tray.deleteLater()
+        _close_main_window(engine, win)
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("The window that says AppKata is quitting has two buttons, **Keep AppKata open** and **Close window**. Keep AppKata open "
+            "cancels the Quit: the window stays, the tray icon is back, and what the Quit waited for goes on (an install to its end; "
+            "AppKata's own setup, its file still held, R2.11.5); installs the Quit stopped stay stopped. The wait has no time limit, "
+            "so this is the way out of a Quit that waits for a setup left at Windows' prompt."
+            ) in " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
 
 
 def QMetaObject_call(obj, name):
