@@ -1571,6 +1571,11 @@ class Backend(QObject):
                 refused = self._command_refused(url)      # before: a refusal is said when it is news (R4.3.1.3)
                 rec = {}
                 if pin and target in install.kept_versions(self.db, url):      # a kept version: no download (R4.3.1.5)
+                    # ...and no phase of switch_to's own: it is an install that can't be stopped from its start
+                    # (`current`, the links, the menu entry and the record are changed one after the other), as
+                    # update_channel is. Without the mark a quit, or Restart AppKata, went ahead in the middle
+                    # of it, and "Quit while installing?" listed it as a download (#845's review, U01-2)
+                    phase("Installing")
                     install.switch_to(self.db, {**a, "sandbox": sbx}, target, port, rel["date"])
                 else:
                     # the app's kind is known once its files are placed (R17.3.3, review 2 F4): install()

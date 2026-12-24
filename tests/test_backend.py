@@ -2638,6 +2638,57 @@ def test_every_quit_waits_for_the_install_that_cant_be_stopped(be, slow):
     assert wait(lambda: settled(be)) and slow.at(OTHER) == ""
 
 
+# #845's review, U01-2. How it slipped past: #486's tests hold install.install, the one road that names its phases
+# itself. The class is a road of an install that changes the computer with no Installing mark, so each road the two
+# workers have into appkata_core.install is held here, and asked whether a quit waits for it.
+_ROADS = ["a download's install", "a kept version, switched to", "a package's install", "a package's update"]
+
+
+@pytest.mark.parametrize("road", _ROADS)
+def test_every_road_of_an_install_is_waited_for_by_a_quit_once_it_changes_the_computer(be, slow, road, monkeypatch):
+    from appkata_core import install
+    inside, go = threading.Event(), threading.Event()
+    end = go.set
+
+    def held(*a, **k):
+        if road == "a package's install":
+            a[5]("Installing")                              # install_channel's own step into the phase (its `phase`)
+        inside.set()
+        assert go.wait(20)
+        raise install.InstallError("ended by the test")
+    if road == "a download's install":
+        be._install(URL, "")
+        slow.let(URL, "downloaded")
+        assert wait(lambda: slow.at(URL) == "installing")
+        end = lambda: slow.let(URL, "placed")               # noqa: E731
+    elif road == "a kept version, switched to":
+        monkeypatch.setattr(install, "kept_versions", lambda db, url: ["1.0"])
+        monkeypatch.setattr(install, "switch_to", held)
+        be._install(URL, "1.0")
+        assert wait(inside.is_set)
+    else:
+        monkeypatch.setattr(install, "install_channel", held), monkeypatch.setattr(install, "update_channel", held)
+        if road == "a package's update":
+            installed_as(be, "1.0", {**PACKAGE, "verified": "signed", "signer": "Ubuntu", "repository": "Ubuntu"})
+        be._install_channel(URL, {"channel": "package", "value": "demo"}, "", confirmed=True, update=road == "a package's update")
+        assert wait(inside.is_set)
+    assert be._installing_now() == [URL] and be.busy[URL]["phase"] == "Installing"
+    be.quitConfirmed({})                                    # Quit AppKata, in "Quit while installing?"
+    assert slow.hidden == [1] and not wait(lambda: slow.quits, 0.3)
+    threading.Timer(0.3, end).start()
+    began = time.monotonic()
+    be.finish_installs()                                    # the quit nothing asked about waits for it too
+    assert time.monotonic() - began > 0.2
+    assert wait(lambda: len(slow.quits) == 1 and settled(be))
+    # every call the two workers make into appkata_core.install that installs is one of the roads above
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "src", "appkata", "backend.py"), encoding="utf-8") as f:
+        source = f.read()
+    import re
+    assert sorted(re.findall(r"\binstall\.(install|install_channel|update_channel|switch_to)\(", source)) == \
+        ["install", "install_channel", "switch_to", "update_channel"]
+
+
 def test_an_install_stays_one_that_cant_be_stopped_whatever_its_progress_says(be, slow):
     # a package's install reports through the download's progress, which wrote the phase back to Downloading
     be._install(URL, "")
