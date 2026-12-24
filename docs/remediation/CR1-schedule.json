@@ -808,7 +808,9 @@
     882,
     886,
     890,
-    892
+    892,
+    893,
+    894
    ],
    "files": [
     "docs/build.md",
@@ -828,7 +830,8 @@
     "docs/requirements/R2-apps-and-sources.md",
     "src/appkata_core/applog.py",
     "tests/test_core.py",
-    "tests/test_selfinstall.py"
+    "tests/test_selfinstall.py",
+    "tests/test_backend.py"
    ]
   },
   {
@@ -13870,6 +13873,28 @@
    "size": "small",
    "proof": "No gpg-agent of the test's home left after it",
    "note": "Found by #845's round 2."
+  },
+  {
+   "finding": 893,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/app.py",
+    "src/appkata/backend.py"
+   ],
+   "size": "small",
+   "proof": "Docs only: the docstrings match the order the code has",
+   "note": "Found by #845's pass 3; a leftover under the stopping rule. Fixed in U12 instead if the owner's N2 answer brings a round there."
+  },
+  {
+   "finding": 894,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "The N2 test's cases assert the cause in the App log",
+   "note": "Found by #845's pass 3; a leftover under the stopping rule. Fixed in U12 instead if the owner's N2 answer brings a round there."
   }
  ],
  "shared_files": [
