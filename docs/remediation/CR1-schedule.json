@@ -806,7 +806,9 @@
     811,
     869,
     882,
-    886
+    886,
+    890,
+    892
    ],
    "files": [
     "docs/build.md",
@@ -825,7 +827,8 @@
     "tests/test_windows.py",
     "docs/requirements/R2-apps-and-sources.md",
     "src/appkata_core/applog.py",
-    "tests/test_core.py"
+    "tests/test_core.py",
+    "tests/test_selfinstall.py"
    ]
   },
   {
@@ -2129,14 +2132,16 @@
     366,
     368,
     670,
-    888
+    888,
+    891
    ],
    "files": [
     "scripts/test-windows-vm.sh",
     "src/appkata/winframe.py",
     "tests/skips/tier1.txt",
     "tests/test_windows.py",
-    "src/appkata/qml/Main.qml"
+    "src/appkata/qml/Main.qml",
+    "tests/test_backend.py"
    ]
   },
   {
@@ -13832,6 +13837,39 @@
    "size": "small",
    "proof": "A VM screenshot at 1280×800: the window inside the work area",
    "note": "Seen on the VM by #845's round-1 run."
+  },
+  {
+   "finding": 890,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "src/appkata_core/install.py",
+    "tests/test_selfinstall.py"
+   ],
+   "size": "small",
+   "proof": "Unit tests of read errors 32 and 33; a VM run with a locked byte range",
+   "note": "Found by #845's round 2."
+  },
+  {
+   "finding": 891,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/qml/Main.qml",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "A QML test: a popup open when quitting turns true is closed",
+   "note": "Found by #845's round 2; unverified."
+  },
+  {
+   "finding": 892,
+   "readiness": "ready",
+   "files": [
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "No gpg-agent of the test's home left after it",
+   "note": "Found by #845's round 2."
   }
  ],
  "shared_files": [
@@ -13954,6 +13992,10 @@
   {
    "finding": 863,
    "why": "R1.7.3 says quitting stops all background work: whether an import and a review's push are waited for too is the owner's, asked at #845's walk thru."
+  },
+  {
+   "finding": 889,
+   "why": "Waits on the owner's answer to #845's N2 (refine): where a setup's outcome is said when a Quit was waiting."
   }
  ]
 }
