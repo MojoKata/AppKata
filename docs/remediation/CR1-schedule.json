@@ -1851,7 +1851,8 @@
     612,
     613,
     727,
-    836
+    836,
+    844
    ],
    "files": [
     ".github/workflows/ci.yml",
@@ -1869,7 +1870,8 @@
     "tests/test_parts.py",
     "tests/test_pinned_inputs.py",
     "tests/test_workflows.py",
-    "tests/skips/windows.txt"
+    "tests/skips/windows.txt",
+    "scripts/lib-tier1.sh"
    ]
   },
   {
@@ -13287,6 +13289,18 @@
    "size": "small",
    "proof": "tests/test_mutate.py holds each survivor's function to one that exists.",
    "note": "Found by U08's relay batches 3 and 4."
+  },
+  {
+   "finding": 844,
+   "readiness": "ready",
+   "files": [
+    "scripts/lib-tier1.sh",
+    ".github/workflows/ci.yml",
+    "scripts/ci_times.py"
+   ],
+   "size": "medium",
+   "proof": "CI: the tier 1 image is built once a run and each part starts pytest within seconds; a slow image build no longer fails ci-times.",
+   "note": "Seen in #839's CI runs on 2026-12-23."
   }
  ],
  "shared_files": [
