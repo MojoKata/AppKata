@@ -775,14 +775,24 @@
     899,
     902,
     922,
-    923
+    923,
+    924,
+    925,
+    926,
+    927,
+    928,
+    929,
+    930,
+    931
    ],
    "files": [
     "src/appkata_core/gitsig.py",
     "src/appkata_core/sync.py",
     "tests/test_trust.py",
     "docs/requirements/R10-trust-and-the-appkata-md-file.md",
-    "src/appkata_core/transfer.py"
+    "src/appkata_core/transfer.py",
+    "docs/requirements/R7-sources-perspective.md",
+    "docs/requirements/R11-settings.md"
    ],
    "depends_on": [
     "U54"
@@ -14346,6 +14356,101 @@
    "size": "small",
    "proof": "Ask git which host each https form reaches; then the same test",
    "note": "Found by #881's round 4 (Dec 24)."
+  },
+  {
+   "finding": 924,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #881's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 925,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "docs/requirements/R7-sources-perspective.md"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #881's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 926,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/sync.py",
+    "src/appkata_core/transfer.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #881's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 927,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #881's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 928,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "docs/requirements/R7-sources-perspective.md"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #881's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 929,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "docs/requirements/R7-sources-perspective.md",
+    "docs/requirements/R11-settings.md"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #881's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 930,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/sync.py",
+    "src/appkata_core/transfer.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #881's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 931,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/sync.py",
+    "src/appkata_core/transfer.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #881's pass 5 (Dec 24), cycle 5 of 5. The owner's standing approval chose A."
   }
  ],
  "shared_files": [
