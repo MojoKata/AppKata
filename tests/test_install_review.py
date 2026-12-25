@@ -1,10 +1,12 @@
 """Installing from a local web server (R4), and writing reviews with git (R8)."""
 
 import email
+import errno
 import hashlib
 import http.server
 import io
 import json
+import logging
 import os
 import re
 import shlex
@@ -141,7 +143,7 @@ def test_a_file_is_checked_against_the_first_of_its_releases_checksum_files_that
     with two such files. Here each of them, in each order, as a release publishes them."""
     others, used = _CHECKSUM_FILES[release]
     a, files = _release_with(server, others)
-    assert install.expected_sha256(a, files)[:2] == ((_SHA, used) if used else ("", ""))
+    assert install.expected_sha256(a, files)[:2] == (({_SHA}, used) if used else (set(), ""))
     # the same release with another file under that name: stopped wherever a SHA-256 of it is published
     a, files = _release_with(server, others, data=b"tampered")
     if used:
@@ -202,7 +204,7 @@ def test_a_checksum_file_that_gives_no_checksum_is_said_with_the_reason(server, 
     install went on as Unverified with no word of it, as if the release published nothing."""
     others, used, why = _NO_CHECKSUM[release]
     a, files = _release_of(server, others)
-    assert install.expected_sha256(a, files) == (_SHA if used else "", used, why)
+    assert install.expected_sha256(a, files) == ({_SHA} if used else set(), used, why)
 
 
 @linux_only
@@ -214,6 +216,272 @@ def test_an_install_that_couldnt_use_its_releases_checksum_file_keeps_why_in_its
     assert rec == json.loads(env.one("SELECT record FROM installs")["record"])
     assert (rec["verified"], rec["checksum_source"], rec.get("checksum_reason")) == ("checksum" if used else "unverified", used, why or None)
     assert ("checked against no checksum: " + why in caplog.text) == bool(why)
+
+
+# How a release names its file -> how its checksum list names it: (the list's text, the SHA-256s it gives for this file: none when no line is its)
+_LISTED_AS = {
+    "a path, listed by that path": ("dist/App.AppImage", f"{_OTHER}  dist/Other.AppImage\n{_SHA}  dist/App.AppImage\n", [_SHA]),       # the finding's case
+    "a path, listed by the file's own name": ("dist/App.AppImage", f"{_SHA}  App.AppImage\n", [_SHA]),
+    "a path, listed from the build's folder": ("dist/App.AppImage", f"{_SHA} *./dist/App.AppImage\n", [_SHA]),
+    # #845's review, U01-3: a path against another path is another file, whatever the two end in. Each case here was
+    # held to the other file's digest, and its install stopped as not matching a checksum the list doesn't give for it
+    "a path, and the list has only a file of that name in another folder": ("dist/App.AppImage", f"{_SHA}  out/linux/App.AppImage\n", []),
+    "one of two files of one name, and the list has only the other's path": ("windows/App.AppImage", f"{_SHA}  linux/App.AppImage\n", []),
+    "a path, and the list has only that name under a longer path": ("dist/App.AppImage", f"{_SHA}  ./out/dist/App.AppImage\n", []),
+    "a path by backslashes, and the list has only another folder's": ("windows\\App.AppImage", f"{_SHA}  linux/App.AppImage\n", []),
+    "a path by backslashes, listed by that path": ("dist\\App.AppImage", f"{_SHA}  dist\\App.AppImage\n", [_SHA]),
+    "a path by backslashes, listed with slashes": ("dist\\App.AppImage", f"{_SHA}  dist/App.AppImage\n", [_SHA]),
+    "a name, listed by a path": ("App.AppImage", f"{_SHA}  ./dist/App.AppImage\n", [_SHA]),
+    "a name, listed by it": ("App.AppImage", f"{_SHA}  App.AppImage\n", [_SHA]),
+    "one of two files of one name, each listed by its path, this one last":
+        ("x86_64/App.AppImage", f"{_OTHER}  arm64/App.AppImage\n{_SHA}  x86_64/App.AppImage\n", [_SHA]),
+    "one of two files of one name, each listed by its path, this one first":
+        ("x86_64/App.AppImage", f"{_SHA}  x86_64/App.AppImage\n{_OTHER}  arm64/App.AppImage\n", [_SHA]),
+    "a path, and the list has only a file whose name ends as this one's": ("dist/App.AppImage", f"{_SHA}  dist/My-App.AppImage\n", []),
+    "a path, and the list has only a folder of that name": ("dist/App.AppImage", f"{_SHA}  App.AppImage/readme.txt\n", []),
+    "a path, and the list has only another file of its folder": ("dist/App.AppImage", f"{_SHA}  dist/Other.AppImage\n", []),
+    # #845's review, N4 (the owner's decision A): the release names its file by the name alone, and the list has files of
+    # that name in two folders. It doesn't say which one the release's file is, so the file passes as either of them; it
+    # was held to the first line's, and stopped when it was the other. A third file under that name is still stopped.
+    "a name, and the list has files of that name in two folders, this one last":
+        ("App.AppImage", f"{_OTHER}  windows/App.AppImage\n{_SHA}  linux/App.AppImage\n", [_OTHER, _SHA]),
+    "a name, and the list has files of that name in two folders, this one first":
+        ("App.AppImage", f"{_SHA}  linux/App.AppImage\n{_OTHER}  windows/App.AppImage\n", [_OTHER, _SHA]),
+    "a name, listed by it and by a path as well: its own line is the one": ("App.AppImage", f"{_OTHER}  old/App.AppImage\n{_SHA}  App.AppImage\n", [_SHA]),
+    "a name, listed in two folders with one value": ("App.AppImage", f"{_SHA}  a/App.AppImage\n{_SHA}  b/App.AppImage\n", [_SHA]),
+}
+
+
+@pytest.mark.parametrize("named", list(_LISTED_AS))
+def test_a_file_is_found_in_a_checksum_list_by_the_releases_name_for_it_or_by_its_own(env, server, named):
+    """R4.4 (CR1.3-55): "the one a checksum file of the release lists for it". A list's line was cut
+    to its last part and compared with the release's name for the file as it came, so a file the
+    release named as a path (`dist/App.AppImage`) was on no line, listed by that path or by its own
+    name: installed Unverified, "SHA256SUMS doesn't list this file", and a changed file not stopped.
+    Every test's release named its file by a plain name. Here each way to name the file, on each
+    side."""
+    name, text, listed = _LISTED_AS[named]
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
+        assert ("A list's line is the file's when it names the file as the release does, or when one of the two gives the file's name "
+                "alone and the other a path that ends in it (`./dist/app.AppImage` for `app.AppImage`); a line for a file of that name "
+                "in another folder is another file's. When more than one line is the file's and they differ (a release that names its "
+                "file `app.bin` beside a list with `linux/app.bin` and `windows/app.bin`), the list doesn't say which one the file is, "
+                "and the file passes when its SHA-256 is any of theirs.") in " ".join(f.read().split())
+    root, base = server
+    (root / "SHA256SUMS").write_text(text, newline="\n")
+    a = Asset(name, base + "/App.AppImage")
+    files = [a, Asset("SHA256SUMS", base + "/SHA256SUMS")]
+    assert install.expected_sha256(a, files) == ((set(listed), "SHA256SUMS", "") if listed else (set(), "", "SHA256SUMS doesn't list this file"))
+    (root / "App.AppImage").write_bytes(b"tampered")           # another file under that name: stopped where the list has it
+    if listed:
+        with pytest.raises(install.InstallError, match=re.escape("doesn't match its checksum (SHA256SUMS)")):
+            install.install(env, APP, a, "appimage", files)
+        assert _downloads() == [] and env.one("SELECT * FROM installs") is None
+
+
+@linux_only
+@pytest.mark.parametrize("first", ["linux", "windows"])
+def test_a_file_named_alone_passes_as_either_file_of_that_name_its_list_has_and_as_no_other(env, server, tmp_path, first):
+    # #845's review, N4. How it slipped past: every case above gives the file one line that can be its own. The class is
+    # a list that doesn't say which of its lines is the file's, so the install itself is asked, with each of the two files
+    # published under the release's name, in each order of the list, and with a third file under that name.
+    root, base = server
+    theirs = {"linux": _FILE, "windows": b"another file"}
+    lines = [f"{hashlib.sha256(theirs[folder]).hexdigest()}  {folder}/App.AppImage" for folder in (first, "windows" if first == "linux" else "linux")]
+    (root / "SHA256SUMS").write_text("\n".join(lines) + "\n", newline="\n")
+    a = Asset("App.AppImage", base + "/App.AppImage")
+    files = [a, Asset("SHA256SUMS", base + "/SHA256SUMS")]
+    for n, data in enumerate(theirs.values()):
+        (root / "App.AppImage").write_bytes(data)
+        rec = install.install(env, APP, a, "appimage", files, portable=install.Portable(folder=str(tmp_path / f"apps{n}"), app_menu=False))
+        assert (rec["verified"], rec["checksum_source"]) == ("checksum", "SHA256SUMS")
+        env.x("DELETE FROM installs")
+    (root / "App.AppImage").write_bytes(b"tampered")
+    with pytest.raises(install.InstallError, match=re.escape("doesn't match its checksum (SHA256SUMS)")):
+        install.install(env, APP, a, "appimage", files, portable=install.Portable(folder=str(tmp_path / "apps9"), app_menu=False))
+    assert env.one("SELECT * FROM installs") is None
+    assert install.expected_sha256(a, files) == ({_SHA, _OTHER}, "SHA256SUMS", "")
+
+
+def test_a_release_whose_checksum_list_is_in_the_bsd_form_is_checked_against_it(env, server):
+    # CR1, #855: "SHA256SUMS doesn't list this file" beside a list that has it, and a changed file not stopped
+    root, base = server
+    (root / "App.AppImage").write_bytes(_FILE)
+    (root / "SHA256SUMS").write_text(f"SHA256 (Other.AppImage) = {_OTHER}\nSHA256 (App.AppImage) = {_SHA}\n", newline="\n")
+    a = Asset("App.AppImage", base + "/App.AppImage")
+    files = [a, Asset("SHA256SUMS", base + "/SHA256SUMS")]
+    assert install.expected_sha256(a, files) == ({_SHA}, "SHA256SUMS", "")
+    (root / "App.AppImage").write_bytes(b"tampered")
+    with pytest.raises(install.InstallError, match=re.escape("doesn't match its checksum (SHA256SUMS)")):
+        install.install(env, APP, a, "appimage", files)
+    assert _downloads() == [] and env.one("SELECT * FROM installs") is None
+    # a name's own brackets and its own ") = " are its own too: the BSD form is cut at the last one
+    assert install._sha256_in(f"SHA256 (App (1).AppImage) = {_SHA}\n", "App (1).AppImage") == {_SHA}
+    assert install._sha256_in(f"SHA256 (a) = b) = {_SHA}\n", "a) = b") == {_SHA}
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
+        assert ("A list's line has one of two forms: `<SHA-256> <file>`, as `sha256sum` writes it (GNU's form), or "
+                "`SHA256 (<file>) = <SHA-256>`, as `shasum --tag` and BSD's `sha256` write it (the BSD form).") in " ".join(f.read().split())
+
+
+_LISTS_NOTHING = "{} doesn't list this file"
+# A release of two programs and its checksum files, each holding one digest and no file name
+# (how the release names the program, [(a checksum file, the digest in it)]) -> the file whose digest is this program's, the reason when none is
+_ONE_DIGEST = {
+    "a list holding the other file's digest":                          # the finding's case
+        ("App.AppImage", [("SHA256SUMS", _OTHER)], "", _LISTS_NOTHING.format("SHA256SUMS")),
+    "a list holding this file's digest": ("App.AppImage", [("SHA256SUMS", _SHA)], "", _LISTS_NOTHING.format("SHA256SUMS")),
+    "a checksums.txt holding a digest": ("App.AppImage", [("checksums.txt", _OTHER)], "", _LISTS_NOTHING.format("checksums.txt")),
+    "a platform's list holding a digest":
+        ("App.AppImage", [("linux-sha256sums.txt", _OTHER)], "", _LISTS_NOTHING.format("linux-sha256sums.txt")),
+    "a list holding a digest, then one that lists the file":
+        ("App.AppImage", [("SHA256SUMS", _OTHER), ("checksums.txt", f"{_SHA}  App.AppImage")], "checksums.txt", ""),
+    "the file's own .sha256": ("App.AppImage", [("App.AppImage.sha256", _SHA)], "App.AppImage.sha256", ""),
+    "the file's own .sha256sum": ("App.AppImage", [("App.AppImage.sha256sum", _SHA)], "App.AppImage.sha256sum", ""),
+    "the file's own .SHA256, as the release wrote it": ("App.AppImage", [("app.appimage.SHA256", _SHA)], "app.appimage.SHA256", ""),
+    "the file's own .sha256, after a list holding a digest":
+        ("App.AppImage", [("SHA256SUMS", _OTHER), ("App.AppImage.sha256", _SHA)], "App.AppImage.sha256", ""),
+    "the own .sha256 of a file named as a path": ("dist/App.AppImage", [("dist/App.AppImage.sha256", _SHA)], "dist/App.AppImage.sha256", ""),
+    "the other file's own .sha256 and a list holding a digest":
+        ("App.AppImage", [("Other.AppImage.sha256", _OTHER), ("SHA256SUMS", _OTHER)], "", _LISTS_NOTHING.format("SHA256SUMS")),
+}
+
+
+@pytest.mark.parametrize("ends", ["", "\n", "\r\n", "  \n\n"])
+@pytest.mark.parametrize("release", list(_ONE_DIGEST))
+def test_a_digest_with_no_file_name_is_a_files_checksum_only_in_that_files_own_checksum_file(server, release, ends):
+    """R4.4 (CR1.3-56): "the file's own first (`<file>.sha256`, `<file>.sha256sum`), then the
+    release's lists". A file of one digest and no name was read as naming whichever file was looked
+    for, in a list as well: every file of the release was held to that digest, and all but one were
+    refused as not matching their checksum by a list that doesn't name them. The tests' bare digests
+    were all in a `<file>.sha256`. Here one in each kind of checksum file, in a release of two
+    programs."""
+    name, sums, used, why = _ONE_DIGEST[release]
+    root, base = server
+    a, other = Asset(name, base + "/App.AppImage"), Asset("Other.AppImage", base + "/Other.AppImage")
+    for i, (file, text) in enumerate(sums):
+        (root / f"sums-{i}").write_bytes((text + ends).encode())
+    files = [a, other] + [Asset(file, f"{base}/sums-{i}") for i, (file, _) in enumerate(sums)]
+    assert install.expected_sha256(a, files) == ({_SHA} if used else set(), used, why)
+    if len(sums) == 1 and not used:              # a list alone: the other program is held to its digest no more than this one
+        assert install.expected_sha256(other, files) == (set(), "", why)
+
+
+# What a checksum list's line can look like -> whether it is App.AppImage's
+_LINES = {
+    f"{_SHA}  App.AppImage": True, f"{_SHA} App.AppImage": True, f"{_SHA} *App.AppImage": True, f"{_SHA}\tApp.AppImage": True,
+    f"{_SHA}  App.AppImage  \t ": True, f"  {_SHA}  App.AppImage": True, f"{_SHA}  App.AppImage\r": True,
+    f"{_SHA.upper()}  App.AppImage": True, f"{_SHA}   *./App.AppImage": True,
+    f"{_SHA}App.AppImage": False, f"{_SHA}": False, f"{_SHA}  ": False, f"{_SHA}  *": False, f"{_SHA[:63]}  App.AppImage": False,
+    f"{_SHA}0  App.AppImage": False, f"{_SHA[:63]}g  App.AppImage": False, f"{_SHA}  App.AppImage x": False,
+    f"{_SHA}  x App.AppImage": False, f"{_SHA}  **App.AppImage": False, f"App.AppImage  {_SHA}": False,
+    "": False,
+    # CR1, #855: the BSD form, `SHA256 (<file>) = <SHA-256>`, as `shasum --tag` and BSD's `sha256` write it. It was read
+    # as no line at all, since every line here that held a digest began with it. Each part of the form is asked.
+    f"SHA256 (App.AppImage) = {_SHA}": True, f"SHA256 (App.AppImage) = {_SHA.upper()}": True, f"  SHA256 (App.AppImage) = {_SHA}  ": True,
+    f"SHA256 (App.AppImage) = {_SHA}\r": True, f"SHA256 (./dist/App.AppImage) = {_SHA}": True,
+    f"SHA256 (Other.AppImage) = {_SHA}": False, f"SHA256 (App.AppImage) = {_SHA[:63]}": False, f"SHA256 (App.AppImage) = {_SHA}0": False,
+    f"SHA256 () = {_SHA}": False, f"SHA256 (App.AppImage = {_SHA}": False, f"SHA256 (App.AppImage) {_SHA}": False,
+    f"SHA256(App.AppImage)= {_SHA}": False,                 # openssl's own form, which is neither
+    f"SHA512 (App.AppImage) = {_SHA}": False, f"SHA1 (App.AppImage) = {_SHA}": False, f"MD5 (App.AppImage) = {_SHA}": False,
+    f"SHA256 (App.AppImage) = {_SHA} x": False, f"SHA256 (*App.AppImage) = {_SHA}": False,
+}
+
+
+@pytest.mark.parametrize("line", list(_LINES))
+def test_the_lines_of_a_checksum_list_that_name_a_file(line):
+    """R4.4: a line is a SHA-256 of 64 hex digits, spaces, and the file's name (after `*`, as
+    sha256sum marks a file read as binary), whatever space is around them."""
+    for text in (line, line + "\n", f"{_OTHER}  Other.AppImage\n{line}\n{_OTHER}  More.AppImage\n"):
+        assert install._sha256_in(text, "App.AppImage") == ({_SHA} if _LINES[line] else set())
+    assert install._sha256_in(f"{_SHA}  My  App.AppImage\n", "My  App.AppImage") == {_SHA}     # a name's own spaces are its own
+
+
+_N = (1 << 20) - 200                # with a line or two more, the 1 MB that is read of a checksum file
+_MINE_LINE = f"{_SHA}  App.AppImage\n"
+# 1 MB that a release can publish as a checksum file -> (whether it is read as the file's own, what it gives for App.AppImage)
+_SLOW_LISTS = {
+    "a name, a long run of spaces, and one more character": (_OTHER + " x" + " " * _N + "y\n" + _MINE_LINE, False, _SHA),     # the finding's case
+    "the same with tabs": (_OTHER + " x" + "\t" * _N + "y\n" + _MINE_LINE, False, _SHA),
+    "many names, each with a run of spaces in it": ((_OTHER + " x" + " " * 1000 + "y" + " " * 1000 + "z\n") * (_N // 2070) + _MINE_LINE, False, _SHA),
+    "one name of many runs of spaces": (_OTHER + " " + ("x" + " " * 50) * (_N // 51) + "y\n" + _MINE_LINE, False, _SHA),
+    "a long run of spaces before the name": (_OTHER + " " * _N + "x\n" + _MINE_LINE, False, _SHA),
+    "a long run of spaces after this file's name": (_SHA + "  App.AppImage" + " " * _N, False, _SHA),
+    "a long run of spaces before this file's line": (" " * _N + _MINE_LINE, False, _SHA),
+    "a line of spaces and one character": (" " * _N + "y\n" + _MINE_LINE, False, _SHA),
+    "a line of nothing but hex digits": ("a" * _N + "\n" + _MINE_LINE, False, _SHA),
+    "a digest, a space and a name of 1 MB": (_OTHER + " " + "x" * _N + "\n" + _MINE_LINE, False, _SHA),
+    "empty lines": ("\n" * _N + _MINE_LINE, False, _SHA),
+    "the BSD form with a name of 1 MB": ("SHA256 (" + "x" * _N + ") = " + _OTHER + "\n" + _MINE_LINE, False, _SHA),
+    "the BSD form with a name of nothing but its own ends": ("SHA256 (" + ") = " * (_N // 4) + "\n" + _MINE_LINE, False, _SHA),
+    "many lines that start as the BSD form does": ("SHA256 (\n" * (_N // 9) + f"SHA256 (App.AppImage) = {_SHA}\n", False, _SHA),
+    "the file's own digest between runs of spaces": (" " * (_N // 2) + _SHA + " \n" * (_N // 4), True, _SHA),
+    "the file's own digest, runs of spaces and one more character": (" " * (_N // 2) + _SHA + " " * (_N // 2) + "y", True, ""),
+    "the file's own, spaces and no digest": (" " * _N + "y", True, ""),
+}
+_READ_THEM = """
+import json, sys, time
+from appkata_core import install
+out = {}
+for name, (text, own, gives) in json.load(sys.stdin).items():
+    start = time.perf_counter()
+    out[name] = ["".join(install._sha256_in(text, "App.AppImage", own)), time.perf_counter() - start]
+    print(name, out[name], file=sys.stderr, flush=True)
+json.dump(out, sys.stdout)
+"""
+
+
+# #845's review, U07-5. How it slipped past: 509ed20 changed what the two functions return, from "" to a set, and
+# their docstrings to "None"; the tests compare with `set()`, which an empty frozenset equals, so nothing read what
+# "nothing" is. A caller written from the docstring (`if want is None`) takes an empty set for a checksum, and no
+# file's SHA-256 is in it: every file refused. The class is a docstring that promises a value the function's own
+# return type has no room for, so every function of appkata_core is read: one whose return type has no None in it
+# doesn't say "None when".
+def test_no_function_says_it_gives_none_when_its_return_type_has_no_none():
+    import importlib
+    import inspect
+    import pkgutil
+    import appkata_core
+    nothing = install._sha256_in("", "App.AppImage"), install._sha256_in("no checksum here\n", "App.AppImage", own=True)
+    a = Asset("App.AppImage", "https://example.org/App.AppImage")
+    assert all(isinstance(n, frozenset) and not n for n in (*nothing, install.expected_sha256(a, [a])[0]))
+    assert "An empty set when" in install._sha256_in.__doc__ and "An empty set when" in install.expected_sha256.__doc__
+    read, wrong = 0, []
+    for found in pkgutil.iter_modules(appkata_core.__path__):
+        try:
+            module = importlib.import_module(f"appkata_core.{found.name}")
+        except ImportError:                     # another platform's
+            continue
+        for name, fn in inspect.getmembers(module, inspect.isfunction):
+            returns = fn.__annotations__.get("return")
+            if fn.__module__ != module.__name__ or not isinstance(returns, str) or "None" in returns or "Optional" in returns:
+                continue
+            read += 1
+            if re.search(r"\bNone when\b", " ".join((fn.__doc__ or "").split())):
+                wrong.append(f"{module.__name__}.{name} -> {returns}")
+    assert read > 200 and wrong == []
+
+
+
+def test_a_checksum_file_of_1_mb_is_read_at_once_whatever_its_lines_hold():
+    """R4.4 (CR1.3-59): a checksum file is the release author's text, and up to 1 MB of it is read.
+    A line of a digest, a name and a run of spaces before one more character took the pattern that
+    read it a time growing with the square of the run: about 40 minutes at 1 MB, in the install's
+    thread, with every other thread waiting on it. No test read a checksum file for how long it
+    took. Here each shape of 1 MB a pattern could be slow on, read in a process of its own, so one
+    that never ends is stopped and fails here."""
+    src = os.path.dirname(os.path.dirname(os.path.abspath(install.__file__)))
+    try:
+        r = subprocess.run([sys.executable, "-c", _READ_THEM], input=json.dumps(_SLOW_LISTS), capture_output=True, text=True,
+                           timeout=120, env={**os.environ, "PYTHONPATH": src, "PYTHONDONTWRITEBYTECODE": "1"})
+    except subprocess.TimeoutExpired as e:
+        err = e.stderr.decode() if isinstance(e.stderr, bytes) else e.stderr or ""
+        pytest.fail(f"still reading after 120 s; read before it:\n{err[-2000:]}")
+    assert r.returncode == 0, r.stderr[-2000:]
+    took = json.loads(r.stdout)
+    assert {name: got for name, (got, _) in took.items()} == {name: gives for name, (_, _, gives) in _SLOW_LISTS.items()}
+    assert {name: s for name, (_, s) in took.items() if s > 5} == {}
 
 
 def test_the_checksum_files_of_a_release_are_the_files_own_then_its_lists_and_never_another_digests():
@@ -470,6 +738,81 @@ def test_cancelled_download_leaves_nothing(range_server, tmp_path):
     assert not list(tmp_path.iterdir())
 
 
+# ---------------------------------------------------------------- what can be at a download's own paths (R4.8.2; CR1.3-62)
+# How it slipped past: every download in the tests was to a path with nothing at it, or with a file
+# of an earlier download. A download that can't be removed is left where it is, and it can be a folder.
+def _put_folder(path):
+    os.makedirs(os.path.join(path, "inside"))
+
+
+def _put_link(path):
+    os.symlink(path + ".elsewhere", path)
+
+
+_NOT_A_FILE = {"a folder": (_put_folder, "a folder"), "a folder with a file in it": (lambda p: (_put_folder(p), open(os.path.join(p, "f"), "w").close()), "a folder"),
+               **({} if os.name == "nt" else {"a link that leads to nothing": (_put_link, "something that isn't a file"),
+                                              "a named pipe": (os.mkfifo, "something that isn't a file")})}
+
+
+@pytest.mark.parametrize("at", ["", ".part", ".part.json"])
+@pytest.mark.parametrize("there", list(_NOT_A_FILE))
+def test_a_download_with_something_that_isnt_a_file_at_one_of_its_paths_fails_naming_it_and_asks_for_nothing(range_server, tmp_path, monkeypatch,
+                                                                                                             there, at):
+    """CR1.3-62: a folder at the download's path met the finished download at its move there, and
+    the user Python's "[Errno 21] Is a directory: '...x.part' -> '...x'"; one at the partial file's
+    path was retried as a broken connection. Now an install error that names the path, before the
+    server is asked for anything, and what is there is left as it is."""
+    monkeypatch.setattr(install.time, "sleep", lambda s: pytest.fail("tried again, as if the connection had broken"))
+    put, what = _NOT_A_FILE[there]
+    dest = tmp_path / "file.bin"
+    put(str(dest) + at)
+    before = sorted(os.listdir(tmp_path)), os.lstat(str(dest) + at).st_mode
+    with pytest.raises(install.InstallError) as e:
+        install.download(range_server, str(dest))
+    assert str(e.value) == (f"download failed: {what} is at {dest}{at}, where AppKata keeps this download; "
+                            "move or delete it, then try again")
+    assert (sorted(os.listdir(tmp_path)), os.lstat(str(dest) + at).st_mode) == before and _RangeHandler.broke == []
+    if "folder" in there:
+        assert os.path.isdir(os.path.join(str(dest) + at, "inside"))
+
+
+def test_a_download_replaces_a_file_at_its_path_and_one_it_cant_replace_fails_naming_it(range_server, tmp_path, monkeypatch):
+    """CR1.3-62, the held file: on Windows a file another program has open can't be replaced, and
+    `os.replace` said so in its own words. An earlier download's file that nothing holds is
+    replaced, as it was."""
+    monkeypatch.setattr(install.time, "sleep", lambda s: None)
+    dest = tmp_path / "file.bin"
+    dest.write_text("an earlier download")
+    replace = os.replace
+
+    def held(src, dst):
+        raise PermissionError(13, "The process cannot access the file because it is being used by another process", src, None, dst)
+    monkeypatch.setattr(install.os, "replace", held)
+    with pytest.raises(install.InstallError) as e:
+        install.download(range_server, str(dest))
+    assert str(e.value) == (f"download failed: the file that was downloaded couldn't replace the one at {dest} "
+                            "(The process cannot access the file because it is being used by another process); "
+                            "close a program that has it open, or delete it, then try again")
+    assert dest.read_text() == "an earlier download"
+    monkeypatch.setattr(install.os, "replace", replace)              # the program has let go of it
+    assert install.download(range_server, str(dest)) == hashlib.sha256(_RangeHandler.data).hexdigest()
+    assert dest.read_bytes() == _RangeHandler.data and sorted(os.listdir(tmp_path)) == ["file.bin"]
+
+
+def test_an_install_whose_download_has_a_folder_at_its_path_fails_as_an_install_error_that_names_it(env, server, tmp_path):
+    """CR1.3-62, as the user meets it: the second download of an app over a folder left at the
+    first one's path. The install ends with what is in the way, and the folder is still theirs."""
+    root, base = server
+    (root / "Tool.AppImage").write_bytes(b"\x7fELF the program")
+    a = Asset("Tool.AppImage", base + "/Tool.AppImage")
+    left = os.path.join(install.downloads_dir(), "demo-tool", "Tool.AppImage")
+    os.makedirs(os.path.join(left, "inside"))
+    with pytest.raises(install.InstallError, match=re.escape(f"download failed: a folder is at {left}, where AppKata keeps this download")):
+        install.install(env, APP, a, "appimage", [a])
+    assert os.path.isdir(os.path.join(left, "inside")) and env.one("SELECT * FROM installs") is None
+    assert not (tmp_path / "apps").exists() or not os.listdir(tmp_path / "apps")
+
+
 # ---------------------------------------------------------------- what a server can do to a download (R4.8.2; CR1.3-16)
 # How it slipped past: the one test of a break (above) cut an answer that has a Content-Length, and
 # a cut is then a short read. An answer sent in chunks has no length: its cut is http.client's
@@ -580,7 +923,7 @@ def test_the_exe_probe_and_the_checksum_fetch_take_a_broken_answer_as_no_answer(
     _BadAnswers.how, _BadAnswers.times = _BREAKS[breaks][:2]
     assert install.head_bytes(bad_answers, 200_000) == b""
     a = Asset("App.AppImage", bad_answers + "?the-file")
-    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", bad_answers)]) == ("", "", "couldn't read SHA256SUMS")
+    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", bad_answers)]) == (set(), "", "couldn't read SHA256SUMS")
 
 
 # ---------------------------------------------------------------- an address that can't be asked for (R4.8.2)
@@ -592,7 +935,8 @@ def test_the_exe_probe_and_the_checksum_fetch_take_a_broken_answer_as_no_answer(
 @pytest.mark.parametrize("address, reason", [          # the reason is http.client's own: what of its words names the fault
     ("{base}/my file.AppImage", "'/my file.AppImage'"),
     ("{base}/file\x7f.AppImage", "'/file\\x7f.AppImage'"),
-    ("{base}x/file.AppImage", "nonnumeric port: '{port}x'"),
+    # an https: address: over plain http a port that is no number isn't this computer's own address, and is refused as such (CR1.3-58)
+    ("https://127.0.0.1:{port}x/file.AppImage", "nonnumeric port: '{port}x'"),
 ], ids=["a-space", "a-control-character", "a-port-that-is-no-number"])
 def test_a_download_from_an_address_that_cant_be_asked_for_fails_at_once_and_names_it(server, tmp_path, monkeypatch, address, reason):
     root, base = server
@@ -600,7 +944,7 @@ def test_a_download_from_an_address_that_cant_be_asked_for_fails_at_once_and_nam
     waits, dl = [], tmp_path / "dl"
     dl.mkdir()
     monkeypatch.setattr(install.time, "sleep", waits.append)
-    url = address.format(base=base)
+    url = address.format(base=base, port=base.rsplit(":", 1)[1])
     with pytest.raises(install.InstallError) as e:
         install.download(url, str(dl / "file.bin"))
     said = re.fullmatch(r"download failed: an address on the way to this file isn't a valid one \((.+)\); the file's own address is (.+)", str(e.value))
@@ -614,22 +958,25 @@ def test_a_download_from_an_address_that_cant_be_asked_for_fails_at_once_and_nam
 # the server sends the request on to. So a setting of the user's failed every download with "the
 # release's address for this file isn't a valid one", of an address that was. The class is a
 # message that names a cause the code didn't establish: it now says what http.client itself says.
-@pytest.mark.parametrize("setting", ["http_proxy", "HTTP_PROXY"])
-def test_a_proxy_setting_that_isnt_an_address_fails_the_download_naming_what_is_wrong_and_not_the_release(server, tmp_path, monkeypatch, setting):
+# The address is an https: one since #845's review, U01-6: a proxy is no longer asked for the tests' own
+# server (plain http: to this computer), so a proxy setting, valid or not, is nothing on the way to it.
+@pytest.mark.parametrize("setting", ["https_proxy", "HTTPS_PROXY"])
+def test_a_proxy_setting_that_isnt_an_address_fails_the_download_naming_what_is_wrong_and_not_the_release(server, tmp_path, monkeypatch, no_network, setting):
     root, base = server
     (root / "file.AppImage").write_bytes(b"the file")
-    for name in ("http_proxy", "HTTP_PROXY", "no_proxy", "NO_PROXY", "REQUEST_METHOD"):
+    for name in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY", "REQUEST_METHOD"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv(setting, "http://127.0.0.1:abc")
+    monkeypatch.setenv(setting.replace("https", "http").replace("HTTPS", "HTTP"), "http://127.0.0.1:abc")
     waits, dl = [], tmp_path / "dl"
     dl.mkdir()
     monkeypatch.setattr(install.time, "sleep", waits.append)
     with pytest.raises(install.InstallError) as e:
-        install.download(f"{base}/file.AppImage", str(dl / "file.bin"))
+        install.download("https://example.org/file.AppImage", str(dl / "file.bin"))
     assert str(e.value) == ("download failed: an address on the way to this file isn't a valid one (nonnumeric port: 'abc'); "
-                            f"the file's own address is {base}/file.AppImage")
-    assert "release" not in str(e.value) and waits == [] and os.listdir(dl) == []
-    monkeypatch.delenv(setting)                         # and with the setting gone, the same address downloads
+                            "the file's own address is https://example.org/file.AppImage")
+    assert "release" not in str(e.value) and waits == [] and os.listdir(dl) == [] and no_network == []
+    # and the setting is nothing on the way to this computer itself: its own address downloads with it set
     install.download(f"{base}/file.AppImage", str(dl / "file.bin"))
     assert (dl / "file.bin").read_bytes() == b"the file"
 
@@ -647,6 +994,14 @@ _NOT_HTTPS = [
     "http://0x7f.0.0.1/x.AppImage", "http://2130706433/x.AppImage", "http://0.0.0.0/x.AppImage", "http:///x.AppImage",
     "https:///x.AppImage", "https:x.AppImage", "//example.org/x.AppImage", "example.org/x.AppImage", "/x.AppImage", "x.AppImage", "",
     "gopher://example.org/x", "jar:file://{path}!/x", "ws://127.0.0.1/x",
+    # CR1.3-58: this computer's own address as the user part of another's, with the colon that made it read as host and port
+    "http://127.0.0.1:80@example.org/x.AppImage", "http://localhost:80@example.org/x.AppImage", "http://[::1]:80@example.org/x.AppImage",
+    "http://127.0.0.1:80@example.org:8080/x.AppImage", "http://127.0.0.1:@example.org/x.AppImage", "http://localhost:x@example.org/x.AppImage",
+    "http://127.0.0.1:80@[2001:db8::7]/x.AppImage", "http://user@127.0.0.1/x.AppImage", "http://user:pw@localhost:8000/x.AppImage",
+    "http://127.0.0.1\\@example.org/x.AppImage", "http://127.0.0.1:80\\@example.org/x.AppImage", "http://127.0.0.1:80:80/x.AppImage",
+    "http://127.0.0.1:/x.AppImage", "http://127.0.0.1:80x/x.AppImage", "http://[::1]x/x.AppImage", "http://]127.0.0.1[/x.AppImage",
+    "http://[127.0.0.1]/x.AppImage", "http://::1/x.AppImage", "http://127.0.0.1:\u0668\u0660/x.AppImage", "http://\uff11\uff12\uff17.0.0.1/x.AppImage",
+    "http://127.0.0.1 /x.AppImage", "http://127.0.0.1%2f@example.org/x.AppImage", "http://127.0.0.1;example.org/x.AppImage",
 ]
 
 
@@ -663,6 +1018,8 @@ def no_network(monkeypatch):
         return real_connect(sock, address)
 
     def lookup(host, *a, **k):
+        if isinstance(host, str):
+            host.encode("idna")                 # as the real one does first: a name that can't be encoded is looked up nowhere
         if host not in ("127.0.0.1", "::1", "localhost"):
             reached.append(host)
             raise OSError("the test reaches no network")
@@ -690,7 +1047,7 @@ def _refused_everywhere(url, folder, at_once=False):
     assert install.head_bytes(url) == b""
     a = Asset("App.AppImage", "https://example.org/App.AppImage")
     hex_, source, why = install.expected_sha256(a, [a, Asset("SHA256SUMS", url)])
-    assert (hex_, source) == ("", "") and why.startswith("couldn't read SHA256SUMS"), why
+    assert (hex_, source) == (set(), "") and why.startswith("couldn't read SHA256SUMS"), why
     return why
 
 
@@ -713,9 +1070,130 @@ def test_nothing_is_fetched_from_an_address_that_isnt_https(tmp_path, no_network
     ("localhost.example.org", False), ("example.org@127.0.0.1", False), ("127.0.0.1@example.org", False), ("192.168.1.5", False),
     ("10.0.0.1:80", False), ("0.0.0.0", False), ("[::]", False), ("[2001:db8::7]:80", False), ("127.1", False), ("0x7f.0.0.1", False),
     ("2130706433", False), ("localhost.", False), ("", False), (":80", False),
+    ("127.0.0.1:80@example.org", False), ("localhost:80@example.org", False), ("[::1]:80@example.org", False), ("127.0.0.1:@example.org", False),
+    ("127.0.0.1:80@example.org:8080", False), ("user@127.0.0.1", False), ("user:pw@localhost:80", False), ("127.0.0.1:80:80", False),
+    ("127.0.0.1:", False), ("127.0.0.1:80x", False), ("[::1]x", False), ("]127.0.0.1[", False), ("[127.0.0.1]", False), ("::1", False),
+    ("[localhost]", False), ("127.0.0.1:\u0668\u0660", False), ("\uff11\uff12\uff17.0.0.1", False), ("127.0.0.1 ", False), ("127.0.0.1\n", False),
+    ("[::ffff:127.0.0.1]", True), ("[0:0:0:0:0:0:0:1]:80", True), ("LOCALHOST", True), ("127.0.0.1:0080", True),
 ])
 def test_the_one_host_plain_http_is_used_to_is_this_computer_by_its_own_words(host, itself):
     assert install._loopback(host) is itself
+
+
+# CR1.3-58. How it slipped past: the table above has this computer's address as another's user part
+# (`127.0.0.1@example.org`) and never with a colon in it, and the colon is what the reading turned
+# on: the name was what stands before the host's last colon. The class is a host read one way here
+# and another way by whoever is asked for it, so the two tests below hold the whole host part to
+# one reading: every address made of a user part, a host and a port is taken as this computer's
+# own only when it is exactly one of its names with a port in digits or none, and a proxy, which
+# reads the address for itself, is asked for none that isn't.
+_USER_PARTS = ["", "u@", "u:p@", "127.0.0.1@", "127.0.0.1:80@", "localhost:80@", "[::1]:80@", ":@", "@", "127.0.0.1:80@u@"]
+_HOSTS = {"127.0.0.1": True, "localhost": True, "[::1]": True, "127.9.9.9": True, "example.org": False, "192.0.2.7": False,
+          "[2001:db8::7]": False, "127.0.0.1.example.org": False, "": False}
+_PORTS = {"": True, ":80": True, ":8000": True, ":": False, ":x": False, ":80:80": False, ":80@": False}
+
+
+def test_plain_http_is_asked_for_only_where_the_whole_host_part_is_this_computer_and_a_port():
+    for user in _USER_PARTS:
+        for host, itself in _HOSTS.items():
+            for port, a_port in _PORTS.items():
+                address, taken = f"http://{user}{host}{port}/x.AppImage", True
+                try:
+                    install._request(address)
+                except install.NotFetched:
+                    taken = False
+                assert taken is (user == "" and itself and a_port), address
+
+
+class _Proxy(http.server.BaseHTTPRequestHandler):
+    """A proxy that answers whatever it is asked for, and keeps what that was."""
+    asked = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        self.asked.append(self.path)
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(_FILE)))
+        self.end_headers()
+        self.wfile.write(_FILE)
+
+
+@pytest.fixture
+def proxy(monkeypatch):
+    _Proxy.asked = []
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Proxy)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    for name in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY", "REQUEST_METHOD"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{httpd.server_address[1]}")
+    yield _Proxy
+    httpd.shutdown()
+
+
+@pytest.mark.parametrize("no_proxy", ["", "localhost,127.0.0.1"])
+@pytest.mark.parametrize("address", [a for a in _NOT_HTTPS if a.startswith("http://") and "@" in a])
+def test_a_proxy_is_asked_for_no_plain_http_address_with_this_computers_name_in_its_user_part(tmp_path, no_network, proxy, monkeypatch, address, no_proxy):
+    """The finding's own run: behind an http proxy, which every request goes through unless
+    `no_proxy` names its host, `http://127.0.0.1:80@example.org/x` was asked of the proxy, which
+    fetched it from example.org over plain http; the file it gave was "the download"."""
+    if no_proxy:
+        monkeypatch.setenv("no_proxy", no_proxy)
+    assert _refused_everywhere(address, tmp_path / "dl", at_once=True) == "couldn't read SHA256SUMS: it isn't at an https: address"
+    assert proxy.asked == [] and no_network == []
+
+
+# #845's review, U01-6. How it slipped past: the test above asks about an address that only looks like this
+# computer's, and every test's own server is reached with no proxy set. The plain loopback names behind a proxy
+# were asked nowhere. Each way to write this computer is asked here, with something there and with nothing.
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
+def test_plain_http_to_this_computer_is_asked_of_this_computer_and_of_no_proxy(tmp_path, proxy, host):
+    import socket
+    family = socket.AF_INET6 if host == "[::1]" else socket.AF_INET
+    try:
+        s = socket.socket(family)
+        s.bind(("::1" if host == "[::1]" else "127.0.0.1", 0))
+    except OSError:
+        pytest.skip("no IPv6 loopback here")
+    port = s.getsockname()[1]
+    s.close()                                                   # nothing listens there: the proxy's answer would be the only one
+    with pytest.raises(install.InstallError) as e:
+        install.download(f"http://{host}:{port}/x.AppImage", str(tmp_path / "x"), retries=0)
+    assert proxy.asked == [] and not (tmp_path / "x").exists() and "download failed" in str(e.value)
+
+    class Here(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "9")
+            self.end_headers()
+            self.wfile.write(b"from here")
+
+    class Server(http.server.ThreadingHTTPServer):
+        address_family = family
+    httpd = Server(("::1" if host == "[::1]" else "127.0.0.1", 0), Here)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:                                                        # ...and with a server there, its file is the download
+        install.download(f"http://{host}:{httpd.server_address[1]}/x.AppImage", str(tmp_path / "x"), retries=0)
+        assert (tmp_path / "x").read_bytes() == b"from here" and proxy.asked == []
+    finally:
+        httpd.shutdown()
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "requirements",
+                           "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
+        assert ("never as where a redirect from `https:` leads, and never through a proxy: such a request is made to this computer "
+                "directly, whatever the proxy settings say.") in " ".join(f.read().split())
+
+
+def test_an_https_request_still_goes_by_the_environments_proxy(proxy, monkeypatch):
+    # the one kind of address the proxy setting is still for; asked of the handler, since no test has an https proxy
+    monkeypatch.setenv("https_proxy", os.environ["http_proxy"])
+    req = install._request("https://example.org/x.AppImage")
+    assert install._Proxies().https_open(req) is None and req.host == os.environ["http_proxy"].split("//")[1]      # set to go by the proxy
+    req = install._request("http://localhost:1/x.AppImage")
+    assert install._Proxies().http_open(req) is None and req.host == "localhost:1"
 
 
 class _SendsOn(http.server.BaseHTTPRequestHandler):
@@ -763,7 +1241,22 @@ def test_a_redirect_on_this_computer_itself_is_followed_as_the_tests_servers_nee
     assert install.head_bytes(sends_on + "/go", 4) == _FILE[:4]
     _SendsOn.to = sends_on + "/sums"
     a = Asset("App.AppImage", sends_on + "/file")
-    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", sends_on + "/go")]) == (_SHA, "SHA256SUMS", "")
+    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", sends_on + "/go")]) == ({_SHA}, "SHA256SUMS", "")
+
+
+# #845's review, U04b2-9 (d). The redirect above is followed with no proxy set, and 841d4df's rule (plain http: to
+# this computer takes no proxy) was asked of a first request only. A redirect's request is a new one: asked here
+# behind a proxy, to another of this computer's names, so that neither the first nor the second can be the proxy's.
+def test_a_redirect_on_this_computer_itself_is_followed_past_a_proxy_too(tmp_path, no_network, sends_on, proxy):
+    port = sends_on.rsplit(":", 1)[1]
+    _SendsOn.to = f"http://localhost:{port}/file"
+    assert install.download(sends_on + "/go", str(tmp_path / "x.AppImage")) == _SHA and (tmp_path / "x.AppImage").read_bytes() == _FILE
+    assert proxy.asked == [] and _SendsOn.asked == ["/go", "/file"] and no_network == []
+    del _SendsOn.asked[:]
+    _SendsOn.to = f"http://localhost:{port}/sums"
+    a = Asset("App.AppImage", sends_on + "/file")
+    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", sends_on + "/go")]) == ({_SHA}, "SHA256SUMS", "")
+    assert proxy.asked == [] and _SendsOn.asked == ["/go", "/sums"]
 
 
 class _NoTLS(urllib.request.HTTPSHandler):
@@ -810,8 +1303,621 @@ def test_an_https_address_and_a_redirect_from_it_to_another_are_downloaded_from(
     assert install.download("https://example.org/x.AppImage", str(tmp_path / "x.AppImage")) == _SHA
     assert (tmp_path / "x.AppImage").read_bytes() == _FILE and install.head_bytes("https://example.org/x.AppImage", 4) == _FILE[:4]
     a = Asset("App.AppImage", "https://example.org/x.AppImage")
-    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", "https://example.org/SHA256SUMS")]) == (_SHA, "SHA256SUMS", "")
+    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", "https://example.org/SHA256SUMS")]) == ({_SHA}, "SHA256SUMS", "")
     assert no_network == []
+
+
+# ---------------------------------------------------------------- a download this computer can't keep (R4.4, R4.8.2; CR1.3-72)
+# How it slipped past: the tests of a download that fails break the answer, from the server's side,
+# and the tests of a full disk fail a step after the download. None failed a write of the download
+# itself, and that write is in the same `try` as the read of the answer, where every OSError was a
+# connection that broke. The class is a fault of this computer's said as the connection's, so each
+# of download()'s own writes in that `try` fails here: the partial file as it is opened, written
+# and closed, and the note beside it.
+class _FillsUp:
+    """A file open for writing on a disk with `room` bytes left: what fits is written, then the
+    write fails as the system says it; `at_close`, the close does instead (what a write leaves
+    for it)."""
+    def __init__(self, f, room, at_close):
+        self._f, self._room, self._at_close = f, room, at_close
+
+    def write(self, data):
+        if not self._at_close:
+            if len(data) > self._room:
+                self._f.write(data[:self._room])
+                self._room = 0
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+            self._room -= len(data)
+        return self._f.write(data)
+
+    def close(self):
+        if not self._f.closed:
+            self._f.close()
+            if self._at_close:
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def __getattr__(self, name):
+        return getattr(self._f, name)
+
+
+_NOT_KEPT = {       # which of its files, and how its write fails: (the file's ending, the room left, at the close, at the open)
+    "the partial file, as it is written": (".part", 10, False, None),
+    "the partial file, with no room at all": (".part", 0, False, None),
+    "the partial file, as it is closed": (".part", 0, True, None),
+    "the partial file, as it is opened": (".part", 0, False, PermissionError(errno.EACCES, os.strerror(errno.EACCES))),
+    "the note beside it": (".part.json", 0, False, None),
+    "the note beside it, as it is closed": (".part.json", 0, True, None),
+    "the note beside it, as it is opened": (".part.json", 0, False, PermissionError(errno.EACCES, os.strerror(errno.EACCES))),
+}
+
+
+@pytest.mark.parametrize("fails", list(_NOT_KEPT))
+def test_a_download_that_cant_be_written_fails_at_once_as_this_computers_fault_and_not_the_connections(server, tmp_path, monkeypatch, fails):
+    root, base = server
+    data = bytes(range(256)) * 1000                     # more than one read of it
+    (root / "file.AppImage").write_bytes(data)
+    dl, waits, asked, full = tmp_path / "dl", [], [], [True]
+    dl.mkdir()
+    dest = dl / "file.bin"
+    ending, room, at_close, at_open = _NOT_KEPT[fails]
+    opener = install._opener
+
+    def open_(path, mode="r", *a, **k):
+        if full[0] and str(path) == str(dest) + ending and mode != "rb":
+            if at_open:
+                raise at_open
+            return _FillsUp(open(path, mode, *a, **k), room, at_close)
+        return open(path, mode, *a, **k)
+    monkeypatch.setattr(install, "open", open_, raising=False)
+    monkeypatch.setattr(install, "_opener", lambda: asked.append(1) or opener())
+    monkeypatch.setattr(install.time, "sleep", waits.append)
+    with pytest.raises(install.InstallError) as e:
+        install.download(f"{base}/file.AppImage", str(dest))
+    reason = os.strerror(errno.EACCES if at_open else errno.ENOSPC)
+    assert str(e.value) == f"download failed: the file couldn't be written in {dl} ({reason})"
+    assert waits == [] and asked == [1] and not dest.exists()       # asked for once: not tried again, as a broken connection is
+    if ending == ".part" and not at_open and not at_close:
+        assert (dl / "file.bin.part").read_bytes() == data[:room]   # what could be written is there, as after any failure
+    full[0] = False                                                 # with room again, the same download ends as any does
+    assert install.download(f"{base}/file.AppImage", str(dest)) == hashlib.sha256(data).hexdigest()
+    assert dest.read_bytes() == data and sorted(os.listdir(dl)) == ["file.bin"]
+
+
+def test_a_connection_that_breaks_is_still_tried_again_and_said_as_one(server, tmp_path, monkeypatch):
+    """The other side of the same `try`: an OSError reading the answer is the connection's."""
+    root, base = server
+    (root / "file.AppImage").write_bytes(b"the file")
+    waits, asked, opener = [], [], install._opener
+
+    class Breaks:
+        def open(self, *a, **k):
+            asked.append(1)
+            raise ConnectionResetError(errno.ECONNRESET, "Connection reset by peer")
+    monkeypatch.setattr(install, "_opener", Breaks)
+    monkeypatch.setattr(install.time, "sleep", waits.append)
+    with pytest.raises(install.InstallError, match=r"^download failed: \[Errno \d+\] Connection reset by peer; press Update again to resume$"):
+        install.download(f"{base}/file.AppImage", str(tmp_path / "file.bin"))
+    assert len(asked) == 4 and waits == [2, 4, 6]
+
+
+# ---------------------------------------------------------------- a download's other steps on its own files (R4.4, R4.8.2; CR1.3-75)
+# How it slipped past: CR1.3-72's tests fail each write in the `try` that also reads the answer,
+# since that is where a full disk was taken for a broken connection. The steps of download()
+# outside it were never failed: what they raised was no wrong retry, only Python's own OSError,
+# which the install's thread takes for a crash. The class is anything but an install's error
+# coming out of a download for a fault in its own files, so each step is failed here by name, and
+# then every call download() makes on its files is failed in turn, whichever it is.
+class _Continues(http.server.BaseHTTPRequestHandler):
+    """Serves `data` with a validator. A request for the rest of it is answered 206, or 416 when
+    nothing is left of it or the file is `stale`: the answer that has a download start over."""
+    data, stale, asked = b"", False, []
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        d, start = self.data, 0
+        self.asked.append(self.headers.get("Range") or "")
+        if self.headers.get("Range") and self.headers.get("If-Range") == '"v1"':
+            start = int(self.headers["Range"].split("=")[1].split("-")[0])
+            if self.stale or start >= len(d):
+                self.send_response(416)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(206)
+        else:
+            self.send_response(200)
+        self.send_header("ETag", '"v1"')
+        self.send_header("Content-Length", str(len(d) - start))
+        self.end_headers()
+        self.wfile.write(d[start:])
+
+
+@pytest.fixture
+def continues():
+    """A server of one file that a download can be continued from: its address, with what was asked of it."""
+    _Continues.data, _Continues.stale, _Continues.asked = bytes(range(256)) * 1000, False, []
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Continues)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}/file.bin"
+    httpd.shutdown()
+
+
+def _left_by(dest, url, part=b"what came of it"):
+    """An earlier download of `url` that stopped: its partial file and the note beside it."""
+    with open(str(dest) + ".part", "wb") as f:
+        f.write(part)
+    with open(str(dest) + ".part.json", "w") as f:
+        json.dump({"url": url, "validator": '"v1"'}, f)
+
+
+class _CantBeRead:
+    """A file open for reading on a disk that gives nothing back."""
+    def __init__(self, f):
+        self._f = f
+
+    def read(self, *a):
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self._f.close()
+
+
+# the step: (what an earlier download left, the file's ending, what fails on it, the reason, how it is said, the requests made by then)
+_OWN_STEPS = {
+    "another address's partial file, removed before the first request": ("another", ".part", "remove", errno.EACCES, "removed from", 0),
+    "another address's note, removed before the first request": ("another", ".part.json", "remove", errno.EACCES, "removed from", 0),
+    "the partial file, measured for where to go on": ("this", ".part", "getsize", errno.EACCES, "read in", 0),
+    "a partial file the server goes on from no longer (416), removed to start over": ("stale", ".part", "remove", errno.EACCES, "removed from", 1),
+    "the whole file, opened to be read again for its SHA-256": ("", ".part", "open", errno.EACCES, "read in", 1),
+    "the whole file, read again for its SHA-256": ("", ".part", "read", errno.EIO, "read in", 1),
+    "the note, removed at the end": ("", ".part.json", "remove", errno.EACCES, "removed from", 1),
+}
+
+
+@pytest.mark.parametrize("step", list(_OWN_STEPS))
+def test_a_download_whose_own_file_cant_be_removed_or_read_fails_as_this_computers_fault_naming_it(continues, tmp_path, monkeypatch, step):
+    left, ending, what, reason, said, requests = _OWN_STEPS[step]
+    data = _Continues.data
+    dl = tmp_path / "dl"
+    dl.mkdir()
+    dest = dl / "file.bin"
+    target, fails, waits = str(dest) + ending, [True], []
+    if left:
+        _left_by(dest, "https://example.org/another.bin" if left == "another" else continues, data[:1000])
+    _Continues.stale = left == "stale"
+    remove, getsize = os.remove, os.path.getsize
+
+    def error():
+        return OSError(reason, os.strerror(reason), target) if reason == errno.EIO else PermissionError(reason, os.strerror(reason), target)
+
+    def remove_(path):
+        if fails[0] and what == "remove" and str(path) == target and os.path.exists(path):
+            raise error()
+        return remove(path)
+
+    def getsize_(path):
+        if fails[0] and what == "getsize" and str(path) == target:
+            raise error()
+        return getsize(path)
+
+    def open_(path, mode="r", *a, **k):
+        if fails[0] and str(path) == target and mode == "rb":
+            if what == "open":
+                raise error()
+            if what == "read":
+                return _CantBeRead(open(path, mode, *a, **k))
+        return open(path, mode, *a, **k)
+    monkeypatch.setattr(install.os, "remove", remove_)
+    monkeypatch.setattr(install.os.path, "getsize", getsize_)
+    monkeypatch.setattr(install, "open", open_, raising=False)
+    monkeypatch.setattr(install.time, "sleep", waits.append)
+    with pytest.raises(install.InstallError) as e:
+        install.download(continues, str(dest))
+    assert str(e.value) == f"download failed: file.bin{ending} couldn't be {said} {dl} ({os.strerror(reason)})"
+    assert waits == [] and len(_Continues.asked) == requests        # not tried again, as a broken connection is
+    assert os.path.exists(target)                                   # the file it is about is still there
+    fails[0] = False                                                # with the fault gone, the same download ends as any does
+    _Continues.stale = False
+    assert install.download(continues, str(dest)) == hashlib.sha256(data).hexdigest()
+    assert dest.read_bytes() == data and sorted(os.listdir(dl)) == ["file.bin"]
+
+
+@pytest.mark.parametrize("ending", [".part", ".part.json"])
+def test_a_cancelled_download_whose_file_cant_be_removed_is_still_a_cancel_and_the_log_says_what_stayed(continues, tmp_path, monkeypatch, caplog, ending):
+    dest = tmp_path / "file.bin"
+    remove = os.remove
+
+    def remove_(path):
+        if str(path) == str(dest) + ending and os.path.exists(path):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        return remove(path)
+    monkeypatch.setattr(install.os, "remove", remove_)
+    with caplog.at_level("WARNING", logger=install.log.name), pytest.raises(install.Cancelled):
+        install.download(continues, str(dest), cancel=lambda: True)
+    assert sorted(os.listdir(tmp_path)) == ["file.bin" + ending]    # the other was removed
+    # the error as Python writes it: the path in quotes as repr gives it, a Windows path's backslashes doubled
+    refused = PermissionError(errno.EACCES, os.strerror(errno.EACCES), f"{dest}{ending}")
+    assert str(refused).startswith(f"[Errno {errno.EACCES}] {os.strerror(errno.EACCES)}: ")
+    assert [r.getMessage() for r in caplog.records] == [f"the cancelled download's {dest}{ending} couldn't be removed: {refused}"]
+
+
+_DOWNLOADS = {       # what an earlier download left, and whether the server still goes on from it
+    "a first download": ("", False), "one that goes on from a partial file": ("this", False),
+    "one over another address's partial file": ("another", False), "one whose partial file is stale": ("stale", True),
+}
+
+
+@pytest.mark.parametrize("which", list(_DOWNLOADS))
+def test_no_step_of_a_download_on_its_own_files_brings_anything_but_an_install_error_out_of_it(continues, tmp_path, monkeypatch, which):
+    """Whichever call it is: the n-th thing download() does with a file fails, for every n until
+    the download has no n-th. It ends with the file or as an InstallError, and never tried again."""
+    left, stale = _DOWNLOADS[which]
+    data = _Continues.data
+    calls, fail_at, waits = [0], [0], []
+
+    def step(name, real):
+        def call(*a, **k):
+            calls[0] += 1
+            if calls[0] == fail_at[0]:
+                raise OSError(errno.EIO, os.strerror(errno.EIO), name)
+            return real(*a, **k)
+        return call
+
+    class File:
+        def __init__(self, f):
+            self._f = f
+            self.read, self.write = step("read", f.read), step("write", f.write)
+
+        def close(self):
+            if not self._f.closed:
+                self._f.close()                 # closed whatever comes, so no file is left held
+                step("close", lambda: None)()
+
+        closed = property(lambda self: self._f.closed)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.close()
+    monkeypatch.setattr(install.os, "remove", step("remove", os.remove))
+    monkeypatch.setattr(install.os, "replace", step("replace", os.replace))
+    monkeypatch.setattr(install.os.path, "getsize", step("getsize", os.path.getsize))
+    monkeypatch.setattr(install, "open", lambda path, *a, **k: File(step("open", open)(path, *a, **k)), raising=False)
+    monkeypatch.setattr(install.time, "sleep", waits.append)
+    ended = []
+    for n in range(1, 200):
+        dl = tmp_path / f"dl{n}"
+        dl.mkdir()
+        dest = dl / "file.bin"
+        if left:
+            calls[0], fail_at[0] = 0, 0
+            _left_by(dest, "https://example.org/another.bin" if left == "another" else continues, data[:1000])
+        _Continues.stale = stale
+        calls[0], fail_at[0] = 0, n
+        try:
+            digest = install.download(continues, str(dest))
+        except install.InstallError as e:
+            assert str(e).startswith("download failed: ") and os.strerror(errno.EIO) in str(e), (n, str(e))
+            ended.append("an install error")
+        else:                                   # a step whose failure the download gets past (the note read at its start)
+            assert digest == hashlib.sha256(data).hexdigest() and dest.read_bytes() == data, n
+            ended.append("the file")
+        if calls[0] < n:                        # it had no n-th step: every one has been failed
+            break
+    else:
+        raise AssertionError("the download never ran out of steps")
+    assert waits == [] and ended[-1] == "the file" and ended.count("an install error") >= 5, ended
+
+
+# ---------------------------------------------------------------- a host name that can't be encoded (R4.4, R4.8.2; CR1.3-57)
+# How it slipped past: the addresses that can't be asked for, above, are the ones http.client
+# refuses by its own InvalidURL (a space, a control character, a port that is no number). A host
+# name is encoded after that, twice: as the Host header (Latin-1) and for its lookup (IDNA), and
+# what either raises is a UnicodeError, a ValueError that nothing between the socket and the
+# install's thread caught. `no_network`'s lookup refused every name before the real one would have
+# encoded it, so no test's address could raise it either: it encodes first now, as the real one does.
+_NO_SUCH_NAME = {
+    "an-empty-label": "https://a..b/x.AppImage", "a-dot-first": "https://.example.org/x.AppImage",
+    "a-label-of-64-characters": "https://" + "a" * 64 + ".example.org/x.AppImage",
+    "half-a-character-as-percents": "https://%FF.example.org/x.AppImage",       # another script written so has an IDNA form, and is asked for (U07-1)
+    "half-a-character": "https://\udcff.example.org/x.AppImage", "another-scripts-dot-alone": "https://\u3002/x.AppImage",
+    "with-a-port": "https://a..b:8443/x.AppImage", "with-a-user": "https://user@a..b/x.AppImage",
+}
+
+
+@pytest.mark.parametrize("address", list(_NO_SUCH_NAME.values()), ids=list(_NO_SUCH_NAME))
+def test_an_address_whose_host_name_cant_be_encoded_fails_as_an_address_that_isnt_valid(tmp_path, no_network, monkeypatch, address):
+    waits, dl = [], tmp_path / "dl"
+    dl.mkdir()
+    monkeypatch.setattr(install.time, "sleep", waits.append)
+    with pytest.raises(install.InstallError) as e:
+        install.download(address, str(dl / "file.bin"))
+    said = re.fullmatch(r"download failed: an address on the way to this file isn't a valid one \('(.+)' can't be encoded: (.+)\); "
+                        r"the file's own address is (.+)", str(e.value))
+    assert said and said.group(3) == install.one_line(address), str(e.value)
+    # the name as it is shown: half a character in it is U+FFFD there (CR1.3-74), as in the address
+    assert said.group(1).encode("ascii", "backslashreplace").decode() in said.group(3).encode("ascii", "backslashreplace").decode().replace("%FF", "\\ufffd")
+    assert waits == [] and os.listdir(dl) == []         # not tried again, and nothing kept to resume
+    assert install.head_bytes(address) == b""
+    a = Asset("App.AppImage", "https://example.org/App.AppImage")
+    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", address)]) == (set(), "", "couldn't read SHA256SUMS")
+    assert no_network == []
+
+
+def test_a_redirect_to_a_host_name_that_cant_be_encoded_fails_the_same_way(tmp_path, no_network, sends_on, monkeypatch):
+    """The name can be any address's on the way, as an InvalidURL's can: here the one the server sends the request on to."""
+    waits = []
+    monkeypatch.setattr(install.time, "sleep", waits.append)
+    _SendsOn.to = "https://a..b/x.AppImage"
+    with pytest.raises(install.InstallError) as e:
+        install.download(sends_on + "/go", str(tmp_path / "x.AppImage"))
+    assert str(e.value) == ("download failed: an address on the way to this file isn't a valid one ('a..b' can't be encoded: label empty); "
+                            f"the file's own address is {sends_on}/go")
+    assert waits == [] and os.listdir(tmp_path) == [] and install.head_bytes(sends_on + "/go") == b""
+    a = Asset("App.AppImage", sends_on + "/file")
+    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", sends_on + "/go")]) == (set(), "", "couldn't read SHA256SUMS")
+    assert no_network == []
+
+
+# ---------------------------------------------------------------- a host name written in another script (R4.4; CR1, #858)
+# How it slipped past: CR1.3-57's tests ask that a name which can't be sent fails as an address that isn't valid, and
+# a name in another script was one of their cases: it has an IDNA form, and is as valid as any. The class is a valid
+# address AppKata doesn't download from, so each way to write such a host is asked for the address that is sent, and
+# the request is made as far as a test can take it: the name that is looked up.
+_IN_ANOTHER_SCRIPT = {
+    "https://ex\u00e4mple.org/x.AppImage": "https://xn--exmple-cua.org/x.AppImage",                # inside Latin-1: it was sent, as a Host header no server knows
+    "https://exa\u2603mple.org/x.AppImage": "https://xn--example-cz6d.org/x.AppImage",             # outside it: "can't be encoded"
+    "https://EX\u00c4MPLE.Org/x.AppImage": "https://xn--exmple-cua.org/x.AppImage",
+    "https://\u0917\u093f\u091f.example:8443/dir/x.AppImage?a=1#f": "https://xn--31bq9g.example:8443/dir/x.AppImage?a=1#f",
+    "https://user:pw@\u65e5\u672c\u8a9e.jp/x": "https://user:pw@xn--wgv71a119e.jp/x",
+    "https://\u65e5\u672c\u8a9e\u3002jp/x": "https://xn--wgv71a119e.jp/x",                              # IDNA's own dot
+    # written with % escapes, which urllib decodes before it sends the host (#845's review, U07-1)
+    "https://%E2%98%83.example.org/x": "https://xn--n3h.example.org/x",
+    "https://ex%C3%A4mple.org/x.AppImage": "https://xn--exmple-cua.org/x.AppImage",                 # it went out as `Host: ex\xe4mple.org`
+    "https://ex%c3%a4mple.org:8443/x%C3%A4?a=%C3%A4": "https://xn--exmple-cua.org:8443/x%C3%A4?a=%C3%A4",
+    "https://EX%C3%84MPLE.Org/x": "https://xn--exmple-cua.org/x",
+    "https://user:pw@%65x\u00e4mple%2Eorg/x": "https://user:pw@xn--exmple-cua.org/x",                 # some of it escaped, an ASCII letter and a dot too
+}
+# ...and what is no name in another script is sent as it is written
+_AS_WRITTEN = ["https://example.org/x.AppImage", "https://xn--exmple-cua.org/x", "https://example.org/\u00e4?\u00e4#\u00e4", "https://[::1]:8443/\u00e4",
+               "https://%65xample.org/x", "https://a..b/x", "https://a%2E%2Eb/x", "https://%FF.example.org/x", "https://example.org/%C3%9F", "https://\udcff.example.org/x", "https://" + "\u00e4" * 64 + ".example.org/x",
+               "https://\u3002/x", "https://[\u00e4]/x", "http://localhost:8000/\u00e4", "x\u00e4",
+               # IDNA folds more than scripts, and what it makes of these is this computer, or an address: none is rewritten.
+               # Rewritten, the first two passed as plain http: to this computer by its own words (R4.4's one exception).
+               "http://\uff11\uff12\uff17.0.0.1/x.AppImage", "http://\uff4c\uff4f\uff43\uff41\uff4c\uff48\uff4f\uff53\uff54:8000/x", "http://ex\u00e4mple.org/x",
+               "https://\uff11\uff12\uff17.0.0.1/x.AppImage", "https://\u2460.\u2461.\u2462.\u2463/x", "https://0x7f.\uff11/x", "ftp://ex\u00e4mple.org/x"]
+
+
+@pytest.mark.parametrize("address", list(_IN_ANOTHER_SCRIPT), ids=[ascii(a)[:50] for a in _IN_ANOTHER_SCRIPT])
+def test_a_host_name_written_in_another_script_is_asked_for_in_its_idna_form(tmp_path, no_network, address):
+    sent = _IN_ANOTHER_SCRIPT[address]
+    host = sent.split("//")[1].split("/")[0].split("@")[-1]
+    written = urllib.parse.unquote(address.split("//")[1].split("/")[0].split("@")[-1].split(":")[0])
+    assert "xn--" in host and "%" not in host and host.split(":")[0] == written.replace("\u3002", ".").lower().encode("idna").decode()
+    req = install._request(address)
+    assert (req.full_url, req.host) == (sent, sent.split("//")[1].split("/")[0])        # urllib's Host header and connection are req.host's
+    with pytest.raises(install.InstallError) as e:              # the test reaches no network: the name it would have reached
+        install.download(address, str(tmp_path / "x.AppImage"), timeout=5, retries=0)
+    # ...but for an address with a user part, which urllib sends nowhere, in any script
+    looked_up = set() if "@" in address else {host.split(":")[0]}
+    assert set(no_network) == looked_up and "can't be encoded" not in str(e.value)
+    del no_network[:]
+    assert install.head_bytes(address, timeout=5) == b"" and set(no_network) == looked_up
+
+
+def test_an_address_that_is_no_name_in_another_script_is_sent_as_it_is_written(tmp_path, no_network):
+    for address in _AS_WRITTEN:
+        assert install._host_as_sent(address) == address, ascii(address)
+    for address in (a for a in _AS_WRITTEN if a.startswith(("http://\uff11", "http://\uff4c", "ftp:", "http://ex"))):
+        with pytest.raises(install.NotFetched, match="AppKata downloads over https: only"):        # refused as it was, by what it says of itself
+            install.download(address, str(tmp_path / "x.AppImage"), timeout=5)
+    assert no_network == []
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
+        assert ("A host name written in another script (`https://ex\u00e4mple.org/app.AppImage`), as it is or in `%` escapes "
+                "(`ex%C3%A4mple.org`), is asked for in its IDNA form "
+                "(`xn--exmple-cua.org`), as an image's address is (R3.1.1), so it is downloaded from like any other. A name that IDNA "
+                "2003 and IDNA 2008 read as two different hosts (one with `\u00df`, `\u03c2` or a zero-width joiner or non-joiner in it) is not "
+                "downloaded from, and the install says so: written in its IDNA 2008 form (`xn--\u2026`), it is one host. Nor is a name "
+                "whose IDNA form changes when the name is written in lower case (`\u023aB.example`), which is no host an image is asked "
+                "from either (R3.1.1): the install says so, and written in lower case it is one host, and is downloaded from. Only an `https:` "
+                "address is read so, and only a name: a host that IDNA would make an address of (full-width digits) is left as written, "
+                "and plain `http:` is this computer's by its own words alone. A redirect names its host in the IDNA form already."
+                ) in " ".join(f.read().split())
+
+
+_TWO_HOSTS = ["stra\u00dfe.example", "STRA\u1e9eE.example", "\u03bb\u03cc\u03b3\u03bf\u03c2.example", "a\u200cb.example", "a\u200db.example:8443"]
+
+
+@pytest.mark.parametrize("name", [*_TWO_HOSTS, "stra%C3%9Fe.example", "stra%c3%9fe.example", "STRA%E1%BA%9EE.example", "%CE%BB%CF%8C%CE%B3%CE%BF%CF%82.example",
+                                  "a%E2%80%8Cb.example", "a%e2%80%8db.example:8443", "%73tra\u00df%65.example"])
+def test_a_host_name_that_is_two_different_hosts_is_not_downloaded_from_and_says_so(tmp_path, no_network, name):
+    # as Http refuses it (R3.1.1): its lookup took the IDNA 2003 form, `strasse.example`, another domain, and the file came from there
+    address = f"https://{name}/x.AppImage"
+    with pytest.raises(install.NotFetched) as e:
+        install.download(address, str(tmp_path / "x.AppImage"), timeout=5)
+    assert str(e.value).startswith(f"AppKata doesn't download from this address ({address}): a name with ")
+    assert str(e.value).endswith(" by which browsers and registries write it; written in its IDNA 2008 form (xn--\u2026), it is one host")
+    assert os.listdir(tmp_path) == [] and install.head_bytes(address, timeout=5) == b""
+    a = Asset("App.AppImage", "https://example.org/App.AppImage")
+    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", address)]) == (
+        set(), "", "couldn't read SHA256SUMS: its address's host name is two different hosts")
+    assert no_network == []                                     # no name looked up, and no one connected to
+
+
+# #845's review, U07-1. How it slipped past: #858's tests wrote every host raw, and the one escaped host they had
+# (`%E2%98%83.example.org`) was in the list of what is left as written, so the test held the fault in place. The
+# class is a host judged in one spelling and sent in another: urllib decodes a host's escapes before the lookup,
+# the TLS check and the Host header, so the rule has to read what urllib sends. So each host of the tables above is
+# asked for in every spelling an address can give it (raw, each character outside ASCII escaped in upper and in
+# lower case, and every character escaped), and each must end exactly as the raw one does: the same address sent,
+# which is ASCII and has no escape in its host, or the same refusal. What urllib itself would send is asked too.
+def _spellings(address):
+    before, host_part = address.split("//")[0] + "//", address.split("//")[1].split("/")[0]
+    rest, (user, at, host_port) = address[len(before) + len(host_part):], host_part.rpartition("@")
+    name, colon, port = host_port.partition(":")
+    escaped = lambda keep, case: "".join(c if keep(c) else "".join(getattr(f"%{b:02X}", case)() for b in c.encode()) for c in name)
+    return {before + user + at + spelt + colon + port + rest
+            for spelt in (escaped(str.isascii, "upper"), escaped(str.isascii, "lower"), escaped(lambda c: False, "upper"))}
+
+
+def _ends(address):
+    try:
+        req = install._request(address)
+    except install.NotFetched as e:
+        return type(e).__name__, str(e).split("): ")[1]         # the refusal, less the address as it was written
+    return req.full_url, req.host
+
+
+# #845's review, U07-6 (the owner's decision A). How it slipped past: #858 took Http's form of a name (_sent) and
+# not Http's test of one (_a_name_as_sent), and the tests' capitals were all letters IDNA 2003 knows. The class is
+# a host that is one thing to a download and another to Http, so each name is asked of both here: a download
+# refuses it exactly when Http's own rule says it is no name as sent though its lower case is one.
+_CASED = ["\u023aB.example", "\u023ab.example", "a.\u023a.example:8443", "\u2c6f.example"]     # letters Unicode 3.2 hadn't, in capitals
+
+
+@pytest.mark.parametrize("name", [*_CASED, "%C8%BAB.example", "%c8%bab.example"])
+def test_a_host_name_whose_idna_form_changes_with_its_case_is_not_downloaded_from_as_http_asks_for_none(tmp_path, no_network, name):
+    from appkata_core import http
+    address, host = f"https://{name}/x.AppImage", urllib.parse.unquote(name.split(":")[0])
+    assert not http._a_name_as_sent(host) and http._a_name_as_sent(host.lower())          # Http's rule (R3.1.1)
+    with pytest.raises(install.NotFetched) as e:
+        install.download(address, str(tmp_path / "x.AppImage"), timeout=5)
+    assert str(e.value) == (f"AppKata doesn't download from this address ({address}): its host name's IDNA form changes with its case, "
+                            "so the name as it is written and the name in lower case, which is the one looked up, are two different "
+                            "hosts; written in lower case, or in its IDNA form (xn--\u2026), it is one host")
+    assert os.listdir(tmp_path) == [] and install.head_bytes(address, timeout=5) == b""
+    a = Asset("App.AppImage", "https://example.org/App.AppImage")
+    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", address)]) == (
+        set(), "", "couldn't read SHA256SUMS: its address's host name is two different hosts")
+    assert no_network == []                                     # no name looked up, and no one connected to
+    lower = f"https://{host.lower()}{name[len(name.split(':')[0]):]}/x.AppImage"          # in lower case it is one host, and is asked for
+    req = install._request(lower)
+    assert req.host.split(":")[0] == host.lower().encode("idna").decode() and "xn--" in req.host
+
+
+def test_every_name_a_download_rewrites_is_one_http_asks_for():
+    """The one rule, as an invariant: whatever a download sends in place of a host written in another
+    script is a name by Http's own test of the name as it was written."""
+    from appkata_core import http
+    names = [urllib.parse.unquote(a.split("//")[1].split("/")[0].rpartition("@")[2].split(":")[0]) for a in [*_IN_ANOTHER_SCRIPT, *_AS_WRITTEN]
+             if a.startswith("https://") and "[" not in a]
+    names += _CASED + [n.lower() for n in _CASED] + [n.split(":")[0] for n in _TWO_HOSTS]
+    rewritten = 0
+    for name in names:
+        try:
+            sent = install._host_as_sent(f"https://{name}/x")
+        except install.TwoHosts:
+            assert not http._a_name_as_sent(name.split(":")[0]) or http.two_hosts(name), ascii(name)
+            continue
+        if sent != f"https://{name}/x":
+            rewritten += 1
+            assert http._a_name_as_sent(name.split(":")[0]), ascii(name)
+    assert rewritten >= 8
+
+
+_HOSTS_RAW = [a for a in _IN_ANOTHER_SCRIPT if "%" not in a.split("//")[1].split("/")[0].rpartition("@")[2]] + [f"https://{name}/x.AppImage" for name in _TWO_HOSTS + _CASED]
+
+
+@pytest.mark.parametrize("address", _HOSTS_RAW, ids=[ascii(a)[:50] for a in _HOSTS_RAW])
+def test_a_host_written_with_escapes_is_the_host_it_is_without_them(no_network, address):
+    raw = _ends(address)
+    if raw[0] != "TwoHosts":
+        sent = raw[1].rpartition("@")[2]                        # what urllib looks up, checks the certificate for and sends as Host
+        assert sent.isascii() and "%" not in sent and "xn--" in sent
+    spelt = _spellings(address)
+    assert len(spelt) == 3
+    for one in spelt:
+        assert _ends(one) == raw, (ascii(one), raw)
+    assert no_network == []
+
+
+# The class: whatever a release gives as an address, the three requests end as they say they do
+# (an install error, no bytes, a checksum file that couldn't be read), never as an exception of
+# Python's own from under them. Each of these is refused, can't be sent or reaches no one.
+_ODD_ADDRESSES = [
+    *_NO_SUCH_NAME.values(), "https://exa mple.org/x", "https://example.org:abc/x", "https://example.org:99999999/x", "https://[::1/x",
+    "https://[zz]/x", "https://user@/x", "https://:443/x", "https://a\u00ad.b/x", "https://xn--a.example.org/x", "https://xn--.example.org/x",
+    "https://example.org\\@b/x", "https://example.org/\udcff", "https://example.org/\u2603?\u2603#\u2603", "https://-/x", "https://a_b/x",
+    "https://" + "a." * 130 + "org/x", "https://\x00/x", "https://exa\nmple.org/x", "https://%00/x", "https://./x", "https://../x", "https://*/x",
+    "https://\u212a.example.org/x", "https://example.org:-1/x", "https://example.org:\u0661/x", "https://[fe80::1%25eth0]/x",
+]
+
+
+@pytest.mark.parametrize("address", _ODD_ADDRESSES, ids=[repr(a)[:50] for a in _ODD_ADDRESSES])
+def test_no_address_brings_anything_but_an_install_error_out_of_a_request(tmp_path, no_network, address):
+    with pytest.raises(install.InstallError) as e:
+        install.download(address, str(tmp_path / "x.AppImage"), timeout=5)
+    assert install.head_bytes(address, timeout=5) == b""
+    a = Asset("App.AppImage", "https://example.org/App.AppImage")
+    hex_, source, why = install.expected_sha256(a, [a, Asset("SHA256SUMS", address)])
+    assert (hex_, source) == (set(), "") and why.startswith("couldn't read SHA256SUMS")
+    assert str(e.value).encode("utf-8") and why.encode("utf-8")        # and what each says can be written, whatever the address held (CR1.3-74)
+    assert not [r for r in no_network if isinstance(r, tuple)]         # a name may be looked up; no one is connected to
+
+
+# ---------------------------------------------------------------- half a character in a release's text (R4; CR1.3-74)
+# How it slipped past: the tests of text that isn't the project's to shape (CR1.3-7) give it line
+# breaks and control characters, which a line-based file can't hold, and compare strings in
+# memory. Half a character is fine in memory and fails only where the text is written as UTF-8:
+# the log's file, a menu entry, the database. No test wrote what one_line gave. The class is text
+# of someone else's that can't be written, so each test here writes it where the application does.
+_HALVES = {"a byte that isn't UTF-8": "\udcff", "the first low half": "\udc00", "the last low half": "\udfff",
+           "the first high half": "\ud800", "the last high half": "\udbff"}
+_WITH_A_HALF = ["{}", "De{}mo", "{}{}", "Demo {}", "{}\n{}", "\U0001f600{}", "{} \x00 {}"]
+
+
+@pytest.mark.parametrize("half", list(_HALVES.values()), ids=list(_HALVES))
+def test_one_line_gives_text_that_can_be_written_whatever_halves_of_characters_it_was_given(half):
+    for text in (t.format(half, half) for t in _WITH_A_HALF):
+        got = install.one_line(text)
+        assert got.encode("utf-8").decode("utf-8") == got == " ".join(text.replace(half, "\ufffd").replace("\x00", " ").split()), ascii(text)
+        assert install.desktop_value(text).encode("utf-8")              # a menu entry's Name and Comment (:func:`_desktop_entry`)
+    whole = "a \U0001f600 b\u00e9 \ufffd"                                # a whole character outside the BMP is no half, and stays
+    assert install.one_line(whole) == whole
+
+
+_ADDRESSES_WITH_A_HALF = ["https://\udcff.example.org/x.AppImage", "https://example.org/\udcff", "http://example.org/\ud800.AppImage",
+                          "ftp://\udbff/x", "\udfff", "https://exa mple.org/\udc00"]
+
+
+@pytest.mark.parametrize("address", _ADDRESSES_WITH_A_HALF, ids=[ascii(a) for a in _ADDRESSES_WITH_A_HALF])
+def test_an_install_error_of_an_address_with_half_a_character_is_a_line_the_app_log_keeps(tmp_path, no_network, address):
+    """As the backend logs an install that failed, with the App log's own handler: the line was
+    lost there (logging's handleError), and the failure's reason with it."""
+    from appkata_core import applog
+    handler, lost = applog.TwoFileHandler(str(tmp_path / "logs")), []
+    handler.handleError = lost.append
+    logger = logging.getLogger("appkata.test.half")
+    logger.addHandler(handler)
+    logger.propagate = False
+    try:
+        with pytest.raises(install.InstallError) as e:
+            install.download(address, str(tmp_path / "x.AppImage"), timeout=5)
+        a = Asset("App.AppImage", "https://example.org/App.AppImage")
+        why = install.expected_sha256(a, [a, Asset("\udcffSHA256SUMS.txt", address)])[2]
+        logger.warning("install %s %s failed: %s", "Demo", "1.0", e.value)
+        logger.warning("Demo 1.0 is unverified: %s", why)
+    finally:
+        logger.removeHandler(handler)
+        handler.close()
+    with open(handler.path, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    assert lost == [] and lines == [f"install Demo 1.0 failed: {e.value}", f"Demo 1.0 is unverified: {why}"]
+    assert "\ufffd" in lines[0] and why.startswith("couldn't read \ufffdSHA256SUMS.txt") and not install._HALF.search(lines[0] + why)
+    assert not [r for r in no_network if isinstance(r, tuple)]
 
 
 def test_every_request_install_makes_is_made_by_the_one_function_that_checks_its_address():
@@ -1259,6 +2365,19 @@ def test_sync_stores_a_projects_name_and_summary_as_one_line_each(env, tmp_path,
     assert row["name"] == ("Foo MimeType=x-scheme-handler/https; Terminal=true" if metainfo else "tool Terminal=true")
     assert row["summary"] == ('A tool Exec=sh -c "touch /tmp/pwned" [X]' if metainfo else "A forge's description Exec=sh")
     assert all(len(v.splitlines()) == 1 for v in (row["name"], row["summary"]))
+
+
+@pytest.mark.parametrize("half", list(_HALVES.values()), ids=list(_HALVES))
+def test_sync_stores_a_project_whose_name_holds_half_a_character(env, tmp_path, monkeypatch, half):
+    # CR1.3-74: a forge's JSON can hold one ("\\udcff"), and the database, which is UTF-8, can't:
+    # the project's sync ended on Python's own "surrogates not allowed"
+    from appkata_core import sync
+    forge = _HostileForge(f"to{half}ol", "A tool for\nthings", "")
+    monkeypatch.setattr(sync.forges, "forge_for", lambda http, repo, kind: forge)
+    monkeypatch.setattr(sync.forges, "detect", lambda http, host: "github")
+    sync.sync_app(env, None, "https://github.com/demo/tool", root=str(tmp_path / "data"))
+    row = env.one("SELECT name, summary, error FROM apps WHERE url=?", ("https://github.com/demo/tool",))
+    assert (row["name"], row["summary"], row["error"] or "") == ("to\ufffdol", "A tool for things", "")
 
 
 # ---------------------------------------------------------------- the command link's name (CR1.5-31)
@@ -2771,6 +3890,164 @@ def test_uninstalling_says_what_it_did_not_remove(env, server, tmp_path, monkeyp
     from appkata.backend import Backend
     assert Backend._left_note([str(want)]) == f" Not removed: {want}." and Backend._left_note([]) == ""
     assert Backend._left_note(["/a", "/b"]) == " Not removed: /a, /b."
+
+
+# ---------------------------------------------------------------- a folder its app made hard to remove (R4.7; CR1.3-61)
+# How it slipped past: as for the private home (CR1.5-20), every test's app folder was one a file
+# manager could delete. An app that runs unsandboxed writes its own folder, and an archive's folders
+# come with the archive's modes, so a version's folder can hold folders their owner may not open
+# or change. The class is every removal of a folder AppKata made for an app, so the tests are of the
+# three that remove a version: the uninstall, the update that keeps no more of them, and Remove.
+def _made_hard_to_remove(folder, outside):
+    """A version's `folder` as its app can leave it: a folder no one may open with more inside, two
+    nested read-only folders, and links to a file and to a read-only folder of the user's in
+    `outside`. Returns what puts the modes back, for pytest's own cleanup whatever was left."""
+    (outside / "kept").mkdir(parents=True, exist_ok=True)
+    (outside / "kept" / "notes.txt").write_text("NOTES")
+    (outside / "file.txt").write_text("FILE")
+    for d in ("a/b", "locked/inner"):
+        (folder / d).mkdir(parents=True)
+    for f in ("a/b/f", "locked/inner/f"):
+        (folder / f).write_text("x")
+        (folder / f).chmod(0o444)
+    (folder / "to-folder").symlink_to(outside / "kept")
+    (folder / "locked" / "inner" / "to-file").symlink_to(outside / "file.txt")
+    (folder / "a" / "b" / "to-folder").symlink_to(outside / "kept")
+    (outside / "kept").chmod(0o500)
+    (outside / "file.txt").chmod(0o400)
+    for d in ("locked/inner", "locked"):
+        (folder / d).chmod(0o500)
+    (folder / "a").chmod(0o000)
+
+    def put_back():
+        for d in (outside / "kept", folder / "a", folder / "locked", folder / "locked" / "inner"):
+            if d.is_dir() and not d.is_symlink():
+                d.chmod(0o700)
+    return put_back
+
+
+def _the_users_own_is_as_it_was(outside):
+    return (os.stat(outside / "kept").st_mode & 0o777 == 0o500 and os.stat(outside / "file.txt").st_mode & 0o777 == 0o400
+            and os.listdir(outside / "kept") == ["notes.txt"] and (outside / "file.txt").read_text() == "FILE")
+
+
+@linux_only
+@pytest.mark.parametrize("removed_by", ["the uninstall", "an update that keeps no more versions", "Remove, of a kept version"])
+def test_a_version_whose_folders_no_one_may_open_or_change_is_removed_whole_and_nothing_outside_it(env, server, tmp_path, removed_by):
+    p = install.Portable(folder=str(tmp_path / "apps"), keep=1 if removed_by.startswith("Remove") else 0)
+    a = _tarball(server, "tool-1.0.tar.gz", {"tool-1.0/tool": 0o755})
+    rec = install.install(env, {**APP, "installVersion": "1.0"}, a, "tarball", [a], portable=p)
+    home, first, outside = tmp_path / "apps" / "demo-tool", type(tmp_path)(rec["current"]["path"]), tmp_path / "users"
+    assert first.is_dir() and home in first.parents
+    put_back = _made_hard_to_remove(first, outside)
+    try:
+        if removed_by == "the uninstall":
+            assert install.uninstall(env, APP["url"]) == []                 # nothing to name as not removed (R4.7)
+            assert not os.path.lexists(home) and env.one("SELECT * FROM installs") is None
+        else:
+            b = _tarball(server, "tool-2.0.tar.gz", {"tool-2.0/tool": 0o755})
+            rec = install.install(env, {**APP, "installVersion": "2.0"}, b, "tarball", [b], portable=p)
+            if removed_by.startswith("Remove"):
+                assert [k["path"] for k in rec["kept"]] == [str(first)] and first.is_dir()
+                install.remove_version(env, APP["url"], "1.0")
+                rec = json.loads(env.one("SELECT record FROM installs")["record"])
+            assert rec["kept"] == [] and not os.path.lexists(first) and os.path.isdir(rec["current"]["path"])
+            assert install.uninstall(env, APP["url"]) == [] and not os.path.lexists(home)
+        assert _the_users_own_is_as_it_was(outside)         # a link in it was removed as a link: what it led to is as it was
+    finally:
+        put_back()
+
+
+# ---------------------------------------------------------------- what an app left read-only, on Windows (R4.7, R15.5; CR1.4-74)
+# How it slipped past: CR1.3-61's tests are of Linux's modes, and the Windows tests' apps leave
+# nothing but what their archive held, none of it read-only. On Windows the attribute stops the
+# removal of the file or folder that has it, which no Linux run shows. So Windows' rule is stood in
+# for here (a removal refused while the thing isn't writable, which is how Python reads the
+# attribute there), and the same trees are removed with no stand-in too: on Windows, where
+# scripts/test-windows-vm.sh --tests runs this file, that is the attribute itself.
+def _read_only_tree(root):
+    """A version's folder as an app can leave it: a read-only file, one in a folder, a read-only
+    folder that is empty, and plain ones. Returns the folder."""
+    tree = root / "apps" / "demo-tool" / "1.0"
+    (tree / "data" / "deep").mkdir(parents=True)
+    (tree / "empty").mkdir()
+    for name in ("tool.exe", "settings.ini", "data/cache.bin", "data/deep/index"):
+        (tree / name).write_text("x")
+    for name in ("settings.ini", "data/cache.bin", "data/deep/index"):
+        os.chmod(tree / name, 0o444)
+    os.chmod(tree / "empty", 0o555)
+    return tree
+
+
+def _as_windows_refuses(monkeypatch):
+    """`os.unlink` and `os.rmdir` refuse what isn't writable, as Windows does a file or folder
+    with the read-only attribute. A link is removed whatever it leads to."""
+    import stat
+
+    def refusing(real):
+        def remove(path, *, dir_fd=None):
+            mode = os.lstat(path, dir_fd=dir_fd).st_mode
+            if not stat.S_ISLNK(mode) and not mode & stat.S_IWUSR:
+                raise PermissionError(errno.EACCES, "Access is denied", str(path))
+            return real(path, dir_fd=dir_fd)
+        return remove
+    monkeypatch.setattr(os, "unlink", refusing(os.unlink))
+    monkeypatch.setattr(os, "rmdir", refusing(os.rmdir))
+    monkeypatch.setattr(install, "OS", "windows")
+
+
+_REMOVERS = {
+    "a tree": lambda tree, root: install._remove_tree(str(tree)),
+    "a path that is a folder": lambda tree, root: install._remove_path(str(tree)),
+    "a portable app's folder, at its uninstall": lambda tree, root: install._remove_portable_windows(
+        {"target": str(tree.parent), "root": str(root / "apps")}, "Demo Tool"),
+}
+
+
+@pytest.mark.parametrize("refused", [True, False], ids=["refused as Windows refuses it", "as this system has it"])
+@pytest.mark.parametrize("removed_as", list(_REMOVERS))
+def test_a_folder_holding_what_its_app_left_read_only_is_removed_whole_and_nothing_outside_it(tmp_path, monkeypatch, removed_as, refused):
+    tree = _read_only_tree(tmp_path)
+    outside = tmp_path / "users" / "file.txt"
+    outside.parent.mkdir()
+    outside.write_text("FILE")
+    os.chmod(outside, 0o444)
+    if os.name != "nt":                         # a link in it is removed as a link: what it leads to stays read-only
+        os.symlink(outside, tree / "data" / "link")
+    monkeypatch.setattr(install, "check_not_running", lambda folder, name: None)
+    if refused:
+        _as_windows_refuses(monkeypatch)
+        with pytest.raises(PermissionError):    # the stand-in does refuse it
+            os.unlink(tree / "settings.ini")
+    try:
+        _REMOVERS[removed_as](tree, tmp_path)
+        gone = tree.parent if removed_as.startswith("a portable") else tree
+        left = sorted(os.path.join(d, n) for d, ds, fs in os.walk(gone) for n in ds + fs)
+        assert not os.path.lexists(gone), left
+        assert outside.read_text() == "FILE" and not os.stat(outside).st_mode & 0o222
+    finally:
+        monkeypatch.undo()
+        os.chmod(outside, 0o644)                # for the test's own folder to be removed, on Windows
+
+
+def test_a_read_only_file_that_still_cant_be_removed_stays_and_the_rest_of_the_tree_goes(tmp_path, monkeypatch):
+    """What the retry can't remove either (a file a program holds) is left, with the folders down
+    to it, and nothing is raised: who asked names it as not removed."""
+    tree = _read_only_tree(tmp_path)
+    _as_windows_refuses(monkeypatch)
+    refusing = os.unlink
+
+    def held(path, *, dir_fd=None):
+        if os.path.basename(str(path)) == "cache.bin":
+            raise PermissionError(errno.EACCES, "The process cannot access the file because it is being used by another process", str(path))
+        return refusing(path, dir_fd=dir_fd)
+    monkeypatch.setattr(os, "unlink", held)
+    try:
+        install._remove_tree(str(tree))
+        assert sorted(os.path.relpath(os.path.join(d, n), tree) for d, ds, fs in os.walk(tree) for n in ds + fs) == ["data", os.path.join("data", "cache.bin")]
+    finally:
+        monkeypatch.undo()
+        os.chmod(tree / "data" / "cache.bin", 0o644)
 
 
 # ---------------------------------------------------------------- the installed version, until the new one is in (CR1.3-13)

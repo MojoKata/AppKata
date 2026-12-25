@@ -1,7 +1,8 @@
 ; Inno Setup script: AppKata-<version>-setup.exe (R1.6, R15.10).
 ; For the current user by default, with no UAC prompt; /ALLUSERS (or the dialog) installs for
 ; everyone into Program Files. /RELAUNCH=1 starts AppKata again when Setup finishes, even when
-; silent: AppKata's own updates use it (R2.11.5).
+; silent: AppKata's own updates use it (R2.11.5), and wait, open, for Setup to close them
+; (CloseApplications: Restart Manager), which it does once it is allowed to install.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -21,8 +22,11 @@ DisableProgramGroupPage=yes
 DisableDirPage=auto
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=commandline dialog
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+; x64 Windows alone (R1.1, R15.10). x64compatible is also Windows 11 on arm64, which runs x64 programs
+; by emulation and which AppKata doesn't support: Setup installed there, though it refuses the
+; older Windows 10 that isn't supported either (CR1, #658).
+ArchitecturesAllowed=x64os
+ArchitecturesInstallIn64BitMode=x64os
 MinVersion=10.0.19045
 OutputDir=..\..\releases
 OutputBaseFilename=AppKata-{#AppVersion}-setup
@@ -37,11 +41,15 @@ CloseApplicationsFilter=*.exe,*.dll,*.pyd
 RestartApplications=no
 
 [Files]
-; the build's folder, LICENSE.txt and THIRD-PARTY-NOTICES.txt beside appkata.exe (scripts/third_party_notices.py)
-Source: "..\..\build\windows\dist\AppKata\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
-; files of an older version that this one doesn't have
-[InstallDelete]
-Type: filesandordirs; Name: "{app}\_internal"
+; appkata.exe first and alone: Windows lets no one replace the file of a running program, so an
+; AppKata of this folder that is still open, in any session, stops Setup here, at the first file it
+; would change, whatever left that AppKata open (the user told Setup not to close it, or Restart
+; Manager didn't). Only once it is replaced are the files of the older version that this one doesn't
+; have deleted (DeleteOlder): they were an [InstallDelete] line, which ran before any file, and took
+; most of what an open AppKata runs from before Setup met the first file in use (CR1, #671).
+Source: "..\..\build\windows\dist\AppKata\appkata.exe"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: DeleteOlder
+; the rest of the build's folder, LICENSE.txt and THIRD-PARTY-NOTICES.txt beside appkata.exe (scripts/third_party_notices.py)
+Source: "..\..\build\windows\dist\AppKata\*"; Excludes: "\appkata.exe"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 
 [Icons]
 Name: "{autoprograms}\AppKata"; Filename: "{app}\appkata.exe"; Comment: "A FOSS app store built on git"; AppUserModelID: "AppKata.AppKata"
@@ -54,14 +62,103 @@ Root: HKA; Subkey: "Software\Classes\appkata\DefaultIcon"; ValueType: string; Va
 Root: HKA; Subkey: "Software\Classes\appkata\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\appkata.exe"" ""%1"""
 
 [Run]
-; after a self-update (R2.11.5): start the new version as the user who ran Setup
-Filename: "{app}\appkata.exe"; Flags: nowait runasoriginaluser; Check: WantRelaunch
+; after a self-update (R2.11.5): start the new version as the user who ran Setup. runasoriginaluser
+; has a user to go back to only when Setup asked for administrator rights itself: AppKata starts
+; Setup without them, for Everyone too (/ALLUSERS), never with "Run as administrator" (CR1, #593).
+; --after-update: when a Quit the user confirmed waited for this Setup, that start opens no window (CR1, #882).
+Filename: "{app}\appkata.exe"; Parameters: "--after-update"; Flags: nowait runasoriginaluser; Check: WantRelaunch
 Filename: "{app}\appkata.exe"; Description: "Open AppKata"; Flags: postinstall nowait skipifsilent runasoriginaluser; Check: not WantRelaunch
 
 [Code]
+function GetCurrentProcessId: DWORD;
+  external 'GetCurrentProcessId@kernel32.dll stdcall';
+function ProcessIdToSessionId(dwProcessId: DWORD; var pSessionId: DWORD): BOOL;
+  external 'ProcessIdToSessionId@kernel32.dll stdcall';
+
 function WantRelaunch: Boolean;
 begin
   Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
+{ Whether an appkata.exe of the folder Setup installs to is running: anywhere, or (Elsewhere) only
+  in a session that isn't Setup's. Without administrator rights Windows names no other account's
+  program, and none is counted. }
+function Open(Elsewhere: Boolean): Boolean;
+var
+  Mine: DWORD;
+  Session: Integer;
+  Exe: String;
+  Locator, Services, Found, One: Variant;
+  I: Integer;
+begin
+  Result := False;
+  Exe := ExpandConstant('{app}\appkata.exe');
+  try
+    if ProcessIdToSessionId(GetCurrentProcessId, Mine) then
+    begin
+      Locator := CreateOleObject('WbemScripting.SWbemLocator');
+      Services := Locator.ConnectServer('', 'root\CIMV2');
+      Found := Services.ExecQuery('SELECT SessionId, ExecutablePath FROM Win32_Process WHERE Name = "appkata.exe"');
+      for I := 0 to Found.Count - 1 do
+      begin
+        One := Found.ItemIndex(I);
+        if not VarIsNull(One.ExecutablePath) then
+        begin
+          Session := One.SessionId;
+          if (CompareText(One.ExecutablePath, Exe) = 0) and ((Session <> Integer(Mine)) or not Elsewhere) then
+          begin
+            Log('AppKata is open: ' + Exe + ' runs in session ' + IntToStr(Session) + ' (Setup''s is ' + IntToStr(Mine) + ')');
+            Result := True;
+          end;
+        end;
+      end;
+    end;
+  except
+    Log('Could not list the running programs: ' + GetExceptionMessage);
+  end;
+end;
+
+{ An Everyone install is every account's AppKata (R15.4.4). One open in another account (fast user
+  switching, Remote Desktop) is in another Windows session, and Restart Manager closes no program
+  of another session ("Session Mismatch"): Setup went on, [InstallDelete] took most of _internal
+  from under it, the first file in use ended Setup, and what was left started for no one (CR1, #671).
+  One in Setup's own session is not counted here: Restart Manager closes it, which comes next,
+  and one it leaves open stops Setup at appkata.exe ([Files]). }
+function OpenInAnotherAccount: Boolean;
+begin
+  Result := Open(True);
+end;
+
+{ appkata.exe's AfterInstall: the files of an older version that this one doesn't have go, now
+  that appkata.exe is replaced and so no AppKata of this folder runs. Asked all the same: Setup
+  run by hand lets the user skip a file it can't replace (Ignore), and comes here with that
+  AppKata still open. }
+procedure DeleteOlder;
+begin
+  if Open(False) then
+    Log('AppKata is still open: the older version''s files are left.')
+  else
+    DelTree(ExpandConstant('{app}\_internal'), True, True, True);
+end;
+
+{ Asked before Setup changes anything: before Restart Manager's pass and [Files].
+  A message here ends a silent Setup with exit code 7 and the install as it was. AppKata's own
+  update (/RELAUNCH=1) is told why there is no update (--setup-stopped, R2.11.5): the installed
+  AppKata is started as the user who pressed the button, and hands the reason to the AppKata that
+  is open there, waiting for Setup to close it. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code: Integer;
+begin
+  Result := '';
+  if OpenInAnotherAccount then
+  begin
+    Result := 'AppKata is open in another account on this computer, so it can''t be replaced. ' +
+              'Quit AppKata in that account (or sign that account out), then run this setup again.';
+    if WantRelaunch then
+      ExecAsOriginalUser(ExpandConstant('{app}\appkata.exe'), '--setup-stopped=other-account', '',
+                         SW_SHOWNORMAL, ewNoWait, Code);
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

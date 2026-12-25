@@ -51,10 +51,10 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then echo "tested=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           python3 agents/skills/pr-stack/same_tree.py "$tree" "$HEAD_SHA" "$GITHUB_OUTPUT" --workflow .github/workflows/ci.yml
 
-  # tier 1 in three parts side by side, split by measured time (tests/parts.py), each measured by
+  # tier 1 in five parts side by side, split by measured time (tests/parts.py), each measured by
   # coverage.py and timed test by test (docs/github-workflows.md, "Tier 1's parts", "Coverage")
   tier1:
-    name: tier1 ${{ matrix.part }} of 4
+    name: tier1 ${{ matrix.part }} of 5
     needs: [changes]
     if: needs.changes.outputs.tested != 'true'
     runs-on: ubuntu-24.04
@@ -62,9 +62,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5]
     env:
-      APPKATA_PART: ${{ matrix.part }}/4
+      APPKATA_PART: ${{ matrix.part }}/5
       APPKATA_COVERAGE: 1
       APPKATA_DURATIONS: 1
     steps:

@@ -5,6 +5,7 @@ macOS installers follow."""
 from __future__ import annotations
 
 import configparser
+import contextlib
 import glob
 import hashlib
 import http.client
@@ -19,6 +20,7 @@ import subprocess
 import tarfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, replace
 from functools import partial
@@ -110,15 +112,31 @@ class NotFetched(InstallError):
     """An address AppKata doesn't download from (R4.4): any that isn't https:."""
 
 
+class TwoHosts(NotFetched):
+    """...or one whose host name is two different hosts (:func:`_host_as_sent`)."""
+
+
+# The whole of an address's host part when it names this computer and nothing else: `localhost` or
+# an address written out (IPv4 as it is, IPv6 in brackets), then a port in digits or none.
+_ITSELF = re.compile(r"(?:(?P<name>localhost)|(?P<v4>[0-9.]+)|\[(?P<v6>[0-9a-f:.]+)\])(?::[0-9]+)?", re.ASCII | re.IGNORECASE)
+
+
 def _loopback(host: str) -> bool:
     """Whether a request's host, as urllib has it (`name`, `name:port`, `[address]:port`), is this
-    computer itself by its own words: `localhost`, or a loopback address written out."""
-    colon, bracket = host.rfind(":"), host.rfind("]")
-    name = (host[:colon] if colon > bracket else host).strip("[]").lower()
-    if name == "localhost":
+    computer itself by its own words: `localhost`, or a loopback address written out, and nothing
+    beside it but a port. urllib's host is everything up to the path, a user part included, and
+    the name was read as what stands before its last colon: of `127.0.0.1:80@example.org` that is
+    `127.0.0.1`, so `http://127.0.0.1:80@example.org/x` passed as this computer's own, and a proxy
+    from the environment was asked for it and fetched it from example.org over plain http, which
+    R4.4 refuses (CR1.3-58). The whole host is matched now: anything more in it (a user part, a
+    second colon, a port that is no number) and it isn't this computer by its own words."""
+    m = _ITSELF.fullmatch(host)
+    if not m:
+        return False
+    if m["name"]:
         return True
     try:
-        return ipaddress.ip_address(name).is_loopback
+        return (ipaddress.IPv4Address(m["v4"]) if m["v4"] else ipaddress.IPv6Address(m["v6"])).is_loopback
     except ValueError:
         return False
 
@@ -139,15 +157,86 @@ def _refusal(req: urllib.request.Request, sent_on_by: urllib.request.Request | N
     return f"AppKata downloads over https: only, and this isn't an https: address ({shown})"
 
 
+def _host_as_sent(url: str) -> str:
+    """An address with its host name as it is sent: a name written in another script
+    (`https://exämple.org/x`) in its IDNA form (`xn--exmple-cua.org`), which is ASCII, and the rest
+    of the address as written. urllib sends a host as it came, and http.client writes the Host
+    header in Latin-1 while the lookup takes the name's IDNA form: a name outside Latin-1 couldn't
+    be sent at all ("isn't a valid one (… can't be encoded)"), and one inside it reached its server
+    under a Host header that server doesn't know. Such an address is a valid one, and AppKata
+    didn't download from it (CR1, #858).
+
+    The form is http.py's (`_sent`), the one Http asks a forge by, so a host is one host to both.
+    A name IDNA 2003 and IDNA 2008 read apart (`straße.example`: http.two_hosts) has no one form
+    and is refused, as Http refuses it: its lookup took the IDNA 2003 form, `strasse.example`,
+    which is another domain, and the file came from there. A name with no IDNA form at all (an
+    empty part, a part over 63 characters, half a character) is left as written, and fails where it
+    is sent, as an address that isn't a valid one (_UNSENDABLE). So is anything that is no plain
+    `name[:port]` after an optional user part: an address in brackets, or one urllib can't split.
+
+    Nor is a name whose IDNA form changes with its case, which Http doesn't ask for either
+    (http._a_name_as_sent): with a letter Unicode 3.2 hadn't, such as `Ⱥ`, IDNA 2003 leaves the
+    capital as it is, so `ȺB.example` is `xn--b-jza.example` as written and `xn--b-ems.example` in
+    lower case. A download took the lower-cased one, a browser's, while Http refused the name, and
+    R4.4 reads a download's host as R3.1.1 reads an image's: one rule for every request (#845's
+    review, U07-6, the owner's decision A). Written in lower case it is one host, and is asked for.
+
+    The host is read with its `%` escapes decoded, as Http reads one (R3.1.1) and as urllib sends
+    it: a request's host is the host part unquoted, and the lookup, the name TLS checks and the
+    Host header all have that. Read as written, a host in escapes was ASCII and so was passed over:
+    `https://stra%C3%9Fe.example/x` was fetched from `strasse.example` where `straße.example` was
+    refused, and `https://ex%C3%A4mple.org/x` still went out under a Latin-1 Host header (#845's
+    review, U07-1). The form written back has no `%` in it, so what is judged here is what is sent.
+
+    Only an `https:` address is rewritten, and only to a name. IDNA folds more than scripts: the
+    full-width digits of `１２７.0.0.1` become `127.0.0.1`, and full-width letters `localhost`. Plain
+    `http:` is allowed to this computer alone and by its own words (:func:`_loopback`), so such a
+    host, rewritten, would have passed as this computer's own; and a name that becomes an address
+    is no name. Both are left as written, and are refused or fail as they did."""
+    from .http import _a_name, _idna, _sent, two_hosts
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        return url
+    before, slashes, rest = url.partition("//")
+    if parts.scheme.lower() != "https" or not host or not slashes or not rest.startswith(parts.netloc):
+        return url
+    user, at, host_port = parts.netloc.rpartition("@")
+    written, colon, port = host_port.partition(":")
+    name = urllib.parse.unquote(written)        # as urllib sends it: Request.host is the host part with its escapes decoded
+    if name.isascii():
+        return url
+    if why := two_hosts(name):
+        raise TwoHosts(f"AppKata doesn't download from this address ({one_line(url)[:200]}): {why}; "
+                         "written in its IDNA 2008 form (xn--…), it is one host")
+    try:
+        sent = _sent(name.lower())
+    except UnicodeError:
+        return url
+    if not _a_name(sent):
+        return url
+    try:
+        as_written = _idna(name).lower()
+    except UnicodeError:
+        as_written = ""
+    if as_written != sent.lower():
+        raise TwoHosts(f"AppKata doesn't download from this address ({one_line(url)[:200]}): its host name's IDNA form "
+                       "changes with its case, so the name as it is written and the name in lower case, which is the one "
+                       "looked up, are two different hosts; written in lower case, or in its IDNA form (xn--…), it is one host")
+    return before + slashes + user + at + sent + colon + port + rest[len(parts.netloc):]
+
+
 def _request(url: str, headers: dict | None = None) -> urllib.request.Request:
     """The request for an address a release gave, refused when AppKata doesn't download from it
     (:func:`_refusal`). A release's file, the first bytes of an .exe and a checksum file were each
     opened as they came, by urllib's default opener: `file:///proc/self/cwd/<path>` copied a file
     of the user's into the app's folder as "the download", `ftp:` and `data:` worked as well, and
     a file at a plain `http:` address, or at an `https:` one that redirected to `http:`, was
-    fetched without a word, for whoever sat on the network to replace (CR1.3-10)."""
+    fetched without a word, for whoever sat on the network to replace (CR1.3-10). The host is
+    asked for in its IDNA form (:func:`_host_as_sent`)."""
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": UA, **(headers or {})})
+        req = urllib.request.Request(_host_as_sent(url), headers={"User-Agent": UA, **(headers or {})})
     except ValueError:              # no scheme at all
         raise NotFetched(f"AppKata downloads over https: only, and this isn't an https: address "
                          f"({one_line(url)[:200]})") from None
@@ -168,13 +257,26 @@ class _Redirects(urllib.request.HTTPRedirectHandler):
         return new
 
 
+class _Proxies(urllib.request.ProxyHandler):
+    """The environment's proxies, for every request but plain http: to this computer itself, which is
+    made to it directly. R4.4's one exception is judged on the address (:func:`_refusal`), and a proxy
+    is another computer: with `http_proxy` set and no `no_proxy` naming them, `http://localhost:…/x`
+    and the loopback addresses were sent to the proxy as plain http, and the file was whatever the
+    proxy's own localhost, or anyone on the way to the proxy, answered (#845's review, U01-6)."""
+
+    def proxy_open(self, req, proxy, type):
+        if req.type == "http" and _loopback(req.host or ""):
+            return None             # no proxy for it: the next handler opens it, at the address itself
+        return super().proxy_open(req, proxy, type)
+
+
 def _opener() -> urllib.request.OpenerDirector:
     """What every request of this module is made with: urllib's default opener without its file:,
     ftp: and data: handlers, so nothing but http(s) is opened even past :func:`_request`, and with
     :class:`_Redirects` for urllib's own redirect rule. Made for each request, as the environment's
-    proxies are then."""
+    proxies are then (:class:`_Proxies`)."""
     opener = urllib.request.OpenerDirector()
-    for handler in (urllib.request.ProxyHandler(), urllib.request.UnknownHandler(), urllib.request.HTTPHandler(),
+    for handler in (_Proxies(), urllib.request.UnknownHandler(), urllib.request.HTTPHandler(),
                     urllib.request.HTTPSHandler(), urllib.request.HTTPDefaultErrorHandler(), _Redirects(),
                     urllib.request.HTTPErrorProcessor()):
         opener.add_handler(handler)
@@ -185,8 +287,25 @@ def _opener() -> urllib.request.OpenerDirector:
 # one of http.client's own, which are no OSErrors. An answer sent in chunks has no length to fall
 # short of, so its break is only ever an `IncompleteRead`, and one caught nowhere: no retry, no
 # resume, and "IncompleteRead(65536 bytes read)" shown as a crash (CR1.3-16). One of them is no
-# break: `InvalidURL`, of an address http.client won't send at all, which download() says as that.
+# break: `InvalidURL`, of an address http.client won't send at all, which download() says as that
+# (_UNSENDABLE).
 _BROKEN = (OSError, http.client.HTTPException)
+
+# What an address that can't be sent at all raises, with no connection made for it: http.client's
+# `InvalidURL` (a space or a control character in it, a port that is no number), and a
+# `UnicodeError` of a host name that can't be encoded, which is a ValueError and none of _BROKEN.
+# The name is encoded twice on its way, as a Host header (Latin-1) and for its lookup (IDNA, which
+# takes no empty label and none over 63 characters), so `https://a..b/x` and a name in another
+# script each came out of download(), head_bytes() and expected_sha256() as Python's own
+# UnicodeEncodeError, caught by nothing on the way up (CR1.3-57). So did a path with a character
+# that isn't ASCII and isn't written as percents: the request's first line is encoded too.
+_UNSENDABLE = (http.client.InvalidURL, UnicodeError)
+
+
+def _why_unsendable(e: BaseException) -> str:
+    if isinstance(e, UnicodeEncodeError) and isinstance(e.object, str):
+        return f"{one_line(e.object)[:200]!r} can't be encoded: {one_line(e.reason)[:200]}"
+    return one_line(str(e))[:200]
 
 
 def _how_it_broke(e: BaseException) -> str:
@@ -195,6 +314,52 @@ def _how_it_broke(e: BaseException) -> str:
     if isinstance(e, http.client.HTTPException):
         return f"the server's answer couldn't be read ({type(e).__name__})"
     return str(e)
+
+
+class _NotKept(Exception):
+    """What a download keeps on this computer, its partial file or the note beside it, couldn't be
+    written, read or removed (`step`): `error` at `path`. No OSError, on purpose: it is no
+    connection that broke (_BROKEN)."""
+    def __init__(self, path: str, error: OSError, step: str = "written"):
+        self.path, self.error, self.step = path, error, step
+        super().__init__(f"{path}: {error}")
+
+    def said(self) -> str:
+        """As the install's error says it: the folder and the system's reason, and for a step that
+        isn't the write, which of the download's files it was."""
+        folder, why = os.path.dirname(self.path), self.error.strerror or self.error
+        if self.step == "written":
+            return f"download failed: the file couldn't be written in {folder} ({why})"
+        return (f"download failed: {one_line(os.path.basename(self.path))[:200]} couldn't be {self.step} "
+                f"{'from' if self.step == 'removed' else 'in'} {folder} ({why})")
+
+
+@contextlib.contextmanager
+def _keeping(path: str, step: str = "written"):
+    """Around a step of download() on one of its own files at `path`: its OSError is this
+    computer's (a full disk, a folder that can't be written), and leaves as :class:`_NotKept`. The
+    same `try` reads the answer, whose OSError is a connection that broke and is tried again, and
+    the two were one: a full disk was asked for the file three more times, with their waits, and
+    then said as "download failed: [Errno 28] No space left on device; press Update again to
+    resume" (CR1.3-72).
+
+    The steps outside that `try` are marked too, by what they do (`step`: "removed", "read"): the
+    stale partial file and note of another address removed before the first request, the partial
+    file measured, a stale one removed on a 416, the whole file read again for its SHA-256, and the
+    note removed at the end. Each left as Python's own OSError, which nothing on the way up takes
+    for an install's failure: "<App>: [Errno 13] Permission denied: '...'" as a toast, and
+    "crashed" with a traceback in the log (CR1.3-75)."""
+    try:
+        yield
+    except OSError as e:
+        raise _NotKept(path, e, step) from None
+
+
+def _gone(path: str) -> None:
+    """Remove one of download()'s own files, if it is there. Its failure is :class:`_NotKept`."""
+    with _keeping(path, "removed"):
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(path)
 
 
 def downloads_dir() -> str:
@@ -206,23 +371,40 @@ def downloads_dir() -> str:
 def download(url: str, dest: str, progress=None, cancel=None, timeout: float = 60, retries: int = 3) -> str:
     """Download to dest through dest + ".part", resuming a broken or earlier download with a Range
     request when the server still has the same file (R4.8.2). Returns the SHA-256 hex
-    digest of the whole file. Cancelling deletes the partial file; other failures keep it. Only
+    digest of the whole file. Cancelling deletes the partial file; other failures keep it. A
+    failure to write, read or remove one of its own files is this computer's and no broken
+    connection (:func:`_keeping`): it isn't tried again, and the install error names the folder
+    and the system's reason. Only
     from an https: address, through every redirect (:func:`_request`, R4.4): :class:`NotFetched`
-    otherwise, before anything here is touched."""
+    otherwise, before anything here is touched. With anything but a file at one of its three paths
+    (:func:`_in_the_way`), or a file at `dest` that can't be replaced, it fails as an install
+    error that names the path, the first before anything is asked for."""
     _request(url)
     part, meta_path = dest + ".part", dest + ".part.json"
+    for path in (dest, part, meta_path):
+        if what := _in_the_way(path):
+            raise InstallError(f"download failed: {what} is at {path}, where AppKata keeps this download; "
+                               "move or delete it, then try again")
     try:
         meta = json.load(open(meta_path)) if os.path.exists(part) else {}
     except (OSError, ValueError):
         meta = {}
+    try:
+        return _download(url, dest, part, meta_path, meta, progress, cancel, timeout, retries)
+    except _NotKept as e:                       # this computer's fault: asking again changes nothing, and what came stays
+        raise InstallError(e.said()) from None
+
+
+def _download(url: str, dest: str, part: str, meta_path: str, meta: dict, progress, cancel, timeout: float, retries: int) -> str:
+    """download()'s own work, every step of it on one of its files marked (:func:`_keeping`)."""
     if meta.get("url") != url:                  # a different file: start over
         meta = {"url": url}
         for f in (part, meta_path):
-            if os.path.exists(f):
-                os.remove(f)
+            _gone(f)
     attempt = 0
     while True:
-        got = os.path.getsize(part) if os.path.exists(part) else 0
+        with _keeping(part, "read"):
+            got = os.path.getsize(part) if os.path.exists(part) else 0
         headers = {}
         if got and meta.get("validator"):
             headers.update({"Range": f"bytes={got}-", "If-Range": meta["validator"]})
@@ -234,42 +416,53 @@ def download(url: str, dest: str, progress=None, cancel=None, timeout: float = 6
                 validator = r.headers.get("ETag") or r.headers.get("Last-Modified") or ""
                 if validator and not validator.startswith("W/"):     # a weak ETag can't resume (RFC 9110)
                     meta["validator"] = validator
-                    with open(meta_path, "w") as mf:
+                    with _keeping(meta_path), open(meta_path, "w") as mf:
                         json.dump(meta, mf)
                 try:
                     length = max(0, int(r.headers.get("Content-Length") or 0))
                 except ValueError:              # no number: no length, as http.client reads it
                     length = 0
                 total = got + length if length else 0
-                with open(part, "ab" if resumed else "wb") as f:
+                with _keeping(part):
+                    f = open(part, "ab" if resumed else "wb")
+                try:
                     while True:
                         if cancel and cancel():
                             raise Cancelled()
-                        chunk = r.read(1 << 16)
+                        chunk = r.read(1 << 16)         # the connection's, alone outside _keeping
                         if not chunk:
                             break
-                        f.write(chunk)
+                        with _keeping(part):
+                            f.write(chunk)
                         got += len(chunk)
                         if progress:
                             progress(got, total)
+                    with _keeping(part):
+                        f.close()                       # what a write left for the close fails here (a full disk, a quota)
+                finally:
+                    if not f.closed:
+                        with contextlib.suppress(OSError):      # the error on its way out is the one that is said
+                            f.close()
                 if total and got < total:
                     raise OSError(f"the connection closed after {got} of {total} bytes")
             break
         except Cancelled:
-            for f in (part, meta_path):
-                if os.path.exists(f):
-                    os.remove(f)
+            for f in (part, meta_path):         # a file that can't be deleted makes it no less a cancel: it is said in the log
+                try:
+                    _gone(f)
+                except _NotKept as e:
+                    log.warning("the cancelled download's %s couldn't be removed: %s", f, e.error)
             raise
         except urllib.error.HTTPError as e:
             if e.code == 416 and got:           # the part is stale or already complete: start over
-                os.remove(part)
+                _gone(part)
                 attempt += 1
                 if attempt <= retries:
                     continue
             raise InstallError(f"download failed: HTTP {e.code}") from None
-        except http.client.InvalidURL as e:     # no connection that broke: trying again asks nothing new, and nothing came to resume
-            # whose address it is, http.client alone says: the file's own, one it was sent on to, or a proxy's from the user's settings
-            raise InstallError(f"download failed: an address on the way to this file isn't a valid one ({one_line(str(e))[:200]}); "
+        except _UNSENDABLE as e:                # no connection that broke: trying again asks nothing new, and nothing came to resume
+            # whose address it is, the error alone says: the file's own, one it was sent on to, or a proxy's from the user's settings
+            raise InstallError(f"download failed: an address on the way to this file isn't a valid one ({_why_unsendable(e)}); "
                                f"the file's own address is {one_line(url)[:200]}") from None
         except _BROKEN as e:
             attempt += 1
@@ -278,13 +471,33 @@ def download(url: str, dest: str, progress=None, cancel=None, timeout: float = 6
             log.warning("download of %s broke at %d bytes (%s); resuming", url, got, _how_it_broke(e))
             time.sleep(min(10, 2 * attempt))
     h = hashlib.sha256()
-    with open(part, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    os.replace(part, dest)
-    if os.path.exists(meta_path):
-        os.remove(meta_path)
+    with _keeping(part, "read"):
+        with open(part, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+    try:
+        os.replace(part, dest)
+    except OSError as e:                        # Windows: another program has the file at `dest` open
+        raise InstallError(f"download failed: the file that was downloaded couldn't replace the one at {dest} "
+                           f"({e.strerror or e}); close a program that has it open, or delete it, then try again") from None
+    _gone(meta_path)
     return h.hexdigest()
+
+
+def _in_the_way(path: str) -> str:
+    """What is at a path :func:`download` writes a file of its own to and can't: "a folder", or
+    whatever else is no file ("" for a file, which it replaces, and for nothing). A download that
+    can't be removed as an install ends stays where it is (:func:`_drop`), and it can be a folder;
+    the next download of that app went ahead, fetched the whole file, and ended at the move over
+    that path with Python's own words for it ("[Errno 21] Is a directory: '...x.part' -> '...x'"),
+    and with the folder at the partial file's path it was tried four times first, as if the
+    connection had broken (CR1.3-62). A link is no file here either: the download would be written
+    to where it leads."""
+    try:
+        mode = os.lstat(path).st_mode
+    except OSError:
+        return ""
+    return "" if stat.S_ISREG(mode) else "a folder" if stat.S_ISDIR(mode) else "something that isn't a file"
 
 
 def head_bytes(url: str, n: int = 1 << 20, timeout: float = 30) -> bytes:
@@ -293,16 +506,18 @@ def head_bytes(url: str, n: int = 1 << 20, timeout: float = 30) -> bytes:
     try:
         with _opener().open(_request(url, {"Range": f"bytes=0-{n - 1}"}), timeout=timeout) as r:
             return r.read(n)
-    except (*_BROKEN, NotFetched):
+    except (*_BROKEN, *_UNSENDABLE, NotFetched):
         return b""
 
 
 _SUMS_MAX = 1 << 20        # how much of a checksum file is read
 
 
-def expected_sha256(asset: Asset, assets: list[Asset]) -> tuple[str, str, str]:
-    """(hex, source, why not) of the checksum to compare with: the forge digest, or the first of
-    the release's checksum files that lists this file (R4.4). Each one is tried
+def expected_sha256(asset: Asset, assets: list[Asset]) -> tuple[frozenset[str], str, str]:
+    """(the SHA-256s, source, why not) of the checksum to compare with: the forge digest, or what
+    the first of the release's checksum files that lists this file gives for it (R4.4), which is
+    one value but for a list that names more than one file the release's name fits (_sha256_in):
+    the file passes when its own is any of them. An empty set when there is nothing to compare with. Each one is tried
     (assets.checksums_for): the first found was the only one read, so a list for another
     platform's files, or one of another kind of digest, left a file Unverified that the next list
     covered (CR1.3-6).
@@ -313,54 +528,136 @@ def expected_sha256(asset: Asset, assets: list[Asset]) -> tuple[str, str, str]:
     published none (CR1.3-29). "" when the release has none. A checksum file at an address AppKata
     doesn't download from (:func:`_request`) is one that couldn't be read."""
     if asset.digest.startswith("sha256:"):
-        return asset.digest.split(":", 1)[1].lower(), "forge digest", ""
+        return frozenset({asset.digest.split(":", 1)[1].lower()}), "forge digest", ""
     why = []
     for sums in checksums_for(asset, assets):
         name = one_line(sums.name)[:80]         # the release's own text, on its way to a tooltip
         try:
             with _opener().open(_request(sums.url), timeout=30) as r:
                 data = r.read(_SUMS_MAX + 1)
+        except TwoHosts:
+            why.append(f"couldn't read {name}: its address's host name is two different hosts")
+            continue
         except NotFetched:
             why.append(f"couldn't read {name}: it isn't at an https: address")
             continue
         except urllib.error.HTTPError as e:
             why.append(f"couldn't read {name} (HTTP {e.code})")
             continue
-        except _BROKEN:
+        except (*_BROKEN, *_UNSENDABLE):
             why.append(f"couldn't read {name}")
             continue
         cut = len(data) > _SUMS_MAX
         text = data[:_SUMS_MAX].decode("utf-8", "replace")
         if cut:                                 # never a line that was cut: its name may be another file's start
             text = text[:text.rfind("\n") + 1]
-        if found := _sha256_in(text, asset.name):
+        # the file's own checksum file, as assets.checksums_for finds it, and no list
+        own = sums.name.lower() in (asset.name.lower() + ".sha256", asset.name.lower() + ".sha256sum")
+        if found := _sha256_in(text, asset.name, own):
             return found, sums.name, ""
         why.append(f"{name} is longer than 1 MB, and the part AppKata reads doesn't list this file" if cut
                    else f"{name} doesn't list this file")
-    return "", "", "; ".join(why)
+    return frozenset(), "", "; ".join(why)
 
 
-def _sha256_in(text: str, name: str) -> str:
-    """The SHA-256 a checksum file's text gives for the file `name`: its line's, or the file's one
-    value when it holds nothing else (a `<file>.sha256` of the digest alone). "" when it has none."""
+_SHA256_HEX = re.compile(r"[0-9a-fA-F]{64}")
+_BSD_SHA256 = "SHA256 ("          # how a line of the BSD form starts: `SHA256 (<name>) = <digest>`
+
+
+def _listed_as(name: str) -> str:
+    """A file's name as a checksum list and a release each write it, to compare the two: `/` between
+    its parts whichever system wrote it, and no `./` before it."""
+    name = name.replace("\\", "/")
+    while name.startswith("./"):
+        name = name[2:]
+    return name
+
+
+def _sha256_in(text: str, name: str, own: bool = False) -> frozenset[str]:
+    """The SHA-256s a checksum file's text gives for the release's file `name`: its lines', or, in
+    the file's `own` checksum file (`<file>.sha256`, `<file>.sha256sum`), the one value it holds
+    when it holds nothing else. An empty set when it has none.
+
+    Most often one. More when more than one line is the file's by the rule below, each with its own
+    value: a release that names its file by the name alone (`app.bin`, as a GitHub asset is) beside
+    a list made over the build's tree, with `linux/app.bin` and `windows/app.bin`. The list doesn't
+    say which of the two the release's file is, and it was held to the first line's value: when it
+    was the other file, its install stopped as not matching a checksum the list does give for a
+    file of that name (#845's review, N4). So every value is returned and the file passes when its
+    SHA-256 is one of them: each is one the list publishes for a file of that name, and a file that
+    is none of them is still stopped. Giving none would install it Unverified, which is weaker.
+
+    A digest alone names no file, and only the name of the file it is in says whose it is. In a
+    list (`SHA256SUMS`, `checksums.txt`) it was taken as the checksum of whichever file was looked
+    for: every file of the release was held to it, and all but one were stopped as not matching
+    their checksum where the list simply doesn't name them (CR1.3-56).
+
+    A line is the file's when it names it as the release does, and otherwise when the two names end
+    in the same file name: a list made in the build's folder names `./dist/app.AppImage` what the
+    release calls `app.AppImage`, and a release can name its file as a path (a GitLab link's name is
+    free text) that its list gives whole or by the file's own name. Only the list's side was cut to
+    its last part, and compared with the release's name whole, so a file the release named
+    `dist/app.AppImage` was found on no line, however the list wrote it, and was installed
+    Unverified beside a list that had it (CR1.3-55). The whole name goes first, so of two files of
+    one name in two folders each gets its own line. The file name alone decides only where one of
+    the two names is nothing else: between two paths it made `linux/app.bin`'s line the line of
+    `windows/app.bin`, which the list doesn't name, and that file was held to the other's digest
+    and stopped as not matching its checksum (#845's review, U01-3).
+
+    Each line is split at its first run of spaces, once, and nothing here is matched by a pattern
+    that can try a line's spaces more than one way: the pattern that read a line (the digest,
+    spaces, the name, then spaces to the end) took a time that grew with the square of a run of
+    spaces inside a name, 4 seconds at 40,000 of them and some 40 minutes at the 1 MB that is read,
+    in the install's thread and holding every other one (CR1.3-59).
+
+    A line is in one of the two forms the checksum tools write: `<digest>  <name>` (sha256sum; GNU's
+    form) or `SHA256 (<name>) = <digest>` (`shasum --tag`, BSD's `sha256`; the BSD form). Only the
+    first was read, so a release whose list is in the second was told "SHA256SUMS doesn't list this
+    file" and installed Unverified beside a list that has it (CR1, #855). The BSD form is cut at its
+    last `) = `, once, for the same reason: a name can hold one."""
+    lines = []
     for line in text.splitlines():
-        m = re.match(r"^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$", line.strip())
-        if m and os.path.basename(m.group(2)) == name:
-            return m.group(1).lower()
-    m = re.fullmatch(r"\s*([0-9a-fA-F]{64})\s*", text)
-    return m.group(1).lower() if m else ""
+        words = line.split(None, 1)             # the digest, then the name with what follows it
+        if len(words) == 2 and _SHA256_HEX.fullmatch(words[0]):
+            listed = words[1].rstrip()
+            if listed := listed[1:] if listed.startswith("*") else listed:      # sha256sum's mark of a file read as binary
+                lines.append((_listed_as(listed), words[0].lower()))
+        elif (tagged := line.strip()).startswith(_BSD_SHA256):
+            listed, cut, digest = tagged[len(_BSD_SHA256):].rpartition(") = ")
+            if cut and listed and _SHA256_HEX.fullmatch(digest):
+                lines.append((_listed_as(listed), digest.lower()))
+    mine = _listed_as(name)
+
+    def by_its_own_name(listed: str) -> bool:
+        return ("/" not in listed or "/" not in mine) and listed.rsplit("/", 1)[-1] == mine.rsplit("/", 1)[-1]
+    for same in (lambda listed: listed == mine, by_its_own_name):
+        if found := frozenset(digest for listed, digest in lines if same(listed)):
+            return found
+    return frozenset({text.strip().lower()} if own and _SHA256_HEX.fullmatch(text.strip()) else ())
 
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _NOT_UTF8 = re.compile("[\udc80-\udcff]")     # a byte that isn't UTF-8, as Python gives it (a surrogate escape)
 
 
+# Half of a character: a code point of UTF-16's surrogate range, which is text only as one of a
+# pair and which Python keeps alone ("\udcff" in a release's JSON is one, and so is a byte that
+# isn't UTF-8, _NOT_UTF8)
+_HALF = re.compile("[\ud800-\udfff]")
+
+
 def one_line(text: str) -> str:
     """Text someone else wrote (a project's name or summary, a review's), as one line: every control
     character and line separator becomes a space, and each run of whitespace one space. A value
     written into a line-based file, a menu entry above all, then can't end its line and start
-    another (CR1.3-7: a summary's line break put the project's own `Exec=` into the entry)."""
-    return " ".join(_CONTROL.sub(" ", text or "").split())
+    another (CR1.3-7: a summary's line break put the project's own `Exec=` into the entry).
+
+    And as text that can be written: half of a character (:data:`_HALF`) becomes U+FFFD, the
+    replacement character. Kept, it went with the text into an install's error, its toast and its
+    log line, a menu entry and the database, and writing it as UTF-8 fails: the App log lost the
+    line that said why an install failed, and a project whose name held one couldn't be synced
+    (CR1.3-74). What a caller stores without this function is still as it came."""
+    return " ".join(_CONTROL.sub(" ", _HALF.sub("\ufffd", text or "")).split())
 
 
 def desktop_value(text: str) -> str:
@@ -499,7 +796,7 @@ def _desktop_entry(app_id: str, name: str, exec_path: str, icon: str, summary: s
     exec_value = _menu_exec(exec_path, *(["--appkata-menu"] if launcher else []))
     path = _menu_entry_path(app_id)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    icon = "" if _CONTROL.search(icon) else icon
+    icon = "" if _CONTROL.search(icon) or _HALF.search(icon) else icon      # a path the entry can't hold: no icon, never another path
     text = ("[Desktop Entry]\nType=Application\n"
             f"Name={desktop_value(name) or app_id}\nComment={desktop_value(one_line(summary)[:120])}\nExec={exec_value}\n"
             + (f"Icon={desktop_value(icon)}\n" if icon else "") + "Categories=Utility;\nX-AppKata=true\n")
@@ -942,7 +1239,7 @@ def _place(kind: str, file: str, app: dict, target: str, version: str, asset_nam
         return {"version": version, "path": dest, "exec": os.path.basename(dest)}
     vdir = _in_folder(target, "app") if fixed else _not_anothers(_in_folder(target, _version_folder(version)), others)
     staging = vdir + ".new"
-    shutil.rmtree(staging, ignore_errors=True)
+    _remove_tree(staging)                       # one that a crash left
     try:
         if kind == "exe":                      # a portable Windows program
             os.makedirs(staging)
@@ -1391,6 +1688,131 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
         log.warning("%s: no Uninstall entry appeared; AppKata can't uninstall it", app["name"])
     return rec
 
+class SetupChanged(InstallError):
+    """AppKata's own downloaded setup isn't the file that was verified (:func:`start_own_setup`)."""
+
+
+class SetupUnchecked(InstallError):
+    """AppKata's own downloaded setup couldn't be checked just now (:func:`start_own_setup`): nothing
+    says it is another file, so it isn't run and it is kept."""
+
+
+# Windows' errors for a file another program has open in a way that keeps this one out: a sharing
+# violation, and a lock on part of it. They pass when that program is done.
+_OPEN_ELSEWHERE = (32, 33)
+
+
+def _read_refused(e: OSError) -> bool:
+    """Whether an error reading a file that is open is another program's hold on it: a
+    PermissionError (errno 13, EACCES; Windows' lock violation reaches Python as one, with or
+    without Windows' own code), or Windows' sharing or lock violation by its code."""
+    return isinstance(e, PermissionError) or getattr(e, "winerror", None) in _OPEN_ELSEWHERE
+
+
+def start_own_setup(rec: dict, args: str) -> int:
+    """Start AppKata's own downloaded setup (R2.11.5), `rec` being AppKata's install record, and
+    wait for it to end; only while it is still the file that was verified when it was downloaded. That was once, and the
+    setup then waits in the updates folder, which any program of the user's can write in, until
+    the user restarts AppKata: it was run from there on its path alone, with nothing checked again
+    (CR1, #326). So the file is opened and held as it is (windows.open_held), read once more for
+    the SHA-256 the record keeps, its signature judged once more against the record's, and started
+    while it is held, until the setup has ended or has closed AppKata: no other program writes to it
+    or puts another in its place between the check and the start, nor while the setup, which reads
+    its files out of it and for Everyone starts itself again with administrator rights, still needs it.
+
+    The wait is for the setup's first process, which lives until the whole setup has ended (Inno
+    Setup's loader waits for the setup it starts, the elevated one too) and ends with its exit
+    code. A setup that installs closes AppKata first (Restart Manager), so this returns only to an
+    AppKata the setup didn't close: it installed nothing (a declined prompt of its own, a refusal,
+    a failure), and the caller says so (CR1, #638). It was started and not waited for, AppKata
+    quitting at once: what the setup then did, no one was there to hear.
+
+    It is started with the user's own rights, never with the `runas` verb, for Everyone too: the
+    setup then asks Windows for administrator rights itself (appkata.iss: `PrivilegesRequired=lowest`,
+    with `/ALLUSERS` on its command line), and keeps a first process that runs as the user, which
+    is the one its `runasoriginaluser` starts the new AppKata from. Started elevated, the setup had
+    no user to go back to, and the new AppKata ran with the administrator's rights, as did every
+    installer and app started from it (CR1, #593). Returns the setup's exit code, or 1223 when Windows' prompt for the
+    file was declined and nothing started. A SetupChanged when the file is gone, is another file, or
+    its record keeps no SHA-256 to hold it to: nothing was started. An OSError when Windows
+    couldn't start it.
+
+    A SetupUnchecked when the check itself couldn't be made: another program has the file open
+    to write to or to delete (a virus scan, a backup), or Windows' signature check gave no answer
+    (PowerShell failed or ran out of time) where the record has the setup as signed. Neither says
+    anything about the file, whose SHA-256, where it was read, is the one verified: both ended as
+    a setup that had changed, which is deleted and downloaded again (#845's review, U01-4). It
+    isn't run, since no check passed, and it waits for the next restart.
+
+    Of the errors opening the file, only Windows' own word for "open elsewhere" is that
+    (_OPEN_ELSEWHERE), since it passes. Every other one was taken for it too: a file Windows denies
+    access to, or one a virus scanner blocks, lasts, so the setup was kept and refused at every
+    Restart AppKata, each time naming a cause that wasn't established, with no "update again" to end
+    it (#845's review, N5). Those are a setup that can't be run: a SetupChanged, as before.
+
+    Of the errors reading the file once it is open, a refusal is "open elsewhere" too
+    (_read_refused): a PermissionError, whatever Windows' code, or its sharing or lock violation.
+    A program that holds a lock on a part of the file doesn't fail the open: the read is where
+    Windows refuses, and Python has it as errno 13 with no Windows code at all (seen on the VM, a
+    byte-range lock on a read handle). The read was outside the open's `try`, so that came out as
+    Windows failing to start the setup: kept, as it should be, and said as "Couldn't start the
+    AppKata setup: [Errno 13] Permission denied" (CR1, #890). The open passed, so the file is this
+    user's to read, and a refusal after that is another program's hold, which passes."""
+    from . import windows
+    setup, want = rec.get("pendingSetup") or "", rec.get("pendingSha256") or ""
+    if not os.path.isfile(setup):
+        raise SetupChanged("The downloaded AppKata setup is gone; update again.")
+    if not want:
+        raise SetupChanged("AppKata kept no checksum of its downloaded setup, so it wasn't run; update again.")
+    try:
+        held = windows.open_held(setup)
+    except FileNotFoundError:           # gone since the look above
+        raise SetupChanged("The downloaded AppKata setup is gone; update again.") from None
+    except OSError as e:
+        log.warning("couldn't hold %s: %s", setup, e)
+        if getattr(e, "winerror", None) in _OPEN_ELSEWHERE:
+            raise SetupUnchecked("Couldn't check the downloaded AppKata setup: another program has the file open. "
+                                 "Restart AppKata to try again.") from None
+        raise SetupChanged(f"The downloaded AppKata setup can't be opened ({e.strerror or e}), "
+                           "so it wasn't run; update again.") from None
+    with held as f:
+        try:
+            length = windows.checked_length(f, want)
+        except OSError as e:
+            if not _read_refused(e):
+                raise
+            log.warning("couldn't read %s, which is open: %s", setup, e)
+            raise SetupUnchecked("Couldn't check the downloaded AppKata setup: another program has the file open. "
+                                 "Restart AppKata to try again.") from None
+        if length is None:
+            raise SetupChanged("The downloaded AppKata setup changed after AppKata checked it, so it wasn't run; update again.")
+        status, _ = windows.authenticode(setup)
+        # Its bytes are the ones downloaded (the SHA-256 just read), so the signature is asked one thing: has
+        # the file lost what it was verified by? A setup recorded as signed must still be; one recorded with
+        # no verdict (not signed, not trusted, or no answer from Windows at the download) was verified by its
+        # checksum alone and has no signature to lose, so only a signature that is broken now stops it. The
+        # two verdicts were compared for being the same, and Valid now against no verdict then, a file
+        # unchanged and better verified, was deleted as a changed setup (#845's review, N3).
+        was, now = windows.signature_verdict(rec.get("pendingSignature") or ""), windows.signature_verdict(status)
+        if now == "bad" or was == "bad" or (was == "signed" and now != "signed"):
+            log.warning("%s: its signature was %r when it was downloaded and is %r now", setup, rec.get("pendingSignature"), status)
+            if not status:              # Windows' check gave no answer (windows.authenticode logs why)
+                raise SetupUnchecked("Couldn't check the downloaded AppKata setup's digital signature. Restart AppKata to try again.")
+            raise SetupChanged("The downloaded AppKata setup's digital signature no longer checks as it did, "
+                               "so it wasn't run; update again.")
+        return windows.shell_execute(setup, args, elevate=False, wait=True, timeout=float("inf"))
+
+
+# Why AppKata's own setup installed nothing, as the setup says it to the AppKata it starts again
+# (`appkata.exe --setup-stopped=<why>`, packaging/windows/appkata.iss), and what AppKata then tells
+# the user (R2.11.5). The setup stops before it changes anything, so the version that was installed
+# is whole and its downloaded setup still waits for Restart AppKata (CR1, #671).
+SETUP_STOPPED = {
+    "other-account": "AppKata is open in another account, so the update wasn't installed. "
+                     "Quit AppKata in that account, then Restart AppKata to try again.",
+}
+
+
 def _elevated_refusal(code: int) -> None:
     """Raise for what windows.run_elevated() and run_held() say of a file they didn't start (R15.7.5)."""
     from . import windows
@@ -1452,11 +1874,43 @@ def _remove_path(path: str) -> None:
 
 
 def _remove_tree(path: str) -> None:
-    """Remove a folder AppKata made, with whatever is in it (a deep archive's paths too, R15.16)."""
+    """Remove a folder AppKata made, with whatever is in it (a deep archive's paths too, R15.16).
+
+    An app's folder is the app's to write when it runs unsandboxed, and an archive's folders come
+    with the modes the archive gave them, so it can hold folders their owner may not open or
+    change: `mkdir -p a/b; chmod 000 a` is one line. Such a tree stayed, whole or in part: the
+    uninstall named it as not removed, and an update or Remove left a version no record names
+    any more without a word (CR1.3-61). As for the private home (CR1.5-20), its folders are made
+    the owner's again, never through a link, and the removal is tried once more. Linux only: on
+    Windows a folder's own mode keeps nothing in it.
+
+    What does on Windows is the read-only attribute, which stops the removal of the file or the
+    folder that has it: an app, or its archive, that leaves one kept its folder at uninstall
+    ("Not removed: ..."), and so did a version an update or Remove forgets (CR1.4-74). There the
+    attribute is taken off what couldn't be removed and that one is removed again
+    (:func:`_not_read_only`)."""
     if OS == "windows":
         from .windows import long_path
-        path = long_path(path)
+        shutil.rmtree(long_path(path), onexc=_not_read_only)       # which takes every error, as ignore_errors does
+        return
     shutil.rmtree(path, ignore_errors=True)
+    if OS == "linux" and os.path.lexists(path):
+        sandbox._give_folders_back(path)
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def _not_read_only(func, path, exc) -> None:
+    """`shutil.rmtree`'s `onexc` for Windows (:func:`_remove_tree`): a file or a folder that
+    couldn't be removed has its read-only attribute taken off and is removed again. Whatever
+    still fails stays, and is named as not removed by who asked. Never through a link or a
+    junction: the attribute would be taken off what it leads to, outside the tree."""
+    if func not in (os.unlink, os.rmdir) or not isinstance(exc, PermissionError):
+        return
+    with contextlib.suppress(OSError):
+        if os.path.islink(path) or os.path.isjunction(path):
+            return
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
 
 
 def _check_before_placing(prev: dict, app: dict, portable: "Portable", app_id: str, target: str, kind: str = "") -> None:
@@ -1618,7 +2072,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
     os.makedirs(tmpdir, exist_ok=True)
     check_not_running(prev.get("target", ""), app["name"])
     ok = keep = False
-    signer = ""
+    signer = status = ""
     undo = None             # takes a portable install back, from its first change until its record is stored
     retired: list[dict] = []        # the versions the new record no longer names: removed once it is stored (R4.6)
     try:
@@ -1628,7 +2082,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
         if phase:
             phase("Verifying")
         want, how, why_not = expected_sha256(asset, assets)
-        if want and got != want:
+        if want and got not in want:
             raise InstallError(f"the download doesn't match its checksum ({how}); nothing was installed")
         verified = "checksum" if want else "unverified"
         if why_not:
@@ -1656,7 +2110,10 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
                 os.remove(os.path.join(updates, old))
             pending = _in_folder(updates, name)
             shutil.move(file, pending)
-            rec = {**prev, "pendingSetup": pending, "verified": verified, "signer": signer}
+            # ...which can be days later, from a folder any program of the user's can write in: the record
+            # keeps what was verified, and the restart holds the file to it (start_own_setup; CR1, #326)
+            rec = {**prev, "pendingSetup": pending, "pendingSha256": got, "pendingSignature": status,
+                   "verified": verified, "signer": signer}
             db.x("""INSERT OR REPLACE INTO installs(url, name, version, date, asset, kind, record, installed_at)
                     VALUES(?,?,?,?,?,?,?,?)""",
                  (app["url"], app["name"], rel_version, app.get("date", ""), asset.name, kind, json.dumps(rec), now()))
@@ -2361,7 +2818,7 @@ def uninstall(db: DB, url: str, confirmed: bool = False, progress=None, cancel=N
     root = os.path.realpath(rec.get("root") or apps_dir())
     for f in rec.get("files", []):
         if os.path.isdir(f) and os.path.realpath(f).startswith(root + os.sep):
-            shutil.rmtree(f, ignore_errors=True)
+            _remove_tree(f)
         elif os.path.isfile(f) and (os.path.basename(f).startswith("appkata-") or _is_menu_file(f)):
             os.remove(f)
     left = [p for p in dict.fromkeys(rec.get("files", []) + rec.get("links", [])) if os.path.lexists(p)]
@@ -2439,7 +2896,7 @@ def _remove_portable_windows(rec: dict, name: str) -> None:
     root = os.path.realpath(rec.get("root") or apps_dir())
     t = rec.get("target", "")
     if t and os.path.isdir(t) and os.path.realpath(t).startswith(root + os.sep):
-        shutil.rmtree(windows.long_path(t), ignore_errors=True)
+        _remove_tree(t)                         # with what the app left read-only in it (CR1.4-74)
 
 
 def _uninstall_windows(name: str, rec: dict) -> None:

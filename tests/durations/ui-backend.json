@@ -1,6 +1,7 @@
 {
- "short": 0.056,
+ "short": 0.129,
  "tests": {
-  "tests/test_backend.py::test_no_worker_thread_of_the_application_makes_a_timer": 1.4
+  "tests/test_backend.py::test_a_setup_that_refused_is_given_the_time_its_reason_takes_to_arrive_and_only_the_reason_is_said": 1.2,
+  "tests/test_backend.py::test_no_worker_thread_of_the_application_makes_a_timer": 1.6
  }
 }
