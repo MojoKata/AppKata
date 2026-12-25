@@ -604,10 +604,13 @@ def test_a_files_owners_are_the_requirements_rule_on_generated_histories(tmp_pat
                 found = [names.index(c) for c in got.owners[f]]         # parents before children
                 assert all(a not in under[b] or a == b for k, b in enumerate(found) for a in found[k + 1:])
                 several += len(want) > 1
-                # and a commit that has the file as the tip has it is built on the owners under it by that way alone
+                # and a commit that has the file as the tip has it is built on the owners under it by that way alone:
+                # the ones the rule finds from that commit down (`Owned.built`, one pass for all of them)
                 for c in got.ways[f]:
                     assert commits[names.index(c)][1].get(f) == commits[top][1].get(f)
                     assert got.built_on(f, c) <= set(got.owners[f]) & {names[k] for k in under[names.index(c)]}
+                    below = owned(names.index(c), f, under[since] if since is not None else set())
+                    assert got.built_on(f, c) == {names[k] for k in below}, (case, top, since, f, c)
             asked += 1
     assert asked > 24 * (8 + 15) and min(told.values()) > 50 and several > 5, (asked, told, several)       # both ways, against the same record
 
@@ -5352,3 +5355,60 @@ def test_a_sync_applies_two_changes_by_a_key_whose_new_subkey_the_key_server_alo
     assert (t["problem"], t["problem_detail"], t["verified_commit"]) == ("", "", m), dict(t)
     assert http.asked == [KEY_SERVER + fpr]                 # one key, one request (R10.7.4)
     assert gitsig.key_fingerprints(stored_key(db, tid, fpr)) == {fpr, s1, s2}
+
+
+# F1. Only a check that failed counted toward VOUCH_TRIES, and a commit was checked before anything asked whether it
+# could vouch: one whose signature names an Authority's key, verifies, and is built on no owner that waits cost a
+# check and counted for nothing. A removed key file is "as the tip has it" in every commit that never had it, so
+# whoever can push removed one and merged in, unsigned, commits the Authority had signed elsewhere: a check for each
+# at every follower's sync, where decision 8 means 16 a file. How it slipped past: the test of the limit has
+# one line of history, where every commit above the owner is built on it. The class is "work spent on a commit
+# before the cheap question that rules it out": which owners a commit is built on is read from the history, with
+# no signature, so it is asked first, and every check made is of an owner or of a commit that could vouch for one.
+@pytest.mark.parametrize("history", ["the Authority's commits from elsewhere, merged in", "the Authority's commits on another owner's line"])
+def test_no_commit_is_checked_that_is_built_on_no_owner_that_waits_however_many_an_authority_signed(env, monkeypatch, history):
+    repo, db, root = env
+    write(repo, "an old key\n", ".appkata/keys/old.asc")
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    signed = []
+    if history.endswith("merged in"):
+        git_(repo, "checkout", "-q", "--orphan", "elsewhere")
+        git_(repo, "rm", "-rqf", ".")
+        for n in range(gitsig.VOUCH_TRIES + 4):                 # another project of the Authority's: none of the Trust's files
+            write(repo, f"{n}\n", "README.md")
+            signed.append(devtools.commit(repo, f"elsewhere {n}", ssh_seed=A))
+        git_(repo, "checkout", "-q", "-f", "main")
+        git_(repo, "rm", "-q", ".appkata/keys/old.asc")
+        waits = devtools.commit(repo, "remove a key", author="Eve", email="eve@x.org")          # no key needed
+        git_(repo, "merge", "-q", "--no-ff", "--allow-unrelated-histories", "-m", "merge", "elsewhere")
+        file, passes = ".appkata/keys/old.asc", []
+    else:
+        git_(repo, "checkout", "-q", "-b", "side")
+        write(repo, TABLE + row("Xz", 4))
+        passes = [devtools.commit(repo, "Trust 4, again", ssh_seed=A)]
+        for n in range(gitsig.VOUCH_TRIES + 4):
+            write(repo, f"{n}\n", "README.md")
+            signed.append(devtools.commit(repo, f"work {n}", ssh_seed=A))
+        git_(repo, "checkout", "-q", "main")
+        write(repo, TABLE + row("Xz", 4))
+        waits = devtools.commit(repo, "Trust 4", author="Sam", email="sam@x.org")
+        joined(repo, ["side"], "its own first", **FORGE)
+        file = "AppKata.md"
+    got = gitsig.Owned(repo, tip(repo), "AppKata.md", first)
+    assert set(got.owners[file]) == {waits, *passes} and set(signed) <= set(got.above(file))
+    assert all(got.built_on(file, c) == set(passes) for c in signed)
+    real, checked = gitsig.check_commit, []
+    monkeypatch.setattr(gitsig, "check_commit", lambda repo, commit, keys=None: (checked.append(commit), real(repo, commit, keys))[1])
+    auths = sync.authorities_for(db, tid)
+    adv = gitsig.judge(repo, tip(repo), "AppKata.md", first, auths)
+    assert (adv.problem, adv.file, adv.stopped.commit, adv.verified) == ("unsigned", file, waits, first)
+    assert sorted(checked) == sorted([waits, *passes]), len(checked)          # it was one for each commit the Authority signed
+    # the Authority's commit on top is built on the owner that waits, and vouches (R10.7.5)
+    write(repo, "read\n", "NOTES.md")
+    read = devtools.commit(repo, "read and agreed", ssh_seed=A)
+    del checked[:]
+    adv = gitsig.judge(repo, read, "AppKata.md", first, auths)
+    assert adv.problem == "" and sorted(checked) == sorted([waits, *passes, read])
+    assert sorted(chk.commit for chk in adv.applied) == sorted([*passes, read])
+    assert ("among the commits that are built on an owner that doesn't pass and whose signature names an enabled Authority's "
+            "key: no other commit is checked, however many an Authority signed") in " ".join(reqdocs.item("R10.7.5").split())

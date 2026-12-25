@@ -449,6 +449,7 @@ class Owned:
         self.files = sorted([*has, *self.removed]) + [path]
         self.owners: dict[str, list[str]] = {}          # a file's owners that aren't applied yet, parents before children
         self.ways: dict[str, dict[str, list[str]]] = {}     # {file: {commit that has it as the tip does: the parents that do too}}
+        self._built: dict[str, dict[str, int]] = {}         # `built` of each file asked about
         revs = [f"{since}..{tip}" if since else tip]
         self.parents, differs = _history(repo, revs, [path, KEYS_FOLDER])
         self._applied: set[str] = set()                 # the applied version's commits, when the whole history was read
@@ -497,16 +498,27 @@ class Owned:
         owners = set(self.owners[f])
         return sorted((c for c in self.ways[f] if c not in owners), key=self.order.__getitem__, reverse=True)
 
+    def built(self, f: str) -> dict[str, int]:
+        """{commit that has `f` as the tip has it: the owners of `f` it is built on with no change to the file
+        between}, an owner itself too: the ones a signature on the commit vouches for (R10.7.5), as the bits of a
+        number, bit n for `owners[f][n]`. Worked out once for a file, in one pass up its ways, parents first:
+        whoever asks of many commits pays for no walk each (#945's review, F1, B2-5 and FWC-1)."""
+        if f not in self._built:
+            ways, bit = self.ways[f], {c: 1 << n for n, c in enumerate(self.owners[f])}
+            on: dict[str, int] = {}
+            for c in self.parents:
+                if c in ways:
+                    on[c] = bit.get(c, 0)
+                    for p in ways[c]:
+                        on[c] |= on.get(p, 0)
+            self._built[f] = on
+        return self._built[f]
+
     def built_on(self, f: str, commit: str) -> set[str]:
-        """The owners of `f` that `commit` is built on with no change to the file between: the ones a signature
-        on `commit` vouches for (R10.7.5). None for a commit that doesn't have the file as the tip has it."""
-        owners, seen, todo = set(self.owners[f]), set(), [commit] if commit in self.ways[f] else []
-        while todo:
-            c = todo.pop()
-            if c not in seen:
-                seen.add(c)
-                todo.extend(self.ways[f].get(c, []))
-        return seen & owners
+        """The owners of `f` that `commit` is built on with no change to the file between (`built`), as a set.
+        None for a commit that doesn't have the file as the tip has it."""
+        on = self.built(f).get(commit, 0)
+        return {c for n, c in enumerate(self.owners[f]) if on >> n & 1}
 
     def start(self) -> str:
         """The commit to record for this version once it is applied (R10.7.2): the owner of the files, and for
@@ -1225,7 +1237,8 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
     version applied last, "" for none) is signed by an enabled Authority, or has a commit built on it that
     has the file as the tip has it and that an enabled Authority signed: that Authority vouches for the file
     as it stands (R10.7.5). Such a commit is looked for from the tip down, among the commits whose signature
-    names an enabled Authority's key (`signature_names`), until one verifies or VOUCH_TRIES of them didn't.
+    names an enabled Authority's key (`signature_names`), until one verifies or VOUCH_TRIES of them didn't. Only
+    a commit built on an owner that still waits is looked at (`Owned.built`): no other can vouch for the file.
     An OpenPGP signature is checked with the keys the `authorities` carry, a pending one's too:
     "unknown-signer" is a signature that verified, by a key that is no Authority yet, and "no-key" one whose
     key isn't among them.
@@ -1348,26 +1361,33 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
                 by[owner] = chk
             else:
                 failing.append(chk)
-        left, tries = {chk.commit for chk in failing}, 0
-        above = owned.above(f) if left else []
+        if not failing:
+            return []
+        # Which owners a commit is built on is read from the history, with no signature: a commit built on none
+        # that waits can't vouch whatever its signature says, so it is passed over before anything of it is read
+        # or checked. Every commit that named an Authority's key was checked first, and one that verified and
+        # vouched for nothing counted for nothing: commits an Authority had signed elsewhere, merged in by
+        # whoever can push, were a check each at every sync (#945's review, F1). So a check that verifies
+        # always vouches, and the ones that don't are VOUCH_TRIES at most.
+        built, bit = owned.built(f), {c: 1 << n for n, c in enumerate(owned.owners[f])}
+        left, tries = sum(bit[chk.commit] for chk in failing), 0
+        above = [c for c in owned.above(f) if built[c] & left]
         for c in above:
-            if not names_an_authority(c, above):
+            if not built[c] & left or not names_an_authority(c, above):
                 continue
             chk = check(c)
             if good(chk):
-                vouched = owned.built_on(f, c) & left
-                if vouched:
-                    by[c] = chk
-                    left -= vouched
-                    if not left:
-                        break
+                by[c] = chk
+                left &= ~built[c]
+                if not left:
+                    break
             else:
                 if chk.status == "bad" and chk.reason == EXPIRED and chk.signer and chk.signer.kind == "gpg":
                     expired.setdefault(f, chk.signer.fingerprint)
                 tries += 1
                 if tries >= VOUCH_TRIES:
                     break
-        return [chk for chk in failing if chk.commit in left]
+        return [chk for chk in failing if bit[chk.commit] & left]
 
     passed = set() if passed is None else passed
 
