@@ -1698,7 +1698,9 @@ def test_an_address_that_is_no_name_in_another_script_is_sent_as_it_is_written(t
                 "(`ex%C3%A4mple.org`), is asked for in its IDNA form "
                 "(`xn--exmple-cua.org`), as an image's address is (R3.1.1), so it is downloaded from like any other. A name that IDNA "
                 "2003 and IDNA 2008 read as two different hosts (one with `\u00df`, `\u03c2` or a zero-width joiner or non-joiner in it) is not "
-                "downloaded from, and the install says so: written in its IDNA 2008 form (`xn--\u2026`), it is one host. Only an `https:` "
+                "downloaded from, and the install says so: written in its IDNA 2008 form (`xn--\u2026`), it is one host. Nor is a name "
+                "whose IDNA form changes when the name is written in lower case (`\u023aB.example`), which is no host an image is asked "
+                "from either (R3.1.1): the install says so, and written in lower case it is one host, and is downloaded from. Only an `https:` "
                 "address is read so, and only a name: a host that IDNA would make an address of (full-width digits) is left as written, "
                 "and plain `http:` is this computer's by its own words alone. A redirect names its host in the IDNA form already."
                 ) in " ".join(f.read().split())
@@ -1747,7 +1749,54 @@ def _ends(address):
     return req.full_url, req.host
 
 
-_HOSTS_RAW = [a for a in _IN_ANOTHER_SCRIPT if "%" not in a.split("//")[1].split("/")[0].rpartition("@")[2]] + [f"https://{name}/x.AppImage" for name in _TWO_HOSTS]
+# #845's review, U07-6 (the owner's decision A). How it slipped past: #858 took Http's form of a name (_sent) and
+# not Http's test of one (_a_name_as_sent), and the tests' capitals were all letters IDNA 2003 knows. The class is
+# a host that is one thing to a download and another to Http, so each name is asked of both here: a download
+# refuses it exactly when Http's own rule says it is no name as sent though its lower case is one.
+_CASED = ["\u023aB.example", "\u023ab.example", "a.\u023a.example:8443", "\u2c6f.example"]     # letters Unicode 3.2 hadn't, in capitals
+
+
+@pytest.mark.parametrize("name", [*_CASED, "%C8%BAB.example", "%c8%bab.example"])
+def test_a_host_name_whose_idna_form_changes_with_its_case_is_not_downloaded_from_as_http_asks_for_none(tmp_path, no_network, name):
+    from appkata_core import http
+    address, host = f"https://{name}/x.AppImage", urllib.parse.unquote(name.split(":")[0])
+    assert not http._a_name_as_sent(host) and http._a_name_as_sent(host.lower())          # Http's rule (R3.1.1)
+    with pytest.raises(install.NotFetched) as e:
+        install.download(address, str(tmp_path / "x.AppImage"), timeout=5)
+    assert str(e.value) == (f"AppKata doesn't download from this address ({address}): its host name's IDNA form changes with its case, "
+                            "so the name as it is written and the name in lower case, which is the one looked up, are two different "
+                            "hosts; written in lower case, or in its IDNA form (xn--\u2026), it is one host")
+    assert os.listdir(tmp_path) == [] and install.head_bytes(address, timeout=5) == b""
+    a = Asset("App.AppImage", "https://example.org/App.AppImage")
+    assert install.expected_sha256(a, [a, Asset("SHA256SUMS", address)]) == (
+        set(), "", "couldn't read SHA256SUMS: its address's host name is two different hosts")
+    assert no_network == []                                     # no name looked up, and no one connected to
+    lower = f"https://{host.lower()}{name[len(name.split(':')[0]):]}/x.AppImage"          # in lower case it is one host, and is asked for
+    req = install._request(lower)
+    assert req.host.split(":")[0] == host.lower().encode("idna").decode() and "xn--" in req.host
+
+
+def test_every_name_a_download_rewrites_is_one_http_asks_for():
+    """The one rule, as an invariant: whatever a download sends in place of a host written in another
+    script is a name by Http's own test of the name as it was written."""
+    from appkata_core import http
+    names = [urllib.parse.unquote(a.split("//")[1].split("/")[0].rpartition("@")[2].split(":")[0]) for a in [*_IN_ANOTHER_SCRIPT, *_AS_WRITTEN]
+             if a.startswith("https://") and "[" not in a]
+    names += _CASED + [n.lower() for n in _CASED] + [n.split(":")[0] for n in _TWO_HOSTS]
+    rewritten = 0
+    for name in names:
+        try:
+            sent = install._host_as_sent(f"https://{name}/x")
+        except install.TwoHosts:
+            assert not http._a_name_as_sent(name.split(":")[0]) or http.two_hosts(name), ascii(name)
+            continue
+        if sent != f"https://{name}/x":
+            rewritten += 1
+            assert http._a_name_as_sent(name.split(":")[0]), ascii(name)
+    assert rewritten >= 8
+
+
+_HOSTS_RAW = [a for a in _IN_ANOTHER_SCRIPT if "%" not in a.split("//")[1].split("/")[0].rpartition("@")[2]] + [f"https://{name}/x.AppImage" for name in _TWO_HOSTS + _CASED]
 
 
 @pytest.mark.parametrize("address", _HOSTS_RAW, ids=[ascii(a)[:50] for a in _HOSTS_RAW])

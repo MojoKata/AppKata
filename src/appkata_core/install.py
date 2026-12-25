@@ -174,6 +174,13 @@ def _host_as_sent(url: str) -> str:
     is sent, as an address that isn't a valid one (_UNSENDABLE). So is anything that is no plain
     `name[:port]` after an optional user part: an address in brackets, or one urllib can't split.
 
+    Nor is a name whose IDNA form changes with its case, which Http doesn't ask for either
+    (http._a_name_as_sent): with a letter Unicode 3.2 hadn't, such as `Ⱥ`, IDNA 2003 leaves the
+    capital as it is, so `ȺB.example` is `xn--b-jza.example` as written and `xn--b-ems.example` in
+    lower case. A download took the lower-cased one, a browser's, while Http refused the name, and
+    R4.4 reads a download's host as R3.1.1 reads an image's: one rule for every request (#845's
+    review, U07-6, the owner's decision A). Written in lower case it is one host, and is asked for.
+
     The host is read with its `%` escapes decoded, as Http reads one (R3.1.1) and as urllib sends
     it: a request's host is the host part unquoted, and the lookup, the name TLS checks and the
     Host header all have that. Read as written, a host in escapes was ASCII and so was passed over:
@@ -186,7 +193,7 @@ def _host_as_sent(url: str) -> str:
     `http:` is allowed to this computer alone and by its own words (:func:`_loopback`), so such a
     host, rewritten, would have passed as this computer's own; and a name that becomes an address
     is no name. Both are left as written, and are refused or fail as they did."""
-    from .http import _a_name, _sent, two_hosts
+    from .http import _a_name, _idna, _sent, two_hosts
     try:
         parts = urllib.parse.urlsplit(url)
         host = parts.hostname
@@ -209,6 +216,14 @@ def _host_as_sent(url: str) -> str:
         return url
     if not _a_name(sent):
         return url
+    try:
+        as_written = _idna(name).lower()
+    except UnicodeError:
+        as_written = ""
+    if as_written != sent.lower():
+        raise TwoHosts(f"AppKata doesn't download from this address ({one_line(url)[:200]}): its host name's IDNA form "
+                       "changes with its case, so the name as it is written and the name in lower case, which is the one "
+                       "looked up, are two different hosts; written in lower case, or in its IDNA form (xn--…), it is one host")
     return before + slashes + user + at + sent + colon + port + rest[len(parts.netloc):]
 
 

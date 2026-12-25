@@ -273,7 +273,10 @@ escapes (`ex%C3%A4mple.org`), is asked for in its
 IDNA form (`xn--exmple-cua.org`), as an image's address is (R3.1.1), so it is
 downloaded from like any other. A name that IDNA 2003 and IDNA 2008 read as two different hosts
 (one with `ß`, `ς` or a zero-width joiner or non-joiner in it) is not downloaded from, and the
-install says so: written in its IDNA 2008 form (`xn--…`), it is one host. Only an `https:` address is
+install says so: written in its IDNA 2008 form (`xn--…`), it is one host. Nor is a name whose IDNA
+form changes when the name is written in lower case (`ȺB.example`), which is no host an image is
+asked from either (R3.1.1): the install says so, and written in lower case it is one host, and is
+downloaded from. Only an `https:` address is
 read so, and only a name: a host that IDNA would make an address of (full-width digits) is left as
 written, and plain `http:` is this computer's by its own words alone. A redirect names its
 host in the IDNA form already.
