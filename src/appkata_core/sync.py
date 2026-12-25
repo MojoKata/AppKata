@@ -362,6 +362,7 @@ def _preview_trust(http: Http, url: str) -> Preview:
         signed: dict[str, list[str]] = {}         # each signer's commits among them
         asked: set[str] = set()                   # the OpenPGP signers whose key was found at the key server
         server = KeyServer()                      # this preview's: after one request without an answer no more are made
+        renewed: dict[str, str] = {}              # and the ones asked about because the folder's copy is past its date
         for commit, chk in zip(last, checks):
             if chk.status == "unsigned":
                 which = "The commit" if len(last) == 1 else f"One of the {len(last)} commits"
@@ -372,6 +373,19 @@ def _preview_trust(http: Http, url: str) -> Preview:
             if chk.status == "nokey" and chk.signer:
                 # in the folder as the commit the Trust starts at has it: each last change has that same folder
                 chk = _find_signer(http, repo, chk, start, server, asked)
+            if chk.status == "bad" and chk.reason == gitsig.EXPIRED and chk.signer and chk.signer.kind == "gpg" and chk.signer.key:
+                # The folder's copy of the key is past its date, and the key server may have its new one (R10.7.4):
+                # it is asked now, as that key's one request, and the commit checked again. It was asked only once
+                # every commit had verified, so a Trust whose owner gave the new date to the key server alone was
+                # followed by everyone who had added it, and could be added by no one new (#881's review, D4-1).
+                fpr = gitsig.same_key("gpg", chk.signer.fingerprint)
+                if fpr not in renewed and fpr not in asked:
+                    renewed[fpr] = with_key_server(http, chk.signer.fingerprint, chk.signer.key, server)
+                    asked.add(fpr)
+                if renewed.get(fpr):
+                    chk = gitsig.check_commit(repo, commit, [renewed[fpr]])
+                    if chk.signer:
+                        chk.signer.key = renewed[fpr]
             if chk.status != "good" or not chk.signer:
                 p.error = (f"The signature on {commit[:7]} couldn't be verified: {chk.reason or chk.status}." if chk.status != "nokey"
                            else f"The OpenPGP key {gitsig_short(chk.signer.fingerprint if chk.signer else '')} that signed {commit[:7]} "
@@ -398,7 +412,10 @@ def _preview_trust(http: Http, url: str) -> Preview:
         # the history is its pusher's to choose, and the key server's copy isn't. A server that can't be reached,
         # or has no copy, leaves the key as it was found
         for fpr, s in mine.items():
-            key = "" if s["fingerprint"].upper() in asked else with_key_server(http, s["fingerprint"], s["key"], server)
+            if renewed.get(fpr):           # asked already: each of the key's commits is checked with what was taken in
+                key = gitsig.taken_in(s["key"], s["fingerprint"], [renewed[fpr]])
+            else:
+                key = "" if s["fingerprint"].upper() in asked else with_key_server(http, s["fingerprint"], s["key"], server)
             for commit in signed[fpr] if key else []:
                 chk = gitsig.check_commit(repo, commit, [key])
                 if chk.status != "good":

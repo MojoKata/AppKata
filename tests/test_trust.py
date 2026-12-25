@@ -1939,6 +1939,45 @@ def test_adding_a_trust_asks_the_key_server_once_for_a_key_and_for_no_ssh_key(en
 
 
 @needs_gpg
+@pytest.mark.parametrize("how", ["Add trust", "import"])
+@pytest.mark.parametrize("server", ["has the key with its new date", "has no copy of the key", "has the key as the folder does", "times out"])
+def test_a_key_past_its_date_in_the_keys_folder_is_asked_of_the_key_server_before_a_trust_is_refused(env, gnupg, expired, how, server):
+    # R10.7.4 (#881's review, D4-1): the keys folder's copy of Mara's key is past its date, she signed the latest
+    # change with the key as it is today, and gave its new date to keys.openpgp.org alone. A follower from 2020
+    # syncs past that (`expired`'s other tests); a new one was refused before the key server was asked.
+    repo, db, root = env
+    tid, fpr, old = expired
+    latest = tip(repo)
+    db.x("DELETE FROM trusts")
+    db.x("DELETE FROM authorities")
+    http = {"has the key with its new date": KeyServer({fpr: gpg(gnupg, "--armor", "--export", fpr)}), "has no copy of the key": KeyServer(),
+            "has the key as the folder does": KeyServer({fpr: old}), "times out": SilentKeyServer("times out")}[server]
+    if how == "Add trust":
+        p = sync.preview_trust(http, repo.url)
+        said = p.error
+        if not said:
+            sync.add_trust(db, p, root)
+    else:
+        from appkata_core import transfer
+        out = transfer.apply(db, http, {"sources": [], "trusts": [{"url": repo.url, "name": "Reviews", "authorities": [
+            {"kind": "gpg", "fingerprint": fpr, "key": old, "enabled": True}]}]}, root)
+        said = "; ".join(out["problems"])
+    assert http.asked == [KEY_SERVER + fpr]             # once, whatever it says
+    t = db.one("SELECT * FROM trusts")
+    if server == "has the key with its new date":
+        assert not said and t["verified_commit"] == latest and rows(db, t["id"])["Xz"]["trust"] == 4, said
+        a = db.one("SELECT * FROM authorities")
+        assert key_states(gnupg, a["key"]) == {fpr: "-"} and a["last_commit"] == latest
+    else:
+        assert t is None and db.all("SELECT * FROM authorities") == []
+        assert said == (f"The signature on {latest[:7]} couldn't be verified: the signing key has expired." if how == "Add trust" else
+                        f"Reviews: the latest change ({latest[:7]}) isn't signed by one of its authorities")
+    r = " ".join(reqdocs.item("R10.7.4").split())
+    assert ("a key that is already past its date in AppKata's copy can't sign the commit that brings its later date, which is "
+            "published while the key is in its dates, or by another Authority, or found at the key server (below)") in r
+
+
+@needs_gpg
 def test_a_key_found_at_the_key_server_when_a_trust_is_added_is_asked_for_once(env, gnupg):
     # Add trust looks at the key server for a key the keys folder lacks (R10.7.1): what it has of the key is then in
     # the key found, a revocation too, and the key isn't asked for a second time

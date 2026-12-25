@@ -153,8 +153,19 @@ def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.Ke
         fps = {gitsig.same_key(a["kind"], a["fingerprint"]) for a in auths if a.get("enabled", True)}
         signed: dict[str, list[str]] = {}         # each signer's commits among them
         last_signed: dict[str, tuple[str, str]] = {}      # and the one of them it signed last, with its date
+        renewed: set[str] = set()                 # the Authorities whose key was asked for because it is past its date
         for change in last:
             chk = gitsig.check_commit(repo, change, [a["key"] for a in auths if a["kind"] == "gpg" and a.get("key")])
+            if chk.status == "bad" and chk.reason == gitsig.EXPIRED and chk.signer and chk.signer.kind == "gpg":
+                # The key as the file and the keys folder have it is past its date, and the key server may have its
+                # new one (R10.7.4): it is asked now, as that key's one request, and the change checked again. It
+                # was asked only once every change had verified (#881's review, D4-1; `sync._preview_trust`).
+                fpr = gitsig.same_key("gpg", chk.signer.fingerprint)
+                a = next((a for a in with_key if gitsig.same_key("gpg", a["fingerprint"]) == fpr and fpr in fps), None)
+                if a is not None and fpr not in renewed:
+                    renewed.add(fpr)
+                    a["key"] = sync.with_key_server(http, a["fingerprint"], a["key"], server) or a["key"]
+                    chk = gitsig.check_commit(repo, change, [a["key"] for a in auths if a["kind"] == "gpg" and a.get("key")])
             if chk.status != "good" or not chk.signer or gitsig.same_key(chk.signer.kind, chk.signer.fingerprint) not in fps:
                 return f"the latest change ({change[:7]}) isn't signed by one of its authorities"
             signed.setdefault(gitsig.same_key(chk.signer.kind, chk.signer.fingerprint), []).append(change)
@@ -163,7 +174,10 @@ def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.Ke
         # a key: the file's copy and the history's are what their writers chose to give (R10.7.4)
         for a in with_key:
             mine = signed.pop(gitsig.same_key(a["kind"], a["fingerprint"]), [])
-            key = sync.with_key_server(http, a["fingerprint"], a["key"], server) if mine else ""
+            if gitsig.same_key(a["kind"], a["fingerprint"]) in renewed:
+                key = a["key"]                # asked already: each of its changes is checked with what was taken in
+            else:
+                key = sync.with_key_server(http, a["fingerprint"], a["key"], server) if mine else ""
             for change in mine if key else []:
                 chk = gitsig.check_commit(repo, change, [key])
                 if chk.status != "good":
