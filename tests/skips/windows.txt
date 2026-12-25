@@ -26,6 +26,7 @@ tests/test_install_review.py::test_a_failed_move_back_to_the_fixed_name_that_can
 tests/test_install_review.py::test_a_failed_sandbox_change_puts_back_the_links_it_removed_or_moved  # the Linux install layout
 tests/test_install_review.py::test_a_failed_sandbox_change_removes_the_command_link_it_made  # the Linux install layout
 tests/test_install_review.py::test_a_file_left_beside_an_apps_files_that_cant_be_removed_is_logged_with_why  # the Linux install layout
+tests/test_install_review.py::test_a_file_named_alone_passes_as_either_file_of_that_name_its_list_has_and_as_no_other  # the Linux install layout
 tests/test_install_review.py::test_a_file_of_the_users_at_the_command_links_place_stops_the_install_whatever_the_path  # the Linux install layout
 tests/test_install_review.py::test_a_flathub_that_cant_be_added_for_a_bundle_is_an_install_error_and_nothing_is_installed  # the Linux install layout
 tests/test_install_review.py::test_a_flatpak_bundle_is_recorded_under_its_apps_id_whatever_comes_with_it  # the Linux install layout
