@@ -4757,12 +4757,32 @@ def test_git_starts_ssh_for_the_user_host_and_port_an_address_is_read_as(tmp_pat
             "has a percent-encoded control character.") in r
 
 
+# CR1 #922 (#881's round 4): both patterns took the scheme in any case, and the test of the addresses a Trust may have
+# asserted that `SSH://` and `HTTPS://` pass. Git reads a scheme only in small letters: anything else before "://"
+# is the name of a remote helper, a program `git-remote-<name>`, which isn't there, so such a Trust was added and
+# could never be fetched. How it slipped past: the test held what AppKata takes, not what git does with it. The
+# class is B4-2's, an address git reads otherwise than AppKata, so git itself is asked here.
+@pytest.mark.parametrize("url", ["SSH://git@example.org:2222/jo/reviews", "Ssh://example.org/jo/reviews", "HTTPS://example.org/jo/reviews.git",
+                                 "hTTps://example.org/jo/reviews", "HTTPS://github.com/jo/reviews/blob/main/docs/AppKata.md"])
+def test_an_address_whose_scheme_isnt_in_small_letters_is_refused_as_git_has_no_such_transport(url, tmp_path):
+    with pytest.raises(gitsig.GitError) as e:
+        gitsig.locate(url)
+    assert str(e.value) == gitsig.NOT_AN_ADDRESS
+    assert gitsig.locate(url[:url.index(":")].lower() + url[url.index(":"):])          # the same address in small letters is one
+    # what git makes of it: no ssh is started, and it looks for a program named after the scheme
+    assert given_to_ssh(url, tmp_path) is None
+    said = subprocess.run(["git", "ls-remote", "--", url], capture_output=True, text=True, timeout=60,
+                          env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "false"})
+    assert said.returncode != 0 and f"remote-{url[:url.index(':')]}" in said.stderr, said.stderr
+    assert "written in small letters" in " ".join(reqdocs.item("R7.6.1").split())
+
+
 def test_the_addresses_a_trust_may_have():
     # R7.6.1: an https or an ssh URL, or the short SSH form with its user (any user, and then any host: one
     # character too, which no git reads as a drive after "user@"), and a forge's web address of a file
     loc = gitsig.Location
-    for url in ("https://example.org/jo/reviews", "HTTPS://example.org/jo/reviews.git", "https://127.0.0.1:8443/jo/reviews",
-                "ssh://git@example.org/jo/reviews.git", "SSH://git@example.org:2222/jo/reviews", "git@example.org:jo/reviews.git",
+    for url in ("https://example.org/jo/reviews", "https://example.org/jo/reviews.git", "https://127.0.0.1:8443/jo/reviews",
+                "ssh://git@example.org/jo/reviews.git", "ssh://git@example.org:2222/jo/reviews", "git@example.org:jo/reviews.git",
                 "jo.b-c@example.org:jo/reviews.git", "deploy@reviews:jo/reviews.git", "git@c:jo/reviews.git", "git@1:reviews",
                 "git@_:reviews", *IPV6_SHORT, "ssh://git@[::1]/jo/reviews.git", "ssh://[2001:db8::1]:2222/jo/reviews.git", "ssh://example.org/",
                 "ssh://deploy@reviews/~jo/a@b/x[1].git", "git@example.org:a@b/x.git", "ssh://example.org/my%20reviews.git"):

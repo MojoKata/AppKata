@@ -69,7 +69,9 @@ specific `AppKata.md` file. The URL is an `https` or `ssh` URL, or the short SSH
 user (`user@host:path`, as in `git@host:path`; any user, and a host that is an IPv6 address in
 brackets, `git@[::1]:path`), and nothing else: a `git://` or `http://` URL, a `file://` URL, the
 path of a folder or file on this computer and a network share are refused, and so is a `nostr://`
-URL until its signatures are checked (R10.7). The short form
+URL until its signatures are checked (R10.7). The `https://` or `ssh://` is written in small
+letters: git reads nothing else as that scheme, and takes `SSH://` or `HTTPS://` for the name
+of a program it doesn't have. The short form
 without a user (`host:path`) is refused too, since what stands before its colon may be a host, an
 alias of the user's SSH configuration or, on Windows, a drive: the message says to add the user
 or to write an `ssh://` URL. An SSH address is fetched from the host it starts with, as the

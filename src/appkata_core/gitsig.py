@@ -84,7 +84,10 @@ class Location:
 # argument, which Python says with a ValueError that nothing here expected (#839's review, B1-2).
 _TEXT = r"[^\s\x00-\x1f\x7f]"
 # (the first character after "://" too: its class, which keeps "/" and "-" out, took a control character, B2-3)
-_URL = re.compile(rf"^https://(?![/-]){_TEXT}+$", re.I)
+# The scheme is in small letters, here and for ssh: git reads no other as a scheme. `SSH://host/x` and `HTTPS://host/x`
+# are to git the remote helper `SSH` or `HTTPS`, a program `git-remote-SSH` that isn't there, so a Trust added with
+# one was accepted and could never be fetched (CR1 #922). Both patterns were matched without regard to case.
+_URL = re.compile(rf"^https://(?![/-]){_TEXT}+$")
 # An SSH address names who signs in and where, and git reads that out of the text in its own way (connect.c): it
 # takes the first "@[" anywhere in the text for the start of a host in brackets, takes a port from those brackets,
 # and reads an `ssh://` URL's percent-encoded characters as the characters themselves before any of that. So
@@ -97,7 +100,7 @@ _URL = re.compile(rf"^https://(?![/-]){_TEXT}+$", re.I)
 _USER = r"[\w.][\w.-]*"
 _HOST = r"\w[\w.-]*"
 _HOST6 = r"\[[0-9A-Fa-f:.]+\]"
-_SSH = re.compile(rf"^ssh://(?:({_USER})@)?({_HOST}|{_HOST6})(?::([0-9]{{1,5}}))?(/{_TEXT}*)$", re.I)
+_SSH = re.compile(rf"^ssh://(?:({_USER})@)?({_HOST}|{_HOST6})(?::([0-9]{{1,5}}))?(/{_TEXT}*)$")
 # The short form names its user, whoever that is. Without one (host:path) it was taken too, and what is before the
 # colon is then git's to read: a host, an alias of the user's SSH configuration, or a drive of this computer on
 # Windows (`C:\folder`, `c:/folder`). One letter and a colon was refused for that; a digit, "_" or a letter
@@ -158,6 +161,7 @@ def locate(url: str) -> Location:
     u = url.strip() if isinstance(url, str) else ""
     if not (_URL.match(u) or ssh_target(u)):
         raise GitError(NOT_AN_ADDRESS)
+    # (a forge's words and the file's ending in either case; the scheme is in small letters by now)
     m = re.match(r"^(https://[^/]+/.+?)/(?:-/)?(?:blob|raw|src/branch)/([^/]+)/(.+\.md)$", u, re.I)
     if m:
         return Location(m.group(1) + ".git" if "github.com" in m.group(1) else m.group(1), _named(m.group(3)), _named(m.group(2)))
