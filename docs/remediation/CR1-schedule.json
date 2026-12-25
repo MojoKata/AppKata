@@ -662,7 +662,8 @@
     893,
     894,
     900,
-    909
+    909,
+    932
    ],
    "files": [
     "agents",
@@ -725,7 +726,8 @@
     918,
     919,
     920,
-    921
+    921,
+    933
    ],
    "files": [
     "src/appkata/backend.py",
@@ -1734,7 +1736,8 @@
     256,
     258,
     261,
-    498
+    498,
+    934
    ],
    "files": [
     "docs/requirements/R10-trust-and-the-appkata-md-file.md",
@@ -2256,7 +2259,8 @@
     578,
     771,
     871,
-    877
+    877,
+    935
    ],
    "files": [
     "docs/build.md",
@@ -14451,6 +14455,48 @@
    "size": "small",
    "proof": "A test of the case",
    "note": "Left over from #881's pass 5 (Dec 24), cycle 5 of 5. The owner's standing approval chose A."
+  },
+  {
+   "finding": 932,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/single.py",
+    "src/appkata/app.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "A test of a start meeting a server that accepts and never reads; the VM's last-moment proof",
+   "note": "Found by #845's VM run of round 4 (Dec 24); a regression of e918048, fixed in #845."
+  },
+  {
+   "finding": 933,
+   "readiness": "check",
+   "files": [
+    "src/appkata/backend.py"
+   ],
+   "size": "medium",
+   "proof": "Reproduce at master and the head on the VM; then a test of what the card shows",
+   "note": "Found by #845's VM run of round 4 (Dec 24): a crash, cause unknown."
+  },
+  {
+   "finding": 934,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/qml/ReviewDialog.qml"
+   ],
+   "size": "small",
+   "proof": "A dialog test of a save error that isn't a signing one",
+   "note": "Found by #845's VM run of round 4 (Dec 24)."
+  },
+  {
+   "finding": 935,
+   "readiness": "ready",
+   "files": [
+    "scripts/test-windows-vm.sh"
+   ],
+   "size": "small",
+   "proof": "A check after a VM run that %TEMP% holds none of the tests' folders",
+   "note": "Found by #845's VM run of round 4 (Dec 24)."
   }
  ],
  "shared_files": [
