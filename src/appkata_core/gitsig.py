@@ -1476,34 +1476,38 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
         built: dict[str, int] = {}
         above: list[str] = []
         tried: set[str] = set()
+        vouched = 0                     # the owners, as bits, that a commit found to vouch is built on
         refused[f] = []
         for n, owner in enumerate(owned.owners[f]):
             chk = check(owner)
             if good(chk):
                 by[owner] = chk
                 continue
+            # A commit found for an owner before this one vouches for this one too when it is built on it, and nothing
+            # more is read. The commits above were gone through first, for each such owner, to list the ones built
+            # on it: K owners under one commit that vouches for them all cost K times the commits above them, at
+            # the sync that applies the tip (#945's review, P2-F1).
+            if vouched >> n & 1:
+                continue
             if not built:
                 built, above = owned.built(f), owned.above(f)
             # the commits built on this owner, the tip's side first; one that didn't verify for another owner isn't tried again
             among = [c for c in above if built[c] >> n & 1 and c not in tried]
-            vouched = False
             for c in among:
-                if c not in by:
-                    if len(tried) >= VOUCH_TRIES:
-                        break
-                    if not names_an_authority(c, among):
-                        continue
-                    vouching = check(c)
-                    if not good(vouching):
-                        if vouching.status == "bad" and vouching.reason == EXPIRED and vouching.signer and vouching.signer.kind == "gpg":
-                            expired.setdefault(f, vouching.signer.fingerprint)
-                        refused[f].append((vouching, built[c]))
-                        tried.add(c)
-                        continue
+                if len(tried) >= VOUCH_TRIES:
+                    return [chk]
+                if not names_an_authority(c, among):
+                    continue
+                vouching = check(c)
+                if good(vouching):
                     by[c] = vouching
-                vouched = True
-                break
-            if not vouched:
+                    vouched |= built[c]
+                    break
+                if vouching.status == "bad" and vouching.reason == EXPIRED and vouching.signer and vouching.signer.kind == "gpg":
+                    expired.setdefault(f, vouching.signer.fingerprint)
+                refused[f].append((vouching, built[c]))
+                tried.add(c)
+            else:
                 return [chk]
         return []
 

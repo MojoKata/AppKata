@@ -5927,6 +5927,47 @@ def test_the_limit_of_signatures_that_dont_verify_is_the_files_across_its_owners
     assert "After 16 of them that don't verify it looks no further, and the file doesn't pass" in " ".join(reqdocs.item("R10.7.5").split())
 
 
+# P2-F1 (#945's review, pass 2). For each owner that doesn't pass by itself, judging went through every commit above the
+# file's owners to list the ones built on that owner, and only then met the commit, found for an owner before it,
+# that vouches for this one too: K lines that each make the same change under a run of commits, with an
+# Authority's commit on top (R10.7.5's contribution, written K times), cost K times the commits above them, at
+# the sync that applies the tip. How it slipped past: F1's fix made the list from `Owned.built` to pass commits
+# over before they are checked, and its tests count checks, which didn't grow. The class is FWC-1's, "a question
+# asked again for each of many where one answer serves them all", so what is read of the commits above is counted
+# here against their number, for many owners.
+def test_a_commit_that_vouches_for_many_owners_is_looked_for_once_and_not_once_for_each_of_them(env, monkeypatch):
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    made, _ = same_change_on_lines(repo, 12, 0)
+    for n in range(10):
+        write(repo, f"{n}\n", "NOTES.md")
+        devtools.commit(repo, f"notes {n}")
+    top = devtools.commit(repo, "read and agreed", ssh_seed=A)
+    read = []
+
+    class Counted(list):
+        def __iter__(self):
+            for c in list.__iter__(self):
+                read.append(c)
+                yield c
+    real = gitsig.Owned.above
+    monkeypatch.setattr(gitsig.Owned, "above", lambda self, f: Counted(real(self, f)))
+    adv = gitsig.judge(repo, top, "AppKata.md", first, sync.authorities_for(db, tid))
+    assert (adv.problem, [chk.commit for chk in adv.applied]) == ("", [top])
+    above = real(gitsig.Owned(repo, top, "AppKata.md", first), "AppKata.md")
+    assert len(above) == 12 and 0 < len(read) <= len(above), (len(read), len(above))         # it was 12 times the 12
+    # and one owner with a commit of its own that vouches is still looked for by itself
+    git_(repo, "checkout", "-q", "-b", "kim", first)
+    write(repo, TABLE + row("Xz", 4))
+    kim = devtools.commit(repo, "Trust 4, by Kim", author="Kim", email="kim@x.org")
+    git_(repo, "checkout", "-q", "main")
+    m = joined(repo, ["kim"], "its own first", **FORGE)
+    adv = gitsig.judge(repo, m, "AppKata.md", first, sync.authorities_for(db, tid))
+    assert (adv.problem, adv.stopped.commit) == ("unsigned", kim)
+    assert ("A commit found to vouch for one owner of a file vouches for each of the file's owners it is built on" in
+            " ".join(reqdocs.item("R10.7.5").split()))
+
+
 # B2-2. The Windows tier has no gpg, so a test marked `needs_gpg` skips there, and a skip its list doesn't name
 # fails the run (tests/conftest.py). Three such tests were added without their lines. How it slipped past: the list
 # is held to the tests only where it is used, on the Windows VM, which no pull request's CI runs. The class is "a
