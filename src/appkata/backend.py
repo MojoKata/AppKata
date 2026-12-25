@@ -362,7 +362,7 @@ class Backend(QObject):
         held = (what, shown)
         with self._closing_lock:
             if self._closing:
-                log.info("%s: not started, AppKata is quitting", what)
+                log.info("%s: not started, %s", what, self._closing_says())
                 return False
             self._work.append(held)
         self.busyChanged.emit()
@@ -376,6 +376,24 @@ class Backend(QObject):
                 self.busyChanged.emit()         # queued from here: _settle runs on the main thread
         threading.Thread(target=run, daemon=True).start()
         return True
+
+    def _closing_says(self) -> str:
+        """Why AppKata takes nothing on while it is closing (_closing), as the start of a sentence, for
+        what is refused then and has a word to say (an import, the saving of a review). A Quit is one
+        reason of four, and the only one with the window closed: Restart AppKata or Install waiting
+        for an install to end, AppKata's own setup running (after Restart AppKata, and still after
+        Keep AppKata open), and that setup just ended, its reason awaited, close AppKata to new work
+        with its window open and no Quit asked. Each was said as "AppKata is quitting", to a user who
+        hadn't quit, or had just chosen Keep AppKata open (#845's review, P4-4)."""
+        if self._quitting:
+            return "AppKata is quitting"
+        if self._then is not None:
+            return "AppKata is restarting"
+        if self._setup_runs:
+            return "AppKata's update is being installed, which closes AppKata"
+        if self._setup_begun:
+            return "AppKata's update has only just ended"
+        return "AppKata is quitting"        # a quit with nothing asked (finish_installs)
 
     @Property("QVariant", notify=busyChanged)
     def finishing(self):
@@ -413,7 +431,7 @@ class Backend(QObject):
         finish_installs take, so an install is either seen as Installing by them or never gets there."""
         with self._closing_lock:
             if self._closing:
-                log.info("%s: not installed, AppKata is quitting", url)
+                log.info("%s: not installed, %s", url, self._closing_says())
                 raise install.Cancelled()
             self._busy[url] = {**self._busy.get(url, {}), "phase": "Installing", "committed": True, **more}
 
@@ -2439,7 +2457,7 @@ class Backend(QObject):
         # its file, its commit and its push are finished before a quit (R1.7.3; CR1, #863)
         name = a.get("name") or "an app"
         if not self._start_held(f"the saving of the review of {name}", f"{name} (Saving its review…)", work):
-            self.reviewSaved.emit({"saved": False, "error": "AppKata is quitting, so the review wasn't saved."})
+            self.reviewSaved.emit({"saved": False, "error": f"{self._closing_says()}, so the review wasn't saved."})
 
     @Slot()
     def amendSigned(self) -> None:
@@ -3550,7 +3568,7 @@ class Backend(QObject):
                 self._toast.emit("error", f"Import failed: {e}")
             self._refresh.emit()
         if not self._start_held("the import", "Import (Importing…)", work):
-            self.toast.emit("info", "AppKata is quitting, so nothing was imported.")
+            self.toast.emit("info", f"{self._closing_says()}, so nothing was imported.")
 
     # ---------------------------------------------------------------- audit, explore, log
     @Slot(int, str, str, result="QVariant")

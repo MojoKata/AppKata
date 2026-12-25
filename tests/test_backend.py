@@ -3792,6 +3792,57 @@ def test_an_import_or_a_review_asked_for_while_appkata_quits_says_it_wasnt_done_
         assert wait(lambda: slow.quits and len(held.saved) == 2) and held.saved[1]["saved"] is True
 
 
+# #845's review, P4-4. How it slipped past: the test above refuses under a Quit that waits, the one state the
+# sentence was written for, and _closing is set in four more with no Quit asked and the window open. The class is a
+# refusal that gives its reason by one of the states that refuse, so each state that closes AppKata to new work is
+# made here, and the import and the saving of a review asked for in it: refused in each, and for the reason it has.
+_CLOSED_BY = {
+    "a Quit that waits": "AppKata is quitting",
+    "Restart AppKata waiting for an install": "AppKata is restarting",
+    "Install AppKata waiting for an install": "AppKata is restarting",
+    "AppKata's setup running": "AppKata's update is being installed, which closes AppKata",
+    "Keep AppKata open while the setup runs": "AppKata's update is being installed, which closes AppKata",
+    "the setup just ended": "AppKata's update has only just ended",
+    "a quit with nothing asked": "AppKata is quitting",
+}
+
+
+@pytest.mark.parametrize("closed_by", list(_CLOSED_BY))
+def test_an_import_or_a_review_refused_while_appkata_takes_nothing_on_says_why_by_what_closes_it(be, slow, pending, held, closed_by, monkeypatch):
+    if held.which not in ("an import", "the saving of a review"):
+        return
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 20), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20)
+    did = pending("everyone")
+    if "waiting for an install" in closed_by or closed_by == "a Quit that waits":
+        # an install in its Installing phase, as the queue marks one (_to_installing): `held` keeps the queue itself for its own use
+        be._busy[URL] = {"phase": "Installing", "committed": True}
+        assert be._quit_waits() == [URL]
+        monkeypatch.setattr(be, "_install_self", lambda delete: True)
+        be.quitConfirmed({"then": "restart"} if closed_by.startswith("Restart") else {"then": "installSelf"} if closed_by.startswith("Install") else {})
+    elif closed_by == "a quit with nothing asked":
+        be.finish_installs()
+    else:
+        be.restartSelf()
+        assert wait(did.runs.is_set)
+        if closed_by.startswith("Keep AppKata open"):
+            be.quitConfirmed({})
+            be.keepOpen()
+        elif closed_by == "the setup just ended":
+            did.ends = 5
+            did.over.set()
+            assert wait(lambda: not be._setup_runs)
+    assert be._closing and be.quit_asked() == (closed_by == "a Quit that waits") and did.quits == [] and slow.quits == []
+    del slow.toasts[:]
+    held.start()
+    assert held.at == []                                    # refused: nothing was started
+    why = _CLOSED_BY[closed_by]
+    if held.which == "an import":
+        assert slow.toasts == [("info", f"{why}, so nothing was imported.")]
+    else:
+        assert held.saved == [{"saved": False, "error": f"{why}, so the review wasn't saved."}]
+    be._busy.pop(URL, None), did.over.set(), be._setup_reason.set()
+
+
 def test_the_requirement_and_the_window_say_what_else_quitting_finishes():
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
