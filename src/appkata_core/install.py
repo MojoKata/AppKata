@@ -517,7 +517,7 @@ def expected_sha256(asset: Asset, assets: list[Asset]) -> tuple[frozenset[str], 
     """(the SHA-256s, source, why not) of the checksum to compare with: the forge digest, or what
     the first of the release's checksum files that lists this file gives for it (R4.4), which is
     one value but for a list that names more than one file the release's name fits (_sha256_in):
-    the file passes when its own is any of them. None when there is nothing to compare with. Each one is tried
+    the file passes when its own is any of them. An empty set when there is nothing to compare with. Each one is tried
     (assets.checksums_for): the first found was the only one read, so a list for another
     platform's files, or one of another kind of digest, left a file Unverified that the next list
     covered (CR1.3-6).
@@ -576,7 +576,7 @@ def _listed_as(name: str) -> str:
 def _sha256_in(text: str, name: str, own: bool = False) -> frozenset[str]:
     """The SHA-256s a checksum file's text gives for the release's file `name`: its lines', or, in
     the file's `own` checksum file (`<file>.sha256`, `<file>.sha256sum`), the one value it holds
-    when it holds nothing else. None when it has none.
+    when it holds nothing else. An empty set when it has none.
 
     Most often one. More when more than one line is the file's by the rule below, each with its own
     value: a release that names its file by the name alone (`app.bin`, as a GitHub asset is) beside

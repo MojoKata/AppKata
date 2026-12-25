@@ -432,6 +432,38 @@ json.dump(out, sys.stdout)
 """
 
 
+# #845's review, U07-5. How it slipped past: 509ed20 changed what the two functions return, from "" to a set, and
+# their docstrings to "None"; the tests compare with `set()`, which an empty frozenset equals, so nothing read what
+# "nothing" is. A caller written from the docstring (`if want is None`) takes an empty set for a checksum, and no
+# file's SHA-256 is in it: every file refused. The class is a docstring that promises a value the function's own
+# return type has no room for, so every function of appkata_core is read: one whose return type has no None in it
+# doesn't say "None when".
+def test_no_function_says_it_gives_none_when_its_return_type_has_no_none():
+    import importlib
+    import inspect
+    import pkgutil
+    import appkata_core
+    nothing = install._sha256_in("", "App.AppImage"), install._sha256_in("no checksum here\n", "App.AppImage", own=True)
+    a = Asset("App.AppImage", "https://example.org/App.AppImage")
+    assert all(isinstance(n, frozenset) and not n for n in (*nothing, install.expected_sha256(a, [a])[0]))
+    assert "An empty set when" in install._sha256_in.__doc__ and "An empty set when" in install.expected_sha256.__doc__
+    read, wrong = 0, []
+    for found in pkgutil.iter_modules(appkata_core.__path__):
+        try:
+            module = importlib.import_module(f"appkata_core.{found.name}")
+        except ImportError:                     # another platform's
+            continue
+        for name, fn in inspect.getmembers(module, inspect.isfunction):
+            returns = fn.__annotations__.get("return")
+            if fn.__module__ != module.__name__ or not isinstance(returns, str) or "None" in returns or "Optional" in returns:
+                continue
+            read += 1
+            if re.search(r"\bNone when\b", " ".join((fn.__doc__ or "").split())):
+                wrong.append(f"{module.__name__}.{name} -> {returns}")
+    assert read > 200 and wrong == []
+
+
+
 def test_a_checksum_file_of_1_mb_is_read_at_once_whatever_its_lines_hold():
     """R4.4 (CR1.3-59): a checksum file is the release author's text, and up to 1 MB of it is read.
     A line of a digest, a name and a run of spaces before one more character took the pattern that
