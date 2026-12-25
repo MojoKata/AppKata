@@ -790,7 +790,9 @@
     928,
     929,
     930,
-    931
+    931,
+    942,
+    943
    ],
    "files": [
     "src/appkata_core/gitsig.py",
@@ -799,7 +801,24 @@
     "docs/requirements/R10-trust-and-the-appkata-md-file.md",
     "src/appkata_core/transfer.py",
     "docs/requirements/R7-sources-perspective.md",
-    "docs/requirements/R11-settings.md"
+    "docs/requirements/R11-settings.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/README.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.1-the-trust-table.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.2-parse-warnings.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.3-review-sections.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.4-tags.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.5-the-catalogs-apps.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.6-combined-score.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.7-signed-files.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.8-a-trust-that-halts.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.9-authority-identities.md",
+    "docs/requirements/README.md",
+    "docs/AppKata.md",
+    "scripts/make_appkata_md.py",
+    "tests/skips/windows.txt",
+    "tests/test_core.py",
+    "tests/test_forges.py",
+    "src/appkata/qml/TrustPanel.qml"
    ],
    "depends_on": [
     "U54"
@@ -14562,6 +14581,50 @@
    "size": "small",
    "proof": "A test of the case",
    "note": "Left over from #845's pass 6 (Dec 24), the read of #932's fix."
+  },
+  {
+   "finding": 942,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/qml/TrustPanel.qml",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Found by U55's implementer (Dec 24); a consequence of 20192f8."
+  },
+  {
+   "finding": 943,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Found by U55's implementer (Dec 24)."
+  },
+  {
+   "finding": 941,
+   "readiness": "choice",
+   "files": [
+    "src/appkata/qml/TrustPanel.qml",
+    "src/appkata/backend.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Found by U55's implementer (Dec 24): a Reassess action is new UI, the owner's to choose."
+  },
+  {
+   "finding": 944,
+   "readiness": "choice",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.7-signed-files.md"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Found by U55's implementer (Dec 24): the rule is R10.7.4's, the owner's to change."
   }
  ],
  "shared_files": [
@@ -14676,6 +14739,14 @@
   {
    "finding": 912,
    "why": "The owner's choice (#845's VM run, Dec 24): how long a reason from an earlier run stays shown; for the walk thru on the owner's return, then U56."
+  },
+  {
+   "finding": 941,
+   "why": "The owner's choice (U55, Dec 24); for the walk thru on the owner's return."
+  },
+  {
+   "finding": 944,
+   "why": "The owner's choice (U55, Dec 24); for the walk thru on the owner's return."
   }
  ]
 }
