@@ -6123,20 +6123,83 @@ def test_add_trust_refuses_at_the_first_owner_nothing_covers_without_checking_th
 # list kept by hand beside the marks it follows", so the marks are read here, on every tier: each test of this file
 # whose decorators name `needs_gpg` is on the list, by its name or by the cases of it that are listed.
 # (It is here and not in tests/test_skip_lists.py, where 82f4068 put it: that file is other units' in the schedule.)
-def test_every_test_here_that_needs_gpg_is_one_the_windows_tier_may_skip():
+#
+# B4-7 (#945's review, pass 2): the guard read decorators alone, and a test also skips a case by a fixture: `keys` has an
+# `ssh` and a `gpg` case, the second marked `needs_gpg`, so each test that takes it skips its `[gpg]` case there. Those
+# were on the list by hand, and the next one without its line would have failed the Windows run with this guard
+# passing. How it slipped past: the guard was written from the three tests B2-2 named, all of them decorated. The
+# class is the same list kept by hand, one step further from the mark, so the marks are followed here wherever
+# they are put: on a test, or on a case of a fixture the test takes, itself or through another fixture.
+def needing_gpg(source):
+    """{test: the ids of its cases that skip without gpg, None for all of them} of a test module's text: the tests
+    decorated `@needs_gpg`, and the ones that take a fixture with a case marked `needs_gpg`, by that case's id."""
     import ast
+    functions = [node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef)]
+
+    def is_mark(node):
+        return isinstance(node, ast.Name) and node.id == "needs_gpg"
+    cases = {}              # {fixture: the ids of its cases marked needs_gpg}
+    fixtures = set()
+    for node in functions:
+        for d in node.decorator_list:
+            call = d if isinstance(d, ast.Call) else None
+            if "fixture" not in ast.unparse(call.func if call else d):
+                continue
+            fixtures.add(node.name)
+            for kw in call.keywords if call else []:
+                if kw.arg == "params":
+                    marked = [ast.literal_eval(param.args[0]) for param in ast.walk(kw.value)
+                              if isinstance(param, ast.Call) and ast.unparse(param.func) == "pytest.param"
+                              and any(k.arg == "marks" and any(is_mark(n) for n in ast.walk(k.value)) for k in param.keywords)]
+                    if marked:
+                        cases[node.name] = [str(m) for m in marked]
+    takes = {node.name: [a.arg for a in node.args.args] for node in functions}
+    again = True
+    while again:            # a fixture that takes one of those has its cases
+        again = False
+        for name in fixtures - set(cases):
+            got = [c for arg in takes[name] for c in cases.get(arg, [])]
+            if got:
+                cases[name], again = got, True
+    out = {}
+    for node in functions:
+        if node.name.startswith("test_"):
+            if any(is_mark(d) for d in node.decorator_list):
+                out[node.name] = None
+            elif any(arg in cases for arg in takes[node.name]):
+                out[node.name] = sorted({c for arg in takes[node.name] for c in cases.get(arg, [])})
+    return out
+
+
+def test_every_test_here_that_needs_gpg_is_one_the_windows_tier_may_skip():
     import conftest
     conftest.listed.cache_clear()
     entries = conftest.listed("windows")
     conftest.listed.cache_clear()
-    missing, marked = [], 0
     with open(__file__, encoding="utf-8") as f:
-        tests = ast.parse(f.read()).body
-    for node in tests:
-        if isinstance(node, ast.FunctionDef) and node.name.startswith("test_") and any(
-                isinstance(d, ast.Name) and d.id == "needs_gpg" for d in node.decorator_list):
-            marked += 1
-            test = f"tests/test_trust.py::{node.name}"
-            if test not in entries and not any(entry.startswith(test + "[") for entry in entries):
-                missing.append(f"{test}  # gpg not installed")
-    assert marked > 50 and not missing, "tests/skips/windows.txt lacks:\n" + "\n".join(missing)
+        needing = needing_gpg(f.read())
+
+    def lacking(needing):
+        missing = []
+        for name, cases in needing.items():
+            test = f"tests/test_trust.py::{name}"
+            mine = [entry[len(test) + 1:-1].split("-") for entry in entries if entry.startswith(test + "[") and entry.endswith("]")]
+            if test in entries or (cases is None and mine):
+                continue
+            missing += [f"{test}[{case}]  # gpg not installed" for case in cases or [""] if not any(case in ids for ids in mine)]
+        return missing
+    by_fixture = [name for name, cases in needing.items() if cases]
+    assert len(needing) - len(by_fixture) > 50 and len(by_fixture) >= 8, (len(needing), len(by_fixture))
+    assert not lacking(needing), "tests/skips/windows.txt lacks:\n" + "\n".join(lacking(needing))
+    # and the guard does say so of a test that is on no list: one decorated, one that takes `keys`, one that takes it
+    # through a fixture of its own, and none of a test that takes neither
+    made = needing_gpg("import pytest\n"
+                       "@pytest.fixture(params=['ssh', pytest.param('gpg', marks=needs_gpg)])\ndef keys(request): pass\n"
+                       "@pytest.fixture\ndef trust(env, keys): pass\n"
+                       "@needs_gpg\ndef test_new_a(env): pass\n"
+                       "def test_new_b(env, keys): pass\n"
+                       "@pytest.mark.parametrize('n', [1, 2])\ndef test_new_c(trust, n): pass\n"
+                       "def test_new_d(env): pass\n")
+    assert made == {"test_new_a": None, "test_new_b": ["gpg"], "test_new_c": ["gpg"]}
+    assert lacking(made) == ["tests/test_trust.py::test_new_a[]  # gpg not installed", "tests/test_trust.py::test_new_b[gpg]  # gpg not installed",
+                             "tests/test_trust.py::test_new_c[gpg]  # gpg not installed"]
