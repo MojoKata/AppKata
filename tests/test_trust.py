@@ -4955,8 +4955,8 @@ def test_git_connects_to_the_host_and_port_an_https_address_is_read_as(tmp_path)
     r = " ".join(reqdocs.item("R7.6.1").split())
     assert ("An `https` address is read the same way: `https://`, a user if it has one, the host and a port if it has one, each spelled "
             "as an SSH address's, and then nothing or `/` and the path.") in r and "no password" in r
-    assert ("The letters are those of any script: a host written with letters outside ASCII is taken, and an `https` address is "
-            "fetched from that host's IDNA form (`https://münchen.example/reviews` from `xn--mnchen-3ya.example`).") in r
+    assert ("where it is one name in every reading of IDNA, and the address is fetched from that name's IDNA form "
+            "(`https://münchen.example/reviews` from `xn--mnchen-3ya.example`).") in r
 
 
 @pytest.mark.parametrize("url", ["https://example.org@evil.example:99999/x", "https://user:pw@example.org/x", "https://example.org%2eevil.example/x",
@@ -4969,6 +4969,72 @@ def test_an_https_address_that_is_refused_is_told_what_an_https_address_is_held_
         gitsig.locate(url)
     assert str(e.value) == said == refusal(url)
     assert sync.preview_trust(Http(), url).error == said[:1].upper() + said[1:] + "."
+
+
+# B4-3 (#945's review, pass 2) and CR1 #949. R7.6.1 said an https host's letters are those of any script, and the pattern
+# was Python's `\w`: letters and numbers, without the marks most scripts write their words with. A host in Hindi or
+# Thai, and `münchen` written with its two dots apart, was refused though git fetches it; `exa⒈evil.example` was
+# taken though git refuses it, and with it any number that is no digit. And an SSH host outside ASCII was taken
+# by the same pattern, where git gives ssh the host as written and ssh looks that text up as it is: no IDNA
+# form, so no host a registry has. How it slipped past: FWC-2's test had two hosts, both of them letters `\w`
+# knows, and nobody asked git or ssh about the SSH forms. The class is "a rule about text written as the nearest
+# pattern, and tested on the one example at hand", so the hosts below are of many scripts, with marks, composed
+# and not, and git is asked about each: where it connects for an https one that is taken, and what it gives ssh.
+HOSTS_OF_OTHER_SCRIPTS = {
+    "münchen.example": "xn--mnchen-3ya.example", "mu\u0308nchen.example": "xn--mnchen-3ya.example", "MÜNCHEN.example": "xn--mnchen-3ya.example",
+    "ｅxample.org": "example.org", "उदाहरण.परीक्षा": "xn--p1b6ci4b4b3a.xn--11b5bs3a9aj6g", "ตัวอย่าง.ไทย": "xn--72c1a1bt4awk9o.xn--o3cw4h",
+    "উদাহরণ.বাংলা": "xn--d5b6ci4b4b3a.xn--54b7fta0cc", "உதாரணம்.இந்தியா": "xn--zkc6cc5bi7f6e.xn--xkc2dl3a5ee0h",
+    "مثال.آزمایشی": "xn--mgbh0fb.xn--hgbk6aj7f53bba", "דוגמה.ישראל": "xn--6dbbec0c.xn--4dbrk0ce", "例え.テスト": "xn--r8jz45g.xn--zckzah",
+    "пример.испытание": "xn--e1afmkfd.xn--80akhbyknj4f", "παράδειγμα.δοκιμή": "xn--hxajbheg2az3al.xn--jxalpdlp", "한국.example": "xn--3e0b707e.example",
+    "१२३.example": "xn--e4bcd.example"}
+# and the ones that aren't names every reading of IDNA agrees on, or aren't spelled with letters, marks and digits:
+# the four characters IDNA 2003 and IDNA 2008 read apart, a capital and a small letter IDNA 2003 doesn't know (git
+# connects to another name than the one IDNA 2003 makes of it), numbers that are no digits (git refuses the first,
+# and IDNA 2003 makes two parts of it), a symbol, a dot of another script, white space, and a letter and a mark that
+# are written and not seen, for which git connects nowhere
+HOSTS_NO_TRUST_CAN_HAVE = ["straße.example", "ὀδός.example", "نامه\u200cای.example", "क\u094d\u200dष.example", "ȺB.example", "aꮀb.example", "exa⒈evil.example",
+                           "exa¼mple.org", "☃.example", "a\u3002b.example", "a\u00a0b.example", "a\u3000b.example", "한\u3164국.example", "ក\u17b4.example",
+                           "münchen..example", ".münchen.example"]
+
+
+def test_an_https_host_of_another_script_is_taken_when_it_is_one_name_and_git_connects_to_that_name():
+    assert all(not host.isascii() for host in [*HOSTS_OF_OTHER_SCRIPTS, *HOSTS_NO_TRUST_CAN_HAVE])
+    for host in HOSTS_OF_OTHER_SCRIPTS:
+        for form in ("https://{}/jo/reviews.git", "https://git@{}:8443", "https://{}"):
+            assert gitsig.locate(form.format(host)).clone_url == form.format(host), host
+        assert gitsig.https_target(f"https://git@{host}:8443/x") == ("git", host, "8443")             # as written
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(4) as pool:
+        asked = dict(zip(HOSTS_OF_OTHER_SCRIPTS, pool.map(lambda host: asked_to_connect(f"https://{host}/jo/reviews.git"), HOSTS_OF_OTHER_SCRIPTS)))
+    assert asked == {host: f"{name}:443" for host, name in HOSTS_OF_OTHER_SCRIPTS.items()}
+    for host in HOSTS_NO_TRUST_CAN_HAVE:
+        for form in ("https://{}/jo/reviews.git", "https://git@{}:8443", "https://{}"):
+            with pytest.raises(gitsig.GitError) as e:
+                gitsig.locate(form.format(host))
+            assert str(e.value) == gitsig.NOT_AN_HTTPS_ADDRESS and gitsig.https_target(form.format(host)) is None, host
+    assert "one name in every reading of IDNA" in gitsig.NOT_AN_HTTPS_ADDRESS
+    assert sync.preview_trust(Http(), "https://ตัวอย่าง.ไทย:99999/x").error.startswith("That isn't an https address a Trust can have")
+    r = " ".join(reqdocs.item("R7.6.1").split())
+    assert ("A host may be written in another script, in an `https` address alone: with letters, the marks they are written with, and "
+            "digits, of any script") in r
+    assert "(`https://münchen.example/reviews` from `xn--mnchen-3ya.example`)" in r
+
+
+@pytest.mark.parametrize("form", ["ssh://git@{}/jo/reviews.git", "ssh://{}:2222/jo/reviews.git", "git@{}:jo/reviews.git"])
+def test_an_ssh_host_outside_ascii_is_refused_as_git_gives_it_to_ssh_as_written(form, tmp_path):
+    for host in [*HOSTS_OF_OTHER_SCRIPTS, *HOSTS_NO_TRUST_CAN_HAVE[:3]]:
+        with pytest.raises(gitsig.GitError) as e:
+            gitsig.locate(form.format(host))
+        assert str(e.value) == gitsig.NOT_AN_SSH_ADDRESS and gitsig.ssh_target(form.format(host)) is None, host
+    assert "the host in ASCII" in gitsig.NOT_AN_SSH_ADDRESS
+    # why: git hands ssh the host as it is written, in no IDNA form, and ssh looks up the text it is given
+    for host in ("münchen.example", "ｅxample.org", "उदाहरण.परीक्षा"):
+        given = given_to_ssh(form.format(host), tmp_path)
+        assert given and given[-2].rpartition("@")[2] == host, (host, given)
+    # a host in its IDNA form is ASCII, and is taken as any other
+    assert gitsig.ssh_target(form.format("xn--mnchen-3ya.example"))[1] == "xn--mnchen-3ya.example"
+    r = " ".join(reqdocs.item("R7.6.1").split())
+    assert "An SSH address's host is written in ASCII" in r and "git gives ssh the host as it is written" in r
 
 
 # CR1 #922 (#881's round 4): both patterns took the scheme in any case, and the test of the addresses a Trust may have

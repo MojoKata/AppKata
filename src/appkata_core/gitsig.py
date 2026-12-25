@@ -12,10 +12,12 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import unicodedata
 import urllib.parse
 from dataclasses import dataclass, field
 
 from . import sshsig
+from .http import _a_name_as_sent, two_hosts
 
 GIT_TIMEOUT = 120
 GPG_TIMEOUT = 60                # one gpg run, and git's one run of gpg for a commit (verify-commit)
@@ -96,9 +98,10 @@ _TEXT = r"[^\s\x00-\x1f\x7f]"
 # host than its reader does, so an SSH address is read here once, strictly (`ssh_target`), and what is read is
 # what git gives ssh: the user and the host are spelled with letters, digits, ".", "-" and "_" alone (the host may
 # be an IPv6 address in brackets instead), the port is a number, and nothing after the host holds "@[".
-# (letters and digits of any script, `\w` as Python reads it for text: see `https_target` for a host outside ASCII)
+# (a user's letters and digits are of any script, `\w` as Python reads it for text. A host's are ASCII's in the
+# pattern, which takes any character outside ASCII beside them: what such a host must be is `_a_host`'s to say)
 _USER = r"[\w.][\w.-]*"
-_HOST = r"\w[\w.-]*"
+_HOST = r"(?:[A-Za-z0-9_]|[^\x00-\x7f])(?:[A-Za-z0-9._-]|[^\x00-\x7f])*"
 _HOST6 = r"\[[0-9A-Fa-f:.]+\]"
 # (the port: digits, however many, whose number `ssh_target` holds to 65535, which is git's own rule. At most five
 # digits were taken, so `:000022`, port 22 to git and to ssh, was refused where R7.6.1 allows it: CR1 #928)
@@ -133,7 +136,7 @@ NOT_AN_ADDRESS = ("that isn't an address a Trust can have: it is an https or ssh
 # URL it was, with no word of the "+" in its user, the port over 65535 or the "@[" after its host (CR1 #925).
 NOT_AN_SSH_ADDRESS = ("that isn't an SSH address a Trust can have: it is ssh://user@host:port/path or user@host:path, with ssh:// in small "
                       "letters, where the user and "
-                      'the host are spelled with letters, digits, ".", "-" and "_" (or the host is an IPv6 address in brackets), the '
+                      'the host are spelled with letters, digits, ".", "-" and "_", the host in ASCII (or the host is an IPv6 address in brackets), the '
                       'port is a number up to 65535, nothing after the host holds "@[", and a short form\'s path neither starts with '
                       '"-" nor holds "://"')
 # (the form is told by the scheme in any letters: `SSH://` and `HTTPS://` are refused, CR1 #922, and were told the general
@@ -143,7 +146,42 @@ _HTTPS_FORM = re.compile(r"^(?i:https)://")
 # and what one that starts `https://` is told (CR1 #923), for the same reason
 NOT_AN_HTTPS_ADDRESS = ("that isn't an https address a Trust can have: it is https://host/path, or https://user@host:port/path with a "
                         'user or a port, with https:// in small letters, where the user and the host are spelled with letters, digits, ".", "-" and "_" (or the host '
-                        "is an IPv6 address in brackets), the port is a number up to 65535, and no password is written in it")
+                        "is an IPv6 address in brackets), a host in another script is one name in every reading of IDNA, the port is a "
+                        "number up to 65535, and no password is written in it")
+
+
+# Letters and marks that are written and not seen, which git (libidn2) connects nowhere for: the Hangul fillers and
+# Khmer's two inherent vowels. Found by asking git about the letters, marks and digits IDNA 2003 knows, each in a
+# host `_a_host` took: of 9,157 asked (all of them but the Han and Hangul blocks, of which one in 400), git
+# connected to the name Python's codec makes for every one but these six.
+_UNSEEN = "\u115f\u1160\u3164\uffa0\u17b4\u17b5"
+
+
+def _a_host(host: str, idna: bool) -> bool:
+    """Whether a host the patterns took, a name and no address in brackets, is one a Trust's address may have
+    (R7.6.1): the one rule for an https address (`idna`) and an SSH one. A host in ASCII is, as the patterns
+    spell it. One outside ASCII is only in an https address, where git (curl) connects to its IDNA form, and only
+    when that form is one name whoever makes it:
+
+    - each character outside ASCII is a letter, a mark or a digit (Unicode's L, M and Nd), and one IDNA 2003
+      knows (Unicode 3.2). `\\w` stood here: it has no marks, so a host in Hindi or Thai, or `münchen` with its
+      two dots written apart, was refused though git fetches it, and it has every number, so `exa⒈evil.example`
+      was taken, which git refuses and IDNA 2003 reads as `exa1.evil.example` (#945's review, B4-3). A letter
+      IDNA 2003 doesn't know it leaves as written where git, by today's tables, maps it: `aꮀb.example` is
+      another name to each. Nor is it one of the six that are written and not seen (`_UNSEEN`);
+    - it is a name in the form it is sent, the same in either case, as Http asks for one (`http._a_name_as_sent`);
+    - it has none of the four characters IDNA 2003 and IDNA 2008 read apart (`http.two_hosts`): git connects to
+      `xn--strae-oqa.example` for `straße.example` where libidn2 maps it, and to `strasse.example` where IDNA 2003
+      or its transitional reading does (B4-4).
+
+    An SSH address has no such host: git gives ssh the host as it is written and ssh looks that text up, with no
+    IDNA form made by either, so it names no host a registry has, and never the one its https form does. It was
+    taken (CR1 #949; asked of git and of OpenSSH 9.9: "Could not resolve hostname m\\303\\274nchen.example")."""
+    if host.isascii():
+        return True
+    return (idna and all(c.isascii() or (unicodedata.category(c)[0] in "LM" or unicodedata.category(c) == "Nd")
+                         and unicodedata.ucd_3_2_0.category(c) != "Cn" and c not in _UNSEEN for c in host)
+            and _a_name_as_sent(host) and not two_hosts(host))
 
 
 def _is_port(digits: str) -> bool:
@@ -161,7 +199,8 @@ def https_target(u: str) -> tuple[str, str, str] | None:
     the port are where git connects for that address (tests/test_trust.py asks git itself): the host as written,
     or, for one written with letters outside ASCII, as IDNA maps it (`münchen.example` is `xn--mnchen-3ya.example`
     to git, and full-width letters are the plain ones). Such a host is taken on purpose, as a download's is: it is
-    the same host written another way, never another one (#945's review, FWC-2; the owner's decision 19: A)."""
+    the same host written another way, never another one (#945's review, FWC-2; the owner's decision 19: A), which
+    `_a_host` holds it to."""
     m = _HTTPS.match(u)
     if not m:
         return None
@@ -172,6 +211,8 @@ def https_target(u: str) -> tuple[str, str, str] | None:
         except ValueError:
             return None
         host = host[1:-1]
+    elif not _a_host(host, idna=True):
+        return None
     if port and not _is_port(port):
         return None
     return user or "", host, port or ""
@@ -192,6 +233,8 @@ def ssh_target(u: str) -> tuple[str, str, str] | None:
         except ValueError:
             return None
         host = host[1:-1]
+    elif not _a_host(host, idna=False):
+        return None
     if port and not _is_port(port):         # git takes no such number for a port: it stays in the host it gives ssh
         return None
     # what git reads after the host: a URL's percent-encoded characters as themselves, the short form's as written
