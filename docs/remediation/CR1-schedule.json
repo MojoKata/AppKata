@@ -718,7 +718,14 @@
     911,
     910,
     913,
-    914
+    914,
+    915,
+    916,
+    917,
+    918,
+    919,
+    920,
+    921
    ],
    "files": [
     "src/appkata/backend.py",
@@ -726,7 +733,12 @@
     "tests/test_windows.py",
     "src/appkata_core/sync.py",
     "src/appkata/app.py",
-    "src/appkata/single.py"
+    "src/appkata/single.py",
+    "tests/test_skip_lists.py",
+    "src/appkata_core/install.py",
+    "tests/test_install_review.py",
+    "src/appkata_core/pkgbackend.py",
+    "docs/requirements/R2-apps-and-sources.md"
    ],
    "depends_on": [
     "U12"
@@ -14235,6 +14247,80 @@
    "size": "small",
    "proof": "A test with a download held at Keep AppKata open",
    "note": "Found by #845's round 4 (Dec 24)."
+  },
+  {
+   "finding": 915,
+   "readiness": "ready",
+   "files": [
+    "tests/test_skip_lists.py"
+   ],
+   "size": "small",
+   "proof": "The check fed a mark of each of the five forms",
+   "note": "Left over from #845's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 916,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "A test of exit code 0 with the window closed to the tray",
+   "note": "Left over from #845's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 917,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "Tests of a host with %3A before the port",
+   "note": "Left over from #845's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 918,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "Tests of hosts whose IDNA form has an empty part",
+   "note": "Left over from #845's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 919,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/pkgbackend.py"
+   ],
+   "size": "small",
+   "proof": "The docstring; the check of #920 reads it",
+   "note": "Left over from #845's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 920,
+   "readiness": "ready",
+   "files": [
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "The check fed P5-5's docstring and a method's",
+   "note": "Left over from #845's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 921,
+   "readiness": "ready",
+   "files": [
+    "docs/requirements/R2-apps-and-sources.md",
+    "src/appkata/backend.py"
+   ],
+   "size": "small",
+   "proof": "The document checks; the existing test of exit code 0",
+   "note": "Left over from #845's pass 5 (Dec 24), cycle 5 of 5. The owner's standing approval chose A."
   }
  ],
  "shared_files": [
