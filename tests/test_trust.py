@@ -5887,6 +5887,46 @@ def test_the_first_of_a_files_owners_is_the_same_one_whichever_parent_a_merge_na
     assert "the order of the merge's parents decides nothing" in r and "The first is the owner farthest from the tip" in r
 
 
+# B4-6 (#945's review, pass 2), a test gap. The limit of 16 signatures that don't verify is the file's, counted across its
+# owners (R10.7.5, decision 23), and no test of a sync held that: the limit's tests have one owner, or stop at the
+# first, so with the count begun again for each owner every one of them passed. How it slipped past: decision 23
+# was made for Add trust, whose test counts the checks of three owners, and the sync's rule was taken as tested.
+# The class is "a limit tested only where one thing counts toward it", so here two owners each have their own
+# commits that don't verify, built on the one owner alone, over the Authority's commit that vouches for it.
+@pytest.mark.parametrize("dont_verify", [(10, 8), (8, 10), (8, 7)], ids=["10 and 8", "8 and 10", "8 and 7"])
+def test_the_limit_of_signatures_that_dont_verify_is_the_files_across_its_owners_at_a_sync(env, monkeypatch, dont_verify):
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    made, vouches = [], []
+    for n, k in enumerate(dont_verify):
+        git_(repo, "checkout", "-q", "-b", f"line-{n}", first)
+        write(repo, TABLE + row("Xz", 4))
+        made.append(devtools.commit(repo, f"Trust 4, on line {n}", author="Sam", email="sam@x.org"))
+        write(repo, "read\n", f"read-{n}.txt")
+        vouches.append(devtools.commit(repo, f"read and agreed, on line {n}", ssh_seed=A))
+        for i in range(k):
+            write(repo, f"{i}\n", f"work-{n}.txt")
+            devtools.commit(repo, f"work {i} on line {n}", ssh_seed=A)
+            spoiled(repo)
+    git_(repo, "checkout", "-q", "main")
+    m = joined(repo, ["line-0", "line-1"], "its own first", **FORGE)
+    got = gitsig.Owned(repo, m, "AppKata.md", first)
+    assert sorted(got.owners["AppKata.md"]) == sorted(made) and [got.built_on("AppKata.md", c) for c in vouches] == [{made[0]}, {made[1]}]
+    real, checked = gitsig.check_commit, []
+    monkeypatch.setattr(gitsig, "check_commit", lambda repo, commit, keys=None: (checked.append(commit), real(repo, commit, keys))[1])
+    adv = gitsig.judge(repo, m, "AppKata.md", first, sync.authorities_for(db, tid))
+    assert len(checked) == len(set(checked))
+    if sum(dont_verify) > gitsig.VOUCH_TRIES:
+        # 18 over the two owners: the first owner's commit is reached, and the second's lies under the 16th
+        second = got.owners["AppKata.md"][1]
+        assert (adv.problem, adv.stopped.commit, adv.verified) == ("unsigned", second, first)
+        assert len(checked) == 2 + gitsig.VOUCH_TRIES + 1           # the two owners, the 16, and the first owner's commit that vouches
+    else:
+        assert (adv.problem, sorted(chk.commit for chk in adv.applied)) == ("", sorted(vouches))
+        assert len(checked) == 2 + sum(dont_verify) + 2
+    assert "After 16 of them that don't verify it looks no further, and the file doesn't pass" in " ".join(reqdocs.item("R10.7.5").split())
+
+
 # B2-2. The Windows tier has no gpg, so a test marked `needs_gpg` skips there, and a skip its list doesn't name
 # fails the run (tests/conftest.py). Three such tests were added without their lines. How it slipped past: the list
 # is held to the tests only where it is used, on the Windows VM, which no pull request's CI runs. The class is "a
