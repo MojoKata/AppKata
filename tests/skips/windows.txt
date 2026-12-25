@@ -240,6 +240,7 @@ tests/test_trust.py::test_an_export_that_names_one_key_twice_among_a_trusts_auth
 tests/test_trust.py::test_an_export_that_names_one_key_twice_among_a_trusts_authorities_is_refused[gpg-of another kind]  # gpg not installed
 tests/test_trust.py::test_add_trust_asks_a_key_server_that_gave_no_answer_nothing_more  # gpg not installed
 tests/test_trust.py::test_a_signature_names_its_key_without_being_checked_a_subkey_of_an_authoritys_too  # gpg not installed
+tests/test_trust.py::test_the_first_clone_reads_an_ssh_address_as_an_address_whatever_folder_is_where_appkata_runs  # a folder's name can't hold ':' on Windows
 tests/test_appimage_trim.py::*  # the AppImage build's tool, for Linux paths
 tests/test_scripts_executable.py::test_every_script_is_executable_in_git  # not a git work tree (the Windows VM's copy of the sources)
 tests/test_mutate.py::*  # mutation testing's tools, which run on Linux

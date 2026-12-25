@@ -4739,6 +4739,34 @@ def test_git_reads_the_short_form_with_a_user_as_an_ssh_address(url, tmp_path):
     assert args[-2:] == [user_host, f"git-upload-pack '{path}'"] and "-p" not in args, args
 
 
+# CR1 #924 (#881's pass 5, D5-1). `git clone` looks for its repository argument as a path first, and reads it as a URL
+# only when there is no such path; AppKata ran the first clone in its own working directory. So with a repository in
+# a folder named `git@example.org:jo` where AppKata was started, the Trust at that address was read from this
+# computer, no ssh started, though R7.6.1 says an SSH address is fetched from the host it starts with and that a
+# folder is refused. How it slipped past: the test of git's reading asks `git ls-remote`, which has no such lookup.
+# The class is B4-2's, an address git reads otherwise than AppKata; here git is asked as `fetch` asks it.
+@pytest.mark.skipif(os.name == "nt", reason="a folder's name can't hold ':' on Windows")
+@pytest.mark.parametrize("url, folder", [("git@example.org:jo", "git@example.org:jo"), ("ssh://example.org/jo", "ssh:/example.org/jo")])
+def test_the_first_clone_reads_an_ssh_address_as_an_address_whatever_folder_is_where_appkata_runs(tmp_path, monkeypatch, url, folder):
+    here = tmp_path / "here"
+    local = here / folder
+    os.makedirs(local)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(local)], check=True)
+    write(str(local), TABLE + row("Local", 5))
+    devtools.commit(str(local), "a repository of this computer's", ssh_seed=A)
+    seen = tmp_path / "seen"
+    whole(tmp_path / "ssh.sh", '#!/bin/sh\nfor a in "$@"; do printf \'%s\\0\' "$a"; done > "$SEEN"\nexit 1\n', 0o755)
+    for name, value in (("GIT_SSH_COMMAND", f'"{tmp_path / "ssh.sh"}"'), ("GIT_SSH_VARIANT", "ssh"), ("SEEN", str(seen))):
+        monkeypatch.setenv(name, value)
+    monkeypatch.chdir(here)
+    dest = str(tmp_path / "data" / "trust")
+    with pytest.raises(gitsig.GitError):                # the stand-in for ssh connects to nothing
+        gitsig.fetch(gitsig.locate(url), dest)
+    assert not os.path.exists(dest)                     # it was a clone of the folder, with the folder's path as its origin
+    assert seen.read_text().rstrip("\0").split("\0")[-2:] == ["git@example.org" if "@" in url else "example.org", "git-upload-pack 'jo'" if "@" in url else "git-upload-pack '/jo'"]
+    assert os.getcwd() == str(here) and not os.path.exists(dest + ".tmp")
+
+
 # The class of B4-2 (#881's review) is an SSH address that git reads as another host's than its reader does. One
 # string was found; the class is held by asking git about every address `locate` takes out of the ones below,
 # which are put together from each way git's reading (connect.c) leaves the text's: a later "@[" with or without

@@ -33,11 +33,11 @@ class KeysOverLimit(GitError):
 
 
 def git(repo: str | None, *args: str, env: dict | None = None, check: bool = True, input: bytes | None = None,
-        timeout: int = GIT_TIMEOUT) -> str:
+        timeout: int = GIT_TIMEOUT, cwd: str | None = None) -> str:
     cmd = ["git"] + (["-C", repo] if repo else []) + list(args)
     e = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS": "", "LC_ALL": "C", **(env or {})}
     try:
-        p = subprocess.run(cmd, capture_output=True, env=e, input=input, timeout=timeout)
+        p = subprocess.run(cmd, capture_output=True, env=e, input=input, timeout=timeout, **({"cwd": cwd} if cwd else {}))
     except FileNotFoundError:
         raise GitError("git isn't installed" + (": install Git for Windows (winget install Git.Git)" if os.name == "nt" else "")) from None
     except subprocess.TimeoutExpired:
@@ -206,8 +206,16 @@ def fetch(loc: Location, dest: str) -> str:
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         tmp = dest + ".tmp"
         shutil.rmtree(tmp, ignore_errors=True)
-        # "--": what follows is the repository and the folder, whatever they start with (CR1 #228)
-        git(None, "clone", "--quiet", "--no-checkout", "--filter=blob:none", "--", loc.clone_url, tmp)
+        # "--": what follows is the repository and the folder, whatever they start with (CR1 #228).
+        # It runs in a new, empty folder: `git clone` looks for its repository argument as a path before it reads it
+        # as an address, and found one in AppKata's own working directory, where a folder named `git@example.org:jo`
+        # was cloned, no ssh started, for the Trust at that address (CR1 #924). No address a Trust can have starts
+        # with "/", so in an empty folder nothing is there to find.
+        empty = tempfile.mkdtemp(prefix="appkata-clone-")
+        try:
+            git(None, "clone", "--quiet", "--no-checkout", "--filter=blob:none", "--", loc.clone_url, os.path.abspath(tmp), cwd=empty)
+        finally:
+            shutil.rmtree(empty, ignore_errors=True)
         os.replace(tmp, dest)
     ref = f"refs/remotes/origin/{loc.ref}" if loc.ref else "refs/remotes/origin/HEAD"
     tip = git(dest, "rev-parse", "--verify", "--quiet", ref + "^{commit}", check=False).strip()
