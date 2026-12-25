@@ -6432,3 +6432,30 @@ def test_add_trust_a_sync_and_an_import_give_one_answer_on_generated_histories(t
         shutil.rmtree(p.repo_dir, ignore_errors=True)
     # the histories drawn are of each kind: added and refused, refused at the limit, and with a merge
     assert added >= 8 and 36 - added >= 8 and at_the_limit >= 4 and merges >= 20, (added, at_the_limit, merges)
+
+
+def test_add_trust_counts_every_signed_commit_toward_the_limit_where_a_sync_counts_those_naming_an_authoritys_key(env, tmp_path):
+    # What is left between the three after decision 30, and said in R10.7.1 (a question kept for the owner, round 3): at
+    # Add trust nobody is an Authority, so any signed commit may be the one that vouches and each that doesn't verify
+    # counts toward the 16; a sync, and an import, pass over a signature that names no Authority's key. Under 16
+    # commits that name a key nobody's signature verifies with, the commit that vouches is reached by those two alone.
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=B)
+    write(repo, TABLE + row("Xz", 4))
+    theirs = devtools.commit(repo, "a contribution", author="Sam", email="sam@x.org")
+    write(repo, "read\n", "NOTES.md")
+    vouch = devtools.commit(repo, "read and agreed", ssh_seed=B)
+    for n in range(gitsig.VOUCH_TRIES):
+        if n == gitsig.VOUCH_TRIES - 1:
+            assert [s["commit"] for s in sync.preview_trust(Http(), repo.url).signers] == [vouch]
+        write(repo, f"{n}\n", "NOTES.md")
+        devtools.commit(repo, f"work {n}", ssh_seed=b"\x33" * 32)
+        last = spoiled(repo)
+    p, t, (out, added) = at_all_three(env, tid, tmp_path, exported(SshKeys(), 1))
+    assert p.error == f"The signature on {last[:7]}, which is built on the last change of AppKata.md, couldn't be verified: the signature doesn't match."
+    assert (t["problem"], t["verified_commit"]) == ("", theirs) and (out["trusts"], added["verified_commit"]) == (1, theirs)
+    write(repo, "read again\n", "NOTES.md")
+    top = devtools.commit(repo, "read again", ssh_seed=B)               # an Authority's commit at the tip is always found
+    assert [s["commit"] for s in sync.preview_trust(Http(), repo.url).signers] == [top]
+    r = " ".join(reqdocs.item("R10.7.1").split())
+    assert "Every signed commit counts toward the 16 here, whatever key it names, where a sync counts the ones that name an Authority's key" in r
