@@ -455,6 +455,14 @@ def test_tier_1s_parts_are_one_number_wherever_the_workflow_and_the_documents_wr
     assert "Tier 1 runs as 5 jobs side by side, each `scripts/test-tier1.sh` with `APPKATA_PART=k/5`" in doc
     assert "runs tier 1 (in 5 parts, measured by coverage.py)" in " ".join(_read("docs/testing.md").split())
     assert "of 4" not in doc and "k/4" not in doc
+    # #845's review, P4-2: the row for a pull request kept the four parts' artifacts, `durations-1` to `-4`, beside
+    # "in 5 parts". The lines above ask for the phrases that were known to hold the count and that two old ones are
+    # gone, so a place nobody listed passed. Each part uploads one such artifact, named by its number, so the range
+    # the documents give is read here and held to the matrix, wherever they write one.
+    assert "          name: durations-${{ matrix.part }}" in jobs(ci)["tier1"]
+    ranges = re.findall(r"`durations-(\d+)` to `-(\d+)`", doc + " " + " ".join(_read("docs/testing.md").split()))
+    parts = _parts_named(jobs(ci)["tier1"])[1]
+    assert ranges and set(ranges) == {(str(parts[0]), str(parts[-1]))} == {("1", "5")}, ranges
 
 
 def test_the_reader_reads_every_job_and_every_artifact_step():
