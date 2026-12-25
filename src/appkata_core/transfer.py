@@ -130,6 +130,16 @@ def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.Ke
         loc = gitsig.locate(t["url"])     # the file may be someone else's: its URL is refused like a typed one (CR1 #228)
     except gitsig.GitError as e:
         return str(e)
+    # An Authority's fingerprint is stored as every other place writes it: an OpenPGP one in capitals, as gpg gives
+    # it (`gitsig.same_key`). An export that wrote it in small letters is the same key (CR1 #876) and was stored as
+    # written, the one row made from text someone else wrote: a sync's "Last signed" update, by gpg's fingerprint,
+    # then matched no row, and the value stayed at the import's commit (#881's review, B4-4).
+    auths = [{**a, "fingerprint": gitsig.same_key(a["kind"], a["fingerprint"])} for a in t.get("authorities") or []]
+    # One key is one Authority. A file that names a key twice says two things of it (enabled and not, say), and
+    # was two rows where the two were an OpenPGP key in capitals and in small letters, and the database's error,
+    # which ended the whole import, where they were written alike.
+    if len({a["fingerprint"] for a in auths}) != len(auths):            # (the table's rule: a Trust's fingerprints differ)
+        return "its authorities name one key twice"
     dest = tempfile.mkdtemp(prefix="appkata-import-")
     try:
         tip = gitsig.fetch(loc, os.path.join(dest, "repo"))
@@ -139,7 +149,6 @@ def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.Ke
         # The Authorities are the file's, and so are their keys: each is brought up to date with what the Trust
         # publishes of that same key in its keys folder, as the commit it starts at has it (R10.7.4), before
         # that commit is checked with it. Over a limit nothing of the folder is read, and the Trust isn't added.
-        auths = [dict(a) for a in t.get("authorities") or []]
         published = gitsig.repo_gpg_keys(repo, commit) if commit else []
         with_key = [a for a in auths if a["kind"] == "gpg" and a.get("key")]
         own = gitsig.gpg_keys_of({a["fingerprint"].upper() for a in with_key}, published) if with_key else {}

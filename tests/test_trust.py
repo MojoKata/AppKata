@@ -2871,6 +2871,62 @@ def test_an_import_stores_last_signed_for_the_authority_whose_commit_it_applies_
     assert "its **Last signed**: the last commit it signed that was applied (R10.8), never one that verified and was not applied" in r
 
 
+@pytest.mark.parametrize("second", ["written alike", "in small letters", "of another kind"])
+def test_an_export_that_names_one_key_twice_among_a_trusts_authorities_is_refused(env, keys, second):
+    # One key is one Authority (the table's own rule), and a file that names it twice says two things of it. An
+    # OpenPGP key written once in capitals and once in small letters was two rows, each with its own "enabled", and
+    # the same text twice ended the whole import in the database's error (found with #881's review, B4-4).
+    from appkata_core import transfer
+    repo, db, root = env
+    write(repo, TABLE + row("Xz", 5))
+    if keys.kind == "gpg":
+        write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    keys.commit(repo, "first")
+    fpr = keys.fingerprint(0)
+    again = {"written alike": (keys.kind, fpr), "in small letters": (keys.kind, fpr.lower()),
+             "of another kind": ("gpg" if keys.kind == "ssh" else "ssh", fpr)}[second]
+    twice = [{"kind": keys.kind, "fingerprint": fpr, "key": keys.key(0), "name": "Jo"},
+             {"kind": again[0], "fingerprint": again[1], "key": keys.key(0), "name": "Jo again", "enabled": False}]
+    out = transfer.apply(db, KeyServer(), {"sources": [], "trusts": [{"url": repo.url, "name": "Reviews", "authorities": twice}]}, root)
+    # (an SSH fingerprint in small letters is another key's: CR1 #876)
+    one_key = second == "written alike" or (second != "written alike" and keys.kind == "gpg")       # (a fingerprint is one key's, whatever kind the file calls it)
+    if one_key:
+        assert out["trusts"] == 0 and out["problems"] == ["Reviews: its authorities name one key twice"], out
+        assert db.all("SELECT * FROM trusts") == [] and db.all("SELECT * FROM authorities") == []
+    else:
+        assert out["trusts"] == 1 and not out["problems"], out
+    r = " ".join(reqdocs.item("R7.6.4").split())
+    assert ("A Trust has one Authority for a fingerprint, an OpenPGP one being the same in capitals and in small letters: an "
+            "import (R11.2) adds no Trust whose file names one twice.") in r
+
+
+@needs_gpg
+@pytest.mark.parametrize("written", ["in small letters", "in capitals"])
+def test_an_imported_openpgp_authoritys_last_signed_moves_on_however_its_fingerprint_was_written(env, gnupg, written):
+    # R7.6.4 (#881's review, B4-4): an export file that writes an OpenPGP fingerprint in small letters names the same
+    # key, and its Authority was stored with it as written. A sync sets Last signed by gpg's fingerprint, in capitals,
+    # which matched no such row: Last signed stayed at the import's commit while that Authority's changes were applied.
+    from appkata_core import transfer
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    fpr = keys.fingerprint(0)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    first = keys.commit(repo, "first")
+    as_written = fpr.lower() if written == "in small letters" else fpr
+    out = transfer.apply(db, KeyServer(), {"sources": [], "trusts": [{"url": repo.url, "name": "Reviews", "authorities": [
+        {"kind": "gpg", "fingerprint": as_written, "key": keys.key(0)}]}]}, root)
+    assert out["trusts"] == 1 and not out["problems"], out
+    tid = db.one("SELECT id FROM trusts")["id"]
+    a = db.one("SELECT * FROM authorities WHERE trust_id=?", (tid,))
+    assert (a["fingerprint"], a["last_commit"]) == (fpr, first)              # stored as gpg gives it, whatever the file wrote
+    write(repo, TABLE + row("Xz", 4))
+    second = keys.commit(repo, "second")
+    assert after_sync(env, tid, KeyServer()) == ("", "", 4)
+    a = db.one("SELECT * FROM authorities WHERE trust_id=?", (tid,))
+    assert (a["fingerprint"], a["last_commit"]) == (fpr, second) and a["last_at"]
+
+
 # An Authority's "Last signed" (R7.6.4) named commits that weren't applied (#881's review, B2-2 and B2b-3; the owner's
 # decision 3 of Dec 24): it was set from every commit a walk accepted, and a walk accepts commits it doesn't apply.
 # How it slipped past: nothing said what "Last signed" names, and the tests that read it had every accepted commit

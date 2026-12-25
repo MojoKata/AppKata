@@ -114,7 +114,9 @@ R7.6.4. Hovering an avatar shows a popup with details of the signer:
 
 - Name and avatar.
 - Email, or NIP-05 for Nostr keys.
-- Key type (GPG, SSH or Nostr) and fingerprint.
+- Key type (GPG, SSH or Nostr) and fingerprint. A Trust has one Authority for a fingerprint, an
+  OpenPGP one being the same in capitals and in small letters: an import (R11.2) adds no Trust
+  whose file names one twice.
 - When the key was first seen, and its **Last signed**: the last commit it signed that was
   applied (R10.8), never one that verified and was not applied.
 - Whether it is enabled.
