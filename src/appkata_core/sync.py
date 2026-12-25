@@ -371,6 +371,10 @@ def _preview_trust(http: Http, url: str) -> Preview:
                     renewed[fpr] = with_key_server(http, chk.signer.fingerprint, chk.signer.key, server)
                     asked.add(fpr)
                 if renewed.get(fpr):
+                    # what the key server gave is a key found, too: a later commit signed with a subkey that only
+                    # this copy has is tried with it before the subkey is looked for, which was a second request
+                    # for the one key, in one order of the two commits (#881's review, B5-1)
+                    found[fpr] = renewed[fpr]
                     chk = gitsig.check_commit(repo, commit, [renewed[fpr]])
                     if chk.signer:
                         chk.signer.key = renewed[fpr]

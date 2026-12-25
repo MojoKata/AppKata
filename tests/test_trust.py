@@ -2299,6 +2299,32 @@ def test_an_import_adds_the_same_trust_whichever_of_the_commits_it_starts_at_the
     assert rows(db, db.one("SELECT id FROM trusts")["id"])["Xz"]["trust"] == 4
 
 
+# #881's pass 5, B5-1 (CR1 #926). The same key as above, at Add trust: the commit signed with S1 is "expired" with the
+# folder's copy, so the key server is asked by the main fingerprint and its copy taken (D4-1); the commit signed
+# with S2 is "the key isn't known" with the folder's copy, and the shortcut for a later commit (B4-1) tried only
+# the keys that had been looked for and found, where D4-1's request kept its answer apart. So S2 was looked for at
+# the key server again: two requests for one key, or one, by the order of the two commits. How it slipped past:
+# B4-1's test and D4-1's each had one way a key comes from the key server. The class is "two records of one
+# thing, each read by one of two rules", so the two ways meet here, in both orders.
+@needs_gpg
+@pytest.mark.parametrize("parents", ["its own first", "the other one first"])
+@pytest.mark.parametrize("on_main", ["the subkey past its date", "the subkey the key server alone has"])
+def test_add_trust_asks_once_for_a_key_past_its_date_whose_other_commit_a_subkey_of_the_new_copy_signed(env, gnupg, parents, on_main):
+    repo, db, root = env
+    fpr, s1, s2, published, today = jos_key_with_subkeys(gnupg)
+    by_s1, by_s2 = ({"gpg_key": sub + "!", "gnupghome": gnupg} for sub in (s1, s2))
+    side, main = (by_s2, by_s1) if on_main == "the subkey past its date" else (by_s1, by_s2)
+    a, b = two_commits_a_trust_starts_at(repo, side, main, parents, key_file=published)
+    http = KeyServer({fpr: today, s2: today})
+    p = sync.preview_trust(http, repo.url)
+    assert not p.error, p.error
+    assert len(http.asked) == 1 and http.asked[0] in (KEY_SERVER + fpr, KEY_SERVER + s2), http.asked        # it was the two, in one order
+    (signer,) = p.signers
+    assert signer["fingerprint"] == fpr and gitsig.key_fingerprints(signer["key"]) == {fpr, s1, s2}
+    said = " ".join(reqdocs.item("R10.7.4").split())
+    assert "once for each OpenPGP key that signed a commit the Trust would start at" in said
+
+
 NO_ANSWER_SAYS = ("A key server that gave no answer (a request timed out, couldn't connect, met its rate limit, or ended in HTTP 502, "
                   "503 or 504 or in an answer cut short) is asked nothing more in that Sync, import or Add trust.")
 
