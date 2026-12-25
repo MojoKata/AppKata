@@ -4642,8 +4642,11 @@ OPTIONS = ["--upload-pack=touch {marker};:", "-c", "-ucore.sshCommand=touch {mar
 
 def refusal(url):
     """What an address that is refused is told (R7.6.1): what an SSH address is held to when it has the shape of
-    one, an `ssh://` URL or `user@host:`, and else which addresses a Trust can have."""
+    one, an `ssh://` URL or `user@host:`, what an https address is held to when it starts `https://`, and else
+    which addresses a Trust can have."""
     u = url.strip() if isinstance(url, str) else ""
+    if u.startswith("https://"):
+        return gitsig.NOT_AN_HTTPS_ADDRESS
     return gitsig.NOT_AN_SSH_ADDRESS if u.startswith("ssh://") or re.match(r"[^\s@/:]+@[^\s/]*:", u) else gitsig.NOT_AN_ADDRESS
 
 
@@ -4832,6 +4835,100 @@ def test_git_starts_ssh_for_the_user_host_and_port_an_address_is_read_as(tmp_pat
             "letters, digits, `.`, `-` and `_` (a host that is an IPv6 address in brackets apart), when its port isn't a number up "
             "to 65535, when what follows the host has `@[`, in an `ssh://` URL written as `%40%5B` too, and when an `ssh://` URL "
             "has a percent-encoded control character.") in r
+
+
+# CR1 #923 (#881's round 4), a check: B4-2 held an SSH address to the user, host and port git reads, and an `https://`
+# address had no such rule: the pattern took any text after the scheme. So git was asked, through a stand-in for a
+# proxy that writes down which host it is told to connect to: `https://example.org@evil.example/x`,
+# `https://example.org\@evil.example/x`, `https://example.org:443@evil.example/x` and `https://example.org%2F@evil.example/x`
+# reach evil.example, `https://%65vil.example/x` too, and `https://example.org%2eevil.example/x` reaches
+# example.org.evil.example. The class is B4-2's, an address git reads as another host's than its reader does, and
+# it is held the same way: every https address `locate` takes, out of the ones put together below, is given to
+# git, and where git connects is held to `gitsig.https_target`.
+HTTPS_USERS = ["", "git@", "jo.b-c@", "example.org@", "user:pw@", "jo+x@", "@"]
+HTTPS_HOSTS = ["example.org", "127.0.0.1", "exa_mple.org", "[2001:db8::1]", "[evil.example]", "%65vil.example"]
+HTTPS_AFTER_HOST = ["", ":8443", ":000443", ":65535", ":65536", ":+443", ":", "?@evil.example", "#@evil.example", "\\@evil.example", "@evil.example",
+                    "%40evil.example", ":443@evil.example", "%2F@evil.example", "%2eevil.example", "%5c@evil.example", "%23@evil.example",
+                    "\\.evil.example", "%3A8443"]
+HTTPS_PATHS = ["/jo/x@evil.example/y?b#c@evil.example", ""]
+
+
+def asked_to_connect(url):
+    """The host and port git asks a proxy to connect to for an https address, as "host:port", None when it asks for
+    none: `git ls-remote` with a stand-in for the proxy that writes down its first line and refuses."""
+    import socket
+    proxy = socket.socket()
+    proxy.bind(("127.0.0.1", 0))
+    proxy.listen(1)
+    proxy.settimeout(30)
+    seen = []
+
+    def answer():
+        try:
+            conn, _ = proxy.accept()
+        except OSError:
+            return
+        with conn:
+            conn.settimeout(10)
+            try:
+                seen.append(conn.recv(4096).decode("latin-1").split("\r\n")[0])
+                conn.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            except OSError:
+                pass
+    waiting = threading.Thread(target=answer, daemon=True)
+    waiting.start()
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "NO_PROXY": "", "no_proxy": ""}
+    subprocess.run(["git", "-c", f"http.proxy=http://127.0.0.1:{proxy.getsockname()[1]}", "ls-remote", "--", url], env=env,
+                   capture_output=True, timeout=60)
+    proxy.close()
+    waiting.join(15)
+    m = re.match(r"CONNECT (\S+) HTTP/", seen[0]) if seen else None
+    return m.group(1) if m else None
+
+
+def test_git_connects_to_the_host_and_port_an_https_address_is_read_as(tmp_path):
+    made = [user + host + after + path for user in HTTPS_USERS for host in HTTPS_HOSTS for after in HTTPS_AFTER_HOST for path in HTTPS_PATHS]
+    taken = []
+    for rest in made:
+        try:
+            assert gitsig.locate("https://" + rest).clone_url == "https://" + rest
+        except gitsig.GitError:
+            assert gitsig.https_target("https://" + rest) is None, rest
+            continue
+        taken.append("https://" + rest)
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(4) as pool:
+        asked = list(pool.map(asked_to_connect, taken))
+    wrong = []
+    for url, connect in zip(taken, asked):
+        user, host, port = gitsig.https_target(url)
+        if connect is None or connect.rpartition(":")[0].strip("[]") != host or int(connect.rpartition(":")[2]) != int(port or 443):
+            wrong.append((url, connect))
+    assert not wrong, wrong[:20]
+    # and the ones that are taken: each user that is one, each kind of host, a port, an "@" after the first "/"
+    for url in ("https://example.org", "https://git@example.org:8443/jo/x@evil.example/y?b#c@evil.example", "https://jo.b-c@[2001:db8::1]:000443",
+                "https://127.0.0.1:65535/jo/x@evil.example/y?b#c@evil.example", "https://exa_mple.org", "https://example.org@127.0.0.1"):
+        assert url in taken, url
+    # what stands before an "@" is the user, as in an SSH address, and never part of where it is fetched from: with
+    # no user written, no address taken is fetched from the host that is named after the first one
+    assert gitsig.https_target("https://example.org@evil.example") == ("example.org", "evil.example", "")
+    assert len(taken) > 60 and not any("evil.example" in gitsig.https_target(url)[1] for url in taken if not gitsig.https_target(url)[0])
+    assert gitsig.https_target("ssh://example.org/jo/reviews.git") is None and gitsig.https_target("https://example.org:8443/x") == ("", "example.org", "8443")
+    r = " ".join(reqdocs.item("R7.6.1").split())
+    assert ("An `https` address is read the same way: `https://`, a user if it has one, the host and a port if it has one, each spelled "
+            "as an SSH address's, and then nothing or `/` and the path.") in r and "no password" in r
+
+
+@pytest.mark.parametrize("url", ["https://example.org@evil.example:99999/x", "https://user:pw@example.org/x", "https://example.org%2eevil.example/x",
+                                 "https://%65vil.example/x", "https://example.org\\@evil.example/x", "https://example.org?@evil.example/x"])
+def test_an_https_address_that_is_refused_is_told_what_an_https_address_is_held_to(url):
+    said = gitsig.NOT_AN_HTTPS_ADDRESS
+    for part in ("https://host/path", 'letters, digits, ".", "-" and "_"', "IPv6 address in brackets", "a number up to 65535", "no password"):
+        assert part in said, part
+    with pytest.raises(gitsig.GitError) as e:
+        gitsig.locate(url)
+    assert str(e.value) == said == refusal(url)
+    assert sync.preview_trust(Http(), url).error == said[:1].upper() + said[1:] + "."
 
 
 # CR1 #922 (#881's round 4): both patterns took the scheme in any case, and the test of the addresses a Trust may have

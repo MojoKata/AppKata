@@ -83,11 +83,10 @@ class Location:
 # no control character anywhere in it: `\S` took a NUL, and a program can't be started with one in an
 # argument, which Python says with a ValueError that nothing here expected (#839's review, B1-2).
 _TEXT = r"[^\s\x00-\x1f\x7f]"
-# (the first character after "://" too: its class, which keeps "/" and "-" out, took a control character, B2-3)
 # The scheme is in small letters, here and for ssh: git reads no other as a scheme. `SSH://host/x` and `HTTPS://host/x`
 # are to git the remote helper `SSH` or `HTTPS`, a program `git-remote-SSH` that isn't there, so a Trust added with
 # one was accepted and could never be fetched (CR1 #922). Both patterns were matched without regard to case.
-_URL = re.compile(rf"^https://(?![/-]){_TEXT}+$")
+# An https address is `_HTTPS`, below the pieces it shares with an SSH one.
 # An SSH address names who signs in and where, and git reads that out of the text in its own way (connect.c): it
 # takes the first "@[" anywhere in the text for the start of a host in brackets, takes a port from those brackets,
 # and reads an `ssh://` URL's percent-encoded characters as the characters themselves before any of that. So
@@ -103,6 +102,16 @@ _HOST6 = r"\[[0-9A-Fa-f:.]+\]"
 # (the port: digits, however many, whose number `ssh_target` holds to 65535, which is git's own rule. At most five
 # digits were taken, so `:000022`, port 22 to git and to ssh, was refused where R7.6.1 allows it: CR1 #928)
 _SSH = re.compile(rf"^ssh://(?:({_USER})@)?({_HOST}|{_HOST6})(?::([0-9]+))?(/{_TEXT}*)$")
+# An https address is read as strictly (`https_target`): a user if it has one, the host and a port if it has one, in
+# the same spelling, and then nothing, or "/" and the rest. Any text after "https://" was taken, and git (curl)
+# reads the host out of that text in its own way: what stands before the last "@" ahead of the first "/" is a user
+# and a password, a "\\" counts as a "/", and percent-encoded characters in the host stand for themselves. So
+# `https://example.org@evil.example/x`, `https://example.org\\@evil.example/x`, `https://example.org:443@evil.example/x`
+# and `https://%65vil.example/x` were fetched from evil.example, and `https://example.org%2eevil.example/x` from
+# example.org.evil.example (CR1 #923: B4-2's class, asked of git as tests/test_trust.py asks it). A password has no
+# place in an address that is stored, shown and exported, and with one the text before the "@" may be a host and
+# its port: it is refused.
+_HTTPS = re.compile(rf"^https://(?:({_USER})@)?({_HOST}|{_HOST6})(?::([0-9]+))?(/{_TEXT}*)?$")
 # The short form names its user, whoever that is. Without one (host:path) it was taken too, and what is before the
 # colon is then git's to read: a host, an alias of the user's SSH configuration, or a drive of this computer on
 # Windows (`C:\folder`, `c:/folder`). One letter and a colon was refused for that; a digit, "_" or a letter
@@ -126,6 +135,29 @@ NOT_AN_SSH_ADDRESS = ("that isn't an SSH address a Trust can have: it is ssh://u
                       'port is a number up to 65535, nothing after the host holds "@[", and a short form\'s path neither starts with '
                       '"-" nor holds "://"')
 _SSH_FORM = re.compile(r"^(?:ssh://|[^\s@/:]+@[^\s/]*:)")
+# and what one that starts `https://` is told (CR1 #923), for the same reason
+NOT_AN_HTTPS_ADDRESS = ("that isn't an https address a Trust can have: it is https://host/path, or https://user@host:port/path with a "
+                        'user or a port, where the user and the host are spelled with letters, digits, ".", "-" and "_" (or the host '
+                        "is an IPv6 address in brackets), the port is a number up to 65535, and no password is written in it")
+
+
+def https_target(u: str) -> tuple[str, str, str] | None:
+    """Whom an https address names as its user, and the host and port it is fetched from (R7.6.1), "" for no user and
+    for no port, the host without its brackets: None when `u` is no https address a Trust can have. The host and
+    the port are where git connects for that address (tests/test_trust.py asks git itself)."""
+    m = _HTTPS.match(u)
+    if not m:
+        return None
+    user, host, port, _ = m.groups()
+    if host.startswith("["):
+        try:
+            ipaddress.IPv6Address(host[1:-1])
+        except ValueError:
+            return None
+        host = host[1:-1]
+    if port and int(port) > 65535:
+        return None
+    return user or "", host, port or ""
 
 
 def ssh_target(u: str) -> tuple[str, str, str] | None:
@@ -175,8 +207,8 @@ def locate(url: str) -> Location:
       and so is one with its host in brackets (`[::1]:path`);
     - `nostr://` waits for its own signature check (R10.7)."""
     u = url.strip() if isinstance(url, str) else ""
-    if not (_URL.match(u) or ssh_target(u)):
-        raise GitError(NOT_AN_SSH_ADDRESS if _SSH_FORM.match(u) else NOT_AN_ADDRESS)
+    if not (https_target(u) or ssh_target(u)):
+        raise GitError(NOT_AN_HTTPS_ADDRESS if u.startswith("https://") else NOT_AN_SSH_ADDRESS if _SSH_FORM.match(u) else NOT_AN_ADDRESS)
     # (a forge's words and the file's ending in either case; the scheme is in small letters by now)
     m = re.match(r"^(https://[^/]+/.+?)/(?:-/)?(?:blob|raw|src/branch)/([^/]+)/(.+\.md)$", u, re.I)
     if m:
