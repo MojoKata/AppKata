@@ -2717,8 +2717,10 @@ def test_a_revocation_taken_out_of_the_tip_before_a_follower_synced_it_is_the_ke
         assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"} and http.asked == [KEY_SERVER + fpr]
         # the key file's removal is judged first, by the commit that removed it; the revoked key's commit on top of it
         # vouches for nothing
+        # (R10.8's row for it, since #945's U01-3: the row names that commit and why its signature doesn't verify)
         said = {"nobody": ("unsigned", f".appkata/keys/jo.asc was last changed by commit {hidden[:7]} (Eve), which isn't signed, and "
-                                       "no authority has signed a commit built on it. Nothing newer is applied."),
+                                       f"commit {second[:7]}, which is built on it and names an authority's key, has a signature that "
+                                       "doesn't verify: the signing key was revoked. Nothing newer is applied."),
                 "somebody else": ("unknown-signer", f"eve@x.org signed {hidden[:7]}, which last changed .appkata/keys/jo.asc"),
                 "the key that is revoked": ("bad", f"Commit {hidden[:7]}, which last changed .appkata/keys/jo.asc: the signing key was "
                                                    "revoked. Nothing newer is applied.")}[by]
