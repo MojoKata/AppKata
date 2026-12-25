@@ -4781,10 +4781,12 @@ def test_the_first_clone_reads_an_ssh_address_as_an_address_whatever_folder_is_w
 # string was found; the class is held by asking git about every address `locate` takes out of the ones below,
 # which are put together from each way git's reading (connect.c) leaves the text's: a later "@[" with or without
 # a port, percent-encoded characters in a URL, and what a URL's host part may end in before the first "/".
+# (a port of thousands of digits: Python reads no number of more than 4,300 digits, and git and ssh read this one as 22)
+LONG_22, LONG_NO_PORT = ":" + "0" * 4400 + "22", ":" + "9" * 4400
 SSH_USERS = ["", "git@", "jo.b-c@"]
 SSH_HOSTS = ["example.org", "reviews", "[::1]", "[2001:db8::1]", "[evil.example]"]
 SSH_AFTER_HOST = ["", ":2222", ":022", ":000022", ":0000000022", ":65535", ":65536", ":99999", ":+22", ":0x16", ":", "?@evil.example", "#@evil.example", "\\@evil.example", "@evil.example",
-                  "%40evil.example", ":22@evil.example", "%2F@evil.example", "%3A2222", "@[evil.example]", "@[evil.example:2222]"]
+                  "%40evil.example", ":22@evil.example", "%2F@evil.example", "%3A2222", "@[evil.example]", "@[evil.example:2222]", LONG_22, LONG_NO_PORT]
 SSH_PATHS = ["jo/reviews.git", "~jo/reviews", "a@b/x.git", "x@evil.example:y", "x[evil.example]/y", "my%20reviews", "x%2540%255Bevil.example%255D/y",
              "x@[evil.example]/y", "x@[evil.example]:y", "x@[evil.example:2222]/y", "x/@[::1]:y", "x%40%5Bevil.example%5D/y",
              "x%40[evil.example:2222]/y", "x@%5bevil.example%5d:y",
@@ -4827,8 +4829,9 @@ def test_git_starts_ssh_for_the_user_host_and_port_an_address_is_read_as(tmp_pat
         assert url in dict(taken), url
     # a port is a number up to 65535 however many digits write it (CR1 #928): git reads it as a number, and so does ssh
     for url, port in (("ssh://example.org:000022/jo/reviews.git", "000022"), ("ssh://git@[::1]:0000000022/jo/reviews.git", "0000000022"),
-                      ("ssh://example.org:65535/jo/reviews.git", "65535")):
+                      ("ssh://example.org:65535/jo/reviews.git", "65535"), (f"ssh://git@example.org{LONG_22}/jo/reviews.git", LONG_22[1:])):
         assert url in dict(taken) and gitsig.ssh_target(url)[2] == port, url
+    assert not any(LONG_NO_PORT in url for url, _ in taken if url.startswith("ssh://"))
     assert not any(":65536" in url or ":99999" in url for url, _ in taken if url.startswith("ssh://"))
     # (a URL's path may start with "-" or hold "://": git starts ssh for it; the short form's may not)
     assert "ssh://example.org/-x" in dict(taken) and "ssh://example.org/a://b" in dict(taken)
@@ -4856,7 +4859,7 @@ HTTPS_USERS = ["", "git@", "jo.b-c@", "example.org@", "user:pw@", "jo+x@", "@"]
 HTTPS_HOSTS = ["example.org", "127.0.0.1", "exa_mple.org", "[2001:db8::1]", "[evil.example]", "%65vil.example"]
 HTTPS_AFTER_HOST = ["", ":8443", ":000443", ":65535", ":65536", ":+443", ":", "?@evil.example", "#@evil.example", "\\@evil.example", "@evil.example",
                     "%40evil.example", ":443@evil.example", "%2F@evil.example", "%2eevil.example", "%5c@evil.example", "%23@evil.example",
-                    "\\.evil.example", "%3A8443"]
+                    "\\.evil.example", "%3A8443", LONG_22, LONG_NO_PORT]
 HTTPS_PATHS = ["/jo/x@evil.example/y?b#c@evil.example", ""]
 
 
@@ -4909,13 +4912,15 @@ def test_git_connects_to_the_host_and_port_an_https_address_is_read_as(tmp_path)
     wrong = []
     for url, connect in zip(taken, asked):
         user, host, port = gitsig.https_target(url)
-        if connect is None or connect.rpartition(":")[0].strip("[]") != host or int(connect.rpartition(":")[2]) != int(port or 443):
+        if connect is None or connect.rpartition(":")[0].strip("[]") != host or int(connect.rpartition(":")[2]) != int(port.lstrip("0") or 0 if port else 443):
             wrong.append((url, connect))
     assert not wrong, wrong[:20]
     # and the ones that are taken: each user that is one, each kind of host, a port, an "@" after the first "/"
     for url in ("https://example.org", "https://git@example.org:8443/jo/x@evil.example/y?b#c@evil.example", "https://jo.b-c@[2001:db8::1]:000443",
-                "https://127.0.0.1:65535/jo/x@evil.example/y?b#c@evil.example", "https://exa_mple.org", "https://example.org@127.0.0.1"):
+                "https://127.0.0.1:65535/jo/x@evil.example/y?b#c@evil.example", "https://exa_mple.org", "https://example.org@127.0.0.1",
+                f"https://git@example.org{LONG_22}"):
         assert url in taken, url
+    assert not any(LONG_NO_PORT in url for url in taken)
     # what stands before an "@" is the user, as in an SSH address, and never part of where it is fetched from: with
     # no user written, no address taken is fetched from the host that is named after the first one
     assert gitsig.https_target("https://example.org@evil.example") == ("example.org", "evil.example", "")
@@ -5412,3 +5417,33 @@ def test_no_commit_is_checked_that_is_built_on_no_owner_that_waits_however_many_
     assert sorted(chk.commit for chk in adv.applied) == sorted([*passes, read])
     assert ("among the commits that are built on an owner that doesn't pass and whose signature names an enabled Authority's "
             "key: no other commit is checked, however many an Authority signed") in " ".join(reqdocs.item("R10.7.5").split())
+
+
+# U01-1. A port is "a number up to 65535 however many digits write it" since #928, and the number was read with
+# `int()`, which Python refuses for a text of more than 4,300 digits with a ValueError: no GitError, so `locate`
+# passed it on, and an import, which expects a refused address to be a GitError, ended there for the whole file.
+# How it slipped past: the generators' longest port had ten digits. The class is "a refusal that isn't the error its
+# callers expect": `locate` answers any text with an address or a GitError, which the texts below hold it to, at
+# each place an address comes from.
+@pytest.mark.parametrize("form", ["ssh://git@example.org{}/jo/reviews.git", "https://example.org{}/jo/reviews.git"])
+def test_a_port_written_with_thousands_of_digits_is_read_as_the_number_it_is(env, form, no_clone):
+    from appkata_core import transfer
+    repo, db, root = env
+    said = gitsig.NOT_AN_SSH_ADDRESS if form.startswith("ssh") else gitsig.NOT_AN_HTTPS_ADDRESS
+    target = gitsig.ssh_target if form.startswith("ssh") else gitsig.https_target
+    for digits in ("0" * 4400 + "22", "0" * 4400 + "65535", "0" * 100000 + "1"):
+        assert gitsig.locate(form.format(":" + digits)).clone_url == form.format(":" + digits) and target(form.format(":" + digits))[2] == digits
+    refused = [form.format(":" + digits) for digits in ("9" * 4400, "0" * 4400 + "65536", "1" + "0" * 4400, "0" * 4400 + "100000")]
+    for url in refused:
+        with pytest.raises(gitsig.GitError) as e:
+            gitsig.locate(url)
+        assert str(e.value) == said and target(url) is None
+        assert sync.preview_trust(Http(), url).error == said[:1].upper() + said[1:] + "."          # it was "This Trust couldn't be read"
+    # an import says so of each such Trust and goes on with the file's other ones (R11.2): it ended at the first
+    out = transfer.apply(db, Http(), {"sources": [], "trusts": [{"url": url, "name": f"Reviews {n}", "authorities": []}
+                                                                 for n, url in enumerate(refused)]}, root)
+    assert out["problems"] == [f"Reviews {n}: {said}" for n in range(len(refused))]
+    tid = db.x("INSERT INTO trusts(url, name, path, enabled, verified_commit, added_at) VALUES(?,?,?,?,?,?)", (refused[0], "r", "AppKata.md", 1, "", "")).lastrowid
+    sync.sync_trust(db, Http(), tid, root)
+    assert db.one("SELECT problem_detail FROM trusts WHERE id=?", (tid,))["problem_detail"] == said        # a Trust's row
+    assert "when its port isn't a number up to 65535" in " ".join(reqdocs.item("R7.6.1").split())

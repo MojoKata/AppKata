@@ -141,6 +141,15 @@ NOT_AN_HTTPS_ADDRESS = ("that isn't an https address a Trust can have: it is htt
                         "is an IPv6 address in brackets), the port is a number up to 65535, and no password is written in it")
 
 
+def _is_port(digits: str) -> bool:
+    """Whether a port's digits write a number up to 65535, however many they are (R7.6.1). The digits are counted
+    before they are read: Python reads no number of more than 4,300 digits, and says so with a ValueError, which
+    no caller of `locate` takes for a refused address, so one Trust's port of 4,400 digits ended a whole
+    import (#945's review, U01-1)."""
+    digits = digits.lstrip("0")
+    return len(digits) <= 5 and int(digits or "0") <= 65535
+
+
 def https_target(u: str) -> tuple[str, str, str] | None:
     """Whom an https address names as its user, and the host and port it is fetched from (R7.6.1), "" for no user and
     for no port, the host without its brackets: None when `u` is no https address a Trust can have. The host and
@@ -155,7 +164,7 @@ def https_target(u: str) -> tuple[str, str, str] | None:
         except ValueError:
             return None
         host = host[1:-1]
-    if port and int(port) > 65535:
+    if port and not _is_port(port):
         return None
     return user or "", host, port or ""
 
@@ -175,7 +184,7 @@ def ssh_target(u: str) -> tuple[str, str, str] | None:
         except ValueError:
             return None
         host = host[1:-1]
-    if port and int(port) > 65535:          # git takes no such number for a port: it stays in the host it gives ssh
+    if port and not _is_port(port):         # git takes no such number for a port: it stays in the host it gives ssh
         return None
     # what git reads after the host: a URL's percent-encoded characters as themselves, the short form's as written
     read = urllib.parse.unquote(path, encoding="latin-1") if url else path
