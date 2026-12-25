@@ -2218,14 +2218,16 @@ def test_a_key_server_that_gave_no_answer_is_asked_nothing_more_in_that_sync(tmp
     assert ("the Trust row's warning names the key, the commit and where it was looked for: the key server only when it "
             "answered.") in r
     r = " ".join(reqdocs.item("R10.7.4").split())
-    assert ("A key server that gave no answer (a request timed out, couldn't connect or ended in HTTP 502, 503 or 504) is "
-            "asked nothing more in that Sync or import.") in r
+    assert ("A key server that gave no answer (a request timed out, couldn't connect, or ended in HTTP 502, 503 or 504 or in "
+            "an answer cut short) is asked nothing more in that Sync or import.") in r
 
 
 @pytest.mark.parametrize("answer, requests, waits, after", [
     (503, 3, [1.5, 3.0], 0), (502, 3, [1.5, 3.0], 0), (504, 3, [1.5, 3.0], 0),      # a gateway's: asked again twice, then no more
     (500, 1, [], 1), (404, 1, [], 1), (403, 1, [], 1),                              # an answer: the next key is asked
-    ("times out", 3, [1.5, 3.0], 0), ("refuses the connection", 1, [], 0)])
+    ("times out", 3, [1.5, 3.0], 0), ("refuses the connection", 1, [], 0),
+    # an answer cut short is asked for again twice too, and was then an answer (D4-2, the owner's decision 9 of Dec 24)
+    ("ends before its Content-Length", 3, [1.5, 3.0], 0), ("ends in the middle of a chunk", 3, [1.5, 3.0], 0)])
 def test_what_http_itself_says_of_a_key_server_is_read_as_an_answer_or_as_none(monkeypatch, answer, requests, waits, after):
     # #881's review, B3-3: the errors above are stand-ins' own. Here Http makes them, from what its opener raises, so
     # what `_key_server` reads (an error's `no_answer`, `timeout` and `status`) is what Http writes. A gateway's 502,
@@ -2241,12 +2243,22 @@ def test_what_http_itself_says_of_a_key_server_is_read_as_an_answer_or_as_none(m
         sleep = staticmethod(slept.append)
     monkeypatch.setattr(http_, "time", Time)
 
+    class Short:                 # an answer of 4 bytes that declared 96
+        headers = {"Content-Length": "96"}
+        __init__ = lambda self: setattr(self, "left", [b"half"])        # noqa: E731
+        read = lambda self, size: self.left.pop() if self.left else b""        # noqa: E731
+        __enter__, __exit__, geturl = (lambda self: self), (lambda self, *a: None), (lambda self: KEY_SERVER + "A" * 40)
+
     def opener(request, timeout=0):
         seen.append(request.full_url)
         if answer == "times out":
             raise urllib.error.URLError(TimeoutError("timed out"))
         if answer == "refuses the connection":
             raise urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+        if answer == "ends in the middle of a chunk":
+            raise http_.IncompleteRead(b"half", 96)
+        if answer == "ends before its Content-Length":
+            return Short()
         raise urllib.error.HTTPError(request.full_url, answer, "an error", {}, None)
     http = Http({}, opener=opener)
     http._lookup = lambda host: ["93.184.216.34"]

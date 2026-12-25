@@ -440,8 +440,8 @@ such change, the commit in which its owner publishes that revocation neither. It
 way too when a Trust is added or imported (R11.2), once for each OpenPGP key that signed a commit
 the Trust would start at, and no Trust is added at a commit whose key is revoked there. When the
 key server can't be reached or has no copy, AppKata's own copy is the one used. A key server that
-gave no answer (a request timed out, couldn't connect or ended in HTTP 502, 503 or 504) is asked
-nothing more in that Sync or import. When a change is signed by an enabled Authority's expired key
+gave no answer (a request timed out, couldn't connect, or ended in HTTP 502, 503 or 504 or in an
+answer cut short) is asked nothing more in that Sync or import. When a change is signed by an enabled Authority's expired key
 and the repository has no newer copy, the key server is asked the same way, unless this sync asked
 for that key already. A change signed by a key or a subkey that has expired or was revoked, as the
 copy then stands, counts as one whose signature doesn't verify (R10.8).
