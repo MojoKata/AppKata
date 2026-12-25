@@ -3,10 +3,7 @@ AppKata over a per-user local socket, is answered, then exits."""
 
 from __future__ import annotations
 
-import contextlib
-import faulthandler
 import getpass
-import glob
 import hashlib
 import json
 import os
@@ -15,7 +12,6 @@ import time
 from PySide6.QtCore import QObject, Signal, qInstallMessageHandler
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
-from appkata_core.db import private_dir
 from appkata_core.platform import data_dir
 
 
@@ -75,8 +71,7 @@ def hand_over(msg: dict, timeout_ms: int = 800, answer_ms: int = 3000) -> str:
     with no handler.
 
     Each wait has a bound, and the answer has one for all of it, however it comes: a wait for
-    `answer_ms` after every byte had none, for an other end that sends and never ends its line.
-    What holds a start all the same, whatever it is, ends with the start by `last_resort`."""
+    `answer_ms` after every byte had none, for an other end that sends and never ends its line."""
     theirs = qInstallMessageHandler(None)
     try:
         return _hand_over(msg, timeout_ms, answer_ms)       # the socket is gone when this returns: it is its own
@@ -104,65 +99,6 @@ def _hand_over(msg: dict, timeout_ms: int, answer_ms: int) -> str:
         answer.extend(bytes(sock.readAll()))
     sock.disconnectFromServer()
     return TAKEN if bytes(answer) == _ANSWER else UNANSWERED
-
-
-# How long a start may take over its hand-over and what it does with the outcome before it is ended
-# (last_resort): well past the hand-over's own bounds, which are 4.6 s for all its waits together.
-LAST_RESORT_S = 10
-_ENDED = "Timeout ("            # how faulthandler begins what it writes when it ends the process
-
-
-def _left_by(pid: object) -> str:
-    return os.path.join(data_dir(), f"start-{pid}.hung")
-
-
-@contextlib.contextmanager
-def last_resort(why: str, seconds: float = LAST_RESORT_S):
-    """A start ends by a deadline it enforces itself, whatever holds it (CR1, #932): what is done
-    inside is over in `seconds`, or the process ends there, with exit code 1. The hand-over's own
-    bounds are the first deadline, and after them a start says what it met and keeps the setup's
-    reason (app.py). This is for what those bounds don't reach: a call of Qt's that never returns
-    holds Python's lock, so no Python runs, on any thread, to notice it. faulthandler's watchdog
-    is a thread of C's that needs no lock.
-
-    Nor can the start say anything by then, so it says it first: `why`, the reason AppKata's own
-    setup gave it (`--setup-stopped`; "" for any other start), is in a file of this start's in the
-    data folder while it is at this, and the watchdog adds where each thread was. A start that
-    ends in time removes the file; one that was ended leaves it, and the next start keeps the
-    reason and says what it found in the App log (ended_starts), so the reason isn't lost with
-    the start that had it (R2.11.5)."""
-    private_dir(data_dir())
-    path = _left_by(os.getpid())
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(why + "\n")
-        f.flush()
-        faulthandler.dump_traceback_later(seconds, exit=True, file=f)
-        try:
-            yield
-        finally:
-            faulthandler.cancel_dump_traceback_later()
-    with contextlib.suppress(OSError):
-        os.remove(path)
-
-
-def ended_starts(stale_s: float = 6 * LAST_RESORT_S) -> list[tuple[str, str]]:
-    """The starts that never ended by themselves (last_resort), each once: (the setup's reason it had,
-    or ""; where its threads were, or "" when it was ended from outside). A file the watchdog hasn't
-    written to is a start's that is at its hand-over now, and is left alone; unless it is older than
-    any start can be, which is one killed there, or lost with the machine. Whether its message was
-    taken isn't known then, as for a hand-over that wasn't answered, and its reason is kept too."""
-    found = []
-    for path in sorted(glob.glob(_left_by("*"))):
-        try:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                why, _, where = f.read().partition("\n")
-            if _ENDED not in where and time.time() - os.path.getmtime(path) < stale_s:
-                continue
-            os.remove(path)
-        except OSError:         # another start has it
-            continue
-        found.append((why.strip(), where.strip()))
-    return found
 
 
 class Server(QObject):

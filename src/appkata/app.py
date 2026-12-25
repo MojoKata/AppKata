@@ -83,27 +83,6 @@ def setup_stopped_unheard(why: str, running: bool = False) -> int:
     return 0
 
 
-def starts_that_never_ended() -> None:
-    """What an earlier start left that didn't end by itself and was ended at its deadline
-    (single.last_resort), or from outside while it was at its hand-over: the App log says where it
-    was, and the reason AppKata's own setup gave it is kept in AppKata's record for the window to
-    say when it next opens, as setup_stopped_unheard keeps it. That start could do neither: nothing
-    of Python's ran in it any more (CR1, #932)."""
-    import logging
-    from appkata_core.install import SETUP_STOPPED
-    from .single import ended_starts
-    log = logging.getLogger("appkata")
-    for why, where in ended_starts():
-        log.warning("a start of AppKata didn't end by itself: %s", where or "it was ended from outside, at its hand-over")
-        if why in SETUP_STOPPED:
-            from appkata_core.db import DB
-            from appkata_core.platform import data_dir
-            from .backend import keep_setup_note
-            kept = keep_setup_note(DB(os.path.join(data_dir(), "appkata.db")), SETUP_STOPPED[why])
-            log.warning("AppKata's setup installed nothing: %s. The start that came to say so didn't end by itself: %s", why,
-                        "it is said when the window next opens" if kept else "AppKata has no record to keep it in")
-
-
 def quit_kept_over_update() -> bool:
     """`appkata --after-update`, as AppKata's own setup starts the version it has installed
     (appkata.iss, [Run], with /RELAUNCH=1): whether this start ends here, opening nothing. It does when
@@ -220,21 +199,17 @@ def main(argv: list[str] | None = None) -> int:
     link = parse_link(a.link)
     server = None
     if not a.tour:          # one AppKata at a time (R1.9)
-        from .single import TAKEN, hand_over, last_resort, listen
-        starts_that_never_ended()
-        # No start stays for good with no window: whatever holds this one before it is the first
-        # AppKata or has ended, the start ends at a deadline of its own (CR1, #932).
-        with last_resort(a.setup_stopped or ""):
-            handed = hand_over({"link": link, "tray": bool(a.tray), "setupStopped": a.setup_stopped or ""})
-            if handed == TAKEN:
-                return 0
-            # The setup's own start, and no AppKata that took its reason: none is running, or one is and gave no
-            # answer (it is in its last moments, or held). Kept for the next start either way (R2.11.5; U07-2).
-            if a.setup_stopped:
-                return setup_stopped_unheard(a.setup_stopped, running=bool(handed))
-            if handed:              # an AppKata is there and didn't answer: no second one beside it (R1.9)
-                logging.getLogger("appkata").warning("an AppKata is running and didn't answer this start: not opening a second one")
-                return 0
+        from .single import TAKEN, hand_over, listen
+        handed = hand_over({"link": link, "tray": bool(a.tray), "setupStopped": a.setup_stopped or ""})
+        if handed == TAKEN:
+            return 0
+        # The setup's own start, and no AppKata that took its reason: none is running, or one is and gave no
+        # answer (it is in its last moments, or held). Kept for the next start either way (R2.11.5; U07-2).
+        if a.setup_stopped:
+            return setup_stopped_unheard(a.setup_stopped, running=bool(handed))
+        if handed:              # an AppKata is there and didn't answer: no second one beside it (R1.9)
+            logging.getLogger("appkata").warning("an AppKata is running and didn't answer this start: not opening a second one")
+            return 0
         server = listen()
 
     backend = Backend(heal=not a.tour)

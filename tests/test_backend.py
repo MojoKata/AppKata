@@ -3114,64 +3114,6 @@ def test_every_wait_of_a_hand_over_has_a_bound_whatever_the_other_end_does(be, p
             sends.kill()
 
 
-# CR1, #932: no start can stay for good, whatever holds it. The hand-over's own bounds (the test above) end a
-# wait that Qt ends; a call of Qt's that never returns holds Python's lock, and then nothing of Python's runs in
-# the start to notice, which is how the 12 starts on the VM stayed, with nothing logged and the reason kept
-# nowhere. How it slipped past: nothing a test's start met ever held it, so no test asked what a start does that
-# is held. Here the socket's first wait never returns, with Python's lock held as a call of Qt's holds it: the
-# start ends itself at its deadline, and the next start keeps its reason and says where it was.
-_NEVER_RETURNS = ("import ctypes, runpy, sys\n"
-                  "from PySide6.QtNetwork import QLocalSocket\n"
-                  "from appkata import single\n"
-                  "class Held(QLocalSocket):\n"
-                  "    def waitForConnected(self, ms):\n"
-                  "        ctypes.PyDLL(None).pause()\n"         # PyDLL keeps Python's lock for the call
-                  "single.QLocalSocket = Held\n"
-                  "sys.argv[0] = 'appkata'\n"
-                  "runpy.run_module('appkata.app', run_name='__main__')\n")
-
-
-def test_a_start_that_is_held_for_good_ends_at_its_own_deadline_and_the_next_start_keeps_its_reason(be, pending, tmp_path, monkeypatch):
-    from PySide6.QtNetwork import QLocalServer
-    from appkata import single
-    from appkata_core import install
-    did = pending("everyone")
-    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
-    began = time.monotonic()
-    ran = _runs(tmp_path, _NEVER_RETURNS, "--setup-stopped=other-account", "--data-dir", str(tmp_path))
-    lasted = time.monotonic() - began
-    assert ran is not None and ran.returncode == 1 and single.LAST_RESORT_S <= lasted < single.LAST_RESORT_S + 10, (lasted, ran and ran.stderr)
-    left = glob.glob(str(tmp_path / "start-*.hung"))
-    assert len(left) == 1 and "setupNote" not in own_install(be)[1]
-    with open(left[0], encoding="utf-8") as f:
-        why, where = f.read().split("\n", 1)
-    assert why == "other-account" and where.startswith("Timeout (0:00:10)!") and "in waitForConnected" in where and "in hand_over" in where
-    # a start that is at its hand-over now has such a file too, and isn't taken for one that was ended...
-    with open(tmp_path / "start-1.hung", "w", encoding="utf-8") as f:
-        f.write("\n")                  # a start of the user's own: no reason of the setup's
-    assert single.ended_starts() == [("other-account", where.strip())] and not os.path.exists(left[0])
-    assert single.ended_starts() == [] and os.path.exists(tmp_path / "start-1.hung")
-    os.utime(tmp_path / "start-1.hung", (time.time() - 120, time.time() - 120))     # ...until no start can be that old: it was killed there
-    assert single.ended_starts() == [("", "")] and not os.path.exists(tmp_path / "start-1.hung")
-    with open(left[0], "w", encoding="utf-8") as f:
-        f.write(why + "\n" + where)
-    # The next start, whatever it is for (here the user's own, which meets an AppKata that doesn't answer and opens nothing):
-    ending = QLocalServer()
-    assert ending.listen(single.server_name())
-    try:
-        ran = _starts(tmp_path)
-        assert ran is not None and ran.returncode == 0, ran and ran.stderr
-    finally:
-        ending.close()
-    version, rec = own_install(be)
-    assert rec["setupNote"] == install.SETUP_STOPPED["other-account"] and (version, rec["pendingSetup"]) == ("9.9.9", did.file)
-    logs = "".join(open(f, encoding="utf-8").read() for f in glob.glob(str(tmp_path / "logs" / "*")))
-    assert "a start of AppKata didn't end by itself: Timeout (0:00:10)!" in logs and "in waitForConnected" in logs
-    assert ("AppKata's setup installed nothing: other-account. The start that came to say so didn't end by itself: "
-            "it is said when the window next opens") in logs
-    assert glob.glob(str(tmp_path / "start-*.hung")) == []      # said once; and a start that ends in time leaves no file
-
-
 # #845's review, U04b2-4. How it slipped past: the test above ends the setup in a way that is said without a
 # hitch. The quit hung on the last line of the function that says it, and no test had that function fail.
 @pytest.mark.parametrize("fails", ["forgetting the setup", "reading the record"])
