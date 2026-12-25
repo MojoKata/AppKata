@@ -102,7 +102,9 @@ _URL = re.compile(rf"^https://(?![/-]){_TEXT}+$", re.I)
 # host than its reader does, so an SSH address is read here once, strictly (`ssh_target`), and what is read is
 # what git gives ssh: the user and the host are spelled with letters, digits, ".", "-" and "_" alone (the host may
 # be an IPv6 address in brackets instead), the port is a number, and nothing after the host holds "@[".
-_USER, _HOST, _HOST6 = r"[\w.][\w.-]*", r"\w[\w.-]*", r"\[[0-9A-Fa-f:.]+\]"
+_USER = r"[\w.][\w.-]*"
+_HOST = r"\w[\w.-]*"
+_HOST6 = r"\[[0-9A-Fa-f:.]+\]"
 _SSH = re.compile(rf"^ssh://(?:({_USER})@)?({_HOST}|{_HOST6})(?::([0-9]{{1,5}}))?(/{_TEXT}*)$", re.I)
 # The short form names its user, whoever that is. Without one (host:path) it was taken too, and what is before the
 # colon is then git's to read: a host, an alias of the user's SSH configuration, or a drive of this computer on
