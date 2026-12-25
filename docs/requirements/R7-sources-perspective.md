@@ -72,7 +72,14 @@ path of a folder or file on this computer and a network share are refused, and s
 URL until its signatures are checked (R10.7). The short form
 without a user (`host:path`) is refused too, since what stands before its colon may be a host, an
 alias of the user's SSH configuration or, on Windows, a drive: the message says to add the user
-or to write an `ssh://` URL. An address is refused before git is run and before anything on
+or to write an `ssh://` URL. An SSH address is fetched from the host it starts with, as the
+user and at the port it names there: git takes the first `@[` anywhere in an address for the
+start of a host in brackets, and reads the percent-encoded characters of an `ssh://` URL as the
+characters themselves, so an address is refused when its user or host is spelled with anything
+but letters, digits, `.`, `-` and `_` (a host that is an IPv6 address in brackets apart), when
+its port isn't a number up to 65535, when what follows the host has `@[`, in an `ssh://` URL
+written as `%40%5B` too, and when an `ssh://` URL has a percent-encoded control character. An
+address is refused before git is run and before anything on
 this computer or the network is asked about it, whether it was typed, came from an imported file
 (R11.2), or is the address a Trust already has; the Add trust dialog then says which addresses a
 Trust can have. A web address of a file on a forge is read as a browser shows it: the

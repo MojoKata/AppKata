@@ -4096,7 +4096,19 @@ def test_a_gpg_that_does_not_answer_ends_that_trusts_sync_and_the_next_trust_is_
 # ---------------------------------------------------------------- a Trust's address (CR1 #228)
 OPTIONS = ["--upload-pack=touch {marker};:", "-c", "-ucore.sshCommand=touch {marker}", " --template={marker}",
            "ext::sh -c 'touch {marker}'", "ext::touch%20{marker}", "fd::3", "ssh://-oProxyCommand=touch%20{marker}/x",
-           "-oProxyCommand=x@example.org:r.git", "ftp://example.org/reviews.git", "https://", "https:// example.org/r", "", "  ", None]
+           "-oProxyCommand=x@example.org:r.git", "ftp://example.org/reviews.git", "https://", "https:// example.org/r", "", "  ", None,
+           # an SSH address git reads as another host's than the one it starts with (#881's review, B4-2): git takes the
+           # first "@[" anywhere for a host in brackets, with its port, and reads an ssh:// URL's %40 and %5B as "@" and "["
+           "git@example.org:jo/x@[evil.example]:y", "ssh://git@example.org/x@[evil.example]/y", "ssh://example.org/x@[evil.example]/y",
+           "ssh://git@example.org/x@[evil.example:2222]/y", "ssh://example.org/x@[evil.example:2222]/y", "ssh://[::1]/x@[evil.example]/y",
+           "ssh://example.org/x%40%5Bevil.example%5D/y", "ssh://example.org/x%40[evil.example]/y", "ssh://example.org/x@%5bevil.example]/y",
+           # and what ends ssh's host argument in "@evil.example", or changes its host or port, in a URL's host part
+           "ssh://example.org?@evil.example/x", "ssh://example.org#@evil.example/x", "ssh://example.org\\@evil.example/x",
+           "ssh://example.org%40evil.example/x", "ssh://example.org:22@evil.example/x", "ssh://git@example.org@evil.example/x",
+           "ssh://example.org%3A2222/x", "ssh://%65vil.example/x", "ssh://[evil.example]/x", "ssh://[evil.example:2222]/x",
+           "ssh://example.org:99999/x", "ssh://example.org:+22/x", "ssh://example.org:/x", "ssh://git@[::1]x/y", "ssh://example.org",
+           # a URL's path with a control character written as git reads it
+           "ssh://example.org/jo/x%0Ay", "ssh://example.org/jo/x%00y", "ssh://example.org/jo/x%7f"]
 
 
 @pytest.mark.parametrize("url", OPTIONS)
@@ -4114,22 +4126,82 @@ IPV6_SHORT = {"git@[::1]:jo/reviews.git": ("git@::1", "jo/reviews.git"), "jo@[20
               "git@[2001:DB8:0:0:0:0:0:1]:~/reviews": ("git@2001:DB8:0:0:0:0:0:1", "~/reviews")}
 
 
-@pytest.mark.parametrize("url", list(IPV6_SHORT) + ["git@example.org:jo/reviews.git", "git@c:jo/reviews.git"])
-def test_git_reads_the_short_form_with_a_user_as_an_ssh_address(url, tmp_path):
-    # What `locate` takes is what git is given, so git's own reading is asked: with a stand-in for ssh that writes down
-    # what it was started with and connects to nothing, `git ls-remote` starts it for that user and host (the brackets
-    # off) and asks for that path. git reads the text itself, before anything of the platform's is asked.
+def given_to_ssh(url, folder):
+    """What git starts ssh with for the address `url`, None when it starts none: `git ls-remote` with a stand-in for
+    ssh that writes down what it was started with and connects to nothing. git reads the text itself (connect.c),
+    before anything of the platform's is asked."""
     import sys
-    seen = tmp_path / "seen.json"
-    stand_in = tmp_path / "ssh.py"
+    seen = folder / "seen.json"
+    stand_in = folder / "ssh.py"
     stand_in.write_text(f"import json, sys\nopen({str(seen)!r}, 'w').write(json.dumps(sys.argv[1:]))\nsys.exit(1)\n")
+    seen.unlink(missing_ok=True)
     command = f'"{sys.executable}" "{stand_in}"'.replace("\\", "/")
     env = {**os.environ, "GIT_SSH_COMMAND": command, "GIT_SSH_VARIANT": "ssh", "GIT_TERMINAL_PROMPT": "0"}
+    subprocess.run(["git", "ls-remote", "--", url], env=env, capture_output=True, timeout=60)
+    return json.loads(seen.read_text()) if seen.exists() else None
+
+
+@pytest.mark.parametrize("url", list(IPV6_SHORT) + ["git@example.org:jo/reviews.git", "git@c:jo/reviews.git"])
+def test_git_reads_the_short_form_with_a_user_as_an_ssh_address(url, tmp_path):
+    # What `locate` takes is what git is given, so git's own reading is asked: `git ls-remote` starts ssh for that
+    # user and host (the brackets off) and asks for that path.
     assert gitsig.locate(url).clone_url == url
-    subprocess.run(["git", "ls-remote", "--", gitsig.locate(url).clone_url], env=env, capture_output=True, timeout=60)
-    args = json.loads(seen.read_text())
+    args = given_to_ssh(gitsig.locate(url).clone_url, tmp_path)
     user_host, path = IPV6_SHORT.get(url) or url.split(":", 1)
     assert args[-2:] == [user_host, f"git-upload-pack '{path}'"] and "-p" not in args, args
+
+
+# The class of B4-2 (#881's review) is an SSH address that git reads as another host's than its reader does. One
+# string was found; the class is held by asking git about every address `locate` takes out of the ones below,
+# which are put together from each way git's reading (connect.c) leaves the text's: a later "@[" with or without
+# a port, percent-encoded characters in a URL, and what a URL's host part may end in before the first "/".
+SSH_USERS = ["", "git@", "jo.b-c@"]
+SSH_HOSTS = ["example.org", "reviews", "[::1]", "[2001:db8::1]", "[evil.example]"]
+SSH_AFTER_HOST = ["", ":2222", ":022", ":99999", ":+22", ":0x16", ":", "?@evil.example", "#@evil.example", "\\@evil.example", "@evil.example",
+                  "%40evil.example", ":22@evil.example", "%2F@evil.example", "%3A2222", "@[evil.example]", "@[evil.example:2222]"]
+SSH_PATHS = ["jo/reviews.git", "~jo/reviews", "a@b/x.git", "x@evil.example:y", "x[evil.example]/y", "my%20reviews", "x%2540%255Bevil.example%255D/y",
+             "x@[evil.example]/y", "x@[evil.example]:y", "x@[evil.example:2222]/y", "x/@[::1]:y", "x%40%5Bevil.example%5D/y",
+             "x%40[evil.example:2222]/y", "x@%5bevil.example%5d:y"]
+
+
+def test_git_starts_ssh_for_the_user_host_and_port_an_address_is_read_as(tmp_path):
+    # R7.6.1: whatever SSH address a Trust may have, git signs in as the user, at the host and the port, that the
+    # address starts with. Each one `locate` takes is given to git, and what git starts ssh with is held to the
+    # pieces the address was made of, and to `gitsig.ssh_target`, AppKata's own reading of it.
+    made = [(user, host, after, path, form) for user in SSH_USERS for host in SSH_HOSTS for after in SSH_AFTER_HOST
+            for path in SSH_PATHS for form in ("ssh://{}{}{}/{}", "{}{}{}:{}")
+            if user or not after.startswith("@")]              # (with no user before it, "host@" is the user)
+    taken, wrong = [], []
+    for user, host, after, path, form in made:
+        url = form.format(user, host, after, path)
+        try:
+            assert gitsig.locate(url).clone_url == url
+        except gitsig.GitError:
+            continue
+        port = after[1:] if form.startswith("ssh") and after[1:].isdigit() else ""
+        read = (user[:-1], host.strip("[]"), port)             # as its reader has it: what it starts with
+        args = given_to_ssh(url, tmp_path)
+        given = args and (args[-2].rpartition("@")[0], args[-2].rpartition("@")[2], args[args.index("-p") + 1] if "-p" in args else "")
+        if given != read:              # (ssh takes what follows the last "@" of its argument for the host)
+            wrong.append((url, given))
+        taken.append((url, read))
+    assert not wrong, wrong
+    for url, read in taken:
+        assert gitsig.ssh_target(url) == read, url
+    # and the ones that are taken: each user, each kind of host, a port, an "@" in the path that starts no bracket
+    for url in ("ssh://example.org/jo/reviews.git", "ssh://git@example.org:2222/~jo/reviews", "ssh://jo.b-c@[2001:db8::1]:022/a@b/x.git",
+                "ssh://[::1]/my%20reviews", "git@reviews:x@evil.example:y", "jo.b-c@[::1]:x[evil.example]/y", "git@example.org:2222:a@b/x.git",
+                "ssh://git@example.org/x%2540%255Bevil.example%255D/y"):
+        assert url in dict(taken), url
+    assert len(taken) > 150 and all("evil.example" not in read[1] for _, read in taken), len(taken)
+    assert gitsig.ssh_target("https://example.org/jo/reviews.git") is None
+    r = " ".join(reqdocs.item("R7.6.1").split())
+    assert ("An SSH address is fetched from the host it starts with, as the user and at the port it names there: git takes the first "
+            "`@[` anywhere in an address for the start of a host in brackets, and reads the percent-encoded characters of an "
+            "`ssh://` URL as the characters themselves, so an address is refused when its user or host is spelled with anything but "
+            "letters, digits, `.`, `-` and `_` (a host that is an IPv6 address in brackets apart), when its port isn't a number up "
+            "to 65535, when what follows the host has `@[`, in an `ssh://` URL written as `%40%5B` too, and when an `ssh://` URL "
+            "has a percent-encoded control character.") in r
 
 
 def test_the_addresses_a_trust_may_have():
@@ -4139,7 +4211,8 @@ def test_the_addresses_a_trust_may_have():
     for url in ("https://example.org/jo/reviews", "HTTPS://example.org/jo/reviews.git", "https://127.0.0.1:8443/jo/reviews",
                 "ssh://git@example.org/jo/reviews.git", "SSH://git@example.org:2222/jo/reviews", "git@example.org:jo/reviews.git",
                 "jo.b-c@example.org:jo/reviews.git", "deploy@reviews:jo/reviews.git", "git@c:jo/reviews.git", "git@1:reviews",
-                "git@_:reviews", *IPV6_SHORT):
+                "git@_:reviews", *IPV6_SHORT, "ssh://git@[::1]/jo/reviews.git", "ssh://[2001:db8::1]:2222/jo/reviews.git", "ssh://example.org/",
+                "ssh://deploy@reviews/~jo/a@b/x[1].git", "git@example.org:a@b/x.git", "ssh://example.org/my%20reviews.git"):
         assert gitsig.locate(url) == loc(url, "") == gitsig.locate(f"  {url}\n"), url
     assert gitsig.locate("https://github.com/jo/reviews/blob/main/docs/AppKata.md") == loc("https://github.com/jo/reviews.git", "docs/AppKata.md", "main")
 
@@ -4171,6 +4244,9 @@ def refused(repo):
         "a name and a port in brackets": "git@[example.org:2222]:jo/reviews.git", "a number and a port in brackets": "git@[1:22]:reviews",
         "an IPv4 address in brackets": "git@[192.0.2.1]:reviews", "an option in brackets": "git@[-oProxyCommand=x]:reviews",
         "an IPv6 address with a zone": "git@[fe80::1%eth0]:reviews", "empty brackets": "git@[]:reviews",
+        # a second host further on, as git reads it (#881's review, B4-2)
+        "a host in brackets in the path": "git@example.org:jo/x@[evil.example]:y", "the same in a URL": "ssh://git@example.org/x@[evil.example:2222]/y",
+        "the same, percent-encoded": "ssh://example.org/x%40%5Bevil.example%5D/y", "a host after the host": "ssh://example.org?@evil.example/x",
         "text after the bracket": "git@[::1]x:reviews", "no path after the brackets": "git@[::1]:", "a URL after the brackets": "git@[::1]://reviews",
         "a share": r"\\host\share\reviews", "a share, with slashes": "//host/share/reviews", "a share, mixed": r"\/host\share",
         "a share as file://": r"file://\\host\share\reviews", "a share as file:////": "file:////host/share/reviews",

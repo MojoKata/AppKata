@@ -92,36 +92,57 @@ class Location:
 # argument, which Python says with a ValueError that nothing here expected (#839's review, B1-2).
 _TEXT = r"[^\s\x00-\x1f\x7f]"
 # (the first character after "://" too: its class, which keeps "/" and "-" out, took a control character, B2-3)
-_URL = re.compile(rf"^(?:https|ssh)://(?![/-]){_TEXT}+$", re.I)
+_URL = re.compile(rf"^https://(?![/-]){_TEXT}+$", re.I)
+# An SSH address names who signs in and where, and git reads that out of the text in its own way (connect.c): it
+# takes the first "@[" anywhere in the text for the start of a host in brackets, takes a port from those brackets,
+# and reads an `ssh://` URL's percent-encoded characters as the characters themselves before any of that. So
+# `git@example.org:jo/x@[evil.example]:y` and `ssh://example.org/x%40%5Bevil.example:2222%5D/y` were fetched from
+# evil.example, and so were `ssh://example.org?@evil.example/x` and `ssh://example.org%40evil.example/x`, which
+# end ssh's host argument in "@evil.example" (#881's review, B4-2). The class is an address git reads as another
+# host than its reader does, so an SSH address is read here once, strictly (`ssh_target`), and what is read is
+# what git gives ssh: the user and the host are spelled with letters, digits, ".", "-" and "_" alone (the host may
+# be an IPv6 address in brackets instead), the port is a number, and nothing after the host holds "@[".
+_USER, _HOST, _HOST6 = r"[\w.][\w.-]*", r"\w[\w.-]*", r"\[[0-9A-Fa-f:.]+\]"
+_SSH = re.compile(rf"^ssh://(?:({_USER})@)?({_HOST}|{_HOST6})(?::([0-9]{{1,5}}))?(/{_TEXT}*)$", re.I)
 # The short form names its user, whoever that is. Without one (host:path) it was taken too, and what is before the
 # colon is then git's to read: a host, an alias of the user's SSH configuration, or a drive of this computer on
 # Windows (`C:\folder`, `c:/folder`). One letter and a colon was refused for that; a digit, "_" or a letter
 # outside ASCII before the colon was not, and nothing said which of them Git for Windows reads as a drive
 # (#839's review, P5-3). With a user before it (`git@c:path`, `git@1:path`) it is a host to every git.
-_SCP = re.compile(rf"^[\w.][\w.-]*@\w[\w.-]*:(?!//|:){_TEXT}+$")
 # A host that is an IPv6 address is written in brackets there (`git@[::1]:path`), and git reads that as SSH on every
 # platform: its first colon has no slash before it, and what starts it is no drive (connect.c's
-# `url_is_local_not_ssh`), and git takes the brackets off for ssh. `_SCP` has no bracket, so it was refused, with
-# the message below telling its writer to add the user it had (#881's review, C3-1). What stands in the brackets
-# is an IPv6 address and nothing else (`_short_form`): git also takes `[host:port]` there, and any text at all.
-_SCP6 = re.compile(rf"^[\w.][\w.-]*@\[([0-9A-Fa-f:.]+)\]:(?!//|:){_TEXT}+$")
+# `url_is_local_not_ssh`), and git takes the brackets off for ssh. The form without brackets alone was taken, so
+# this one was refused, with the message below telling its writer to add the user it had (#881's review, C3-1).
+# What stands in the brackets is an IPv6 address and nothing else (`ssh_target`): git also takes `[host:port]`
+# there, and any text at all.
+_SCP = re.compile(rf"^({_USER})@({_HOST}|{_HOST6}):(?!//|:)()({_TEXT}+)$")
 NOT_AN_ADDRESS = ("that isn't an address a Trust can have: it is an https or ssh URL of a git repository, "
                   "or the short SSH form with its user (git@host:path); for a short form without one (host:path), "
                   "add the user or write an ssh:// URL")
 
 
-def _short_form(u: str) -> bool:
-    """Whether `u` is the short SSH form with its user, its host a name or an IPv6 address in brackets."""
-    if _SCP.match(u):
-        return True
-    m = _SCP6.match(u)
+def ssh_target(u: str) -> tuple[str, str, str] | None:
+    """Whom an SSH address signs in as, at which host and port (R7.6.1), "" for no user and for no port, the host
+    without its brackets: None when `u` is no SSH address a Trust can have. It is what git gives ssh for that
+    address, each of the three as written (tests/test_trust.py asks git itself)."""
+    url = _SSH.match(u)
+    m = url or _SCP.match(u)
     if not m:
-        return False
-    try:
-        ipaddress.IPv6Address(m.group(1))
-    except ValueError:
-        return False
-    return True
+        return None
+    user, host, port, path = m.groups()
+    if host.startswith("["):
+        try:
+            ipaddress.IPv6Address(host[1:-1])
+        except ValueError:
+            return None
+        host = host[1:-1]
+    if port and int(port) > 65535:          # git takes no such number for a port: it stays in the host it gives ssh
+        return None
+    # what git reads after the host: a URL's percent-encoded characters as themselves, the short form's as written
+    read = urllib.parse.unquote(path, encoding="latin-1") if url else path
+    if "@[" in read or (url and re.search(r"[\x00-\x1f\x7f]", read)):
+        return None
+    return user or "", host, port or ""
 
 
 def locate(url: str) -> Location:
@@ -141,7 +162,7 @@ def locate(url: str) -> Location:
       and so is one with its host in brackets (`[::1]:path`);
     - `nostr://` waits for its own signature check (R10.7)."""
     u = url.strip() if isinstance(url, str) else ""
-    if not (_URL.match(u) or _short_form(u)):
+    if not (_URL.match(u) or ssh_target(u)):
         raise GitError(NOT_AN_ADDRESS)
     m = re.match(r"^(https://[^/]+/.+?)/(?:-/)?(?:blob|raw|src/branch)/([^/]+)/(.+\.md)$", u, re.I)
     if m:
