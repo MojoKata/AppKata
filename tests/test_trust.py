@@ -6072,6 +6072,51 @@ def test_a_commit_that_vouches_for_many_owners_is_looked_for_once_and_not_once_f
             " ".join(reqdocs.item("R10.7.5").split()))
 
 
+# B4-5 (#945's review, pass 2; latent). Add trust checked every owner of a file that no newer owner covered, and then
+# refused at the first of them: lines that each make the same change give a file an owner each, as many as whoever
+# can push writes without a key, so K of them were K checks before the one refusal, and K owners with signatures
+# that name K keys nobody has were K requests to the key server, with the dialog waiting. A sync stops at the
+# first owner that doesn't pass (decision 18, B2-6). How it slipped past: B2-6 was raised and fixed for `judge`,
+# and Add trust's copy of the same question, in its own loop, was read only for FWC-1's cube. The class is B2-6's,
+# a cost that whoever can push sets, at the other place the rule is written: so the checks and the lookups of a
+# Trust that is refused are counted here against its owners, and the refusal is held to the first owner.
+@pytest.mark.parametrize("owners_are", ["unsigned", "signed with keys nobody has"])
+def test_add_trust_refuses_at_the_first_owner_nothing_covers_without_checking_the_others(env, monkeypatch, owners_are):
+    repo = env[0]
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", ssh_seed=A)
+    made, _ = same_change_on_lines(repo, 12, 0, **({} if owners_are == "unsigned" else {"ssh_seed": B}))
+    real, checked, looked_for = gitsig.check_commit, [], []
+
+    def check_commit(repo, commit, keys=None):
+        checked.append(commit)
+        if commit in made and owners_are != "unsigned":             # what gpg says of a signature whose key it hasn't
+            return gitsig.Check(commit, "nokey", gitsig.Signer("gpg", f"{made.index(commit):040X}"))
+        return real(repo, commit, keys)
+    monkeypatch.setattr(gitsig, "check_commit", check_commit)
+    monkeypatch.setattr(sync, "_find_signer", lambda http, repo, chk, *args, **kwargs: (looked_for.append(chk.commit), chk)[1])
+    said = sync.preview_trust(KeyServer(), repo.url).error
+    at = gitsig.Owned(repo, tip(repo), "AppKata.md").owners["AppKata.md"][0]
+    assert sorted(gitsig.Owned(repo, tip(repo), "AppKata.md").owners["AppKata.md"]) == sorted(made)
+    if owners_are == "unsigned":
+        assert said == f"The commit that last changed AppKata.md ({at[:7]}) isn't signed, and no signed commit is built on it. A Trust needs signed changes."
+        assert checked == [at] and not looked_for, len(checked)                     # it was all 12
+    else:
+        assert said == (f"The OpenPGP key {made.index(at):016X} that signed {at[:7]}, which last changed AppKata.md, couldn't be found "
+                        "(looked in .appkata/keys/ and keys.openpgp.org).")
+        assert set(checked) == {at} and looked_for == [at], (len(checked), len(looked_for))         # it was 12 lookups
+    # a signed commit on top covers every one of them, found once
+    write(repo, "read\n", "NOTES.md")
+    top = devtools.commit(repo, "read", ssh_seed=A)
+    del checked[:], looked_for[:]
+    p = sync.preview_trust(KeyServer(), repo.url)
+    assert not p.error and [s["commit"] for s in p.signers] == [top], p.error
+    if owners_are == "unsigned":
+        assert checked.count(top) == 1 and not set(checked) & set(made), len(checked)       # (no signature, so nothing to check)
+    r = " ".join(reqdocs.item("R10.7.1").split())
+    assert "The owners are gone through as at a sync (R10.7.3), and the Trust is refused at the first that nothing covers" in r
+
+
 # B2-2. The Windows tier has no gpg, so a test marked `needs_gpg` skips there, and a skip its list doesn't name
 # fails the run (tests/conftest.py). Three such tests were added without their lines. How it slipped past: the list
 # is held to the tests only where it is used, on the Windows VM, which no pull request's CI runs. The class is "a

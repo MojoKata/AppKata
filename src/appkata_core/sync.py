@@ -403,47 +403,65 @@ def _preview_trust(http: Http, url: str) -> Preview:
             return f"{commit[:7]}, which is built on the last change of {f},"
         for f in owned.files:
             built, bit = owned.built(f), {c: 1 << n for n, c in enumerate(owned.owners[f])}
-            # The file's owners that nothing covers yet, as bits. First the signed owners, of any of the files, newest
-            # first: one that verifies covers each owner of this file it is built on (itself, when it is one), so
-            # each owner is covered by the newest such. Every owner was tried against every owner, and each pair
-            # asked again which owners the one is built on: the cube of a file's owners (#945's review, FWC-1).
-            left = (1 << len(owned.owners[f])) - 1
-            for c in owners:
-                if built.get(c, 0) & left and good(c):
-                    left &= ~built[c]
-                    if c not in covering:
-                        covering.append(c)
-                        about[c] = f
-            # A commit that vouches is looked for once for the file, from the tip down, among the signed commits built
-            # on an owner still not covered: which those are is read from the history (`Owned.built`) before any
-            # signature is, and after VOUCH_TRIES of them that don't verify no more is tried, as at a sync
-            # (`gitsig.judge`, R10.7.5). It was looked for once for each owner, among every signed commit above the
-            # file's owners, with the limit counted for each owner by itself (#945's review, B2-5).
+            # Each owner of the file in turn, the farthest from the tip first (R10.7.3), and the first that nothing
+            # covers ends it, as a sync's judging ends at the first owner that doesn't pass (`gitsig.judge`). Every
+            # owner that no newer one covered was checked before the one refusal: lines that each make the same
+            # change give a file an owner each, as many as whoever can push writes without a key, and each was a
+            # check, or a request to the key server for a key that isn't there (#945's review, B4-5).
+            #
+            # An owner is covered by the newest signed owner, of any of the files, that is built on it, itself the
+            # last of those (R10.7.1): the other files' owners that have this file as the tip has it are gone
+            # through newest first, up to the first that verifies, and which owners each is built on is read
+            # from one pass a file (`Owned.built`: FWC-1). An owner none of them covers
+            # is covered by a commit that vouches: one found for an owner before it that is built on this one
+            # too, else the first signed commit from the tip down that is built on it (R10.7.5). Which commits
+            # those are is read from the history (`Owned.built`) before any signature is, and a signature is
+            # read before it is checked. The commits that don't verify, another file's owners among them, are
+            # VOUCH_TRIES at most for the file, as at a sync (B2-5, decision 23).
+            others = [c for c in owners if c not in bit and built.get(c, 0)]
+            signatures.update(gitsig.signatures(repo, [c for c in [*others, *owned.owners[f]] if c not in signatures]))
+            others = [c for c in others if signatures[c]]
+            above: list[str] | None = None
             tried: list[str] = []
-            above = [c for c in owned.above(f) if built[c] & left]
-            signatures.update(gitsig.signatures(repo, [c for c in above if c not in signatures]))
-            for c in above:
-                if not built[c] & left or not signatures[c]:
-                    continue
-                if good(c):
-                    left &= ~built[c]
-                    if c not in covering:
-                        covering.append(c)
-                        about[c] = f
-                    if not left:
-                        break
-                else:
-                    tried.append(c)
+            vouched = left = 0
+            for n, owner in enumerate(owned.owners[f]):
+                by = ""
+                for c in others:
                     if len(tried) >= gitsig.VOUCH_TRIES:
                         break
+                    if built[c] >> n & 1 and c not in tried:
+                        if good(c):
+                            by = c
+                            break
+                        tried.append(c)
+                if not by and signatures[owner] and good(owner):
+                    by = owner
+                if not by and not vouched >> n & 1:
+                    if above is None:
+                        above = owned.above(f)
+                    among = [c for c in above if built[c] >> n & 1 and c not in tried]
+                    signatures.update(gitsig.signatures(repo, [c for c in among if c not in signatures]))
+                    for c in among:
+                        if len(tried) >= gitsig.VOUCH_TRIES:
+                            break
+                        if signatures[c]:
+                            if good(c):
+                                by, vouched = c, vouched | built[c]
+                                break
+                            tried.append(c)
+                    if not by:
+                        left = bit[owner]
+                        break
+                if by and by not in covering:
+                    covering.append(by)
+                    about[by] = f
             if left:
                 owner = next(c for c in owned.owners[f] if bit[c] & left)
                 chk = verify(owner)
-                if chk.status == "unsigned" and tried:
-                    # a signed commit is built on it, or on another owner that waits, and its signature is what
-                    # stands in the way: say that
-                    owner = next((c for c in tried if built[c] & bit[owner]), tried[0])
-                    chk = verify(owner)
+                over = next((c for c in tried if built[c] & left), "")
+                if chk.status == "unsigned" and over:
+                    # a signed commit is built on it, and its signature is what stands in the way: say that
+                    owner, chk = over, verify(over)
                 if chk.status == "unsigned":
                     p.error = (f"The commit that last changed {f} ({owner[:7]}) isn't signed, and no signed commit is built on it. "
                                "A Trust needs signed changes.")
