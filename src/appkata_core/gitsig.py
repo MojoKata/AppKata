@@ -1,5 +1,5 @@
-"""Trust repositories: fetching them and checking that the changes of AppKata.md and of the keys folder
-are signed by an Authority (R7.6.2, R10.7, R10.8). Uses the system git; SSH signatures are checked in
+"""Trust repositories: fetching them and judging each file AppKata uses of one, its AppKata.md and its key
+files, by its owner, the commit that last changed it (R7.6.2, R10.7, R10.8). Uses the system git; SSH signatures are checked in
 pure Python (sshsig), OpenPGP ones with gpg in a keyring that holds only the Trust's keys."""
 
 from __future__ import annotations
@@ -22,14 +22,6 @@ GPG_TIMEOUT = 60                # one gpg run, and git's one run of gpg for a co
 # What is read of the keys a Trust publishes (R10.7.1): so many files, none over a size, so much in all
 KEY_FILES, KEY_FILE_BYTES, KEY_BYTES = 64, 256 * 1024, 1024 * 1024
 KEYS_FOLDER = ".appkata/keys"   # where a Trust publishes its signers' OpenPGP keys, at the root of its repository (R10.7.1)
-
-
-def signed_paths(path: str) -> list[str]:
-    """What an Authority signs of a Trust (R10.7): its AppKata.md, at `path`, and its keys folder. Every walk
-    of a Trust's changes is of these two together. The folder was nobody's: it was read at the tip of the
-    branch, from commits nobody need have signed, so whoever could push chose which keys a sync saw, and took
-    a published revocation away by deleting its file (#839's review, B2-1b)."""
-    return [path, KEYS_FOLDER]
 
 
 class GitError(Exception):
@@ -236,76 +228,44 @@ def show(repo: str, commit: str, path: str) -> str:
     return git(repo, "show", f"{commit}:{path}")
 
 
-def commits_touching(repo: str, tip: str, paths: str | list[str], since: str = "") -> list[str]:
-    """Every commit of `since..tip` (of the tip's whole history without `since`) that changed one of
-    `paths` (a file, or a folder with all that is below it), parents before children (R10.7). A commit
-    changed one when what it has there differs from any parent's: a
-    commit on a merged branch counts like one on the main line, and so does a merge that chose between
-    its parents or wrote its own. A walk of the first
-    parents without the merges listed neither, so a change that came through a merge was never checked
-    and the next signed commit on top carried it in (CR1 #227).
+def _history(repo: str, revs: list[str], paths: list[str]) -> tuple[dict[str, list[str]], dict[str, dict[str, set[str]]]]:
+    """({commit: its parents} of the commits `git rev-list` gives for `revs`, {commit: {parent: the files, at or
+    under `paths`, that the commit has otherwise than that parent}} of the commits that differ from a parent), both
+    parents before children. A commit with no parent that has something at `paths` differs from "". A file one
+    of the two doesn't have differs too.
 
-    A merge that brings nothing new is no change (R10.7.3, `_changes`): a forge's merge button
-    joining unrelated work from an older base makes one, and nobody signs it.
-
-    Git's own choice of commits for a path (`git log -- path`) is no help here: it leaves out a merge
-    whose file is one parent's and follows that parent alone, which hides a merge that takes the file
-    back to an old state. So every commit is compared with each of its parents (`_history`), by
-    their trees alone: nothing is fetched in a clone made without its files."""
-    return _touching(repo, tip, paths, since)[0]
-
-
-def _touching(repo: str, tip: str, paths: str | list[str], since: str = "") -> tuple[list[str], dict[str, list[str]], dict[str, list[str]]]:
-    """(what `commits_touching` lists, {commit: its parents} of every commit of `since..tip`, {commit: the
-    parents it differs from at `paths`} of those that differ from one), each parents before children: the
-    walk's commits, and what says which of them is built on which (`advance`, `last_commits_touching`).
-
-    It costs two git runs, or four, whatever the history holds (`_history`). Telling which merges bring
-    nothing new ran git several times for each merge, and for a merge that joined an old side branch once
-    more over all of the main line below it: a history of 1600 such merges, which anyone who can push makes
-    without a key, held every sync for 40 seconds, and one of many more for as long as its writer liked, since
-    each run has its time to end by and their sum had none (CR1 #874).
-
-    Four only where a merge's answer can't be told from `since..tip` (`_changes`). They were four for every
-    merge of `since..tip` that has what only some of its parents have, the merge button's for a branch begun
-    before the file's last change too: such a merge stays in `since..tip` until the next change, so every
-    sync, and every walk of it, read the Trust's whole history into Python (#881's review, U01-2)."""
-    paths = [paths] if isinstance(paths, str) else list(paths)
-    parents, differs = _history(repo, [f"{since}..{tip}" if since else tip], paths)
-    changes = _changes(parents, differs, since)
-    if changes is None:
-        # a merge of `since..tip` has what a parent has whose history leaves out part of what lies under `since`,
-        # and another parent's has more of that part: whether it holds a change is a question about that history
-        changes = _changes(*_history(repo, [tip], paths))
-    return [c for c in parents if c in changes], parents, differs
-
-
-def _history(repo: str, revs: list[str], paths: list[str]) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
-    """({commit: its parents} of the commits `git rev-list` gives for `revs`, {commit: those of its parents that
-    have at one of `paths` what it hasn't} of the commits that differ from a parent), both parents before
-    children. A commit with no parent that has something at `paths` differs from "".
-
-    Two git runs: the commits, and then every commit compared with each of its parents in one `diff-tree`,
-    which is given a line for each pair and answers each with a line that names the commit (`--always`),
-    followed by what differs."""
+    Two git runs, whatever the history holds: the commits, and then every commit compared with each of its
+    parents in one `diff-tree`, which is given a line for each pair and answers each with the commit's name
+    (`--always`), followed by what differs. The names are asked for as they are (`-z`): in git's lines for
+    people a path that holds a character outside ASCII, a quote or a backslash is written in quotes with
+    escapes, which is no file's name (#839's review, P2-3). Telling which merges bring nothing new ran git
+    several times for each merge: a history of 1600 such merges, which anyone who can push makes without a key,
+    held every sync for 40 seconds (CR1 #874)."""
     parents = {line.split()[0]: line.split()[1:]
                for line in git(repo, "rev-list", "--topo-order", "--reverse", "--parents", *revs, "--").splitlines() if line}
     if not parents:
         return {}, {}
     pairs = [(c, p) for c, above in parents.items() for p in above or [""]]
-    out = git(repo, "--literal-pathspecs", "diff-tree", "--stdin", "--always", "--root", "-r", "--no-renames", "--", *paths,
+    out = git(repo, "--literal-pathspecs", "diff-tree", "--stdin", "--always", "--root", "-r", "--no-renames", "-z", "--", *paths,
               input="".join(f"{c} {p}".rstrip() + "\n" for c, p in pairs).encode())
-    differs: dict[str, list[str]] = {}
-    at = -1
-    for line in out.splitlines():
-        if line.startswith(":"):
-            c, p = pairs[at] if at >= 0 else ("", "")
-            if c and p not in differs.setdefault(c, []):
-                differs[c].append(p)
-        elif line:
-            at += 1
-            if at >= len(pairs) or line.split()[0] != pairs[at][0]:
+    differs: dict[str, dict[str, set[str]]] = {}
+    fields = out.split("\0")
+    at, n = -1, 0
+    while n < len(fields):
+        one = fields[n]
+        if one.startswith(":"):             # what differs, and after it the file's name
+            if at < 0 or n + 1 >= len(fields):
                 break
+            c, p = pairs[at]
+            differs.setdefault(c, {}).setdefault(p, set()).add(fields[n + 1])
+            n += 2
+        elif one:                           # the next pair's answer starts with its commit's name
+            at += 1
+            if at >= len(pairs) or one != pairs[at][0]:
+                break
+            n += 1
+        else:
+            n += 1
     else:
         if at == len(pairs) - 1:
             return parents, differs
@@ -395,83 +355,133 @@ def _state(repo: str, commit: str, paths: list[str]) -> list[str]:
     return sorted(entry for entry in git(repo, "ls-tree", "-z", commit, "--", *paths).split("\0") if entry)
 
 
-def last_commits_touching(repo: str, tip: str, path: str | list[str]) -> list[str]:
-    """The commits that last changed `path` (R10.7.1): those `commits_touching` lists that no other of
-    them is built on, in its order. No commit between one of them and the tip changed the file, so
-    the file of each is the tip's.
+class Owned:
+    """The files AppKata uses of a Trust, as the commit `tip` has them, and each one's owners (R10.7, R10.7.3):
+    its AppKata.md at `path`, and each key file of its keys folder (`key_files`, whose KeysOverLimit this
+    passes on). `since` is the commit recorded for the version applied last, in the tip's history, "" for none.
+    A key file that version had and the tip hasn't is one of the files too (`removed`): its owner is the commit
+    that removed it, and somebody answers for that as for any change of a key file (R10.7.1).
 
-    It is one commit, unless branches that each changed the file were joined by a merge whose file
-    is every parent's (two people made the same change; a branch was merged that already had it).
-    Then each of them changed it last, and none stands for the others: taking the last one git
-    lists let the order of that merge's parents choose which commit Add trust checked, so a Trust
-    was refused or added by it, and one added at the signed commit stopped at the other at its
-    first sync (#839's review, P1-3)."""
-    changed, parents, differs = _touching(repo, tip, path)
-    if len(changed) < 2:
-        return changed
+    A file's owner is the commit that last changed it. It is found on the way down from the tip, through the
+    commits that have the file as the tip has it: a commit that differs from each of its parents, and a merge
+    that chose (`_changes`: one that joins two changes, one that keeps one parent's file over another's
+    change, one that writes its own). A merge that brings nothing new is passed through, to the parents that
+    have its file. Lines that each made the same change and were joined with no choice give several owners.
+    Git's own answer for a path (`git log -1 -- path`) leaves out a merge whose file is one parent's and
+    follows that parent alone, which hides a merge that takes the file back to an old state.
 
-    def above(c: str) -> list[str]:
-        """The parents to go on to from a commit that is no change: those that have what it has. That is every
-        parent, except for a merge that brings nothing new (`_changes`) and differs from some: the lines of
-        those hold no change of their own and lead to older ones. It is read from what `_touching` already
-        asked: this ran git for every merge on the way and for each of its parents (CR1 #874)."""
-        return [p for p in parents.get(c, []) if p not in differs.get(c, [])]
+    An owner that is part of the version applied last isn't named: such a file passed when that version was
+    applied (R10.7), so only the owners among the commits of `since..tip` are kept (`owners`), and the way to
+    them (`ways`).
 
-    def reached(start: list[str], stop_at_changes: bool) -> set[str]:
-        seen, todo, changes = set(), list(start), set(changed)
+    It costs two git runs, or four, whatever the history holds (`_history`): four when a merge's answer can't
+    be told from `since..tip` (`_changes`), and the whole history is read. Nothing here checks a signature."""
+
+    def __init__(self, repo: str, tip: str, path: str, since: str = ""):
+        self.repo, self.tip, self.path, self.since = repo, tip, path, since
+        self.keys = key_files(repo, tip)
+        has = {key for key, _ in self.keys}
+        try:
+            self.removed = [key for key, _ in key_files(repo, since) if key not in has] if since else []
+        except KeysOverLimit:           # (no version is applied with such a folder)
+            self.removed = []
+        # the key files first: they are judged first (R10.7.4)
+        self.files = sorted([*has, *self.removed]) + [path]
+        self.owners: dict[str, list[str]] = {}          # a file's owners that aren't applied yet, parents before children
+        self.ways: dict[str, dict[str, list[str]]] = {}     # {file: {commit that has it as the tip does: the parents that do too}}
+        revs = [f"{since}..{tip}" if since else tip]
+        self.parents, differs = _history(repo, revs, [path, KEYS_FOLDER])
+        self._applied: set[str] = set()                 # the applied version's commits, when the whole history was read
+        if not self._find(differs, since):
+            # a merge of `since..tip` has what a parent has whose history leaves out part of what lies under `since`,
+            # and another parent's has more of that part: whether it chose is a question about the whole history
+            self.parents, differs = _history(repo, [tip], [path, KEYS_FOLDER])
+            todo = [since]
+            while todo:
+                c = todo.pop()
+                if c not in self._applied:
+                    self._applied.add(c)
+                    todo.extend(self.parents.get(c, []))
+            self._find(differs, "")
+        self.order = {c: n for n, c in enumerate(self.parents)}
+
+    def _find(self, differs: dict[str, dict[str, set[str]]], since: str) -> bool:
+        """Fill `owners` and `ways` from the commits read; False when a merge's answer can't be told from them."""
+        told: dict[frozenset, set[str] | None] = {}       # files that differ at the same places have the same changes
+        for f in self.files:
+            mine = {c: [p for p, files in of.items() if f in files] for c, of in differs.items() if any(f in files for files in of.values())}
+            places = frozenset((c, tuple(above)) for c, above in mine.items())
+            if places not in told:
+                told[places] = _changes(self.parents, mine, since)
+            changes = told[places]
+            if changes is None:
+                return False
+            owners, ways, todo = [], {}, [self.tip]
+            while todo:
+                c = todo.pop()
+                if c in ways or c not in self.parents or c in self._applied:        # seen, or of the applied version
+                    continue
+                # an owner's way ends at it; any other commit has the file of the parents it doesn't differ from
+                ways[c] = [] if c in changes else [p for p in self.parents[c] if p not in mine.get(c, ())]
+                if c in changes:
+                    owners.append(c)
+                todo.extend(ways[c])
+            self.ways[f] = ways
+            found = set(owners)
+            self.owners[f] = [c for c in self.parents if c in found]
+        return True
+
+    def above(self, f: str) -> list[str]:
+        """The commits that have the file `f` as the tip has it and aren't its owners, the tip's side first:
+        the ones that can vouch for it (R10.7.5)."""
+        owners = set(self.owners[f])
+        return sorted((c for c in self.ways[f] if c not in owners), key=self.order.__getitem__, reverse=True)
+
+    def built_on(self, f: str, commit: str) -> set[str]:
+        """The owners of `f` that `commit` is built on with no change to the file between: the ones a signature
+        on `commit` vouches for (R10.7.5). None for a commit that doesn't have the file as the tip has it."""
+        owners, seen, todo = set(self.owners[f]), set(), [commit] if commit in self.ways[f] else []
         while todo:
             c = todo.pop()
             if c not in seen:
                 seen.add(c)
-                if not (stop_at_changes and c in changes):
-                    todo.extend(above(c) if stop_at_changes else parents.get(c, []))
-        return seen
-    first = reached([tip], True) & set(changed)         # the first change met on each way down from the tip
-    under = reached([p for c in first for p in parents.get(c, [])], False)        # one of them may be under another
-    return [c for c in changed if c in first and c not in under]
+                todo.extend(self.ways[f].get(c, []))
+        return seen & owners
 
+    def start(self) -> str:
+        """The commit to record for this version once it is applied (R10.7.2): the owner of the files, and for
+        several owners the oldest commit that has all of them, and `since`, in its history: the merge that
+        joined them. When several commits joined them, none before another, it is the oldest that has all of
+        those, and so on up: one commit, whatever the order of any merge's parents, and the tip at the latest.
 
-def joined_at(repo: str, tip: str, commits: list[str]) -> str:
-    """The oldest commit of the tip's history that has every one of `commits` in its own: the merge
-    that joined them. When several commits joined them, none of them before another (each of two
-    branches merged the other), it is the oldest that has all of those, and so on up: one commit,
-    whatever the order of any merge's parents, and the tip at the latest."""
-    history = [line.split() for line in git(repo, "rev-list", "--topo-order", "--reverse", "--parents", tip, "--").splitlines() if line]
-    want = list(dict.fromkeys(commits))
-    while len(want) > 1:
-        bit, every = {c: 1 << n for n, c in enumerate(want)}, (1 << len(want)) - 1
-        has: dict[str, int] = {}            # which of `want` a commit has in its history, itself too (parents come first)
-        oldest = []
-        for c, *parents in history:
-            has[c] = bit.get(c, 0)
-            for p in parents:
-                has[c] |= has.get(p, 0)
-            if has[c] == every and not any(has.get(p) == every for p in parents):
-                oldest.append(c)
-        want = oldest or [tip]
-    return want[0] if want else ""
-
-
-def trust_start(repo: str, tip: str, path: str | list[str]) -> tuple[str, list[str]]:
-    """(the commit a Trust starts at, the commits that last changed `path`), for adding a Trust and for
-    importing one: every one of those commits must be signed. `path` is what the Trust's Authorities
-    sign (`signed_paths`): the last change of its file or of its keys folder, whichever came later. The Trust starts at the one such
-    commit, and when there are several at the commit that joined them (`joined_at`): its file is
-    theirs and the tip's, since no commit above a last change changed the file, and every change
-    is under it, so the first sync has none of them, nor what is under them, left to walk.
-
-    Like a single last change, that commit is moved only by a rewrite of the history the file's
-    changes are in (R10.7.2). With several the Trust used to start at the tip, any commit at all,
-    about anything: once its author amended it and pushed again, it was no ancestor of the branch,
-    and every sync said the history was rewritten, for good (#839's review, B2-2)."""
-    last = last_commits_touching(repo, tip, path)
-    start = joined_at(repo, tip, last)
-    # what the Trust is added with is read at `start`, and each of `last` is checked as the commit that made it:
-    # so each has what the tip has, or there is no start (whatever a history of merges makes of the above)
-    paths = [path] if isinstance(path, str) else list(path)
-    if start and {tuple(_state(repo, c, paths)) for c in [start, tip, *last]} != {tuple(_state(repo, tip, paths))}:
-        raise GitError("the commits that last changed the Trust's file don't agree on it")
-    return start, last
+        It is moved only by a rewrite of the history the files' changes are in. Recorded at the tip, any commit
+        at all, about anything, a Trust was "rewritten" for good once that commit's author amended it and
+        pushed again (#839's review, B2-2). The files of that commit are the tip's, or it is the tip."""
+        want = list(dict.fromkeys(c for f in self.files for c in self.owners[f]))
+        if not want:
+            return self.since or self.tip
+        if self.since:
+            want.append(self.since)
+        while len(want) > 1:
+            bit, every = {c: 1 << n for n, c in enumerate(want)}, (1 << len(want)) - 1
+            has: dict[str, int] = {}            # which of `want` a commit has in its history, itself too (parents come first)
+            oldest = []
+            for c, above in self.parents.items():
+                has[c] = bit.get(c, 0)
+                for p in above:
+                    has[c] |= has.get(p, bit.get(p, 0))         # (`since` is a parent outside `since..tip`)
+                if has[c] == every and not any(has.get(p) == every for p in above):
+                    oldest.append(c)
+            want = oldest or [self.tip]
+        start = want[0]
+        if start != self.tip:
+            try:
+                same = key_files(self.repo, start) == self.keys and _state(self.repo, start, [self.path]) == _state(self.repo, self.tip, [self.path])
+            except GitError:
+                same = False
+            if not same:
+                return self.tip
+        return start
 
 
 def is_ancestor(repo: str, a: str, b: str) -> bool:
@@ -969,26 +979,22 @@ def gpg_key_of(fingerprint: str, copies: list[str], parts: list[str | bytes] = (
     return _one_key(gpg, want, "".join(texts), packets) if len(texts) > 1 or packets else "".join(texts)
 
 
-def repo_gpg_keys(repo: str, commit: str) -> list[str]:
-    """The armored keys a Trust publishes in .appkata/keys/, as that commit has them (R10.7.1): the
-    files named *.asc or *.pub, in the folder or below it, that hold armored public keys. `.gpg` was
-    read by name too, though a file of that name is a binary key, which was then dropped by the
+def key_files(repo: str, commit: str) -> list[tuple[str, str]]:
+    """(path, git's name for its content) of each key file a Trust publishes in .appkata/keys/, as that commit
+    has them (R10.7.1): the files named *.asc or *.pub, in the folder or below it, in the order of their paths.
+    `.gpg` was read by name too, though a file of that name is a binary key, which was then dropped by the
     check for armor: the name is no longer one a key is published under (CR1 #262).
 
-    The folder is read as the last verified commit has it, and as the commit a Trust is added at has it
-    (R10.7.1): a commit an enabled Authority signed, since a change to the folder is a change like one to
-    AppKata.md (`signed_paths`). It still has limits, since gpg parses every file of it: KEY_FILES such
-    files, none of more than KEY_FILE_BYTES, and KEY_BYTES of them in all. Every file was read whole,
-    whatever its size and however many there were (#839's review, P1-5, B1-1). A file's
-    size is asked before it is read; in a clone made without its files git still fetches the file to
-    say it, once, into the clone.
+    The folder has limits, since gpg parses every file of it: KEY_FILES such files, none of more than
+    KEY_FILE_BYTES, and KEY_BYTES of them in all. Every file was read whole, whatever its size and however many
+    there were (#839's review, P1-5, B1-1). A file's size is asked before it is read; in a clone made without
+    its files git still fetches the file to say it, once, into the clone.
 
-    A folder over one of those limits is read not at all: a KeysOverLimit, and the commit that has it is one
-    the Trust stops at (`advance`). The limits used to take the first files in the order of
-    their paths and leave the rest unread with a line in the log, so files named to sort first hid
-    the one that held an Authority's revocation, and the revoked key's changes were applied (#839's
-    review, B2-1a). No part of the folder can stand for all of it: which part is read would be its
-    writer's choice."""
+    A folder over one of those limits is read not at all: a KeysOverLimit, and the Trust halts while its tip
+    has it (`judge`). The limits used to take the first files in the order of their paths and leave the rest
+    unread with a line in the log, so files named to sort first hid the one that held an Authority's
+    revocation, and the revoked key's changes were applied (#839's review, B2-1a). No part of the folder can
+    stand for all of it: which part is read would be its writer's choice."""
     def over(what: str) -> KeysOverLimit:
         return KeysOverLimit(f"The keys folder (.appkata/keys/) is over its limits at {commit[:7]}: {what}")
     # The files as git has them, each "<mode> <type> <object>\t<path>" and ended by a NUL (`-z`): in its lines
@@ -999,30 +1005,29 @@ def repo_gpg_keys(repo: str, commit: str) -> list[str]:
     for entry in git(repo, "ls-tree", "-r", "-z", commit, "--", KEYS_FOLDER + "/").split("\0"):
         about, _, path = entry.partition("\t")
         if about.split()[1:2] == ["blob"] and path.endswith((".asc", ".pub")):
-            files.append(about.split()[2])
+            files.append((path, about.split()[2]))
     if len(files) > KEY_FILES:
         raise over(f"it has {len(files)} key files (at most {KEY_FILES})")
     sizes = git(repo, "cat-file", "--batch-check=%(objectsize)", check=False,
-                input="".join(f"{blob}\n" for blob in files).encode()).splitlines() if files else []
+                input="".join(f"{blob}\n" for _, blob in files).encode()).splitlines() if files else []
     # A file git doesn't give (its answer is "<object> missing", or an error: an object the clone hasn't
     # got and couldn't fetch) ends the read like a limit does: it was left out, whatever it held (B2-1a's class).
     if len(sizes) != len(files) or not all(size.isdigit() for size in sizes):
         raise GitError("a key file in .appkata/keys/ couldn't be read")
-    sized = [(blob, int(size)) for blob, size in zip(files, sizes)]
-    largest = max((size for _, size in sized), default=0)
+    largest = max((int(size) for size in sizes), default=0)
     if largest > KEY_FILE_BYTES:
         raise over(f"one of its key files has {largest} bytes (at most {KEY_FILE_BYTES})")
-    if sum(size for _, size in sized) > KEY_BYTES:
-        raise over(f"its key files have {sum(size for _, size in sized)} bytes in all (at most {KEY_BYTES})")
-    out = [git(repo, "cat-file", "blob", blob) for blob, _ in sized]
+    if sum(int(size) for size in sizes) > KEY_BYTES:
+        raise over(f"its key files have {sum(int(size) for size in sizes)} bytes in all (at most {KEY_BYTES})")
+    return sorted(files)
+
+
+def repo_gpg_keys(repo: str, commit: str, only: list[str] | None = None) -> list[str]:
+    """The armored keys a Trust publishes in .appkata/keys/, as that commit has them (`key_files`, with its
+    limits): of every key file, or of those at the paths `only`. At a sync `only` are the key files that have
+    passed (R10.7.1): a key is never taken from a file no Authority stands behind."""
+    out = [git(repo, "cat-file", "blob", blob) for path, blob in key_files(repo, commit) if only is None or path in only]
     return [k for k in out if "BEGIN PGP PUBLIC KEY" in k]
-
-
-def keys_tree(repo: str, commit: str) -> str:
-    """What says which keys folder a commit has: the folder's own name in git (its tree), "" when the commit
-    has none. Two commits with the same one have the same folder, file for file."""
-    entry = git(repo, "ls-tree", "-z", commit, "--", KEYS_FOLDER).split("\0")[0].partition("\t")[0].split()
-    return entry[2] if len(entry) == 3 else ""
 
 
 # ---------------------------------------------------------------- following a Trust's history
@@ -1045,59 +1050,141 @@ def same_key(kind: str, fingerprint: str) -> str:
 
 @dataclass
 class Advance:
-    """The result of checking new commits (R10.8)."""
-    verified: str                     # the last verified commit to apply
+    """What judging a Trust's tip came to (R10.7, R10.8)."""
+    verified: str                     # the commit recorded for the version to use: the tip's when it is applied, else as it was
     checks: list[Check] = field(default_factory=list)
-    stopped: Check | None = None      # first commit that couldn't be accepted
+    stopped: Check | None = None      # the commit the Trust halts at: the owner of `file` that didn't pass
     problem: str = ""                 # "" | "unsigned" | "unknown-signer" | "no-key" | "disabled" | "bad" | "keys" | "rewritten"
-    detail: str = ""                  # for "keys": the limit the stopped commit's keys folder is over
-    # of `checks`, those of the commits at or under `verified`. The last field: one put between two others moves
-    # every one after it for whoever names them by their place (#881's round 2: it was third, before `stopped`)
+    detail: str = ""                  # for "keys": the limit the tip's keys folder is over
+    # the checks of the commits the tip's files passed by, owners and commits that vouched, when the tip is applied
     applied: list[Check] = field(default_factory=list)
+    file: str = ""                    # the file that didn't pass
+    passed: list[str] = field(default_factory=list)       # the key files that passed: what a key may be looked for in
+    waiting: int = 0                  # how many owners that didn't pass are signed by the key `stopped` is signed by
 
 
-def advance(repo: str, tip: str, path: str, since: str, authorities: list[Authority], took=None,
-            accepted: dict[str, Check] | None = None, fresh=None) -> Advance:
-    """Walk the commits that changed the Trust's file at `path` or its keys folder after `since`
-    (`commits_touching` of `signed_paths`: merged branches and
-    merges too), accepting them while each is signed by an enabled Authority. The first that isn't
-    stops the walk; nothing after it is applied. An OpenPGP signature is checked with the keys the
-    `authorities` carry, a pending one's too: "unknown-signer" is a signature that verified, by a
-    key that is no Authority yet, and "no-key" one whose key isn't among them.
+# How many signatures that name an Authority's key and don't verify are tried for one file before no more
+# commits are asked to vouch for it (R10.7.5). Each is a gpg run or a signature checked in Python, and whoever
+# can push writes as many commits with such a signature as they like, with no key.
+VOUCH_TRIES = 16
 
-    The verified commit moves only to a descendant of the one before it. Two accepted commits on
-    branches that no accepted merge has joined yet are both signed, but the second isn't built on the
-    first: taking it would drop the first one's change, one that may already be applied.
 
-    `took(commit)` is called for each commit as it is accepted: it reads the keys folder as that
-    commit has it into the keys the `authorities` carry (R10.7.4), which are what the commits after it are
-    checked with. An accepted commit on a branch not yet joined is read too: the verified commit doesn't move
-    to it, but what it publishes, a revocation above all, counts for the merge that joins it. So a key is read from the folder only as a verified commit has it, in the order of the
-    history: the folder at the tip, which anyone who can push writes, is never what a commit is checked
-    with (#839's review, B2-1b). When the folder is over a limit there (a KeysOverLimit) the walk stops at
-    that commit, problem "keys": nothing of such a folder is read, so the commit can't be the one the next
-    is checked from (R10.7.1).
+def _subpackets(area: bytes) -> list[tuple[int, bytes]]:
+    """(type, content) of each subpacket of an OpenPGP signature (RFC 4880, 5.2.3.1); what can't be read ends it."""
+    out, at = [], 0
+    while at < len(area):
+        one = area[at]
+        if one < 192:
+            size, at = one, at + 1
+        elif one < 255 and at + 1 < len(area):
+            size, at = ((one - 192) << 8) + area[at + 1] + 192, at + 2
+        elif one == 255 and at + 5 <= len(area):
+            size, at = int.from_bytes(area[at + 1:at + 5], "big"), at + 5
+        else:
+            break
+        if size < 1 or at + size > len(area):
+            break
+        out.append((area[at] & 0x7F, area[at + 1:at + size]))
+        at += size
+    return out
 
-    What a commit takes away from a key (a revocation, an earlier date) counts for every commit that isn't
-    under it, the ones on a branch beside it too; what it adds counts for the commits the walk comes to after
-    it (R10.7.4). Git lists two commits that neither is built on in the order of the parents
-    of the merge that joins them, which is that merge's writer's choice: a change signed with a stolen
-    key, on a branch beside the commit that publishes the key's revocation, was checked before the
-    revocation was read wherever the merge named its branch first, and was applied (CR1 #873). So:
 
-    - when an accepted commit changes an Authority's key, each commit accepted before it that isn't under
-      it and that this key signed is checked again with the key as it now is (`_refused_beside`). One
-      that no longer verifies is where the walk stops, and it and what is built on it are not applied;
-    - when the walk stops, a commit it didn't reach may be such a publication, unless it is built on a
-      commit the walk refused: nothing it publishes is read. So the verified commit moves no further
-      than the last accepted commit that every such commit is built on.
+def signature_names(sig: str) -> tuple[str, str]:
+    """(kind, the key a commit's signature says it was made with) without checking it: ("ssh", the fingerprint
+    of the key it carries), ("gpg", the fingerprint its issuer subpacket names, or the 16 digits of a key ID
+    when it names only that), ("", "") for anything else. This only chooses which commits are worth a check
+    (`judge`): what it returns proves nothing."""
+    try:
+        if sshsig.ARMOR_BEGIN in sig:
+            return "ssh", sshsig.fingerprint(sshsig.signer_blob(sig))
+        m = re.search(r"-----BEGIN PGP SIGNATURE-----.*?-----END PGP SIGNATURE-----", sig, re.S)
+        data = _unarmored(m.group(0)) if m else b""
+        for tag, at, head, size in _packets(data) or []:
+            body = data[at + head:at + head + size]
+            if tag != 2:
+                continue
+            if body[:1] == b"\x03" and len(body) >= 15:
+                return "gpg", body[7:15].hex().upper()
+            if body[:1] == b"\x04" and len(body) >= 8:
+                hashed = int.from_bytes(body[4:6], "big")
+                unhashed = int.from_bytes(body[6 + hashed:8 + hashed], "big")
+                named = ""
+                for kind, content in _subpackets(body[6:6 + hashed]) + _subpackets(body[8 + hashed:8 + hashed + unhashed]):
+                    if kind == 33 and len(content) > 1:
+                        return "gpg", content[1:].hex().upper()
+                    if kind == 16 and len(content) == 8:
+                        named = named or content.hex().upper()
+                return ("gpg", named) if named else ("", "")
+    except (ValueError, struct.error, IndexError):
+        pass
+    return "", ""
 
-    `accepted` is what the earlier walks of the same sync accepted, {commit: its check}, and is added to:
-    a sync walks again from the same `since` once it has found a key for the commit a walk stopped at,
-    and a commit is checked once, with the keys as they were when the walk first came to it, and after
-    that only as the first point above says.
 
-    `fresh(fingerprint)` is called before a commit that an enabled OpenPGP Authority's key signed is accepted:
+def key_fingerprints(key: str) -> set[str]:
+    """The fingerprints of the main key and the subkeys in an armored OpenPGP key, read from its packets with no
+    gpg run: what a signature made with that key may name (`signature_names`)."""
+    out = set()
+    for m in _ARMORED.finditer(key or ""):
+        data = _unarmored(m.group(0))
+        for tag, at, head, size in _packets(data) or []:
+            if tag in (6, 14):
+                out.add(_fingerprint(data[at + head:at + head + size]))
+    return out - {""}
+
+
+def signatures(repo: str, commits: list[str]) -> dict[str, str]:
+    """{commit: its signature, "" for none} of `commits`, read in one git run however many they are."""
+    if not commits:
+        return {}
+    out = _run(["git", "-C", repo, "cat-file", "--batch"], "git cat-file", GIT_TIMEOUT, input="".join(f"{c}\n" for c in commits).encode()).stdout
+    found, at = {}, 0
+    for c in commits:
+        end = out.find(b"\n", at)
+        about = out[at:end].split() if end >= 0 else []
+        if len(about) != 3 or about[1] != b"commit" or not about[2].isdigit():
+            raise GitError("git's answer about the Trust's commits couldn't be read")
+        size = int(about[2])
+        found[c] = _split_commit(out[end + 1:end + 1 + size])[1]
+        at = end + 1 + size + 1
+    return found
+
+
+def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authority], take=None, fresh=None,
+          passed: set[tuple[str, str]] | None = None) -> Advance:
+    """Judge the tip of a Trust file by file (R10.7): its AppKata.md at `path` and each key file of its keys
+    folder, each by its owner, the commit that last changed it (`Owned`). The tip is applied when every file
+    passes, and the Trust halts at the first that doesn't: `stopped` is that file's owner, and nothing of the
+    tip is applied. The history is only how an owner is found. Every change since the last verified commit
+    used to be walked and checked in the history's order, with rules of its own for branches beside a
+    publication, walks that stopped and keys a refused commit had published (#899: the owner's model).
+
+    A file passes when each of its owners that isn't applied yet (`since` is the commit recorded for the
+    version applied last, "" for none) is signed by an enabled Authority, or has a commit built on it that
+    has the file as the tip has it and that an enabled Authority signed: that Authority vouches for the file
+    as it stands (R10.7.5). Such a commit is looked for from the tip down, among the commits whose signature
+    names an enabled Authority's key (`signature_names`), until one verifies or VOUCH_TRIES of them didn't.
+    An OpenPGP signature is checked with the keys the `authorities` carry, a pending one's too:
+    "unknown-signer" is a signature that verified, by a key that is no Authority yet, and "no-key" one whose
+    key isn't among them.
+
+    The key files are judged first, with the keys as they are when this starts (R10.7.4). `take(paths)` is then
+    called with the key files that passed: it reads them, as the tip has them, into the keys the `authorities`
+    carry. A key file that didn't pass is judged again after that, and so on until no further one passes; then
+    AppKata.md is judged with the keys as they then are. So what a key file publishes counts wherever in the
+    history it was published, a revocation above all: git lists two commits that neither is built on in an
+    order the writer of the merge that joins them chooses, and a change signed with a stolen key was checked
+    before the revocation was read wherever that order put it first (CR1 #873).
+
+    The tip must be built on `since`: when it isn't, the history was rewritten (R10.7.2). A keys folder over
+    one of its limits at the tip is problem "keys": nothing of such a folder is read (R10.7.1).
+
+    `passed` holds the key files that passed when this same tip was judged before in the same sync, each as
+    (its path, its owners), and is added to: a sync judges again once it has found a key for the commit a Trust
+    halted at, and a key file passes with the keys as they were when the sync started, not with what that file,
+    or another, has published since. Judged again with those, the commit in which a key's owner publishes its
+    revocation, signed with that key, stopped the Trust at itself (found with CR1 #873).
+
+    `fresh(fingerprint)` is called before a commit that an enabled OpenPGP Authority's key signed passes:
     it brings that key up to date from outside the repository (the key server's copy, R10.7.4) and says whether
     the key the `authorities` carry changed by it. The commit is then checked again, and it is that check that
     counts: a key revoked there signs no change that isn't applied yet. Whoever can push chooses the history a
@@ -1106,14 +1193,34 @@ def advance(repo: str, tip: str, path: str, since: str, authorities: list[Author
     many commits it signed."""
     if since and not is_ancestor(repo, since, tip):
         return Advance(verified=since, problem="rewritten")
+    res = Advance(verified=since)
+    try:
+        owned = Owned(repo, tip, path, since)
+    except KeysOverLimit as e:
+        res.problem, res.detail = "keys", str(e)
+        return res
     enabled = {same_key(a.kind, a.fingerprint) for a in authorities if a.enabled and not a.pending}
     known = {same_key(a.kind, a.fingerprint) for a in authorities if not a.pending}
-    accepted = {} if accepted is None else accepted
-    order, parents, _ = _touching(repo, tip, signed_paths(path), since)
-    res = Advance(verified=since)
+    checked: dict[str, Check] = {}        # each commit's check with the keys as they are; emptied when they change
+    used: dict[str, Check] = {}           # the commits a file passed by
+    signed: dict[str, str] = {}           # commits' signatures, read when a file's owner doesn't pass
+    named: dict[str, set[str]] = {}       # the fingerprints a signature by an enabled OpenPGP Authority may name
 
     def keys() -> list[str]:
         return [a.key for a in authorities if a.kind == "gpg" and a.key]
+
+    def check(c: str) -> Check:
+        if c not in checked:
+            chk = check_commit(repo, c, keys())
+            if (fresh and chk.status == "good" and chk.signer.kind == "gpg" and chk.signer.fingerprint.upper() in enabled
+                    and fresh(chk.signer.fingerprint)):
+                named.clear()
+                chk = check_commit(repo, c, keys())
+            checked[c] = chk
+        return checked[c]
+
+    def good(chk: Check) -> bool:
+        return chk.status == "good" and same_key(chk.signer.kind, chk.signer.fingerprint) in enabled
 
     def problem(chk: Check) -> str:
         fpr = same_key(chk.signer.kind, chk.signer.fingerprint) if chk.signer else ""
@@ -1125,92 +1232,82 @@ def advance(repo: str, tip: str, path: str, since: str, authorities: list[Author
         # is a new signer yet, whatever name the commit carries. It was an unknown signer, offered
         # for trusting under the commit author's name (CR1 #288).
         return "no-key" if chk.status == "nokey" and fpr else "bad"
-    refused: list[str] = []           # the commits this walk refused: where it stopped
-    at = len(order)
-    for at, c in enumerate(order):
-        if c in accepted:
-            continue
-        chk = check_commit(repo, c, keys())
-        if (fresh and chk.status == "good" and chk.signer.kind == "gpg" and chk.signer.fingerprint.upper() in enabled
-                and fresh(chk.signer.fingerprint)):
-            chk = check_commit(repo, c, keys())
-        if not (chk.status == "good" and same_key(chk.signer.kind, chk.signer.fingerprint) in enabled):
-            res.stopped, res.problem, refused = chk, problem(chk), [c]
+
+    def names_an_authority(c: str, among: list[str]) -> bool:
+        """Whether a commit's signature names an enabled Authority's key, a subkey of an OpenPGP one too: read
+        from the signature, with nothing checked. The signatures of `among` are read with it, in one run."""
+        if c not in signed:
+            signed.update(signatures(repo, [other for other in among if other not in signed]))
+        kind, name = signature_names(signed[c])
+        if kind == "ssh":
+            return name in enabled
+        if kind == "gpg":
+            if "gpg" not in named:
+                named["gpg"] = set()
+                for a in authorities:
+                    if a.kind == "gpg" and a.enabled and not a.pending:
+                        named["gpg"] |= {a.fingerprint.upper()} | key_fingerprints(a.key.split(REVOKER)[0])
+            return any(fpr == name or (len(name) == 16 and fpr.endswith(name)) for fpr in named["gpg"])
+        return False
+
+    def waits(f: str) -> list[Check]:
+        """The checks of a file's owners that don't pass, none when the file passes (R10.7, R10.7.5)."""
+        failing = []
+        for owner in owned.owners[f]:
+            chk = check(owner)
+            if good(chk):
+                used[owner] = chk
+            else:
+                failing.append(chk)
+        left, tries = {chk.commit for chk in failing}, 0
+        above = owned.above(f) if left else []
+        for c in above:
+            if not names_an_authority(c, above):
+                continue
+            chk = check(c)
+            if good(chk):
+                vouched = owned.built_on(f, c) & left
+                if vouched:
+                    used[c] = chk
+                    left -= vouched
+                    if not left:
+                        break
+            else:
+                tries += 1
+                if tries >= VOUCH_TRIES:
+                    break
+        return [chk for chk in failing if chk.commit in left]
+
+    passed = set() if passed is None else passed
+
+    def earlier(f: str) -> tuple[str, str]:
+        return f, " ".join(owned.owners[f])
+    waiting = [f for f in owned.files if f != path]
+    while waiting:
+        now = [f for f in waiting if earlier(f) in passed or not waits(f)]
+        new = [f for f in now if earlier(f) not in passed]         # (the others were read when they passed, in this sync)
+        passed.update(earlier(f) for f in now)
+        if not now:
             break
-        had = [(a, a.key) for a in authorities]
-        if took:
-            try:
-                took(c)
-            except KeysOverLimit as e:
-                res.stopped, res.problem, res.detail, refused = chk, "keys", str(e), [c]
-                break
-        accepted[c] = chk
-        changed = {a.fingerprint.upper() for a, key in had if a.key != key}
-        beside = _refused_beside(repo, c, order[:at], parents, accepted, changed, keys()) if changed else []
-        if beside:
-            res.stopped, res.problem, refused = beside[0], problem(beside[0]), [again.commit for again in beside]
-            break
-    # what is built on a refused commit is refused with it
-    lost = set(refused)
-    for c, above in parents.items():
-        if c not in lost and any(p in lost for p in above):
-            lost.add(c)
-    for c in lost & set(accepted):
-        del accepted[c]
-    # What this sync has accepted, in the walk's order: this walk's commits, and those of the walks before it, which
-    # may lie after this walk's stop. A second walk stops before a commit the first accepted when the first refused
-    # a commit beside a publication, which is listed before it, and the second comes to that commit again: cut at
-    # its stop, it dropped the publishing commit and verified nothing (#881's review, U01-3).
-    kept = {c: accepted[c] for c in order if c in accepted}
-    # The line the verified commit moves along: each accepted commit that is built on the one before it, from
-    # `since` on. `built[c]` is how many of the line's commits c is built on (they are one line, so the first
-    # that many), -1 for a commit that isn't built on `since`.
-    line: list[str] = []
-    built: dict[str, int] = {}
-    for c, above in parents.items():
-        on = max([built.get(p, 0 if p == since else -1) for p in above], default=-1) if since else \
-            max([built.get(p, 0) for p in above], default=0)
-        if on == len(line) and c in kept:
-            line.append(c)
-            on += 1
-        built[c] = on
-    # and no further than what every commit that no walk of this sync reached is built on (see above)
-    unread = [c for c in order[at + 1:] if c not in lost and c not in accepted]
-    reach = min([max(built[c], 0) for c in unread] + [len(line)])
-    res.verified = line[reach - 1] if reach else since
-    res.checks = [*kept.values()] + ([res.stopped] if res.stopped else [])
-    # Of those, the commits that are applied: the verified commit and what it is built on. The rest were accepted
-    # and are not applied: a commit on a branch not yet joined to the verified line, one the verified commit was
-    # held back from (above), and one an earlier walk of this sync accepted that lies after this walk's stop. What
-    # is said of a signer's applied changes ("Last signed") was said of every accepted commit (#881's review, B2-2).
-    under, todo = set(), [res.verified] if res.verified in kept else []
-    while todo:
-        c = todo.pop()
-        if c not in under:
-            under.add(c)
-            todo.extend(parents.get(c, []))
-    res.applied = [chk for c, chk in kept.items() if c in under]
+        res.passed += now
+        waiting = [f for f in waiting if f not in now]
+        if take and new:
+            had = keys()
+            take(list(res.passed))
+            if keys() != had:
+                checked.clear()
+                named.clear()
+    halted = [(f, waits(f)) for f in [*waiting, path]]
+    halted = [(f, failing) for f, failing in halted if failing]
+    if halted:
+        res.file, failing = halted[0]
+        res.stopped, res.problem = failing[0], problem(failing[0])
+        signer = same_key(res.stopped.signer.kind, res.stopped.signer.fingerprint) if res.stopped.signer else ""
+        res.waiting = len({chk.commit for _, failing in halted for chk in failing
+                           if chk.signer and same_key(chk.signer.kind, chk.signer.fingerprint) == signer})
+        res.checks = [res.stopped]
+        return res
+    res.verified = owned.start()
+    res.applied = [used[c] for c in owned.parents if c in used]
+    res.checks = list(res.applied)
     return res
-
-
-def _refused_beside(repo: str, publishing: str, before: list[str], parents: dict[str, list[str]], accepted: dict[str, Check],
-                    changed: set[str], keys: list[str]) -> list[Check]:
-    """The checks, made again with `keys`, of the accepted commits of `before` that no longer verify now that
-    the commit `publishing` changed the keys of the Authorities `changed` (their fingerprints): of those
-    commits, the ones one of these keys signed that aren't under `publishing` (R10.7.4). A commit under it
-    was checked with the key as it was before, and stays: a revocation doesn't take back what its key
-    signed under the commit that publishes it."""
-    under, todo = {publishing}, [publishing]
-    while todo:
-        for p in parents.get(todo.pop(), []):
-            if p not in under:
-                under.add(p)
-                todo.append(p)
-    out = []
-    for c in before:
-        signer = accepted[c].signer if c in accepted else None
-        if signer and c not in under and signer.kind == "gpg" and signer.fingerprint.upper() in changed:
-            again = check_commit(repo, c, keys)
-            if again.status != "good":
-                out.append(again)
-    return out

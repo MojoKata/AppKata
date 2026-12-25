@@ -94,7 +94,8 @@ R7.6.2. **Adding a Trust.** The **+ Add trust** button opens a dialog:
 2. For a root URL, AppKata looks for `AppKata.md` in the root, then in `docs/`. The file must
    exist. For a URL that points to a file (R7.6.1) it is that file and no other: when the
    repository has no such file, the dialog says so.
-3. AppKata checks that the commits that last changed `AppKata.md` are signed (R10.7).
+3. AppKata checks that each of the Trust's files, its `AppKata.md` and each key file, is covered
+   by a signature (R10.7.1).
 4. It shows each signing key: its type, its fingerprint, and the identity it maps to.
 5. The user picks the Trust's **Score** (R7.6.8; default 3 stars).
 6. The user confirms. The Trust and one **Authority** record per signing key are created.
@@ -107,8 +108,8 @@ R7.6.3. **Trust rows** form a vertical scrolling list. Each row shows:
 - When it was last synced.
 - Partly overlapping avatars of its enabled Authorities. After four, a "+N" chip is shown
   instead of more avatars.
-- A warning indicator when the Trust needs attention: an unsigned change, a commit by an
-  unknown signer (R10.8), or parse warnings (R10.2).
+- A warning indicator when the Trust needs attention: it has halted (R10.8), a new signer waits
+  to be confirmed, or its file has parse warnings (R10.2).
 
 R7.6.4. Hovering an avatar shows a popup with details of the signer:
 

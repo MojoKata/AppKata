@@ -76,8 +76,9 @@ R11.1.8. **Data**: where AppKata keeps its files (R1.8), each with an icon-only 
 R11.2. **Import and export.** Sources (with their settings), pins, Trusts (with
 their Authorities and Scores) and settings are exported to a JSON file. Tokens and the review file path
 are not exported. Importing adds what isn't already there and leaves existing Sources and
-Trusts as they are. An imported Trust is accepted only if the commit that last changed its
-`AppKata.md` is signed by one of its exported Authorities. A Source's download filter that isn't
+Trusts as they are. An imported Trust is accepted only if each of its files, its `AppKata.md`
+and each key file, passes with its exported Authorities as it would at a sync (R10.7); when one
+doesn't, the import's problem names the file and the commit. A Source's download filter that isn't
 valid (R2.6.4) is left out, and the App log (R14) says which. One AppKata had no memory to read
 is kept as written (R2.6.4), and the App log says that too. A plain text file of URLs (one per
 line, `#` for comments) can also be imported as Sources. Import and export are recorded in the

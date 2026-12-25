@@ -122,10 +122,9 @@ def _valid_filters(settings, url: str, problems: list[str]) -> dict:
 
 
 def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.KeyServer | None = None) -> str:
-    """A Trust from an export keeps its Authorities: its current AppKata.md is accepted when the
-    commit that last changed it or its keys folder is signed by one of them (R10.7), and each such
-    commit when a merge joined several (R10.7.1). The key server is asked about each OpenPGP Authority
-    that signed one of them, as it is when a Trust is added (R10.7.4, `sync.with_key_server`)."""
+    """A Trust from an export keeps its Authorities: its tip is accepted when each of its files, its AppKata.md
+    and each key file, passes with them as it would at a sync (R10.7, R11.2; `sync.follow`). The key server is
+    asked about each OpenPGP Authority that signed a change of it (R10.7.4)."""
     try:
         loc = gitsig.locate(t["url"])     # the file may be someone else's: its URL is refused like a typed one (CR1 #228)
     except gitsig.GitError as e:
@@ -145,53 +144,24 @@ def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.Ke
         tip = gitsig.fetch(loc, os.path.join(dest, "repo"))
         repo = os.path.join(dest, "repo")
         path = gitsig.find_file(repo, tip, t.get("path") or loc.path)
-        commit, last = gitsig.trust_start(repo, tip, gitsig.signed_paths(path))
-        # The Authorities are the file's, and so are their keys: each is brought up to date with what the Trust
-        # publishes of that same key in its keys folder, as the commit it starts at has it (R10.7.4), before
-        # that commit is checked with it. Over a limit nothing of the folder is read, and the Trust isn't added.
-        published = gitsig.repo_gpg_keys(repo, commit) if commit else []
-        with_key = [a for a in auths if a["kind"] == "gpg" and a.get("key")]
-        own = gitsig.gpg_keys_of({a["fingerprint"].upper() for a in with_key}, published) if with_key else {}
-        for a in with_key:
-            if own.get(a["fingerprint"].upper()):
-                a["key"] = gitsig.taken_in(a["key"], a["fingerprint"], [], own[a["fingerprint"].upper()]) or a["key"]
-        revoked = gitsig.revocations_taken({a["fingerprint"].upper(): a["key"] for a in with_key}, published) if with_key else {}
-        for a in with_key:
-            a["key"] = revoked.get(a["fingerprint"].upper(), a["key"])
-        # (an SSH fingerprint as it is written; it was compared in capitals, and two that differ in case were one: CR1 #876)
-        fps = {gitsig.same_key(a["kind"], a["fingerprint"]) for a in auths if a.get("enabled", True)}
-        signed: dict[str, list[str]] = {}         # each signer's commits among them
-        last_signed: dict[str, tuple[str, str]] = {}      # and the one of them it signed last, with its date
-        renewed: set[str] = set()                 # the Authorities whose key was asked for because it is past its date
-        for change in last:
-            chk = gitsig.check_commit(repo, change, [a["key"] for a in auths if a["kind"] == "gpg" and a.get("key")])
-            if chk.status == "bad" and chk.reason == gitsig.EXPIRED and chk.signer and chk.signer.kind == "gpg":
-                # The key as the file and the keys folder have it is past its date, and the key server may have its
-                # new one (R10.7.4): it is asked now, as that key's one request, and the change checked again. It
-                # was asked only once every change had verified (#881's review, D4-1; `sync._preview_trust`).
-                fpr = gitsig.same_key("gpg", chk.signer.fingerprint)
-                a = next((a for a in with_key if gitsig.same_key("gpg", a["fingerprint"]) == fpr and fpr in fps), None)
-                if a is not None and fpr not in renewed:
-                    renewed.add(fpr)
-                    a["key"] = sync.with_key_server(http, a["fingerprint"], a["key"], server) or a["key"]
-                    chk = gitsig.check_commit(repo, change, [a["key"] for a in auths if a["kind"] == "gpg" and a.get("key")])
-            if chk.status != "good" or not chk.signer or gitsig.same_key(chk.signer.kind, chk.signer.fingerprint) not in fps:
-                return f"the latest change ({change[:7]}) isn't signed by one of its authorities"
-            signed.setdefault(gitsig.same_key(chk.signer.kind, chk.signer.fingerprint), []).append(change)
-            last_signed[gitsig.same_key(chk.signer.kind, chk.signer.fingerprint)] = (change, chk.date)
-        # and with what keys.openpgp.org has of each OpenPGP Authority's key that signed one of them, asked once for
-        # a key: the file's copy and the history's are what their writers chose to give (R10.7.4)
-        for a in with_key:
-            mine = signed.pop(gitsig.same_key(a["kind"], a["fingerprint"]), [])
-            if gitsig.same_key(a["kind"], a["fingerprint"]) in renewed:
-                key = a["key"]                # asked already: each of its changes is checked with what was taken in
-            else:
-                key = sync.with_key_server(http, a["fingerprint"], a["key"], server) if mine else ""
-            for change in mine if key else []:
-                chk = gitsig.check_commit(repo, change, [key])
-                if chk.status != "good":
-                    return f"the signature on the latest change ({change[:7]}) couldn't be verified: {chk.reason or chk.status}"
-            a["key"] = key or a["key"]
+        # The Authorities are the file's, and so are their keys: the tip is judged with them as a sync judges it,
+        # the key files first, whose published copies bring each key up to date (R10.7.4). Over a limit nothing
+        # of the folder is read, and the Trust isn't added.
+        judged = [gitsig.Authority(a["kind"], a["fingerprint"], a.get("key") or "", bool(a.get("enabled", True))) for a in auths]
+        adv = sync.follow(http, repo, tip, path, "", judged, server if server is not None else sync.KeyServer())
+        if adv.problem == "keys":
+            return adv.detail
+        if adv.problem:
+            change = f"the latest change of {adv.file or path} ({(adv.stopped.commit if adv.stopped else tip)[:7]})"
+            if adv.problem == "bad" and adv.stopped and adv.stopped.signer and adv.stopped.reason:
+                return f"the signature on {change} couldn't be verified: {adv.stopped.reason}"
+            return f"{change} isn't signed by one of its authorities"
+        for a, with_key in zip(auths, judged):
+            if with_key.key:
+                a["key"] = with_key.key
+        commit = adv.verified
+        # each Authority's last change among those the tip passed by, with its date
+        last_signed = {gitsig.same_key(chk.signer.kind, chk.signer.fingerprint): (chk.commit, chk.date) for chk in adv.applied}
         tf = trustfile.parse(gitsig.show(repo, commit, path))
         final = sync.trust_dir(t["url"], root)
         shutil.rmtree(final, ignore_errors=True)

@@ -4174,8 +4174,8 @@ def test_cancel_stops_a_trusts_key_lookup_and_the_trust_keeps_what_the_last_sync
                ("https://git.example.org/o/reviews", "Reviews", "AppKata.md", "a" * 40, "before", "before", now())).lastrowid
     stopped = gitsig.Check("b" * 40, "nokey", gitsig.Signer("gpg", "C" * 40))
     monkeypatch.setattr(gitsig, "fetch", lambda loc, dest: "b" * 40)
-    monkeypatch.setattr(gitsig, "advance", lambda *a: gitsig.Advance("a" * 40, [stopped], stopped, "unknown-signer"))
-    monkeypatch.setattr(gitsig, "repo_gpg_keys", lambda repo, commit: [])
+    monkeypatch.setattr(gitsig, "judge", lambda *a: gitsig.Advance("a" * 40, [stopped], stopped, "unknown-signer"))
+    monkeypatch.setattr(gitsig, "repo_gpg_keys", lambda repo, commit, only=None: [])
     progress, answers = sync.Progress(), []
     sync.sync_all(db, names(Http({}, opener=cancelling(clock, progress, answers))), progress, root=str(tmp_path))
     assert [(a.geturl(), a.reads) for a in answers] == [("https://keys.openpgp.org/vks/v1/by-fingerprint/" + "C" * 40, 5)]

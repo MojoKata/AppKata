@@ -187,10 +187,10 @@ class Preview:
     url: str
     name: str
     path: str
-    commit: str                                          # the signed commit that last changed the file (the last of them)
+    commit: str                                          # the newest signed commit that covers a file of the Trust (R10.7.1)
     date: str
     signers: list[dict] = field(default_factory=list)   # {kind, fingerprint, key, name, email}
-    start: str = ""                                      # the commit the Trust starts at, when it isn't `commit` (gitsig.trust_start)
+    start: str = ""                                      # the commit recorded for the version added (gitsig.Owned.start, R10.7.2)
     apps: int = 0
     warnings: list[str] = field(default_factory=list)
     error: str = ""
@@ -244,18 +244,17 @@ def _looked(server: KeyServer) -> str:
     return "looked in .appkata/keys/; keys.openpgp.org gave no answer" if server.no_answer else "looked in .appkata/keys/ and keys.openpgp.org"
 
 
-def _find_signer(http: Http, repo: str, chk: gitsig.Check, at: str, server: KeyServer | None = None,
+def _find_signer(http: Http, repo: str, chk: gitsig.Check, published, server: KeyServer | None = None,
                  asked: set[str] | None = None) -> gitsig.Check:
     """Look for the key of an OpenPGP signature that named one AppKata doesn't have (a "nokey" check),
-    and check the commit again with it: first among the keys the Trust publishes, as the commit `at`
-    has them, then at keys.openpgp.org. The check made with the key, which is then its signer's `key`;
+    and check the commit again with it: first among the keys the Trust publishes, which `published()`
+    gives, then at keys.openpgp.org. The check made with the key, which is then its signer's `key`;
     `chk` itself when the key is found nowhere.
 
-    `at` is the last verified commit, or the commit a Trust is being added at (R10.7.1), "" for none:
-    never the commit whose signer is looked for, at a sync. That commit's own folder is its pusher's,
-    whoever that is: it was the one read, so a commit brought the key it was to be checked with, and a
-    folder over its limits there stopped the Trust without the key server being asked (#839's review,
-    B3-4, and the owner's decision 6.3).
+    `published()` gives the key files that have passed, as the tip has them, at a sync, and the tip's
+    whole folder when a Trust is being added (R10.7.1): never a key file nobody stands behind. The
+    folder of the commit whose signer is looked for was the one read, whoever pushed it, so a commit
+    brought the key it was to be checked with (#839's review, B3-4, and the owner's decision 6.3).
 
     A signature names the key that made it, and that is a signing subkey for anyone who signs with
     one, while a signer is known by the main key (R10.7.1). So no published key is picked by the
@@ -276,7 +275,7 @@ def _find_signer(http: Http, repo: str, chk: gitsig.Check, at: str, server: KeyS
 
     `asked` is given the main fingerprint of a key that was found at the key server: what the key server has of
     that key is then in the key found, and whoever keeps `asked` need not ask for it again (R10.7.4)."""
-    places = (lambda: gitsig.repo_gpg_keys(repo, at) if at else [], lambda: [_key_server(http, chk.signer.fingerprint, server)])
+    places = (published, lambda: [_key_server(http, chk.signer.fingerprint, server)])
     for place in places:
         copies = [copy for copy in place() if copy]
         keys: dict[str, str] = {}         # the place's key for a main key's fingerprint, made once
@@ -309,23 +308,6 @@ def with_key_server(http: Http, fingerprint: str, key: str, server: KeyServer | 
     return taken if taken != key else ""
 
 
-def _take_key(db: DB, tid: int, a: gitsig.Authority, copies: list[str], parts: list[str | bytes] = ()) -> bool:
-    """Add to an Authority's stored OpenPGP key what `copies` hold of the same key, the one whose main
-    key has the Authority's fingerprint (R10.7.4), and `parts`, which are that key alone already
-    (`gitsig.gpg_keys_of`); True when the stored key changed. The key stored
-    when the Authority was added was never read again: once its owner extended its expiry date every
-    later commit was "signed by an expired key" for good, and a revocation was never seen (CR1 #241)."""
-    return _store_key(db, tid, a, gitsig.taken_in(a.key, a.fingerprint, copies, parts))
-
-
-def _store_key(db: DB, tid: int, a: gitsig.Authority, key: str) -> bool:
-    if not key or key == a.key:
-        return False
-    db.x("UPDATE authorities SET key=? WHERE trust_id=? AND fingerprint=?", (key, tid, a.fingerprint))
-    a.key = key
-    return True
-
-
 def preview_trust(http: Http, url: str, root: str | None = None) -> Preview:
     """What adding the Trust at `url` would accept, or why it can't be added (`error`). Whatever goes
     wrong is the preview's error: the thread behind Add trust has nobody to pass one on to, and an
@@ -348,27 +330,24 @@ def _preview_trust(http: Http, url: str) -> Preview:
         tip = gitsig.fetch(loc, os.path.join(dest, "repo"))
         repo = os.path.join(dest, "repo")
         path = gitsig.find_file(repo, tip, loc.path)
-        # every commit that last changed the file or the keys folder must be signed (R10.7.1): one, or several
-        # that a merge joined
-        start, last = gitsig.trust_start(repo, tip, gitsig.signed_paths(path))
-        content = gitsig.show(repo, start, path)
+        # Each file the Trust is made of, its AppKata.md and each key file, with its owner: the commit that last
+        # changed it (R10.7, R10.7.3). A folder over a limit is read not at all, and no Trust is added with it.
+        owned = gitsig.Owned(repo, tip, path)
+        content = gitsig.show(repo, tip, path)
         tf = trustfile.parse(content)
-        checks = [gitsig.check_commit(repo, commit) for commit in last]
-        p = Preview(url, trust_name(url, content), path, last[-1], checks[-1].date, apps=len(tf.rows), warnings=tf.warnings,
-                    repo_dir=repo, start=start)
-        signers: dict[str, dict] = {}
-        signed: dict[str, list[str]] = {}         # each signer's commits among them
+        p = Preview(url, trust_name(url, content), path, "", "", apps=len(tf.rows), warnings=tf.warnings, repo_dir=repo,
+                    start=owned.start())
         asked: set[str] = set()                   # the OpenPGP signers whose key was found at the key server
         server = KeyServer()                      # this preview's: after one request without an answer no more are made
         found: dict[str, str] = {}                # the keys looked for and found, in the folder or at the key server
         renewed: dict[str, str] = {}              # and the ones asked about because the folder's copy is past its date
-        for commit, chk in zip(last, checks):
-            if chk.status == "unsigned":
-                which = "The commit" if len(last) == 1 else f"One of the {len(last)} commits"
-                # what that commit changed: the file, or the keys folder alone
-                what = path if commit in gitsig.commits_touching(repo, tip, path) else gitsig.KEYS_FOLDER + "/"
-                p.error = f"{which} that last changed {what} ({commit[:7]}) isn't signed. A Trust needs signed changes."
-                return p
+        checks: dict[str, gitsig.Check] = {}
+
+        def verify(commit: str) -> gitsig.Check:
+            """A commit's check, with its OpenPGP key looked for where a Trust publishes keys (R10.7.1)."""
+            if commit in checks:
+                return checks[commit]
+            chk = gitsig.check_commit(repo, commit)
             if chk.status == "nokey" and chk.signer and found:
                 # A key found for an earlier one of these commits is tried before it is looked for again: two
                 # commits by one key that the folder lacks were two requests to the key server for that key,
@@ -378,8 +357,8 @@ def _preview_trust(http: Http, url: str) -> Preview:
                     got.signer.key = found[gitsig.same_key("gpg", got.signer.fingerprint)]
                     chk = got
             if chk.status == "nokey" and chk.signer:
-                # in the folder as the commit the Trust starts at has it: each last change has that same folder
-                chk = _find_signer(http, repo, chk, start, server, asked)
+                # in the folder as the tip has it: what the Trust would be added with
+                chk = _find_signer(http, repo, chk, lambda: gitsig.repo_gpg_keys(repo, tip), server, asked)
                 if chk.status != "nokey" and chk.signer and chk.signer.key:
                     found[gitsig.same_key("gpg", chk.signer.fingerprint)] = chk.signer.key
             if chk.status == "bad" and chk.reason == gitsig.EXPIRED and chk.signer and chk.signer.kind == "gpg" and chk.signer.key:
@@ -395,21 +374,61 @@ def _preview_trust(http: Http, url: str) -> Preview:
                     chk = gitsig.check_commit(repo, commit, [renewed[fpr]])
                     if chk.signer:
                         chk.signer.key = renewed[fpr]
-            if chk.status != "good" or not chk.signer:
-                p.error = (f"The signature on {commit[:7]} couldn't be verified: {chk.reason or chk.status}." if chk.status != "nokey"
-                           else f"The OpenPGP key {gitsig_short(chk.signer.fingerprint if chk.signer else '')} that signed {commit[:7]} "
-                                f"couldn't be found ({_looked(server)}).")
-                return p
+            checks[commit] = chk
+            return chk
+
+        def good(commit: str) -> bool:
+            return verify(commit).status == "good" and verify(commit).signer is not None
+
+        # Who covers each file (R10.7.1): for each of its owners the newest signed owner, of any of the files, that
+        # is that owner or is built on it with the file as it stands; where there is none, the first signed commit
+        # from the tip down that is (R10.7.5). Nobody is an Authority yet, so a signature only has to verify.
+        owners = sorted({c for f in owned.files for c in owned.owners[f]}, key=owned.order.__getitem__, reverse=True)
+        covering: list[str] = []
+        signatures: dict[str, str] = {}
+        for f in owned.files:
+            for owner in owned.owners[f]:
+                by = next((c for c in owners if (c == owner or owner in owned.built_on(f, c)) and good(c)), "")
+                above, tried = ([] if by else owned.above(f)), []
+                signatures.update(gitsig.signatures(repo, [c for c in above if c not in signatures]))
+                for c in above:
+                    if signatures[c] and owner in owned.built_on(f, c):
+                        if good(c):
+                            by = c
+                            break
+                        tried.append(c)
+                        if len(tried) >= gitsig.VOUCH_TRIES:
+                            break
+                if not by:
+                    chk = verify(owner)
+                    if chk.status == "unsigned" and tried:
+                        # a signed commit is built on it, and its signature is what stands in the way: say that
+                        owner, chk = tried[0], verify(tried[0])
+                    if chk.status == "unsigned":
+                        p.error = (f"The commit that last changed {f} ({owner[:7]}) isn't signed, and no signed commit is built on it. "
+                                   "A Trust needs signed changes.")
+                    elif chk.status == "nokey":
+                        p.error = (f"The OpenPGP key {gitsig_short(chk.signer.fingerprint if chk.signer else '')} that signed {owner[:7]} "
+                                   f"couldn't be found ({_looked(server)}).")
+                    else:
+                        p.error = f"The signature on {owner[:7]} couldn't be verified: {chk.reason or chk.status}."
+                    return p
+                if by not in covering:
+                    covering.append(by)
+        covering.sort(key=owned.order.__getitem__)
+        signers: dict[str, dict] = {}
+        signed: dict[str, list[str]] = {}         # each signer's commits among them
+        for commit in covering:
+            chk = verify(commit)
             s = chk.signer
             signers[gitsig.same_key(s.kind, s.fingerprint)] = {
                 "kind": s.kind, "fingerprint": s.fingerprint, "key": s.key, "name": s.name or chk.author,
                 "email": s.email or chk.author_email, "commit": commit, "date": chk.date}
             signed.setdefault(gitsig.same_key(s.kind, s.fingerprint), []).append(commit)
-        # The folder of the commit a Trust starts at is the first one its keys are read from (R10.7.4), whatever
-        # kind of key signed that commit: over a limit, nothing of it is read, and no Trust is added at it
-        published = gitsig.repo_gpg_keys(repo, start)
-        # and what that folder says of a signer's key beyond a copy of it: a revocation published by itself, or one
+        p.commit, p.date = covering[-1], verify(covering[-1]).date
+        # What the tip's folder says of a signer's key beyond a copy of it: a revocation published by itself, or one
         # by the key's designated revoker (R10.7.4). The commit is checked again with the key as it then is.
+        published = gitsig.repo_gpg_keys(repo, tip)
         mine = {fpr: s for fpr, s in signers.items() if s["kind"] == "gpg" and s["key"]}
         for fpr, key in gitsig.revocations_taken({fpr: s["key"] for fpr, s in mine.items()}, published).items():
             chk = gitsig.check_commit(repo, mine[fpr]["commit"], [key])
@@ -433,7 +452,7 @@ def _preview_trust(http: Http, url: str) -> Preview:
             s["key"] = key or s["key"]
         p.signers = list(signers.values())
         return p
-    except gitsig.KeysOverLimit as e:        # the folder of the commit the Trust would start at (R10.7.1)
+    except gitsig.KeysOverLimit as e:        # the folder as the tip has it (R10.7.1)
         return Preview(url, "", loc.path, "", "", error=f"{e}.")
     except gitsig.GitError as e:
         return Preview(url, "", loc.path, "", "", error=str(e))
@@ -495,9 +514,101 @@ def sync_own(db: DB, tid: int) -> None:
         db.x("UPDATE trusts SET synced_at=?, warnings=? WHERE id=?", (now(), json.dumps(tf.warnings if content else []), tid))
 
 
+def follow(http: Http, repo: str, tip: str, path: str, since: str, auths: list[gitsig.Authority],
+           key_server: KeyServer, store=None) -> gitsig.Advance:
+    """Judge a Trust's tip (`gitsig.judge`) with what is known outside the commits themselves: the key files
+    that passed are read into the Authorities' keys, the key server is asked about an Authority's key before a
+    change it signed passes, and a key a signature names that isn't at hand is looked for. A sync and an import
+    both judge this way (R10.7, R11.2). `auths` is added to (a new signer whose key was found, pending) and
+    its keys are brought up to date; `store(authority, key)` is called before an Authority's key changes."""
+    def keep(a: gitsig.Authority, key: str) -> bool:
+        if not key or key == a.key:
+            return False
+        if store:
+            store(a, key)
+        a.key = key
+        return True
+
+    def take(paths: list[str]) -> None:
+        """What the Trust publishes of its Authorities' OpenPGP keys in the key files that passed, as the tip has
+        them, added to their stored keys (R10.7.4). Each file is read once for all the Authorities, and each is
+        given only its own key out of it. The key stored when the Authority was added was never read again:
+        once its owner extended its expiry date every later commit was "signed by an expired key" for good, and
+        a revocation was never seen (CR1 #241)."""
+        gpg_auths = [a for a in auths if a.kind == "gpg" and a.key]
+        if not gpg_auths:
+            return
+        published = gitsig.repo_gpg_keys(repo, tip, paths)
+        own = gitsig.gpg_keys_of({a.fingerprint.upper() for a in gpg_auths}, published)
+        for a in gpg_auths:
+            if own.get(a.fingerprint.upper()):
+                keep(a, gitsig.taken_in(a.key, a.fingerprint, [], own[a.fingerprint.upper()]))
+        # and a revocation published by itself, or made by a key's designated revoker (R10.7.4)
+        revoked = gitsig.revocations_taken({a.fingerprint.upper(): a.key for a in gpg_auths}, published)
+        for a in gpg_auths:
+            keep(a, revoked.get(a.fingerprint.upper(), ""))
+    # the keys this sync has the key server's copy of, or asked it for in vain: an Authority's that `fresh` asked
+    # for, and a key that was found there when it was looked for by the fingerprint a signature named, which
+    # is a subkey's for whoever signs with one. That one was asked for again by its main key's fingerprint,
+    # two requests in a sync for one key (#881's review, B3-2)
+    asked: set[str] = set()
+
+    def fresh(fingerprint: str) -> bool:
+        """The key server's copy of an enabled OpenPGP Authority's key, taken into the stored one before the
+        first change of this sync that the key signed passes (R10.7.4); True when the stored key changed.
+        Asked once a sync for a key, and never for a key no new change is signed with. The repository was
+        the only place a revocation was read from, in a history that whoever can push chooses: a force push
+        that dropped the commit publishing it left the key good (#839's review, FWC-1). A key server that
+        can't be reached, or has no copy, leaves the stored copy as it is."""
+        a = next((a for a in auths if a.kind == "gpg" and a.key and a.enabled and not a.pending
+                  and a.fingerprint.upper() == fingerprint.upper()), None)
+        if a is None or a.fingerprint.upper() in asked:
+            return False
+        asked.add(a.fingerprint.upper())
+        copy = _key_server(http, a.fingerprint, key_server)
+        return bool(copy) and keep(a, gitsig.taken_in(a.key, a.fingerprint, [copy]))
+    # The tip is judged again for as long as a key fetched for the commit it halted at may take it further:
+    # - a signature whose key isn't at hand: the key is looked for (R10.7.1), in the key files that passed and
+    #   then at the key server. An Authority's own key (one with a signing subkey its stored copy doesn't have)
+    #   is stored, and the tip judged again; anybody else's makes its owner a new signer to approve, with that
+    #   key, once the signature has been checked with it.
+    # - an enabled Authority's key that has expired, with no newer copy in the repository: the key
+    #   server's copy (R10.7.4).
+    # A key that was found used to be checked once and then dropped: the stop stayed what it had
+    # been without the key, and an Authority's found key was never stored (CR1 #288).
+    tried: set[tuple[str, str]] = set()
+    passed: set[tuple[str, str]] = set()       # the key files that passed, with the keys as they were at the start
+    while True:
+        adv = gitsig.judge(repo, tip, path, since, auths, take, fresh, passed)
+        s = adv.stopped
+        if not (s and s.signer and s.signer.kind == "gpg") or (s.status, s.commit) in tried:
+            break
+        tried.add((s.status, s.commit))
+        if s.status == "nokey":
+            # in the key files that passed, never in one nobody stands behind: then the key server
+            signer = _find_signer(http, repo, s, lambda: gitsig.repo_gpg_keys(repo, tip, adv.passed), key_server, asked).signer
+            if not signer.key:
+                break
+            a = next((a for a in auths if a.kind == "gpg" and a.fingerprint.upper() == signer.fingerprint.upper()), None)
+            if a is None:
+                auths.append(gitsig.Authority("gpg", signer.fingerprint, signer.key, enabled=False, pending=True))
+            elif not keep(a, gitsig.taken_in(a.key, a.fingerprint, [signer.key])):
+                break
+        elif s.reason == gitsig.EXPIRED:
+            a = next((a for a in auths if a.kind == "gpg" and a.key and a.enabled and not a.pending
+                      and a.fingerprint.upper() == s.signer.fingerprint.upper()), None)
+            # (once a sync: the key server's copy may be in the stored one already, taken before a change
+            # the key signed while it was in its dates, `fresh`)
+            if not (a and a.fingerprint.upper() not in asked and fresh(a.fingerprint)):
+                break
+        else:
+            break
+    return adv
+
+
 def sync_trust(db: DB, http: Http, tid: int, root: str | None = None, key_server: KeyServer | None = None) -> None:
-    """Fetch a Trust and apply only changes signed by its enabled Authorities (R10.7, R10.8). `key_server` is the
-    Sync's, shared by its Trusts; a Trust synced by itself (Trust signer) has its own."""
+    """Fetch a Trust and apply its tip when each of its files passes (R10.7), else say why it halts (R10.8).
+    `key_server` is the Sync's, shared by its Trusts; a Trust synced by itself (Trust signer) has its own."""
     key_server = KeyServer() if key_server is None else key_server
     t = db.one("SELECT * FROM trusts WHERE id=?", (tid,))
     if t["own"]:
@@ -506,133 +617,46 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None, key_server
     try:
         tip = gitsig.fetch(gitsig.locate(t["url"]), dest)      # the address it has is held to R7.6.1 like one typed today
         auths = authorities_for(db, tid)
-        read: set[str] = set()            # the keys folders taken in by this sync, each by its tree
 
-        def took(commit: str) -> None:
-            """What the Trust publishes of its Authorities' OpenPGP keys, as a verified commit has its keys
-            folder, added to their stored keys (R10.7.4). Each file is read once for all the Authorities, and
-            each is given only its own key out of it. Over a limit nothing of the folder is read: a
-            KeysOverLimit, also for a Trust with no OpenPGP key, since a signer's key is looked for there."""
-            tree = gitsig.keys_tree(dest, commit)
-            if not tree or tree in read:
-                return
-            published = gitsig.repo_gpg_keys(dest, commit)
-            gpg_auths = [a for a in auths if a.kind == "gpg" and a.key]
-            own = gitsig.gpg_keys_of({a.fingerprint.upper() for a in gpg_auths}, published) if gpg_auths else {}
-            for a in gpg_auths:
-                if own.get(a.fingerprint.upper()):
-                    _take_key(db, tid, a, [], own[a.fingerprint.upper()])
-            # and a revocation published by itself, or made by a key's designated revoker (R10.7.4)
-            revoked = gitsig.revocations_taken({a.fingerprint.upper(): a.key for a in gpg_auths}, published) if gpg_auths else {}
-            for a in gpg_auths:
-                _store_key(db, tid, a, revoked.get(a.fingerprint.upper(), ""))
-            read.add(tree)
-        # The keys are read from the folder as the last verified commit has it, and then as each commit the walk
-        # verifies has it, in the history's order: a change to the folder is signed like one to the file (R10.7),
-        # and what a commit is checked with is what the commits verified before it published. The folder was
-        # read once, at the tip, from commits nobody need have signed (#839's review, B2-1b).
-        since = t["verified_commit"] or ""
-        if since and gitsig.is_ancestor(dest, since, tip):
-            took(since)                   # over a limit there: the whole Trust's stop, below
-        # The walk, again for as long as a key fetched for the commit it stopped at may take it further:
-        # - a signature whose key isn't at hand: the key is looked for (R10.7.1). An Authority's own key
-        #   (one with a signing subkey its stored copy doesn't have) is stored, and the walk goes on;
-        #   anybody else's makes its owner a new signer to approve, with that key, once the walk has
-        #   checked the signature with it.
-        # - an enabled Authority's key that has expired, with no newer copy in the repository: the key
-        #   server's copy (R10.7.4).
-        # A key that was found used to be checked once and then dropped: the stop stayed what it had
-        # been without the key, and an Authority's found key was never stored (CR1 #288).
-        # Each walk starts where the first did and keeps what the ones before it accepted (`accepted`): that was
-        # checked with the keys as they were then, and isn't checked again with what a later commit published,
-        # except where that commit is beside it (R10.7.4, `gitsig.advance`). The walks went on from the commit
-        # the one before had verified and checked the rest anew: a commit accepted on a branch not yet joined
-        # was checked a second time with what it had published itself, so a revocation that its key's owner
-        # published there, signed with that key, stopped the Trust at its own commit (found with CR1 #873).
-        found: dict[str, str] = {}        # new signers' keys, by fingerprint
-        tried: set[tuple[str, str]] = set()
-        accepted: dict[str, gitsig.Check] = {}
-        # the keys this sync has the key server's copy of, or asked it for in vain: an Authority's that `fresh` asked
-        # for, and a key that was found there when it was looked for by the fingerprint a signature named, which
-        # is a subkey's for whoever signs with one. That one was asked for again by its main key's fingerprint,
-        # two requests in a sync for one key (#881's review, B3-2)
-        asked: set[str] = set()
-
-        def fresh(fingerprint: str) -> bool:
-            """The key server's copy of an enabled OpenPGP Authority's key, taken into the stored one before the
-            first change of this sync that the key signed is accepted (R10.7.4); True when the stored key changed.
-            Asked once a sync for a key, and never for a key no new change is signed with. The repository was
-            the only place a revocation was read from, in a history that whoever can push chooses: a force push
-            that dropped the commit publishing it left the key good (#839's review, FWC-1). A key server that
-            can't be reached, or has no copy, leaves the stored copy as it is."""
-            a = next((a for a in auths if a.kind == "gpg" and a.key and a.enabled and not a.pending
-                      and a.fingerprint.upper() == fingerprint.upper()), None)
-            if a is None or a.fingerprint.upper() in asked:
-                return False
-            asked.add(a.fingerprint.upper())
-            copy = _key_server(http, a.fingerprint, key_server)
-            return bool(copy) and _take_key(db, tid, a, [copy])
-        while True:
-            adv = gitsig.advance(dest, tip, t["path"], since, auths, took, accepted, fresh)
-            s = adv.stopped
-            if not (s and s.signer and s.signer.kind == "gpg") or (s.status, s.commit) in tried:
-                break
-            tried.add((s.status, s.commit))
-            if s.status == "nokey":
-                # in the folder as the last verified commit has it, never as this commit does: then the key server
-                signer = _find_signer(http, dest, s, adv.verified, key_server, asked).signer
-                if not signer.key:
-                    break
-                a = next((a for a in auths if a.kind == "gpg" and a.fingerprint.upper() == signer.fingerprint.upper()), None)
-                if a is None:
-                    found[signer.fingerprint.upper()] = signer.key
-                    auths.append(gitsig.Authority("gpg", signer.fingerprint, signer.key, enabled=False, pending=True))
-                elif not _take_key(db, tid, a, [signer.key]):
-                    break
-            elif s.reason == gitsig.EXPIRED:
-                a = next((a for a in auths if a.kind == "gpg" and a.key and a.enabled and not a.pending
-                          and a.fingerprint.upper() == s.signer.fingerprint.upper()), None)
-                # (once a sync: the key server's copy may be in the stored one already, taken before a change
-                # the key signed while it was in its dates, `fresh`)
-                if not (a and a.fingerprint.upper() not in asked and fresh(a.fingerprint)):
-                    break
-            else:
-                break
+        def store(a: gitsig.Authority, key: str) -> None:
+            db.x("UPDATE authorities SET key=? WHERE trust_id=? AND fingerprint=?", (key, tid, a.fingerprint))
+        adv = follow(http, dest, tip, t["path"], t["verified_commit"] or "", auths, key_server, store)
         problem, detail = adv.problem, ""
-        pending = 0
-        if adv.stopped:
+        if adv.problem == "keys":
+            # the tip's keys folder is over a limit (R10.7.1): nothing of it is read, so no file can be judged
+            detail = f"{adv.detail}. Nothing is applied while it is."
+        elif adv.stopped:
             s = adv.stopped
-            if adv.problem == "keys":
-                # an Authority's own commit, with a keys folder over a limit (R10.7.1): nothing of the folder is
-                # read, so the commit isn't one the next could be checked from
-                detail = f"{adv.detail}. Changes from that commit on aren't applied."
-            elif adv.problem == "unknown-signer" and s.signer:
-                later = gitsig.commits_touching(dest, tip, gitsig.signed_paths(t["path"]), adv.verified)
-                pending = len(later)
+            where = f"{s.commit[:7]}, which last changed {adv.file}"
+            if adv.problem == "unknown-signer" and s.signer:
                 if not db.one("SELECT 1 FROM authorities WHERE trust_id=? AND fingerprint=?", (tid, s.signer.fingerprint)):
                     audit.record(db, "sync", "authority", "found a new signer,", s.signer.email or s.signer.name or s.signer.fingerprint,
-                                 t["url"], {"trust": t["name"], "key": s.signer.fingerprint, "changes": pending})
+                                 t["url"], {"trust": t["name"], "key": s.signer.fingerprint, "changes": adv.waiting})
+                key = next((a.key for a in auths if a.pending and a.kind == s.signer.kind
+                            and gitsig.same_key(a.kind, a.fingerprint) == gitsig.same_key(s.signer.kind, s.signer.fingerprint)), "")
+                # A pending signer's "Last signed" is the commit of theirs the Trust halts at (R10.8)
                 db.x("""INSERT INTO authorities(trust_id, kind, fingerprint, key, name, email, enabled, pending, first_commit,
                         first_at, last_commit, last_at, pending_commits) VALUES(?,?,?,?,?,?,0,1,?,?,?,?,?)
                         ON CONFLICT(trust_id, fingerprint) DO UPDATE SET pending_commits=excluded.pending_commits,
                         last_commit=excluded.last_commit, last_at=excluded.last_at""",
-                     (tid, s.signer.kind, s.signer.fingerprint, s.signer.key or found.get(s.signer.fingerprint.upper(), ""),
-                      s.signer.name or s.author,
-                      s.signer.email or s.author_email, s.commit, s.date, later[-1] if later else s.commit, s.date, pending))
-                detail = f"{s.signer.email or s.author_email} signed {pending} change{'s' if pending != 1 else ''} since {adv.verified[:7]}"
+                     (tid, s.signer.kind, s.signer.fingerprint, s.signer.key or key, s.signer.name or s.author,
+                      s.signer.email or s.author_email, s.commit, s.date, s.commit, s.date, adv.waiting))
+                detail = f"{s.signer.email or s.author_email} signed {where}"
             elif adv.problem == "no-key" and s.signer:
-                detail = (f"The OpenPGP key {gitsig_short(s.signer.fingerprint)} that signed {s.commit[:7]} couldn't be found "
-                          f"({_looked(key_server)}); changes from it on aren't applied.")
+                detail = (f"The OpenPGP key {gitsig_short(s.signer.fingerprint)} that signed {where}, couldn't be found "
+                          f"({_looked(key_server)}). Nothing newer is applied.")
             elif adv.problem == "unsigned":
-                detail = f"Commit {s.commit[:7]} by {s.author} isn't signed; changes from it on aren't applied."
+                detail = (f"{adv.file} was last changed by commit {s.commit[:7]} ({s.author}), which isn't signed, and no authority "
+                          "has signed a commit built on it. Nothing newer is applied.")
             elif adv.problem == "disabled":
-                detail = f"Commit {s.commit[:7]} is signed by a disabled authority; not applied."
+                detail = f"Commit {where}, is signed by a disabled authority. Nothing newer is applied."
             elif adv.problem == "bad":
-                detail = f"Commit {s.commit[:7]}: {s.reason or 'bad signature'}; not applied."
+                detail = f"Commit {where}: {s.reason or 'bad signature'}. Nothing newer is applied."
         elif adv.problem == "rewritten":
-            detail = "The history was rewritten (force-pushed); the last verified version is kept."
-        # An Authority's last signed commit is the last of its commits that is applied (R7.6.4): `adv.applied`, never
-        # every commit the walk accepted, which named commits that weren't applied (#881's review, B2-2)
+            detail = ("The history was rewritten (force-pushed): the version applied last is no longer part of it. "
+                      "Remove this Trust and add it again to confirm its signers.")
+        # An Authority's last signed commit is the newest change of theirs in a tip that is applied (R7.6.4, R10.8):
+        # `adv.applied`, which has none when the Trust halts
         for chk in adv.applied:
             if chk.status == "good" and chk.signer:
                 db.x("UPDATE authorities SET last_commit=?, last_at=? WHERE trust_id=? AND fingerprint=?",
@@ -650,14 +674,6 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None, key_server
             db.x("UPDATE trusts SET verified_commit=?, verified_at=?, synced_at=?, problem=?, problem_detail=?, warnings=? WHERE id=?",
                  (adv.verified, now() if adv.verified != t["verified_commit"] else t["verified_at"], now(),
                   problem, detail, json.dumps(tf.warnings), tid))
-    except gitsig.KeysOverLimit as e:
-        # The Trust's keys folder is over a limit at its last verified commit (R10.7.1, R10.7.4): nothing of
-        # it was read, so nothing is known of what it says of an Authority's key, a revocation too, and no
-        # change is applied; what was applied stays. No sync gets a Trust there: a commit with such a folder
-        # is one the walk stops at, above, and no Trust is added at one.
-        log.warning("trust %s: %s", t["name"], e)
-        db.x("UPDATE trusts SET synced_at=?, problem='keys', problem_detail=? WHERE id=?",
-             (now(), f"{e}. No change is applied while it is.", tid))
     except gitsig.GitError as e:
         log.warning("trust %s: %s", t["name"], e)
         db.x("UPDATE trusts SET synced_at=?, problem='unreachable', problem_detail=? WHERE id=?", (now(), str(e), tid))
