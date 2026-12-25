@@ -3051,6 +3051,69 @@ def test_a_warning_from_a_thread_of_qts_during_the_hand_over_waits_for_no_python
     assert ran.stderr.count("QObject::startTimer: Timers cannot be started from another thread") > 30, (said, ran.stderr[-2000:])
 
 
+# CR1, #932, its class: a wait in a start with no bound. The answer was waited for `answer_ms` at a time, anew
+# after every byte, so an other end that sends and never ends its line held the start for as long as it sent; and
+# how it slipped past is that the tests' other ends answered whole, or not at all. Every wait of the hand-over is
+# met here by an end that never lets it finish: none that listens, one that accepts and reads nothing, and one
+# that sends a byte every 50 ms for 20 s and no line's end. Each is over within the hand-over's own bounds.
+_SENDS_AND_NEVER_ENDS_ITS_LINE = '''
+import sys
+from PySide6.QtCore import QCoreApplication, QTimer
+from PySide6.QtNetwork import QLocalServer
+from appkata import single
+app = QCoreApplication([])
+server, socks, beat = QLocalServer(), [], QTimer()
+assert server.listen(single.server_name())
+server.newConnection.connect(lambda: socks.append(server.nextPendingConnection()))
+beat.timeout.connect(lambda: [(s.write(b"t"), s.flush()) for s in socks])
+beat.start(50)
+QTimer.singleShot(20000, app.quit)
+print("listening", flush=True)
+app.exec()
+'''
+
+
+def test_every_wait_of_a_hand_over_has_a_bound_whatever_the_other_end_does(be, pending, tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    from PySide6.QtNetwork import QLocalServer
+    from appkata import single
+    from appkata_core import install
+    did = pending("everyone")
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    msg = {"link": "", "tray": False, "setupStopped": "other-account"}
+
+    def took(**bounds):
+        began = time.monotonic()
+        return single.hand_over(msg, **bounds), time.monotonic() - began
+    came, lasted = took(timeout_ms=300, answer_ms=300)          # none listens: the wait to be connected
+    assert came == "" and lasted < 1.5
+    ending = QLocalServer()                                     # accepts, reads nothing: the wait for the answer
+    assert ending.listen(single.server_name())
+    try:
+        came, lasted = took(timeout_ms=300, answer_ms=300)
+        assert came == single.UNANSWERED and 0.25 < lasted < 1.5
+    finally:
+        ending.close()
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p), "QT_QPA_PLATFORM": "offscreen"}
+    with subprocess.Popen([sys.executable, "-c", _SENDS_AND_NEVER_ENDS_ITS_LINE], env=env, cwd=here, stdout=subprocess.PIPE, text=True) as sends:
+        try:
+            assert sends.stdout.readline().strip() == "listening"
+            came, lasted = took(timeout_ms=300, answer_ms=300)  # sends, and never a line's end: the answer's one bound
+            assert came == single.UNANSWERED and 0.25 < lasted < 1.5, lasted
+            # the setup's own start meets it, as its own process with main()'s bounds: over in seconds, its reason kept
+            began = time.monotonic()
+            ran = _starts(tmp_path, "--setup-stopped=other-account")
+            assert ran is not None and ran.returncode == 0 and time.monotonic() - began < 15, ran and ran.stderr
+            assert own_install(be)[1]["setupNote"] == install.SETUP_STOPPED["other-account"] and did.file
+            logs = "".join(open(f, encoding="utf-8").read() for f in glob.glob(str(tmp_path / "logs" / "*")))
+            assert ("AppKata's setup installed nothing: other-account. The AppKata that is open didn't answer: "
+                    "it is said at the next start") in logs
+        finally:
+            sends.kill()
+
+
 # #845's review, U04b2-4. How it slipped past: the test above ends the setup in a way that is said without a
 # hitch. The quit hung on the last line of the function that says it, and no test had that function fail.
 @pytest.mark.parametrize("fails", ["forgetting the setup", "reading the record"])

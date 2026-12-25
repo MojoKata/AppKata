@@ -7,6 +7,7 @@ import getpass
 import hashlib
 import json
 import os
+import time
 
 from PySide6.QtCore import QObject, Signal, qInstallMessageHandler
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
@@ -48,6 +49,10 @@ def hand_over(msg: dict, timeout_ms: int = 800, answer_ms: int = 3000) -> str:
     `answer_ms`: it is there, so this start is no first start, and whether the message was acted on
     isn't known. An AppKata accepts connections until its process ends, which is a moment after its
     event loop has made its last round, and a message written in that moment is read by nobody.
+    Measured at the socket, from the first hand-over that wasn't answered until no AppKata was
+    there: 420 ms on the Windows 10 VM (one quit; #845's VM run of round 4), and on Linux 65 to
+    100 ms in six of eight quits and more than a second in the other two (main() returns about
+    20 ms after the last round, and the process ends when Python has).
     Written counted as taken, so the reason AppKata's own setup hands over (`--setup-stopped`) was
     lost there, in no record and no log, and the next start said the exit code's sentence in its
     place (#845's review, U07-2). An AppKata whose main thread is held for longer than `answer_ms`
@@ -58,11 +63,15 @@ def hand_over(msg: dict, timeout_ms: int = 800, answer_ms: int = 3000) -> str:
     QLocalSocket's holds Python's lock for as long as it takes (none of them releases it in PySide6
     6.12, the three waits included: its typesystem releases it for QIODevice's and QAbstractSocket's
     waits, and QLocalSocket's own aren't among them), and a message handler in Python needs that
-    lock on whichever thread Qt warns from. On Windows the pipe is read and written through the
-    system's thread pool, whose thread warns when the other end goes (a quitting AppKata's), and the
-    call that holds the lock waits for that thread: neither ends. 12 of 13 of the setup's starts
-    that met an AppKata in its last moment stayed for good, with no window and nothing logged
-    (CR1, #932). What Qt says meanwhile goes to stderr, as it does with no handler."""
+    lock on whichever thread Qt warns from. On Windows 12 of 13 of the setup's starts that met an
+    AppKata in its last moment stayed for good, with no window and nothing logged: the main thread
+    in a call of the socket's, and a thread of the system's pool, where Qt reads and writes the
+    pipe, waiting for the lock in the handler (CR1, #932; that the call waited for that thread is
+    how the two dumps read, without symbols). What Qt says meanwhile goes to stderr, as it does
+    with no handler.
+
+    Each wait has a bound, and the answer has one for all of it, however it comes: a wait for
+    `answer_ms` after every byte had none, for an other end that sends and never ends its line."""
     theirs = qInstallMessageHandler(None)
     try:
         return _hand_over(msg, timeout_ms, answer_ms)       # the socket is gone when this returns: it is its own
@@ -79,8 +88,14 @@ def _hand_over(msg: dict, timeout_ms: int, answer_ms: int) -> str:
     sock.write(json.dumps(msg).encode() + b"\n")
     sock.flush()
     sock.waitForBytesWritten(timeout_ms)
-    answer = bytearray()
-    while not answer.endswith(b"\n") and (sock.bytesAvailable() or sock.waitForReadyRead(answer_ms)):
+    answer, until = bytearray(), time.monotonic() + answer_ms / 1000
+    while not answer.endswith(b"\n"):
+        if not sock.bytesAvailable():
+            left = int((until - time.monotonic()) * 1000)
+            if left <= 0 or not sock.waitForReadyRead(left):        # never a wait of 0 or less: -1 is Qt's "for ever"
+                break
+        elif time.monotonic() > until:
+            break
         answer.extend(bytes(sock.readAll()))
     sock.disconnectFromServer()
     return TAKEN if bytes(answer) == _ANSWER else UNANSWERED
