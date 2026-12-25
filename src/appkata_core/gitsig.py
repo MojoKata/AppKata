@@ -1253,7 +1253,15 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
     counts: a key revoked there signs no change that isn't applied yet. Whoever can push chooses the history a
     follower sees, so a force push that dropped the commit publishing a revocation kept the key good for every
     follower who hadn't synced it (#839's review, FWC-1). It is the caller's to ask once for a key however
-    many commits it signed."""
+    many commits it signed.
+
+    A check is a verdict only with the keys as they are when the judging ends. Whenever a key changes, by `take`
+    or by `fresh`, every check made before is dropped, and each file that hadn't passed is judged once more
+    (`turn`), a key file too, until a round changes no key: so a tip gets one answer whichever of its files, and
+    whichever of a file's owners, is come to first. Only the commit that asked `fresh` was checked again: a
+    change signed with a subkey that the key server's copy brought kept its "no-key" when it had been checked
+    before the change that asked, and the Trust halted or not by the names of two key files and by the order of
+    a file's two owners (#945's review, U01-6)."""
     if since and not is_ancestor(repo, since, tip):
         return Advance(verified=since, problem="rewritten")
     res = Advance(verified=since)
@@ -1265,7 +1273,8 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
     enabled = {same_key(a.kind, a.fingerprint) for a in authorities if a.enabled and not a.pending}
     known = {same_key(a.kind, a.fingerprint) for a in authorities if not a.pending}
     checked: dict[str, Check] = {}        # each commit's check with the keys as they are; emptied when they change
-    used: dict[str, Check] = {}           # the commits a file passed by
+    turn = 0                              # how often the keys have changed: a result from before a change is made again
+    used: dict[str, dict[str, Check]] = {}        # {file: the commits it passed by}
     expired: dict[str, str] = {}          # {file: the Authority whose expired key signed a commit that would vouch for it}
     signed: dict[str, str] = {}           # commits' signatures, read when a file's owner doesn't pass
     named: dict[str, set[str]] = {}       # the fingerprints a signature by an enabled OpenPGP Authority may name
@@ -1273,12 +1282,19 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
     def keys() -> list[str]:
         return [a.key for a in authorities if a.kind == "gpg" and a.key]
 
+    def changed() -> None:
+        """The keys changed: no check made with them as they were is kept."""
+        nonlocal turn
+        turn += 1
+        checked.clear()
+        named.clear()
+
     def check(c: str) -> Check:
         if c not in checked:
             chk = check_commit(repo, c, keys())
             if (fresh and chk.status == "good" and chk.signer.kind == "gpg" and chk.signer.fingerprint.upper() in enabled
                     and fresh(chk.signer.fingerprint)):
-                named.clear()
+                changed()
                 chk = check_commit(repo, c, keys())
             checked[c] = chk
         return checked[c]
@@ -1315,12 +1331,21 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
         return False
 
     def waits(f: str) -> list[Check]:
-        """The checks of a file's owners that don't pass, none when the file passes (R10.7, R10.7.5)."""
+        """The checks of a file's owners that don't pass, none when the file passes (R10.7, R10.7.5): with the
+        keys as they are at its end, so it starts again when a key changed on the way."""
+        while True:
+            at = turn
+            used[f] = {}
+            failing = owners_waiting(f, used[f])
+            if turn == at:
+                return failing
+
+    def owners_waiting(f: str, by: dict[str, Check]) -> list[Check]:
         failing = []
         for owner in owned.owners[f]:
             chk = check(owner)
             if good(chk):
-                used[owner] = chk
+                by[owner] = chk
             else:
                 failing.append(chk)
         left, tries = {chk.commit for chk in failing}, 0
@@ -1332,7 +1357,7 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
             if good(chk):
                 vouched = owned.built_on(f, c) & left
                 if vouched:
-                    used[c] = chk
+                    by[c] = chk
                     left -= vouched
                     if not left:
                         break
@@ -1349,21 +1374,25 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
     def earlier(f: str) -> tuple[str, str]:
         return f, " ".join(owned.owners[f])
     waiting = [f for f in owned.files if f != path]
-    while waiting:
-        now = [f for f in waiting if earlier(f) in passed or not waits(f)]
-        new = [f for f in now if earlier(f) not in passed]         # (the others were read when they passed, in this sync)
-        passed.update(earlier(f) for f in now)
-        if not now:
+    while True:
+        while waiting:
+            at = turn
+            now = [f for f in waiting if earlier(f) in passed or not waits(f)]
+            new = [f for f in now if earlier(f) not in passed]         # (the others were read when they passed, in this sync)
+            passed.update(earlier(f) for f in now)
+            if not now and turn == at:
+                break
+            res.passed += now
+            waiting = [f for f in waiting if f not in now]
+            if take and new:
+                had = keys()
+                take(list(res.passed))
+                if keys() != had:
+                    changed()
+        at = turn
+        halted = [(f, waits(f)) for f in [*waiting, path]]
+        if turn == at:          # (else a key changed while these were judged: the ones judged before it are judged again)
             break
-        res.passed += now
-        waiting = [f for f in waiting if f not in now]
-        if take and new:
-            had = keys()
-            take(list(res.passed))
-            if keys() != had:
-                checked.clear()
-                named.clear()
-    halted = [(f, waits(f)) for f in [*waiting, path]]
     halted = [(f, failing) for f, failing in halted if failing]
     if halted:
         res.file, failing = halted[0]
@@ -1375,6 +1404,7 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
         res.renew = expired.get(res.file, "")
         return res
     res.verified = owned.start()
-    res.applied = [used[c] for c in owned.parents if c in used]
+    by = {c: chk for f in owned.files for c, chk in used.get(f, {}).items()}
+    res.applied = [by[c] for c in owned.parents if c in by]
     res.checks = list(res.applied)
     return res

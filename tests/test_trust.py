@@ -5257,3 +5257,98 @@ def test_appkata_itself_has_trust_5(tmp_path):
          (tid, APPKATA_REPO, "AppKata", APPKATA_REPO, "[]", 0, 2, "", "{}"))
     a = next(x for x in catalog.build(db) if x["url"] == APPKATA_REPO)
     assert a["trust"] == 5.0 and not a["vetoed"] and a["rating"] == 2
+
+
+# ---------------------------------------------------------------- #945's review, pass 1
+# U01-6. An Authority's owner added a signing subkey, S2, at the key server alone. A tip has two changes by that key
+# that neither is built on: one signed with S2, one with a subkey AppKata's copy has. The second is good, so the key
+# server's copy is taken in before it passes (R10.7.4), S2 with it; the first, when it was checked before that, kept
+# its "the key couldn't be found". So the same tip was applied or halted by which of two key files has the earlier
+# name, and by the order of a file's two owners, and the halted one asked the key server for the one key twice.
+# How it slipped past: the tests of `fresh` have one change by the key, and the tests of two owners (#930) are
+# of Add trust and an import, whose keys came in before any check. The class is #899's once more, an answer that
+# depends on the order things are met in: a check made with keys that have changed since is no verdict. So each
+# pair of the Trust's files is judged here with the stale check met first and met second, for both ways a newer
+# copy clears a check (a subkey it adds, a later date it gives).
+@pytest.mark.parametrize("parents", ["its own first", "the other one first"])
+@pytest.mark.parametrize("stale", ["on the side branch", "on main"])
+@pytest.mark.parametrize("was", ["a key that couldn't be found", "a key past its date"])
+@pytest.mark.parametrize("files", ["two key files", "a key file and AppKata.md", "AppKata.md and a key file", "two owners of AppKata.md"])
+def test_a_check_made_before_a_key_changed_is_made_again_whichever_file_or_owner_was_judged_first(env, monkeypatch, files, was, stale, parents):
+    repo = env[0]
+    write(repo, TABLE + row("Xz", 5))
+    first = devtools.commit(repo, "first")
+    on_side, on_main = {"two key files": ((".appkata/keys/a.asc", "a\n"), (".appkata/keys/b.asc", "b\n")),
+                        "a key file and AppKata.md": ((".appkata/keys/a.asc", "a\n"), ("AppKata.md", TABLE + row("Xz", 4))),
+                        "AppKata.md and a key file": (("AppKata.md", TABLE + row("Xz", 4)), (".appkata/keys/a.asc", "a\n")),
+                        "two owners of AppKata.md": (("AppKata.md", TABLE + row("Xz", 4)), ("AppKata.md", TABLE + row("Xz", 4)))}[files]
+    git_(repo, "checkout", "-q", "-b", "side")
+    write(repo, on_side[1], on_side[0])
+    a = devtools.commit(repo, "on the side branch")
+    git_(repo, "checkout", "-q", "main")
+    write(repo, on_main[1], on_main[0])
+    b = devtools.commit(repo, "on main")
+    m = joined(repo, ["side"], parents, **FORGE)
+    main_key, subkey = "A" * 40, "B" * 40
+    needs_newer = a if stale == "on the side branch" else b
+    jo = gitsig.Authority("gpg", main_key, "the copy AppKata has")
+    asked, checks = [], []
+
+    def check_commit(repo, commit, keys=None):          # gpg's answers, for a key whose newer copy clears one commit's check
+        checks.append(commit)
+        if commit not in (a, b):
+            return gitsig.Check(commit, "unsigned")
+        if commit == needs_newer and keys != ["the key server's copy"]:
+            if was == "a key that couldn't be found":
+                return gitsig.Check(commit, "nokey", gitsig.Signer("gpg", subkey))
+            return gitsig.Check(commit, "bad", gitsig.Signer("gpg", main_key), reason=gitsig.EXPIRED)
+        return gitsig.Check(commit, "good", gitsig.Signer("gpg", main_key))
+
+    def fresh(fingerprint):
+        asked.append(fingerprint)
+        if len(asked) > 1:
+            return False
+        jo.key = "the key server's copy"
+        return True
+    monkeypatch.setattr(gitsig, "check_commit", check_commit)
+    adv = gitsig.judge(repo, m, "AppKata.md", first, [jo], None, fresh)
+    assert (adv.problem, adv.file, adv.verified) == ("", "", m), (adv.problem, adv.file, checks.index(needs_newer) < checks.index(({a, b} - {needs_newer}).pop()))
+    assert sorted(chk.commit for chk in adv.applied) == sorted([a, b]) and all(chk.status == "good" for chk in adv.applied)
+    r = " ".join(reqdocs.item("R10.7.4").split())
+    assert ("That holds whichever of the key's changes AppKata checked first: a check made before the key server's copy came "
+            "in is made again, a key file's owner's too") in r
+
+
+@needs_gpg
+@pytest.mark.parametrize("parents", ["its own first", "the other one first"])
+@pytest.mark.parametrize("new_subkey_signs", ["on the side branch", "on main"])
+@pytest.mark.parametrize("files", ["two key files", "two owners of AppKata.md"])
+def test_a_sync_applies_two_changes_by_a_key_whose_new_subkey_the_key_server_alone_has_and_asks_for_it_once(env, gnupg, files, new_subkey_signs, parents):
+    # U01-6 as it was found, with gpg's own answers and a whole sync: the halted naming and order said "The OpenPGP
+    # key ... that signed ..., which last changed .appkata/keys/a.asc, couldn't be found", after two requests
+    repo, db, root = env
+    fpr, s1, s2, published, today = jos_key_with_subkeys(gnupg, "in its dates")
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, published, ".appkata/keys/jo.asc")
+    first = devtools.commit(repo, "first", gpg_key=s1 + "!", gnupghome=gnupg)
+    tid = sync.add_trust(db, sync.preview_trust(KeyServer(), repo.url), root)
+    by_s1, by_s2 = ({"gpg_key": sub + "!", "gnupghome": gnupg} for sub in (s1, s2))
+    side_by, main_by = (by_s2, by_s1) if new_subkey_signs == "on the side branch" else (by_s1, by_s2)
+    git_(repo, "checkout", "-q", "-b", "side")
+    if files == "two key files":
+        write(repo, published + "\n", ".appkata/keys/a.asc")
+    else:
+        write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "on the side branch", **side_by)
+    git_(repo, "checkout", "-q", "main")
+    if files == "two key files":
+        write(repo, published + "\n", ".appkata/keys/b.asc")
+    else:
+        write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "on main", **main_by)
+    m = joined(repo, ["side"], parents, **FORGE)            # unsigned: neither change is vouched for
+    http = KeyServer({fpr: today, s2: today})
+    t = synced_with(env, tid, http)
+    assert (t["problem"], t["problem_detail"], t["verified_commit"]) == ("", "", m), dict(t)
+    assert http.asked == [KEY_SERVER + fpr]                 # one key, one request (R10.7.4)
+    assert gitsig.key_fingerprints(stored_key(db, tid, fpr)) == {fpr, s1, s2}
