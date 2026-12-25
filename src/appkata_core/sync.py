@@ -211,7 +211,8 @@ def trust_name(url: str, content: str) -> str:
 @dataclass
 class KeyServer:
     """What one Sync knows of the key server: whether a request to it got no answer (it timed out, couldn't
-    connect, or ended in a gateway's HTTP 502, 503 or 504 or in an answer cut short: `http.gave_no_answer`). Every Trust of a Sync is given the same one (`sync_all`), and the key server is then asked nothing
+    connect, met the key server's rate limit, or ended in a gateway's HTTP 502, 503 or 504 or in an answer cut short:
+    `http.gave_no_answer`). Every Trust of a Sync is given the same one (`sync_all`), and the key server is then asked nothing
     more in that Sync (R10.7.4). Each request has its time limits and is made again after a timeout, about a
     minute for a host that is down, and a sync asks for each OpenPGP Authority with a change to apply, in each
     Trust: a key server that was down held a Sync that long for every one of them. An answer that says no

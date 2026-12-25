@@ -72,8 +72,13 @@ def gave_no_answer(e: SourceError) -> bool:
     had asked again, in what that asks again for (`temporary`). The one definition of it, for whoever stops
     asking a host that gave none (`sync._key_server`). Each side had its own list, and the key server's left out
     an answer cut short, so a key server that cut its answers was asked three times for every key of a Sync
-    (#881's review, D4-2; the owner's decision 9 of Dec 24: an answer cut short is no answer)."""
-    return bool(e.extra.get("no_answer")) or temporary(e)
+    (#881's review, D4-2; the owner's decision 9 of Dec 24: an answer cut short is no answer).
+
+    A host's limit is none either (RateLimited: a 429, a forge's 403 for its rate limit, a failing answer with a
+    long Retry-After): it says when to come back and nothing of what was asked, and Http then sends that host
+    nothing until that time, so whatever is asked of it next is refused here, unsent. A 429 counted as an answer,
+    and the keys a Sync looked for after it were said to have been looked for at the key server (B4-3)."""
+    return isinstance(e, RateLimited) or bool(e.extra.get("no_answer")) or temporary(e)
 
 
 class Renamed(SourceError):

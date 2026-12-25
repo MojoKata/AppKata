@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 
 import pytest
 
@@ -14,7 +15,7 @@ import devtools
 import reqdocs
 from appkata_core import gitsig, sshsig, sync
 from appkata_core.db import DB
-from appkata_core.http import Http, NotFound, SourceError, Unreachable
+from appkata_core.http import Http, NotFound, RateLimited, SourceError, Unreachable
 
 A, B = b"\x11" * 32, b"\x22" * 32
 TABLE = "| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n"
@@ -2163,7 +2164,8 @@ class SilentKeyServer(KeyServer):
                       "answers that it has no such key": NotFound("https://keys.openpgp.org/ not found"),
                       **{f"has a gateway that answers {code}": Unreachable(f"keys.openpgp.org answered HTTP {code}", status=code)
                          for code in (502, 503, 504)},
-                      "answers with an error": Unreachable("keys.openpgp.org answered HTTP 500", status=500)}[how]
+                      "answers with an error": Unreachable("keys.openpgp.org answered HTTP 500", status=500),
+                      "answers 429": RateLimited("keys.openpgp.org", time.time() + 60, 429)}[how]
 
     def text(self, url, *args, **kwargs):
         self.asked.append(url)
@@ -2172,7 +2174,7 @@ class SilentKeyServer(KeyServer):
 
 @needs_gpg
 @pytest.mark.parametrize("how", ["times out", "can't be connected to", "has a gateway that answers 502", "has a gateway that answers 503",
-                                 "has a gateway that answers 504", "answers that it has no such key", "answers with an error"])
+                                 "has a gateway that answers 504", "answers that it has no such key", "answers with an error", "answers 429"])
 def test_a_key_server_that_gave_no_answer_is_asked_nothing_more_in_that_sync(tmp_path, gnupg, monkeypatch, serve, how):
     # Two Trusts, each with a change by Jo, an OpenPGP Authority of both, to apply; the second also has a change
     # signed with Nadia's key, which is found nowhere. Three requests in one Sync, to a key server that answers each
@@ -2185,7 +2187,7 @@ def test_a_key_server_that_gave_no_answer_is_asked_nothing_more_in_that_sync(tmp
         keys.commit(repo, "Trust 3 for xz")
     write(repos[1], TABLE + row("Xz", 0))
     theirs = keys.commit(repos[1], "Trust 0 for xz", who=1)
-    silent = how in ("times out", "can't be connected to") or "gateway" in how          # (a gateway's answer wasn't: B3-3)
+    silent = how in ("times out", "can't be connected to", "answers 429") or "gateway" in how    # (a gateway's answer wasn't: B3-3; a 429: B4-3)
     http = SilentKeyServer(how)
     sync.sync_all(db, http, root=root)
     one, two = (db.one("SELECT * FROM trusts WHERE id=?", (tid,)) for tid in tids)
@@ -2218,8 +2220,8 @@ def test_a_key_server_that_gave_no_answer_is_asked_nothing_more_in_that_sync(tmp
     assert ("the Trust row's warning names the key, the commit and where it was looked for: the key server only when it "
             "answered.") in r
     r = " ".join(reqdocs.item("R10.7.4").split())
-    assert ("A key server that gave no answer (a request timed out, couldn't connect, or ended in HTTP 502, 503 or 504 or in "
-            "an answer cut short) is asked nothing more in that Sync or import.") in r
+    assert ("A key server that gave no answer (a request timed out, couldn't connect, met its rate limit, or ended in HTTP "
+            "502, 503 or 504 or in an answer cut short) is asked nothing more in that Sync or import.") in r
 
 
 @pytest.mark.parametrize("answer, requests, waits, after", [
@@ -2227,7 +2229,10 @@ def test_a_key_server_that_gave_no_answer_is_asked_nothing_more_in_that_sync(tmp
     (500, 1, [], 1), (404, 1, [], 1), (403, 1, [], 1),                              # an answer: the next key is asked
     ("times out", 3, [1.5, 3.0], 0), ("refuses the connection", 1, [], 0),
     # an answer cut short is asked for again twice too, and was then an answer (D4-2, the owner's decision 9 of Dec 24)
-    ("ends before its Content-Length", 3, [1.5, 3.0], 0), ("ends in the middle of a chunk", 3, [1.5, 3.0], 0)])
+    ("ends before its Content-Length", 3, [1.5, 3.0], 0), ("ends in the middle of a chunk", 3, [1.5, 3.0], 0),
+    # the key server's limit: Http sends it nothing more until the limit's time, so no later key is asked for, and a
+    # 429 was an answer all the same, with each later key "looked for" there (#881's review, B4-3)
+    (429, 1, [], 0), ("429 with Retry-After: 30", 1, [], 0), ("403 with Retry-After: 30", 1, [], 0), ("503 with Retry-After: 30", 1, [], 0)])
 def test_what_http_itself_says_of_a_key_server_is_read_as_an_answer_or_as_none(monkeypatch, answer, requests, waits, after):
     # #881's review, B3-3: the errors above are stand-ins' own. Here Http makes them, from what its opener raises, so
     # what `_key_server` reads (an error's `no_answer`, `timeout` and `status`) is what Http writes. A gateway's 502,
@@ -2259,6 +2264,8 @@ def test_what_http_itself_says_of_a_key_server_is_read_as_an_answer_or_as_none(m
             raise http_.IncompleteRead(b"half", 96)
         if answer == "ends before its Content-Length":
             return Short()
+        if isinstance(answer, str):
+            raise urllib.error.HTTPError(request.full_url, int(answer[:3]), "an error", {"Retry-After": "30"}, None)
         raise urllib.error.HTTPError(request.full_url, answer, "an error", {}, None)
     http = Http({}, opener=opener)
     http._lookup = lambda host: ["93.184.216.34"]
@@ -2266,6 +2273,9 @@ def test_what_http_itself_says_of_a_key_server_is_read_as_an_answer_or_as_none(m
     assert sync._key_server(http, "A" * 40, server) == "" and seen == [KEY_SERVER + "A" * 40] * requests and slept == waits
     assert sync._key_server(http, "B" * 40, server) == "" and seen[requests:] == [KEY_SERVER + "B" * 40] * after
     assert server.no_answer == (after == 0)
+    # and a key that wasn't found is said to have been looked for at the key server only when it answered (R10.8)
+    assert sync._looked(server) == ("looked in .appkata/keys/; keys.openpgp.org gave no answer" if after == 0 else
+                                    "looked in .appkata/keys/ and keys.openpgp.org")
 
 
 @needs_gpg
