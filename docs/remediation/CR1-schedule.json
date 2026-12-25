@@ -793,7 +793,8 @@
     942,
     943,
     948,
-    949
+    949,
+    956
    ],
    "files": [
     "src/appkata_core/gitsig.py",
@@ -819,7 +820,23 @@
     "tests/skips/windows.txt",
     "tests/test_core.py",
     "tests/test_forges.py",
-    "src/appkata/qml/TrustPanel.qml"
+    "src/appkata/qml/TrustPanel.qml",
+    "tests/durations/channels.json",
+    "tests/durations/docs.json",
+    "tests/durations/install.json",
+    "tests/durations/qml.json",
+    "tests/durations/sandbox.json",
+    "tests/durations/scripts.json",
+    "tests/durations/sources.json",
+    "tests/durations/store.json",
+    "tests/durations/tooling.json",
+    "tests/durations/trust.json",
+    "tests/durations/ui-backend.json",
+    "tests/durations/windows.json",
+    ".github/workflows/ci.yml",
+    "docs/github-workflows.md",
+    "docs/testing.md",
+    "tests/test_workflows.py"
    ],
    "depends_on": [
     "U54"
@@ -832,8 +849,7 @@
     952,
     953,
     954,
-    955,
-    956
+    955
    ],
    "files": [
     "src/appkata_core/gitsig.py",
@@ -14716,11 +14732,26 @@
    "finding": 956,
    "readiness": "ready",
    "files": [
-    "tests/test_trust.py"
+    "tests/durations/channels.json",
+    "tests/durations/docs.json",
+    "tests/durations/install.json",
+    "tests/durations/qml.json",
+    "tests/durations/sandbox.json",
+    "tests/durations/scripts.json",
+    "tests/durations/sources.json",
+    "tests/durations/store.json",
+    "tests/durations/tooling.json",
+    "tests/durations/trust.json",
+    "tests/durations/ui-backend.json",
+    "tests/durations/windows.json",
+    ".github/workflows/ci.yml",
+    "docs/github-workflows.md",
+    "docs/testing.md",
+    "tests/test_workflows.py"
    ],
    "size": "small",
-   "proof": "A test of the case",
-   "note": "Left over from #945's pass 4 (Dec 25), the stopping pass."
+   "proof": "ci-times passes on the PR's run: tier 1's five parts each under 5 minutes",
+   "note": "Left over from #945's pass 4 (Dec 25), the stopping pass; fixed in #945 itself (Dec 25) by fresh times from run 51810164280, once #845's fifth part had landed. Then a sixth tier-1 part (owner, Dec 25, 1-A): the even split still put two of five past 5 minutes on slower runners."
   }
  ],
  "shared_files": [

@@ -4,6 +4,7 @@ JSON. Tokens are never exported. A plain text list of URLs can be imported as So
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import tempfile
@@ -11,6 +12,9 @@ import tempfile
 from . import assets, gitsig, sync, trustfile, urls
 from .db import DB, now
 from .http import Http
+from .install import one_line
+
+log = logging.getLogger("appkata.transfer")
 
 FORMAT = "appkata-export"
 VERSION = 1
@@ -56,35 +60,91 @@ def read(path: str) -> dict:
 
 
 def apply(db: DB, http: Http, data: dict, root: str | None = None) -> dict:
-    """Add what's new; existing Sources and Trusts are left as they are. Returns counts and problems."""
+    """Add what's new; existing Sources and Trusts are left as they are. Returns counts and problems.
+
+    The file may be someone else's, so whatever one entry of it raises is that entry's problem (`_couldnt`), and
+    the file's other entries are still imported, as a Sync goes on after one Trust's error (`sync.sync_trust`)
+    and Add trust answers with one (`sync.preview_trust`). Only a Trust's GitError was taken so: an entry that is
+    no Trust's, one without its address, an Authority without its fingerprint, a disk that is full at the fetch
+    each ended the import where it stood, with nothing to show for the entries before it (CR1 #948; a port of
+    thousands of digits was one more, #945's review, U01-1). And then only a Trust's: a Source that is a
+    string, a pin without its url, and a list of the file that is no list still ended it (#945's review, U05-3
+    and F3-2; the owner's decision 31: A). Cancelled is no Exception, and still ends it."""
     out = {"sources": 0, "trusts": 0, "skipped": 0, "problems": []}
-    for s in data.get("sources", []):
-        u = urls.try_normalize(s.get("url", ""))
-        if not u:
-            out["problems"].append(f"not a repository URL: {s.get('url')}")
-            continue
-        if db.one("SELECT 1 FROM sources WHERE url=?", (u,)):
-            out["skipped"] += 1
-            continue
-        db.x("INSERT INTO sources(url, input_url, settings, added_at) VALUES(?,?,?,?)",
-             (u, s.get("input_url") or s["url"], json.dumps(_valid_filters(s.get("settings") or {}, u, out["problems"])), now()))
-        out["sources"] += 1
-    for r in data.get("app_settings", []):
-        db.x("INSERT OR IGNORE INTO app_settings(url, pinned, min_age) VALUES(?,?,?)", (r["url"], r.get("pinned"), r.get("min_age")))
+    for s in _entries(data, "sources", out):
+        try:
+            u = urls.try_normalize(s.get("url", ""))
+            if not u:
+                out["problems"].append(f"not a repository URL: {s.get('url')}")
+                continue
+            if db.one("SELECT 1 FROM sources WHERE url=?", (u,)):
+                out["skipped"] += 1
+                continue
+            settings = s.get("settings")
+            if settings is not None and not isinstance(settings, dict):
+                # A Source's settings are an object, read as one wherever a Source is read. Text, a list or a number
+                # was stored as it came, with nothing said, and the Sources list then failed on it
+                # (#945's review, F3-1)
+                out["problems"].append(f"{u}: its settings aren't an object; they're left out")
+                settings = None
+            db.x("INSERT INTO sources(url, input_url, settings, added_at) VALUES(?,?,?,?)",
+                 (u, s.get("input_url") or s["url"], json.dumps(_valid_filters(settings or {}, u, out["problems"])), now()))
+            out["sources"] += 1
+        except Exception as e:       # noqa: BLE001 — see above
+            _couldnt(out, "a Source", s, e)
+    for r in _entries(data, "app_settings", out):
+        try:
+            if not isinstance(r["url"], str):
+                raise TypeError("its url isn't text")
+            db.x("INSERT OR IGNORE INTO app_settings(url, pinned, min_age) VALUES(?,?,?)", (r["url"], r.get("pinned"), r.get("min_age")))
+        except Exception as e:       # noqa: BLE001
+            _couldnt(out, "a pin", r, e)
     server = sync.KeyServer()            # the import's: a key server that gave no answer is asked nothing more (R10.7.4)
-    for t in data.get("trusts", []):
-        if db.one("SELECT 1 FROM trusts WHERE url=?", (t["url"],)):
-            out["skipped"] += 1
+    for t in _entries(data, "trusts", out):
+        try:
+            if db.one("SELECT 1 FROM trusts WHERE url=?", (t["url"],)):
+                out["skipped"] += 1
+                continue
+            err = _import_trust(db, http, t, root, server)
+        except Exception as e:       # noqa: BLE001
+            _couldnt(out, "a Trust", t, e)
             continue
-        err = _import_trust(db, http, t, root, server)
         if err:
-            out["problems"].append(f"{t.get('name') or t['url']}: {err}")
+            out["problems"].append(f"{_named(t, 'a Trust')}: {err}")
         else:
             out["trusts"] += 1
     return out
 
 
-def _valid_filters(settings, url: str, problems: list[str]) -> dict:
+def _entries(data: dict, key: str, out: dict) -> list:
+    """The entries the file has under `key`, none when it has no such list. A value that is no list is a problem of
+    the import, and nothing of it is read: its parts are no entries, whatever they are."""
+    entries = data.get(key)
+    if entries is None or isinstance(entries, list):
+        return entries or []
+    out["problems"].append(f"the file's {key} aren't a list: none of them is read")
+    return []
+
+
+def _named(entry, what: str) -> str:
+    """How a problem names an entry of the file: a Trust by its name, any entry by its address, each only where it
+    is text that isn't empty, else as `what` ("a Trust", "a Source", "a pin"). Either was taken as it came: a
+    name that is an object or a number was written out in Python's form (`{'x': 1}: ...`, `5: ...`), which
+    says nothing of which entry it is, where the address beside it would (#945's review, G3-1)."""
+    if isinstance(entry, dict):
+        for key in ("name", "url") if what == "a Trust" else ("url",):
+            if isinstance(entry.get(key), str) and one_line(entry[key]):
+                return one_line(entry[key])
+    return what
+
+
+def _couldnt(out: dict, what: str, entry, e: Exception) -> None:
+    """One entry of the file raised: it is a problem of the import, with the traceback in the app log."""
+    log.error("import: %s couldn't be read", what, exc_info=e)
+    out["problems"].append(f"{_named(entry, what)}: it couldn't be read ({type(e).__name__}: {one_line(str(e))[:200]}); the app log has the details")
+
+
+def _valid_filters(settings: dict, url: str, problems: list[str]) -> dict:
     """A Source's settings without the download filters that aren't valid RE2 syntax (R2.6.4), each
     one said in `problems`: the Source is added, and AppKata chooses its file where a filter was left
     out. The file may be someone else's, and a filter kept as it came stopped every reload, and every
@@ -94,9 +154,6 @@ def _valid_filters(settings, url: str, problems: list[str]) -> dict:
     A filter RE2 had no memory to read is kept as written, and said too: it may be as valid as it
     was where it was exported, and left out it was gone for good, for a state of this computer
     that a restart ends (PR #815's review, P2-3). Until then it chooses no file, and stops nothing."""
-    if not isinstance(settings, dict):
-        return settings
-
     def valid(pattern, platform="") -> bool:
         why = assets.filter_fault(pattern)
         if why:
@@ -122,10 +179,9 @@ def _valid_filters(settings, url: str, problems: list[str]) -> dict:
 
 
 def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.KeyServer | None = None) -> str:
-    """A Trust from an export keeps its Authorities: its current AppKata.md is accepted when the
-    commit that last changed it or its keys folder is signed by one of them (R10.7), and each such
-    commit when a merge joined several (R10.7.1). The key server is asked about each OpenPGP Authority
-    that signed one of them, as it is when a Trust is added (R10.7.4, `sync.with_key_server`)."""
+    """A Trust from an export keeps its Authorities: its tip is accepted when each of its files, its AppKata.md
+    and each key file, passes with them as it would at a sync (R10.7, R11.2; `sync.follow`). The key server is
+    asked about each OpenPGP Authority that signed a change of it (R10.7.4)."""
     try:
         loc = gitsig.locate(t["url"])     # the file may be someone else's: its URL is refused like a typed one (CR1 #228)
     except gitsig.GitError as e:
@@ -141,57 +197,29 @@ def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.Ke
     if len({a["fingerprint"] for a in auths}) != len(auths):            # (the table's rule: a Trust's fingerprints differ)
         return "its authorities name one key twice"
     dest = tempfile.mkdtemp(prefix="appkata-import-")
+    final, added = "", False
     try:
         tip = gitsig.fetch(loc, os.path.join(dest, "repo"))
         repo = os.path.join(dest, "repo")
         path = gitsig.find_file(repo, tip, t.get("path") or loc.path)
-        commit, last = gitsig.trust_start(repo, tip, gitsig.signed_paths(path))
-        # The Authorities are the file's, and so are their keys: each is brought up to date with what the Trust
-        # publishes of that same key in its keys folder, as the commit it starts at has it (R10.7.4), before
-        # that commit is checked with it. Over a limit nothing of the folder is read, and the Trust isn't added.
-        published = gitsig.repo_gpg_keys(repo, commit) if commit else []
-        with_key = [a for a in auths if a["kind"] == "gpg" and a.get("key")]
-        own = gitsig.gpg_keys_of({a["fingerprint"].upper() for a in with_key}, published) if with_key else {}
-        for a in with_key:
-            if own.get(a["fingerprint"].upper()):
-                a["key"] = gitsig.taken_in(a["key"], a["fingerprint"], [], own[a["fingerprint"].upper()]) or a["key"]
-        revoked = gitsig.revocations_taken({a["fingerprint"].upper(): a["key"] for a in with_key}, published) if with_key else {}
-        for a in with_key:
-            a["key"] = revoked.get(a["fingerprint"].upper(), a["key"])
-        # (an SSH fingerprint as it is written; it was compared in capitals, and two that differ in case were one: CR1 #876)
-        fps = {gitsig.same_key(a["kind"], a["fingerprint"]) for a in auths if a.get("enabled", True)}
-        signed: dict[str, list[str]] = {}         # each signer's commits among them
-        last_signed: dict[str, tuple[str, str]] = {}      # and the one of them it signed last, with its date
-        renewed: set[str] = set()                 # the Authorities whose key was asked for because it is past its date
-        for change in last:
-            chk = gitsig.check_commit(repo, change, [a["key"] for a in auths if a["kind"] == "gpg" and a.get("key")])
-            if chk.status == "bad" and chk.reason == gitsig.EXPIRED and chk.signer and chk.signer.kind == "gpg":
-                # The key as the file and the keys folder have it is past its date, and the key server may have its
-                # new one (R10.7.4): it is asked now, as that key's one request, and the change checked again. It
-                # was asked only once every change had verified (#881's review, D4-1; `sync._preview_trust`).
-                fpr = gitsig.same_key("gpg", chk.signer.fingerprint)
-                a = next((a for a in with_key if gitsig.same_key("gpg", a["fingerprint"]) == fpr and fpr in fps), None)
-                if a is not None and fpr not in renewed:
-                    renewed.add(fpr)
-                    a["key"] = sync.with_key_server(http, a["fingerprint"], a["key"], server) or a["key"]
-                    chk = gitsig.check_commit(repo, change, [a["key"] for a in auths if a["kind"] == "gpg" and a.get("key")])
-            if chk.status != "good" or not chk.signer or gitsig.same_key(chk.signer.kind, chk.signer.fingerprint) not in fps:
-                return f"the latest change ({change[:7]}) isn't signed by one of its authorities"
-            signed.setdefault(gitsig.same_key(chk.signer.kind, chk.signer.fingerprint), []).append(change)
-            last_signed[gitsig.same_key(chk.signer.kind, chk.signer.fingerprint)] = (change, chk.date)
-        # and with what keys.openpgp.org has of each OpenPGP Authority's key that signed one of them, asked once for
-        # a key: the file's copy and the history's are what their writers chose to give (R10.7.4)
-        for a in with_key:
-            mine = signed.pop(gitsig.same_key(a["kind"], a["fingerprint"]), [])
-            if gitsig.same_key(a["kind"], a["fingerprint"]) in renewed:
-                key = a["key"]                # asked already: each of its changes is checked with what was taken in
-            else:
-                key = sync.with_key_server(http, a["fingerprint"], a["key"], server) if mine else ""
-            for change in mine if key else []:
-                chk = gitsig.check_commit(repo, change, [key])
-                if chk.status != "good":
-                    return f"the signature on the latest change ({change[:7]}) couldn't be verified: {chk.reason or chk.status}"
-            a["key"] = key or a["key"]
+        # The Authorities are the file's, and so are their keys: the tip is judged with them as a sync judges it,
+        # the key files first, whose published copies bring each key up to date (R10.7.4). Over a limit nothing
+        # of the folder is read, and the Trust isn't added.
+        judged = [gitsig.Authority(a["kind"], a["fingerprint"], a.get("key") or "", bool(a.get("enabled", True))) for a in auths]
+        adv = sync.follow(http, repo, tip, path, "", judged, server if server is not None else sync.KeyServer())
+        if adv.problem == "keys":
+            return adv.detail
+        if adv.problem:
+            change = f"the latest change of {adv.file or path} ({(adv.stopped.commit if adv.stopped else tip)[:7]})"
+            if adv.problem == "bad" and adv.stopped and adv.stopped.signer and adv.stopped.reason:
+                return f"the signature on {change} couldn't be verified: {adv.stopped.reason}"
+            return f"{change} isn't signed by one of its authorities"
+        for a, with_key in zip(auths, judged):
+            if with_key.key:
+                a["key"] = with_key.key
+        commit = adv.verified
+        # each Authority's last change among those the tip passed by, with its date
+        last_signed = {gitsig.same_key(chk.signer.kind, chk.signer.fingerprint): (chk.commit, chk.date) for chk in adv.applied}
         tf = trustfile.parse(gitsig.show(repo, commit, path))
         final = sync.trust_dir(t["url"], root)
         shutil.rmtree(final, ignore_errors=True)
@@ -214,8 +242,14 @@ def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.Ke
                      (tid, a["kind"], a["fingerprint"], a.get("key", ""), a.get("name", ""), a.get("email", ""),
                       int(a.get("enabled", True)), commit, now(), *at))
             sync._store_reviews(db, tid, tf)
+        added = True
         return ""
     except gitsig.GitError as e:
         return str(e)
     finally:
         shutil.rmtree(dest, ignore_errors=True)
+        # The clone is in the Trusts folder before the rows are written, and belongs there only with them. Whatever
+        # the writing raised (a score that is no number, a name that is no text) rolled the rows back and left
+        # the clone, a folder no Trust has, for each such Trust of the file (#945's review, B6-2)
+        if final and not added:
+            shutil.rmtree(final, ignore_errors=True)

@@ -153,24 +153,24 @@ tests/test_time_shown.py::*  # could not import 'PySide6': No module named 'PySi
 tests/test_tour_data.py::*  # runs scripts/tour-data.sh, a POSIX shell script
 tests/test_tour_rules.py::*  # could not import 'PySide6': No module named 'PySide6'
 tests/test_trust.py::test_gpg_trust_with_published_key  # gpg not installed
-tests/test_trust.py::test_a_walk_checks_the_commits_that_changed_the_file_and_no_others[gpg]  # gpg not installed
-tests/test_trust.py::test_a_walk_stops_at_an_unsigned_commit[gpg]  # gpg not installed
-tests/test_trust.py::test_a_walk_stops_at_a_signer_who_is_no_authority[gpg]  # gpg not installed
-tests/test_trust.py::test_a_walk_stops_at_a_disabled_authority[gpg]  # gpg not installed
-tests/test_trust.py::test_a_walk_stops_at_a_signature_that_does_not_match[gpg]  # gpg not installed
-tests/test_trust.py::test_a_walk_refuses_a_history_without_the_verified_commit[gpg]  # gpg not installed
+tests/test_trust.py::test_judging_checks_the_commit_that_last_changed_the_file_and_no_other[gpg]  # gpg not installed
+tests/test_trust.py::test_a_trust_halts_at_an_unsigned_owner_and_applies_nothing_of_that_tip[gpg]  # gpg not installed
+tests/test_trust.py::test_a_trust_halts_at_a_signer_who_is_no_authority[gpg]  # gpg not installed
+tests/test_trust.py::test_a_trust_halts_at_a_disabled_authority[gpg]  # gpg not installed
+tests/test_trust.py::test_a_trust_halts_at_a_signature_that_does_not_match[gpg]  # gpg not installed
+tests/test_trust.py::test_judging_refuses_a_history_without_the_verified_commit[gpg]  # gpg not installed
 tests/test_trust.py::test_an_openpgp_signature_is_checked_only_against_the_keys_given  # gpg not installed
 tests/test_trust.py::test_a_commit_signed_by_an_expired_openpgp_key_is_bad  # gpg not installed
 tests/test_trust.py::test_a_commit_signed_by_a_revoked_openpgp_key_is_bad  # gpg not installed
 tests/test_trust.py::test_a_commit_signed_by_a_subkey_is_its_main_keys  # gpg not installed
 tests/test_trust.py::test_a_new_openpgp_signer_is_pending_until_trusted  # gpg not installed
 tests/test_trust.py::test_an_expired_authoritys_key_is_read_again_from_the_keys_its_trust_publishes  # gpg not installed
-tests/test_trust.py::test_a_newer_copy_of_a_key_in_a_commit_nobody_verified_is_not_read  # gpg not installed
+tests/test_trust.py::test_a_newer_copy_of_a_key_in_a_key_file_that_doesnt_pass_is_not_read  # gpg not installed
 tests/test_trust.py::test_an_expired_authoritys_key_is_asked_of_the_key_server_when_its_trust_publishes_no_newer_copy  # gpg not installed
 tests/test_trust.py::test_an_expired_authoritys_key_with_no_newer_copy_anywhere_stops_the_change  # gpg not installed
 tests/test_trust.py::test_a_key_that_is_not_the_authoritys_is_never_taken_for_it  # gpg not installed
 tests/test_trust.py::test_a_revocation_the_trust_publishes_stops_the_keys_next_change_and_an_older_copy_does_not_undo_it  # gpg not installed
-tests/test_trust.py::test_a_change_to_the_keys_folder_is_signed_by_an_authority_or_stops_the_trust  # gpg not installed
+tests/test_trust.py::test_a_revocation_taken_out_of_the_tip_before_a_follower_synced_it_is_the_key_servers_to_tell  # gpg not installed
 tests/test_trust.py::test_a_revocation_published_on_a_branch_counts_for_the_merge_that_joins_it  # gpg not installed
 tests/test_trust.py::test_one_key_is_taken_out_of_its_copies_with_all_they_say_of_it_and_nothing_else  # gpg not installed
 tests/test_trust.py::test_a_trust_whose_commit_a_subkey_signed_is_added_under_the_main_key  # gpg not installed
@@ -198,11 +198,11 @@ tests/test_trust.py::test_a_subkeys_end_date_taken_in_while_ahead_holds_once_pas
 tests/test_trust.py::test_a_signing_subkey_past_its_own_date_is_an_expired_key_and_not_one_that_could_not_be_found  # gpg not installed
 tests/test_trust.py::test_a_signature_that_has_itself_expired_says_so_and_asks_no_key_server  # gpg not installed
 tests/test_trust.py::test_the_keys_a_trust_publishes_are_read_whole_or_not_at_all  # gpg not installed
-tests/test_trust.py::test_a_keys_folder_over_a_limit_stops_the_trust_at_its_commit_and_hides_no_revocation  # gpg not installed
+tests/test_trust.py::test_a_keys_folder_over_a_limit_halts_the_trust_while_the_tip_has_it_and_hides_no_revocation  # gpg not installed
 tests/test_trust.py::test_a_key_file_git_cannot_read_ends_the_trusts_sync_and_hides_no_revocation[its size]  # gpg not installed
 tests/test_trust.py::test_a_key_file_git_cannot_read_ends_the_trusts_sync_and_hides_no_revocation[its text]  # gpg not installed
-tests/test_trust.py::test_a_keys_folder_over_a_limit_is_not_where_a_new_signers_key_is_looked_for_and_the_key_server_is_asked  # gpg not installed
-tests/test_trust.py::test_a_keys_folder_over_a_limit_stops_at_its_commit_and_keeps_what_was_verified_before_it  # gpg not installed
+tests/test_trust.py::test_a_new_signers_own_key_file_is_not_where_their_key_is_looked_for_and_the_key_server_is_asked  # gpg not installed
+tests/test_trust.py::test_a_keys_folder_over_a_limit_applies_nothing_of_the_tip_until_a_commit_brings_it_back  # gpg not installed
 tests/test_trust.py::test_a_sync_reads_each_published_key_file_once_however_many_authorities_the_trust_has  # gpg not installed
 tests/test_trust.py::test_published_files_that_each_hold_every_authoritys_key_cost_a_sync_one_reading_each  # gpg not installed
 tests/test_trust.py::test_a_signers_key_in_files_of_many_keys_costs_its_lookup_a_few_gpg_runs_a_file  # gpg not installed
@@ -228,10 +228,10 @@ tests/test_trust.py::test_what_the_key_server_adds_to_an_authoritys_key_is_taken
 tests/test_trust.py::test_a_key_revoked_at_the_key_server_signs_no_unapplied_change_the_commit_publishing_its_revocation_neither  # gpg not installed
 tests/test_trust.py::test_a_revoked_keys_change_on_a_branch_beside_its_revocation_is_refused_whichever_the_merge_names_first  # gpg not installed
 tests/test_trust.py::test_a_change_already_applied_stays_applied_when_its_keys_revocation_arrives_beside_it  # gpg not installed
-tests/test_trust.py::test_a_revoked_keys_change_is_not_applied_when_the_walk_stops_before_the_revocation_beside_it  # gpg not installed
-tests/test_trust.py::test_a_walk_made_again_for_a_found_key_still_refuses_a_revoked_keys_change_beside_its_revocation  # gpg not installed
-tests/test_trust.py::test_a_walk_made_again_for_a_found_key_keeps_what_the_walk_before_it_accepted  # gpg not installed
-tests/test_trust.py::test_what_a_commit_adds_to_a_key_counts_in_the_historys_order_alone  # gpg not installed
+tests/test_trust.py::test_a_revocation_is_taken_in_when_the_trust_halts_at_another_file  # gpg not installed
+tests/test_trust.py::test_a_key_found_for_the_commit_a_trust_halts_at_is_still_a_revoked_key  # gpg not installed
+tests/test_trust.py::test_a_tip_judged_again_for_a_found_key_keeps_the_key_files_that_passed  # gpg not installed
+tests/test_trust.py::test_what_a_key_file_adds_to_a_key_counts_for_the_tips_other_files_in_either_order  # gpg not installed
 tests/test_trust.py::test_a_change_beside_a_commit_that_takes_something_away_from_its_key_is_refused_in_either_order  # gpg not installed
 tests/test_trust.py::test_an_import_stores_last_signed_for_the_authority_whose_commit_it_applies_as_add_trust_does[gpg]  # gpg not installed
 tests/test_trust.py::test_a_key_past_its_date_in_the_keys_folder_is_asked_of_the_key_server_before_a_trust_is_refused  # gpg not installed
@@ -241,6 +241,12 @@ tests/test_trust.py::test_an_export_that_names_one_key_twice_among_a_trusts_auth
 tests/test_trust.py::test_an_export_that_names_one_key_twice_among_a_trusts_authorities_is_refused[gpg-in small letters]  # gpg not installed
 tests/test_trust.py::test_an_export_that_names_one_key_twice_among_a_trusts_authorities_is_refused[gpg-of another kind]  # gpg not installed
 tests/test_trust.py::test_add_trust_asks_a_key_server_that_gave_no_answer_nothing_more  # gpg not installed
+tests/test_trust.py::test_a_signature_names_its_key_without_being_checked_a_subkey_of_an_authoritys_too  # gpg not installed
+tests/test_trust.py::test_the_first_clone_reads_an_ssh_address_as_an_address_whatever_folder_is_where_appkata_runs  # a folder's name can't hold ':' on Windows
+tests/test_trust.py::test_a_subkey_only_the_key_server_has_is_found_there_by_an_import_as_by_add_trust  # gpg not installed
+tests/test_trust.py::test_an_import_adds_the_same_trust_whichever_of_the_commits_it_starts_at_the_history_lists_first  # gpg not installed
+tests/test_trust.py::test_add_trust_asks_once_for_a_key_past_its_date_whose_other_commit_a_subkey_of_the_new_copy_signed  # gpg not installed
+tests/test_trust.py::test_a_sync_applies_two_changes_by_a_key_whose_new_subkey_the_key_server_alone_has_and_asks_for_it_once  # gpg not installed
 tests/test_appimage_trim.py::*  # the AppImage build's tool, for Linux paths
 tests/test_scripts_executable.py::test_every_script_is_executable_in_git  # not a git work tree (the Windows VM's copy of the sources)
 tests/test_mutate.py::*  # mutation testing's tools, which run on Linux

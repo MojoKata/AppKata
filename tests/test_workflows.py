@@ -446,15 +446,15 @@ def test_tier_1s_parts_are_one_number_wherever_the_workflow_and_the_documents_wr
     # fact written in several places, so each place is read here, the documents' too.
     ci = workflows()["ci.yml"]
     name, matrix, env = _parts_named(jobs(ci)["tier1"])
-    assert name == env == len(matrix) == 5 and matrix == list(range(1, env + 1))
-    for wrong in ("        part: [1, 2, 3, 4]", "        part: [1, 2, 3, 4, 5, 6]", "        part: [0, 1, 2, 3, 4]"):
-        name, matrix, env = _parts_named(jobs(_changed(ci, "        part: [1, 2, 3, 4, 5]", wrong))["tier1"])
+    assert name == env == len(matrix) == 6 and matrix == list(range(1, env + 1))
+    for wrong in ("        part: [1, 2, 3, 4, 5]", "        part: [1, 2, 3, 4, 5, 6, 7]", "        part: [0, 1, 2, 3, 4, 5]"):
+        name, matrix, env = _parts_named(jobs(_changed(ci, "        part: [1, 2, 3, 4, 5, 6]", wrong))["tier1"])
         assert not (name == env == len(matrix) and matrix == list(range(1, env + 1))), wrong
     doc = " ".join(_read("docs/github-workflows.md").split())
-    assert "`changes`, then `tier1` in 5 parts," in doc and "| `tier1 1 of 5` to `5 of 5` |" in doc
-    assert "Tier 1 runs as 5 jobs side by side, each `scripts/test-tier1.sh` with `APPKATA_PART=k/5`" in doc
-    assert "runs tier 1 (in 5 parts, measured by coverage.py)" in " ".join(_read("docs/testing.md").split())
-    assert "of 4" not in doc and "k/4" not in doc
+    assert "`changes`, then `tier1` in 6 parts," in doc and "| `tier1 1 of 6` to `6 of 6` |" in doc
+    assert "Tier 1 runs as 6 jobs side by side, each `scripts/test-tier1.sh` with `APPKATA_PART=k/6`" in doc
+    assert "runs tier 1 (in 6 parts, measured by coverage.py)" in " ".join(_read("docs/testing.md").split())
+    assert "of 4" not in doc and "k/4" not in doc and "6 of 6" in doc and "`tier1` in 5" not in doc
     # #845's review, P4-2: the row for a pull request kept the four parts' artifacts, `durations-1` to `-4`, beside
     # "in 5 parts". The lines above ask for the phrases that were known to hold the count and that two old ones are
     # gone, so a place nobody listed passed. Each part uploads one such artifact, named by its number, so the range
@@ -462,7 +462,7 @@ def test_tier_1s_parts_are_one_number_wherever_the_workflow_and_the_documents_wr
     assert "          name: durations-${{ matrix.part }}" in jobs(ci)["tier1"]
     ranges = re.findall(r"`durations-(\d+)` to `-(\d+)`", doc + " " + " ".join(_read("docs/testing.md").split()))
     parts = _parts_named(jobs(ci)["tier1"])[1]
-    assert ranges and set(ranges) == {(str(parts[0]), str(parts[-1]))} == {("1", "5")}, ranges
+    assert ranges and set(ranges) == {(str(parts[0]), str(parts[-1]))} == {("1", "6")}, ranges
 
 
 def test_the_reader_reads_every_job_and_every_artifact_step():

@@ -1379,7 +1379,7 @@ def test_a_filter_longer_than_256_characters_is_not_valid_by_any_road_and_is_nev
     with open(os.path.join(ROOT, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
         said = " ".join(f.read().split()).split("R2.6.4.")[1].split("R2.6.5.")[0]
     assert "one longer than 256 characters" in said
-    with open(os.path.join(ROOT, "docs", "requirements", "R10-trust-and-the-appkata-md-file.md"), encoding="utf-8") as f:
+    with open(os.path.join(ROOT, "docs", "requirements", "R10-trust-and-the-appkata-md-file", "R10.3-review-sections.md"), encoding="utf-8") as f:
         said = " ".join(f.read().split()).split("R10.3.1.")[1].split("R10.3.2.")[0]
     assert "one longer than a filter may be" in said and "takes none of them" in said
 
@@ -1632,7 +1632,7 @@ def test_the_download_filters_of_one_file_have_room_for_so_many_characters(compi
                            "Download filters may hold in all; it and every new filter after it are ignored."]
     assert compiles == filters[:256]
     assert trustfile.FILTER_ROOM == room
-    with open(os.path.join(ROOT, "docs", "requirements", "R10-trust-and-the-appkata-md-file.md"), encoding="utf-8") as f:
+    with open(os.path.join(ROOT, "docs", "requirements", "R10-trust-and-the-appkata-md-file", "R10.3-review-sections.md"), encoding="utf-8") as f:
         r10 = " ".join(f.read().split())
     assert f"may hold {room:,} characters in all" in r10.split("R10.3.1.")[1].split("R10.3.2.")[0]
     # a filter the file gives again takes no room again: one filter for 2000 apps, on each platform's line too

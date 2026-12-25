@@ -69,7 +69,9 @@ specific `AppKata.md` file. The URL is an `https` or `ssh` URL, or the short SSH
 user (`user@host:path`, as in `git@host:path`; any user, and a host that is an IPv6 address in
 brackets, `git@[::1]:path`), and nothing else: a `git://` or `http://` URL, a `file://` URL, the
 path of a folder or file on this computer and a network share are refused, and so is a `nostr://`
-URL until its signatures are checked (R10.7). The short form
+URL until its signatures are checked (R10.7). The `https://` or `ssh://` is written in small
+letters: git reads nothing else as that scheme, and takes `SSH://` or `HTTPS://` for the name
+of a program it doesn't have. The short form
 without a user (`host:path`) is refused too, since what stands before its colon may be a host, an
 alias of the user's SSH configuration or, on Windows, a drive: the message says to add the user
 or to write an `ssh://` URL. An SSH address is fetched from the host it starts with, as the
@@ -78,11 +80,35 @@ start of a host in brackets, and reads the percent-encoded characters of an `ssh
 characters themselves, so an address is refused when its user or host is spelled with anything
 but letters, digits, `.`, `-` and `_` (a host that is an IPv6 address in brackets apart), when
 its port isn't a number up to 65535, when what follows the host has `@[`, in an `ssh://` URL
-written as `%40%5B` too, and when an `ssh://` URL has a percent-encoded control character. An
-address is refused before git is run and before anything on
-this computer or the network is asked about it, whether it was typed, came from an imported file
+written as `%40%5B` too, and when an `ssh://` URL has a percent-encoded control character. The
+short form's path doesn't start with `-` and holds no `://`: git starts no ssh for such a path.
+A user's letters, with the marks they are written with, and digits are those of any script; a
+number that is no digit (`²`, `¼`, `⒈`) is neither.
+An `https` address is read the same way: `https://`, a user if it has one, the host and a port
+if it has one, each spelled as an SSH address's, and then nothing or `/` and the path. It has no
+password, and nothing else before the first `/`: git takes what stands before a later `@` there
+for a user and a password, and reads a percent-encoded character in the host as the character
+itself, so such an address is fetched from another host than the one it starts with. A host
+may be written in another script, in an `https` address alone: with letters, the marks they are
+written with, and digits, of any script, where it is one name in every reading of IDNA, and the
+address is fetched from that name's IDNA form (`https://münchen.example/reviews` from
+`xn--mnchen-3ya.example`). A host is no such name when it has `ß`, `ς`, a zero-width joiner or a
+zero-width non-joiner, which IDNA 2003 and IDNA 2008 read apart; when it has a character IDNA
+2003 doesn't know, one that Unicode has mapped to another character since IDNA 2003 (five CJK
+compatibility ideographs), or one that is written and not seen; when its IDNA form changes with its
+case; or when one of its parts, between two dots, starts with a mark, or has `-` at an end or
+`--` in its third and fourth places as IDNA maps it, for which IDNA 2008 has no name. A part
+that is the IDNA form of
+a name taken here (`xn--mnchen-3ya`) is taken beside one of another script, and no other part
+that starts `xn--`. An SSH address's host is written
+in ASCII: git gives ssh the host as it is written, and ssh looks that text up as it is, so a host
+of another script is written there in its IDNA form. An address is refused before git is run and
+before anything on this computer or the network is asked about it, whether it was typed, came from an imported file
 (R11.2), or is the address a Trust already has; the Add trust dialog then says which addresses a
-Trust can have. A web address of a file on a forge is read as a browser shows it: the
+Trust can have, and for an address in the form of an SSH one, what an SSH address is held to;
+for one that starts `https://`, what an https address is held to. Either message says that the
+scheme is written in small letters, and an address whose scheme isn't is told the one for its
+form. A web address of a file on a forge is read as a browser shows it: the
 percent-encoded characters in its branch and its path (`%20` for a space, `%C3%A9` for é) stand
 for the characters themselves. When the URL points to a file, that file must exist in the
 repository, its name matched without regard to case: AppKata never takes another `AppKata.md` in
@@ -94,7 +120,8 @@ R7.6.2. **Adding a Trust.** The **+ Add trust** button opens a dialog:
 2. For a root URL, AppKata looks for `AppKata.md` in the root, then in `docs/`. The file must
    exist. For a URL that points to a file (R7.6.1) it is that file and no other: when the
    repository has no such file, the dialog says so.
-3. AppKata checks that the commits that last changed `AppKata.md` are signed (R10.7).
+3. AppKata checks that each of the Trust's files, its `AppKata.md` and each key file, is covered
+   by a signature (R10.7.1).
 4. It shows each signing key: its type, its fingerprint, and the identity it maps to.
 5. The user picks the Trust's **Score** (R7.6.8; default 3 stars).
 6. The user confirms. The Trust and one **Authority** record per signing key are created.
@@ -107,16 +134,15 @@ R7.6.3. **Trust rows** form a vertical scrolling list. Each row shows:
 - When it was last synced.
 - Partly overlapping avatars of its enabled Authorities. After four, a "+N" chip is shown
   instead of more avatars.
-- A warning indicator when the Trust needs attention: an unsigned change, a commit by an
-  unknown signer (R10.8), or parse warnings (R10.2).
+- A warning indicator when the Trust needs attention: it has halted (R10.8), a new signer waits
+  to be confirmed, or its file has parse warnings (R10.2).
 
 R7.6.4. Hovering an avatar shows a popup with details of the signer:
 
 - Name and avatar.
 - Email, or NIP-05 for Nostr keys.
 - Key type (GPG, SSH or Nostr) and fingerprint. A Trust has one Authority for a fingerprint, an
-  OpenPGP one being the same in capitals and in small letters: an import (R11.2) adds no Trust
-  whose file names one twice.
+  OpenPGP one being the same in capitals and in small letters.
 - When the key was first seen, and its **Last signed**: the last commit it signed that was
   applied (R10.8), never one that verified and was not applied.
 - Whether it is enabled.

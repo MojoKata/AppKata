@@ -1,7 +1,11 @@
 {
- "short": 0.129,
+ "short": 0.124,
  "tests": {
-  "tests/test_backend.py::test_a_setup_that_refused_is_given_the_time_its_reason_takes_to_arrive_and_only_the_reason_is_said": 1.2,
-  "tests/test_backend.py::test_no_worker_thread_of_the_application_makes_a_timer": 1.6
+  "tests/test_backend.py::test_a_hand_over_counts_as_taken_only_when_the_running_appkata_has_answered_it": 8.3,
+  "tests/test_backend.py::test_a_setup_that_refused_is_given_the_time_its_reason_takes_to_arrive_and_only_the_reason_is_said": 1.0,
+  "tests/test_backend.py::test_a_warning_from_a_thread_of_qts_during_the_hand_over_waits_for_no_python": 1.9,
+  "tests/test_backend.py::test_every_wait_of_a_hand_over_has_a_bound_whatever_the_other_end_does": 4.4,
+  "tests/test_backend.py::test_keep_appkata_open_cancels_a_quit_that_waits_and_what_it_waited_for_goes_on[AppKata's own setup]": 3.7,
+  "tests/test_backend.py::test_no_worker_thread_of_the_application_makes_a_timer": 1.9
  }
 }

@@ -1,6 +1,7 @@
 {
- "short": 0.044,
+ "short": 0.056,
  "tests": {
-  "tests/test_imports_on_windows.py::test_every_test_module_loads_without_posix_only_modules_and_signals": 1.2
+  "tests/test_imports_on_windows.py::test_every_test_module_loads_without_posix_only_modules_and_signals": 1.5,
+  "tests/test_skip_lists.py::test_a_test_marked_to_skip_on_windows_is_on_the_windows_list": 1.1
  }
 }
