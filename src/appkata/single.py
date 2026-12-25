@@ -1,5 +1,5 @@
 """One AppKata at a time (R1.9): a second start hands its arguments to the running
-AppKata over a per-user local socket, then exits."""
+AppKata over a per-user local socket, is answered, then exits."""
 
 from __future__ import annotations
 
@@ -35,17 +35,35 @@ def server_name() -> str:
     return "appkata-" + hashlib.sha1(key).hexdigest()[:12]
 
 
-def hand_over(msg: dict, timeout_ms: int = 800) -> bool:
-    """True when a running AppKata took the message (this start should exit)."""
+# What a hand-over came to (hand_over): the running AppKata answered that it took the message, or
+# one accepted the connection and never answered. "" when no AppKata is there at all.
+TAKEN, UNANSWERED = "taken", "unanswered"
+_ANSWER = b"taken\n"
+
+
+def hand_over(msg: dict, timeout_ms: int = 800, answer_ms: int = 3000) -> str:
+    """Hand a start's message to the running AppKata. TAKEN when it answered that it took it, which
+    it does once it has acted on it (Server): this start should exit. "" when none is running, and
+    this start is the first. UNANSWERED when one accepted the connection and gave no answer in
+    `answer_ms`: it is there, so this start is no first start, and whether the message was acted on
+    isn't known. An AppKata accepts connections until its process ends, which is a moment after its
+    event loop has made its last round (about 20 ms, measured), and a message written in that
+    moment is read by nobody. Written counted as taken, so the reason AppKata's own setup hands
+    over (`--setup-stopped`) was lost there, in no record and no log, and the next start said the
+    exit code's sentence in its place (#845's review, U07-2). An AppKata whose main thread is held
+    for longer than `answer_ms` gives no answer either, and reads the message when it is free."""
     sock = QLocalSocket()
     sock.connectToServer(server_name())
     if not sock.waitForConnected(timeout_ms):
-        return False
+        return ""
     sock.write(json.dumps(msg).encode() + b"\n")
     sock.flush()
     sock.waitForBytesWritten(timeout_ms)
+    answer = bytearray()
+    while not answer.endswith(b"\n") and (sock.bytesAvailable() or sock.waitForReadyRead(answer_ms)):
+        answer.extend(bytes(sock.readAll()))
     sock.disconnectFromServer()
-    return True
+    return TAKEN if bytes(answer) == _ANSWER else UNANSWERED
 
 
 class Server(QObject):
@@ -68,9 +86,13 @@ class Server(QObject):
                 buf.extend(bytes(sock.readAll()))
                 if buf.endswith(b"\n"):
                     try:
-                        self.received.emit(json.loads(buf.decode()))
+                        msg = json.loads(buf.decode())
                     except ValueError:
-                        pass
+                        msg = None
+                    if msg is not None:
+                        self.received.emit(msg)     # acted on here and now (app.py, from_other)...
+                        sock.write(_ANSWER)         # ...and only then answered: the start that sent it knows it was taken
+                        sock.flush()
                     sock.disconnectFromServer()
             sock.readyRead.connect(read)
             if sock.bytesAvailable():

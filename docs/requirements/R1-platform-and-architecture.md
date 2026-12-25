@@ -116,4 +116,8 @@ system's number for the user where it has no name for it (a container run as a b
 AppKata starts there too. The running AppKata shows its window, and for a
 link the Add source dialog; while a Quit waits for what can't be stopped, its window says only that
 it is quitting, and nothing is taken on (R1.7.3). AppKata's own Windows setup hands over the same
-way why it installed nothing, which the running AppKata says (R2.11.5).
+way why it installed nothing, which the running AppKata says (R2.11.5). The running AppKata answers
+a hand-over once it has acted on it, and only an answered one counts as taken. A start that reaches
+an AppKata and gets no answer (one in the last moment of its quit, which reads nothing any more, or
+one held for seconds) opens no second AppKata; the setup's reason is then kept for the next start
+(R2.11.5).

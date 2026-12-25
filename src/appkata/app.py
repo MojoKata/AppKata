@@ -58,12 +58,18 @@ def from_other(msg: dict, backend, show_window, open_link) -> None:
         show_window()
 
 
-def setup_stopped_unheard(why: str) -> int:
+def setup_stopped_unheard(why: str, running: bool = False) -> int:
     """`appkata --setup-stopped=<why>` with no AppKata running to hand the reason to: the one that
     waited for the setup has quit (a Quit that waited for it goes when the setup's process ends, which
     on Windows is before this start gets here). The reason is kept in AppKata's record, beside the
     setup, for the next start to say once, and no window opens: this start was a first start, and
-    opened a whole AppKata to say it, after the user had confirmed Quit (R2.11.5; CR1, #889)."""
+    opened a whole AppKata to say it, after the user had confirmed Quit (R2.11.5; CR1, #889).
+
+    `running`: an AppKata accepted the hand-over and didn't answer it (single.hand_over), which is
+    one in its last moments, quitting. The reason is kept the same way: that AppKata read nothing, the
+    start took its message for delivered, and the reason was in no record (#845's review, U07-2). An
+    AppKata that was only slow to answer says the reason itself when it gets to it, and the next
+    opening of its window says it once more from the record: twice rather than never."""
     import logging
     from appkata_core.db import DB
     from appkata_core.install import SETUP_STOPPED
@@ -71,7 +77,8 @@ def setup_stopped_unheard(why: str) -> int:
     from .backend import keep_setup_note
     os.makedirs(data_dir(), exist_ok=True)
     kept = keep_setup_note(DB(os.path.join(data_dir(), "appkata.db")), SETUP_STOPPED[why])
-    logging.getLogger("appkata").warning("AppKata's setup installed nothing: %s. No AppKata is open: %s", why,
+    logging.getLogger("appkata").warning("AppKata's setup installed nothing: %s. %s: %s", why,
+                                         "The AppKata that is open didn't answer" if running else "No AppKata is open",
                                          "it is said at the next start" if kept else "AppKata has no record to keep it in")
     return 0
 
@@ -192,11 +199,17 @@ def main(argv: list[str] | None = None) -> int:
     link = parse_link(a.link)
     server = None
     if not a.tour:          # one AppKata at a time (R1.9)
-        from .single import hand_over, listen
-        if hand_over({"link": link, "tray": bool(a.tray), "setupStopped": a.setup_stopped or ""}):
+        from .single import TAKEN, hand_over, listen
+        handed = hand_over({"link": link, "tray": bool(a.tray), "setupStopped": a.setup_stopped or ""})
+        if handed == TAKEN:
             return 0
-        if a.setup_stopped:     # the setup's own start, and no AppKata to tell: kept for the next start (R2.11.5)
-            return setup_stopped_unheard(a.setup_stopped)
+        # The setup's own start, and no AppKata that took its reason: none is running, or one is and gave no
+        # answer (it is in its last moments, or held). Kept for the next start either way (R2.11.5; U07-2).
+        if a.setup_stopped:
+            return setup_stopped_unheard(a.setup_stopped, running=bool(handed))
+        if handed:              # an AppKata is there and didn't answer: no second one beside it (R1.9)
+            logging.getLogger("appkata").warning("an AppKata is running and didn't answer this start: not opening a second one")
+            return 0
         server = listen()
 
     backend = Backend(heal=not a.tour)

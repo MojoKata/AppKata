@@ -2479,7 +2479,10 @@ _NO_NAME = ("import pwd, runpy, sys\n"
 _NAMES = ("LOGNAME", "USER", "LNAME", "USERNAME")              # where getpass looks before the password database
 
 
-def _starts(tmp_path, *args, named=True):
+def _starts(tmp_path, *args, named=True, meanwhile=None):
+    """A start of AppKata as its own process, on the test's data folder: how it ended, or None when it was
+    still running after 30 s. `meanwhile`: called once the process is started; the event loop of this
+    process runs until the start has ended, for a test that is the running AppKata it hands over to."""
     import subprocess
     import sys
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -2487,6 +2490,14 @@ def _starts(tmp_path, *args, named=True):
     if not named:
         env = {k: v for k, v in env.items() if k not in _NAMES}
     cmd = [sys.executable, *(["-m", "appkata.app"] if named else ["-c", _NO_NAME]), *args, "--data-dir", str(tmp_path)]
+    if meanwhile is not None:
+        with subprocess.Popen(cmd, env=env, cwd=here, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as ran:
+            meanwhile(ran)
+            ended = wait(lambda: ran.poll() is not None, 30)
+            if not ended:
+                ran.kill()
+            ran.stdout, ran.stderr = ran.communicate()
+        return ran if ended else None
     try:        # an AppKata that opens runs until it is quit: a start that opens nothing ends by itself
         return subprocess.run(cmd, env=env, cwd=here, capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired:
@@ -2762,6 +2773,65 @@ def test_a_setups_reason_that_finds_no_appkata_running_opens_no_window_and_is_ke
             "before that start arrives), that start opens no window: it keeps the reason in AppKata's record, in place of what was "
             "kept there for the setup's exit code, and the next start says it once the same way."
             ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
+# #845's review, U07-2. How it slipped past: #889's test above runs the setup's start with no AppKata at all, and
+# the hand-over itself was run by no test: only its place in main()'s text was read. Between "an AppKata took it"
+# and "none is there" is an AppKata that accepts the connection and reads nothing, which it is for the last moment
+# of every quit, and the start took a message it had written for one that was taken. The class is a message counted
+# as delivered when it was sent, so the hand-over is made here through the real socket to each of the three: a
+# running AppKata, which must have acted before the start is told so; none; and one that listens and never reads.
+def test_a_hand_over_counts_as_taken_only_when_the_running_appkata_has_answered_it(be, pending, tmp_path, monkeypatch):
+    from PySide6.QtNetwork import QLocalServer
+    from appkata import single
+    from appkata_core import install
+    did = pending("everyone")
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))           # the socket's name is the data folder's, as the starts below have it
+    msg = {"link": "", "tray": False, "setupStopped": "other-account"}
+    assert single.hand_over(msg, answer_ms=300) == ""           # no AppKata: this start is the first
+    server, order, starts = single.listen(), [], []
+
+    def acted(got):             # the running AppKata's side (app.py, from_other), taking its time over it
+        time.sleep(0.5)
+        order.append(("acted on", got, "the start still waits" if starts[0].poll() is None else "the start has gone"))
+    server.received.connect(acted)
+    ran = _starts(tmp_path, "--setup-stopped=other-account", meanwhile=starts.append)
+    assert ran is not None and ran.returncode == 0, ran and ran.stderr
+    # told only after the running AppKata has acted on it, and told that it was taken: the start kept nothing itself
+    assert order == [("acted on", msg, "the start still waits")] and "setupNote" not in own_install(be)[1]
+    server.server.close()
+    # An AppKata in the last moment of its quit: its socket accepts, and its event loop makes no more rounds.
+    ending = QLocalServer()
+    assert ending.listen(single.server_name())
+    try:
+        began = time.monotonic()
+        assert single.hand_over(msg, answer_ms=300) == single.UNANSWERED and time.monotonic() - began < 3
+        # The setup's own start meets it: the reason is in the record for the next start, and no AppKata opens.
+        ran = _starts(tmp_path, "--setup-stopped=other-account")
+        assert ran is not None and ran.returncode == 0, ran and ran.stderr
+        version, rec = own_install(be)
+        assert rec["setupNote"] == install.SETUP_STOPPED["other-account"] and (version, rec["pendingSetup"]) == ("9.9.9", did.file)
+        logs = "".join(open(f, encoding="utf-8").read() for f in glob.glob(str(tmp_path / "logs" / "*")))
+        assert ("AppKata's setup installed nothing: other-account. The AppKata that is open didn't answer: "
+                "it is said at the next start") in logs
+        # ...and a start of the user's opens no second AppKata beside it (R1.9), as before
+        ran = _starts(tmp_path)
+        assert ran is not None and ran.returncode == 0, ran and ran.stderr
+        logs = "".join(open(f, encoding="utf-8").read() for f in glob.glob(str(tmp_path / "logs" / "*")))
+        assert "an AppKata is running and didn't answer this start: not opening a second one" in logs
+    finally:
+        ending.close()
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("The running AppKata answers a hand-over once it has acted on it, and only an answered one counts as taken. A start "
+            "that reaches an AppKata and gets no answer (one in the last moment of its quit, which reads nothing any more, or one "
+            "held for seconds) opens no second AppKata; the setup's reason is then kept for the next start (R2.11.5)."
+            ) in " ".join(req[req.index("R1.9. "):].split())
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("So does that start when an AppKata is still there and doesn't answer the hand-over (R1.9), as one in the last moment "
+            "of its quit doesn't.") in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
 
 
 # #845's review, U04b2-4. How it slipped past: the test above ends the setup in a way that is said without a
