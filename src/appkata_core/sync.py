@@ -381,16 +381,28 @@ def _preview_trust(http: Http, url: str) -> Preview:
             checks[commit] = chk
             return chk
 
-        def good(commit: str) -> bool:
-            return verify(commit).status == "good" and verify(commit).signer is not None
-
-        # Who covers each file (R10.7.1): for each of its owners the newest signed owner, of any of the files, that
-        # is that owner or is built on it with the file as it stands; where there is none, the first signed commit
-        # from the tip down that is (R10.7.5). Nobody is an Authority yet, so a signature only has to verify.
+        # Whether each file passes is a sync's question, asked as a sync asks it (`gitsig.first_waiting`, R10.7.5):
+        # nobody is an Authority yet, so a signature only has to verify, and any signed commit is one that may vouch.
+        # Who covers a file, of the commits that could, is R10.7.1's and decides only which signers are shown.
         owners = sorted({c for f in owned.files for c in owned.owners[f]}, key=owned.order.__getitem__, reverse=True)
-        covering: list[str] = []
         about: dict[str, str] = {}                # {covering commit: the first file it covers}
         signatures: dict[str, str] = {}
+        unsigned: dict[str, gitsig.Check] = {}
+
+        def read(commits: list[str]) -> None:
+            signatures.update(gitsig.signatures(repo, [c for c in commits if c not in signatures]))
+
+        def looked(commit: str) -> gitsig.Check:
+            """A commit's check, its signature read before it is checked: one without a signature costs no check."""
+            read([commit])
+            return verify(commit) if signatures[commit] else unsigned.setdefault(commit, gitsig.Check(commit, "unsigned"))
+
+        def verifies(chk: gitsig.Check) -> bool:
+            return chk.status == "good" and chk.signer is not None
+
+        def is_signed(commit: str, among: list[str]) -> bool:
+            read(among)
+            return bool(signatures[commit])
 
         def where(commit: str, f: str = "") -> str:
             """A commit as a refusal names it, with the file it is about (R10.7.1), as a sync's row does (R10.8): `f`,
@@ -401,64 +413,24 @@ def _preview_trust(http: Http, url: str) -> Preview:
             if commit in owned.owners[f]:
                 return f"{commit[:7]}, which last changed {f},"
             return f"{commit[:7]}, which is built on the last change of {f},"
+        passed: dict[str, list[str]] = {}         # {file: the commits a sync's search passes it by, with whoever signed}
+        covers: dict[str, list[str]] = {}         # {file: the commits that cover it, whose signers are shown}
         for f in owned.files:
-            built, bit = owned.built(f), {c: 1 << n for n, c in enumerate(owned.owners[f])}
-            # Each owner of the file in turn, the farthest from the tip first (R10.7.3), and the first that nothing
-            # covers ends it, as a sync's judging ends at the first owner that doesn't pass (`gitsig.judge`). Every
+            # Each owner of the file in turn, the farthest from the tip first (R10.7.3), and the first that doesn't
+            # pass and that nothing vouches for ends it, as a sync's judging ends there: this is a sync's search,
+            # the limit of VOUCH_TRIES signatures that don't verify included (decisions 23 and 30). Every
             # owner that no newer one covered was checked before the one refusal: lines that each make the same
             # change give a file an owner each, as many as whoever can push writes without a key, and each was a
             # check, or a request to the key server for a key that isn't there (#945's review, B4-5).
-            #
-            # An owner is covered by the newest signed owner, of any of the files, that is built on it, itself the
-            # last of those (R10.7.1): the other files' owners that have this file as the tip has it are gone
-            # through newest first, up to the first that verifies, and which owners each is built on is read
-            # from one pass a file (`Owned.built`: FWC-1). An owner none of them covers
-            # is covered by a commit that vouches: one found for an owner before it that is built on this one
-            # too, else the first signed commit from the tip down that is built on it (R10.7.5). Which commits
-            # those are is read from the history (`Owned.built`) before any signature is, and a signature is
-            # read before it is checked. The commits that don't verify, another file's owners among them, are
-            # VOUCH_TRIES at most for the file, as at a sync (B2-5, decision 23).
-            others = [c for c in owners if c not in bit and built.get(c, 0)]
-            signatures.update(gitsig.signatures(repo, [c for c in [*others, *owned.owners[f]] if c not in signatures]))
-            others = [c for c in others if signatures[c]]
-            above: list[str] | None = None
-            tried: list[str] = []
-            vouched = left = 0
-            for n, owner in enumerate(owned.owners[f]):
-                by = ""
-                for c in others:
-                    if len(tried) >= gitsig.VOUCH_TRIES:
-                        break
-                    if built[c] >> n & 1 and c not in tried:
-                        if good(c):
-                            by = c
-                            break
-                        tried.append(c)
-                if not by and signatures[owner] and good(owner):
-                    by = owner
-                if not by and not vouched >> n & 1:
-                    if above is None:
-                        above = owned.above(f)
-                    among = [c for c in above if built[c] >> n & 1 and c not in tried]
-                    signatures.update(gitsig.signatures(repo, [c for c in among if c not in signatures]))
-                    for c in among:
-                        if len(tried) >= gitsig.VOUCH_TRIES:
-                            break
-                        if signatures[c]:
-                            if good(c):
-                                by, vouched = c, vouched | built[c]
-                                break
-                            tried.append(c)
-                    if not by:
-                        left = bit[owner]
-                        break
-                if by and by not in covering:
-                    covering.append(by)
-                    about[by] = f
-            if left:
-                owner = next(c for c in owned.owners[f] if bit[c] & left)
+            read(owned.owners[f])
+            by: dict[str, gitsig.Check] = {}
+            tried: dict[str, tuple[gitsig.Check, int]] = {}
+            failing = gitsig.first_waiting(owned, f, looked, verifies, is_signed, by, tried)
+            if failing:
+                owner = failing.commit
+                left = 1 << owned.owners[f].index(owner)
                 chk = verify(owner)
-                over = next((c for c in tried if built[c] & left), "")
+                over = next((c for c, (_, on) in tried.items() if on & left), "")
                 if chk.status == "unsigned" and over:
                     # a signed commit is built on it, and its signature is what stands in the way: say that
                     owner, chk = over, verify(over)
@@ -471,7 +443,60 @@ def _preview_trust(http: Http, url: str) -> Preview:
                 else:
                     p.error = f"The signature on {where(owner, f)} couldn't be verified: {chk.reason or chk.status}."
                 return p
-        covering.sort(key=owned.order.__getitem__)
+            # The file passes. Who is shown for it (R10.7.1): for each owner the newest signed owner, of any of the
+            # files, that is built on it with the file as it stands and verifies, itself the last of those; where
+            # there is none, the commit the search passed it by. Which owners each of the other files' owners is
+            # built on is read from one pass a file (`Owned.built`: FWC-1), and the ones that don't verify are
+            # VOUCH_TRIES at most for the file here too, counted by themselves: they are tried for what is shown,
+            # and decide nothing. Counted with the search's, before it, 16 key files whose owners don't verify
+            # used the file's count up under a signed tip, and the Trust was refused (U05-1).
+            built = owned.built(f)
+            mine = set(owned.owners[f])
+            others = [c for c in owners if c not in mine and built.get(c, 0)]
+            read(others)
+            others = [c for c in others if signatures[c]]
+            wrong: set[str] = set()
+            passed[f], covers[f] = list(by), []
+            for n, owner in enumerate(owned.owners[f]):
+                shown = ""
+                for c in others:
+                    if len(wrong) >= gitsig.VOUCH_TRIES:
+                        break
+                    if built[c] >> n & 1 and c not in wrong:
+                        if verifies(verify(c)):
+                            shown = c
+                            break
+                        wrong.add(c)
+                covers[f].append(shown or (owner if owner in by else next(c for c in by if built[c] >> n & 1)))
+        # The signers shown become the Trust's Authorities, and a sync, or an import of the Trust's export, then
+        # asks the same question with them alone: a commit that names none of their keys is passed over there. So
+        # each file is asked about once more, with the signers shown as its Authorities, where it isn't covered by
+        # the very commits the search passed it by; a file that wouldn't pass so is covered by those commits
+        # instead, whose signers are then shown too. A newest signed owner under 16 signatures that name its
+        # signer's key and don't verify covered an owner that the search passed by another commit, or by itself:
+        # the Trust was added with signers that halted its first sync from nothing, an import (B6-4).
+        kept: set[str] = set()
+        while True:
+            covering = sorted({c for f in owned.files for c in covers[f]}, key=owned.order.__getitem__)
+            shown_keys = {gitsig.same_key(verify(c).signer.kind, verify(c).signer.fingerprint) for c in covering}
+            openpgp = gitsig.openpgp_names((verify(c).signer.fingerprint, verify(c).signer.key) for c in covering if verify(c).signer.kind == "gpg")
+
+            def theirs(chk: gitsig.Check) -> bool:
+                return verifies(chk) and gitsig.same_key(chk.signer.kind, chk.signer.fingerprint) in shown_keys
+
+            def names_theirs(commit: str, among: list[str]) -> bool:
+                read(among)
+                return gitsig.names_one_of(signatures[commit], shown_keys, openpgp)
+            halting = [f for f in owned.files if f not in kept and not set(passed[f]) <= set(covers[f])
+                       and gitsig.first_waiting(owned, f, looked, theirs, names_theirs, {}, {})]
+            if not halting:
+                break
+            for f in halting:
+                covers[f] = passed[f]
+                kept.add(f)
+        for f in owned.files:
+            for c in covers[f]:
+                about.setdefault(c, f)
         signers: dict[str, dict] = {}
         signed: dict[str, list[str]] = {}         # each signer's commits among them
         for commit in covering:

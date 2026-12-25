@@ -1365,6 +1365,87 @@ def signatures(repo: str, commits: list[str]) -> dict[str, str]:
     return found
 
 
+def openpgp_names(keys) -> set[str]:
+    """The fingerprints a signature by one of these OpenPGP keys may name: each (fingerprint, key)'s own, and
+    those of the key's subkeys as the copy has them."""
+    names: set[str] = set()
+    for fingerprint, key in keys:
+        names |= {fingerprint.upper()} | key_fingerprints(key.split(REVOKER)[0])
+    return names
+
+
+def names_one_of(sig: str, keys: set[str], openpgp: set[str]) -> bool:
+    """Whether a commit's signature names one of these keys: an SSH key of `keys` (each as `same_key` writes it),
+    or one of the OpenPGP fingerprints `openpgp` (`openpgp_names`), which a signature may name by its last 16
+    digits. Read from the signature, with nothing checked."""
+    kind, name = signature_names(sig)
+    if kind == "ssh":
+        return name in keys
+    if kind == "gpg":
+        return any(fpr == name or (len(name) == 16 and fpr.endswith(name)) for fpr in openpgp)
+    return False
+
+
+def first_waiting(owned: Owned, f: str, check, passes, named, by: dict[str, Check], tried: dict[str, tuple[Check, int]]) -> Check | None:
+    """The check of the first of a file's owners, the farthest from the tip first (`Owned.order`, which the
+    history alone sets: R10.7.3), that doesn't pass and that no commit vouches for; None when every owner passes.
+    `by` gets the commits the file passes by, and `tried` the commits that would vouch and didn't verify, each
+    with its check and the owners it is built on (`Owned.built`).
+
+    This is the one search there is (R10.7.5). A sync and an import make it with the Trust's enabled Authorities
+    (`judge`), and Add trust with whoever signed, nobody being an Authority yet (`sync.preview_trust`):
+    `check(commit)` gives a commit's check, `passes(check)` says whether it is a signature that counts, and
+    `named(commit, among)` whether the commit's signature names a key that could count, read with nothing
+    checked (the signatures of `among` may be read with it, in one run). Add trust had a pass of its own over
+    the owners, with the limit below counted its own way: it refused a Trust that a sync applied, and added
+    one that an import of its export refused (#945's review, U05-1 and B6-4; the owner's decision 30: A).
+
+    It stops at the first owner: the Trust halts at that owner whatever the others are, and each further owner is
+    a check that whoever can push sets the number of, with lines that each make the same change. Every owner was
+    checked before anything else was asked, at every sync of a Trust that halts (#945's review, B2-6; the
+    owner's decision 18: B).
+
+    An owner that doesn't pass by itself passes by the newest commit built on it whose signature names such a
+    key and verifies (R10.7.5). Which owners a commit is built on is read from the history, with no signature:
+    a commit built on another owner alone can't vouch for this one whatever its signature says, so it is passed
+    over before anything of it is read or checked. Every commit that named an Authority's key was checked
+    first, and one that verified and vouched for nothing counted for nothing: commits an Authority had signed
+    elsewhere, merged in by whoever can push, were a check each at every sync (#945's review, F1). So a check
+    that verifies always vouches, and the ones that don't are VOUCH_TRIES at most, for the file."""
+    built: dict[str, int] = {}
+    above: list[str] = []
+    vouched = 0                     # the owners, as bits, that a commit found to vouch is built on
+    for n, owner in enumerate(owned.owners[f]):
+        chk = check(owner)
+        if passes(chk):
+            by[owner] = chk
+            continue
+        # A commit found for an owner before this one vouches for this one too when it is built on it, and nothing
+        # more is read. The commits above were gone through first, for each such owner, to list the ones built
+        # on it: K owners under one commit that vouches for them all cost K times the commits above them, at
+        # the sync that applies the tip (#945's review, P2-F1).
+        if vouched >> n & 1:
+            continue
+        if not built:
+            built, above = owned.built(f), owned.above(f)
+        # the commits built on this owner, the tip's side first; one that didn't verify for another owner isn't tried again
+        among = [c for c in above if built[c] >> n & 1 and c not in tried]
+        for c in among:
+            if len(tried) >= VOUCH_TRIES:
+                return chk
+            if not named(c, among):
+                continue
+            vouching = check(c)
+            if passes(vouching):
+                by[c] = vouching
+                vouched |= built[c]
+                break
+            tried[c] = (vouching, built[c])
+        else:
+            return chk
+    return None
+
+
 def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authority], take=None, fresh=None,
           passed: dict[tuple[str, str], list[Check]] | None = None) -> Advance:
     """Judge the tip of a Trust file by file (R10.7): its AppKata.md at `path` and each key file of its keys
@@ -1479,17 +1560,9 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
         from the signature, with nothing checked. The signatures of `among` are read with it, in one run."""
         if c not in signed:
             signed.update(signatures(repo, [other for other in among if other not in signed]))
-        kind, name = signature_names(signed[c])
-        if kind == "ssh":
-            return name in enabled
-        if kind == "gpg":
-            if "gpg" not in named:
-                named["gpg"] = set()
-                for a in authorities:
-                    if a.kind == "gpg" and a.enabled and not a.pending:
-                        named["gpg"] |= {a.fingerprint.upper()} | key_fingerprints(a.key.split(REVOKER)[0])
-            return any(fpr == name or (len(name) == 16 and fpr.endswith(name)) for fpr in named["gpg"])
-        return False
+        if "gpg" not in named:
+            named["gpg"] = openpgp_names((a.fingerprint, a.key) for a in authorities if a.kind == "gpg" and a.enabled and not a.pending)
+        return names_one_of(signed[c], enabled, named["gpg"])
 
     def waits(f: str) -> list[Check]:
         """The checks of a file's owners that don't pass, none when the file passes (R10.7, R10.7.5): with the
@@ -1502,59 +1575,15 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
                 return failing
 
     def owners_waiting(f: str, by: dict[str, Check]) -> list[Check]:
-        """The check of the first of a file's owners, the farthest from the tip first (`Owned.order`, which the
-        history alone sets: R10.7.3), that doesn't pass and that no commit vouches for; none when every owner passes. `by` gets the commits the file passes by.
-
-        It stops there: the Trust halts at that owner whatever the others are, and each further owner is a check
-        that whoever can push sets the number of, with lines that each make the same change. Every owner was
-        checked before anything else was asked, at every sync of a Trust that halts (#945's review, B2-6; the
-        owner's decision 18: B).
-
-        An owner that doesn't pass by itself passes by the newest commit built on it whose signature names an
-        enabled Authority's key and verifies (R10.7.5). Which owners a commit is built on is read from the
-        history, with no signature: a commit built on another owner alone can't vouch for this one whatever
-        its signature says, so it is passed over before anything of it is read or checked. Every commit that
-        named an Authority's key was checked first, and one that verified and vouched for nothing counted for
-        nothing: commits an Authority had signed elsewhere, merged in by whoever can push, were a check each at
-        every sync (#945's review, F1). So a check that verifies always vouches, and the ones that don't are
-        VOUCH_TRIES at most, for the file."""
-        built: dict[str, int] = {}
-        above: list[str] = []
-        tried: set[str] = set()
-        vouched = 0                     # the owners, as bits, that a commit found to vouch is built on
-        refused[f] = []
-        for n, owner in enumerate(owned.owners[f]):
-            chk = check(owner)
-            if good(chk):
-                by[owner] = chk
-                continue
-            # A commit found for an owner before this one vouches for this one too when it is built on it, and nothing
-            # more is read. The commits above were gone through first, for each such owner, to list the ones built
-            # on it: K owners under one commit that vouches for them all cost K times the commits above them, at
-            # the sync that applies the tip (#945's review, P2-F1).
-            if vouched >> n & 1:
-                continue
-            if not built:
-                built, above = owned.built(f), owned.above(f)
-            # the commits built on this owner, the tip's side first; one that didn't verify for another owner isn't tried again
-            among = [c for c in above if built[c] >> n & 1 and c not in tried]
-            for c in among:
-                if len(tried) >= VOUCH_TRIES:
-                    return [chk]
-                if not names_an_authority(c, among):
-                    continue
-                vouching = check(c)
-                if good(vouching):
-                    by[c] = vouching
-                    vouched |= built[c]
-                    break
-                if vouching.status == "bad" and vouching.reason == EXPIRED and vouching.signer and vouching.signer.kind == "gpg":
-                    expired.setdefault(f, vouching.signer.fingerprint)
-                refused[f].append((vouching, built[c]))
-                tried.add(c)
-            else:
-                return [chk]
-        return []
+        """The check of the first of a file's owners that doesn't pass and that no commit vouches for, none when
+        every owner passes (`first_waiting`, with the enabled Authorities). `by` gets the commits the file passes by."""
+        tried: dict[str, tuple[Check, int]] = {}
+        failing = first_waiting(owned, f, check, good, names_an_authority, by, tried)
+        refused[f] = list(tried.values())
+        for vouching, _ in refused[f]:
+            if vouching.status == "bad" and vouching.reason == EXPIRED and vouching.signer and vouching.signer.kind == "gpg":
+                expired.setdefault(f, vouching.signer.fingerprint)
+        return [failing] if failing else []
 
     passed = {} if passed is None else passed
 

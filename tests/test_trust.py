@@ -6242,3 +6242,193 @@ def test_every_test_here_that_needs_gpg_is_one_the_windows_tier_may_skip():
     assert made == {"test_new_a": None, "test_new_b": ["gpg"], "test_new_c": ["gpg"]}
     assert lacking(made) == ["tests/test_trust.py::test_new_a[]  # gpg not installed", "tests/test_trust.py::test_new_b[gpg]  # gpg not installed",
                              "tests/test_trust.py::test_new_c[gpg]  # gpg not installed"]
+
+
+# U05-1 and B6-4 (#945's review, pass 3; the owner's decision 30: A). Add trust went through the other files' signed
+# owners built on an owner before it looked from the tip down, and counted each that didn't verify toward the
+# file's 16 (decision 28): 16 key files whose owners don't verify used the count up under a signed tip, and Add trust
+# refused a Trust that a sync applies and an import adds (U05-1). And an owner of another file that did verify
+# covered an owner under 16 signatures that don't, where a sync and an import halt at the limit (B6-4). How it
+# slipped past: decisions 23 and 28 each brought one piece of a sync's rule to Add trust's own pass over the owners,
+# and their tests held Add trust to that piece, in histories where its pass and a sync's search meet the same
+# commits in the same order. The class is "one rule written twice": so the search is one piece of code
+# (`gitsig.first_waiting`), Add trust decides by it, and R10.7.1's newest signed owner only chooses the signer shown.
+def at_all_three(env, tid, tmp_path, authorities=None):
+    """What Add trust, a sync of the Trust `tid` and an import say of the tip the repository has now: (the preview,
+    the Trust's row after its sync, the import's result with the row it made). The import is into a database of
+    its own, of the Trust with `authorities`, as exported, or else with the signers Add trust shows."""
+    from appkata_core import transfer
+    repo, db, root = env
+    p = sync.preview_trust(Http(), repo.url)
+    t = synced(env, tid)
+    other = DB(str(tmp_path / "other" / "appkata.db"))
+    given = authorities if authorities is not None else [{k: s[k] for k in ("kind", "fingerprint", "key")} for s in p.signers]
+    out = transfer.apply(other, Http(), {"trusts": [{"url": repo.url, "authorities": given}]}, str(tmp_path / "other"))
+    return p, t, (out, other.one("SELECT * FROM trusts"))
+
+
+def exported(keys, *who):
+    return [{"kind": keys.kind, "fingerprint": keys.fingerprint(n), "key": keys.key(n)} for n in who]
+
+
+@pytest.mark.parametrize("key_files", [gitsig.VOUCH_TRIES - 1, gitsig.VOUCH_TRIES, gitsig.VOUCH_TRIES + 1])
+@pytest.mark.parametrize("owner", ["unsigned", "signed"])
+def test_other_files_owners_that_dont_verify_under_a_signed_tip_refuse_no_trust_that_a_sync_applies(env, tmp_path, key_files, owner):
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    write(repo, TABLE + row("Xz", 4))
+    theirs = devtools.commit(repo, "Trust 4", **({"ssh_seed": A} if owner == "signed" else {"author": "Sam", "email": "sam@x.org"}))
+    wrong = []
+    for n in range(key_files):                          # each the owner of a key file, naming the Authority's key
+        write(repo, f"key {n}\n", f".appkata/keys/k{n:02}.asc")
+        devtools.commit(repo, f"key {n}", ssh_seed=A)
+        wrong.append(spoiled(repo))
+    write(repo, "read\n", "NOTES.md")
+    top = devtools.commit(repo, "read and agreed", ssh_seed=A)
+    got = gitsig.Owned(repo, top, "AppKata.md")
+    assert got.owners["AppKata.md"] == [theirs] and all(theirs in got.built_on("AppKata.md", c) for c in wrong)
+    p, t, (out, added) = at_all_three(env, tid, tmp_path, exported(SshKeys(), 0))
+    # the Authority's commit at the tip is the first the search comes to, for every file (R10.7.5: always found)
+    assert not p.error and [s["commit"] for s in p.signers] == [top], p.error          # it was refused from 16 on
+    assert (t["problem"], rows(db, tid)["Xz"]["trust"]) == ("", 4), t["problem_detail"]
+    assert out["trusts"] == 1 and not out["problems"], out
+    assert t["verified_commit"] == added["verified_commit"] == p.start == wrong[-1]
+    r = " ".join(reqdocs.item("R10.7.1").split())
+    assert "Whether the Trust is added is decided as a sync would decide it" in r
+
+
+@pytest.mark.parametrize("dont_verify", [gitsig.VOUCH_TRIES - 1, gitsig.VOUCH_TRIES, gitsig.VOUCH_TRIES + 1])
+def test_another_files_signed_owner_covers_no_owner_past_the_limit_that_a_sync_and_an_import_halt_at(env, tmp_path, dont_verify):
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=B)
+    write(repo, TABLE + row("Xz", 4))
+    theirs = devtools.commit(repo, "a contribution", author="Sam", email="sam@x.org")
+    write(repo, "a key\n", KEY_FILE)
+    key = devtools.commit(repo, "a key file", ssh_seed=B)             # signed, and built on the contribution: R10.7.1's newest signed owner
+    for n in range(dont_verify):
+        write(repo, f"{n}\n", "NOTES.md")
+        devtools.commit(repo, f"work {n}", ssh_seed=B)
+        last = spoiled(repo)
+    p, t, (out, added) = at_all_three(env, tid, tmp_path, exported(SshKeys(), 1))
+    if dont_verify < gitsig.VOUCH_TRIES:
+        assert not p.error and [s["commit"] for s in p.signers] == [key], p.error
+        assert (t["problem"], t["verified_commit"], added["verified_commit"], p.start) == ("", key, key, key)
+    else:
+        # the search from the tip down ends at the limit before it comes to the key file's commit, at each of the three
+        assert p.error == (f"The signature on {last[:7]}, which is built on the last change of AppKata.md, couldn't be verified: "
+                           "the signature doesn't match."), p.error             # Add trust added it, by the key file's commit
+        assert (t["problem"], t["verified_commit"], rows(db, tid)["Xz"]["trust"]) == ("unsigned", first, 5)
+        assert out["trusts"] == 0 and out["problems"] == [f"{repo.url}: the latest change of AppKata.md ({theirs[:7]}) isn't signed by one of its authorities"], out
+    r = " ".join(reqdocs.item("R10.7.1").split())
+    assert "only chooses which signer the dialog shows" in r
+
+
+def test_a_newest_signed_owner_whose_signer_alone_would_halt_the_file_at_a_sync_is_not_the_one_shown(env, tmp_path):
+    # Found with the fix: the signer shown is the newest signed owner's (R10.7.1), and a sync from nothing, an import,
+    # then looks with that signer alone. Here the owner is signed, so the search passes it by itself; the key file's
+    # owner is built on it and newer, so its signer alone was shown, under 16 signatures that name that signer's key
+    # and don't verify: Add trust added a Trust whose own export no import takes.
+    repo, db, root = env
+    keys = SshKeys()
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    second_authority(db, tid)
+    write(repo, TABLE + row("Xz", 4))
+    theirs = devtools.commit(repo, "Trust 4", ssh_seed=A)
+    write(repo, "a key\n", KEY_FILE)
+    key = devtools.commit(repo, "a key file", ssh_seed=B)
+    said = []
+    for n in range(gitsig.VOUCH_TRIES):
+        if n == gitsig.VOUCH_TRIES - 1:                 # with 15 of them the key file's signer is shown alone, and passes alone
+            p, t, (out, added) = at_all_three(env, tid, tmp_path / "15")
+            assert not p.error and [(s["fingerprint"], s["commit"]) for s in p.signers] == [(keys.fingerprint(1), key)], p.error
+            assert out["trusts"] == 1 and (t["problem"], t["verified_commit"], added["verified_commit"]) == ("", key, key), out
+        write(repo, f"{n}\n", "NOTES.md")
+        devtools.commit(repo, f"work {n}", ssh_seed=B)
+        spoiled(repo)
+    p, t, (out, added) = at_all_three(env, tid, tmp_path / "16")
+    assert not p.error and [(s["fingerprint"], s["commit"]) for s in p.signers] == [(keys.fingerprint(0), theirs), (keys.fingerprint(1), key)], p.error
+    assert out["trusts"] == 1 and not out["problems"] and added["verified_commit"] == p.start == key, out          # (the import refused it)
+    r = " ".join(reqdocs.item("R10.7.1").split())
+    assert "the file is covered by the commits a sync's search passes it by, and their signers are shown" in r
+
+
+# The class of U05-1 and B6-4, held on histories nobody chose: Add trust, a sync and an import give one answer for a tip.
+# Each history starts at a commit the first Authority signed, where the Trust is added; a second Authority is
+# enabled, and what follows is drawn: changes of AppKata.md, of two key files and of a file that is none of the
+# Trust's, on the main line or on a branch from an earlier commit that a merge brings in, each signed by one of
+# the two, by nobody, or with a signature that names one's key and doesn't verify. The limit is 3 here, so that
+# short histories reach it. Held of each: Add trust adds the tip exactly when the sync of the Trust applies it
+# and when an import with both Authorities adds it; and a Trust that is added starts at the same commit at all
+# three, and is imported again with the signers Add trust showed, alone, as its export has them.
+def test_add_trust_a_sync_and_an_import_give_one_answer_on_generated_histories(tmp_path, monkeypatch, serve):
+    import random
+    from appkata_core import transfer
+    monkeypatch.setattr(gitsig, "VOUCH_TRIES", 3)
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path / "data"))
+    keys = SshKeys()
+    signers = {"A": {"ssh_seed": A}, "B": {"ssh_seed": B}, "nobody": {"author": "Sam", "email": "sam@x.org"}}
+    added = at_the_limit = merges = 0
+    for seed in range(36):
+        rng = random.Random(seed)
+        here = tmp_path / str(seed)
+        repo = serve(str(here / "reviews"))
+        subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)
+        db, root = DB(str(here / "data" / "appkata.db")), str(here / "data")
+        env = repo, db, root
+        tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+        second_authority(db, tid)
+
+        def change(n):
+            what = rng.choice(["the table", "a key file", "a key file", "another file", "another file"])
+            if what == "the table":
+                write(repo, TABLE + row("Xz", rng.randint(1, 3)))
+            elif what == "a key file":
+                write(repo, f"key {rng.randint(0, 2)}\n", f".appkata/keys/k{rng.randint(0, 1)}.asc")
+            else:
+                write(repo, f"{seed} {n}\n", "NOTES.md")
+
+        def commit(message):
+            who = rng.choice(["A", "B", "nobody", "nobody", "A spoiled", "A spoiled", "B spoiled"])
+            c = devtools.commit(repo, message, **signers[who.split()[0]])
+            return spoiled(repo) if who.endswith("spoiled") else c
+        main = [first]
+        for n in range(rng.randint(3, 12)):
+            if rng.random() < 0.3:
+                git_(repo, "checkout", "-q", "-b", f"side{n}", rng.choice(main))
+                for k in range(rng.randint(1, 2)):
+                    change(f"{n}.{k}")
+                    commit(f"side {n}.{k}")
+                git_(repo, "checkout", "-q", "main")
+                git_(repo, "merge", "--no-ff", "--no-commit", f"side{n}", check=False)
+                if rng.random() < 0.5:
+                    change(n)               # the merge writes a file of its own
+                else:
+                    subprocess.run(["git", "-C", repo, "add", "-A"], check=True)
+                merges += 1
+            else:
+                change(n)
+            main.append(commit(f"change {n}"))
+        both = exported(keys, 0, 1)
+        p, t, (out, row_) = at_all_three(env, tid, here, both)
+        said = (seed, p.error, t["problem"], t["problem_detail"], out)
+        assert (not p.error) == (t["problem"] == "") == (out["trusts"] == 1), said
+        adv = gitsig.judge(repo, tip(repo), "AppKata.md", "", [gitsig.Authority(a["kind"], a["fingerprint"], a["key"]) for a in both])
+        assert (not p.error) == (adv.problem == ""), said
+        if p.error:
+            assert t["verified_commit"] == first and len(out["problems"]) == 1, said
+            # each names the same file, and the same commit unless Add trust names the signature that stands in the way
+            assert adv.file in p.error and adv.file in t["problem_detail"] and adv.file in out["problems"][0], said
+            assert adv.stopped.commit[:7] in p.error or (adv.vouching and adv.vouching.commit[:7] in p.error), said
+            at_the_limit += "which is built on the last change of" in p.error
+            continue
+        added += 1
+        assert t["verified_commit"] == row_["verified_commit"] == p.start == adv.verified, said
+        mine = [{k: s[k] for k in ("kind", "fingerprint", "key")} for s in p.signers]
+        with_shown = gitsig.judge(repo, tip(repo), "AppKata.md", "", [gitsig.Authority(a["kind"], a["fingerprint"], a["key"]) for a in mine])
+        assert (with_shown.problem, with_shown.verified) == ("", p.start), (said, mine)
+        again = DB(str(here / "again" / "appkata.db"))
+        out = transfer.apply(again, Http(), {"trusts": [{"url": repo.url, "authorities": mine}]}, str(here / "again"))
+        assert out["trusts"] == 1 and again.one("SELECT * FROM trusts")["verified_commit"] == p.start, (said, out)
+        shutil.rmtree(p.repo_dir, ignore_errors=True)
+    # the histories drawn are of each kind: added and refused, refused at the limit, and with a merge
+    assert added >= 8 and 36 - added >= 8 and at_the_limit >= 4 and merges >= 20, (added, at_the_limit, merges)
