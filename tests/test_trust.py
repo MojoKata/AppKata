@@ -5098,7 +5098,7 @@ def test_an_https_host_with_a_part_that_starts_with_a_mark_is_refused_and_git_is
     first = [f"{c}a.example" for c in after_a_letter if f"{c}a.example" not in mapped_away]
     assert len(first) > 40, len(first)
     refused = ["\u0301mü.example", "a.\u0301b.example", "mü.\u0301b.example", "xn--m-eha36m.münchen.example", *first]
-    nowhere = held_to_git(refused, {"a\u0301.münchen.example": "xn--1ca.xn--mnchen-3ya.example", "mu\u0308.a\u0308b.example": "xn--tda.xn--b-zfa.example",
+    nowhere = held_to_git(refused, {"a\u0301.münchen.example": "xn--1ca.xn--mnchen-3ya.example", "mu\u0308.a\u0308b.example": "xn--m-eha.xn--b-zfa.example",
                                     **mapped_away})
     if asked_to_connect("https://straße.example/x") == "xn--strae-oqa.example:443":         # this git reads hosts by IDNA 2008
         assert nowhere == refused
