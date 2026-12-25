@@ -68,8 +68,12 @@ Dialog {
                        + " your password once. The setup lets programs use bubblewrap to create user namespaces again, which this system"
                        + " otherwise restricts. Not now installs it to run unsandboxed, and AppKata won't ask again; Settings → Sandbox"
                        + " can set it up later." + (args.waitingNote ? " " + args.waitingNote : "")],
-        quit: ["Quit while installing?", "Quit AppKata", "power", true,
-               "The install in progress is stopped. A download picks up where it left off the next time you install or update."] })
+        // asked by Quit, and by what quits AppKata on its way: Restart AppKata, Install AppKata (args.then; R1.7.3)
+        quit: ["Quit while installing?", args.then === "restart" ? "Restart AppKata" : args.then === "installSelf" ? "Install and restart" : "Quit AppKata",
+               args.then ? "refresh" : "power", true,
+               "A download is stopped, and picks up where it left off the next time you install or update. An install that has"
+               + " already started can't be stopped: it is finished first" + (args.then ? "" : ", with the window closed") + ", and AppKata "
+               + (args.then ? "restarts" : "quits") + " when it ends."] })
     readonly property var cur: texts[kind] || ["", "", "", false, ""]
     title: cur[0]
     app: ["uninstall", "removeVersion", "inUse", "msvcrt", "flathub", "plan", "perms", "sandboxSetup"].indexOf(kind) >= 0 ? a : null
@@ -144,7 +148,10 @@ Dialog {
     Text {
         visible: root.kind === "quit"
         width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 13
-        text: "Installing: " + Object.keys(backend.busy).map(u => (backend.detail(u).name || u) + " (" + Theme.busyLabel(backend.busy[u]) + ")").join(", ")
+        // the installs, then what else a quit finishes first: an uninstall, the Visual C++ run-time, the sandbox's setup (R1.7.3)
+        text: [Object.keys(backend.busy).length
+                   ? "Installing: " + Object.keys(backend.busy).map(u => (backend.detail(u).name || u) + " (" + Theme.busyLabel(backend.busy[u]) + ")").join(", ") : "",
+               backend.finishing.length ? "Finished first: " + backend.finishing.join(", ") : ""].filter(line => line).join("\n")
     }
     footer: [
         FButton { text: root.kind === "plan" && root.args.refused ? "Close" : "Cancel"; onClicked: root.close() },
@@ -172,7 +179,7 @@ Dialog {
                 else if (root.kind === "ignoreSigner") backend.ignoreSigner(x.trust, x.fp)
                 else if (root.kind === "removeToken") backend.setToken(x.host, "")
                 else if (root.kind === "removeRelay") backend.setPref("relays", (backend.prefs.relays || []).filter(r => r !== x.relay))
-                else if (root.kind === "quit") Qt.quit()
+                else if (root.kind === "quit") backend.quitConfirmed(x)
                 else if (root.kind === "msvcrt") backend.installMsvcrt()
                 else if (root.kind === "perms") backend.updateWithPermissions(x.url)
                 else if (root.kind === "flathub") backend.addFlathubAndInstall(x.url, x.option, x.updates || "")

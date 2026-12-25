@@ -2,6 +2,7 @@
 the verdict on a test's report, that every tier runs against a list, and that each list names tests
 that exist, each with its reason. docs/reviews/followups-skips.md has what the lists caught."""
 
+import ast
 import glob
 import os
 import re
@@ -17,7 +18,7 @@ def test_a_skip_the_list_doesnt_name_fails_and_so_does_a_listed_test_that_ran(mo
     # The list is patched for the verdicts alone, inside the test: the report of this test is judged
     # by conftest's hook after its body, against the real list, and a list read while SKIPS still
     # named tmp_path stayed in listed's cache, empty, for every test after it in the process
-    # (tier 1 in 4 parts: two listed Windows-only skips of the same part failed as unlisted).
+    # (tier 1 in parts: two listed Windows-only skips of the same part failed as unlisted).
     with monkeypatch.context() as m:
         m.setattr(conftest, "SKIPS", str(tmp_path))
         conftest.listed.cache_clear()
@@ -129,3 +130,43 @@ def test_a_listed_name_covers_each_case_of_a_parametrized_test(monkeypatch):
     assert conftest.allows("windows", "tests/test_a.py::test_x")
     assert not conftest.allows("windows", "tests/test_a.py::test_x_more[1]")
     assert not conftest.allows("windows", "tests/test_b.py::test_x[1]")
+
+
+def _skips_on_windows(node, names):
+    # A test's own mark, or a module-level name for one, that skips it on Windows: skipif(os.name == "nt")
+    # or skipif(sys.platform == "win32").
+    def windows(call):
+        return (isinstance(call, ast.Call) and ast.unparse(call.func).endswith("mark.skipif") and call.args
+                and ast.unparse(call.args[0]) in ("os.name == 'nt'", "sys.platform == 'win32'"))
+    return any(windows(d) or (isinstance(d, ast.Name) and d.id in names) for d in node.decorator_list)
+
+
+def test_a_test_marked_to_skip_on_windows_is_on_the_windows_list():
+    # #845's VM run: N4's new @linux_only test had no line in tests/skips/windows.txt, and only the Windows suite in a
+    # VM could tell. The class is a skip that only one tier sees, so the marks are read here, on every platform, from
+    # the source: a module skipped whole, or a test marked with skipif on os.name or sys.platform, directly or by a
+    # module-level name for the mark. A test the list doesn't allow, whole or by any of its cases, is named.
+    missing = []
+    conftest.listed.cache_clear()
+    for path in sorted(glob.glob(os.path.join(ROOT, "tests", "test_*.py"))):
+        rel = "tests/" + os.path.basename(path)
+        tree = ast.parse(open(path, encoding="utf-8").read())
+        names, whole = set(), False
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                fake = ast.FunctionDef(name="", args=None, body=[], decorator_list=[node.value])
+                if _skips_on_windows(fake, ()):
+                    if node.targets[0].id == "pytestmark":
+                        whole = True
+                    names.add(node.targets[0].id)
+        if whole:
+            if not conftest.allows("windows", rel):
+                missing.append(f"{rel}  # ...")
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_") \
+                    and _skips_on_windows(node, names) and not conftest.allows("windows", f"{rel}::{node.name}") \
+                    and not any(t.startswith(f"{rel}::{node.name}[") for t in conftest.listed("windows")):
+                missing.append(f"{rel}::{node.name}  # ...")
+    conftest.listed.cache_clear()
+    assert not missing, "skipped on Windows, and tests/skips/windows.txt doesn't list it:\n" + "\n".join(missing)

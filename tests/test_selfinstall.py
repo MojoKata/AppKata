@@ -165,6 +165,48 @@ def test_icon_falls_back_to_the_package(env, monkeypatch):
     assert "<svg" in open(written[0]).read()
 
 
+# How it slipped past (CR1, #722): every test gave the AppDir both icons, so the PNG was copied, or
+# made the render fail, so the branch that renders the PNG beside its place and renames it over it
+# never ran: with _render_whole made to return False, every test passed. These two run it, with Qt.
+def test_the_png_icon_is_rendered_from_the_svg_where_the_package_has_none(env, monkeypatch):
+    monkeypatch.delenv("APPDIR")                # a run from source, or an AppImage without the PNG
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    paths = selfinstall.icon_paths()
+    assert selfinstall.write_icons() == [paths["svg"], paths["png"]]
+    with open(paths["png"], "rb") as f:
+        png = f.read()
+    assert png[:8] == b"\x89PNG\r\n\x1a\n" and png[12:16] == b"IHDR" and len(png) > 1000
+    assert (int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")) == (256, 256)
+    assert os.listdir(os.path.dirname(paths["png"])) == ["appkata.png"]         # and nothing beside it
+    # ...and over an icon that is there: the whole new one, with nothing beside it again
+    with open(paths["png"], "wb") as f:
+        f.write(b"an older icon")
+    assert selfinstall.write_icons() == [paths["svg"], paths["png"]]
+    with open(paths["png"], "rb") as f:
+        assert f.read() == png
+    assert os.listdir(os.path.dirname(paths["png"])) == ["appkata.png"]
+
+
+def test_a_png_render_that_fails_leaves_the_icon_that_was_there_and_nothing_beside_it(env, monkeypatch):
+    monkeypatch.delenv("APPDIR")
+    paths, asked = selfinstall.icon_paths(), []
+    os.makedirs(os.path.dirname(paths["png"]))
+    with open(paths["png"], "wb") as f:
+        f.write(b"an older icon")
+
+    def stops_part_way(svg, dest):
+        asked.append(dest)
+        with open(dest, "wb") as f:
+            f.write(b"\x89PNG part of")
+        return False
+    monkeypatch.setattr(selfinstall, "_render_png", stops_part_way)
+    assert selfinstall.write_icons() == [paths["svg"]]
+    assert len(asked) == 1 and asked[0] != paths["png"] and os.path.dirname(asked[0]) == os.path.dirname(paths["png"])
+    assert os.listdir(os.path.dirname(paths["png"])) == ["appkata.png"]
+    with open(paths["png"], "rb") as f:
+        assert f.read() == b"an older icon"
+
+
 def test_updates_keep_appkatas_own_menu_entry(env):
     """An update of the installed AppKata relinks AppKata.AppImage and adds no second launcher."""
     from appkata_core import install

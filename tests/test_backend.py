@@ -71,6 +71,19 @@ def be(tmp_path, monkeypatch):
     assert raised == []
 
 
+@pytest.fixture(autouse=True)
+def no_setup_outlives_its_test(request):
+    """No test leaves a stand-in of AppKata's own setup behind (CR1, #884): not its worker, and not the end
+    the worker hands to the main thread, which is delivered when an event loop next runs, in another test.
+    How it slipped past: `be` waits for its workers, but the setup's worker ends by queuing its report, and
+    nothing asked whether that had been taken. One such report let a quit go in the test after it. Asked
+    after every test of this file, whatever fixture started the setup."""
+    be = request.getfixturevalue("be") if "be" in request.fixturenames else None
+    yield
+    assert [t.name for t in threading.enumerate() if t.name == "own-setup"] == [], "a stand-in setup's worker is still running"
+    assert be is None or not be._setup_begun, "a stand-in setup's end is still to be delivered"
+
+
 def source(be, *releases):
     """The Demo app as a Source that has been synced."""
     be.db.x("INSERT INTO sources(url, settings, added_at) VALUES(?,?,?)", (URL, "{}", now()))
@@ -1983,3 +1996,2565 @@ def test_removing_a_source_with_its_app_says_a_refused_plan_as_an_error_and_remo
     be.removeSource(URL, True)
     assert toasts == [("error", NEEDED)] and refusing == []
     assert be.db.one("SELECT 1 FROM sources WHERE url=?", (URL,)) and be.db.one("SELECT 1 FROM installs WHERE url=?", (URL,))
+
+
+# ---------------------------------------------------------------- Restart AppKata, on Windows (R2.11.5; CR1, #326)
+# How it slipped past: no test called restartSelf, or read a record with a pendingSetup, at all. The
+# setup's one check was the download's, in install.install, and nothing said what the restart does
+# with the file days later. So the tests here are of the whole road from the button: what is
+# started, with which words, and what the user is left with when it isn't.
+
+SETUP_BYTES = b"MZ AppKata's next setup"
+SETUP_ARGS = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART {} /RELAUNCH=1"
+
+
+@pytest.fixture
+def pending(be, tmp_path, monkeypatch):
+    """AppKata installed by its Windows setup, with its next version's setup downloaded, verified and
+    waiting for Restart AppKata. `pending(scope, **record)` stores it, and returns what the restart
+    did: `started` (each shell_execute), `quits`, `toasts`, and the setup's `file`. The setup that is
+    started runs until the test ends, as one that goes on to close AppKata does (`runs`: it is
+    running now; `over` ends it, with the exit code `ends`); `answer` is the exit code it ends with
+    at once, where the test gives it one, or what Windows said of starting it. `held`: what was open of the file, at each step."""
+    import hashlib
+    from PySide6.QtWidgets import QApplication
+    from appkata_core import APPKATA_REPO, windows
+    did = types.SimpleNamespace(started=[], quits=[], toasts=[], file=str(tmp_path / "updates" / "AppKata-9.9.9-setup.exe"), answer=None,
+                                signature="NotSigned", runs=threading.Event(), over=threading.Event(), held=[], open=[], ends=0)
+    os.makedirs(os.path.dirname(did.file))
+    with open(did.file, "wb") as f:
+        f.write(SETUP_BYTES)
+
+    def shell_execute(program, args="", elevate=False, wait=True, **how):
+        with open(program, "rb") as f:
+            did.started.append({"program": program, "bytes": f.read(), "args": args, "elevate": elevate, "wait": wait,
+                                "timeout": how.get("timeout"), "held": list(did.open)})
+        if isinstance(did.answer, Exception):
+            raise did.answer
+        if did.answer is None:
+            did.runs.set()
+            assert did.over.wait(60)
+            did.held.append(list(did.open))             # what was still held when the setup ended
+            return did.ends
+        return did.answer
+
+    open_held = windows.open_held
+
+    def held(file):
+        f = open_held(file)
+        did.open.append(file)
+        close = f.close
+
+        def closed():
+            if file in did.open:
+                did.open.remove(file)
+            close()
+        f.close = closed
+        return f
+    monkeypatch.setattr(windows, "shell_execute", shell_execute)
+    monkeypatch.setattr(windows, "open_held", held)
+    monkeypatch.setattr(windows, "authenticode", lambda path: (did.signature, ""))
+    monkeypatch.setattr(QApplication, "quit", staticmethod(lambda: did.quits.append(1)))
+    be.toast.connect(lambda kind, text: did.toasts.append((kind, text)))
+    be.windowShown()            # AppKata's window is open, as it is when Restart AppKata is pressed in it (Main.qml tells the backend)
+
+    def store(scope="me", **record):
+        rec = {"installer": "inno", "entry": {"hive": "HKLM" if scope == "everyone" else "HKCU", "key": "AppKata_is1"}, "scope": scope,
+               "selfSetup": True, "files": [], "links": [], "verified": "checksum", "signer": "", "pendingSetup": did.file,
+               "pendingSha256": hashlib.sha256(SETUP_BYTES).hexdigest(), "pendingSignature": "NotSigned", **record}
+        be.db.x("INSERT OR REPLACE INTO installs(url, name, version, date, asset, kind, record, installed_at) VALUES(?,?,?,?,?,?,?,?)",
+                (APPKATA_REPO, "AppKata", "9.9.9", "", os.path.basename(did.file), "exe",
+                 json.dumps({k: v for k, v in rec.items() if v is not None}), now()))
+        be.reload()
+        return did
+    yield store
+    # Every setup started here ends here, and what it ended with is said here (CR1, #884): the stand-in is let go,
+    # the wait for its reason is over, its worker has returned, and the end it queued for the main thread is
+    # delivered to this test's backend. Letting the stand-in go was all this did: the worker then waited for a
+    # reason (3 seconds, or what the test set) and reported inside whichever test ran next.
+    did.over.set()
+    be._setup_reason.set()
+    for t in threading.enumerate():
+        if t.name == "own-setup":
+            t.join(timeout=10)
+    assert wait(lambda: not be._setup_begun), "a stand-in setup's end was not delivered"
+
+
+def own_install(be):
+    from appkata_core import APPKATA_REPO
+    row = be.db.one("SELECT version, record FROM installs WHERE url=?", (APPKATA_REPO,))
+    return row["version"], json.loads(row["record"])
+
+
+@pytest.mark.parametrize("scope, word", [("me", "/CURRENTUSER"), ("everyone", "/ALLUSERS")])
+def test_restart_appkata_runs_the_setup_that_was_verified(be, pending, scope, word):
+    did = pending(scope)
+    be.restartSelf()
+    assert wait(did.runs.is_set)
+    assert [(s["program"], s["bytes"], s["args"]) for s in did.started] == [(did.file, SETUP_BYTES, SETUP_ARGS.format(word))]
+    assert did.quits == [] and [kind for kind, _ in did.toasts] == ["info"]
+    assert own_install(be)[0] == "9.9.9" and own_install(be)[1]["pendingSetup"] == did.file     # still the version to restart into
+
+
+def _another_file(did):
+    with open(did.file, "wb") as f:
+        f.write(b"MZ another one's setup!")             # as long as the verified one, to the byte
+    assert os.path.getsize(did.file) == len(SETUP_BYTES)
+
+
+def _longer(did):
+    with open(did.file, "ab") as f:
+        f.write(b"and more")
+
+
+def _gone(did):
+    os.remove(did.file)
+
+
+def _a_folder(did):
+    os.remove(did.file)
+    os.mkdir(did.file)
+
+
+def _signature_changed(did):
+    did.signature = "HashMismatch"
+
+
+def _as_verified(did):
+    pass
+
+
+@pytest.mark.parametrize("record, since, says", [
+    ({}, _another_file, "changed after AppKata checked it"),
+    ({}, _longer, "changed after AppKata checked it"),
+    ({}, _gone, "is gone"),
+    ({}, _a_folder, "is gone"),
+    ({"pendingSha256": None}, _as_verified, "kept no checksum"),
+    ({"pendingSha256": ""}, _as_verified, "kept no checksum"),
+    ({"pendingSignature": "Valid", "verified": "signed", "signer": "AppKata"}, _as_verified, "digital signature no longer checks"),
+    ({}, _signature_changed, "digital signature no longer checks"),
+], ids=["another file", "a longer file", "gone", "a folder", "no checksum kept", "an empty checksum", "no longer signed", "signature broken"])
+@pytest.mark.parametrize("scope", ["me", "everyone"])
+def test_restart_appkata_runs_no_setup_that_isnt_the_one_verified_and_says_why(be, pending, scope, record, since, says):
+    did = pending(scope, **record)
+    since(did)
+    be.restartSelf()
+    assert wait(lambda: len(did.toasts) == 2 and not be._closing)
+    assert did.started == [] and did.quits == []                            # nothing run, and AppKata stays
+    assert did.toasts[0][0] == "info" and did.toasts[1][0] == "error" and says in did.toasts[1][1] and "update again" in did.toasts[1][1]
+    # ...and "update again" can be done: AppKata is the version that runs again, with no setup waiting
+    from appkata_core import __version__
+    version, rec = own_install(be)
+    assert version == __version__ and not {"pendingSetup", "pendingSha256", "pendingSignature"} & set(rec) and rec["scope"] == scope
+    assert not os.path.isfile(did.file)
+    own = next(a for a in be._apps if a.get("self"))
+    assert not own["restartNeeded"]
+
+
+def _windows_error(code, text):
+    """What Windows' CreateFile raises for `code`, as Python has it there (off Windows an OSError keeps no winerror)."""
+    e = PermissionError(13, text)
+    e.winerror = code
+    return e
+
+
+def _in_use(did, monkeypatch):
+    from appkata_core import windows
+
+    def refused(file):
+        if did.signature == "in use":
+            raise _windows_error(32, "The process cannot access the file because it is being used by another process")
+        return held(file)
+    held, did.signature = windows.open_held, "in use"
+    monkeypatch.setattr(windows, "open_held", refused)
+    return "Couldn't check the downloaded AppKata setup: another program has the file open. Restart AppKata to try again."
+
+
+def _no_answer(did, monkeypatch):
+    did.signature = ""
+    return "Couldn't check the downloaded AppKata setup's digital signature. Restart AppKata to try again."
+
+
+@pytest.mark.parametrize("check", [_in_use, _no_answer], ids=["the file is open elsewhere", "the signature check gives no answer"])
+@pytest.mark.parametrize("scope", ["me", "everyone"])
+def test_restart_appkata_keeps_a_setup_it_couldnt_check_and_runs_it_once_it_can(be, pending, scope, check, monkeypatch):
+    # #845's review, U01-4. How it slipped past: #326's tests ask what is run, and each case that runs nothing was
+    # written as a changed file. A check that couldn't be made is neither, and nothing asked what became of the file.
+    did = pending(scope, pendingSignature="Valid", verified="signed", signer="AppKata")
+    says = check(did, monkeypatch)
+    be.restartSelf()
+    assert wait(lambda: len(did.toasts) == 2 and not be._closing)
+    assert did.started == [] and did.quits == [] and did.toasts[1] == ("error", says)       # not run, and said
+    version, rec = own_install(be)                                                          # ...and all of it kept
+    assert version == "9.9.9" and (rec["pendingSetup"], rec["pendingSignature"]) == (did.file, "Valid") and os.path.isfile(did.file)
+    assert next(a for a in be._apps if a.get("self"))["restartNeeded"]
+    did.signature = "Valid"                                                                 # the next Restart AppKata can check it
+    be.restartSelf()
+    assert wait(did.runs.is_set)
+    assert [s["bytes"] for s in did.started] == [SETUP_BYTES] and did.quits == []
+
+
+# #845's review, N5. How it slipped past: the test above holds a refusal that clears. One that doesn't was asked
+# nowhere, and the fix it tests took every error of the open for the one it was written for. Each of Windows'
+# errors for an open is asked here for what becomes of the setup: kept only for the two that pass.
+@pytest.mark.parametrize("code, text, kept", [
+    (32, "The process cannot access the file because it is being used by another process", True),
+    (33, "The process cannot access the file because another process has locked a portion of the file", True),
+    (5, "Access is denied", False),
+    (225, "Operation did not complete successfully because the file contains a virus or potentially unwanted software", False),
+    (None, "Permission denied", False),
+])
+def test_a_setup_that_can_never_be_opened_is_forgotten_and_offered_again_and_only_one_open_elsewhere_is_kept(be, pending, code, text, kept,
+                                                                                                             monkeypatch):
+    from appkata_core import __version__, windows
+
+    def refused(file):
+        raise _windows_error(code, text) if code else PermissionError(13, text)
+    did = pending("everyone")
+    monkeypatch.setattr(windows, "open_held", refused)
+    for _ in range(2):                                          # the second Restart AppKata, where there is one, says the same
+        be.restartSelf()
+        assert wait(lambda: len(did.toasts) >= 2 and not be._closing)
+        assert did.started == [] and did.quits == []
+        version, rec = own_install(be)
+        own = next(a for a in be._apps if a.get("self"))
+        if kept:
+            assert did.toasts[-1] == ("error", "Couldn't check the downloaded AppKata setup: another program has the file open. "
+                                               "Restart AppKata to try again.")
+            assert version == "9.9.9" and rec["pendingSetup"] == did.file and os.path.isfile(did.file) and own["restartNeeded"]
+            del did.toasts[:]
+        else:
+            # said with Windows' own words for it and no cause that wasn't established, and "update again" can be done
+            assert did.toasts[-1] == ("error", f"The downloaded AppKata setup can't be opened ({text}), so it wasn't run; update again.")
+            assert version == __version__ and "pendingSetup" not in rec and not os.path.isfile(did.file) and not own["restartNeeded"]
+            break
+
+
+# CR1, #890 (seen on the Windows VM). How it slipped past: the test above stands in the open, and every refusal it
+# knows is the open's. A lock on a part of the file passes the open and refuses the read, which no test made fail, and
+# the stand-in for "a lock violation" (33 at the open) is a case Windows doesn't produce. The class is a refusal at a
+# step after the one that was tested, so the read itself fails here, with each error the VM and Windows' table give it.
+def _vm_saw():
+    return PermissionError(13, "Permission denied")             # a byte-range lock: errno 13, and no Windows code
+
+
+@pytest.mark.parametrize("error, kept, says", [
+    (_vm_saw, True, ""),
+    (lambda: _windows_error(33, "The process cannot access the file because another process has locked a portion of the file"), True, ""),
+    (lambda: _windows_error(32, "The process cannot access the file because it is being used by another process"), True, ""),
+    (lambda: _windows_error(5, "Access is denied"), True, ""),
+    (lambda: OSError(5, "Input/output error"), True, "Couldn't start the AppKata setup: [Errno 5] Input/output error"),
+], ids=["errno 13 and no Windows code, as the VM saw", "a lock violation", "a sharing violation", "access denied on a read", "another error of the read"])
+def test_a_read_of_the_held_setup_that_windows_refuses_is_a_file_open_in_another_program_and_the_setup_is_kept(be, pending, error, kept, says,
+                                                                                                                monkeypatch, caplog):
+    from appkata_core import windows
+    refuse, read = [True], windows.checked_length
+
+    def checked_length(f, sha256):
+        if refuse[0]:
+            f.read(1)                                           # the open passed, and the read is where it stops
+            raise error()
+        return read(f, sha256)
+    did = pending("everyone")
+    monkeypatch.setattr(windows, "checked_length", checked_length)
+    be.restartSelf()
+    assert wait(lambda: len(did.toasts) >= 2 and not be._closing)
+    assert did.started == [] and did.quits == [] and did.open == []          # nothing run, and the file let go
+    assert did.toasts[-1] == ("error", says or "Couldn't check the downloaded AppKata setup: another program has the file open. "
+                                               "Restart AppKata to try again.")
+    version, rec = own_install(be)                              # kept either way: nothing says it is another file
+    assert version == "9.9.9" and rec["pendingSetup"] == did.file and os.path.isfile(did.file)
+    assert next(a for a in be._apps if a.get("self"))["restartNeeded"]
+    if not says:
+        assert [r.levelname for r in caplog.records if "couldn't be checked and wasn't run" in r.getMessage()] == ["WARNING"]
+    refuse[0] = False                                           # the other program is done: the next Restart AppKata runs it
+    be.restartSelf()
+    assert wait(did.runs.is_set) and [s["bytes"] for s in did.started] == [SETUP_BYTES]
+
+
+def test_the_requirement_says_what_becomes_of_a_setup_that_couldnt_be_checked():
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    said = " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+    assert ("A setup AppKata couldn't check just then (another program has the file open, which is Windows' sharing or lock violation "
+            "when the file is opened and no other error then, or Windows' refusal of a read once it is open, as for a lock on a part "
+            "of it; or Windows' signature check gave no answer for a setup that was signed) is not run either, and is "
+            "kept: AppKata stays open and says so, and the setup waits for the next restart.") in said
+    assert ("A setup that is gone, can't be opened, or is no longer the file that was verified, is not run: AppKata stays open and "
+            "says so, forgets that download, and offers the update again.") in said
+
+
+@pytest.mark.parametrize("error", [OSError(5, "Access is denied"), RuntimeError("something else")], ids=["Windows' error", "any other"])
+def test_restart_appkata_keeps_a_setup_windows_couldnt_start(be, pending, error):
+    did = pending("me")
+    did.answer = error
+    be.restartSelf()
+    assert wait(lambda: len(did.toasts) == 2 and not be._closing)
+    assert len(did.started) == 1 and did.quits == [] and did.toasts[1:] == [("error", f"Couldn't start the AppKata setup: {error}")]
+    assert str(OSError(5, "Access is denied")) == "[Errno 5] Access is denied"
+    assert own_install(be)[0] == "9.9.9" and own_install(be)[1]["pendingSetup"] == did.file and os.path.isfile(did.file)
+
+
+# ---------------------------------------------------------------- ...for Everyone, without administrator rights of AppKata's asking (CR1, #593)
+# How it slipped past: /RELAUNCH and the setup's [Run] line were in no test, and the VM run installs
+# for Just me alone, where nothing is elevated. What the two halves need of each other (the setup's
+# runasoriginaluser has a user to go back to only when the setup itself asked Windows for
+# administrator rights) was written in neither.
+
+@pytest.mark.parametrize("scope, word", [("me", "/CURRENTUSER"), ("everyone", "/ALLUSERS")])
+def test_restart_appkata_starts_its_setup_as_the_user_so_the_new_appkata_is_no_administrator(be, pending, scope, word):
+    did = pending(scope)
+    be.restartSelf()
+    assert wait(did.runs.is_set)
+    assert [(s["elevate"], s["args"]) for s in did.started] == [(False, SETUP_ARGS.format(word))] and did.quits == []
+    # the other half, in the setup: it may raise itself when its command line says so, and it starts the
+    # new AppKata as the user who started it
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "packaging", "windows", "appkata.iss"), encoding="utf-8") as f:
+        iss = f.read().splitlines()
+    assert "PrivilegesRequired=lowest" in iss
+    assert "commandline" in next(line for line in iss if line.startswith("PrivilegesRequiredOverridesAllowed=")).split("=")[1].split()
+    relaunch = [line for line in iss if line.startswith("Filename:") and "Check: WantRelaunch" in line]
+    assert len(relaunch) == 1 and "runasoriginaluser" in relaunch[0].split("Flags:")[1].split(";")[0].split()
+
+
+# ---------------------------------------------------------------- ...and a prompt of Windows' that is declined (R15.2; CR1, #638)
+# How it slipped past: shell_execute says a declined prompt by what it returns (1223), where every
+# other failure to start is an OSError, and restartSelf read only the errors.
+
+def test_restart_appkata_stays_open_when_windows_prompt_for_the_setup_is_declined(be, pending):
+    did = pending("everyone")
+    did.answer = 1223
+    be.restartSelf()
+    assert wait(lambda: len(did.toasts) == 2 and not be._closing)
+    assert len(did.started) == 1 and did.quits == []                        # asked once, told no: AppKata stays
+    assert did.toasts[1:] == [("error", "Windows' prompt for the AppKata setup was declined, so the update wasn't installed. "
+                                        "Restart AppKata to try again.")]
+    assert own_install(be)[0] == "9.9.9" and own_install(be)[1]["pendingSetup"] == did.file and os.path.isfile(did.file)
+    did.answer = None                                                       # ...and the next restart runs the same setup
+    be.restartSelf()
+    assert wait(did.runs.is_set)
+    assert len(did.started) == 2 and did.started[1]["bytes"] == SETUP_BYTES and did.quits == []
+
+
+# ---------------------------------------------------------------- ...and a prompt of the setup's own, declined after AppKata had quit (CR1, #638)
+# How it slipped past: #593 moved the Everyone prompt from AppKata's start of the setup into the setup
+# itself, which asks once it runs, and AppKata quit as soon as the setup had started: the answer #638
+# had AppKata read was no longer AppKata's to get, and no test ran a setup past its start. The class is
+# a setup that ends having installed nothing, whatever stopped it (a declined prompt, a refusal of its
+# own, a failure): AppKata no longer quits itself. It stays until the setup closes it (Restart Manager,
+# once the setup is allowed and about to replace files: the Windows VM shows that half), and a setup
+# that ends with AppKata still open installed nothing, which AppKata says.
+
+@pytest.mark.parametrize("scope", ["me", "everyone"])
+def test_restart_appkata_stays_open_for_its_setup_to_close_it_and_starts_nothing_meanwhile(be, slow, pending, scope):
+    did = pending(scope)
+    be.restartSelf()
+    assert wait(did.runs.is_set)
+    # the setup's first process is waited for (it lives until the whole setup has ended), however long
+    assert [(s["wait"], s["timeout"]) for s in did.started] == [(True, float("inf"))]
+    assert did.quits == [] and slow.quits == []                 # AppKata doesn't quit: the setup closes it
+    assert did.toasts == [("info", "Starting the AppKata setup: AppKata closes when it installs the update, and opens again.")]
+    be._install(URL, "")                                        # nothing starts under a setup that is about to close AppKata
+    assert not wait(lambda: slow.at(URL), 0.3) and be._closing
+    be.restartSelf()                                            # and no second setup beside the first
+    assert not wait(lambda: len(did.started) > 1, 0.3) and len(did.toasts) == 1
+    # the file is held as it was verified from before the setup starts until it has ended (CR1, #326)
+    assert did.started[0]["held"] == [did.file] and did.open == [did.file]
+    did.over.set()
+    assert wait(lambda: did.held == [[did.file]] and did.open == [])
+
+
+# ---------------------------------------------------------------- ...and a Quit while the setup runs (R1.7.3; CR1, #326; #845's review, B1)
+# How it slipped past: #638 has AppKata stay open while its setup runs, and #326's hold is a thread's of
+# that AppKata. The tests of each end with the setup's end; none quit AppKata in between, where Quit read
+# two lists the setup is in neither of. The class is a quit under work this process holds something for:
+# every road a quit comes by is asked here, the user's (the question, then the wait) and the one that
+# must not wait, which is the setup's own close of AppKata.
+
+@pytest.mark.parametrize("scope", ["me", "everyone"])
+def test_a_quit_while_appkatas_setup_runs_asks_first_and_keeps_the_setup_held_until_it_has_ended(be, slow, pending, scope, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 0.05)
+    did = pending(scope)
+    monkeypatch.setattr(QApplication, "quit", staticmethod(lambda: did.quits.append(list(did.open))))
+    asks = []
+    be.busyChanged.connect(lambda: asks.append(be.quitAsks))
+    assert not be.quitAsks and be.finishing == []
+    be.restartSelf()
+    assert wait(did.runs.is_set)
+    # Quit (⋮, the tray, the shortcut) asks "Quit while installing?" from the moment the setup is started, and lists it
+    assert asks == [True] and be.quitAsks and be.finishing == ["AppKata's update (Installing…)"]
+    be.quitConfirmed({})                                        # Quit AppKata, in that dialog
+    assert slow.hidden == [1]                                   # the window closes; AppKata, and its hold on the file, stay
+    assert not wait(lambda: did.quits, 0.4) and did.open == [did.file] and be._closing
+    did.over.set()                                              # the setup ends, having closed nothing
+    assert wait(lambda: did.quits)
+    assert did.quits == [[]] and did.held == [[did.file]]       # held to the setup's end, and AppKata quit only after it
+    assert not be.quitAsks and be.finishing == []
+
+
+# #845's review, U04b2-2. How it slipped past: every test of a Quit under the setup ends the setup with the
+# reason's wait cut to nothing, so "the setup runs" and "AppKata waits for the setup's reason" were never apart
+# long enough to be asked about. Here the wait is long, and each thing that reads the setup's state is asked in it.
+@pytest.mark.parametrize("code", [7, 5], ids=["a refusal, whose reason may come", "any other end"])
+def test_a_setup_that_has_ended_is_nothing_a_quit_asks_about_or_waits_for(be, slow, pending, code, monkeypatch, caplog):
+    import logging
+    caplog.set_level(logging.INFO, logger="appkata")
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 20), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20)
+    did = pending("everyone")
+    did.ends = code
+    be.restartSelf()
+    assert wait(did.runs.is_set) and be.quitAsks and be._quit_waits() == ["AppKata's update"]
+    did.over.set()                                              # the setup's process ends; its reason, if it has one, isn't here yet
+    assert wait(lambda: not be.quitAsks)
+    assert be.finishing == [] and be._quit_waits() == [] and did.open == []      # nothing listed, nothing held
+    assert f"AppKata's setup ended with exit code {code} and this AppKata is still open" in caplog.messages
+    assert be._closing and len(slow.toasts) == 1                # what it ended with isn't said yet, and no install starts
+    be.restartSelf()                                            # ...nor a second setup beside the wait
+    assert not wait(lambda: len(did.started) > 1, 0.3)
+    assert "setupNote" not in own_install(be)[1]
+    be.quitConfirmed({})                                        # a Quit now (Main.qml quits without asking) goes at once
+    assert did.quits == [1] and slow.hidden == []
+    # ...before what the setup ended with was said, so that is kept for the next start (#845's walk thru, N2)
+    assert own_install(be)[1]["setupNote"] == ("The AppKata setup ended without installing the update: Windows' prompt for it was "
+                                               f"declined, or the setup failed (exit code {code}). Restart AppKata to try again.")
+
+
+def test_a_quit_that_waits_for_appkatas_setup_goes_when_the_setup_ends_and_not_after_the_wait_for_its_reason(be, slow, pending, monkeypatch):
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 20), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20)
+    did = pending("everyone")
+    did.ends = 7
+    be.restartSelf()
+    assert wait(did.runs.is_set)
+    be.quitConfirmed({})
+    assert slow.hidden == [1] and not wait(lambda: did.quits, 0.3)
+    began = time.monotonic()
+    did.over.set()
+    assert wait(lambda: did.quits == [1], 3) and time.monotonic() - began < 3
+
+
+def test_the_close_appkatas_setup_asks_for_waits_for_no_setup(be, pending):
+    # Restart Manager's close of AppKata comes in as any quit nothing asked about does (app.py, aboutToQuit):
+    # were it to wait for the setup, the setup would wait for AppKata and AppKata for the setup
+    did = pending("everyone")
+    be.restartSelf()
+    assert wait(did.runs.is_set)
+    began = time.monotonic()
+    be.finish_installs()
+    assert time.monotonic() - began < 2 and did.open == [did.file] and did.quits == []
+
+
+def test_a_quit_that_waited_for_appkatas_setup_leaves_what_the_setup_was_stopped_for_done(be, slow, pending, monkeypatch):
+    # a setup that isn't the file verified is forgotten on the way out too, and AppKata still quits
+    did = pending("me")
+    held = threading.Event()
+    start = __import__("appkata_core.install", fromlist=["x"]).start_own_setup
+
+    def start_own_setup(rec, args):
+        assert held.wait(20)
+        return start(rec, args)
+    monkeypatch.setattr(__import__("appkata_core.install", fromlist=["x"]), "start_own_setup", start_own_setup)
+    be.restartSelf()
+    assert be.quitAsks                                          # before the worker has opened the file: no moment a Quit slips through
+    be.quitConfirmed({})
+    _another_file(did)
+    held.set()
+    assert wait(lambda: did.quits == [1])
+    assert did.started == [] and not os.path.isfile(did.file) and "pendingSetup" not in own_install(be)[1]
+
+
+# CR1, #882 (the owner's decision: a confirmed Quit wins over the setup's relaunch). How it slipped past: the Quit
+# under a setup was tested up to the setup's end with AppKata still open, and a setup that installs ends this
+# AppKata and starts another, which no test ran. The class is what the user last asked for lost across a restart
+# they didn't ask for, so both sides are asked: what the quitting AppKata leaves, and what each kind of start does
+# with it, the setup's own run as a process.
+# A user the system has no name for: no entry in the password database, and no name in the environment (a
+# container run as a bare uid, as CI's is). The start is made in a process whose `pwd` answers as it does there.
+_NO_NAME = ("import pwd, runpy, sys\n"
+            "def none(uid): raise KeyError(f'getpwuid(): uid not found: {uid}')\n"
+            "pwd.getpwuid = none\n"
+            "sys.argv[0] = 'appkata'\n"
+            "runpy.run_module('appkata.app', run_name='__main__')\n")
+_NAMES = ("LOGNAME", "USER", "LNAME", "USERNAME")              # where getpass looks before the password database
+
+
+def _starts(tmp_path, *args, named=True, meanwhile=None):
+    """A start of AppKata as its own process, on the test's data folder: how it ended, or None when it was
+    still running after 30 s. `meanwhile`: called once the process is started; the event loop of this
+    process runs until the start has ended, for a test that is the running AppKata it hands over to."""
+    import subprocess
+    import sys
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p), "QT_QPA_PLATFORM": "offscreen"}
+    if not named:
+        env = {k: v for k, v in env.items() if k not in _NAMES}
+    cmd = [sys.executable, *(["-m", "appkata.app"] if named else ["-c", _NO_NAME]), *args, "--data-dir", str(tmp_path)]
+    if meanwhile is not None:
+        with subprocess.Popen(cmd, env=env, cwd=here, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as ran:
+            meanwhile(ran)
+            ended = wait(lambda: ran.poll() is not None, 30)
+            if not ended:
+                ran.kill()
+            ran.stdout, ran.stderr = ran.communicate()
+        return ran if ended else None
+    try:        # an AppKata that opens runs until it is quit: a start that opens nothing ends by itself
+        return subprocess.run(cmd, env=env, cwd=here, capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return None
+
+
+def test_a_quit_confirmed_while_appkatas_setup_runs_wins_over_the_setups_start_of_the_new_version(be, slow, pending, tmp_path, monkeypatch):
+    from appkata import app, backend
+    did = pending("everyone")
+    be.restartSelf()
+    assert wait(did.runs.is_set) and "quitWaited" not in own_install(be)[1]
+    be.quitConfirmed({})                                        # Quit AppKata, in "Quit while installing?"
+    assert slow.hidden == [1] and own_install(be)[1]["quitWaited"] is True     # the record says a Quit waits for the setup
+    # The setup installs: it closes this AppKata (Restart Manager), replaces its files and starts the new version,
+    # as appkata.iss's [Run] does with /RELAUNCH=1. That start opens nothing and ends, and the note is gone.
+    ran = _starts(tmp_path, "--after-update")
+    assert ran is not None, "the setup's start of the new version opened an AppKata, which was still running after 30 s"
+    assert ran.returncode == 0, ran.stderr
+    version, rec = own_install(be)
+    assert "quitWaited" not in rec and (version, rec["pendingSetup"]) == ("9.9.9", did.file)    # nothing else of the record touched
+    logs = "".join(open(f, encoding="utf-8").read() for f in glob.glob(str(tmp_path / "logs" / "*")))
+    assert "AppKata's setup installed this version after a Quit that waited for it: not opening" in logs
+    # ...once: with no note the same start is a plain one, which opens AppKata
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    assert not app.quit_kept_over_update()
+    backend.note_quit_waited(be.db, True)
+    assert app.quit_kept_over_update() and not app.quit_kept_over_update()
+    assert app.parser().parse_known_args(["--after-update"])[0].after_update and not app.parser().parse_known_args([])[0].after_update
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "appkata", "app.py"), encoding="utf-8") as f:
+        main = f.read().split("def main(")[1]
+    # main() asks before it hands over or opens anything
+    assert main.index("if a.after_update and not a.tour and quit_kept_over_update():") < main.index("QApplication(") < main.index("hand_over(")
+    did.over.set()
+    assert wait(lambda: did.quits == [1])
+
+
+@pytest.mark.parametrize("then", ["Keep AppKata open", "the setup installs nothing and AppKata is started again", "no Quit"])
+def test_only_the_setups_own_start_after_a_quit_that_waited_opens_no_window(be, slow, pending, then, monkeypatch):
+    from appkata import backend
+    did = pending("everyone")
+    did.ends = 5
+    be.restartSelf()
+    assert wait(did.runs.is_set)
+    if then == "no Quit":
+        assert "quitWaited" not in own_install(be)[1] and not backend.take_quit_waited(be.db)
+        return
+    be.quitConfirmed({})
+    assert own_install(be)[1]["quitWaited"] is True
+    if then == "Keep AppKata open":
+        be.keepOpen()                                           # the Quit is cancelled, and the note with it (R1.7.3)
+        assert "quitWaited" not in own_install(be)[1] and not backend.take_quit_waited(be.db)
+        return
+    did.over.set()                                              # the setup ends with exit code 5: AppKata quits, the note still there
+    assert wait(lambda: did.quits == [1]) and own_install(be)[1]["quitWaited"] is True
+    be._ensure_self()                                           # the next start, the user's, which opens AppKata: the note is dropped
+    version, rec = own_install(be)
+    assert "quitWaited" not in rec and (version, rec["pendingSetup"]) == ("9.9.9", did.file) and "(exit code 5)" in rec["setupNote"]
+
+
+def test_the_setup_starts_the_version_it_installed_as_its_own_start_and_the_requirement_says_what_that_start_does():
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "packaging", "windows", "appkata.iss"), encoding="utf-8") as f:
+        iss = f.read().splitlines()
+    relaunch = [line for line in iss if line.startswith("Filename:") and "Check: WantRelaunch" in line]
+    assert relaunch == ['Filename: "{app}\\appkata.exe"; Parameters: "--after-update"; Flags: nowait runasoriginaluser; Check: WantRelaunch']
+    # a setup run by hand opens AppKata as a plain start, from its last page
+    assert [line for line in iss if line.startswith("Filename:") and "--after-update" not in line] == [
+        'Filename: "{app}\\appkata.exe"; Description: "Open AppKata"; Flags: postinstall nowait skipifsilent runasoriginaluser; Check: not WantRelaunch']
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("When the setup such a Quit waits for installs, the Quit wins over the setup's start of the new version: AppKata notes in "
+            "its record that a Quit waits (**Keep AppKata open**, R1.7.3, takes the note back), the setup starts the new version with "
+            "`--after-update`, and a start with that argument that finds the note opens no window and ends, so AppKata is updated and "
+            "closed. Every start drops the note.") in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
+# #845's review, N2. How it slipped past: each way a setup installs nothing was tested with AppKata staying, where
+# "stays open and says so" holds, and the Quit that waits was tested with a setup that ends well. The two were
+# never crossed. Here every end that installs nothing meets a waiting Quit, and each is asked what it leaves.
+def _changed(did, monkeypatch):
+    _another_file(did)
+    says = "The downloaded AppKata setup changed after AppKata checked it, so it wasn't run; update again."
+    return "WARNING", "AppKata's downloaded setup wasn't run: " + says, False, says
+
+
+def _file_gone(did, monkeypatch):
+    _gone(did)
+    says = "The downloaded AppKata setup is gone; update again."
+    return "WARNING", "AppKata's downloaded setup wasn't run: " + says, False, says
+
+
+def _no_checksum(did, monkeypatch):       # the record as the test stored it: with no SHA-256 of the setup
+    says = "AppKata kept no checksum of its downloaded setup, so it wasn't run; update again."
+    return "WARNING", "AppKata's downloaded setup wasn't run: " + says, False, says
+
+
+def _open_elsewhere(did, monkeypatch):
+    says = _in_use(did, monkeypatch)
+    return "WARNING", "couldn't be checked and wasn't run", True, says
+
+
+# #845's review, U07-3 and P4-3 (the owner's decision A: decisions-walk-1224.md, item 27). How they slipped past:
+# N2's tests make a Quit before the setup ends or after it, each through quitConfirmed, and QApplication.quit is
+# stood in for, so no test went the road every real quit takes (aboutToQuit, finish_installs) and none made the
+# quit that never passes quitConfirmed. The class is a quit that goes before what the setup ended with was said,
+# so each such quit is made here and then taken down that road, as app.py does: what is in the record is asked.
+_EXIT_SAYS = ("The AppKata setup ended without installing the update: Windows' prompt for it was declined, or the setup failed "
+              "(exit code {}). Restart AppKata to try again.")
+
+
+@pytest.mark.parametrize("code", [5, 7])
+@pytest.mark.parametrize("quit_by", ["a Quit that asks nothing, or the session's end", "a Quit confirmed as the setup ends",
+                                     "a Quit confirmed after it", "a Quit that waited for it"])
+def test_whatever_quits_appkata_before_it_said_what_its_setup_ended_with_that_is_kept_for_the_next_start(be, slow, pending, code, quit_by, monkeypatch):
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 20), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20)
+    did = pending("everyone")
+    did.ends = code
+    be.restartSelf()
+    assert wait(did.runs.is_set)
+    if quit_by == "a Quit that waited for it":
+        be.quitConfirmed({})
+    if quit_by == "a Quit confirmed as the setup ends":
+        # the order of the two threads that kept nothing: quitConfirmed has counted the setup as running, and
+        # before it says that a Quit waits, the setup ends and its worker has asked whether one does
+        counts, once = be._quit_waits, []
+
+        def _quit_waits():
+            waits = counts()
+            if not once:
+                once.append(waits)
+                did.over.set()
+                began = time.monotonic()
+                while be._setup_runs and time.monotonic() - began < 10:
+                    time.sleep(0.01)
+            return waits
+        monkeypatch.setattr(be, "_quit_waits", _quit_waits)
+        be.quitConfirmed({})
+        assert once == [["AppKata's update"]] and not be._setup_runs
+    else:
+        did.over.set()                                          # the setup's process ends: AppKata waits for its reason
+        assert wait(lambda: not be._setup_runs and not be.quitAsks)
+    if quit_by == "a Quit confirmed after it":
+        be.quitConfirmed({})
+    if quit_by != "a Quit that asks nothing, or the session's end":     # that one is Qt.quit() itself (Main.qml, requestQuit)
+        assert wait(lambda: did.quits == [1])
+    be.finish_installs()                                        # every quit's road (app.py: aboutToQuit, closing)
+    assert own_install(be)[1]["setupNote"] == _EXIT_SAYS.format(code)
+    be._setup_reason.set()
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "src", "appkata", "qml", "Main.qml"), encoding="utf-8") as f:
+        assert "if (backend.quitAsks) { win.show(); win.raise(); confirm.ask(\"quit\", {}) } else Qt.quit()" in f.read()
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("It keeps the setup's exit code the same way whenever it quits after the setup has ended and before it has said so, "
+            "whatever quit it (a Quit in the wait for the setup's reason, which asks nothing; the session's end)."
+            ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
+@pytest.mark.parametrize("what", ["the setup's own reason is in", "the setup installed (exit code 0)", "the setup still runs: it is closing AppKata",
+                                  "it was said in the window"])
+def test_a_quit_keeps_no_exit_code_when_there_is_none_to_say_or_more_was_said(be, slow, pending, what, monkeypatch):
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.2 if what == "it was said in the window" else 20), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20)
+    did = pending("everyone")
+    did.ends = 0 if "exit code 0" in what else 5
+    be.windowShown()
+    be.restartSelf()
+    assert wait(did.runs.is_set)
+    if "still runs" not in what:
+        did.over.set()
+        assert wait(lambda: not be._setup_runs)
+    if "own reason" in what:
+        be.setupStopped("other-account")                        # said in the window, which is open
+    if what == "it was said in the window":
+        assert wait(lambda: not be._setup_begun) and "(exit code 5)" in slow.toasts[-1][1]
+    be.finish_installs()
+    assert "setupNote" not in own_install(be)[1]
+    did.over.set(), be._setup_reason.set()
+
+
+def _not_started(did, monkeypatch):
+    did.answer = OSError(5, "Access is denied")
+    return ("WARNING", "Windows couldn't start AppKata's setup: [Errno 5] Access is denied", True,
+            "Couldn't start the AppKata setup: [Errno 5] Access is denied")
+
+
+def _prompt_declined(did, monkeypatch):
+    did.answer = 1223
+    return ("INFO", "Windows' prompt for AppKata's setup was declined; not restarting", True,
+            "Windows' prompt for the AppKata setup was declined, so the update wasn't installed. Restart AppKata to try again.")
+
+
+def _ended_with_5(did, monkeypatch):
+    did.answer = 5
+    return ("INFO", "AppKata's setup ended with exit code 5 and this AppKata is still open", True,
+            "The AppKata setup ended without installing the update: Windows' prompt for it was declined, or the setup failed "
+            "(exit code 5). Restart AppKata to try again.")
+
+
+# #845's walk thru, N2 (B), and pass 3's P3-2. The App log was all a Quit that waited left, and for three ends
+# (the file gone, no checksum kept, changed after the check) it had what became of the setup and not why: the
+# test asked for one line of the log per end, and for those the line it asked for names no cause. Each end is
+# asked here for its cause in the log and for the sentence kept for the next start, in the record, beside the setup.
+@pytest.mark.parametrize("ends", [_changed, _file_gone, _no_checksum, _open_elsewhere, _not_started, _prompt_declined, _ended_with_5],
+                         ids=["changed after the check", "gone", "no checksum kept", "open in another program", "Windows couldn't start it",
+                              "Windows' prompt declined", "its own exit code"])
+def test_a_quit_that_waited_for_a_setup_that_installed_nothing_is_kept_and_the_app_log_says_why(be, slow, pending, ends, monkeypatch, caplog):
+    import logging
+    from appkata_core import install
+    caplog.set_level(logging.INFO, logger="appkata")
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 20), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20)
+    did, held, start = pending("everyone", **({"pendingSha256": None} if ends is _no_checksum else {})), threading.Event(), install.start_own_setup
+
+    def start_own_setup(rec, args):
+        assert held.wait(20)
+        return start(rec, args)
+    monkeypatch.setattr(install, "start_own_setup", start_own_setup)
+    be.restartSelf()
+    be.quitConfirmed({})
+    assert slow.hidden == [1] and did.quits == []
+    del slow.toasts[:]
+    level, logged, kept, says = ends(did, monkeypatch)
+    held.set()
+    assert wait(lambda: did.quits == [1], 4)                    # the Quit is kept: AppKata goes, and no window comes back for it
+    assert slow.asked == [] and slow.hidden == [1]
+    assert [r.levelname for r in caplog.records if logged in r.getMessage()] == [level]     # ...and the App log has why
+    version, rec = own_install(be)
+    assert (rec.get("pendingSetup") == did.file and os.path.isfile(did.file) and version == "9.9.9") == kept   # there at the next start
+    # what it would have said is in no toast of a window that is closed: it is kept, beside the setup, for the next start
+    assert slow.toasts == [] and rec["setupNote"] == says
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("When the setup such a Quit waits for installs nothing, for any of the reasons below, the Quit is kept: AppKata quits, "
+            "with why nothing was installed in the App log (R14.2) and said in no window, and what is said below of the setup's "
+            "file holds, so a setup that still waits is there at the next start. AppKata keeps what it would have said in its "
+            "record, beside the setup, and says it once when its window next opens after a start; then it is dropped."
+            ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
+# #845's walk thru, N2 (B): the other half, the next start. The window itself is asked, over a real backend, as #885's
+# test asks it: what was kept is said when the window opens, once, and is in the record no longer.
+def _main_window(be):
+    from PySide6 import QtQuick  # noqa: F401
+    from PySide6.QtCore import QUrl
+    from PySide6.QtQml import QQmlApplicationEngine
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    engine = QQmlApplicationEngine()
+    for name, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", True), ("platformOs", "linux")):
+        engine.rootContext().setContextProperty(name, value)
+    engine.load(QUrl.fromLocalFile(os.path.join(here, "src", "appkata", "qml", "Main.qml")))
+    return engine, engine.rootObjects()[0]
+
+
+def _close_main_window(engine, win):
+    from PySide6.QtCore import QCoreApplication, QEvent
+    win.hide()
+    win.deleteLater(), engine.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
+
+
+def test_why_a_setup_installed_nothing_is_said_once_when_the_window_next_opens_and_then_dropped(be, pending, caplog):
+    import logging
+    from appkata import backend
+    caplog.set_level(logging.INFO, logger="appkata")
+    did = pending("everyone")
+    says = "AppKata is open in another account, so the update wasn't installed. Quit AppKata in that account, then Restart AppKata to try again."
+    engine, win = _main_window(be)
+    try:
+        win.show()                                              # a start with nothing kept says nothing
+        assert not wait(lambda: did.toasts, 0.2)
+        win.hide()
+        assert backend.keep_setup_note(be.db, "an earlier one") and backend.keep_setup_note(be.db, says)    # the latest is the one kept
+        assert own_install(be)[1]["setupNote"] == says
+        win.show()                                              # as a start does (app.py, show_window), or the tray's Open AppKata
+        assert wait(lambda: did.toasts) and did.toasts == [("error", says)]
+        version, rec = own_install(be)
+        assert "setupNote" not in rec and (version, rec["pendingSetup"]) == ("9.9.9", did.file)     # dropped, and the setup still waits
+        assert "said as the window opens, why AppKata's setup installed nothing: " + says in caplog.messages
+        win.hide(), win.show()
+        assert not wait(lambda: len(did.toasts) > 1, 0.2)       # once
+    finally:
+        _close_main_window(engine, win)
+
+
+# #845's review, U07-7 (the owner's decision A: decisions-walk-1224.md, item 29). How it slipped past: N2 asked
+# where the user is told under a Quit that waits, and kept the sentence by that one state (_quitting); every test of
+# a setup's end without a Quit ran over a backend alone, where a toast emitted is a toast seen. The class is a thing
+# said where nobody can see it, so the window itself is asked here, over a real backend: closed to the tray when each
+# end of the setup comes, it must show nothing then, hold the sentence, and say it once when it is opened again.
+@pytest.mark.parametrize("ends", [_changed, _file_gone, _no_checksum, _open_elsewhere, _not_started, _prompt_declined, _ended_with_5, "its own reason"],
+                         ids=["changed after the check", "gone", "no checksum kept", "open in another program", "Windows couldn't start it",
+                              "Windows' prompt declined", "its own exit code", "its own reason"])
+def test_why_a_setup_installed_nothing_while_the_window_is_closed_to_the_tray_is_kept_and_said_when_it_is_next_opened(be, slow, pending, ends, monkeypatch, caplog):
+    import logging
+    from appkata_core import install
+    caplog.set_level(logging.INFO, logger="appkata")
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 20 if ends == "its own reason" else 0.1), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20)
+    did, held, start = pending("everyone", **({"pendingSha256": None} if ends is _no_checksum else {})), threading.Event(), install.start_own_setup
+
+    def start_own_setup(rec, args):
+        assert held.wait(20)
+        return start(rec, args)
+    monkeypatch.setattr(install, "start_own_setup", start_own_setup)
+    engine, win = _main_window(be)
+    try:
+        win.show()
+        be.restartSelf()                                        # Restart AppKata, in the window...
+        win.hide()                                              # ...which is then closed to the tray (R1.7.1): no Quit
+        assert wait(lambda: not win.isVisible()) and not be.quit_asked()
+        del slow.toasts[:]
+        if ends == "its own reason":
+            did.answer, says = 7, install.SETUP_STOPPED["other-account"]
+            held.set()
+            assert wait(lambda: not be._setup_runs)
+            be.setupStopped("other-account")                    # the slot alone: app.py's from_other opens the window first, below
+        else:
+            says = ends(did, monkeypatch)[3]
+            held.set()
+        assert wait(lambda: not be._setup_begun)
+        assert not wait(lambda: slow.toasts, 0.2) and did.quits == []       # nothing said in a window nobody sees, and AppKata stays
+        assert own_install(be)[1]["setupNote"] == says
+        assert "AppKata's window is closed: said when it next opens, why its setup installed nothing" in caplog.messages
+        win.show()                                              # the tray's Open AppKata, or a second start
+        assert wait(lambda: slow.toasts) and slow.toasts == [("error", says)] and "setupNote" not in own_install(be)[1]
+        win.hide(), win.show()
+        assert not wait(lambda: len(slow.toasts) > 1, 0.2)      # once
+    finally:
+        _close_main_window(engine, win)
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("A window closed to the tray (R1.7.1) is no window to say it in either: wherever AppKata stays open and says so, below, "
+            "with its window closed, what it says is kept the same way and said once when the window is next opened."
+            ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
+def test_a_window_that_was_never_opened_is_one_that_is_closed_and_the_setups_own_hand_over_opens_it_to_say_its_reason(be, pending, tmp_path, monkeypatch):
+    from appkata import app
+    from appkata.backend import Backend
+    from appkata_core import install
+    started_in_the_tray = Backend(db_path=str(tmp_path / "another.db"), heal=False)
+    try:
+        assert not started_in_the_tray._window_open             # `appkata --tray`: the window is made and never shown
+    finally:
+        started_in_the_tray._timer.stop()
+    did = pending("everyone")
+    engine, win = _main_window(be)
+    try:
+        win.show(), win.hide()
+        assert wait(lambda: not be._window_open)
+        # the reason the setup hands over (R1.9) opens the window to say it, as it did: said there, and nothing kept
+        app.from_other({"setupStopped": "other-account"}, be, lambda view="": win.show(), lambda link: None)
+        assert wait(lambda: did.toasts) and did.toasts == [("error", install.SETUP_STOPPED["other-account"])]
+        assert win.isVisible() and "setupNote" not in own_install(be)[1]
+    finally:
+        _close_main_window(engine, win)
+
+
+def test_a_note_is_kept_only_in_a_record_appkata_has(be):
+    from appkata import backend
+    assert not backend.keep_setup_note(be.db, "x")              # AppKata run from its source, or not adopted: nothing to keep it in
+    be.windowShown()
+
+
+# Found by CI (run 51678134113, tier 1's part 4): the test below failed there and nowhere else. CI's container runs
+# as a uid with no entry in the password database and no name in the environment, and the name of the socket by
+# which one AppKata finds another (single.server_name) asked for the user's name: KeyError, then OSError, before any
+# start got as far as its window. Every start but the tour's takes that road, and no test ran a start as a process
+# until this round, so none had met it. The class is a start that needs the system's word for something it can do
+# without, so the name is asked for here with each thing getpass reads taken away, and the start is made that way too.
+def test_the_one_appkata_of_a_user_the_system_has_no_name_for_is_found_by_the_users_number(monkeypatch):
+    import getpass
+    from appkata import single
+    # The named user is a stand-in, never this machine's own: where the tests run as a user with no name (CI's
+    # container), the machine's own answer is the number's already, and this test compared it with itself there.
+    monkeypatch.setattr(getpass, "getuser", lambda: "someone")
+    named = single.server_name()
+    assert named.startswith("appkata-") and named == single.server_name()
+    monkeypatch.setattr(getpass, "getuser", lambda: "someone-else")
+    assert single.server_name() != named                        # one per user
+    monkeypatch.undo()
+    for name in _NAMES:
+        monkeypatch.delenv(name, raising=False)
+    for error in (KeyError("getpwuid(): uid not found: 1001"), OSError("No username set in the environment"), ImportError("pwd")):
+        def no_name(error=error):
+            raise error
+        monkeypatch.setattr(getpass, "getuser", no_name)
+        mine = single.server_name()                             # no crash: the user's number stands in for the name
+        assert mine.startswith("appkata-") and mine == single.server_name() and mine != named
+        monkeypatch.setattr(os, "getuid", lambda: os.getpid() + 1, raising=False)        # another such user's is another socket
+        assert single.server_name() != mine
+        monkeypatch.undo()
+        for name in _NAMES:
+            monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("APPKATA_DATA", "/another/folder")       # and it is still one per data folder
+    monkeypatch.setattr(getpass, "getuser", no_name)
+    assert single.server_name() != mine
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("The user is told by name, or by the system's number for the user where it has no name for it (a container run as a "
+            "bare user id), so AppKata starts there too.") in " ".join(req[req.index("R1.9. "):].split())
+
+
+# CR1, #889 (seen on the Windows VM, 2 runs of 2). How it slipped past: the setup's own start was tested as a
+# hand-over to a running AppKata (from_other), and main()'s other branch, no AppKata to hand over to, was run by
+# no test. The class is a start that isn't the user's answered as one, so the start itself is run here, as its own
+# process, with no AppKata running: it ends by itself, and what it leaves is asked.
+@pytest.mark.parametrize("named", [True, False], ids=["a user with a name", "a user the system has no name for"])
+def test_a_setups_reason_that_finds_no_appkata_running_opens_no_window_and_is_kept_for_the_next_start(be, pending, tmp_path, named):
+    from appkata_core import install
+    did = pending("everyone")
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    ran = _starts(tmp_path, "--setup-stopped=other-account", named=named)
+    assert ran is not None, "the setup's own start opened an AppKata, which was still running after 30 s"
+    assert ran.returncode == 0, ran.stderr
+    version, rec = own_install(be)
+    assert rec["setupNote"] == install.SETUP_STOPPED["other-account"]
+    assert (version, rec["pendingSetup"]) == ("9.9.9", did.file) and os.path.isfile(did.file)      # the setup still waits
+    logs = "".join(open(f, encoding="utf-8").read() for f in glob.glob(str(tmp_path / "logs" / "*")))        # the App log (R14.2)
+    assert "AppKata's setup installed nothing: other-account. No AppKata is open: it is said at the next start" in logs
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("When no AppKata is open to take the reason (a Quit that waited for the setup goes ahead when the setup ends, which is "
+            "before that start arrives), that start opens no window: it keeps the reason in AppKata's record, in place of what was "
+            "kept there for the setup's exit code, and the next start says it once the same way."
+            ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
+# #845's review, U07-2. How it slipped past: #889's test above runs the setup's start with no AppKata at all, and
+# the hand-over itself was run by no test: only its place in main()'s text was read. Between "an AppKata took it"
+# and "none is there" is an AppKata that accepts the connection and reads nothing, which it is for the last moment
+# of every quit, and the start took a message it had written for one that was taken. The class is a message counted
+# as delivered when it was sent, so the hand-over is made here through the real socket to each of the three: a
+# running AppKata, which must have acted before the start is told so; none; and one that listens and never reads.
+def test_a_hand_over_counts_as_taken_only_when_the_running_appkata_has_answered_it(be, pending, tmp_path, monkeypatch):
+    from PySide6.QtNetwork import QLocalServer
+    from appkata import single
+    from appkata_core import install
+    did = pending("everyone")
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))           # the socket's name is the data folder's, as the starts below have it
+    msg = {"link": "", "tray": False, "setupStopped": "other-account"}
+    assert single.hand_over(msg, answer_ms=300) == ""           # no AppKata: this start is the first
+    server, order, starts = single.listen(), [], []
+
+    def acted(got):             # the running AppKata's side (app.py, from_other), taking its time over it
+        time.sleep(0.5)
+        order.append(("acted on", got, "the start still waits" if starts[0].poll() is None else "the start has gone"))
+    server.received.connect(acted)
+    ran = _starts(tmp_path, "--setup-stopped=other-account", meanwhile=starts.append)
+    assert ran is not None and ran.returncode == 0, ran and ran.stderr
+    # told only after the running AppKata has acted on it, and told that it was taken: the start kept nothing itself
+    assert order == [("acted on", msg, "the start still waits")] and "setupNote" not in own_install(be)[1]
+    server.server.close()
+    # An AppKata in the last moment of its quit: its socket accepts, and its event loop makes no more rounds.
+    ending = QLocalServer()
+    assert ending.listen(single.server_name())
+    try:
+        began = time.monotonic()
+        assert single.hand_over(msg, answer_ms=300) == single.UNANSWERED and time.monotonic() - began < 3
+        # The setup's own start meets it: the reason is in the record for the next start, and no AppKata opens.
+        ran = _starts(tmp_path, "--setup-stopped=other-account")
+        assert ran is not None and ran.returncode == 0, ran and ran.stderr
+        version, rec = own_install(be)
+        assert rec["setupNote"] == install.SETUP_STOPPED["other-account"] and (version, rec["pendingSetup"]) == ("9.9.9", did.file)
+        logs = "".join(open(f, encoding="utf-8").read() for f in glob.glob(str(tmp_path / "logs" / "*")))
+        assert ("AppKata's setup installed nothing: other-account. The AppKata that is open didn't answer: "
+                "it is said at the next start") in logs
+        # ...and a start of the user's opens no second AppKata beside it (R1.9), as before
+        ran = _starts(tmp_path)
+        assert ran is not None and ran.returncode == 0, ran and ran.stderr
+        logs = "".join(open(f, encoding="utf-8").read() for f in glob.glob(str(tmp_path / "logs" / "*")))
+        assert "an AppKata is running and didn't answer this start: not opening a second one" in logs
+    finally:
+        ending.close()
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("The running AppKata answers a hand-over once it has acted on it, and only an answered one counts as taken. A start "
+            "that reaches an AppKata and gets no answer (one in the last moment of its quit, which reads nothing any more, or one "
+            "held for seconds) opens no second AppKata; the setup's reason is then kept for the next start (R2.11.5)."
+            ) in " ".join(req[req.index("R1.9. "):].split())
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("So does that start when an AppKata is still there and doesn't answer the hand-over (R1.9), as one in the last moment "
+            "of its quit doesn't.") in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
+def _runs(tmp_path, script, *args, seconds=60):
+    """A Python of its own on the test's data folder, as _starts makes a start: how it ended, or None when it
+    was still running after `seconds`."""
+    import subprocess
+    import sys
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p), "QT_QPA_PLATFORM": "offscreen",
+           "APPKATA_DATA": str(tmp_path)}
+    try:
+        return subprocess.run([sys.executable, "-c", script, *args], env=env, cwd=here, capture_output=True, text=True, timeout=seconds)
+    except subprocess.TimeoutExpired:
+        return None
+
+
+# CR1, #932. On the Windows VM 12 of 13 of the setup's starts that met an AppKata in the last moment of its quit
+# never ended: the start's main thread inside a call of QLocalSocket's, which holds Python's lock, and a thread of
+# Qt's waiting for that lock in the message handler main() had installed, to log a warning. How it slipped past:
+# the other end of every hand-over the tests made either answered or was a QLocalServer of this process's on
+# Linux, where the socket has no thread of its own, and no test had Qt warn from a thread of its own at all. The
+# class is Python called on a thread of Qt's while a call of Qt's holds Python's lock, so here a thread of Qt's
+# warns every 10 ms with no Python on it (a timer that lives there starts one that lives here), a handler in
+# Python is installed as main() installs its own, and the hand-over is made to an AppKata that never answers:
+# the thread must go on warning all through it, held by nothing. On the source before the fix it warns once and
+# stays in the handler until the hand-over is over, as it did on Windows, where the hand-over waited for it too.
+_QT_WARNS_FROM_ITS_OWN_THREAD = '''
+import json, sys, time
+from PySide6.QtCore import QCoreApplication, QMetaObject, QThread, QTimer, Qt, qInstallMessageHandler
+from PySide6.QtNetwork import QLocalServer
+from appkata import single
+app = QCoreApplication([])
+heard = []
+qInstallMessageHandler(lambda mode, context, message: heard.append(message))
+ending = QLocalServer()                 # an AppKata in the last moment of its quit: it accepts and reads nothing
+assert ending.listen(single.server_name())
+thread = QThread()
+thread.start()
+there, here = QTimer(), QTimer()
+there.setInterval(10)
+there.moveToThread(thread)
+there.timeout.connect(here.start, Qt.ConnectionType.DirectConnection)
+QMetaObject.invokeMethod(there, "start", Qt.ConnectionType.QueuedConnection)
+time.sleep(0.3)
+before = len(heard)
+came = single.hand_over({"link": "", "tray": False, "setupStopped": ""}, answer_ms=1000)
+during = len(heard) - before
+time.sleep(0.3)
+after = len(heard) - before - during
+QMetaObject.invokeMethod(there, "stop", Qt.ConnectionType.BlockingQueuedConnection)
+thread.quit()
+thread.wait()
+print(json.dumps({"came": came, "before": before, "during": during, "after": after}))
+'''
+
+
+def test_a_warning_from_a_thread_of_qts_during_the_hand_over_waits_for_no_python(tmp_path):
+    ran = _runs(tmp_path, _QT_WARNS_FROM_ITS_OWN_THREAD)
+    assert ran is not None and ran.returncode == 0, ran and ran.stderr
+    said = json.loads(ran.stdout.strip().splitlines()[-1])
+    # the handler in Python heard the thread before the hand-over and again after it (it is put back), and not during it
+    assert said["came"] == "unanswered" and said["before"] > 5 and said["after"] > 5 and said["during"] == 0, said
+    # ...while the thread went on warning all through the hand-over's second, to Qt's own handler, which needs no Python
+    assert ran.stderr.count("QObject::startTimer: Timers cannot be started from another thread") > 30, (said, ran.stderr[-2000:])
+
+
+# CR1, #932, its class: a wait in a start with no bound. The answer was waited for `answer_ms` at a time, anew
+# after every byte, so an other end that sends and never ends its line held the start for as long as it sent; and
+# how it slipped past is that the tests' other ends answered whole, or not at all. Every wait of the hand-over is
+# met here by an end that never lets it finish: none that listens, one that accepts and reads nothing, and one
+# that sends a byte every 50 ms for 20 s and no line's end. Each is over within the hand-over's own bounds.
+_SENDS_AND_NEVER_ENDS_ITS_LINE = '''
+import sys
+from PySide6.QtCore import QCoreApplication, QTimer
+from PySide6.QtNetwork import QLocalServer
+from appkata import single
+app = QCoreApplication([])
+server, socks, beat = QLocalServer(), [], QTimer()
+assert server.listen(single.server_name())
+server.newConnection.connect(lambda: socks.append(server.nextPendingConnection()))
+beat.timeout.connect(lambda: [(s.write(b"t"), s.flush()) for s in socks])
+beat.start(50)
+QTimer.singleShot(20000, app.quit)
+print("listening", flush=True)
+app.exec()
+'''
+
+
+def test_every_wait_of_a_hand_over_has_a_bound_whatever_the_other_end_does(be, pending, tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    from PySide6.QtNetwork import QLocalServer
+    from appkata import single
+    from appkata_core import install
+    did = pending("everyone")
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    msg = {"link": "", "tray": False, "setupStopped": "other-account"}
+
+    def took(**bounds):
+        began = time.monotonic()
+        return single.hand_over(msg, **bounds), time.monotonic() - began
+    came, lasted = took(timeout_ms=300, answer_ms=300)          # none listens: the wait to be connected
+    assert came == "" and lasted < 1.5
+    ending = QLocalServer()                                     # accepts, reads nothing: the wait for the answer
+    assert ending.listen(single.server_name())
+    try:
+        came, lasted = took(timeout_ms=300, answer_ms=300)
+        assert came == single.UNANSWERED and 0.25 < lasted < 1.5
+    finally:
+        ending.close()
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p), "QT_QPA_PLATFORM": "offscreen"}
+    with subprocess.Popen([sys.executable, "-c", _SENDS_AND_NEVER_ENDS_ITS_LINE], env=env, cwd=here, stdout=subprocess.PIPE, text=True) as sends:
+        try:
+            assert sends.stdout.readline().strip() == "listening"
+            came, lasted = took(timeout_ms=300, answer_ms=300)  # sends, and never a line's end: the answer's one bound
+            assert came == single.UNANSWERED and 0.25 < lasted < 1.5, lasted
+            # the setup's own start meets it, as its own process with main()'s bounds: over in seconds, its reason kept
+            began = time.monotonic()
+            ran = _starts(tmp_path, "--setup-stopped=other-account")
+            assert ran is not None and ran.returncode == 0 and time.monotonic() - began < 15, ran and ran.stderr
+            assert own_install(be)[1]["setupNote"] == install.SETUP_STOPPED["other-account"] and did.file
+            logs = "".join(open(f, encoding="utf-8").read() for f in glob.glob(str(tmp_path / "logs" / "*")))
+            assert ("AppKata's setup installed nothing: other-account. The AppKata that is open didn't answer: "
+                    "it is said at the next start") in logs
+        finally:
+            sends.kill()
+
+
+# #845's review, U04b2-4. How it slipped past: the test above ends the setup in a way that is said without a
+# hitch. The quit hung on the last line of the function that says it, and no test had that function fail.
+@pytest.mark.parametrize("fails", ["forgetting the setup", "reading the record"])
+def test_a_quit_that_waited_for_appkatas_setup_still_goes_when_saying_how_the_setup_ended_fails(be, slow, pending, fails, monkeypatch, caplog):
+    import sqlite3
+    from appkata_core import APPKATA_REPO, install
+
+    def start_own_setup(rec, args):
+        assert held.wait(20)
+        raise install.SetupChanged("The downloaded AppKata setup is gone; update again.")
+
+    def refuses(*a):
+        raise sqlite3.OperationalError("database is locked")
+    did, held = pending("me"), threading.Event()
+    monkeypatch.setattr(install, "start_own_setup", start_own_setup)
+    be.restartSelf()
+    be.quitConfirmed({})
+    assert slow.hidden == [1] and be._then is not None
+    if fails == "forgetting the setup":
+        monkeypatch.setattr(be, "_forget_pending_setup", refuses)
+    else:
+        be.db.x("UPDATE installs SET record=? WHERE url=?", ("{not json", APPKATA_REPO))
+    held.set()
+    assert wait(lambda: did.quits == [1], 4)                    # the quit goes ahead all the same
+    assert be._then is None and not be._setup_runs
+    assert [r.levelname for r in caplog.records if "saying how AppKata's setup ended" in r.getMessage()] == ["ERROR"]
+
+
+def test_install_appkata_while_appkatas_setup_runs_asks_and_waits_as_quit_does(be, slow, pending, monkeypatch):
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 0.05)
+    did = pending("me")
+    ran = []
+    monkeypatch.setattr(be, "_install_self", lambda delete: ran.append(delete) or True)
+    be.restartSelf()
+    assert wait(did.runs.is_set)
+    be.installSelf(True)
+    assert slow.asked == [{"then": "installSelf", "deleteDownload": True}] and ran == []
+    be.quitConfirmed(slow.asked[0])
+    assert not wait(lambda: ran, 0.3)
+    did.over.set()
+    assert wait(lambda: ran == [True])
+
+
+def test_the_requirements_say_what_a_quit_does_while_appkatas_setup_runs():
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
+        req = f.read()
+    said = " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
+    assert ("Nor can AppKata's own Windows setup once Restart AppKata has started it (R2.11.5): while it runs, Quit and Install ask "
+            'the same question, which lists it as "AppKata\'s update", and AppKata quits when the setup has ended, unless the '
+            "setup closes it first.") in said
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    said = " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+    assert ("A Quit while the setup runs asks first and then waits for the setup's end with the window closed (R1.7.3), so the "
+            "file stays held; the close the setup itself asks for is never kept waiting.") in said
+
+
+@pytest.mark.parametrize("scope, why", [("me", ""), ("everyone", ": Windows' prompt for it was declined, or the setup failed")])
+@pytest.mark.parametrize("code", [1, 2, 5, 7])
+def test_a_setup_that_ends_with_appkata_still_open_installed_nothing_and_appkata_says_so(be, slow, pending, scope, why, code, monkeypatch):
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 0.05)
+    did = pending(scope)
+    did.answer = code                                           # as a setup whose UAC prompt was declined: it ends, having closed nothing
+    be.restartSelf()
+    assert wait(lambda: len(did.toasts) == 2 and not be._closing)
+    assert did.quits == [] and slow.quits == [] and len(did.started) == 1
+    assert did.toasts[1] == ("error", f"The AppKata setup ended without installing the update{why} (exit code {code}). "
+                                      "Restart AppKata to try again.")
+    # the update is as it was before the button, and so is AppKata: installs start again
+    assert own_install(be)[0] == "9.9.9" and own_install(be)[1]["pendingSetup"] == did.file and os.path.isfile(did.file)
+    assert next(a for a in be._apps if a.get("self"))["restartNeeded"]
+    be._install(URL, "")
+    assert wait(lambda: slow.at(URL) == "downloading")
+    did.answer = None                                           # ...and the next restart runs the same setup
+    be.restartSelf()
+    be.quitConfirmed(slow.asked[0])
+    assert wait(did.runs.is_set) and len(did.started) == 2 and did.started[1]["bytes"] == SETUP_BYTES
+
+
+def test_a_setup_that_installed_and_left_appkata_open_is_said_as_installed(be, pending, monkeypatch):
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 0.05)
+    did = pending("me")
+    did.answer = 0
+    be.restartSelf()
+    assert wait(lambda: len(did.toasts) == 2 and not be._closing)
+    assert did.toasts[1] == ("info", "The AppKata setup has finished. Quit AppKata and open it again to use the new version.")
+    assert did.quits == []
+
+
+@pytest.mark.parametrize("first", ["the reason", "the setup's end"])
+@pytest.mark.parametrize("why", sorted(__import__("appkata_core.install", fromlist=["x"]).SETUP_STOPPED))
+def test_a_setup_that_says_why_it_stopped_is_said_once_in_its_own_words(be, pending, first, why, monkeypatch):
+    from appkata_core import install
+    monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 0.4 if first == "the setup's end" else 0.05)
+    did = pending("everyone")
+    if first == "the reason":
+        be.restartSelf()
+        assert wait(did.runs.is_set)
+        be.setupStopped(why)                                    # the setup's own word, handed over by the AppKata it started (app.py)
+        did.over.set()
+    else:
+        did.answer = 7
+        be.restartSelf()
+        assert wait(lambda: did.started)
+        be.setupStopped(why)                                    # ...which may reach AppKata after the setup has ended
+    assert wait(lambda: not be._closing)
+    assert did.toasts[1:] == [("error", install.SETUP_STOPPED[why])] and did.quits == []
+    assert own_install(be)[1]["pendingSetup"] == did.file and os.path.isfile(did.file)
+
+
+# #845's review, U01-5. How it slipped past: the test above hands the reason over inside the wait it sets, and
+# the wait was one number for every exit code. A reason that takes longer than the others' wait was asked nowhere.
+def test_a_setup_that_refused_is_given_the_time_its_reason_takes_to_arrive_and_only_the_reason_is_said(be, pending, monkeypatch):
+    from appkata.backend import Backend
+    from appkata_core import install
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20, raising=False)
+    did = pending("everyone")
+    did.answer = 7                                              # Setup's refusal before it changes anything (PrepareToInstall)
+    be.restartSelf()
+    assert wait(lambda: did.started)
+    assert not wait(lambda: len(did.toasts) > 1, 0.6)           # past every other code's wait: nothing wrong is said meanwhile
+    began = time.monotonic()
+    be.setupStopped("other-account")                            # the AppKata the setup started gets here at last
+    assert wait(lambda: not be._closing) and time.monotonic() - began < 5      # ...and the wait is over with it
+    assert did.toasts[1:] == [("error", install.SETUP_STOPPED["other-account"])] and did.quits == []
+    did.answer = 5                                              # any other code has no reason coming: said after the short wait
+    be.restartSelf()
+    assert wait(lambda: len(did.toasts) == 4 and not be._closing, 3)
+    assert "(exit code 5)" in did.toasts[3][1]
+    did.answer = 7                                              # a refusal whose reason never comes is said by its code, in the end
+    monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 0.3)
+    be.restartSelf()
+    assert wait(lambda: len(did.toasts) == 6 and not be._closing, 3) and "(exit code 7)" in did.toasts[5][1]
+    assert (Backend.SETUP_REFUSED, Backend.SETUP_REASON_WAIT) == (7, 3.0) and Backend.SETUP_REFUSAL_WAIT >= 30
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("AppKata gives that reason half a minute to arrive after the setup has ended, and says the setup's exit code only when "
+            "none came.") in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+    with open(os.path.join(here, "packaging", "windows", "appkata.iss"), encoding="utf-8") as f:
+        assert "A message here ends a silent Setup with exit code 7" in f.read()
+
+
+# ---------------------------------------------------------------- ...and AppKata open in another account (R15.10; CR1, #671)
+# How it slipped past: the VM run has one account, and no test read what the setup does before it
+# deletes: nothing in it asked whether the files it replaces were anyone's to replace just then.
+# What Setup itself does needs Windows (the VM, with a second account signed in); here, the two
+# halves are held to each other: the word the setup starts AppKata with is one AppKata knows.
+
+def _setup_script():
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "packaging", "windows", "appkata.iss"), encoding="utf-8") as f:
+        return f.read()
+
+
+def test_the_requirement_cites_the_setups_own_rule_for_an_appkata_open_in_another_account():
+    # #845's review, B7: R2.11.5 cited R15.4.4, which is about what another user's AppKata shows of an Everyone app
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    said = " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+    assert "The setup changes nothing while AppKata is open in another account (R15.10), whose AppKata it can't close" in said
+    assert "R15.4.4" not in said
+    with open(os.path.join(here, "docs", "requirements", "R15-windows.md"), encoding="utf-8") as f:
+        req = f.read()
+    rule = " ".join(req[req.index("R15.10. "):req.index("R15.11. ")].split())
+    assert "It deletes or replaces no file of an installed AppKata while that AppKata is open, in any account." in rule
+
+
+def test_the_setup_asks_before_it_changes_anything_whether_appkata_is_open_in_another_account():
+    import re
+    from appkata import app
+    from appkata_core import install
+    iss = _setup_script()
+    # PrepareToInstall is Inno Setup's step before Restart Manager, [InstallDelete] and [Files]: what it
+    # returns ends the setup with the install as it was
+    step = re.search(r"^function PrepareToInstall\(var NeedsRestart: Boolean\): String;.*?^end;", iss, re.M | re.S)
+    assert step, "the setup has no PrepareToInstall"
+    body = step.group(0)
+    asked = re.search(r"if OpenInAnotherAccount then\s+begin(.*?)^  end;", body, re.M | re.S)
+    assert asked and re.search(r"Result := '[^']*AppKata is open in another account", asked.group(1))
+    # ...and AppKata's own update (/RELAUNCH=1) starts the installed AppKata again, as the user, told why
+    again = re.search(r"if WantRelaunch then\s+ExecAsOriginalUser\(ExpandConstant\('\{app\}\\appkata\.exe'\), '([^']*)'", asked.group(1))
+    assert again, "the setup doesn't start AppKata again"
+    said = again.group(1)
+    assert said.startswith("--setup-stopped=")
+    a, rest = app.parser().parse_known_args([said])
+    assert rest == [] and a.setup_stopped in install.SETUP_STOPPED and a.link == ""
+    assert "AppKata is open in another account" in install.SETUP_STOPPED[a.setup_stopped]
+    # only a program of the folder the setup installs to, in a session that isn't the setup's own
+    assert "Open(True)" in re.search(r"^function OpenInAnotherAccount: Boolean;.*?^end;", iss, re.M | re.S).group(0)
+    check = re.search(r"^function Open\(Elsewhere: Boolean\): Boolean;.*?^end;", iss, re.M | re.S).group(0)
+    assert "ExpandConstant('{app}\\appkata.exe')" in check and "ProcessIdToSessionId(GetCurrentProcessId, Mine)" in check
+    assert "(CompareText(One.ExecutablePath, Exe) = 0) and ((Session <> Integer(Mine)) or not Elsewhere)" in check
+
+
+# ...and one that is still open in any session when the setup comes to change its files (CR1, #671's
+# other half). How it slipped past: #671's question is asked before Restart Manager's pass, where the
+# setup's own session's AppKata is rightly still open, so it can't count it; and after the pass the
+# setup has no step that can stop it (the VM run: an exception in a Check or a BeforeInstall is logged
+# and the setup goes on). What it did there needs Windows: Setup with /NOCLOSEAPPLICATIONS under an
+# open AppKata left 79 of its 1864 files and ended on the first file in use. The class is anything the
+# setup changes under a running AppKata, and the one thing that holds it is Windows' own refusal to
+# replace a running program's file: so that file is the first the setup changes, and nothing is
+# deleted before it.
+
+def test_the_first_thing_the_setup_changes_is_the_file_windows_wont_replace_under_an_open_appkata():
+    import re
+    iss = _setup_script()
+    assert not re.search(r"^\[(Install|Uninstall)Delete\]", iss, re.M), "the setup deletes before it has replaced appkata.exe"
+    files = re.search(r"^\[Files\]\n(.*?)^\[", iss, re.M | re.S).group(1)
+    lines = [line for line in files.splitlines() if line.strip() and not line.startswith(";")]
+    first, rest = lines[0], lines[1:]
+    # appkata.exe alone, first, and the older version's files go only after it has been replaced
+    assert re.match(r'Source: "[^"*]*\\appkata\.exe"; DestDir: "\{app\}";', first) and first.endswith("; AfterInstall: DeleteOlder")
+    # ...and no other line installs it again, or deletes anything
+    assert rest and all('Excludes: "\\appkata.exe"' in line and "Install: " not in line for line in rest), rest
+    older = re.search(r"^procedure DeleteOlder;.*?^end;", iss, re.M | re.S)
+    assert older, "the setup has no DeleteOlder"
+    body = older.group(0)
+    assert re.search(r"if Open\(False\) then\s+Log\([^;]*\)\s+else\s+DelTree\(ExpandConstant\('\{app\}\\_internal'\), True, True, True\);", body)
+    assert iss.count("DelTree(") == 2                   # this one, and the uninstaller's of the user's data, which asks
+
+
+def test_appkata_takes_no_reason_for_a_stopped_setup_that_it_doesnt_know(capsys):
+    from appkata import app
+    with pytest.raises(SystemExit):
+        app.parser().parse_known_args(["--setup-stopped=because"])
+    assert "--setup-stopped" in capsys.readouterr().err
+    assert app.parser().parse_known_args([])[0].setup_stopped is None
+
+
+def test_appkata_started_again_by_its_stopped_setup_says_why_and_the_setup_still_waits(be, pending):
+    did = pending("everyone")
+    be.setupStopped("other-account")
+    assert did.toasts == [("error", "AppKata is open in another account, so the update wasn't installed. "
+                                    "Quit AppKata in that account, then Restart AppKata to try again.")]
+    assert did.started == [] and did.quits == []
+    # the update is as it was before the button: its setup is there, and Restart AppKata is the button
+    assert own_install(be)[0] == "9.9.9" and own_install(be)[1]["pendingSetup"] == did.file and os.path.isfile(did.file)
+    assert next(a for a in be._apps if a.get("self"))["restartNeeded"]
+    be.restartSelf()
+    assert wait(did.runs.is_set)
+    assert [(s["bytes"], s["args"]) for s in did.started] == [(SETUP_BYTES, SETUP_ARGS.format("/ALLUSERS"))] and did.quits == []
+
+
+# ---------------------------------------------------------------- quitting while installing (R1.7.3, R4.8.3; CR1, #486)
+# How it slipped past: nothing in the backend knew AppKata was quitting. Its workers are daemon threads,
+# and no test ended the process, or asked for the end, while one was at work: every test waits for its
+# workers. The class is an install cut wherever it is, so these tests hold an install at each of its
+# phases, on its real thread, and ask for each of the three ends (Quit, Restart AppKata, Install AppKata)
+# and for the quit nothing asked about (app.py's aboutToQuit).
+
+OTHER = "https://github.com/example/other"
+
+
+@pytest.fixture
+def slow(be, monkeypatch):
+    """Demo and Other, each with a release, and an install that stops where the test holds it: `at(url)`
+    is how far it got ("downloading", "installing", "placed", or "cancelled" before anything was placed),
+    `let(url, step)` lets it go on. With every quit, hidden window, question and toast of the backend's."""
+    from PySide6.QtWidgets import QApplication
+    from appkata_core import install
+    for url, name in ((URL, "Demo"), (OTHER, "Other")):
+        be.db.x("INSERT INTO sources(url, settings, added_at) VALUES(?,?,?)", (url, "{}", now()))
+        rel = release("1.0", APPIMAGE)
+        be.db.x("INSERT OR REPLACE INTO apps(url, name, releases) VALUES(?,?,?)", (url, name, json.dumps([rel])))
+    be.reload()
+    s = types.SimpleNamespace(got={}, gates={u: {"downloaded": threading.Event(), "placed": threading.Event()} for u in (URL, OTHER)},
+                              quits=[], hidden=[], asked=[], toasts=[])
+    s.at = lambda url: s.got.get(url, "")
+    s.let = lambda url, step: s.gates[url][step].set()
+
+    def install_(db, app, asset, kind, assets, progress=None, cancel=None, portable=None, phase=None):
+        url = app["url"]
+        s.got[url] = "downloading"
+        progress(1, 2)
+        assert s.gates[url]["downloaded"].wait(20)
+        phase("Verifying")
+        try:
+            phase("Installing")
+        except install.Cancelled:
+            s.got[url] = "cancelled"
+            raise
+        s.got[url] = "installing"
+        progress(1, 2)                          # as a package manager reports while it installs a .deb
+        assert s.gates[url]["placed"].wait(20)
+        s.got[url] = "placed"
+        raise install.InstallError("ended by the test")
+    monkeypatch.setattr(install, "install", install_)
+    monkeypatch.setattr(QApplication, "quit", staticmethod(lambda: s.quits.append(dict(s.got))))
+    be.hideWindow.connect(lambda: s.hidden.append(1))
+    be.quitConfirm.connect(lambda how: s.asked.append(dict(how)))
+    be.toast.connect(lambda kind, text: s.toasts.append((kind, text)))
+    yield s
+    for gates in s.gates.values():
+        for gate in gates.values():
+            gate.set()
+
+
+def settled(be):
+    return not be.busy and not be._install_lock.locked()
+
+
+def test_quitting_lets_the_install_that_cant_be_stopped_end_with_the_window_closed_and_starts_none(be, slow):
+    be._install(URL, "")
+    assert wait(lambda: slow.at(URL) == "downloading")
+    be._install(OTHER, "")                                  # queued behind it (R4.8.1)
+    slow.let(URL, "downloaded")
+    assert wait(lambda: slow.at(URL) == "installing" and be.busy[URL]["phase"] == "Installing"), be.busy
+    assert be.busy[OTHER]["phase"] == "Waiting"
+    be.quitConfirmed({})                                    # Quit AppKata, in "Quit while installing?"
+    assert slow.hidden == [1] and slow.quits == []          # the window closes; AppKata is still there
+    assert not wait(lambda: slow.quits, 0.3)
+    be._install(OTHER, "")                                  # ...and takes no install on, a background update's say
+    slow.let(URL, "placed")
+    assert wait(lambda: slow.quits)
+    assert slow.quits == [{URL: "placed"}]                  # only then, and Other's download never began
+    slow.let(OTHER, "downloaded")
+    assert wait(lambda: settled(be)) and slow.at(OTHER) == "" and len(slow.quits) == 1
+
+
+def test_quitting_while_downloading_quits_at_once_and_that_install_places_nothing(be, slow):
+    be._install(URL, "")
+    assert wait(lambda: slow.at(URL) == "downloading")
+    be.quitConfirmed({})
+    assert slow.quits == [{URL: "downloading"}] and slow.hidden == []
+    # the process ends there, and the download with it, its partial file kept (R4.8.2). The worker, were it
+    # to get as far as its Installing phase on the way out, is told no
+    slow.let(URL, "downloaded")
+    assert wait(lambda: settled(be)) and slow.at(URL) == "cancelled"
+
+
+def test_every_quit_waits_for_the_install_that_cant_be_stopped(be, slow):
+    # app.py calls this from aboutToQuit, whatever asked for the quit: the main thread waits
+    be._install(URL, "")
+    assert wait(lambda: slow.at(URL) == "downloading")
+    be._install(OTHER, "")
+    began = time.monotonic()
+    be.finish_installs()                                    # a download holds no quit
+    assert time.monotonic() - began < 2 and slow.at(URL) == "downloading"
+    with be._closing_lock:
+        be._closing = False
+    slow.let(URL, "downloaded")
+    assert wait(lambda: slow.at(URL) == "installing")
+    threading.Timer(0.4, lambda: slow.let(URL, "placed")).start()
+    be.finish_installs()
+    assert slow.at(URL) == "placed"                         # it came back only once the install had ended
+    slow.let(OTHER, "downloaded")
+    assert wait(lambda: settled(be)) and slow.at(OTHER) == ""
+
+
+# #845's review, U01-2. How it slipped past: #486's tests hold install.install, the one road that names its phases
+# itself. The class is a road of an install that changes the computer with no Installing mark, so each road the two
+# workers have into appkata_core.install is held here, and asked whether a quit waits for it.
+_ROADS = ["a download's install", "a kept version, switched to", "a package's install", "a package's update"]
+
+
+@pytest.mark.parametrize("road", _ROADS)
+def test_every_road_of_an_install_is_waited_for_by_a_quit_once_it_changes_the_computer(be, slow, road, monkeypatch):
+    from appkata_core import install
+    inside, go = threading.Event(), threading.Event()
+    end = go.set
+
+    def held(*a, **k):
+        if road == "a package's install":
+            a[5]("Installing")                              # install_channel's own step into the phase (its `phase`)
+        inside.set()
+        assert go.wait(20)
+        raise install.InstallError("ended by the test")
+    if road == "a download's install":
+        be._install(URL, "")
+        slow.let(URL, "downloaded")
+        assert wait(lambda: slow.at(URL) == "installing")
+        end = lambda: slow.let(URL, "placed")               # noqa: E731
+    elif road == "a kept version, switched to":
+        monkeypatch.setattr(install, "kept_versions", lambda db, url: ["1.0"])
+        monkeypatch.setattr(install, "switch_to", held)
+        be._install(URL, "1.0")
+        assert wait(inside.is_set)
+    else:
+        monkeypatch.setattr(install, "install_channel", held), monkeypatch.setattr(install, "update_channel", held)
+        if road == "a package's update":
+            installed_as(be, "1.0", {**PACKAGE, "verified": "signed", "signer": "Ubuntu", "repository": "Ubuntu"})
+        be._install_channel(URL, {"channel": "package", "value": "demo"}, "", confirmed=True, update=road == "a package's update")
+        assert wait(inside.is_set)
+    assert be._installing_now() == [URL] and be.busy[URL]["phase"] == "Installing"
+    be.quitConfirmed({})                                    # Quit AppKata, in "Quit while installing?"
+    assert slow.hidden == [1] and not wait(lambda: slow.quits, 0.3)
+    threading.Timer(0.3, end).start()
+    began = time.monotonic()
+    be.finish_installs()                                    # the quit nothing asked about waits for it too
+    assert time.monotonic() - began > 0.2
+    assert wait(lambda: len(slow.quits) == 1 and settled(be))
+    # every call the two workers make into appkata_core.install that installs is one of the roads above
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "src", "appkata", "backend.py"), encoding="utf-8") as f:
+        source = f.read()
+    import re
+    assert sorted(re.findall(r"\binstall\.(install|install_channel|update_channel|switch_to)\(", source)) == \
+        ["install", "install_channel", "switch_to", "update_channel"]
+
+
+def test_an_install_stays_one_that_cant_be_stopped_whatever_its_progress_says(be, slow):
+    # a package's install reports through the download's progress, which wrote the phase back to Downloading
+    be._install(URL, "")
+    slow.let(URL, "downloaded")
+    assert wait(lambda: slow.at(URL) == "installing")
+    assert wait(lambda: be.busy[URL].get("progress") == 0.5)
+    assert be.busy[URL]["phase"] == "Installing" and be._installing_now() == [URL]
+
+
+@pytest.mark.parametrize("phase", ["downloading", "installing"])
+def test_restart_appkata_asks_quit_while_installing_and_restarts_once_the_install_has_ended(be, slow, pending, phase):
+    did = pending("me")
+    be._install(URL, "")
+    if phase == "installing":
+        slow.let(URL, "downloaded")
+    assert wait(lambda: slow.at(URL) == phase)
+    be.restartSelf()
+    assert slow.asked == [{"then": "restart"}] and did.started == [] and did.quits == []       # asked first, as Quit asks
+    be.quitConfirmed({"then": "restart"})
+    if phase == "installing":
+        # the setup replaces AppKata's files: it isn't started under an install that is still running
+        assert did.started == [] and did.quits == [] and slow.hidden == []
+        assert slow.toasts == [("info", "AppKata restarts as soon as the install that is running has finished.")]
+        assert not wait(lambda: did.started, 0.3)
+        slow.let(URL, "placed")
+        assert wait(did.runs.is_set)
+        assert slow.at(URL) == "placed"
+    assert wait(did.runs.is_set)
+    assert len(did.started) == 1 and did.started[0]["args"] == SETUP_ARGS.format("/CURRENTUSER") and did.quits == []
+    slow.let(URL, "downloaded")
+    slow.let(URL, "placed")
+    assert wait(lambda: settled(be))
+
+
+def test_a_restart_that_didnt_start_leaves_appkata_open_for_installs_again(be, slow, pending):
+    did = pending("me")
+    did.answer = 1223                                       # Windows' prompt for the setup, declined (R15.2)
+    be._install(URL, "")
+    assert wait(lambda: slow.at(URL) == "downloading")
+    be.restartSelf()
+    be.quitConfirmed(slow.asked[0])
+    assert wait(lambda: did.started and not be._closing)
+    assert len(did.started) == 1 and did.quits == []
+    slow.let(URL, "downloaded")
+    assert wait(lambda: slow.at(URL) == "installing")       # the install that was running goes on
+    be._install(OTHER, "")
+    slow.let(URL, "placed")
+    slow.let(OTHER, "downloaded")
+    assert wait(lambda: slow.at(OTHER) == "installing")     # ...and so does a new one
+    slow.let(OTHER, "placed")
+    assert wait(lambda: settled(be))
+
+
+def test_install_appkata_asks_quit_while_installing_before_it_installs_and_quits(be, slow, monkeypatch):
+    from appkata_core import selfinstall
+    done = []
+    monkeypatch.setattr(selfinstall, "install_self", lambda db, root, **k: done.append(("installed", k["delete_download"])) or {"exec": "/x/appkata"})
+    monkeypatch.setattr(selfinstall, "launch", lambda rec: done.append(("started", rec["exec"])))
+    be._install(URL, "")
+    slow.let(URL, "downloaded")
+    assert wait(lambda: slow.at(URL) == "installing")
+    be.installSelf(True)
+    assert slow.asked == [{"then": "installSelf", "deleteDownload": True}] and done == [] and slow.quits == []
+    be.quitConfirmed(slow.asked[0])
+    assert done == [] and slow.quits == []                  # not under the install that is running
+    slow.let(URL, "placed")
+    assert wait(lambda: slow.quits)
+    assert done == [("installed", True), ("started", "/x/appkata")] and slow.quits == [{URL: "placed"}]
+    # with nothing installing it asks nothing
+    assert wait(lambda: settled(be))
+    with be._closing_lock:
+        be._closing = False
+    del done[:], slow.asked[:], slow.quits[:]
+    be.installSelf(False)
+    assert slow.asked == [] and done == [("installed", False), ("started", "/x/appkata")] and len(slow.quits) == 1
+
+
+def test_a_package_install_taken_out_of_the_queue_isnt_run_when_its_turn_comes(be, slow, monkeypatch):
+    # in the function this fix changes: the package manager isn't interrupted once it runs, and nothing
+    # asked before it was started, so "Remove from queue" left a queued package install to run (R4.8.3)
+    from appkata_core import install
+    ran = []
+    monkeypatch.setattr(install, "install_channel", lambda *a, **k: ran.append(a[1]["url"]) or {})
+    be._install(URL, "")
+    assert wait(lambda: slow.at(URL) == "downloading")
+    be._install_channel(OTHER, {"channel": "package", "value": "other"}, "")
+    assert be.busy[OTHER]["phase"] == "Waiting"
+    be.cancelInstall(OTHER)
+    slow.let(URL, "downloaded")
+    slow.let(URL, "placed")
+    assert wait(lambda: settled(be))
+    assert ran == [] and ("info", "Other: cancelled.") in slow.toasts
+
+
+# ---------------------------------------------------------------- ...and what is left of AppKata while a Quit waits (R1.7.3, R1.9; #845's review, U01-1)
+# How it slipped past: #486's tests end at the quit, and what is asked of a waiting AppKata in them is
+# an install. The window was closed by a signal only the window heard, so the tray icon stayed, and a
+# second start's hand-over is in app.py, which no test ran. The class is a way back into an AppKata that
+# is going: each way the user has of reaching it (the tray, a second start, a link) is asked here.
+
+@pytest.mark.parametrize("waits_for", ["an install", "AppKata's own setup"])
+def test_while_a_quit_waits_a_second_start_is_shown_that_appkata_is_quitting_and_nothing_is_taken_on(be, slow, pending, waits_for, monkeypatch):
+    from appkata import app
+    shown, links = [], []
+    again = lambda msg: app.from_other(msg, be, lambda view="": shown.append(view), links.append)       # noqa: E731
+    did = pending("everyone")
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05)
+    if waits_for == "an install":
+        be._install(URL, "")
+        slow.let(URL, "downloaded")
+        assert wait(lambda: slow.at(URL) == "installing")
+        what = "the install that is running"
+    else:
+        be.restartSelf()
+        assert wait(did.runs.is_set)
+        what = "AppKata's update"
+    again({"link": "", "tray": False}), again({"link": "appkata://add/x"}), again({"tray": True})
+    assert shown == ["", "sources"] and links == ["appkata://add/x"]       # a running AppKata's answers (R1.9)
+    del shown[:], links[:], slow.toasts[:]
+    be.quitConfirmed({})
+    assert slow.hidden == [1]
+    again({"link": "", "tray": False}), again({"link": "appkata://add/y"})
+    # the window comes back to say that, and it is all it shows (Main.qml's cover, asked in the test below): no toast over a whole window
+    assert shown == ["", ""] and links == [] and slow.toasts == []
+    assert be.quittingSays == f"It closes as soon as {what} has finished. Open it again after that."
+    # what it waited for ends, and AppKata goes: here, where the quit is this test's own to see, and not in the next one
+    slow.let(URL, "placed"), did.over.set()
+    assert wait(lambda: did.quits == [1]) and be.quittingSays == ""
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "src", "appkata", "app.py"), encoding="utf-8") as f:
+        source = f.read()
+    # every hand-over goes through the function asked above; the tray icon's own wiring is asked in the test below
+    assert "server.received.connect(lambda msg: from_other(msg, backend, show_window, open_link))" in source
+    with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("While a Quit waits so, the tray icon is closed with the window, and starting AppKata again (R1.9) shows the window "
+            "only to say that AppKata is quitting and what it waits for: nothing is taken on, a link included."
+            ) in " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
+
+
+# CR1, #885 (found by #845's VM run). How it slipped past: the test above asks what the backend answers a second
+# start with, and the window it shows was never loaded: it was a running AppKata's window, whole, under a toast.
+# The class is an action offered that won't be taken, so the window itself is asked here, for each thing a Quit
+# waits for: what it shows, that nothing under it can be reached, and that it is a running AppKata's again after.
+@pytest.mark.parametrize("waits_for", ["an install", "AppKata's own setup"])
+def test_the_window_brought_back_while_a_quit_waits_shows_only_that_and_offers_no_action(be, slow, pending, waits_for, monkeypatch):
+    from PySide6 import QtQuick  # noqa: F401
+    from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, Qt, QUrl
+    from PySide6.QtQml import QQmlApplicationEngine
+    from PySide6.QtTest import QTest
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    did = pending("everyone")
+    engine = QQmlApplicationEngine()
+    for name, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", True), ("platformOs", "linux")):
+        engine.rootContext().setContextProperty(name, value)
+    engine.load(QUrl.fromLocalFile(os.path.join(here, "src", "appkata", "qml", "Main.qml")))
+    win = engine.rootObjects()[0]
+    try:
+        win.show()
+        cover, header, body = (win.findChild(QObject, name) for name in ("quittingCover", "headerBar", "body"))
+        restarts = []
+        monkeypatch.setattr(be, "restartSelf", lambda: restarts.append(1))
+        assert not cover.isVisible() and header.isEnabled() and body.isEnabled() and be.quittingSays == ""
+        if waits_for == "an install":
+            be._install(URL, "")
+            slow.let(URL, "downloaded")
+            assert wait(lambda: slow.at(URL) == "installing")
+            what = "the install that is running"
+        else:
+            be.restartSelf = type(be).restartSelf.__get__(be)
+            be.restartSelf()
+            assert wait(did.runs.is_set)
+            what = "AppKata's update"
+        assert not cover.isVisible() and body.isEnabled()         # what runs covers nothing: only a Quit that waits does
+        confirm = win.findChild(QObject, "confirm")
+        QMetaObject_call(win, "requestQuit")                      # Quit asks first (R1.7.3)...
+        assert wait(lambda: confirm.property("opened"))
+        QMetaObject_call(confirm, "close")
+        assert wait(lambda: not confirm.property("visible"))
+        be.quitConfirmed({})                                      # ...and is answered Quit AppKata
+        assert slow.hidden == [1] and wait(lambda: not win.isVisible())
+        win.show()                                                # as a second start brings it back (app.py, from_other)
+        assert wait(cover.isVisible)
+        says = cover.findChild(QObject, "quittingSays")
+        assert says.property("text") == f"It closes as soon as {what} has finished. Open it again after that."
+        # the cover is over all of the window, header included, and what is under it takes no key either
+        assert (cover.width(), cover.height()) == (win.width(), win.height()) and cover.z() > header.z()
+        assert not header.isEnabled() and not body.isEnabled()
+        for x, y in ((win.width() - 30, 20), (win.width() - 200, 300), (200, 300)):      # the header's buttons, the detail panel, a list
+            QTest.mouseClick(win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(x, y))
+        QMetaObject_call(win, "requestQuit")                      # the shortcut, and the tray's Quit AppKata: asked and answered already
+        assert not wait(lambda: confirm.property("visible"), 0.3) and did.quits == [] and win.isVisible()
+        close = cover.findChild(QObject, "quittingClose")         # Close window closes the window again, and nothing else
+        centre = close.mapToScene(close.boundingRect().center()).toPoint()
+        QTest.mouseClick(win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, centre)
+        assert wait(lambda: not win.isVisible()) and did.quits == []
+        slow.let(URL, "placed"), did.over.set()                   # what it waited for ends: AppKata goes
+        assert wait(lambda: did.quits == [1])
+        assert be.quittingSays == "" and not cover.property("visible")
+    finally:
+        win.hide()
+        win.deleteLater(), engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
+
+
+# CR1, #883 (the owner's decision B). How it slipped past: a Quit's wait was tested with a setup that ends, and one
+# left at Windows' prompt doesn't: the wait had no limit and the only window that showed it had no way back. The
+# class is a wait with no way out, so the way out is asked here for each thing a Quit waits for, in the window
+# itself over a real backend and with a real tray icon's wiring: what is back, and what goes on untouched.
+@pytest.mark.parametrize("waits_for", ["an install", "AppKata's own setup"])
+def test_keep_appkata_open_cancels_a_quit_that_waits_and_what_it_waited_for_goes_on(be, slow, pending, waits_for, monkeypatch):
+    from PySide6.QtCore import QObject, Qt
+    from PySide6.QtGui import QIcon
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+    from appkata import app
+    did = pending("everyone")
+    icon_did = []
+    monkeypatch.setattr(QSystemTrayIcon, "show", lambda self: icon_did.append("shown"))
+    monkeypatch.setattr(QSystemTrayIcon, "hide", lambda self: icon_did.append("hidden"))
+    engine, win = _main_window(be)
+    tray = app.make_tray(QApplication.instance(), be, QIcon(), lambda view="": win.show(), lambda: QMetaObject_call(win, "requestQuit"))
+    try:
+        win.show()
+        cover, header, body, confirm = (win.findChild(QObject, name) for name in ("quittingCover", "headerBar", "body", "confirm"))
+        if waits_for == "an install":
+            be._install(URL, "")
+            slow.let(URL, "downloaded")
+            assert wait(lambda: slow.at(URL) == "installing")
+        else:
+            be.restartSelf()
+            assert wait(did.runs.is_set) and did.open == [did.file]
+        be.quitConfirmed({})                                      # Quit AppKata, in "Quit while installing?"
+        assert slow.hidden == [1] and wait(lambda: not win.isVisible()) and icon_did == ["shown", "hidden"]
+        win.show()                                                # a second start brings the window back (app.py, from_other)
+        assert wait(cover.isVisible)
+        keep = cover.findChild(QObject, "quittingKeep")
+        assert keep.property("text") == "Keep AppKata open" and keep.isVisible()
+        QTest.mouseClick(win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                         keep.mapToScene(keep.boundingRect().center()).toPoint())
+        # the Quit is cancelled: the window is a running AppKata's again, and the tray icon is back
+        assert wait(lambda: not cover.isVisible()) and win.isVisible() and header.isEnabled() and body.isEnabled()
+        assert be.quittingSays == "" and not be.quit_asked() and not be.quit_waits() and icon_did == ["shown", "hidden", "shown"]
+        assert did.quits == [] and slow.quits == []
+        if waits_for == "an install":
+            assert slow.at(URL) == "installing" and not be._closing         # it goes on, and installs are open again
+            slow.let(URL, "placed")
+            assert wait(lambda: settled(be)) and slow.at(URL) == "placed"
+        else:
+            # the setup goes on, its file still held by this AppKata, which it is still about to close: no install starts
+            assert did.runs.is_set() and did.open == [did.file] and be._setup_runs and be._closing
+            assert be.quitAsks and be.finishing == ["AppKata's update (Installing…)"]
+            QMetaObject_call(win, "requestQuit")                  # Quit asks again, as before it was first answered
+            assert wait(lambda: confirm.property("opened"))
+            QMetaObject_call(confirm, "close")
+            did.ends = 5
+            did.over.set()                                        # the setup ends, having installed nothing: said in the window
+            assert wait(lambda: not be._setup_begun) and did.held == [[did.file]] and did.open == []
+            assert slow.toasts[-1][0] == "error" and "(exit code 5)" in slow.toasts[-1][1] and "setupNote" not in own_install(be)[1]
+        assert not wait(lambda: did.quits or slow.quits, 0.3)     # and AppKata doesn't quit when what the Quit waited for ends
+        assert win.isVisible() and not be._closing
+        be.keepOpen()                                             # with no Quit waiting it does nothing
+        assert icon_did == ["shown", "hidden", "shown"]
+    finally:
+        tray.deleteLater()
+        _close_main_window(engine, win)
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("The window that says AppKata is quitting has two buttons, **Keep AppKata open** and **Close window**. Keep AppKata open "
+            "cancels the Quit: the window stays, the tray icon is back, and what the Quit waited for goes on (an install to its end; "
+            "AppKata's own setup, its file still held, R2.11.5); installs the Quit stopped stay stopped: those still queued when the "
+            "Quit was confirmed were taken out of the queue by it, as Cancel takes one out (R4.8.3), and none of them starts when its "
+            "turn comes. The wait has no time limit, so this is the way out of a Quit that waits for a setup left at Windows' prompt."
+            ) in " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
+
+
+# #845's review, U07-8 (the owner's decision A: decisions-walk-1224.md, item 30). How it slipped past: #883's test
+# above has nothing queued when Keep AppKata open is pressed, and the tests of a Quit with an install queued end at
+# the quit, where the queued one never gets its turn. The class is a thing a Quit stops that is stopped only by
+# AppKata's going, so the Quit is cancelled here with an install queued behind the one it waited for, on each road an
+# install is queued by, and the queued one must end as a cancelled one with nothing downloaded; and AppKata takes
+# the same install on again afterwards, since the Quit took it out of the queue and not out of AppKata.
+@pytest.mark.parametrize("queued_by", ["a release's file", "a package channel"])
+def test_keep_appkata_open_leaves_the_installs_a_quit_took_out_of_the_queue_out_of_it(be, slow, queued_by, monkeypatch):
+    from appkata_core import install
+    channel = []
+    monkeypatch.setattr(install, "install_channel", lambda *a, **k: channel.append("ran") or {})
+    monkeypatch.setattr(install, "set_update_owner", lambda *a, **k: None)
+    queue = (lambda: be._install(OTHER, "")) if queued_by == "a release's file" else (lambda: be._install_channel(OTHER, {"flatpak": "x"}, ""))
+    be._install(URL, "")
+    slow.let(URL, "downloaded")
+    assert wait(lambda: slow.at(URL) == "installing")
+    queue()                                                     # queued behind it (R4.8.1)
+    assert be.busy[OTHER]["phase"] == "Waiting"
+    be.quitConfirmed({})                                        # Quit AppKata, in "Quit while installing?"
+    assert slow.hidden == [1] and be.busy[OTHER]["phase"] == "Cancelling" and be.busy[URL]["phase"] == "Installing"
+    be.keepOpen()                                               # ...and Keep AppKata open, while the install still runs
+    assert not be._closing and not be.quit_asked() and slow.quits == []
+    del slow.toasts[:]
+    slow.let(OTHER, "downloaded"), slow.let(URL, "placed")      # the install the Quit waited for ends: the queued one's turn
+    assert wait(lambda: settled(be))
+    assert slow.at(URL) == "placed" and slow.at(OTHER) == "" and channel == []      # it never began
+    assert ("info", "Other: cancelled.") in slow.toasts and slow.quits == []
+    queue()                                                     # asked for again, it is taken on: AppKata is open
+    assert wait(lambda: slow.at(OTHER) == "installing" if queued_by == "a release's file" else channel == ["ran"])
+    slow.let(OTHER, "placed")
+    assert wait(lambda: settled(be))
+
+
+def test_a_quit_takes_out_of_the_queue_only_what_still_waits_its_turn(be, slow):
+    be._busy.update({"queued": {"phase": "Waiting"}, "waits for another package manager": {"phase": "Waiting", "holder": "apt"},
+                     "downloading": {"phase": "Downloading"}, "verifying": {"phase": "Verifying"},
+                     "installing": {"phase": "Installing", "committed": True},
+                     "a package's, begun, waiting for another package manager": {"phase": "Waiting", "holder": "apt", "committed": True}})
+    try:
+        assert be._unqueue() == ["queued", "waits for another package manager"]
+        assert be._cancel == {"queued", "waits for another package manager"}
+        assert [b["phase"] for b in be._busy.values()] == ["Cancelling", "Cancelling", "Downloading", "Verifying", "Installing", "Waiting"]
+    finally:
+        be._busy.clear(), be._cancel.clear()
+
+
+# #845's review, FC-1 (a question of pass 2's, checked in round 3: real). How it slipped past: every test of Quit
+# calls the window's own requestQuit, as its buttons, the tray and the shortcut do. The window manager's close comes
+# by none of them, and with no tray icon closing the last window is what quits AppKata. The class is a road to a quit
+# that isn't Quit's, so the close itself is made here (QWindow.close, what Alt+F4 and the taskbar's Close window
+# send), with and without a tray icon, in each state a Quit asks about.
+@pytest.mark.parametrize("tray", [False, True], ids=["no tray icon", "a tray icon"])
+@pytest.mark.parametrize("waits_for", ["an install", "AppKata's own setup", "nothing"])
+def test_the_window_managers_close_goes_quits_way_where_closing_the_window_quits(be, slow, pending, waits_for, tray, monkeypatch):
+    from PySide6.QtCore import QObject
+    from PySide6.QtWidgets import QApplication
+    did = pending("everyone")
+    # app.py: with a tray icon closing the last window quits nothing; with none it does, by Qt's own rule, which is
+    # switched off for this test's application so that a close that goes through ends no event loop of the tests
+    last = QApplication.quitOnLastWindowClosed()
+    QApplication.setQuitOnLastWindowClosed(False)
+    engine, win = _main_window(be)
+    try:
+        win.setProperty("hasTray", tray)
+        win.show()
+        cover, confirm = win.findChild(QObject, "quittingCover"), win.findChild(QObject, "confirm")
+        if waits_for == "an install":
+            be._install(URL, "")
+            slow.let(URL, "downloaded")
+            assert wait(lambda: slow.at(URL) == "installing")
+        elif waits_for == "AppKata's own setup":
+            be.restartSelf()
+            assert wait(did.runs.is_set)
+        assert be.quitAsks == (waits_for != "nothing")
+        closed = win.close()                                      # Alt+F4, the taskbar's Close window
+        if tray or waits_for == "nothing":
+            # the window closes: AppKata stays in the tray (R1.7.1), or, with no tray and nothing to ask about, quits
+            assert closed and wait(lambda: not win.isVisible()) and not confirm.property("opened") and slow.asked == []
+            assert did.quits == [] and slow.quits == [] and be._then is None
+            return
+        # no tray icon, and work a Quit asks about: the close is refused, and "Quit while installing?" is asked
+        assert not closed and win.isVisible() and wait(lambda: confirm.property("opened"))
+        assert did.quits == [] and slow.quits == [] and be._then is None        # no quit is on its way
+        assert slow.at(URL) == ("installing" if waits_for == "an install" else "") and did.open == ([did.file] if waits_for != "an install" else [])
+        QMetaObject_call(confirm, "close")
+        be.quitConfirmed({})                                      # answered Quit AppKata: it waits, with the window closed
+        assert slow.hidden == [1] and wait(lambda: not win.isVisible())
+        win.show()                                                # a second start brings the window back, to say so
+        assert wait(cover.isVisible)
+        assert not win.close() and wait(lambda: not win.isVisible())       # closed again from outside: only the window goes,
+        assert did.quits == [] and slow.quits == [] and be.quit_waits()     # and the Quit still waits for what it waited for
+        slow.let(URL, "placed"), did.over.set()
+        assert wait(lambda: did.quits == [1])
+    finally:
+        slow.let(URL, "downloaded"), slow.let(URL, "placed"), did.over.set()
+        _close_main_window(engine, win)
+        QApplication.setQuitOnLastWindowClosed(last)
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "src", "appkata", "app.py"), encoding="utf-8") as f:
+        main = f.read().split("def main(")[1]
+    assert "        app.setQuitOnLastWindowClosed(True)          # no tray: closing the window quits" in main
+    with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("While an install is running or queued, **Quit** (from ⋮, the tray, or the shortcut, R5.4; or, on a desktop with no tray, "
+            "by closing the window, R1.7.1) first asks \"Quit while installing?\" (R5.8)"
+            ) in " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
+    assert ("R1.7.1. Closing the window leaves AppKata running in the tray, where it keeps checking for updates (R9.3). On a desktop "
+            "with no tray, closing the window quits AppKata: it is a Quit (R1.7.3), whether the window's own button closes it or the "
+            "desktop does (Alt+F4, the taskbar's Close window).") in " ".join(req.split())
+
+
+def QMetaObject_call(obj, name):
+    from PySide6.QtCore import QMetaObject, Qt
+    return QMetaObject.invokeMethod(obj, name, Qt.ConnectionType.DirectConnection)
+
+
+# #845's review, N1. How it slipped past: the test above hands over what a user's start does (nothing, a link),
+# and the setup's own start was tested only on an AppKata that isn't quitting. The class is a hand-over that
+# isn't the user's, answered as one: each kind of message is asked here in both states.
+@pytest.mark.parametrize("quit_waits", [False, True], ids=["AppKata stays", "a Quit waits for the setup"])
+def test_the_setups_own_reason_is_taken_whatever_appkata_waits_for_and_no_exit_code_is_said_in_its_place(be, slow, pending, quit_waits,
+                                                                                                         monkeypatch, caplog):
+    import logging
+    from appkata import app
+    from appkata_core import install
+    caplog.set_level(logging.INFO, logger="appkata")
+    shown, links = [], []
+    again = lambda msg: app.from_other(msg, be, lambda view="": shown.append(view), links.append)       # noqa: E731
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 20), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20)
+    did = pending("everyone")
+    did.ends = 7                                                # Setup's refusal before it changes anything (PrepareToInstall)
+    be.restartSelf()
+    assert wait(did.runs.is_set)
+    if quit_waits:
+        be.quitConfirmed({})
+        assert slow.hidden == [1]
+    del slow.toasts[:]
+    # as the setup starts it, just before it ends: `appkata.exe --setup-stopped=other-account` (app.py, main)
+    again({"link": "", "tray": False, "setupStopped": "other-account"})
+    reason = ("error", install.SETUP_STOPPED["other-account"])
+    # taken, and no "AppKata is quitting" in its place: said in the window, or kept for the next start where a Quit closed it
+    said = [] if quit_waits else [reason]
+    assert be._setup_said and slow.toasts == said and own_install(be)[1].get("setupNote") == (reason[1] if quit_waits else None)
+    assert shown == ([] if quit_waits else [""]) and links == []        # the window of a Quit that waits stays closed
+    assert "AppKata's setup installed nothing: other-account" in caplog.messages
+    began = time.monotonic()
+    did.over.set()                                              # the setup ends, with exit code 7
+    if quit_waits:
+        assert wait(lambda: did.quits == [1]) and time.monotonic() - began < 5     # the Quit goes ahead, not after the reason's wait
+    else:
+        assert wait(lambda: not be._closing) and did.quits == []
+    assert time.monotonic() - began < 5 and slow.toasts == said                # ...and the exit code's line is said nowhere,
+    assert own_install(be)[1].get("setupNote") == (reason[1] if quit_waits else None)          # nor kept in the reason's place
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("nothing is taken on, a link included. The reason AppKata's own setup hands over (R2.11.5) is no such start, and is "
+            "still taken.") in " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
+
+
+# #845's review, U04b2-9 (e). The tray icon's closing with the window was held by a line of main()'s text, which
+# reads the same under the wrong branch. The wiring is a function now, and is run: the icon is real, its menu is
+# R1.7.2's, and a Quit that waits is what hides it.
+def test_the_tray_icon_has_its_menu_and_closes_with_the_window_of_a_quit_that_waits(be, slow, pending, monkeypatch):
+    from PySide6.QtGui import QIcon
+    from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+    from appkata import app
+    icon_did, shown, quits = [], [], []
+    monkeypatch.setattr(QSystemTrayIcon, "show", lambda self: icon_did.append("shown"))
+    monkeypatch.setattr(QSystemTrayIcon, "hide", lambda self: icon_did.append("hidden"))
+    tray = app.make_tray(QApplication.instance(), be, QIcon(), lambda view="": shown.append(view), lambda: quits.append(1))
+    try:
+        assert icon_did == ["shown"] and tray.toolTip() == "AppKata"
+        actions = [a for a in tray.contextMenu().actions() if not a.isSeparator()]
+        assert [a.text() for a in actions] == ["No updates", "Open AppKata", "Check for updates", "Quit AppKata"]       # R1.7.2
+        actions[1].trigger(), actions[3].trigger()
+        assert shown == [""] and quits == [1]                   # Quit AppKata is the window's Quit, which asks (R1.7.3)
+        did = pending("me")
+        be.restartSelf()
+        assert wait(did.runs.is_set) and icon_did == ["shown"]  # a setup running hides nothing
+        be.quitConfirmed({})                                    # the Quit waits for it: the window goes, and the icon with it
+        assert slow.hidden == [1] and icon_did == ["shown", "hidden"]
+        did.over.set()
+        assert wait(lambda: did.quits == [1])
+    finally:
+        tray.deleteLater()
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "src", "appkata", "app.py"), encoding="utf-8") as f:
+        source = f.read()
+    main = source[source.index("def main("):]
+    assert main.count("make_tray(app, backend, icon, show_window,") == 1 and "QSystemTrayIcon(" not in main    # the only icon main() makes
+
+
+def test_the_rule_of_one_appkata_says_what_a_second_start_gets_from_a_quitting_one_and_names_the_setups_own_hand_over():
+    # #845's review, U04b2-8. How it slipped past: R1.7.3 gained its exception to R1.9 with a test of R1.7.3's
+    # sentence alone, and nothing read the rule it cites. Both ends of the citation are read here.
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
+        req = f.read()
+    one = " ".join(req[req.index("R1.9. "):].split())                   # R1.9 is the file's last
+    assert ("The running AppKata shows its window, and for a link the Add source dialog; while a Quit waits for what can't be "
+            "stopped, its window says only that it is quitting, and nothing is taken on (R1.7.3). AppKata's own Windows setup hands "
+            "over the same way why it installed nothing, which the running AppKata says (R2.11.5).") in one
+    assert "starting AppKata again (R1.9)" in " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        assert "--setup-stopped=other-account" in f.read()
+
+
+def test_a_quit_that_waited_with_nothing_asked_says_in_the_log_how_long(be, slow, caplog):
+    import logging
+    caplog.set_level(logging.INFO, logger="appkata")
+    be._install(URL, "")
+    slow.let(URL, "downloaded")
+    assert wait(lambda: slow.at(URL) == "installing")
+    threading.Timer(0.3, lambda: slow.let(URL, "placed")).start()
+    be.finish_installs()
+    assert [m for m in caplog.messages if "quitting" in m] == [f"waiting for this to end before quitting: {URL}", "it ended after 0 s; quitting"]
+    del caplog.records[:]
+    be.finish_installs()                                    # nothing to wait for: nothing said
+    assert [m for m in caplog.messages if "quitting" in m] == []
+
+
+def test_the_requirement_and_the_dialog_say_what_quitting_finishes():
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
+        req = f.read()
+    said = " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
+    # #845's review, B7: "the window closes" was said of all three, and only Quit closes it (quitConfirmed, ConfirmDialog)
+    assert ("An install that has reached its Installing phase can't be stopped (R4.8.3): that install runs to its end, and only "
+            "then does AppKata exit, or restart; no queued install starts in the meantime. Quit closes the window while it waits; "
+            "Restart AppKata and Install leave it open and say what they wait for (\"AppKata restarts as soon as the install that "
+            "is running has finished.\").") in said
+    assert "the window closes" not in said
+    with open(os.path.join(here, "src", "appkata", "backend.py"), encoding="utf-8") as f:
+        assert 'self.toast.emit("info", f"AppKata restarts as soon as {what} has finished.")' in f.read()
+    with open(os.path.join(here, "src", "appkata", "qml", "ConfirmDialog.qml"), encoding="utf-8") as f:
+        dialog = f.read()
+    assert 'else if (root.kind === "quit") backend.quitConfirmed(x)' in dialog and "Qt.quit()" not in dialog
+    with open(os.path.join(here, "src", "appkata", "app.py"), encoding="utf-8") as f:
+        assert "app.aboutToQuit.connect(closing)" in f.read()
+
+
+# ---------------------------------------------------------------- quitting while other work runs (R1.7.3; CR1, #848)
+# How it slipped past: #486's tests hold an install, and the rule was written for what is in the busy
+# list. The backend's other workers that change the computer are threads of the same kind in no busy
+# entry, so nothing counted them. The class is work a quit cuts, so each of them is held here on its real
+# thread, and asked the same things an install is: the question, the three ends, and the quit nothing
+# asked about.
+_HELD = {
+    "an uninstall": ("the uninstall of Demo", "Demo (Uninstalling…)"),
+    "the Visual C++ run-time's install": ("the Visual C++ run-time's install", "Microsoft Visual C++ Run-time (Installing…)"),
+    "the sandbox's setup": ("the sandbox's setup", "Sandbox support (Setting up…)"),
+    "the sandbox's setup, asked by an install": ("the sandbox's setup", "Sandbox support (Setting up…)"),
+    "the sandbox's repair": ("the sandbox's repair", "Sandbox support (Repairing…)"),
+    # CR1, #863 (the owner's decision A): an import's writes, and a review's file, commit and push, were daemon threads
+    # in no list a quit reads, as each of the above was before #848. The same fixture asks the same of them.
+    "an import": ("the import", "Import (Importing…)"),
+    "the saving of a review": ("the saving of the review of Demo", "Demo (Saving its review…)"),
+}
+
+
+@pytest.fixture(params=list(_HELD))
+def held(request, be, slow, monkeypatch):
+    """One kind of work that is no install, stopped where the test holds it: `start()` asks the backend
+    for it as the window does, `at` is how far its step got (["running"], then "ended"), `go()` lets it
+    end; `what` and `shown` are its names. With `slow`'s quits, hidden window, questions and toasts."""
+    from appkata_core import install
+    w = types.SimpleNamespace(which=request.param, gate=threading.Event(), at=[], installs=[])
+    w.what, w.shown = _HELD[w.which]
+    w.go = w.gate.set
+
+    def step(*a, **k):
+        w.at.append("running")
+        assert w.gate.wait(20)
+        w.at.append("ended")
+        return {"an uninstall": [], "an import": {"sources": 1, "trusts": 0, "skipped": 0, "problems": []},
+                "the saving of a review": types.SimpleNamespace(saved=True, committed="", signed=False, pushed=False, error="")}.get(w.which, "ok")
+    monkeypatch.setattr(be, "_heal_launchers", lambda actor: [])
+    queue = be._install
+
+    def _install(*a, **k):                  # the install a setup was asked for: kept, and given to the real queue only while
+        w.installs.append(a)                # AppKata is closing, for its own no
+        if be._closing:
+            queue(*a, **k)
+    monkeypatch.setattr(be, "_install", _install)
+    if w.which == "an uninstall":           # a package's: the one that gets a thread on Linux (the package manager takes a while)
+        monkeypatch.setattr(be, "_app", lambda url: {"url": url, "name": "Demo", "installed": "1.0", "installKind": "deb"})
+        monkeypatch.setattr(install, "uninstall", step)
+        w.start = lambda: be.uninstall(URL)
+    elif w.which == "the Visual C++ run-time's install":
+        monkeypatch.setattr(install, "install_msvcrt", step)
+        w.start = be.installMsvcrt
+    elif w.which == "an import":
+        from appkata import prefs
+        from appkata_core import transfer
+        w.synced = []
+        monkeypatch.setattr(transfer, "read", lambda path: {"settings": {}})
+        monkeypatch.setattr(transfer, "apply", step)                    # what it writes: Sources, Trusts, pins
+        monkeypatch.setattr(prefs, "save", lambda p: None)
+        monkeypatch.setattr(sync, "sync_all", lambda db, http: w.synced.append(list(w.at)))
+        w.start = lambda: be.importFrom("/tmp/export.json")
+    elif w.which == "the saving of a review":
+        from appkata_core import review
+        w.saved = []
+        monkeypatch.setattr(be, "_app", lambda url: {"url": url, "name": "Demo"})
+        monkeypatch.setattr(be, "reviewData", lambda url: {})
+        monkeypatch.setattr(review, "save", step)                       # its file, its commit and its push
+        monkeypatch.setattr(sync, "own_trust", lambda db, path: 0)
+        monkeypatch.setattr(sync, "sync_own", lambda db, tid: None)
+        be.reviewSaved.connect(lambda out: w.saved.append(dict(out)))
+        w.start = lambda: be.saveReview(URL, [], None, None, "", True, True)
+    elif w.which == "the sandbox's repair":
+        monkeypatch.setattr(sandbox, "other_bwrap_profiles", lambda: [])
+        monkeypatch.setattr(sandbox, "remove_profile", step)
+        w.start = be.repairSandboxSupport
+    else:
+        monkeypatch.setattr(sandbox, "install_profile", step)
+        w.start = be.setupSandboxSupport if w.which == "the sandbox's setup" else lambda: be.answerSandboxSetup({"url": URL, "name": "Demo"}, True)
+    yield w
+    w.go()
+
+
+def test_quitting_lets_work_that_is_no_install_end_with_the_window_closed_and_starts_none(be, slow, held):
+    assert not be.quitAsks and be.finishing == []
+    held.start()
+    assert wait(lambda: held.at == ["running"])
+    assert be.quitAsks and be.finishing == [held.shown] and be._installing_now() == [held.what]     # Quit asks, and names it
+    be.restartSelf()                                        # so do the two that quit AppKata on their way
+    be.installSelf(False)
+    assert slow.asked == [{"then": "restart"}, {"then": "installSelf", "deleteDownload": False}] and slow.quits == []
+    be.quitConfirmed({})                                    # Quit AppKata, in "Quit while installing?"
+    assert slow.hidden == [1] and slow.quits == []          # the window closes; AppKata is still there
+    assert not wait(lambda: slow.quits, 0.3)
+    held.start()                                            # ...and starts no other in the meantime
+    assert not wait(lambda: len(held.at) > 1, 0.3) and be.finishing == [held.shown]
+    held.go()
+    assert wait(lambda: slow.quits)
+    assert held.at == ["running", "ended"] and len(slow.quits) == 1 and be.finishing == [] and not be.quitAsks
+    assert not be.busy and slow.at(URL) == ""               # the install that asked for the setup isn't begun by an AppKata that is going
+
+
+def test_every_quit_waits_for_work_that_is_no_install(be, slow, held):
+    # app.py calls this from aboutToQuit, whatever asked for the quit: the main thread waits
+    held.start()
+    assert wait(lambda: held.at == ["running"])
+    threading.Timer(0.4, held.go).start()
+    be.finish_installs()
+    assert held.at == ["running", "ended"]                  # it came back only once the work had ended
+    assert wait(lambda: be.finishing == [])
+
+
+def test_a_restart_waits_for_work_that_is_no_install_and_says_which(be, slow, held, monkeypatch):
+    done = []
+    monkeypatch.setattr(be, "_restart_self", lambda: done.append(list(held.at)) or True)
+    held.start()
+    assert wait(lambda: held.at == ["running"])
+    be.quitConfirmed({"then": "restart"})                   # Restart AppKata, in "Quit while installing?"
+    assert slow.toasts == [("info", f"AppKata restarts as soon as {held.what} has finished.")]
+    assert slow.hidden == [] and not wait(lambda: done, 0.3)
+    held.go()
+    assert wait(lambda: done) and done == [["running", "ended"]]
+
+
+def test_work_that_is_no_install_and_has_ended_holds_no_quit_and_asks_nothing(be, slow, held):
+    held.go()
+    held.start()
+    assert wait(lambda: held.at == ["running", "ended"] and be.finishing == [])
+    assert not be.quitAsks
+    be.restartSelf()                                        # nothing is asked: it goes on to the restart (with no setup here, it quits)
+    assert slow.asked == []
+    if held.which.endswith("asked by an install"):
+        assert wait(lambda: held.installs) and held.installs[0][0] == URL      # the install the setup was asked for goes on
+
+
+def test_an_import_or_a_review_asked_for_while_appkata_quits_says_it_wasnt_done_and_an_imports_sync_is_no_work_a_quit_waits_for(be, slow, held):
+    if held.which not in ("an import", "the saving of a review"):
+        return                                              # the two CR1, #863 brought in: the others have no word to say
+    held.start()
+    assert wait(lambda: held.at == ["running"])
+    be.quitConfirmed({})
+    del slow.toasts[:]
+    held.start()                                            # asked again while the Quit waits: refused, and said
+    if held.which == "an import":
+        assert slow.toasts == [("info", "AppKata is quitting, so nothing was imported.")]
+        held.go()
+        assert wait(lambda: slow.quits)                     # AppKata goes when what the import writes is written...
+        assert wait(lambda: held.synced == [["running", "ended"]])      # ...and its sync, begun after that, held nothing
+        assert be.finishing == [] and slow.toasts[-1] == ("info", "Imported 1 sources and 0 trusts.")
+    else:
+        assert held.saved == [{"saved": False, "error": "AppKata is quitting, so the review wasn't saved."}]
+        held.go()
+        assert wait(lambda: slow.quits and len(held.saved) == 2) and held.saved[1]["saved"] is True
+
+
+# #845's review, P4-4. How it slipped past: the test above refuses under a Quit that waits, the one state the
+# sentence was written for, and _closing is set in four more with no Quit asked and the window open. The class is a
+# refusal that gives its reason by one of the states that refuse, so each state that closes AppKata to new work is
+# made here, and the import and the saving of a review asked for in it: refused in each, and for the reason it has.
+_CLOSED_BY = {
+    "a Quit that waits": "AppKata is quitting",
+    "Restart AppKata waiting for an install": "AppKata is restarting",
+    "Install AppKata waiting for an install": "AppKata is restarting",
+    "AppKata's setup running": "AppKata's update is being installed, which closes AppKata",
+    "Keep AppKata open while the setup runs": "AppKata's update is being installed, which closes AppKata",
+    "the setup just ended": "AppKata's update has only just ended",
+    "a quit with nothing asked": "AppKata is quitting",
+}
+
+
+@pytest.mark.parametrize("closed_by", list(_CLOSED_BY))
+def test_an_import_or_a_review_refused_while_appkata_takes_nothing_on_says_why_by_what_closes_it(be, slow, pending, held, closed_by, monkeypatch):
+    if held.which not in ("an import", "the saving of a review"):
+        return
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 20), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20)
+    did = pending("everyone")
+    if "waiting for an install" in closed_by or closed_by == "a Quit that waits":
+        # an install in its Installing phase, as the queue marks one (_to_installing): `held` keeps the queue itself for its own use
+        be._busy[URL] = {"phase": "Installing", "committed": True}
+        assert be._quit_waits() == [URL]
+        monkeypatch.setattr(be, "_install_self", lambda delete: True)
+        be.quitConfirmed({"then": "restart"} if closed_by.startswith("Restart") else {"then": "installSelf"} if closed_by.startswith("Install") else {})
+    elif closed_by == "a quit with nothing asked":
+        be.finish_installs()
+    else:
+        be.restartSelf()
+        assert wait(did.runs.is_set)
+        if closed_by.startswith("Keep AppKata open"):
+            be.quitConfirmed({})
+            be.keepOpen()
+        elif closed_by == "the setup just ended":
+            did.ends = 5
+            did.over.set()
+            assert wait(lambda: not be._setup_runs)
+    assert be._closing and be.quit_asked() == (closed_by == "a Quit that waits") and did.quits == [] and slow.quits == []
+    del slow.toasts[:]
+    held.start()
+    assert held.at == []                                    # refused: nothing was started
+    why = _CLOSED_BY[closed_by]
+    if held.which == "an import":
+        assert slow.toasts == [("info", f"{why}, so nothing was imported.")]
+    else:
+        assert held.saved == [{"saved": False, "error": f"{why}, so the review wasn't saved."}]
+    be._busy.pop(URL, None), did.over.set(), be._setup_reason.set()
+
+
+def test_the_requirement_and_the_window_say_what_else_quitting_finishes():
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
+        req = f.read()
+    said = " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
+    assert ("An uninstall that runs an uninstaller or a package manager (R15.8.2, R16.4.3), the install of the Visual C++ run-time "
+            "(R15.18.3), the sandbox's one-time setup or repair (R17.10), an import while it writes what it brings (R11.2; the sync "
+            "after it is stopped like any other) and the saving of a review, with its commit and its push (R8.5), can't be stopped "
+            "either: while one runs, Quit, Restart "
+            'AppKata and Install ask the same question, which lists it under "Finished first", it runs to its end the same way, and '
+            "no other is started in the meantime.") in said
+    with open(os.path.join(here, "src", "appkata", "qml", "ConfirmDialog.qml"), encoding="utf-8") as f:
+        assert 'backend.finishing.length ? "Finished first: " + backend.finishing.join(", ") : ""' in f.read()
+    with open(os.path.join(here, "src", "appkata", "qml", "Main.qml"), encoding="utf-8") as f:
+        window = f.read()
+    assert "if (backend.quitAsks) {" in window and "backend.installing" not in window
+
+
+# ---------------------------------------------------------------- one thing at a time for an app (R1.7; CR1, #862)
+# How it slipped past: #848's tests ask what a quit makes of an uninstall that runs, and the tests of
+# installs ask what a second install of an app does (nothing: it is in the busy list). No test started
+# an action on an app while another kind of work ran for it, and the uninstall was in a list only
+# quitting reads. The class is an action on an app that already has work running, so every slot that
+# installs, uninstalls or removes something of an app is asked here, against each of the two.
+_ON_AN_APP = {
+    "Uninstall": lambda be: be.uninstall(URL),
+    "Uninstall, confirmed": lambda be: be.uninstallConfirmed(URL),
+    "Uninstall with its sandbox home": lambda be: be.uninstallSandbox(URL, True),
+    "Remove the Source and uninstall": lambda be: be.removeSource(URL, True),
+    "Remove a kept version": lambda be: be.removeVersion(URL, "0.9"),
+    "Install": lambda be: be.install(URL),
+    "Update": lambda be: be.update(URL),
+    "Update, with more permissions": lambda be: be.updateWithPermissions(URL),
+    "Install a version": lambda be: be.installVersion(URL, "1.0"),
+    "Install, its packages confirmed": lambda be: be.installReleaseConfirmed(URL),
+    "Install, its plan made": lambda be: be._install_planned({"url": URL}),
+    "Install by a channel, confirmed": lambda be: be.installChannelConfirmed(URL, {"channel": "flatpak", "value": "org.example.Demo"}, ""),
+    "Update by its channel, confirmed": lambda be: be.updateChannelConfirmed(URL),
+    "Install, the sandbox's setup answered": lambda be: be.answerSandboxSetup({"url": URL, "name": "Demo"}, False),
+}
+_INSTALLS = [k for k in _ON_AN_APP if k.startswith(("Install", "Update"))]
+
+
+@pytest.fixture
+def acted(be, slow, monkeypatch):
+    """Demo as an installed app whose uninstall is a package manager's (so it runs on its thread, on
+    Linux too) and stops where the test holds it: `uninstalls` is each one that started, `go()` lets them
+    end, `ends` is how the next ones end (an exception to raise, or nothing). `removed` is each kept
+    version removed, `channel` each package install begun. With `slow`'s installs and toasts."""
+    from appkata_core import install
+    w = types.SimpleNamespace(gate=threading.Event(), uninstalls=[], removed=[], channel=[], ends=None, thread=True)
+    w.go = w.gate.set
+    real = be._app
+
+    def app(url):
+        a = real(url)
+        return {**a, "installed": "1.0", **({"installKind": "deb"} if w.thread else {})} if a and url == URL else a
+    monkeypatch.setattr(be, "_app", app)
+
+    def uninstall(db, url, **k):
+        w.uninstalls.append("running")
+        assert w.gate.wait(20)
+        w.uninstalls[-1] = "ended"
+        if w.ends:
+            raise w.ends
+        return []
+    monkeypatch.setattr(install, "uninstall", uninstall)
+    monkeypatch.setattr(install, "remove_version", lambda db, url, version: w.removed.append(version))
+    for name in ("install_channel", "update_channel"):
+        monkeypatch.setattr(install, name, lambda *a, **k: w.channel.append(a) or (_ for _ in ()).throw(install.InstallError("ended by the test")))
+    yield w
+    w.go()
+
+
+def _nothing_begun(be, slow, acted, uninstalls):
+    """No install of Demo was queued or begun, no second uninstall, no version removed, its Source kept."""
+    assert not wait(lambda: be.busy or slow.at(URL) or acted.channel or acted.removed or len(acted.uninstalls) != uninstalls, 0.3), \
+        (be.busy, slow.at(URL), acted.channel, acted.removed, acted.uninstalls)
+    assert be.db.one("SELECT url FROM sources WHERE url=?", (URL,))
+
+
+@pytest.mark.parametrize("action", list(_ON_AN_APP))
+def test_nothing_else_is_begun_for_an_app_while_its_uninstall_runs_and_it_says_why(be, slow, acted, action):
+    be.uninstall(URL)
+    assert wait(lambda: acted.uninstalls == ["running"]) and be.finishing == ["Demo (Uninstalling…)"]
+    _ON_AN_APP[action](be)
+    _nothing_begun(be, slow, acted, 1)
+    assert slow.toasts == [("info", "Demo is being uninstalled.")]
+    assert be.finishing == ["Demo (Uninstalling…)"]         # one uninstall, listed once
+    be._install(OTHER, "")                                  # another app's install isn't held by it
+    assert wait(lambda: slow.at(OTHER) == "downloading")
+    acted.go()
+    slow.let(OTHER, "downloaded"), slow.let(OTHER, "placed")
+    assert wait(lambda: acted.uninstalls == ["ended"] and be.finishing == [] and settled(be))
+
+
+@pytest.mark.parametrize("action", [k for k in _ON_AN_APP if k not in _INSTALLS])
+@pytest.mark.parametrize("phase", ["downloading", "installing"])
+def test_nothing_is_uninstalled_or_removed_of_an_app_while_its_install_runs_and_it_says_why(be, slow, acted, action, phase):
+    acted.thread = phase == "installing"                    # an uninstall on its thread, and one on the main thread
+    be._install(URL, "")
+    assert wait(lambda: slow.at(URL) == "downloading")
+    if phase == "installing":
+        slow.let(URL, "downloaded")
+        assert wait(lambda: slow.at(URL) == "installing")
+    acted.go()                                              # an uninstall that did start would end, and be seen
+    _ON_AN_APP[action](be)
+    assert not wait(lambda: acted.uninstalls or acted.removed or be.finishing, 0.3), (acted.uninstalls, acted.removed)
+    assert be.db.one("SELECT url FROM sources WHERE url=?", (URL,))
+    assert slow.toasts == [("info", "Demo has an install running or waiting: cancel it, or wait for it to end.")]
+    assert slow.at(URL) == phase and URL in be.busy         # the install goes on as it was
+    slow.let(URL, "downloaded"), slow.let(URL, "placed")
+    assert wait(lambda: settled(be))
+
+
+@pytest.mark.parametrize("action", _INSTALLS)
+def test_a_second_install_of_an_app_that_has_one_is_still_begun_by_nothing_and_says_nothing(be, slow, acted, action):
+    be._install(URL, "")
+    assert wait(lambda: slow.at(URL) == "downloading")
+    was = dict(be.busy[URL])
+    _ON_AN_APP[action](be)
+    assert not wait(lambda: acted.channel or be.busy[URL].get("phase") != was["phase"], 0.3)
+    assert slow.toasts == [] and list(be.busy) == [URL]
+    slow.let(URL, "downloaded"), slow.let(URL, "placed")
+    assert wait(lambda: settled(be))
+
+
+_ENDS = ["removed", "an error", "in use", "a plan to confirm", "cancelled"]
+
+
+@pytest.mark.parametrize("thread, ends", [(True, e) for e in _ENDS + ["refused: AppKata is quitting"]] + [(False, e) for e in _ENDS],
+                         ids=lambda v: {True: "on its thread", False: "on the main thread"}.get(v, v))
+def test_an_uninstall_that_has_ended_holds_the_app_no_longer_however_it_ended(be, slow, acted, thread, ends):
+    from appkata_core import install
+    from appkata_core.pkgbackend import NeedsConfirmation
+    acted.thread = thread
+    acted.ends = {"an error": install.InstallError("ended by the test"), "in use": install.InUse("Demo", ["/x/demo"]),
+                  "a plan to confirm": NeedsConfirmation(["removes: other"], None), "cancelled": install.Cancelled()}.get(ends)
+    acted.go()
+    if ends.startswith("refused"):      # only an uninstall on its thread can be: the main thread's has run by then
+        be._closing = True
+        be.uninstall(URL)
+        be._closing = False
+        assert acted.uninstalls == []
+    else:
+        be.uninstall(URL)
+        assert wait(lambda: acted.uninstalls == ["ended"] and be.finishing == [])
+    assert be._uninstalling == set()
+    acted.ends = None
+    slow.toasts.clear()
+    be.uninstall(URL)                                       # ...so it can be uninstalled again,
+    assert wait(lambda: acted.uninstalls[-1:] == ["ended"] and len(acted.uninstalls) == (1 if ends.startswith("refused") else 2) and be.finishing == [])
+    assert wait(lambda: ("info", "Demo uninstalled.") in slow.toasts)
+    be._install(URL, "")                                    # and installed
+    assert wait(lambda: slow.at(URL) == "downloading")
+    slow.let(URL, "downloaded"), slow.let(URL, "placed")
+    assert wait(lambda: settled(be))
+
+
+# ---------------------------------------------------------------- AppKata's downloaded setup, at the next start (R2.11.5; CR1, #846)
+# How it slipped past: the tests of Restart AppKata end at the quit. None started AppKata again over the
+# record the restart leaves, so nothing asked what a start makes of a setup that has been run, or of one
+# that hasn't. The class is a downloaded setup at a start, and it is one of three things there.
+
+@pytest.fixture
+def started_again(be, pending, monkeypatch):
+    """`started_again(version)`: AppKata's record names `version` with its setup downloaded, and AppKata
+    starts as its Windows build, installed by its setup. Returns what `pending` does."""
+    import sys
+    from appkata_core import APPKATA_REPO, platform, windows
+    monkeypatch.setattr(platform, "OS", "windows")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(windows, "uninstall_entries",
+                        lambda: {"HKCU\\AppKata": {"key": windows.APPKATA_UNINSTALL_KEY, "hive": "HKCU", "DisplayVersion": "x"}})
+
+    def start(version, gone=False, **record):
+        did = pending("me", **record)
+        be.db.x("UPDATE installs SET version=? WHERE url=?", (version, APPKATA_REPO))
+        if gone:
+            os.remove(did.file)
+        be._adopt_windows_setup()               # as every start does (_ensure_self)
+        be.reload()
+        return did
+    return start
+
+
+def test_after_its_own_update_appkata_keeps_nothing_of_the_setup_that_installed_it(be, started_again):
+    from appkata_core import __version__
+    did = started_again(__version__, verified="signed", signer="AppKata")
+    version, rec = own_install(be)
+    assert version == __version__ and not os.path.exists(did.file)
+    assert rec == {"installer": "inno", "entry": {"hive": "HKCU", "key": "AppKata_is1"}, "scope": "me", "selfSetup": True, "files": [],
+                   "links": [], "verified": "signed", "signer": "AppKata"}             # the record of that install, less the setup
+    assert not next(a for a in be._apps if a.get("self"))["restartNeeded"]
+    be._adopt_windows_setup()                   # and the start after that has nothing to do
+    assert own_install(be) == (version, rec)
+
+
+def test_after_its_own_update_appkata_says_nothing_of_an_earlier_try_that_installed_nothing(be, started_again):
+    from appkata_core import __version__
+    started_again(__version__, setupNote="The AppKata setup ended without installing the update (exit code 5). Restart AppKata to try again.")
+    assert "setupNote" not in own_install(be)[1]
+
+
+def test_a_downloaded_setup_that_hasnt_been_run_waits_for_restart_appkata_over_a_start(be, started_again):
+    did = started_again("9.9.9")
+    version, rec = own_install(be)
+    assert version == "9.9.9" and rec["pendingSetup"] == did.file and rec["pendingSha256"] and os.path.isfile(did.file)
+    assert next(a for a in be._apps if a.get("self"))["restartNeeded"]
+    be.restartSelf()                            # the button of the start after the download runs that setup
+    assert wait(did.runs.is_set)
+    assert [(s["program"], s["bytes"]) for s in did.started] == [(did.file, SETUP_BYTES)] and did.quits == []
+
+
+# #845's review, B5. How it slipped past: every test's delete worked. The class is a setup AppKata is done with
+# and can't delete just then, so each road that forgets one is asked here with a file Windows holds.
+@pytest.mark.parametrize("road", ["after its own update", "no update any more", "not the file verified"])
+def test_a_setup_that_cant_be_deleted_stays_named_and_the_next_start_deletes_it(be, started_again, road, monkeypatch, caplog):
+    from appkata_core import __version__
+    remove, in_use = os.remove, []
+
+    def refusing(path, *a, **k):
+        if path in in_use:
+            raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+        return remove(path, *a, **k)
+    monkeypatch.setattr(os, "remove", refusing)
+    if road == "not the file verified":
+        did = started_again("9.9.9")                            # it waits for Restart AppKata, which finds another file
+        in_use.append(did.file)
+        _another_file(did)
+        be.restartSelf()
+        assert wait(lambda: len(did.toasts) == 2 and not be._closing) and did.started == []
+    else:
+        pend = be._adopt_windows_setup
+        monkeypatch.setattr(be, "_adopt_windows_setup", lambda: None)       # the fixture's own start: the file isn't held yet
+        did = started_again(__version__ if road == "after its own update" else "0.0.1")
+        in_use.append(did.file)
+        monkeypatch.setattr(be, "_adopt_windows_setup", pend)
+        be._adopt_windows_setup()
+        be.reload()
+    version, rec = own_install(be)
+    assert version == __version__ and os.path.isfile(did.file)
+    # still named, so a start can try again, and by its path alone: nothing that would let it be run
+    assert rec["pendingSetup"] == did.file and not {"pendingSha256", "pendingSignature"} & set(rec)
+    assert not next(a for a in be._apps if a.get("self"))["restartNeeded"]
+    assert f"couldn't delete AppKata's downloaded setup {did.file}" in caplog.text
+    be._adopt_windows_setup()                                   # a start while it is still held: as it was
+    assert own_install(be) == (version, rec) and os.path.isfile(did.file)
+    del in_use[:]
+    be._adopt_windows_setup()                                   # ...and the one after Windows has let go of it
+    assert not os.path.exists(did.file) and "pendingSetup" not in own_install(be)[1] and own_install(be)[0] == __version__
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("once the version it installs is the one running, AppKata deletes the setup and keeps nothing of it. A setup it can't "
+            "delete just then (Windows refuses while a program has the file open) stays named, by its path alone, and is deleted "
+            "at the next start.") in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
+# CR1, #887 (found by #845's VM run). How it slipped past: every start in these tests is of the scope its record
+# already has. The record lives in the data folder, which an uninstall leaves, so a start can find a record of
+# another installation than the one running: each state of the record a start can meet is asked here for the
+# scope it ends with, and for the word the next update's setup is run with.
+@pytest.mark.parametrize("state", ["this version, adopted", "a newer version's setup waiting", "an older version"])
+@pytest.mark.parametrize("was, now", [("everyone", "me"), ("me", "everyone")])
+def test_a_start_reads_appkatas_scope_from_where_it_is_installed_now_and_the_next_update_is_run_for_it(be, started_again, pending, state,
+                                                                                                      was, now, monkeypatch):
+    from appkata_core import APPKATA_REPO, __version__, windows
+    hive = {"me": "HKCU", "everyone": "HKLM"}
+    monkeypatch.setattr(windows, "uninstall_entries",
+                        lambda: {hive[now] + "\\AppKata": {"key": windows.APPKATA_UNINSTALL_KEY, "hive": hive[now], "DisplayVersion": "x"}})
+    did = pending(was)                                          # the record the other installation left in the data folder
+    version = {"this version, adopted": __version__, "a newer version's setup waiting": "9.9.9", "an older version": "0.0.1"}[state]
+    be.db.x("UPDATE installs SET version=? WHERE url=?", (version, APPKATA_REPO))
+    assert (own_install(be)[1]["scope"], own_install(be)[1]["entry"]["hive"]) == (was, hive[was])
+    be._adopt_windows_setup()                                   # as every start does
+    be.reload()
+    rec = own_install(be)[1]
+    assert (rec["scope"], rec["entry"]["hive"]) == (now, hive[now])
+    if state == "a newer version's setup waiting":              # ...and Restart AppKata runs it for the scope installed
+        assert rec["pendingSetup"] == did.file
+        be.restartSelf()
+        assert wait(did.runs.is_set)
+        assert [s["args"] for s in did.started] == [SETUP_ARGS.format("/CURRENTUSER" if now == "me" else "/ALLUSERS")]
+    be._adopt_windows_setup()                                   # a start that finds the scope as recorded writes nothing
+    assert own_install(be)[1] == rec
+
+
+def test_with_both_scopes_installed_appkata_is_the_one_whose_folder_it_runs_from(be, started_again, pending, monkeypatch, tmp_path):
+    import sys
+    from appkata_core import APPKATA_REPO, __version__, windows
+    folders = {"HKCU": tmp_path / "me" / "AppKata", "HKLM": tmp_path / "everyone" / "AppKata"}
+    monkeypatch.setattr(windows, "uninstall_entries", lambda: {
+        h + "\\AppKata": {"key": windows.APPKATA_UNINSTALL_KEY, "hive": h, "InstallLocation": str(folders[h]) + os.sep} for h in ("HKCU", "HKLM")})
+    pending("me")
+    be.db.x("UPDATE installs SET version=? WHERE url=?", (__version__, APPKATA_REPO))
+    for h, scope in (("HKLM", "everyone"), ("HKCU", "me"), ("HKLM", "everyone")):
+        monkeypatch.setattr(sys, "executable", str(folders[h] / "appkata.exe"))
+        be._adopt_windows_setup()
+        assert (own_install(be)[1]["scope"], own_install(be)[1]["entry"]["hive"]) == (scope, h)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "elsewhere" / "appkata.exe"))     # neither's folder: the first entry, as before
+    be._adopt_windows_setup()
+    assert own_install(be)[1]["scope"] == "me"
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("The scope (R15.4) is read at every start, from the entry of the folder AppKata runs from, so after a reinstall in the "
+            "other scope its updates are that scope's.") in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
+@pytest.mark.parametrize("version, gone", [("0.0.1", False), ("9.9.9", True)], ids=["an older version's", "its file gone"])
+def test_a_downloaded_setup_that_is_no_update_any_more_is_forgotten_with_its_file(be, started_again, version, gone):
+    from appkata_core import __version__
+    did = started_again(version, gone=gone)     # AppKata installed by hand since, or the updates folder emptied
+    version, rec = own_install(be)
+    assert version == __version__ and not {"pendingSetup", "pendingSha256", "pendingSignature"} & set(rec) and rec["verified"] == "adopted"
+    assert not os.path.exists(did.file)
+    assert not next(a for a in be._apps if a.get("self"))["restartNeeded"]
