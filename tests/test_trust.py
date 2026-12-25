@@ -2157,6 +2157,38 @@ def test_a_key_past_its_date_in_the_keys_folder_is_asked_of_the_key_server_befor
             "published while the key is in its dates, or by another Authority, or found at the key server (below)") in r
 
 
+# #881's round 2, 881R2-1 (CR1 #902). A pending signer's "Last signed" was set to the last unapplied change after
+# the verified commit, whoever signed it: once the signer was trusted and the next sync stopped before their
+# commits applied, the popup named a commit that wasn't theirs. B2-2's fix (3ac6f7f) was for Authorities alone. How
+# it slipped past: that fix's tests read `last_commit` of enabled Authorities only. The class is B2-2's, "said of
+# what one signer signed, read from what the sync saw", held here for a signer in each state it has.
+def test_a_pending_signers_last_signed_is_their_own_commit_and_once_trusted_their_last_one_applied(env):
+    repo, db, root = env
+    keys = SshKeys()
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    write(repo, "nadia's key\n", ".appkata/keys/nadia.asc")
+    hers = devtools.commit(repo, "my key", author="Nadia", email="nadia@desk.coop", ssh_seed=B)
+    write(repo, TABLE + row("Xz", 4))
+    later = devtools.commit(repo, "Trust 4, by somebody", author="Eve", email="eve@x.org")       # after hers, and nobody's
+    t = synced(env, tid)
+    pend = db.one("SELECT * FROM authorities WHERE trust_id=? AND pending=1", (tid,))
+    assert (t["problem"], pend["fingerprint"]) == ("unknown-signer", keys.fingerprint(1))
+    assert (pend["first_commit"], pend["last_commit"], pend["pending_commits"]) == (hers, hers, 1)        # it was `later`
+    assert later != hers and t["problem_detail"] == f"nadia@desk.coop signed {hers[:7]}, which last changed .appkata/keys/nadia.asc"
+    # trusted, with the Trust halted before her commit applies: still her own
+    sync.trust_signer(db, tid, pend["fingerprint"])
+    assert synced(env, tid)["problem"] == "unsigned"
+    last = {a["fingerprint"]: a["last_commit"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))}
+    assert last == {keys.fingerprint(0): first, keys.fingerprint(1): hers}
+    # and once a tip is applied, the newest change of hers in it (R10.8)
+    write(repo, TABLE + row("Xz", 2))
+    two = devtools.commit(repo, "Trust 2", ssh_seed=B)
+    assert synced(env, tid)["problem"] == ""
+    last = {a["fingerprint"]: a["last_commit"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))}
+    assert last == {keys.fingerprint(0): first, keys.fingerprint(1): two}
+    assert "A pending signer's **Last signed** (R7.6.4) is that commit of theirs." in " ".join(reqdocs.item("R10.8").split())
+
+
 NO_ANSWER_SAYS = ("A key server that gave no answer (a request timed out, couldn't connect, met its rate limit, or ended in HTTP 502, "
                   "503 or 504 or in an answer cut short) is asked nothing more in that Sync, import or Add trust.")
 
