@@ -716,13 +716,17 @@
    "name": "Follow-ups to U12: the setup's exit codes and a Quit after an import",
    "findings": [
     911,
-    910
+    910,
+    913,
+    914
    ],
    "files": [
     "src/appkata/backend.py",
     "tests/test_backend.py",
     "tests/test_windows.py",
-    "src/appkata_core/sync.py"
+    "src/appkata_core/sync.py",
+    "src/appkata/app.py",
+    "src/appkata/single.py"
    ],
    "depends_on": [
     "U12"
@@ -737,7 +741,8 @@
     875,
     876,
     878,
-    879
+    879,
+    903
    ],
    "files": [
     "src/appkata_core/gitsig.py",
@@ -745,7 +750,9 @@
     "tests/test_trust.py",
     "docs/requirements/R10-trust-and-the-appkata-md-file.md",
     "src/appkata_core/transfer.py",
-    "docs/requirements/R7-sources-perspective.md"
+    "docs/requirements/R7-sources-perspective.md",
+    "scripts/demo_data.py",
+    "tests/skips/windows.txt"
    ]
   },
   {
@@ -753,8 +760,7 @@
    "name": "A Trust's sync judges each file by its owner",
    "findings": [
     899,
-    902,
-    903
+    902
    ],
    "files": [
     "src/appkata_core/gitsig.py",
@@ -14102,7 +14108,7 @@
    ],
    "size": "small",
    "proof": "The test passes 50 of 50 runs",
-   "note": "Found by #845's or #881's round, Dec 24."
+   "note": "Found by #845's or #881's round, Dec 24. Its cause found Dec 24 (Nadia's key newer than the faked clock); fixed in #881's 3be9783."
   },
   {
    "finding": 904,
@@ -14206,6 +14212,29 @@
    "size": "small",
    "proof": "A test that the reason stays shown as decided; the VM's next start",
    "note": "Found by #845's VM run of round 3 (Dec 24). The owner's choice: how long a reason from an earlier run stays shown."
+  },
+  {
+   "finding": 913,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/app.py",
+    "src/appkata/single.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "Tests of a start meeting a held and a quitting AppKata",
+   "note": "Found by #845's round 4 (Dec 24); the owner's standing approval chose B (asks again for a few seconds)."
+  },
+  {
+   "finding": 914,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "A test with a download held at Keep AppKata open",
+   "note": "Found by #845's round 4 (Dec 24)."
   }
  ],
  "shared_files": [
