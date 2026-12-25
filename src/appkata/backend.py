@@ -480,11 +480,30 @@ class Backend(QObject):
                 # The setup may yet install, and then starts the new AppKata: the user's last word was Quit, and
                 # AppKata opened again (CR1, #882). The record says a Quit waited, and that start reads it.
                 note_quit_waited(self.db, True)
+            self._unqueue()                 # the installs behind it are out of the queue from here, Keep AppKata open or not
             self.busyChanged.emit()         # the window, should a second start bring it back, shows only that (quittingSays)
             self.hideWindow.emit()
         elif self._setup_over:              # its setup has ended and AppKata goes before saying what it ended with
             self._keep_exit_code()
         self._close_then(self._quit)
+
+    def _unqueue(self) -> list[str]:
+        """Take every install that still waits its turn out of the queue, as Cancel takes one out
+        (cancelInstall; R4.8.3), for a Quit that was confirmed and waits (R1.7.3): each ends as a
+        cancelled one when its turn comes, having downloaded nothing. A Quit only closed AppKata to
+        them (_closing), which a queued install looks at when its turn comes, and its turn comes
+        after the install the Quit waits for has ended: by then Keep AppKata open, which can be
+        pressed only before that, had opened AppKata again, so every Keep AppKata open let every
+        queued install run, where R1.7.3 says the installs a Quit stopped stay stopped (#845's
+        review, U07-8, the owner's decision A). Not an install that is past its turn: one in its
+        Installing phase is what the Quit waits for (a package's shows as Waiting again while another
+        package manager runs, and is no less begun), and a download goes on until AppKata ends."""
+        out = [url for url, b in self._busy.copy().items() if b.get("phase") == "Waiting" and not b.get("committed")]
+        for url in out:
+            self.cancelInstall(url)
+        if out:
+            log.info("out of the queue, as the Quit stops them: %s", ", ".join(out))
+        return out
 
     @Slot()
     def keepOpen(self) -> None:
@@ -493,7 +512,8 @@ class Backend(QObject):
         without it: an install to its end, AppKata's own setup still running, its file still held by
         this AppKata (_restart_self), and installs open again unless that setup is about to close it.
         A Quit that waited for a setup left at Windows' prompt waited for good, unseen, and the one
-        window that showed it had no way back (CR1, #883). Stopped downloads stay stopped (R1.7.3)."""
+        window that showed it had no way back (CR1, #883). The installs that were queued when the
+        Quit was confirmed were taken out of the queue by it (_unqueue), and stay out (R1.7.3)."""
         if not self._quitting:
             return
         log.info("the Quit is cancelled (Keep AppKata open); it waited for %s", ", ".join(self._quit_waits()) or "nothing any more")

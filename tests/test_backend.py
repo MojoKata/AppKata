@@ -3662,9 +3662,56 @@ def test_keep_appkata_open_cancels_a_quit_that_waits_and_what_it_waited_for_goes
         req = f.read()
     assert ("The window that says AppKata is quitting has two buttons, **Keep AppKata open** and **Close window**. Keep AppKata open "
             "cancels the Quit: the window stays, the tray icon is back, and what the Quit waited for goes on (an install to its end; "
-            "AppKata's own setup, its file still held, R2.11.5); installs the Quit stopped stay stopped. The wait has no time limit, "
-            "so this is the way out of a Quit that waits for a setup left at Windows' prompt."
+            "AppKata's own setup, its file still held, R2.11.5); installs the Quit stopped stay stopped: those still queued when the "
+            "Quit was confirmed were taken out of the queue by it, as Cancel takes one out (R4.8.3), and none of them starts when its "
+            "turn comes. The wait has no time limit, so this is the way out of a Quit that waits for a setup left at Windows' prompt."
             ) in " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
+
+
+# #845's review, U07-8 (the owner's decision A: decisions-walk-1224.md, item 30). How it slipped past: #883's test
+# above has nothing queued when Keep AppKata open is pressed, and the tests of a Quit with an install queued end at
+# the quit, where the queued one never gets its turn. The class is a thing a Quit stops that is stopped only by
+# AppKata's going, so the Quit is cancelled here with an install queued behind the one it waited for, on each road an
+# install is queued by, and the queued one must end as a cancelled one with nothing downloaded; and AppKata takes
+# the same install on again afterwards, since the Quit took it out of the queue and not out of AppKata.
+@pytest.mark.parametrize("queued_by", ["a release's file", "a package channel"])
+def test_keep_appkata_open_leaves_the_installs_a_quit_took_out_of_the_queue_out_of_it(be, slow, queued_by, monkeypatch):
+    from appkata_core import install
+    channel = []
+    monkeypatch.setattr(install, "install_channel", lambda *a, **k: channel.append("ran") or {})
+    monkeypatch.setattr(install, "set_update_owner", lambda *a, **k: None)
+    queue = (lambda: be._install(OTHER, "")) if queued_by == "a release's file" else (lambda: be._install_channel(OTHER, {"flatpak": "x"}, ""))
+    be._install(URL, "")
+    slow.let(URL, "downloaded")
+    assert wait(lambda: slow.at(URL) == "installing")
+    queue()                                                     # queued behind it (R4.8.1)
+    assert be.busy[OTHER]["phase"] == "Waiting"
+    be.quitConfirmed({})                                        # Quit AppKata, in "Quit while installing?"
+    assert slow.hidden == [1] and be.busy[OTHER]["phase"] == "Cancelling" and be.busy[URL]["phase"] == "Installing"
+    be.keepOpen()                                               # ...and Keep AppKata open, while the install still runs
+    assert not be._closing and not be.quit_asked() and slow.quits == []
+    del slow.toasts[:]
+    slow.let(OTHER, "downloaded"), slow.let(URL, "placed")      # the install the Quit waited for ends: the queued one's turn
+    assert wait(lambda: settled(be))
+    assert slow.at(URL) == "placed" and slow.at(OTHER) == "" and channel == []      # it never began
+    assert ("info", "Other: cancelled.") in slow.toasts and slow.quits == []
+    queue()                                                     # asked for again, it is taken on: AppKata is open
+    assert wait(lambda: slow.at(OTHER) == "installing" if queued_by == "a release's file" else channel == ["ran"])
+    slow.let(OTHER, "placed")
+    assert wait(lambda: settled(be))
+
+
+def test_a_quit_takes_out_of_the_queue_only_what_still_waits_its_turn(be, slow):
+    be._busy.update({"queued": {"phase": "Waiting"}, "waits for another package manager": {"phase": "Waiting", "holder": "apt"},
+                     "downloading": {"phase": "Downloading"}, "verifying": {"phase": "Verifying"},
+                     "installing": {"phase": "Installing", "committed": True},
+                     "a package's, begun, waiting for another package manager": {"phase": "Waiting", "holder": "apt", "committed": True}})
+    try:
+        assert be._unqueue() == ["queued", "waits for another package manager"]
+        assert be._cancel == {"queued", "waits for another package manager"}
+        assert [b["phase"] for b in be._busy.values()] == ["Cancelling", "Cancelling", "Downloading", "Verifying", "Installing", "Waiting"]
+    finally:
+        be._busy.clear(), be._cancel.clear()
 
 
 # #845's review, FC-1 (a question of pass 2's, checked in round 3: real). How it slipped past: every test of Quit
