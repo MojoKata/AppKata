@@ -2890,8 +2890,10 @@ def test_a_trust_is_added_at_the_last_change_of_its_file_or_its_keys_folder(env)
 def test_one_key_is_taken_out_of_its_copies_with_all_they_say_of_it_and_nothing_else(gnupg, tmp_path, monkeypatch):
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "homes"))       # where gpg's homes are made, and none is left
     os.makedirs(tempfile.tempdir)
-    fpr, pub = devtools.gpg_keygen(gnupg, "Jo <jo@desk.coop>")
+    # Nadia's key is made first: her key is edited below with gpg's clock at Jo's key's creation time, and a key
+    # made a second after that is one gpg won't edit then ("created 1 seconds in future", exit code 2; CR1, #903)
     other, other_pub = devtools.gpg_keygen(gnupg, "Nadia <nadia@desk.coop>")
+    fpr, pub = devtools.gpg_keygen(gnupg, "Jo <jo@desk.coop>")
     both = gpg(gnupg, "--armor", "--export")
     assert set(key_states(gnupg, both)) == {fpr, other}
     for copies in ([both], [other_pub, pub], [pub, "", "not a key", both]):
