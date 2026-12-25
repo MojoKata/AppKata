@@ -727,7 +727,12 @@
     919,
     920,
     921,
-    933
+    933,
+    936,
+    937,
+    938,
+    939,
+    940
    ],
    "files": [
     "src/appkata/backend.py",
@@ -14497,6 +14502,66 @@
    "size": "small",
    "proof": "A check after a VM run that %TEMP% holds none of the tests' folders",
    "note": "Found by #845's VM run of round 4 (Dec 24)."
+  },
+  {
+   "finding": 936,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/single.py",
+    "src/appkata/app.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #845's pass 6 (Dec 24), the read of #932's fix."
+  },
+  {
+   "finding": 937,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/single.py",
+    "src/appkata/app.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #845's pass 6 (Dec 24), the read of #932's fix."
+  },
+  {
+   "finding": 938,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/single.py",
+    "src/appkata/app.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #845's pass 6 (Dec 24), the read of #932's fix."
+  },
+  {
+   "finding": 939,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/single.py",
+    "src/appkata/app.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #845's pass 6 (Dec 24), the read of #932's fix."
+  },
+  {
+   "finding": 940,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/single.py",
+    "src/appkata/app.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #845's pass 6 (Dec 24), the read of #932's fix."
   }
  ],
  "shared_files": [
