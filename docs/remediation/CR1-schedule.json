@@ -729,7 +729,8 @@
     921,
     933,
     939,
-    946
+    946,
+    950
    ],
    "files": [
     "src/appkata/backend.py",
@@ -742,7 +743,8 @@
     "src/appkata_core/install.py",
     "tests/test_install_review.py",
     "src/appkata_core/pkgbackend.py",
-    "docs/requirements/R2-apps-and-sources.md"
+    "docs/requirements/R2-apps-and-sources.md",
+    "src/appkata_core/http.py"
    ],
    "depends_on": [
     "U12"
@@ -14623,6 +14625,18 @@
    "size": "small",
    "proof": "A test of the case",
    "note": "Found by #945's round 1 (Dec 25)."
+  },
+  {
+   "finding": 950,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/http.py",
+    "src/appkata_core/install.py",
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "A test against what git connects to",
+   "note": "Found by #945's round 2 (Dec 25)."
   }
  ],
  "shared_files": [
