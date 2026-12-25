@@ -372,7 +372,8 @@
     449,
     623,
     625,
-    840
+    840,
+    867
    ],
    "files": [
     "docs/requirements/R10-trust-and-the-appkata-md-file.md",
@@ -640,9 +641,32 @@
     753,
     761,
     766,
-    722
+    722,
+    846,
+    848,
+    856,
+    859,
+    860,
+    861,
+    862,
+    884,
+    885,
+    887,
+    883,
+    889,
+    855,
+    858,
+    863,
+    882,
+    890,
+    893,
+    894,
+    900,
+    909,
+    932
    ],
    "files": [
+    "agents",
     "docs/build.md",
     "docs/requirements/R1-platform-and-architecture.md",
     "docs/requirements/R15-windows.md",
@@ -658,10 +682,166 @@
     "tests/test_docs_facts.py",
     "tests/test_selfinstall.py",
     "tests/test_windows.py",
-    "tests/test_install_review.py"
+    "tests/test_install_review.py",
+    "tests/skips/windows.txt",
+    "tests/durations/channels.json",
+    "tests/durations/docs.json",
+    "tests/durations/install.json",
+    "tests/durations/qml.json",
+    "tests/durations/sandbox.json",
+    "tests/durations/scripts.json",
+    "tests/durations/sources.json",
+    "tests/durations/store.json",
+    "tests/durations/tooling.json",
+    "tests/durations/trust.json",
+    "tests/durations/ui-backend.json",
+    "tests/durations/windows.json",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md",
+    "src/appkata_core/windows.py",
+    ".github/workflows/ci.yml",
+    "tests/parts.py",
+    "scripts/ci_times.py",
+    "docs/github-workflows.md",
+    "tests/test_workflows.py",
+    "docs/testing.md",
+    "tests/test_skip_lists.py",
+    "src/appkata/single.py"
    ],
    "depends_on": [
     "U01"
+   ],
+   "oversize": "35 findings: 14 from the review, seven its own batches found where their fixes stopped short (#846, #848, #856, #859, #860, #861, #862), three found by its review and VM runs (#884, #885, #887), and ten the owner's walk thru (Dec 24) brought into its last round, each in code the unit already changes: #883, #889, #890, #893, #894 (the quitting and setup lines), #855, #858 (the checksum and address code), #863, #882 (quitting), #900 (its own CI); and #909, found by its CI."
+  },
+  {
+   "id": "U56",
+   "name": "Follow-ups to U12: the setup's exit codes and a Quit after an import",
+   "findings": [
+    911,
+    910,
+    913,
+    914,
+    915,
+    916,
+    917,
+    918,
+    919,
+    920,
+    921,
+    933,
+    939,
+    946,
+    950
+   ],
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py",
+    "tests/test_windows.py",
+    "src/appkata_core/sync.py",
+    "src/appkata/app.py",
+    "src/appkata/single.py",
+    "tests/test_skip_lists.py",
+    "src/appkata_core/install.py",
+    "tests/test_install_review.py",
+    "src/appkata_core/pkgbackend.py",
+    "docs/requirements/R2-apps-and-sources.md",
+    "src/appkata_core/http.py"
+   ],
+   "depends_on": [
+    "U12"
+   ]
+  },
+  {
+   "id": "U54",
+   "name": "Follow-ups to U08: a revocation across branches, and the cost of the merge rule",
+   "findings": [
+    873,
+    874,
+    875,
+    876,
+    878,
+    879,
+    903
+   ],
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "src/appkata_core/sync.py",
+    "tests/test_trust.py",
+    "docs/requirements/R10-trust-and-the-appkata-md-file.md",
+    "src/appkata_core/transfer.py",
+    "docs/requirements/R7-sources-perspective.md",
+    "scripts/demo_data.py",
+    "tests/skips/windows.txt",
+    "src/appkata_core/http.py"
+   ]
+  },
+  {
+   "id": "U55",
+   "name": "A Trust's sync judges each file by its owner",
+   "findings": [
+    899,
+    902,
+    922,
+    923,
+    924,
+    925,
+    926,
+    927,
+    928,
+    929,
+    930,
+    931,
+    942,
+    943,
+    948,
+    949
+   ],
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "src/appkata_core/sync.py",
+    "tests/test_trust.py",
+    "docs/requirements/R10-trust-and-the-appkata-md-file.md",
+    "src/appkata_core/transfer.py",
+    "docs/requirements/R7-sources-perspective.md",
+    "docs/requirements/R11-settings.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/README.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.1-the-trust-table.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.2-parse-warnings.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.3-review-sections.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.4-tags.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.5-the-catalogs-apps.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.6-combined-score.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.7-signed-files.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.8-a-trust-that-halts.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.9-authority-identities.md",
+    "docs/requirements/README.md",
+    "docs/AppKata.md",
+    "scripts/make_appkata_md.py",
+    "tests/skips/windows.txt",
+    "tests/test_core.py",
+    "tests/test_forges.py",
+    "src/appkata/qml/TrustPanel.qml"
+   ],
+   "depends_on": [
+    "U54"
+   ]
+  },
+  {
+   "id": "U57",
+   "name": "Follow-ups to U55: host shapes, an import's problems and the trust tests' time",
+   "findings": [
+    952,
+    953,
+    954,
+    955,
+    956
+   ],
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "src/appkata_core/transfer.py"
+   ],
+   "depends_on": [
+    "U55"
    ]
   },
   {
@@ -756,7 +936,13 @@
     687,
     723,
     810,
-    811
+    811,
+    869,
+    886,
+    892,
+    895,
+    901,
+    947
    ],
    "files": [
     "docs/build.md",
@@ -773,8 +959,13 @@
     "tests/test_audit_log_explore.py",
     "tests/test_install_review.py",
     "tests/test_windows.py",
-    "docs/requirements/R2-apps-and-sources.md"
-   ]
+    "docs/requirements/R2-apps-and-sources.md",
+    "src/appkata_core/applog.py",
+    "tests/test_core.py",
+    "tests/test_selfinstall.py",
+    "tests/test_backend.py"
+   ],
+   "oversize": "Its last finding, #947 (the command-link tests' PATH entry on the VM), is in the same tests as its own command-link findings; a unit of one would change the same file."
   },
   {
    "id": "U15",
@@ -949,7 +1140,12 @@
     758,
     805,
     806,
-    834
+    834,
+    853,
+    854,
+    904,
+    905,
+    907
    ],
    "files": [
     "DEVELOP.md",
@@ -970,7 +1166,8 @@
     "tests/test_install_review.py",
     "tests/test_platform_matrix.py",
     "tests/test_core.py",
-    "tests/skips/windows.txt"
+    "tests/skips/windows.txt",
+    "src/appkata_core/http.py"
    ]
   },
   {
@@ -995,7 +1192,8 @@
     797,
     809,
     812,
-    820
+    820,
+    908
    ],
    "files": [
     "docs/requirements/R15-windows.md",
@@ -1006,7 +1204,8 @@
     "src/appkata_core/windows.py",
     "tests/test_windows.py",
     "src/appkata_core/assets.py",
-    "tests/test_core.py"
+    "tests/test_core.py",
+    "tests/test_backend.py"
    ]
   },
   {
@@ -1032,7 +1231,9 @@
     419,
     708,
     690,
-    830
+    830,
+    857,
+    865
    ],
    "files": [
     "docs/requirements/R2-apps-and-sources.md",
@@ -1056,7 +1257,8 @@
     "tests/test_core.py",
     "tests/test_forges.py",
     "tests/test_version_reviews.py"
-   ]
+   ],
+   "oversize": "22 findings: 20 from the review, and two found by later units in its files (#857, P2-3's sibling in forges.py from #839's review; #865, a lone surrogate in a forge's description from #845's relay)"
   },
   {
    "id": "U21",
@@ -1150,7 +1352,8 @@
     822,
     825,
     826,
-    833
+    833,
+    866
    ],
    "files": [
     "docs/requirements/R15-windows.md",
@@ -1167,7 +1370,8 @@
     "src/appkata_core/windows.py",
     "tests/test_windows.py",
     "src/appkata/channelui.py",
-    "tests/test_backend.py"
+    "tests/test_backend.py",
+    "tests/test_install_review.py"
    ]
   },
   {
@@ -1237,7 +1441,9 @@
     475,
     478,
     633,
-    643
+    643,
+    870,
+    872
    ],
    "files": [
     "docs/requirements/R10-trust-and-the-appkata-md-file.md",
@@ -1256,7 +1462,8 @@
     "src/appkata_core/scoring.py",
     "src/appkata_core/sync.py",
     "tests/test_backend.py",
-    "tests/test_core.py"
+    "tests/test_core.py",
+    "tests/test_qml_slots.py"
    ],
    "depends_on": [
     "U01"
@@ -1328,7 +1535,8 @@
     511,
     615,
     709,
-    725
+    725,
+    849
    ],
    "files": [
     "docs/architecture/A1-app-sandboxing/A1.7-screens.md",
@@ -1386,7 +1594,8 @@
     "tests/test_sandbox_ui_surfaces.py",
     "tests/test_selfinstall.py",
     "tests/test_theme_shown.py"
-   ]
+   ],
+   "oversize": "21 findings, one over unit_size: #849 (found by U12's relay) is one row of R5.8, a file U26 already changes"
   },
   {
    "id": "U27",
@@ -1462,7 +1671,9 @@
     448,
     756,
     789,
-    831
+    831,
+    868,
+    951
    ],
    "files": [
     "docs/requirements/R1-platform-and-architecture.md",
@@ -1483,7 +1694,10 @@
     "tests/test_dialog_contract.py",
     "tests/test_prefs.py",
     "tests/test_sandbox_ui_surfaces.py",
-    "src/appkata_core/sandbox.py"
+    "src/appkata_core/sandbox.py",
+    "src/appkata/qml/ImportDialog.qml",
+    "docs/requirements/R10-trust-and-the-appkata-md-file.md",
+    "tests/test_transfer.py"
    ],
    "depends_on": [
     "U01"
@@ -1509,7 +1723,11 @@
     509,
     624,
     808,
-    841
+    841,
+    847,
+    850,
+    851,
+    880
    ],
    "files": [
     "docs/requirements/R10-trust-and-the-appkata-md-file.md",
@@ -1545,7 +1763,8 @@
    "depends_on": [
     "U01",
     "U28"
-   ]
+   ],
+   "oversize": "21 findings, one over unit_size: #880 (found by U54's agent) turns on the same walk as U29's sync findings"
   },
   {
    "id": "U30",
@@ -1564,7 +1783,8 @@
     256,
     258,
     261,
-    498
+    498,
+    934
    ],
    "files": [
     "docs/requirements/R10-trust-and-the-appkata-md-file.md",
@@ -1608,7 +1828,8 @@
     706,
     747,
     748,
-    721
+    721,
+    864
    ],
    "files": [
     "src/appkata/backend.py",
@@ -1626,13 +1847,17 @@
     "tests/test_sandbox_audit.py",
     "tests/test_sandbox_backend.py",
     "tests/test_sandbox_ui_surfaces.py",
-    "tests/test_selfinstall.py"
+    "tests/test_selfinstall.py",
+    "src/appkata/qml/AppRow.qml",
+    "src/appkata/qml/AppDetail.qml",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md"
    ],
    "depends_on": [
     "U01",
     "U04",
     "U28"
-   ]
+   ],
+   "oversize": "21 findings, one over unit_size: #864 (found by #845's relay) extends #862's busy rule to the backend's other actions, U31's"
   },
   {
    "id": "U32",
@@ -1851,7 +2076,9 @@
     612,
     613,
     727,
-    836
+    836,
+    844,
+    906
    ],
    "files": [
     ".github/workflows/ci.yml",
@@ -1869,7 +2096,8 @@
     "tests/test_parts.py",
     "tests/test_pinned_inputs.py",
     "tests/test_workflows.py",
-    "tests/skips/windows.txt"
+    "tests/skips/windows.txt",
+    "scripts/lib-tier1.sh"
    ]
   },
   {
@@ -2048,13 +2276,20 @@
    "findings": [
     366,
     368,
-    670
+    670,
+    888,
+    891,
+    896,
+    897
    ],
    "files": [
     "scripts/test-windows-vm.sh",
     "src/appkata/winframe.py",
     "tests/skips/tier1.txt",
-    "tests/test_windows.py"
+    "tests/test_windows.py",
+    "src/appkata/qml/Main.qml",
+    "tests/test_backend.py",
+    "src/appkata/app.py"
    ]
   },
   {
@@ -2069,7 +2304,10 @@
     559,
     560,
     578,
-    771
+    771,
+    871,
+    877,
+    935
    ],
    "files": [
     "docs/build.md",
@@ -2078,7 +2316,8 @@
     "scripts/test-screenshot-text.sh",
     "scripts/test-windows-vm.sh",
     "scripts/tour-data.sh",
-    "tests/test_tour_data.py"
+    "tests/test_tour_data.py",
+    "src/appkata/app.py"
    ]
   },
   {
@@ -2154,7 +2393,8 @@
    "name": "A labelled corpus of real releases, the gate for file-name rules",
    "findings": [
     813,
-    823
+    823,
+    852
    ],
    "files": [
     "tests/test_core.py",
@@ -13287,6 +13527,1200 @@
    "size": "small",
    "proof": "tests/test_mutate.py holds each survivor's function to one that exists.",
    "note": "Found by U08's relay batches 3 and 4."
+  },
+  {
+   "finding": 844,
+   "readiness": "ready",
+   "files": [
+    "scripts/lib-tier1.sh",
+    ".github/workflows/ci.yml",
+    "scripts/ci_times.py"
+   ],
+   "size": "medium",
+   "proof": "CI: the tier 1 image is built once a run and each part starts pytest within seconds; a slow image build no longer fails ci-times.",
+   "note": "Seen in #839's CI runs on 2026-12-23."
+  },
+  {
+   "finding": 846,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_backend.py: after a successful self-update the record has no pending fields and the setup file is gone.",
+   "note": "Found by U12's relay batch 1; small and in U12's own files: its batch 2."
+  },
+  {
+   "finding": 848,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_backend.py: quitting during an uninstall, the runtime's install and the sandbox's setup lets each finish, and the dialog names it.",
+   "note": "Found by U12's relay batch 2; #486's class in U12's own files: its batch 4."
+  },
+  {
+   "finding": 849,
+   "readiness": "ready",
+   "files": [
+    "docs/requirements/R5-main-window.md"
+   ],
+   "size": "small",
+   "proof": "The document checks; R5.8's row names Restart AppKata and Install AppKata.",
+   "note": "Found by U12's relay batch 2; R5 is U26's file."
+  },
+  {
+   "finding": 847,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_trust.py: an SSH fingerprint is matched as written, case and all.",
+   "note": "#839's pr-review pass 1 B1-5 (latent, Low, no case reaches it), filed under the stopping rule."
+  },
+  {
+   "finding": 856,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_install_review.py: a writer that raises ENOSPC fails the download at once, said as the folder's error.",
+   "note": "Found by U12's relay batch 3; #766's class in U12's own files: its batch 4."
+  },
+  {
+   "finding": 852,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/assets.py",
+    "tests/test_core.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_core.py: a file the release names as a path finds its own App.AppImage.sha256.",
+   "note": "Found by U12's relay batch 3; assets.py is U52's."
+  },
+  {
+   "finding": 853,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "tests/test_install_review.py",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md"
+   ],
+   "size": "small",
+   "proof": "tests/test_install_review.py: two lines ending in the file's name with different digests: the list doesn't list it.",
+   "note": "Found by U12's relay batch 3; changes what R4.4's check does (R4.4 says so)."
+  },
+  {
+   "finding": 854,
+   "readiness": "ready",
+   "files": [
+    "docs/requirements/R4-installing-updating-and-uninstalling.md"
+   ],
+   "size": "small",
+   "proof": "The document checks; R4.4 names both rules.",
+   "note": "Found by U12's relay batch 3; R4 is U18's among others."
+  },
+  {
+   "finding": 850,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_trust.py: in a blob-less clone a key file over the limit is skipped without being fetched (clone with --filter=blob:limit, size check with GIT_NO_LAZY_FETCH=1).",
+   "note": "Found by #839's round 1; gitsig.py, after U08: U29."
+  },
+  {
+   "finding": 851,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_trust.py: a child that forks a sleeper holding the pipe is ended with its group on a timeout.",
+   "note": "Found by #839's round 1; gitsig.py, after U08: U29."
+  },
+  {
+   "finding": 859,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_install_review.py: a release text with a lone surrogate is logged and toasted with U+FFFD.",
+   "note": "Found by U12's relay batch 4; its sibling's class in U12's own files: U12's batch 5."
+  },
+  {
+   "finding": 860,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_install_review.py: each file step's failure is said as this computer's fault, not toasted as a crash.",
+   "note": "Found by U12's relay batch 4; its sibling's class in U12's own files: U12's batch 5."
+  },
+  {
+   "finding": 861,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "The Windows VM: an app that leaves a read-only file is removed whole at uninstall.",
+   "note": "Found by U12's relay batch 4; its sibling's class in U12's own files: U12's batch 5."
+  },
+  {
+   "finding": 862,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_backend.py: a second Uninstall, and an Install, of an app while it uninstalls are refused.",
+   "note": "Found by U12's relay batch 4; its sibling's class in U12's own files: U12's batch 5."
+  },
+  {
+   "finding": 857,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/forges.py",
+    "tests/test_forges.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_forges.py: a file whose name git quotes is found by the web tree listing.",
+   "note": "#839's pass 2 P2-3's sibling in forges.py: U20's file."
+  },
+  {
+   "finding": 864,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py",
+    "src/appkata/qml/AppRow.qml",
+    "src/appkata/qml/AppDetail.qml",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md"
+   ],
+   "size": "small",
+   "proof": "tests/test_backend.py: Remove Source and Open are refused while the app uninstalls; the row shows it busy.",
+   "note": "Found by U12's relay batch 5; the backend's actions are U31's."
+  },
+  {
+   "finding": 865,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/sync.py",
+    "tests/test_core.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_core.py: a description with a lone surrogate is stored with U+FFFD and the sync goes on.",
+   "note": "Found by U12's relay batch 5."
+  },
+  {
+   "finding": 866,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "The Windows VM: a read-only command link, shortcut and file are removed at uninstall.",
+   "note": "Found by U12's relay batch 5; Windows: U22."
+  },
+  {
+   "finding": 868,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/transfer.py",
+    "src/appkata/qml/ImportDialog.qml",
+    "docs/requirements/R10-trust-and-the-appkata-md-file.md",
+    "tests/test_transfer.py"
+   ],
+   "size": "medium",
+   "proof": "tests/test_transfer.py: an import naming an Authority shows it before trusting it; a UI check of the dialog",
+   "note": "Found at #839's walk thru (item 7): an import trusts the Authorities its file names without showing them as Add trust does. The dialog file is the likelier one; the guard names what the list missed."
+  },
+  {
+   "finding": 869,
+   "readiness": "ready",
+   "files": [
+    "packaging/windows/appkata.iss",
+    "src/appkata_core/install.py",
+    "docs/requirements/R2-apps-and-sources.md"
+   ],
+   "size": "medium",
+   "proof": "A VM run of a forced Setup failure after Restart Manager's pass: AppKata opens again and says the update failed",
+   "note": "Found by #845's VM batch. The owner may move it into U12 at #845's walk thru (Q3)."
+  },
+  {
+   "finding": 870,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/qml/AppDetail.qml",
+    "tests/test_qml_slots.py"
+   ],
+   "size": "small",
+   "proof": "A QML check that the Windows-setup install gets its own line",
+   "note": "Found on the VM by #845's batch 6."
+  },
+  {
+   "finding": 871,
+   "readiness": "ready",
+   "files": [
+    "scripts/test-windows-vm.sh",
+    "docs/build.md",
+    "src/appkata/app.py"
+   ],
+   "size": "medium",
+   "proof": "The new --self-update step run on the VM: Just me, Everyone, the refusals, the open-AppKata stop",
+   "note": "How the button is pressed without a person is the owner's (#845's walk thru, Q2); the files are those of its recommendation."
+  },
+  {
+   "finding": 872,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_backend.py: Install during a pending self-update is refused with a toast; the dropped queue is restored when the setup ends with AppKata open",
+   "note": "Found by #845's VM batch."
+  },
+  {
+   "finding": 867,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_trust.py: a local path is refused as a Trust's address (#839, fa5e1c2)",
+   "note": "Filed at #839's last read; the owner's decision 5 (https and ssh only) removes local Trust addresses, so U08's fa5e1c2 fixes it."
+  },
+  {
+   "finding": 873,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "src/appkata_core/sync.py",
+    "tests/test_trust.py",
+    "docs/requirements/R10-trust-and-the-appkata-md-file.md"
+   ],
+   "size": "medium",
+   "proof": "tests/test_trust.py: a revoked key's commit on a branch beside the revocation, refused in both merge parent orders, for a follower that last synced before it",
+   "note": "Left by #839's pass 5 (P5-1, latent). R10.7.4 says how a revocation counts across branches."
+  },
+  {
+   "finding": 874,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "src/appkata_core/sync.py",
+    "tests/test_trust.py",
+    "docs/requirements/R10-trust-and-the-appkata-md-file.md"
+   ],
+   "size": "medium",
+   "proof": "A history of 1600 merges: Add trust and a sync each a bounded number of git runs (pass 5's probe: 40.2 s at fa5e1c2, 0.04 s at ac704c4)",
+   "note": "Left by #839's pass 5 (P5-2, regression of 7438ac1)."
+  },
+  {
+   "finding": 875,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "src/appkata_core/sync.py",
+    "tests/test_trust.py",
+    "docs/requirements/R10-trust-and-the-appkata-md-file.md"
+   ],
+   "size": "small",
+   "proof": "The new cases fail on fa5e1c2 where they meet #873, and pass with its fix",
+   "note": "Left by #839's pass 5 (U11B5-3); goes with #873."
+  },
+  {
+   "finding": 876,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_trust.py: an SSH Authority whose fingerprint differs only in case is not taken as the signer",
+   "note": "Left by #839's pass 5 (U11B5-4, latent)."
+  },
+  {
+   "finding": 877,
+   "readiness": "ready",
+   "files": [
+    "scripts/test-windows-vm.sh"
+   ],
+   "size": "small",
+   "proof": "The script run in a checkout with no build folder gets past the source zip",
+   "note": "Seen at #839's VM run."
+  },
+  {
+   "finding": 878,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "docs/requirements/R10-trust-and-the-appkata-md-file.md"
+   ],
+   "size": "small",
+   "proof": "test_trust.py: the stolen key's change under an unsigned commit beside the revocation is not applied, both parent orders",
+   "note": "Found by U54 while fixing #873; fixed in U54's 104c84e."
+  },
+  {
+   "finding": 879,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "docs/requirements/R10-trust-and-the-appkata-md-file.md",
+    "src/appkata_core/sync.py"
+   ],
+   "size": "small",
+   "proof": "test_trust.py: a walk made again keeps what the walk before it accepted",
+   "note": "Found by U54 while fixing #873; fixed in U54's 104c84e."
+  },
+  {
+   "finding": 880,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "docs/requirements/R10-trust-and-the-appkata-md-file.md"
+   ],
+   "size": "small",
+   "proof": "test_trust.py: two branches revoking each other's keys give the same result in both parent orders",
+   "note": "Found by U54's agent from reading the code; not probed."
+  },
+  {
+   "finding": 882,
+   "readiness": "ready",
+   "files": [
+    "packaging/windows/appkata.iss",
+    "src/appkata/backend.py",
+    "docs/requirements/R2-apps-and-sources.md"
+   ],
+   "size": "medium",
+   "proof": "A VM run: Quit during the setup, the setup installs, AppKata isn't opened again",
+   "note": "Found by #845's round 1. Whether a Quit wins over the relaunch is the owner's (#845's walk thru). Decided while away (Dec 24): a confirmed Quit wins over the setup's relaunch; moved to U12's round."
+  },
+  {
+   "finding": 884,
+   "readiness": "ready",
+   "files": [
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "The fixture's teardown leaves no worker reporting into the next test",
+   "note": "Found by #845's round 1."
+  },
+  {
+   "finding": 885,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/app.py",
+    "src/appkata/qml/Main.qml",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "tests: the window shown while quitting offers no action it won't take",
+   "note": "Seen on the VM by #845's round-1 run."
+  },
+  {
+   "finding": 887,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "tests/test_backend.py: a record whose scope differs from where AppKata runs is corrected at start",
+   "note": "Seen on the VM by #845's round-1 run."
+  },
+  {
+   "finding": 886,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/applog.py",
+    "src/appkata/app.py",
+    "tests/test_core.py"
+   ],
+   "size": "small",
+   "proof": "A VM run: a Logs folder owned by Administrators; AppKata starts and says it can't write its log",
+   "note": "Seen on the VM by #845's round-1 run; Med."
+  },
+  {
+   "finding": 888,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/qml/Main.qml",
+    "src/appkata/winframe.py"
+   ],
+   "size": "small",
+   "proof": "A VM screenshot at 1280×800: the window inside the work area",
+   "note": "Seen on the VM by #845's round-1 run."
+  },
+  {
+   "finding": 890,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "src/appkata_core/install.py",
+    "tests/test_selfinstall.py"
+   ],
+   "size": "small",
+   "proof": "Unit tests of read errors 32 and 33; a VM run with a locked byte range",
+   "note": "Found by #845's round 2."
+  },
+  {
+   "finding": 891,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/qml/Main.qml",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "A QML test: a popup open when quitting turns true is closed",
+   "note": "Found by #845's round 2; unverified."
+  },
+  {
+   "finding": 892,
+   "readiness": "ready",
+   "files": [
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "No gpg-agent of the test's home left after it",
+   "note": "Found by #845's round 2."
+  },
+  {
+   "finding": 893,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/app.py",
+    "src/appkata/backend.py"
+   ],
+   "size": "small",
+   "proof": "Docs only: the docstrings match the order the code has",
+   "note": "Found by #845's pass 3; a leftover under the stopping rule. Fixed in U12 instead if the owner's N2 answer brings a round there."
+  },
+  {
+   "finding": 894,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "The N2 test's cases assert the cause in the App log",
+   "note": "Found by #845's pass 3; a leftover under the stopping rule. Fixed in U12 instead if the owner's N2 answer brings a round there."
+  },
+  {
+   "finding": 895,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "A test of a short-name start; a VM run with both scopes installed",
+   "note": "Found by #845's round-2 VM run."
+  },
+  {
+   "finding": 896,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/winframe.py",
+    "src/appkata/qml/Main.qml"
+   ],
+   "size": "small",
+   "proof": "A hit-test test under quitting; a VM run",
+   "note": "Found by #845's round-2 VM run."
+  },
+  {
+   "finding": 897,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/app.py"
+   ],
+   "size": "small",
+   "proof": "A test of show_window after a maximized hide; a VM run",
+   "note": "Found by #845's round-2 VM run."
+  },
+  {
+   "finding": 899,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "src/appkata_core/sync.py",
+    "tests/test_trust.py",
+    "docs/requirements/R10-trust-and-the-appkata-md-file.md",
+    "src/appkata_core/transfer.py"
+   ],
+   "size": "large",
+   "proof": "R10.7/R10.8 rewritten first for the owner to read; tests of each owner case (a merge that keeps an older parent's file among them), revocations wherever they sit, a history rewrite, the contributor flow",
+   "note": "The owner's model, decided in #881's walk thru (Dec 24). Re-asks #839's 2 and 6 and #881's 1, 4, 5 and 6 under it."
+  },
+  {
+   "finding": 883,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/qml/Main.qml",
+    "src/appkata/backend.py",
+    "src/appkata/app.py",
+    "docs/requirements/R1-platform-and-architecture.md",
+    "tests/test_backend.py"
+   ],
+   "size": "medium",
+   "proof": "A QML test of Keep AppKata open; a VM run at the stand-in prompt",
+   "note": "Decided while away (Dec 24): B, Keep AppKata open in the quitting window."
+  },
+  {
+   "finding": 889,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/app.py",
+    "src/appkata/backend.py",
+    "docs/requirements/R2-apps-and-sources.md",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "Tests of a --setup-stopped start with no AppKata running; a VM run",
+   "note": "Decided while away (Dec 24): N2's B settles it."
+  },
+  {
+   "finding": 855,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md",
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "Checksum tests of the BSD form",
+   "note": "Decided while away (Dec 24): A, read the BSD form; beside N4 in the same code."
+  },
+  {
+   "finding": 858,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md",
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "A test of a host in another script encoded as IDNA",
+   "note": "Decided while away (Dec 24): A, encode it in _request, R4.2 saying so; beside #751."
+  },
+  {
+   "finding": 863,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "docs/requirements/R1-platform-and-architecture.md",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "Tests: a Quit waits for an import and a review's push",
+   "note": "Decided while away (Dec 24): A, quitting waits for them too."
+  },
+  {
+   "finding": 900,
+   "readiness": "ready",
+   "files": [
+    ".github/workflows/ci.yml",
+    "tests/parts.py",
+    "scripts/ci_times.py",
+    "docs/github-workflows.md",
+    "tests/test_workflows.py",
+    "docs/testing.md"
+   ],
+   "size": "small",
+   "proof": "A CI run with five parts, each under the budget",
+   "note": "Decided while away (Dec 24): A, a fifth part."
+  },
+  {
+   "finding": 901,
+   "readiness": "ready",
+   "files": [
+    "packaging/windows/appkata.iss",
+    "docs/requirements/R15-windows.md"
+   ],
+   "size": "small",
+   "proof": "A VM run with WMI's service stopped",
+   "note": "Pass 1's F1; filed while away (Dec 24)."
+  },
+  {
+   "finding": 902,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/sync.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test: a pending signer's Last signed is their own commit",
+   "note": "Found by #845's or #881's round, Dec 24."
+  },
+  {
+   "finding": 903,
+   "readiness": "ready",
+   "files": [
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "The test passes 50 of 50 runs",
+   "note": "Found by #845's or #881's round, Dec 24. Its cause found Dec 24 (Nadia's key newer than the faked clock); fixed in #881's 3be9783."
+  },
+  {
+   "finding": 904,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "src/appkata_core/http.py"
+   ],
+   "size": "small",
+   "proof": "A test of the public helper",
+   "note": "Found by #845's or #881's round, Dec 24."
+  },
+  {
+   "finding": 905,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md",
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "A test of a redirect to a host in another script",
+   "note": "Found by #845's or #881's round, Dec 24."
+  },
+  {
+   "finding": 907,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md",
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "A test of an address with a user part",
+   "note": "Found by #845's or #881's round, Dec 24."
+  },
+  {
+   "finding": 906,
+   "readiness": "ready",
+   "files": [
+    "docs/github-workflows.md"
+   ],
+   "size": "small",
+   "proof": "The docs checks",
+   "note": "Found by #845's or #881's round, Dec 24."
+  },
+  {
+   "finding": 908,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "A test: Keep AppKata open with a kept note",
+   "note": "Found by #845's or #881's round, Dec 24."
+  },
+  {
+   "finding": 909,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/single.py",
+    "docs/requirements/R1-platform-and-architecture.md",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "A process start with no name for the user",
+   "note": "Found by CI on #845 (Dec 24); fixed in 5bdf0ec."
+  },
+  {
+   "finding": 910,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py",
+    "tests/test_windows.py"
+   ],
+   "size": "small",
+   "proof": "Tests of the text for exit codes 2 and 1223; the VM's real decline at a UAC prompt",
+   "note": "Found by #845's VM run of round 3 (Dec 24)."
+  },
+  {
+   "finding": 911,
+   "readiness": "check",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py",
+    "src/appkata_core/sync.py"
+   ],
+   "size": "medium",
+   "proof": "A profile of a large import's aftermath; a test that a Quit during the import's sync ends it; the VM's timing again",
+   "note": "Found by #845's VM run of round 3 (Dec 24). The check comes first: why the main thread's load grows faster than the sources."
+  },
+  {
+   "finding": 912,
+   "readiness": "choice",
+   "files": [
+    "src/appkata/qml/Toast.qml",
+    "src/appkata/backend.py"
+   ],
+   "size": "small",
+   "proof": "A test that the reason stays shown as decided; the VM's next start",
+   "note": "Found by #845's VM run of round 3 (Dec 24). The owner's choice: how long a reason from an earlier run stays shown."
+  },
+  {
+   "finding": 913,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/app.py",
+    "src/appkata/single.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "Tests of a start meeting a held and a quitting AppKata",
+   "note": "Found by #845's round 4 (Dec 24); the owner's standing approval chose B (asks again for a few seconds)."
+  },
+  {
+   "finding": 914,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "A test with a download held at Keep AppKata open",
+   "note": "Found by #845's round 4 (Dec 24)."
+  },
+  {
+   "finding": 915,
+   "readiness": "ready",
+   "files": [
+    "tests/test_skip_lists.py"
+   ],
+   "size": "small",
+   "proof": "The check fed a mark of each of the five forms",
+   "note": "Left over from #845's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 916,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "A test of exit code 0 with the window closed to the tray",
+   "note": "Left over from #845's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 917,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "Tests of a host with %3A before the port",
+   "note": "Left over from #845's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 918,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "Tests of hosts whose IDNA form has an empty part",
+   "note": "Left over from #845's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 919,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/pkgbackend.py"
+   ],
+   "size": "small",
+   "proof": "The docstring; the check of #920 reads it",
+   "note": "Left over from #845's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 920,
+   "readiness": "ready",
+   "files": [
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "The check fed P5-5's docstring and a method's",
+   "note": "Left over from #845's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 921,
+   "readiness": "ready",
+   "files": [
+    "docs/requirements/R2-apps-and-sources.md",
+    "src/appkata/backend.py"
+   ],
+   "size": "small",
+   "proof": "The document checks; the existing test of exit code 0",
+   "note": "Left over from #845's pass 5 (Dec 24), cycle 5 of 5. The owner's standing approval chose A."
+  },
+  {
+   "finding": 922,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A case in the test that asks git itself",
+   "note": "Found by #881's round 4 (Dec 24)."
+  },
+  {
+   "finding": 923,
+   "readiness": "check",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "Ask git which host each https form reaches; then the same test",
+   "note": "Found by #881's round 4 (Dec 24)."
+  },
+  {
+   "finding": 924,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #881's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 925,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "docs/requirements/R7-sources-perspective.md"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #881's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 926,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/sync.py",
+    "src/appkata_core/transfer.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #881's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 927,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #881's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 928,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "docs/requirements/R7-sources-perspective.md"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #881's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 929,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "docs/requirements/R7-sources-perspective.md",
+    "docs/requirements/R11-settings.md"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #881's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 930,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/sync.py",
+    "src/appkata_core/transfer.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #881's pass 5 (Dec 24), cycle 5 of 5."
+  },
+  {
+   "finding": 931,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/sync.py",
+    "src/appkata_core/transfer.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #881's pass 5 (Dec 24), cycle 5 of 5. The owner's standing approval chose A."
+  },
+  {
+   "finding": 932,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/single.py",
+    "src/appkata/app.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "A test of a start meeting a server that accepts and never reads; the VM's last-moment proof",
+   "note": "Found by #845's VM run of round 4 (Dec 24); a regression of e918048, fixed in #845."
+  },
+  {
+   "finding": 933,
+   "readiness": "check",
+   "files": [
+    "src/appkata/backend.py"
+   ],
+   "size": "medium",
+   "proof": "Reproduce at master and the head on the VM; then a test of what the card shows",
+   "note": "Found by #845's VM run of round 4 (Dec 24): a crash, cause unknown."
+  },
+  {
+   "finding": 934,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/qml/ReviewDialog.qml"
+   ],
+   "size": "small",
+   "proof": "A dialog test of a save error that isn't a signing one",
+   "note": "Found by #845's VM run of round 4 (Dec 24)."
+  },
+  {
+   "finding": 935,
+   "readiness": "ready",
+   "files": [
+    "scripts/test-windows-vm.sh"
+   ],
+   "size": "small",
+   "proof": "A check after a VM run that %TEMP% holds none of the tests' folders",
+   "note": "Found by #845's VM run of round 4 (Dec 24)."
+  },
+  {
+   "finding": 939,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/single.py",
+    "src/appkata/app.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #845's pass 6 (Dec 24), the read of #932's fix."
+  },
+  {
+   "finding": 942,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/qml/TrustPanel.qml",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Found by U55's implementer (Dec 24); a consequence of 20192f8."
+  },
+  {
+   "finding": 943,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Found by U55's implementer (Dec 24)."
+  },
+  {
+   "finding": 941,
+   "readiness": "choice",
+   "files": [
+    "src/appkata/qml/TrustPanel.qml",
+    "src/appkata/backend.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Found by U55's implementer (Dec 24): a Reassess action is new UI, the owner's to choose."
+  },
+  {
+   "finding": 944,
+   "readiness": "choice",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.7-signed-files.md"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Found by U55's implementer (Dec 24): the rule is R10.7.4's, the owner's to change."
+  },
+  {
+   "finding": 946,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/single.py",
+    "src/appkata/app.py",
+    "tests/test_backend.py"
+   ],
+   "size": "medium",
+   "proof": "A held start ends on Windows and Linux and the next start keeps its reason; the VM's held-start proof",
+   "note": "Found by #845's VM run of #932's fix (Dec 24); 30c8633 reverted in 4693a45."
+  },
+  {
+   "finding": 947,
+   "readiness": "ready",
+   "files": [
+    "tests/test_windows.py"
+   ],
+   "size": "small",
+   "proof": "A check after a VM run that the user PATH is as before",
+   "note": "Found by #845's VM run of #932's fix (Dec 24)."
+  },
+  {
+   "finding": 948,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/transfer.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Found by #945's round 1 (Dec 25)."
+  },
+  {
+   "finding": 949,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "docs/requirements/R7-sources-perspective.md"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Found by #945's round 1 (Dec 25)."
+  },
+  {
+   "finding": 950,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/http.py",
+    "src/appkata_core/install.py",
+    "tests/test_install_review.py"
+   ],
+   "size": "small",
+   "proof": "A test against what git connects to",
+   "note": "Found by #945's round 2 (Dec 25)."
+  },
+  {
+   "finding": 951,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "A test of each bad settings form",
+   "note": "Found by #945's round 3 (Dec 25)."
+  },
+  {
+   "finding": 952,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #945's pass 4 (Dec 25), the stopping pass."
+  },
+  {
+   "finding": 953,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #945's pass 4 (Dec 25), the stopping pass."
+  },
+  {
+   "finding": 954,
+   "readiness": "ready",
+   "files": [
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #945's pass 4 (Dec 25), the stopping pass."
+  },
+  {
+   "finding": 955,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/transfer.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #945's pass 4 (Dec 25), the stopping pass."
+  },
+  {
+   "finding": 956,
+   "readiness": "ready",
+   "files": [
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #945's pass 4 (Dec 25), the stopping pass."
   }
  ],
  "shared_files": [
@@ -13397,6 +14831,18 @@
   {
    "finding": 832,
    "why": "The owner's walk thru of 2026-12-23 (item 5, B): left as recorded. Compiled filters and their answers are kept for the run, so only a starved start or sync is left, where the next allocation of anything fails too."
+  },
+  {
+   "finding": 912,
+   "why": "The owner's choice (#845's VM run, Dec 24): how long a reason from an earlier run stays shown; for the walk thru on the owner's return, then U56."
+  },
+  {
+   "finding": 941,
+   "why": "The owner's choice (U55, Dec 24); for the walk thru on the owner's return."
+  },
+  {
+   "finding": 944,
+   "why": "The owner's choice (U55, Dec 24); for the walk thru on the owner's return."
   }
  ]
 }

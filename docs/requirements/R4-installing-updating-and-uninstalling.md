@@ -242,7 +242,14 @@ R4.4. **Verifying downloads.** Before installing, AppKata:
 The checksum is a SHA-256: the forge's own digest of the file when it gives one, else the one a
 checksum file of the release lists for it. A release can have several, and each is read until one
 lists the file: the file's own first (`<file>.sha256`, `<file>.sha256sum`), then the release's
-lists (`SHA256SUMS`, `checksums.txt`) in the release's order. A checksum of another kind
+lists (`SHA256SUMS`, `checksums.txt`) in the release's order. A list's line has one of two forms:
+`<SHA-256>  <file>`, as `sha256sum` writes it (GNU's form), or `SHA256 (<file>) = <SHA-256>`, as
+`shasum --tag` and BSD's `sha256` write it (the BSD form). A list's line is the file's when it
+names the file as the release does, or when one of the two gives the file's name alone and the
+other a path that ends in it (`./dist/app.AppImage` for `app.AppImage`); a line for a file of that
+name in another folder is another file's. When more than one line is the file's and they differ (a
+release that names its file `app.bin` beside a list with `linux/app.bin` and `windows/app.bin`), the
+list doesn't say which one the file is, and the file passes when its SHA-256 is any of theirs. A checksum of another kind
 (`<file>.sha512`, `SHA512SUMS`) is not read.
 
 When a release has checksum files and none of them gives the file's SHA-256, the file is installed
@@ -258,7 +265,21 @@ address. An install whose file is at another kind of address, or is sent on to o
 so ("AppKata downloads over https: only, and this isn't an https: address (…)"); a checksum file
 there is one that couldn't be read. The one exception is plain `http:` to this computer itself
 (`localhost` or a loopback address, as AppKata's own tests use), never as where a redirect from
-`https:` leads.
+`https:` leads, and never through a proxy: such a request is made to this computer directly,
+whatever the proxy settings say.
+
+A host name written in another script (`https://exämple.org/app.AppImage`), as it is or in `%`
+escapes (`ex%C3%A4mple.org`), is asked for in its
+IDNA form (`xn--exmple-cua.org`), as an image's address is (R3.1.1), so it is
+downloaded from like any other. A name that IDNA 2003 and IDNA 2008 read as two different hosts
+(one with `ß`, `ς` or a zero-width joiner or non-joiner in it) is not downloaded from, and the
+install says so: written in its IDNA 2008 form (`xn--…`), it is one host. Nor is a name whose IDNA
+form changes when the name is written in lower case (`ȺB.example`), which is no host an image is
+asked from either (R3.1.1): the install says so, and written in lower case it is one host, and is
+downloaded from. Only an `https:` address is
+read so, and only a name: a host that IDNA would make an address of (full-width digits) is left as
+written, and plain `http:` is this computer's by its own words alone. A redirect names its
+host in the IDNA form already.
 
 A signature a publisher puts beside a release's file (a GPG `.asc` or `.sig`, a minisign
 `.minisig`, a sigstore bundle) is not checked.

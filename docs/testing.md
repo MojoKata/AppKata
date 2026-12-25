@@ -12,7 +12,7 @@ together; Fedora, RHEL and its rebuilds come back if RPM packaging is taken up a
 | 2 | before pushing, with a CI build in parallel | fast checks of what most changes can break, side by side (about 5 minutes) |
 | 3 | in parallel, "just to be sure" | slower or specialised environments, side by side (about 15 minutes; the two Ubuntu VMs one after the other, since they share files) |
 
-CI ([`github-workflows.md`](github-workflows.md)) runs tier 1 (in 4 parts, measured by coverage.py),
+CI ([`github-workflows.md`](github-workflows.md)) runs tier 1 (in 5 parts, measured by coverage.py),
 the package channels' containers, the sandbox's `launcher` and `launcher-lmde7` containers, the
 Linux screenshot tour with its layout and text checks, the AppImage build and the installer build
 on GitHub's runners; its `ci` check gates merging. The package channels' and the launchers'

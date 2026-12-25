@@ -373,7 +373,30 @@ scripts/build-windows.sh     # → releases/AppKata-<version>-setup.exe + .sha25
    - Its Uninstall entry is `{8E3B9C51-6A2D-4F7E-B1C4-3D5A7E9F0B12}_is1`, which AppKata reads
      to adopt its own installation (R2.11.5). Don't change the `AppId`.
    - `/RELAUNCH=1` starts AppKata again when Setup finishes, even with `/VERYSILENT`; AppKata's
-     own updates use it.
+     own updates use it. It starts it with `--after-update`: a start with it opens no window when
+     a Quit confirmed while Setup ran waited for Setup (R2.11.5), and is a plain start otherwise. Setup starts it as the user who started Setup (`runasoriginaluser`),
+     which it can do only when it asked for administrator rights itself: so AppKata starts Setup
+     without them, with `/ALLUSERS` for Everyone, and never elevated (R2.11.5). AppKata stays open
+     and waits for Setup's first process, which lives until Setup has ended: Setup's Restart
+     Manager pass closes AppKata, and a Setup that ends with AppKata still open installed nothing.
+   - Before it changes anything (`PrepareToInstall`), Setup asks Windows whether an `appkata.exe`
+     of the folder it installs to runs in another session: another account's AppKata on an
+     Everyone install, which Restart Manager can't close. It then installs nothing (exit code 7
+     when silent) and, with `/RELAUNCH=1`, starts the installed AppKata again with
+     `--setup-stopped=other-account`, which tells the user why (R2.11.5): it hands the reason to
+     the AppKata that is waiting for Setup. When none is open (a Quit that waited for Setup has
+     gone ahead), that start opens no window and keeps the reason in AppKata's record, for the
+     next start to say once.
+   - `appkata.exe` is the first line of `[Files]`, alone, and the older version's files
+     (`_internal`) are deleted by its `AfterInstall` (`DeleteOlder`), not by `[InstallDelete]`,
+     which runs before any file. Windows replaces no running program's file, so an AppKata of
+     that folder that is still open after Restart Manager's pass (`/NOCLOSEAPPLICATIONS`, the
+     wizard's "Do not close", any session) stops Setup at its first file with nothing changed:
+     exit code 5 with `/SUPPRESSMSGBOXES`, the Abort/Retry/Ignore box without. Inno Setup 6.7.1
+     has no step of `[Code]` that can stop it there: an exception in a `Check:` or a
+     `BeforeInstall:` is logged and Setup goes on (tried in the VM). An AppKata that Restart
+     Manager fails to close ends a `/SUPPRESSMSGBOXES` Setup before that, by Inno Setup's own
+     default (Abort, exit code 5, nothing changed).
    - The uninstaller removes the start-at-login entry, offers to delete `%LOCALAPPDATA%\AppKata`
      (No by default, and kept when silent), and says the apps AppKata installed stay installed.
 
@@ -383,7 +406,7 @@ scripts/build-windows.sh     # → releases/AppKata-<version>-setup.exe + .sha25
 Silent installs, as AppKata's own update and the test use them:
 
 ```
-AppKata-<version>-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER   (or /ALLUSERS, elevated)
+AppKata-<version>-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER   (or /ALLUSERS: Setup asks for administrator rights)
 ```
 
 ### Signing (when a certificate is available)

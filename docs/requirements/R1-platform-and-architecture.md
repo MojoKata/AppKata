@@ -61,14 +61,39 @@ R1.6. Distribution:
 R1.7. **Running in the background.** AppKata has a tray icon.
 
 R1.7.1. Closing the window leaves AppKata running in the tray, where it keeps checking for
-updates (R9.3).
+updates (R9.3). On a desktop with no tray, closing the window quits AppKata: it is a Quit (R1.7.3),
+whether the window's own button closes it or the desktop does (Alt+F4, the taskbar's Close window).
 
 R1.7.2. The tray menu has **Open AppKata**, **Check for updates**, an "N updates available"
 item that opens the Apps view, and **Quit AppKata**.
 
 R1.7.3. Quitting stops all background work. While an install is running or queued, **Quit**
-(from ⋮, the tray, or the shortcut, R5.4) first asks "Quit while installing?" (R5.8), listing
-the installs. Quitting stops them; a partial download is kept and resumed next time (R4.8.2).
+(from ⋮, the tray, or the shortcut, R5.4; or, on a desktop with no tray, by closing the window,
+R1.7.1) first asks "Quit while installing?" (R5.8), listing
+the installs; so do **Restart AppKata** (R2.11.3) and **Install** in AppKata's own install dialog
+(R2.11.3.1), which quit it. Quitting stops them; a partial download is kept and resumed next time
+(R4.8.2). An install that has reached its Installing phase can't be stopped (R4.8.3): that install
+runs to its end, and only then does AppKata exit, or restart; no queued install starts in the
+meantime. Quit closes the window while it waits; Restart AppKata and Install leave it open and say
+what they wait for ("AppKata restarts as soon as the install that is running has finished."). While a Quit waits so, the tray icon is closed with the window, and
+starting AppKata again (R1.9) shows the window only to say that AppKata is quitting and what it
+waits for: nothing is taken on, a link included. The reason AppKata's own setup hands over
+(R2.11.5) is no such start, and is still taken. The window that says AppKata is quitting has two
+buttons, **Keep AppKata open** and **Close window**. Keep AppKata open cancels the Quit: the window
+stays, the tray icon is back, and what the Quit waited for goes on (an install to its end; AppKata's
+own setup, its file still held, R2.11.5); installs the Quit stopped stay stopped: those still queued
+when the Quit was confirmed were taken out of the queue by it, as Cancel takes one out (R4.8.3), and
+none of them starts when its turn comes. The wait has no
+time limit, so this is the way out of a Quit that waits for a setup left at Windows' prompt. An uninstall that runs an uninstaller or a package manager
+(R15.8.2, R16.4.3), the install of the Visual C++ run-time (R15.18.3), the sandbox's one-time
+setup or repair (R17.10), an import while it writes what it brings (R11.2; the sync after it is
+stopped like any other) and the saving of a review, with its commit and its push (R8.5), can't be
+stopped either: while one runs, Quit, Restart AppKata and
+Install ask the same question, which lists it under "Finished first", it runs to its end the same
+way, and no other is started in the meantime. Nor can AppKata's own Windows setup once Restart
+AppKata has started it (R2.11.5): while it runs, Quit and Install ask the same question, which
+lists it as "AppKata's update", and AppKata quits when the setup has ended, unless the setup closes
+it first.
 
 R1.7.4. A setting starts AppKata in the tray at login (R11.1.1). It is off by default.
 
@@ -88,5 +113,13 @@ data where the platform says so.
 
 R1.9. **One AppKata at a time.** Starting AppKata while it's already running (from the app menu,
 at login, or by an `appkata://` link, R11.3) hands its arguments to the running AppKata over a
-local socket (`QLocalServer`), one per user and data folder, and exits. It is one per data folder so that the tests and the demo can run beside a real copy. The running AppKata shows its window, and for a
-link the Add source dialog.
+local socket (`QLocalServer`), one per user and data folder, and exits. It is one per data folder so that the tests and the demo can run beside a real copy. The user is told by name, or by the
+system's number for the user where it has no name for it (a container run as a bare user id), so
+AppKata starts there too. The running AppKata shows its window, and for a
+link the Add source dialog; while a Quit waits for what can't be stopped, its window says only that
+it is quitting, and nothing is taken on (R1.7.3). AppKata's own Windows setup hands over the same
+way why it installed nothing, which the running AppKata says (R2.11.5). The running AppKata answers
+a hand-over once it has acted on it, and only an answered one counts as taken. A start that reaches
+an AppKata and gets no answer (one in the last moment of its quit, which reads nothing any more, or
+one held for seconds) opens no second AppKata; the setup's reason is then kept for the next start
+(R2.11.5).
