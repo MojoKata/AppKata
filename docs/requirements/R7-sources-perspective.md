@@ -85,7 +85,7 @@ short form's path doesn't start with `-` and holds no `://`: git starts no ssh f
 address is refused before git is run and before anything on
 this computer or the network is asked about it, whether it was typed, came from an imported file
 (R11.2), or is the address a Trust already has; the Add trust dialog then says which addresses a
-Trust can have. A web address of a file on a forge is read as a browser shows it: the
+Trust can have, and for an address in the form of an SSH one, what an SSH address is held to. A web address of a file on a forge is read as a browser shows it: the
 percent-encoded characters in its branch and its path (`%20` for a space, `%C3%A9` for é) stand
 for the characters themselves. When the URL points to a file, that file must exist in the
 repository, its name matched without regard to case: AppKata never takes another `AppKata.md` in

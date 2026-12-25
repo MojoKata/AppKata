@@ -118,6 +118,14 @@ _SCP = re.compile(rf"^({_USER})@({_HOST}|{_HOST6}):(?!//|:)()({_TEXT}+)$")
 NOT_AN_ADDRESS = ("that isn't an address a Trust can have: it is an https or ssh URL of a git repository, "
                   "or the short SSH form with its user (git@host:path); for a short form without one (host:path), "
                   "add the user or write an ssh:// URL")
+# What an address in the form of an SSH one is told when it is refused: what such an address is held to (R7.6.1). It was
+# told the line above, an `ssh://` URL and a short form with its user too: to add the user it had, or to write the
+# URL it was, with no word of the "+" in its user, the port over 65535 or the "@[" after its host (CR1 #925).
+NOT_AN_SSH_ADDRESS = ("that isn't an SSH address a Trust can have: it is ssh://user@host:port/path or user@host:path, where the user and "
+                      'the host are spelled with letters, digits, ".", "-" and "_" (or the host is an IPv6 address in brackets), the '
+                      'port is a number up to 65535, nothing after the host holds "@[", and a short form\'s path neither starts with '
+                      '"-" nor holds "://"')
+_SSH_FORM = re.compile(r"^(?:ssh://|[^\s@/:]+@[^\s/]*:)")
 
 
 def ssh_target(u: str) -> tuple[str, str, str] | None:
@@ -168,7 +176,7 @@ def locate(url: str) -> Location:
     - `nostr://` waits for its own signature check (R10.7)."""
     u = url.strip() if isinstance(url, str) else ""
     if not (_URL.match(u) or ssh_target(u)):
-        raise GitError(NOT_AN_ADDRESS)
+        raise GitError(NOT_AN_SSH_ADDRESS if _SSH_FORM.match(u) else NOT_AN_ADDRESS)
     # (a forge's words and the file's ending in either case; the scheme is in small letters by now)
     m = re.match(r"^(https://[^/]+/.+?)/(?:-/)?(?:blob|raw|src/branch)/([^/]+)/(.+\.md)$", u, re.I)
     if m:

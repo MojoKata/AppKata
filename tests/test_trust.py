@@ -4640,12 +4640,50 @@ OPTIONS = ["--upload-pack=touch {marker};:", "-c", "-ucore.sshCommand=touch {mar
            "ssh://example.org/jo/x%0Ay", "ssh://example.org/jo/x%00y", "ssh://example.org/jo/x%7f"]
 
 
+def refusal(url):
+    """What an address that is refused is told (R7.6.1): what an SSH address is held to when it has the shape of
+    one, an `ssh://` URL or `user@host:`, and else which addresses a Trust can have."""
+    u = url.strip() if isinstance(url, str) else ""
+    return gitsig.NOT_AN_SSH_ADDRESS if u.startswith("ssh://") or re.match(r"[^\s@/:]+@[^\s/]*:", u) else gitsig.NOT_AN_ADDRESS
+
+
 @pytest.mark.parametrize("url", OPTIONS)
 def test_an_address_git_would_read_as_something_else_is_refused(url, tmp_path):
     # R7.6.1: a Trust is a git repository URL. An option, a helper to run and a transport AppKata doesn't use aren't
+    url = url.format(marker=tmp_path / "marker") if url else url
     with pytest.raises(gitsig.GitError) as e:
-        gitsig.locate(url.format(marker=tmp_path / "marker") if url else url)
-    assert str(e.value) == gitsig.NOT_AN_ADDRESS
+        gitsig.locate(url)
+    assert str(e.value) == refusal(url)
+
+
+# CR1 #925 (#881's pass 5, D5-3): an SSH address that the strict reading refuses was told "it is an https or ssh URL
+# of a git repository, or the short SSH form with its user; for a short form without one, add the user or write an
+# ssh:// URL", also when it was an ssh:// URL, or a short form with its user: advice nobody could follow, and no
+# word of what was refused. How it slipped past: B4-2's fix added refusals and every test of a refusal asserted the
+# one message there was. The class is "a refusal that says what another refusal is about", so each refused
+# address is now held to the message for its shape (`refusal`), and the ones the finding names are here.
+@pytest.mark.parametrize("url", ["ssh://jo+x@example.org/jo/r.git", "ssh://example.org:99999/jo/r.git", "git@example.org:jo/x@[a]/r.git",
+                                 "jo+x@example.org:jo/r.git", "git@example.org:-x", "ssh://example.org", "git@[example.org]:jo/r.git"])
+def test_an_ssh_address_that_is_refused_is_told_what_an_ssh_address_is_held_to(url, env):
+    from appkata_core import transfer
+    repo, db, root = env
+    said = gitsig.NOT_AN_SSH_ADDRESS
+    assert said != gitsig.NOT_AN_ADDRESS and "add the user" not in said and "it is an https" not in said
+    for part in ('letters, digits, ".", "-" and "_"', "IPv6 address in brackets", "a number up to 65535", 'holds "@["', 'starts with "-"', '"://"'):
+        assert part in said, part
+    with pytest.raises(gitsig.GitError) as e:
+        gitsig.locate(url)
+    assert str(e.value) == said == refusal(url)
+    assert sync.preview_trust(Http(), url).error == said[:1].upper() + said[1:] + "."          # the Add trust dialog
+    out = transfer.apply(db, Http(), {"sources": [], "trusts": [{"url": url, "name": "Reviews", "authorities": []}]}, root)
+    assert out["problems"] == ["Reviews: " + said]                                             # an import's problem
+    tid = db.x("INSERT INTO trusts(url, name, path, enabled, verified_commit, added_at) VALUES(?,?,?,?,?,?)", (url, "r", "AppKata.md", 1, "", "")).lastrowid
+    sync.sync_trust(db, Http(), tid, root)
+    assert db.one("SELECT problem_detail FROM trusts WHERE id=?", (tid,))["problem_detail"] == said        # a Trust's row
+    # an address of no such shape is told which addresses a Trust can have, as before
+    assert refusal("example.org:jo/r.git") == refusal("@example.org:jo/r.git") == refusal("http://example.org/r") == gitsig.NOT_AN_ADDRESS
+    r = " ".join(reqdocs.item("R7.6.1").split())
+    assert "for an address in the form of an SSH one, what an SSH address is held to" in r
 
 
 # The short form with a host that is an IPv6 address, in brackets as git wants it (#881's review, C3-1): R7.6.1 takes
@@ -4866,15 +4904,17 @@ def test_an_address_that_is_not_https_or_ssh_is_refused_before_anything_looks_at
     monkeypatch.setattr(subprocess, "run", lambda cmd, *args, **kw: (started.append(cmd), real_run(cmd, *args, **kw))[1])
     with pytest.raises(gitsig.GitError) as e:
         gitsig.locate(url)
-    assert str(e.value) == gitsig.NOT_AN_ADDRESS
+    said = refusal(url)
+    assert str(e.value) == said
+    assert gitsig.NOT_AN_ADDRESS == ("that isn't an address a Trust can have: it is an https or ssh URL of a git repository, or the short SSH form "
+                                     "with its user (git@host:path); for a short form without one (host:path), add the user or write an ssh:// URL")
     p = sync.preview_trust(Http(), url)                                # typed
-    assert p.error == ("That isn't an address a Trust can have: it is an https or ssh URL of a git repository, or the short SSH form "
-                       "with its user (git@host:path); for a short form without one (host:path), add the user or write an ssh:// URL.") and not p.signers and not p.repo_dir
+    assert p.error == said[:1].upper() + said[1:] + "." and not p.signers and not p.repo_dir
     out = transfer.apply(db, Http(), {"sources": [], "trusts": [{"url": url + " ", "name": "Reviews", "authorities": mine}]}, root)      # imported
-    assert out["trusts"] == 0 and out["problems"] == ["Reviews: " + gitsig.NOT_AN_ADDRESS]
+    assert out["trusts"] == 0 and out["problems"] == ["Reviews: " + said]
     sync.sync_trust(db, Http(), tid, root)                             # and the address a Trust already has
     t = db.one("SELECT * FROM trusts WHERE id=?", (tid,))
-    assert (t["problem"], t["problem_detail"], t["verified_commit"]) == ("unreachable", gitsig.NOT_AN_ADDRESS, first)
+    assert (t["problem"], t["problem_detail"], t["verified_commit"]) == ("unreachable", said, first)
     # nothing was started, and nothing asked about the folder, a share or a path that only looks like one
     assert started == [], started
     assert not [path for path in seen if "share" in path or "reviews" in path or path in (str(repo), "/" + repo)], seen
@@ -5003,12 +5043,12 @@ def test_an_address_with_a_control_character_is_refused_where_it_is_typed_and_in
     monkeypatch.setattr(subprocess, "run", lambda cmd, *args, **kw: started.append(cmd))
     with pytest.raises(gitsig.GitError) as e:
         gitsig.locate(url)
-    assert str(e.value) == gitsig.NOT_AN_ADDRESS
-    assert sync.preview_trust(Http(), url).error == gitsig.NOT_AN_ADDRESS[:1].upper() + gitsig.NOT_AN_ADDRESS[1:] + "."
+    assert str(e.value) == refusal(url)
+    assert sync.preview_trust(Http(), url).error == refusal(url)[:1].upper() + refusal(url)[1:] + "."
     data = {"sources": [], "trusts": [{"url": url, "name": "Reviews", "authorities": [{"kind": "ssh", "fingerprint": "SHA256:x"}]},
                                       {"url": "ftp://example.org/next", "name": "Next", "authorities": []}]}
     out = transfer.apply(db, Http(), data, root)
-    assert out["problems"] == ["Reviews: " + gitsig.NOT_AN_ADDRESS, "Next: " + gitsig.NOT_AN_ADDRESS]        # and it went on to the next
+    assert out["problems"] == ["Reviews: " + refusal(url), "Next: " + gitsig.NOT_AN_ADDRESS]        # and it went on to the next
     assert started == []
 
 
