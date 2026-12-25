@@ -71,11 +71,12 @@ def apply(db: DB, http: Http, data: dict, root: str | None = None) -> dict:
         out["sources"] += 1
     for r in data.get("app_settings", []):
         db.x("INSERT OR IGNORE INTO app_settings(url, pinned, min_age) VALUES(?,?,?)", (r["url"], r.get("pinned"), r.get("min_age")))
+    server = sync.KeyServer()            # the import's: a key server that gave no answer is asked nothing more (R10.7.4)
     for t in data.get("trusts", []):
         if db.one("SELECT 1 FROM trusts WHERE url=?", (t["url"],)):
             out["skipped"] += 1
             continue
-        err = _import_trust(db, t, root)
+        err = _import_trust(db, http, t, root, server)
         if err:
             out["problems"].append(f"{t.get('name') or t['url']}: {err}")
         else:
@@ -120,14 +121,25 @@ def _valid_filters(settings, url: str, problems: list[str]) -> dict:
     return kept
 
 
-def _import_trust(db: DB, t: dict, root: str | None) -> str:
+def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.KeyServer | None = None) -> str:
     """A Trust from an export keeps its Authorities: its current AppKata.md is accepted when the
     commit that last changed it or its keys folder is signed by one of them (R10.7), and each such
-    commit when a merge joined several (R10.7.1)."""
+    commit when a merge joined several (R10.7.1). The key server is asked about each OpenPGP Authority
+    that signed one of them, as it is when a Trust is added (R10.7.4, `sync.with_key_server`)."""
     try:
         loc = gitsig.locate(t["url"])     # the file may be someone else's: its URL is refused like a typed one (CR1 #228)
     except gitsig.GitError as e:
         return str(e)
+    # An Authority's fingerprint is stored as every other place writes it: an OpenPGP one in capitals, as gpg gives
+    # it (`gitsig.same_key`). An export that wrote it in small letters is the same key (CR1 #876) and was stored as
+    # written, the one row made from text someone else wrote: a sync's "Last signed" update, by gpg's fingerprint,
+    # then matched no row, and the value stayed at the import's commit (#881's review, B4-4).
+    auths = [{**a, "fingerprint": gitsig.same_key(a["kind"], a["fingerprint"])} for a in t.get("authorities") or []]
+    # One key is one Authority. A file that names a key twice says two things of it (enabled and not, say), and
+    # was two rows where the two were an OpenPGP key in capitals and in small letters, and the database's error,
+    # which ended the whole import, where they were written alike.
+    if len({a["fingerprint"] for a in auths}) != len(auths):            # (the table's rule: a Trust's fingerprints differ)
+        return "its authorities name one key twice"
     dest = tempfile.mkdtemp(prefix="appkata-import-")
     try:
         tip = gitsig.fetch(loc, os.path.join(dest, "repo"))
@@ -137,7 +149,6 @@ def _import_trust(db: DB, t: dict, root: str | None) -> str:
         # The Authorities are the file's, and so are their keys: each is brought up to date with what the Trust
         # publishes of that same key in its keys folder, as the commit it starts at has it (R10.7.4), before
         # that commit is checked with it. Over a limit nothing of the folder is read, and the Trust isn't added.
-        auths = [dict(a) for a in t.get("authorities") or []]
         published = gitsig.repo_gpg_keys(repo, commit) if commit else []
         with_key = [a for a in auths if a["kind"] == "gpg" and a.get("key")]
         own = gitsig.gpg_keys_of({a["fingerprint"].upper() for a in with_key}, published) if with_key else {}
@@ -147,11 +158,40 @@ def _import_trust(db: DB, t: dict, root: str | None) -> str:
         revoked = gitsig.revocations_taken({a["fingerprint"].upper(): a["key"] for a in with_key}, published) if with_key else {}
         for a in with_key:
             a["key"] = revoked.get(a["fingerprint"].upper(), a["key"])
-        fps = {a["fingerprint"].upper() for a in auths if a.get("enabled", True)}
+        # (an SSH fingerprint as it is written; it was compared in capitals, and two that differ in case were one: CR1 #876)
+        fps = {gitsig.same_key(a["kind"], a["fingerprint"]) for a in auths if a.get("enabled", True)}
+        signed: dict[str, list[str]] = {}         # each signer's commits among them
+        last_signed: dict[str, tuple[str, str]] = {}      # and the one of them it signed last, with its date
+        renewed: set[str] = set()                 # the Authorities whose key was asked for because it is past its date
         for change in last:
             chk = gitsig.check_commit(repo, change, [a["key"] for a in auths if a["kind"] == "gpg" and a.get("key")])
-            if chk.status != "good" or not chk.signer or chk.signer.fingerprint.upper() not in fps:
+            if chk.status == "bad" and chk.reason == gitsig.EXPIRED and chk.signer and chk.signer.kind == "gpg":
+                # The key as the file and the keys folder have it is past its date, and the key server may have its
+                # new one (R10.7.4): it is asked now, as that key's one request, and the change checked again. It
+                # was asked only once every change had verified (#881's review, D4-1; `sync._preview_trust`).
+                fpr = gitsig.same_key("gpg", chk.signer.fingerprint)
+                a = next((a for a in with_key if gitsig.same_key("gpg", a["fingerprint"]) == fpr and fpr in fps), None)
+                if a is not None and fpr not in renewed:
+                    renewed.add(fpr)
+                    a["key"] = sync.with_key_server(http, a["fingerprint"], a["key"], server) or a["key"]
+                    chk = gitsig.check_commit(repo, change, [a["key"] for a in auths if a["kind"] == "gpg" and a.get("key")])
+            if chk.status != "good" or not chk.signer or gitsig.same_key(chk.signer.kind, chk.signer.fingerprint) not in fps:
                 return f"the latest change ({change[:7]}) isn't signed by one of its authorities"
+            signed.setdefault(gitsig.same_key(chk.signer.kind, chk.signer.fingerprint), []).append(change)
+            last_signed[gitsig.same_key(chk.signer.kind, chk.signer.fingerprint)] = (change, chk.date)
+        # and with what keys.openpgp.org has of each OpenPGP Authority's key that signed one of them, asked once for
+        # a key: the file's copy and the history's are what their writers chose to give (R10.7.4)
+        for a in with_key:
+            mine = signed.pop(gitsig.same_key(a["kind"], a["fingerprint"]), [])
+            if gitsig.same_key(a["kind"], a["fingerprint"]) in renewed:
+                key = a["key"]                # asked already: each of its changes is checked with what was taken in
+            else:
+                key = sync.with_key_server(http, a["fingerprint"], a["key"], server) if mine else ""
+            for change in mine if key else []:
+                chk = gitsig.check_commit(repo, change, [key])
+                if chk.status != "good":
+                    return f"the signature on the latest change ({change[:7]}) couldn't be verified: {chk.reason or chk.status}"
+            a["key"] = key or a["key"]
         tf = trustfile.parse(gitsig.show(repo, commit, path))
         final = sync.trust_dir(t["url"], root)
         shutil.rmtree(final, ignore_errors=True)
@@ -163,10 +203,16 @@ def _import_trust(db: DB, t: dict, root: str | None) -> str:
                                                        int(t.get("enabled", True)), commit, now(), now(), json.dumps(tf.warnings),
                                                        now())).lastrowid
             db.x("UPDATE trusts SET score=? WHERE id=?", (max(1, min(5, int(t.get("score") or 3))), tid))
+            # An Authority's "Last signed" is the last commit it signed that was applied (R7.6.4): of what an import
+            # applies, the commits the Trust starts at, as Add trust stores it for its signers (`sync.add_trust`).
+            # None was stored, so the popup showed no date and no commit until a sync applied that Authority's next
+            # change (#881's review, D3-2). An Authority that signed none of them has none yet.
             for a in auths:
-                db.x("""INSERT INTO authorities(trust_id, kind, fingerprint, key, name, email, enabled, first_commit, first_at)
-                        VALUES(?,?,?,?,?,?,?,?,?)""", (tid, a["kind"], a["fingerprint"], a.get("key", ""), a.get("name", ""),
-                                                      a.get("email", ""), int(a.get("enabled", True)), commit, now()))
+                at = last_signed.get(gitsig.same_key(a["kind"], a["fingerprint"]), (None, None))
+                db.x("""INSERT INTO authorities(trust_id, kind, fingerprint, key, name, email, enabled, first_commit, first_at,
+                        last_commit, last_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                     (tid, a["kind"], a["fingerprint"], a.get("key", ""), a.get("name", ""), a.get("email", ""),
+                      int(a.get("enabled", True)), commit, now(), *at))
             sync._store_reviews(db, tid, tf)
         return ""
     except gitsig.GitError as e:

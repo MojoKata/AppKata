@@ -60,6 +60,27 @@ class RateLimited(SourceError):
         self.host, self.reset, self.status = host, reset, status
 
 
+def temporary(e: SourceError) -> bool:
+    """Whether a request that ended in `e` may get its answer when it is made again: a gateway's HTTP 502, 503 or
+    504, a timeout, or an answer cut short (a body shorter than its Content-Length, a chunked one that ended
+    early). `Http.request` asks again for these, and `gave_no_answer` counts the last of them as no answer."""
+    return bool(e.extra.get("status") in (502, 503, 504) or e.extra.get("timeout") or e.extra.get("cut"))
+
+
+def gave_no_answer(e: SourceError) -> bool:
+    """Whether a request ended without its host's answer: it couldn't connect, or it ended, after `Http.request`
+    had asked again, in what that asks again for (`temporary`). The one definition of it, for whoever stops
+    asking a host that gave none (`sync._key_server`). Each side had its own list, and the key server's left out
+    an answer cut short, so a key server that cut its answers was asked three times for every key of a Sync
+    (#881's review, D4-2; the owner's decision 9 of Dec 24: an answer cut short is no answer).
+
+    A host's limit is none either (RateLimited: a 429, a forge's 403 for its rate limit, a failing answer with a
+    long Retry-After): it says when to come back and nothing of what was asked, and Http then sends that host
+    nothing until that time, so whatever is asked of it next is refused here, unsent. A 429 counted as an answer,
+    and the keys a Sync looked for after it were said to have been looked for at the key server (B4-3)."""
+    return isinstance(e, RateLimited) or bool(e.extra.get("no_answer")) or temporary(e)
+
+
 class Renamed(SourceError):
     code = "Renamed"
 
@@ -862,8 +883,7 @@ class Http:
             try:
                 return self._request(url, **kw)
             except Unreachable as e:
-                again = e.extra.get("status") in (502, 503, 504) or e.extra.get("timeout") or e.extra.get("cut")
-                if attempt == len(WAITS) or not again or e.extra.get("deadline"):
+                if attempt == len(WAITS) or not temporary(e) or e.extra.get("deadline"):
                     raise
                 time.sleep(max(WAITS[attempt], e.extra.get("retry_after") or 0))
 

@@ -5,6 +5,7 @@ pure Python (sshsig), OpenPGP ones with gpg in a keyring that holds only the Tru
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import os
 import re
 import shutil
@@ -79,30 +80,76 @@ def git_version() -> tuple[int, ...]:
 # ---------------------------------------------------------------- locating the file
 @dataclass
 class Location:
-    clone_url: str           # what git clones: an https or ssh URL, or the short SSH form
+    clone_url: str           # what git clones: an https or ssh URL, or the short SSH form (user@host:path)
     path: str                # AppKata.md path inside the repo ("" = look in the root, then docs/)
     ref: str = ""            # branch from a /blob/<ref>/ URL
 
 
-# What a Trust's address may be (R7.6.1): an https or an ssh URL, or the short SSH form ([user@]host:path),
-# and nothing else. Nothing that starts with "-", which git would read as an option, and no
+# What a Trust's address may be (R7.6.1): an https or an ssh URL, or the short SSH form with its user
+# (user@host:path), and nothing else. Nothing that starts with "-", which git would read as an option, and no
 # "<helper>::<address>", which runs the program git-remote-<helper>. No white space and
 # no control character anywhere in it: `\S` took a NUL, and a program can't be started with one in an
 # argument, which Python says with a ValueError that nothing here expected (#839's review, B1-2).
 _TEXT = r"[^\s\x00-\x1f\x7f]"
 # (the first character after "://" too: its class, which keeps "/" and "-" out, took a control character, B2-3)
-_URL = re.compile(rf"^(?:https|ssh)://(?![/-]){_TEXT}+$", re.I)
-_SCP = re.compile(rf"^(?:[\w.][\w.-]*@)?\w[\w.-]*:(?!//|:){_TEXT}+$")
-# One letter and a colon is a drive of this computer to git on Windows (`C:\folder`, `c:/folder`), not a host:
-# no host of one letter is taken in the short form, on any system. With a user before it (`git@c:path`) it is a host.
-_DRIVE = re.compile(r"^[A-Za-z]:")
+_URL = re.compile(rf"^https://(?![/-]){_TEXT}+$", re.I)
+# An SSH address names who signs in and where, and git reads that out of the text in its own way (connect.c): it
+# takes the first "@[" anywhere in the text for the start of a host in brackets, takes a port from those brackets,
+# and reads an `ssh://` URL's percent-encoded characters as the characters themselves before any of that. So
+# `git@example.org:jo/x@[evil.example]:y` and `ssh://example.org/x%40%5Bevil.example:2222%5D/y` were fetched from
+# evil.example, and so were `ssh://example.org?@evil.example/x` and `ssh://example.org%40evil.example/x`, which
+# end ssh's host argument in "@evil.example" (#881's review, B4-2). The class is an address git reads as another
+# host than its reader does, so an SSH address is read here once, strictly (`ssh_target`), and what is read is
+# what git gives ssh: the user and the host are spelled with letters, digits, ".", "-" and "_" alone (the host may
+# be an IPv6 address in brackets instead), the port is a number, and nothing after the host holds "@[".
+_USER = r"[\w.][\w.-]*"
+_HOST = r"\w[\w.-]*"
+_HOST6 = r"\[[0-9A-Fa-f:.]+\]"
+_SSH = re.compile(rf"^ssh://(?:({_USER})@)?({_HOST}|{_HOST6})(?::([0-9]{{1,5}}))?(/{_TEXT}*)$", re.I)
+# The short form names its user, whoever that is. Without one (host:path) it was taken too, and what is before the
+# colon is then git's to read: a host, an alias of the user's SSH configuration, or a drive of this computer on
+# Windows (`C:\folder`, `c:/folder`). One letter and a colon was refused for that; a digit, "_" or a letter
+# outside ASCII before the colon was not, and nothing said which of them Git for Windows reads as a drive
+# (#839's review, P5-3). With a user before it (`git@c:path`, `git@1:path`) it is a host to every git.
+# A host that is an IPv6 address is written in brackets there (`git@[::1]:path`), and git reads that as SSH on every
+# platform: its first colon has no slash before it, and what starts it is no drive (connect.c's
+# `url_is_local_not_ssh`), and git takes the brackets off for ssh. The form without brackets alone was taken, so
+# this one was refused, with the message below telling its writer to add the user it had (#881's review, C3-1).
+# What stands in the brackets is an IPv6 address and nothing else (`ssh_target`): git also takes `[host:port]`
+# there, and any text at all.
+_SCP = re.compile(rf"^({_USER})@({_HOST}|{_HOST6}):(?!//|:)()({_TEXT}+)$")
 NOT_AN_ADDRESS = ("that isn't an address a Trust can have: it is an https or ssh URL of a git repository, "
-                  "or the short SSH form (git@host:path)")
+                  "or the short SSH form with its user (git@host:path); for a short form without one (host:path), "
+                  "add the user or write an ssh:// URL")
+
+
+def ssh_target(u: str) -> tuple[str, str, str] | None:
+    """Whom an SSH address signs in as, at which host and port (R7.6.1), "" for no user and for no port, the host
+    without its brackets: None when `u` is no SSH address a Trust can have. It is what git gives ssh for that
+    address, each of the three as written (tests/test_trust.py asks git itself)."""
+    url = _SSH.match(u)
+    m = url or _SCP.match(u)
+    if not m:
+        return None
+    user, host, port, path = m.groups()
+    if host.startswith("["):
+        try:
+            ipaddress.IPv6Address(host[1:-1])
+        except ValueError:
+            return None
+        host = host[1:-1]
+    if port and int(port) > 65535:          # git takes no such number for a port: it stays in the host it gives ssh
+        return None
+    # what git reads after the host: a URL's percent-encoded characters as themselves, the short form's as written
+    read = urllib.parse.unquote(path, encoding="latin-1") if url else path
+    if "@[" in read or (url and re.search(r"[\x00-\x1f\x7f]", read)):
+        return None
+    return user or "", host, port or ""
 
 
 def locate(url: str) -> Location:
     """A Trust's address is a repository or a file in one (R7.6.1): an `https` or `ssh` URL, or the short
-    SSH form, and nothing else. Anything else is refused with a GitError before git sees it and before
+    SSH form with its user, and nothing else. Anything else is refused with a GitError before git sees it and before
     anything on this computer is asked about it, whether it is typed in the Add trust box, comes from an
     imported file somebody else wrote, or is the address a Trust already has:
 
@@ -113,9 +160,11 @@ def locate(url: str) -> Location:
       on Windows, looking whether `\\\\host\\share` exists signs the user in to that host, so an imported file's
       writer got the user's name and a response to their password (#839's review, P1-4). No path is looked
       at any more, the user's own neither (the owner's decision 5 on #839);
+    - the short SSH form without a user (`host:path`) is a host, an alias or a drive, as git reads it (above),
+      and so is one with its host in brackets (`[::1]:path`);
     - `nostr://` waits for its own signature check (R10.7)."""
     u = url.strip() if isinstance(url, str) else ""
-    if not (_URL.match(u) or (_SCP.match(u) and not _DRIVE.match(u))):
+    if not (_URL.match(u) or ssh_target(u)):
         raise GitError(NOT_AN_ADDRESS)
     m = re.match(r"^(https://[^/]+/.+?)/(?:-/)?(?:blob|raw|src/branch)/([^/]+)/(.+\.md)$", u, re.I)
     if m:
@@ -196,61 +245,154 @@ def commits_touching(repo: str, tip: str, paths: str | list[str], since: str = "
     parents without the merges listed neither, so a change that came through a merge was never checked
     and the next signed commit on top carried it in (CR1 #227).
 
-    A merge that brings nothing new is no change (R10.7.3, `_brings_nothing`): a forge's merge button
+    A merge that brings nothing new is no change (R10.7.3, `_changes`): a forge's merge button
     joining unrelated work from an older base makes one, and nobody signs it.
 
     Git's own choice of commits for a path (`git log -- path`) is no help here: it leaves out a merge
     whose file is one parent's and follows that parent alone, which hides a merge that takes the file
-    back to an old state. So every commit is compared with each of its parents (`diff-tree -m`), by
+    back to an old state. So every commit is compared with each of its parents (`_history`), by
     their trees alone: nothing is fetched in a clone made without its files."""
+    return _touching(repo, tip, paths, since)[0]
+
+
+def _touching(repo: str, tip: str, paths: str | list[str], since: str = "") -> tuple[list[str], dict[str, list[str]], dict[str, list[str]]]:
+    """(what `commits_touching` lists, {commit: its parents} of every commit of `since..tip`, {commit: the
+    parents it differs from at `paths`} of those that differ from one), each parents before children: the
+    walk's commits, and what says which of them is built on which (`advance`, `last_commits_touching`).
+
+    It costs two git runs, or four, whatever the history holds (`_history`). Telling which merges bring
+    nothing new ran git several times for each merge, and for a merge that joined an old side branch once
+    more over all of the main line below it: a history of 1600 such merges, which anyone who can push makes
+    without a key, held every sync for 40 seconds, and one of many more for as long as its writer liked, since
+    each run has its time to end by and their sum had none (CR1 #874).
+
+    Four only where a merge's answer can't be told from `since..tip` (`_changes`). They were four for every
+    merge of `since..tip` that has what only some of its parents have, the merge button's for a branch begun
+    before the file's last change too: such a merge stays in `since..tip` until the next change, so every
+    sync, and every walk of it, read the Trust's whole history into Python (#881's review, U01-2)."""
     paths = [paths] if isinstance(paths, str) else list(paths)
-    parents, differ = _differing(repo, [f"{since}..{tip}" if since else tip], paths)
-    known: dict[str, bool] = {}
-    return [c for c in differ if len(parents[c]) < 2 or not _brings_nothing(repo, c, parents[c], paths, known)]
+    parents, differs = _history(repo, [f"{since}..{tip}" if since else tip], paths)
+    changes = _changes(parents, differs, since)
+    if changes is None:
+        # a merge of `since..tip` has what a parent has whose history leaves out part of what lies under `since`,
+        # and another parent's has more of that part: whether it holds a change is a question about that history
+        changes = _changes(*_history(repo, [tip], paths))
+    return [c for c in parents if c in changes], parents, differs
 
 
-def _differing(repo: str, revs: list[str], paths: list[str]) -> tuple[dict[str, list[str]], list[str]]:
-    """({commit: its parents} of the commits `git rev-list` gives for `revs`, those of them that have at one
-    of `paths` what one of their parents hasn't), both parents before children."""
+def _history(repo: str, revs: list[str], paths: list[str]) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """({commit: its parents} of the commits `git rev-list` gives for `revs`, {commit: those of its parents that
+    have at one of `paths` what it hasn't} of the commits that differ from a parent), both parents before
+    children. A commit with no parent that has something at `paths` differs from "".
+
+    Two git runs: the commits, and then every commit compared with each of its parents in one `diff-tree`,
+    which is given a line for each pair and answers each with a line that names the commit (`--always`),
+    followed by what differs."""
     parents = {line.split()[0]: line.split()[1:]
                for line in git(repo, "rev-list", "--topo-order", "--reverse", "--parents", *revs, "--").splitlines() if line}
     if not parents:
-        return {}, []
-    out = git(repo, "--literal-pathspecs", "diff-tree", "--stdin", "-m", "--root", "-r", "--no-renames", "--", *paths,
-              input="".join(f"{c}\n" for c in parents).encode())
-    seen: dict[str, None] = {}        # a merge is printed once for each parent it differs from
+        return {}, {}
+    pairs = [(c, p) for c, above in parents.items() for p in above or [""]]
+    out = git(repo, "--literal-pathspecs", "diff-tree", "--stdin", "--always", "--root", "-r", "--no-renames", "--", *paths,
+              input="".join(f"{c} {p}".rstrip() + "\n" for c, p in pairs).encode())
+    differs: dict[str, list[str]] = {}
+    at = -1
     for line in out.splitlines():
-        if line and not line.startswith(":"):
-            seen.setdefault(line.split()[0])
-    return parents, list(seen)
+        if line.startswith(":"):
+            c, p = pairs[at] if at >= 0 else ("", "")
+            if c and p not in differs.setdefault(c, []):
+                differs[c].append(p)
+        elif line:
+            at += 1
+            if at >= len(pairs) or line.split()[0] != pairs[at][0]:
+                break
+    else:
+        if at == len(pairs) - 1:
+            return parents, differs
+    raise GitError("git's comparison of the Trust's commits couldn't be read")       # not one answer for each pair asked
 
 
-def _state(repo: str, commit: str, paths: list[str]) -> list[str]:
-    """What a commit has at each of `paths`, as git names it (a file's or a folder's object); nothing for a
-    path it doesn't have. Two commits with the same answer have the same file and the same folder."""
-    return sorted(entry for entry in git(repo, "ls-tree", "-z", commit, "--", *paths).split("\0") if entry)
+def _changes(parents: dict[str, list[str]], differs: dict[str, list[str]], since: str = "") -> set[str] | None:
+    """The commits of `parents` that changed what `differs` is about (R10.7.3): a commit of one parent, or
+    none, that differs from it, and a merge that differs from a parent unless it brings nothing new. `parents`
+    is a whole history, or the commits of `since..tip`. None when a merge's answer can't be told from those.
 
-
-def _brings_nothing(repo: str, merge: str, parents: list[str], paths: list[str], known: dict[str, bool]) -> bool:
-    """Whether a merge brings nothing new to `paths` (R10.7.3): what it has there is what one of its parents
-    has, and each other parent either has the same or brought no change of its own, which is one whose
-    history holds no commit that changed `paths` beyond the commits that parent has too. Such a merge
+    A merge brings nothing new when what it has is what one of its parents has, and each other parent either
+    has the same or brought no change of its own: every commit in that parent's history that changed
+    anything is in the history of the first one too. Such a merge
     made no choice and wrote nothing: it has what its parent's line already had, checked commit by commit.
 
     Every other merge is a change: one whose content is another parent's change undone (the old file
     taken back over a veto), one that joins two changes, one that writes its own. #227's remedy counted
     every merge that differs from a parent, so the merge button's commit for work that never touched the
     file stopped a Trust whenever the work's branch was older than the file's last change (the owner's
-    decision 1 on #839). `known` keeps each merge's answer for one walk."""
-    if merge not in known:
-        mine, has = _state(repo, merge, paths), {p: _state(repo, p, paths) for p in parents}
+    decision 1 on #839).
 
-        def changed(other: str, kept: str) -> bool:
-            beyond, differ = _differing(repo, [other, "^" + kept], paths)
-            return any(len(beyond[c]) < 2 or not _brings_nothing(repo, c, beyond[c], paths, known) for c in differ)
-        known[merge] = any(has[kept] == mine and not any(has[other] != mine and changed(other, kept) for other in parents if other != kept)
-                           for kept in parents)
-    return known[merge]
+    One pass, parents before children, with no git run: each commit carries the set of the changes in its
+    history, as the bits of a number, and a merge's question is whether one parent's set holds another's.
+    A set is dropped once the last child of its commit has been seen.
+
+    Of `since..tip` the pass has only the changes above `since`. What lies under `since` is in the history of
+    every commit built on `since`, so a parent that is built on it has every change there that another parent
+    could bring: the merge button's merge into a line that has `since`, for a branch however old, is told from
+    these commits. A parent that isn't built on `since` has of that part what lies under the commits its
+    history leaves `since..tip` at (`outside`): no less than another parent that leaves at no other commits
+    and isn't built on `since` either. Anything else is not told (None)."""
+    merges = [c for c, above in parents.items() if len(above) > 1 and c in differs]
+    if not any(len(differs[c]) < len(parents[c]) for c in merges):
+        return set(differs)             # no merge has what only some of its parents have: every one that differs chose or wrote
+    children: dict[str, int] = {}
+    for above in parents.values():
+        for p in above:
+            children[p] = children.get(p, 0) + 1
+    changes: dict[str, None] = {}
+    # of a commit's history, itself too: its changes among `parents` (bit n is the nth change), the commits outside
+    # `parents` it comes to (bit n is the nth of `outside`), and whether `since` is in it
+    under: dict[str, tuple[int, int, bool]] = {}
+    outside: dict[str, int] = {}
+
+    def has(p: str) -> tuple[int, int, bool]:
+        if p in parents:
+            return under[p]
+        return (0, 0, True) if p == since else (0, 1 << outside.setdefault(p, len(outside)), False)
+
+    def new_to(kept: tuple[int, int, bool], others: list[tuple[int, int, bool]]) -> bool | None:
+        """Whether one of `others` has a change that `kept` hasn't; None when that isn't told."""
+        if any(mine & ~kept[0] for mine, _, _ in others):
+            return True
+        if kept[2] or not any(on or out & ~kept[1] for _, out, on in others):
+            return False
+        return None
+    for c, above in parents.items():
+        of = {p: has(p) for p in above}
+        mine, out, on = 0, 0, False
+        for p in above:
+            mine, out, on = mine | of[p][0], out | of[p][1], on or of[p][2]
+        differ = differs.get(c, [])
+        if differ and len(above) > 1 and len(differ) < len(above):
+            # what it has is what the parents it doesn't differ from have: nothing new when one of those has every
+            # change the differing ones brought
+            told = [new_to(of[kept], [of[other] for other in differ]) for kept in above if kept not in differ]
+            if False not in told and None in told:
+                return None
+            changed = False not in told
+        else:
+            changed = bool(differ)
+        if changed:
+            mine |= 1 << len(changes)
+            changes[c] = None
+        under[c] = (mine, out, on)
+        for p in above:
+            children[p] -= 1
+            if not children[p]:
+                under.pop(p, None)
+    return set(changes)
+
+
+def _state(repo: str, commit: str, paths: list[str]) -> list[str]:
+    """What a commit has at each of `paths`, as git names it (a file's or a folder's object); nothing for a
+    path it doesn't have. Two commits with the same answer have the same file and the same folder."""
+    return sorted(entry for entry in git(repo, "ls-tree", "-z", commit, "--", *paths).split("\0") if entry)
 
 
 def last_commits_touching(repo: str, tip: str, path: str | list[str]) -> list[str]:
@@ -264,20 +406,16 @@ def last_commits_touching(repo: str, tip: str, path: str | list[str]) -> list[st
     lists let the order of that merge's parents choose which commit Add trust checked, so a Trust
     was refused or added by it, and one added at the signed commit stopped at the other at its
     first sync (#839's review, P1-3)."""
-    changed = commits_touching(repo, tip, path)
+    changed, parents, differs = _touching(repo, tip, path)
     if len(changed) < 2:
         return changed
-    parents = {line.split()[0]: line.split()[1:] for line in git(repo, "rev-list", "--parents", tip, "--").splitlines() if line}
-    paths = [path] if isinstance(path, str) else list(path)
 
     def above(c: str) -> list[str]:
-        """The parents to go on to from a commit that is no change: all of them, which have what it has; from a
-        merge that brings nothing new (`_brings_nothing`), only those that have what it has, since the others'
-        lines hold no change of their own and lead to older ones."""
-        if len(parents.get(c, [])) < 2:
-            return parents.get(c, [])
-        mine = _state(repo, c, paths)
-        return [p for p in parents[c] if _state(repo, p, paths) == mine]
+        """The parents to go on to from a commit that is no change: those that have what it has. That is every
+        parent, except for a merge that brings nothing new (`_changes`) and differs from some: the lines of
+        those hold no change of their own and lead to older ones. It is read from what `_touching` already
+        asked: this ran git for every merge on the way and for each of its parents (CR1 #874)."""
+        return [p for p in parents.get(c, []) if p not in differs.get(c, [])]
 
     def reached(start: list[str], stop_at_changes: bool) -> set[str]:
         seen, todo, changes = set(), list(start), set(changed)
@@ -897,6 +1035,14 @@ class Authority:
     pending: bool = False      # a new signer the user hasn't approved: still unknown (R7.6.6)
 
 
+def same_key(kind: str, fingerprint: str) -> str:
+    """What two keys of one kind are compared by: an OpenPGP fingerprint is hex digits, the same key in either
+    case, and is compared in capitals; an SSH one is `SHA256:` and base64, where a capital and a small letter
+    are different digits, and is compared as it is. Every fingerprint was put in capitals, so two SSH keys
+    whose fingerprints differ only in case were one Authority (CR1 #876)."""
+    return fingerprint.upper() if kind == "gpg" else fingerprint
+
+
 @dataclass
 class Advance:
     """The result of checking new commits (R10.8)."""
@@ -905,9 +1051,13 @@ class Advance:
     stopped: Check | None = None      # first commit that couldn't be accepted
     problem: str = ""                 # "" | "unsigned" | "unknown-signer" | "no-key" | "disabled" | "bad" | "keys" | "rewritten"
     detail: str = ""                  # for "keys": the limit the stopped commit's keys folder is over
+    # of `checks`, those of the commits at or under `verified`. The last field: one put between two others moves
+    # every one after it for whoever names them by their place (#881's round 2: it was third, before `stopped`)
+    applied: list[Check] = field(default_factory=list)
 
 
-def advance(repo: str, tip: str, path: str, since: str, authorities: list[Authority], took=None) -> Advance:
+def advance(repo: str, tip: str, path: str, since: str, authorities: list[Authority], took=None,
+            accepted: dict[str, Check] | None = None, fresh=None) -> Advance:
     """Walk the commits that changed the Trust's file at `path` or its keys folder after `since`
     (`commits_touching` of `signed_paths`: merged branches and
     merges too), accepting them while each is signed by an enabled Authority. The first that isn't
@@ -926,39 +1076,141 @@ def advance(repo: str, tip: str, path: str, since: str, authorities: list[Author
     history: the folder at the tip, which anyone who can push writes, is never what a commit is checked
     with (#839's review, B2-1b). When the folder is over a limit there (a KeysOverLimit) the walk stops at
     that commit, problem "keys": nothing of such a folder is read, so the commit can't be the one the next
-    is checked from (R10.7.1)."""
+    is checked from (R10.7.1).
+
+    What a commit takes away from a key (a revocation, an earlier date) counts for every commit that isn't
+    under it, the ones on a branch beside it too; what it adds counts for the commits the walk comes to after
+    it (R10.7.4). Git lists two commits that neither is built on in the order of the parents
+    of the merge that joins them, which is that merge's writer's choice: a change signed with a stolen
+    key, on a branch beside the commit that publishes the key's revocation, was checked before the
+    revocation was read wherever the merge named its branch first, and was applied (CR1 #873). So:
+
+    - when an accepted commit changes an Authority's key, each commit accepted before it that isn't under
+      it and that this key signed is checked again with the key as it now is (`_refused_beside`). One
+      that no longer verifies is where the walk stops, and it and what is built on it are not applied;
+    - when the walk stops, a commit it didn't reach may be such a publication, unless it is built on a
+      commit the walk refused: nothing it publishes is read. So the verified commit moves no further
+      than the last accepted commit that every such commit is built on.
+
+    `accepted` is what the earlier walks of the same sync accepted, {commit: its check}, and is added to:
+    a sync walks again from the same `since` once it has found a key for the commit a walk stopped at,
+    and a commit is checked once, with the keys as they were when the walk first came to it, and after
+    that only as the first point above says.
+
+    `fresh(fingerprint)` is called before a commit that an enabled OpenPGP Authority's key signed is accepted:
+    it brings that key up to date from outside the repository (the key server's copy, R10.7.4) and says whether
+    the key the `authorities` carry changed by it. The commit is then checked again, and it is that check that
+    counts: a key revoked there signs no change that isn't applied yet. Whoever can push chooses the history a
+    follower sees, so a force push that dropped the commit publishing a revocation kept the key good for every
+    follower who hadn't synced it (#839's review, FWC-1). It is the caller's to ask once for a key however
+    many commits it signed."""
     if since and not is_ancestor(repo, since, tip):
         return Advance(verified=since, problem="rewritten")
-    enabled = {a.fingerprint.upper(): a for a in authorities if a.enabled and not a.pending}
-    known = {a.fingerprint.upper(): a for a in authorities if not a.pending}
+    enabled = {same_key(a.kind, a.fingerprint) for a in authorities if a.enabled and not a.pending}
+    known = {same_key(a.kind, a.fingerprint) for a in authorities if not a.pending}
+    accepted = {} if accepted is None else accepted
+    order, parents, _ = _touching(repo, tip, signed_paths(path), since)
     res = Advance(verified=since)
-    for c in commits_touching(repo, tip, signed_paths(path), since):
-        chk = check_commit(repo, c, [a.key for a in authorities if a.kind == "gpg" and a.key])
-        res.checks.append(chk)
-        fpr = chk.signer.fingerprint.upper() if chk.signer else ""
-        if chk.status == "good" and fpr in enabled:
-            if took:
-                try:
-                    took(c)
-                except KeysOverLimit as e:
-                    res.stopped, res.problem, res.detail = chk, "keys", str(e)
-                    break
-            if not res.verified or is_ancestor(repo, res.verified, c):
-                res.verified = c
-            continue
-        res.stopped = chk
+
+    def keys() -> list[str]:
+        return [a.key for a in authorities if a.kind == "gpg" and a.key]
+
+    def problem(chk: Check) -> str:
+        fpr = same_key(chk.signer.kind, chk.signer.fingerprint) if chk.signer else ""
         if chk.status == "unsigned":
-            res.problem = "unsigned"
-        elif chk.status == "good" and fpr in known:
-            res.problem = "disabled"
-        elif chk.status == "good" and fpr not in known:
-            res.problem = "unknown-signer"
-        elif chk.status == "nokey" and fpr:
-            # A signature that names a key none of `authorities` has: nothing was verified, so nobody
-            # is a new signer yet, whatever name the commit carries. It was an unknown signer, offered
-            # for trusting under the commit author's name (CR1 #288).
-            res.problem = "no-key"
-        else:
-            res.problem = "bad"
-        break
+            return "unsigned"
+        if chk.status == "good":
+            return "disabled" if fpr in known else "unknown-signer"
+        # A signature that names a key none of `authorities` has: nothing was verified, so nobody
+        # is a new signer yet, whatever name the commit carries. It was an unknown signer, offered
+        # for trusting under the commit author's name (CR1 #288).
+        return "no-key" if chk.status == "nokey" and fpr else "bad"
+    refused: list[str] = []           # the commits this walk refused: where it stopped
+    at = len(order)
+    for at, c in enumerate(order):
+        if c in accepted:
+            continue
+        chk = check_commit(repo, c, keys())
+        if (fresh and chk.status == "good" and chk.signer.kind == "gpg" and chk.signer.fingerprint.upper() in enabled
+                and fresh(chk.signer.fingerprint)):
+            chk = check_commit(repo, c, keys())
+        if not (chk.status == "good" and same_key(chk.signer.kind, chk.signer.fingerprint) in enabled):
+            res.stopped, res.problem, refused = chk, problem(chk), [c]
+            break
+        had = [(a, a.key) for a in authorities]
+        if took:
+            try:
+                took(c)
+            except KeysOverLimit as e:
+                res.stopped, res.problem, res.detail, refused = chk, "keys", str(e), [c]
+                break
+        accepted[c] = chk
+        changed = {a.fingerprint.upper() for a, key in had if a.key != key}
+        beside = _refused_beside(repo, c, order[:at], parents, accepted, changed, keys()) if changed else []
+        if beside:
+            res.stopped, res.problem, refused = beside[0], problem(beside[0]), [again.commit for again in beside]
+            break
+    # what is built on a refused commit is refused with it
+    lost = set(refused)
+    for c, above in parents.items():
+        if c not in lost and any(p in lost for p in above):
+            lost.add(c)
+    for c in lost & set(accepted):
+        del accepted[c]
+    # What this sync has accepted, in the walk's order: this walk's commits, and those of the walks before it, which
+    # may lie after this walk's stop. A second walk stops before a commit the first accepted when the first refused
+    # a commit beside a publication, which is listed before it, and the second comes to that commit again: cut at
+    # its stop, it dropped the publishing commit and verified nothing (#881's review, U01-3).
+    kept = {c: accepted[c] for c in order if c in accepted}
+    # The line the verified commit moves along: each accepted commit that is built on the one before it, from
+    # `since` on. `built[c]` is how many of the line's commits c is built on (they are one line, so the first
+    # that many), -1 for a commit that isn't built on `since`.
+    line: list[str] = []
+    built: dict[str, int] = {}
+    for c, above in parents.items():
+        on = max([built.get(p, 0 if p == since else -1) for p in above], default=-1) if since else \
+            max([built.get(p, 0) for p in above], default=0)
+        if on == len(line) and c in kept:
+            line.append(c)
+            on += 1
+        built[c] = on
+    # and no further than what every commit that no walk of this sync reached is built on (see above)
+    unread = [c for c in order[at + 1:] if c not in lost and c not in accepted]
+    reach = min([max(built[c], 0) for c in unread] + [len(line)])
+    res.verified = line[reach - 1] if reach else since
+    res.checks = [*kept.values()] + ([res.stopped] if res.stopped else [])
+    # Of those, the commits that are applied: the verified commit and what it is built on. The rest were accepted
+    # and are not applied: a commit on a branch not yet joined to the verified line, one the verified commit was
+    # held back from (above), and one an earlier walk of this sync accepted that lies after this walk's stop. What
+    # is said of a signer's applied changes ("Last signed") was said of every accepted commit (#881's review, B2-2).
+    under, todo = set(), [res.verified] if res.verified in kept else []
+    while todo:
+        c = todo.pop()
+        if c not in under:
+            under.add(c)
+            todo.extend(parents.get(c, []))
+    res.applied = [chk for c, chk in kept.items() if c in under]
     return res
+
+
+def _refused_beside(repo: str, publishing: str, before: list[str], parents: dict[str, list[str]], accepted: dict[str, Check],
+                    changed: set[str], keys: list[str]) -> list[Check]:
+    """The checks, made again with `keys`, of the accepted commits of `before` that no longer verify now that
+    the commit `publishing` changed the keys of the Authorities `changed` (their fingerprints): of those
+    commits, the ones one of these keys signed that aren't under `publishing` (R10.7.4). A commit under it
+    was checked with the key as it was before, and stays: a revocation doesn't take back what its key
+    signed under the commit that publishes it."""
+    under, todo = {publishing}, [publishing]
+    while todo:
+        for p in parents.get(todo.pop(), []):
+            if p not in under:
+                under.add(p)
+                todo.append(p)
+    out = []
+    for c in before:
+        signer = accepted[c].signer if c in accepted else None
+        if signer and c not in under and signer.kind == "gpg" and signer.fingerprint.upper() in changed:
+            again = check_commit(repo, c, keys)
+            if again.status != "good":
+                out.append(again)
+    return out

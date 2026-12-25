@@ -292,7 +292,9 @@ of the Trust. Accepted signature types:
 - **GPG**, verified against the Authority's public key.
 - **SSH**, verified by AppKata itself against the Authorities' public keys. An SSH signature
   carries the key it was made with: the commit is accepted when the signature verifies with that
-  key and the key is an enabled Authority's, by its fingerprint. No `allowed_signers` file is
+  key and the key is an enabled Authority's, by its fingerprint. An SSH fingerprint is compared
+  as it is written: it is base64, where a capital and a small letter are different digits (an
+  OpenPGP fingerprint is hex digits, the same key in either case). No `allowed_signers` file is
   built and OpenSSH isn't used, because `ssh-keygen -Y` needs OpenSSH 8.2+ and some supported
   systems ship older ones.
 - **Nostr**, for ngit Trusts, where the repository state event is signed by a maintainer's
@@ -314,8 +316,7 @@ R10.7.1. When a Trust is added (R7.6.2), the commit that last changed `AppKata.m
 folder, whichever changed later, must be signed. Its signing keys become the first Authorities,
 trusted on first use after the user confirms them. When branches that each changed the file or the
 folder were joined by a merge that left both as every one of them had them, several commits
-changed them last: each of them must be signed, and the signing keys of all of them are the ones
-shown.
+changed them last: each of them must be signed, and the signing keys of all of them are shown.
 
 An OpenPGP Authority is a main key, known by that key's fingerprint. A commit signed with one of
 the key's signing subkeys is signed by that Authority, and it is the main key's fingerprint and
@@ -360,7 +361,8 @@ key, by a fingerprint, so AppKata looks for that key, in two places and in this 
    request says: not the Trust, its URL or the commit. As with any request, the key server also
    learns the address it came from and when. It is asked when a Trust is added, and at each Sync
    for as long as a change of a Trust is signed by a key that hasn't been found (R10.8); R10.7.4
-   has the one other time it is asked. What the signer's own commit has in its keys folder, a
+   has the other times it is asked, each about a key AppKata has: a signer's when a Trust is added
+   or imported, and an Authority's own. What the signer's own commit has in its keys folder, a
    folder over its limits too, is not read and decides nothing here: the key server is asked, and
    the key found there makes its owner a new signer to confirm (R10.8).
 
@@ -393,32 +395,56 @@ no parent has. A merge that an Authority signed doesn't vouch for an unsigned co
 The version applied is always built on the one applied before it: a signed commit on a branch that
 no signed merge has joined to that one doesn't replace it.
 
-R10.7.4. **An OpenPGP key that changes.** An OpenPGP key changes after an Authority was added:
-its owner gives it a later expiry date, adds a signing subkey to it, or revokes it. So the copy of
-the key AppKata keeps for an Authority is brought up to date. At every sync AppKata reads the keys
-the Trust publishes in the `.appkata/keys/` folder of its repository, as the last verified commit
-has it and then as each commit it verifies has it, in the order of the history (R10.7.1), and
-adds to its own copy what a published copy of the same key holds that its own doesn't. What a
-key's owner publishes so counts from the commit that publishes it: the changes after that commit
-are checked with it, and a change before it in the history was checked without it, so a
-revocation doesn't take back a change its key signed under the commit that publishes it. The
-commit that publishes a copy is checked like any other, with the copy AppKata has by then: the
-owner of a revoked key publishes the revocation in a commit signed with that key, which AppKata's
-copy doesn't yet know as revoked, or another Authority publishes it; and a key that is already
-past its date in AppKata's copy can't sign the commit that brings its later date, which is
-published while the key is in its dates, or by another Authority, or found at the key server
-(below). A copy is of
-the same key when its main key has the Authority's fingerprint; no other key is taken for it,
-whatever name it carries. Only what the key's owner signed with that key is added, and nothing is
-ever taken away: an older copy doesn't undo a revocation or bring an earlier expiry date back. That
-holds for each of the key's subkeys too: a signing subkey its owner retired, by revoking it or by
-giving it an end date that has passed, stays retired, and stays in AppKata's copy as such, whatever
-older copy is published afterwards. When
-a change is signed by an enabled Authority's key that has expired, and the repository had no newer
-copy, AppKata asks keys.openpgp.org for the key by its fingerprint and takes that copy in the same
-way; the key server is not asked about an Authority's key at any other time. A change signed by a
-key or a subkey that has expired or was revoked, as the copy then stands, counts as one whose
-signature doesn't verify (R10.8).
+R10.7.4. **An OpenPGP key that changes.** An OpenPGP key changes after an Authority was added: its
+owner gives it a later expiry date, adds a signing subkey to it, or revokes it. So the copy of the
+key AppKata keeps for an Authority is brought up to date. At every sync AppKata reads the keys the
+Trust publishes in the `.appkata/keys/` folder of its repository, as the last verified commit has
+it and then as each commit it verifies has it, in the order of the history (R10.7.1), and adds to
+its own copy what a published copy of the same key holds that its own doesn't. What a key's owner
+publishes so counts from the commit that publishes it: the changes after that commit are checked
+with it, and a change before it in the history was checked without it, so a revocation doesn't
+take back a change its key signed under the commit that publishes it. A change on a branch beside
+that commit, neither under it nor built on it, is checked too with what the commit takes away from
+the key that signed it (a revocation of the key or of a signing subkey, an earlier end date),
+whichever of the two the history lists first: a change signed by a revoked key counts only under
+the commit that publishes the revocation, never on a branch beside it. That is said of the changes
+a sync has yet to apply: a change that an earlier sync applied stays applied when the revocation
+of its key arrives afterwards on a branch beside it, since the version applied never goes back
+(R10.7.3), and the revocation counts for the key's changes from then on. What the commit adds to a
+key, a signing subkey or a later date, counts in the history's order alone: for the changes listed
+after the commit, and not for a change on a branch beside it that the history lists first. Such a
+change stops the Trust as one whose key isn't found or has expired (R10.8), and it is applied once
+the key server has that copy of the key (R10.7.1, and below). When a Trust stops at a change
+(R10.8), a change that wasn't reached may be such a publication, unless it is built on the change
+the Trust stopped at; so the version applied is then the last verified one that every such change
+is built on. The commit that publishes a copy is checked like any other, with the copy AppKata has
+by then: the owner of a revoked key publishes the revocation in a commit signed with that key,
+which AppKata's copy doesn't yet know as revoked, or another Authority publishes it; and a key
+that is already past its date in AppKata's copy can't sign the commit that brings its later date,
+which is published while the key is in its dates, or by another Authority, or found at the key
+server (below). A copy is of the same key when its main key has the Authority's fingerprint; no
+other key is taken for it, whatever name it carries. Only what the key's owner signed with that
+key is added, and nothing is ever taken away: an older copy doesn't undo a revocation or bring an
+earlier expiry date back. That holds for each of the key's subkeys too: a signing subkey its owner
+retired, by revoking it or by giving it an end date that has passed, stays retired, and stays in
+AppKata's copy as such, whatever older copy is published afterwards.
+
+The key server is asked as well (R10.7.1). Before a change signed by an enabled Authority's
+OpenPGP key is applied, AppKata asks keys.openpgp.org for that key, by the Authority's
+fingerprint, and takes its copy in the same way: once in a sync for a key, and only in a sync that
+has a change by that key that isn't applied yet. Whoever can push to the Trust's repository
+chooses the history a follower is given, and can leave out a revocation's commit; the key server's
+copy is not theirs to choose. What is found there has no commit it counts from: it counts for
+every change by that key that isn't applied yet, so a key revoked there signs no such change, the
+commit in which its owner publishes that revocation neither. It is asked in that way too when a
+Trust is added or imported (R11.2), once for each OpenPGP key that signed a commit the Trust would
+start at, and no Trust is added at a commit whose key is revoked there. When the key server can't
+be reached or has no copy, AppKata's own copy is the one used. A key server that gave no answer (a
+request timed out, couldn't connect, met its rate limit, or ended in HTTP 502, 503 or 504 or in an
+answer cut short) is asked nothing more in that Sync, import or Add trust. When a change is signed
+by an enabled Authority's expired key and the repository has no newer copy, it is asked the same
+way, unless this sync already asked for that key. A change signed by a key or a subkey that has
+expired or was revoked, as the copy then stands, is one whose signature doesn't verify (R10.8).
 
 A revocation is published as the revoked key's export, or by itself: the revocation certificate
 gpg makes with a key (`gpg --gen-revoke`, or the one gpg keeps for a key in `openpgp-revocs.d`), in
@@ -426,6 +452,16 @@ a file of the keys folder named like a key's. Such a block holds no key, so it i
 AppKata's copy of each OpenPGP Authority's key in turn, each in a keyring of its own, and gpg takes
 it only for the key whose owner made it. A block that holds a key is read as that key and never
 meets the copy of another.
+
+A key's owner publishes its revocation themselves in this order: the revocation certificate is
+written into the keys folder as it is (the one gpg keeps in `openpgp-revocs.d` has a colon before
+its first line, which is taken out), without being imported into the owner's own keyring; the
+commit that adds it is signed with the key; and only then is the certificate imported
+(`gpg --import`). gpg signs with no key it holds a revocation of, so an owner who imports it first
+can no longer sign the commit that publishes it. The other way is for another Authority of the
+Trust to publish the certificate, in a commit that Authority signs: the owner then signs nothing.
+Once keys.openpgp.org has the revocation as well, a follower that hasn't applied the owner's own
+commit stops at it (above), while another Authority's commit is applied whenever it is synced.
 
 A key may name a **designated revoker**, another key that is allowed to revoke it. That revoker's
 revocation (`gpg --desig-revoke`, published as gpg writes it or inside the revoked key's export)
@@ -449,11 +485,11 @@ R10.8. **Unsigned changes and unknown signers.**
   applied. The key appears in the Trust Detail panel as a pending new signer (R7.6.6). Choosing
   **Trust signer** adds it as an Authority and applies the change.
 - A change signed with an OpenPGP key that AppKata can't find (R10.7.1) is not applied either,
-  and the Trust row's warning names the key and the commit. Nothing has verified the signature,
-  so nobody is shown as a new signer, whatever author the commit names. The key is looked for
-  again at each Sync. Once it is found, its owner is a pending new signer as above; when it turns
-  out to be an Authority's own key, in a newer copy than AppKata had (R10.7.4), that copy is kept
-  and the change is applied.
+  and the Trust row's warning names the key, the commit and where it was looked for: the key
+  server only when it answered. Nothing has verified the signature, so nobody is shown as a new
+  signer, whatever author the commit names. The key is looked for again at each Sync. Once it is
+  found, its owner is a pending new signer as above; when it is an Authority's own key, in a
+  newer copy than AppKata had (R10.7.4), that copy is kept and the change is applied.
 - Disabling an Authority doesn't affect commits verified before it was disabled.
 
 R10.9. **Authority identities.**
