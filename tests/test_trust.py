@@ -5081,6 +5081,31 @@ def test_an_https_host_outside_ascii_with_a_part_idna_2008_has_no_name_for_is_re
     assert "A part that is the IDNA form of a name taken here (`xn--mnchen-3ya`) is taken beside one of another script" in r
 
 
+# U05-2b (#945's review, pass 3; a regression of 6636944). B4-3's fix took a mark anywhere in a host outside ASCII, the first
+# character of a part too, where `\w` had refused one: IDNA 2008 has no name for a part that starts with a mark, and
+# git connected nowhere for `\u0301mü.example`. How it slipped past: the marks B4-3's tests have all follow a letter,
+# as marks do in a word. The class is U05-2a's, a part's shape, at its first character: so marks of every script
+# stand first in a part here, one in 11 of those IDNA 2003 knows, and git is asked about each.
+def test_an_https_host_with_a_part_that_starts_with_a_mark_is_refused_and_git_is_asked_about_each():
+    import unicodedata
+    from appkata_core import http
+    marks = [chr(c) for c in range(0x80, 0x30000) if unicodedata.category(chr(c))[0] == "M" and unicodedata.ucd_3_2_0.category(chr(c)) != "Cn"]
+    after_a_letter = [c for c in [*marks[::11], "\u0345", "\u034f", "\ufe0f"] if gitsig.https_target(f"https://a{c}.example/x")]
+    # a mark that IDNA maps to a letter (the iota written below), or to nothing (a variation selector), starts no part as
+    # the name is read, and is taken: git fetches the same name for it
+    mapped_away = {f"{c}a.example": http._idna(f"{c}a.example") for c in after_a_letter if gitsig.https_target(f"https://{c}a.example/x")}
+    assert set(mapped_away.values()) == {"xn--a-fmb.example", "a.example"} and len(mapped_away) < 8, mapped_away
+    first = [f"{c}a.example" for c in after_a_letter if f"{c}a.example" not in mapped_away]
+    assert len(first) > 40, len(first)
+    refused = ["\u0301mü.example", "a.\u0301b.example", "mü.\u0301b.example", "xn--m-eha36m.münchen.example", *first]
+    nowhere = held_to_git(refused, {"a\u0301.münchen.example": "xn--1ca.xn--mnchen-3ya.example", "mu\u0308.a\u0308b.example": "xn--tda.xn--b-zfa.example",
+                                    **mapped_away})
+    if asked_to_connect("https://straße.example/x") == "xn--strae-oqa.example:443":         # this git reads hosts by IDNA 2008
+        assert nowhere == refused
+    r = " ".join(reqdocs.item("R7.6.1").split())
+    assert "when one of its parts, between two dots, starts with a mark, or has `-` at an end" in r
+
+
 @pytest.mark.parametrize("form", ["ssh://git@{}/jo/reviews.git", "ssh://{}:2222/jo/reviews.git", "git@{}:jo/reviews.git"])
 def test_an_ssh_host_outside_ascii_is_refused_as_git_gives_it_to_ssh_as_written(form, tmp_path):
     for host in [*HOSTS_OF_OTHER_SCRIPTS, *HOSTS_NO_TRUST_CAN_HAVE[:3]]:

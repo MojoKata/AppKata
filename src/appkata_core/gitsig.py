@@ -202,9 +202,13 @@ def _a_part(part: str) -> bool:
     The one part with "--" there that has a name is a part in its IDNA form already (`xn--mnchen-3ya`), and only
     when it is the form of a name this rule takes: IDNA 2008 reads it back, so `xn--abc` and `xn--zz` beside
     `münchen` were taken and never fetched too. (A host wholly in ASCII is not read by any IDNA, and is taken as
-    it is written: `_a_host`.)"""
+    it is written: `_a_host`.)
+
+    Nor has it a name for a part that starts with a mark, which is written on the letter before it and has none
+    there. `\\w[\\w.-]*` refused one, a mark being no `\\w`, and the rule that took marks took them anywhere:
+    `\\u0301mü.example` was taken, and git connected nowhere for it (U05-2b)."""
     def shaped(text: str) -> bool:
-        return not (text.startswith("-") or text.endswith("-") or text[2:4] == "--")
+        return not (text.startswith("-") or text.endswith("-") or text[2:4] == "--" or unicodedata.category(text[:1] or "a")[0] == "M")
     try:
         if not part.isascii():
             return shaped(encodings.idna.nameprep(part))

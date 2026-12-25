@@ -93,8 +93,9 @@ address is fetched from that name's IDNA form (`https://münchen.example/reviews
 `xn--mnchen-3ya.example`). A host is no such name when it has `ß`, `ς`, a zero-width joiner or a
 zero-width non-joiner, which IDNA 2003 and IDNA 2008 read apart; when it has a character IDNA
 2003 doesn't know, or one that is written and not seen; when its IDNA form changes with its
-case; or when one of its parts, between two dots, has `-` at an end or `--` in its third and
-fourth places as IDNA maps it, for which IDNA 2008 has no name. A part that is the IDNA form of
+case; or when one of its parts, between two dots, starts with a mark, or has `-` at an end or
+`--` in its third and fourth places as IDNA maps it, for which IDNA 2008 has no name. A part
+that is the IDNA form of
 a name taken here (`xn--mnchen-3ya`) is taken beside one of another script, and no other part
 that starts `xn--`. An SSH address's host is written
 in ASCII: git gives ssh the host as it is written, and ssh looks that text up as it is, so a host
