@@ -6315,12 +6315,12 @@ def test_an_import_takes_each_entry_that_cant_be_read_as_a_problem_and_goes_on_w
     good = {"sources": [{"url": "https://github.com/jo/good"}], "app_settings": [{"url": "https://github.com/jo/good", "pinned": "1.0"}],
             "trusts": [{"url": repo.url, "name": "Reviews", "authorities": exported(keys, 0)}]}
     bad = {"a Source that is no entry": ("sources", NO_ENTRY, "a Source: it couldn't be read ("),
-           "a Source whose url is no text": ("sources", [{"url": 5}, {"url": {"a": 1}}], ": it couldn't be read ("),
+           "a Source whose url is no text": ("sources", [{"url": 5}, {"url": {"a": 1}}], "a Source: it couldn't be read ("),
            "a Source whose input_url is no text": ("sources", [{"url": "https://github.com/jo/x", "input_url": {"a": 1}}],
                                                    "https://github.com/jo/x: it couldn't be read ("),
            "a pin that is no entry": ("app_settings", NO_ENTRY, "a pin: it couldn't be read ("),
            "a pin without its url": ("app_settings", [{"pinned": "1.0"}], "a pin: it couldn't be read (KeyError: 'url')"),
-           "a pin whose url is no text": ("app_settings", [{"url": 5, "pinned": "1.0"}, {"url": None}], ": it couldn't be read (TypeError: its url isn't text)"),
+           "a pin whose url is no text": ("app_settings", [{"url": 5, "pinned": "1.0"}, {"url": None}], "a pin: it couldn't be read (TypeError: its url isn't text)"),
            "a pin whose version is no text": ("app_settings", [{"url": "https://github.com/jo/x", "pinned": {"a": 1}}],
                                               "https://github.com/jo/x: it couldn't be read ("),
            "sources that are no list": ("sources", {"url": "https://github.com/jo/x"}, "the file's sources aren't a list: none of them is read"),
@@ -6330,7 +6330,7 @@ def test_an_import_takes_each_entry_that_cant_be_read_as_a_problem_and_goes_on_w
     data = {k: ([*entries, *v] if k == key and isinstance(entries, list) else entries if k == key else v) for k, v in good.items()}
     out = transfer.apply(db, Http(), data, root)            # it raised, at the first of them
     wrong = len(entries) if isinstance(entries, list) else 1
-    assert len(out["problems"]) == wrong and all(said in p for p in out["problems"]), out
+    assert len(out["problems"]) == wrong and all(p.startswith(said) for p in out["problems"]), out
     lost = key if not isinstance(entries, list) else ""             # nothing of a list that is no list is read; the rest is
     assert (out["sources"], out["trusts"], out["skipped"]) == (lost != "sources", lost != "trusts", 0), out
     assert [s["url"] for s in db.all("SELECT * FROM sources")] == ([] if lost == "sources" else ["https://github.com/jo/good"])
@@ -6392,6 +6392,28 @@ def test_an_import_stores_no_settings_of_a_source_that_arent_an_object_and_says_
     assert stored == {"https://github.com/jo/x": {}, "https://github.com/jo/y": {"track_only": True}, "https://github.com/jo/z": {}}
     assert all(isinstance(st.get("track_only", False), bool) for st in stored.values())             # as the Sources list reads them
     assert transfer.export(db, {})["sources"][0]["settings"] == {}
+
+
+# G3-1 (#945's review, pass 3; latent, fixed here by decision 32). An import's problem names the entry it is about by its name,
+# else its address, and took either as it came: a name that is an object or a number was written out in Python's
+# form (`{'x': 1}: ...`, `5: ...`), which says nothing of which entry of the file it is, where its address would.
+# How it slipped past: the tests of a Trust that can't be read name it by a name that is text, or have no entry.
+# The class is F3-1's, a value somebody else wrote taken as it came, in what is shown: so a name and an address
+# that are each no text are here, for a Trust, a Source and a pin.
+def test_an_imports_problem_names_an_entry_by_its_name_or_address_only_where_that_is_text(tmp_path):
+    from appkata_core import transfer
+    db = DB(str(tmp_path / "appkata.db"))
+    keys = SshKeys()
+    twice = {"authorities": exported(keys, 0) * 2}              # (a Trust that isn't added, for a reason found before anything is fetched)
+    out = transfer.apply(db, Http(), {
+        "trusts": [{"url": "https://example.org/a", "name": {"x": 1}, **twice}, {"url": "https://example.org/b", "name": 5, **twice},
+                   {"url": "https://example.org/c", "name": "", **twice}, {"url": "https://example.org/d", "name": "Reviews\nof mine", **twice},
+                   {"url": 5, "name": ["x"]}, {"url": {"a": 1}}, {"name": "No address"}],
+        "sources": [{"url": 5}, {"url": {"a": 1}, "name": "x"}], "app_settings": [{"url": 5}, {"url": "https://github.com/jo/x", "pinned": [1]}]})
+    said = [p.partition(": ")[0] for p in out["problems"]]
+    assert said == ["a Source", "a Source", "a pin", "https://github.com/jo/x", "https://example.org/a", "https://example.org/b", "https://example.org/c",
+                    "Reviews of mine", "a Trust", "a Trust", "No address"], out["problems"]
+    assert not any("{" in p.partition(": it couldn't")[0] for p in out["problems"])
 
 
 # B2-2. The Windows tier has no gpg, so a test marked `needs_gpg` skips there, and a skip its list doesn't name

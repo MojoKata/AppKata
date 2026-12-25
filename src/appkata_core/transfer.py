@@ -127,9 +127,15 @@ def _entries(data: dict, key: str, out: dict) -> list:
 
 
 def _named(entry, what: str) -> str:
-    """How a problem names an entry of the file: by its name or its address, else as `what` ("a Trust")."""
-    named = (entry.get("name") or entry.get("url")) if isinstance(entry, dict) else ""
-    return one_line(str(named)) if named else what
+    """How a problem names an entry of the file: a Trust by its name, any entry by its address, each only where it
+    is text that isn't empty, else as `what` ("a Trust", "a Source", "a pin"). Either was taken as it came: a
+    name that is an object or a number was written out in Python's form (`{'x': 1}: ...`, `5: ...`), which
+    says nothing of which entry it is, where the address beside it would (#945's review, G3-1)."""
+    if isinstance(entry, dict):
+        for key in ("name", "url") if what == "a Trust" else ("url",):
+            if isinstance(entry.get(key), str) and one_line(entry[key]):
+                return one_line(entry[key])
+    return what
 
 
 def _couldnt(out: dict, what: str, entry, e: Exception) -> None:
