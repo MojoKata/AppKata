@@ -606,7 +606,7 @@ def test_a_files_owners_are_the_requirements_rule_on_generated_histories(tmp_pat
                 several += len(want) > 1
                 # and a commit that has the file as the tip has it is built on the owners under it by that way alone:
                 # the ones the rule finds from that commit down (`Owned.built`, one pass for all of them)
-                for c in got.ways[f]:
+                for c in got.way(f):
                     assert commits[names.index(c)][1].get(f) == commits[top][1].get(f)
                     assert got.built_on(f, c) <= set(got.owners[f]) & {names[k] for k in under[names.index(c)]}
                     below = owned(names.index(c), f, under[since] if since is not None else set())
@@ -5685,3 +5685,55 @@ def test_a_halt_at_an_unsigned_owner_names_the_commit_built_on_it_whose_signatur
     write(repo, "read again\n", "README.md")
     devtools.commit(repo, "read again", ssh_seed=A)
     assert synced(env, tid)["problem"] == ""
+
+
+# U01-4, a question the owner's standing approval decided (B, decision 17: no limit, as decision 5 has it, and less kept
+# in memory, with nothing a user sees changed). Decision 5 was made on a figure for one file. A Trust has up to 65,
+# and each cost what the one did: git's whole line for every file of every commit, cut into all its parts at once,
+# a record of its own of where each file differs, and a way down the history kept for every file. How it slipped
+# past: the cost tests count git runs and commits read, for one file. The class is "a cost measured for one of the
+# things there may be 65 of", so what finding the owners takes at most, and what it keeps, are measured here with 2
+# key files and with 32, for the two histories that made it large.
+@pytest.mark.parametrize("history", ["every commit changes every file, under merges that keep a side's files",
+                                     "each key file added by a commit of its own, under a long line of other work"])
+def test_finding_the_owners_of_many_key_files_takes_little_more_memory_than_of_a_few(tmp_path, history):
+    import gc
+    import tracemalloc
+    took = {}
+    for keys in (2, 32):
+        names = [f".appkata/keys/k{n:02}.asc" for n in range(keys)]
+        if history.startswith("every commit"):
+            # decision 5's history, with each key file's places its own: one commit of the main line leaves it out
+            commits = [([], {"AppKata.md": "0\n", **{k: "0\n" for k in names}})]
+            for i in range(300):
+                main = len(commits) - 1
+                ours = {"AppKata.md": f"a{i}\n", **{k: f"a{i}\n" for n, k in enumerate(names) if n != i}}
+                side = {"AppKata.md": f"s{i}\n", **{k: f"s{i}\n" for k in names}}
+                commits += [([main], ours), ([main], side), ([main + 1, main + 2], side)]
+        else:
+            has = {"AppKata.md": "0\n"}
+            commits = [([], has)]
+            for k in names:
+                has = {**has, k: "a key\n"}
+                commits.append(([len(commits) - 1], has))
+            commits += [([n], has) for n in range(len(commits) - 1, len(commits) + 599)]
+        repo = str(tmp_path / str(keys))
+        commit = imported(repo, commits)
+        gc.collect()
+        tracemalloc.start()
+        try:
+            before = tracemalloc.get_traced_memory()[0]
+            got = gitsig.Owned(repo, commit[-1], "AppKata.md")
+            for f in got.files:                 # and each file asked about in turn, as judging a tip whose owners all wait does
+                assert got.built(f)[commit[-1]] and got.above(f)[:1] in ([commit[-1]], [])
+            gc.collect()
+            kept, most = (size - before for size in tracemalloc.get_traced_memory())
+        finally:
+            tracemalloc.stop()
+        took[keys] = (kept, most)
+        # what is found is what it was: the last merge chose every file; or each file's owner is the commit that added it
+        want = [commit[-1]] if history.startswith("every commit") else None
+        assert all(got.owners[f] == (want or [commit[1 + names.index(f)] if f in names else commit[0]]) for f in got.files)
+        del got
+    # (measured at 16 times the key files: 7.2 times the most memory and 6.5 times the memory kept, before; 2.5 and 1.1 now)
+    assert took[32][1] < 4 * took[2][1] and took[32][0] < 2 * took[2][0], took

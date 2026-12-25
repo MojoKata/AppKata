@@ -301,7 +301,7 @@ def show(repo: str, commit: str, path: str) -> str:
     return git(repo, "show", f"{commit}:{path}")
 
 
-def _history(repo: str, revs: list[str], paths: list[str]) -> tuple[dict[str, list[str]], dict[str, dict[str, set[str]]]]:
+def _history(repo: str, revs: list[str], paths: list[str]) -> tuple[dict[str, list[str]], dict[str, dict[str, list[str]]]]:
     """({commit: its parents} of the commits `git rev-list` gives for `revs`, {commit: {parent: the files, at or
     under `paths`, that the commit has otherwise than that parent}} of the commits that differ from a parent), both
     parents before children. A commit with no parent that has something at `paths` differs from "". A file one
@@ -313,32 +313,44 @@ def _history(repo: str, revs: list[str], paths: list[str]) -> tuple[dict[str, li
     people a path that holds a character outside ASCII, a quote or a backslash is written in quotes with
     escapes, which is no file's name (#839's review, P2-3). Telling which merges bring nothing new ran git
     several times for each merge: a history of 1600 such merges, which anyone who can push makes without a key,
-    held every sync for 40 seconds (CR1 #874)."""
+    held every sync for 40 seconds (CR1 #874).
+
+    Of each file that differs git is asked for the kind of difference and the name alone (`--name-status`: a
+    letter, and then the name, whatever it is), and its answer is read from one end to the other with one
+    text kept for a name, however often it comes. The whole of git's line was asked for (the modes and the two
+    objects' names, a hundred characters a file) and cut into all its parts at once: for a history in which
+    every commit changes 65 files that was most of 1.3 GB at 39,001 commits (#945's review, U01-4)."""
     parents = {line.split()[0]: line.split()[1:]
                for line in git(repo, "rev-list", "--topo-order", "--reverse", "--parents", *revs, "--").splitlines() if line}
     if not parents:
         return {}, {}
     pairs = [(c, p) for c, above in parents.items() for p in above or [""]]
-    out = git(repo, "--literal-pathspecs", "diff-tree", "--stdin", "--always", "--root", "-r", "--no-renames", "-z", "--", *paths,
-              input="".join(f"{c} {p}".rstrip() + "\n" for c, p in pairs).encode())
-    differs: dict[str, dict[str, set[str]]] = {}
-    fields = out.split("\0")
-    at, n = -1, 0
-    while n < len(fields):
-        one = fields[n]
-        if one.startswith(":"):             # what differs, and after it the file's name
-            if at < 0 or n + 1 >= len(fields):
+    out = git(repo, "--literal-pathspecs", "diff-tree", "--stdin", "--always", "--root", "-r", "--no-renames", "--name-status", "-z",
+              "--", *paths, input="".join(f"{c} {p}".rstrip() + "\n" for c, p in pairs).encode())
+    differs: dict[str, dict[str, list[str]]] = {}
+    named: dict[str, str] = {}
+
+    def fields():
+        start = 0
+        while start < len(out):
+            end = out.find("\0", start)
+            end = len(out) if end < 0 else end
+            yield out[start:end]
+            start = end + 1
+    at, read = -1, fields()
+    for one in read:
+        if not one:
+            continue
+        if len(one) < 40:                   # the kind of difference (a letter), and after it the file's name
+            name = next(read, None)
+            if at < 0 or name is None:
                 break
             c, p = pairs[at]
-            differs.setdefault(c, {}).setdefault(p, set()).add(fields[n + 1])
-            n += 2
-        elif one:                           # the next pair's answer starts with its commit's name
+            differs.setdefault(c, {}).setdefault(p, []).append(named.setdefault(name, name))
+        else:                               # the next pair's answer starts with its commit's name
             at += 1
             if at >= len(pairs) or one != pairs[at][0]:
                 break
-            n += 1
-        else:
-            n += 1
     else:
         if at == len(pairs) - 1:
             return parents, differs
@@ -444,8 +456,10 @@ class Owned:
     follows that parent alone, which hides a merge that takes the file back to an old state.
 
     An owner that is part of the version applied last isn't named: such a file passed when that version was
-    applied (R10.7), so only the owners among the commits of `since..tip` are kept (`owners`), and the way to
-    them (`ways`).
+    applied (R10.7), so only the owners among the commits of `since..tip` are kept (`owners`). The way to them
+    (`way`) and what each commit on it is built on (`built`) are worked out when asked, for a file whose owner
+    doesn't pass by itself, and kept for the file asked about last alone: each is as large as the history, and
+    a Trust has up to 65 files.
 
     It costs two git runs, or four, whatever the history holds (`_history`): four when a merge's answer can't
     be told from `since..tip` (`_changes`), and the whole history is read. Nothing here checks a signature."""
@@ -461,8 +475,10 @@ class Owned:
         # the key files first: they are judged first (R10.7.4)
         self.files = sorted([*has, *self.removed]) + [path]
         self.owners: dict[str, list[str]] = {}          # a file's owners that aren't applied yet, parents before children
-        self.ways: dict[str, dict[str, list[str]]] = {}     # {file: {commit that has it as the tip does: the parents that do too}}
-        self._built: dict[str, dict[str, int]] = {}         # `built` of each file asked about
+        self._pairs: list[tuple[str, str]] = []         # each (commit, parent) that differ in one of the files
+        self._at: dict[str, tuple[int, ...]] = {}       # {file: which of `_pairs` differ in it}
+        self._way: tuple[str, dict[str, list[str]]] = ("", {})      # (the file asked about last, its `way`)
+        self._built: tuple[str, dict[str, int]] = ("", {})          # (the file asked about last, its `built`)
         revs = [f"{since}..{tip}" if since else tip]
         self.parents, differs = _history(repo, revs, [path, KEYS_FOLDER])
         self._applied: set[str] = set()                 # the applied version's commits, when the whole history was read
@@ -479,53 +495,95 @@ class Owned:
             self._find(differs, "")
         self.order = {c: n for n, c in enumerate(self.parents)}
 
-    def _find(self, differs: dict[str, dict[str, set[str]]], since: str) -> bool:
-        """Fill `owners` and `ways` from the commits read; False when a merge's answer can't be told from them."""
-        told: dict[frozenset, set[str] | None] = {}       # files that differ at the same places have the same changes
+    def _find(self, differs: dict[str, dict[str, list[str]]], since: str) -> bool:
+        """Fill `owners` from the commits read; False when a merge's answer can't be told from them.
+
+        Files that differ at the same places have the same changes and the same owners, so they are told together,
+        once (`_changes`), and nothing of one group is kept while the next is told. Each file had its own record
+        of the places, and each group its changes, kept until the last file was done, with a way for every file:
+        a history made for it (decision 5's, with each of 64 key files changed at places of its own) took 1.3 GB
+        at 39,001 commits (#945's review, U01-4; the owner's decision 17: B). What is kept for a file is the
+        numbers of the pairs that differ in it, one tuple for the files of a group."""
+        pairs: list[tuple[str, str]] = []
+        at: dict[str, list[int]] = {f: [] for f in self.files}
+        for c, of in differs.items():
+            for p, files in of.items():
+                n = len(pairs)
+                pairs.append((c, p))
+                for f in files:
+                    if f in at:
+                        at[f].append(n)
+        groups: dict[tuple[int, ...], list[str]] = {}
         for f in self.files:
-            mine = {c: [p for p, files in of.items() if f in files] for c, of in differs.items() if any(f in files for files in of.values())}
-            places = frozenset((c, tuple(above)) for c, above in mine.items())
-            if places not in told:
-                told[places] = _changes(self.parents, mine, since)
-            changes = told[places]
+            groups.setdefault(tuple(at.pop(f)), []).append(f)
+        self._pairs, self._at, self._way, self._built = pairs, {}, ("", {}), ("", {})
+        found: dict[str, list[str]] = {}
+        for places, files in groups.items():
+            mine = self._differs(places)
+            changes = _changes(self.parents, mine, since)
             if changes is None:
                 return False
-            owners, ways, todo = [], {}, [self.tip]
-            while todo:
-                c = todo.pop()
-                if c in ways or c not in self.parents or c in self._applied:        # seen, or of the applied version
-                    continue
-                # an owner's way ends at it; any other commit has the file of the parents it doesn't differ from
-                ways[c] = [] if c in changes else [p for p in self.parents[c] if p not in mine.get(c, ())]
-                if c in changes:
-                    owners.append(c)
-                todo.extend(ways[c])
-            self.ways[f] = ways
-            found = set(owners)
-            self.owners[f] = [c for c in self.parents if c in found]
+            owners = self._down(mine, changes)[0]
+            for f in files:
+                found[f], self._at[f] = owners, places
+        self.owners = {f: found[f] for f in self.files}
         return True
+
+    def _differs(self, places: tuple[int, ...]) -> dict[str, list[str]]:
+        """{commit: the parents it differs from} at those of `_pairs`."""
+        mine: dict[str, list[str]] = {}
+        for n in places:
+            c, p = self._pairs[n]
+            mine.setdefault(c, []).append(p)
+        return mine
+
+    def _down(self, mine: dict[str, list[str]], changes) -> tuple[list[str], dict[str, list[str]]]:
+        """(the owners, parents before children, the way to them) of a file that differs as `mine` says, from the
+        tip down: `changes` holds the commits that changed it."""
+        owners, ways, todo = [], {}, [self.tip]
+        while todo:
+            c = todo.pop()
+            if c in ways or c not in self.parents or c in self._applied:        # seen, or of the applied version
+                continue
+            # an owner's way ends at it; any other commit has the file of the parents it doesn't differ from
+            ways[c] = [] if c in changes else [p for p in self.parents[c] if p not in mine.get(c, ())]
+            if c in changes:
+                owners.append(c)
+            todo.extend(ways[c])
+        found = set(owners)
+        return [c for c in self.parents if c in found], ways
+
+    def way(self, f: str) -> dict[str, list[str]]:
+        """{commit that has the file `f` as the tip has it: the parents that do too}, from the tip down to the
+        file's owners. On that way a commit changed the file exactly when it is one of the owners, so it is told
+        again from them, without `_changes`."""
+        if self._way[0] != f:
+            self._way = ("", {})            # (the last one goes before this one is made)
+            self._way = (f, self._down(self._differs(self._at[f]), set(self.owners[f]))[1])
+        return self._way[1]
 
     def above(self, f: str) -> list[str]:
         """The commits that have the file `f` as the tip has it and aren't its owners, the tip's side first:
         the ones that can vouch for it (R10.7.5)."""
         owners = set(self.owners[f])
-        return sorted((c for c in self.ways[f] if c not in owners), key=self.order.__getitem__, reverse=True)
+        return sorted((c for c in self.way(f) if c not in owners), key=self.order.__getitem__, reverse=True)
 
     def built(self, f: str) -> dict[str, int]:
         """{commit that has `f` as the tip has it: the owners of `f` it is built on with no change to the file
         between}, an owner itself too: the ones a signature on the commit vouches for (R10.7.5), as the bits of a
         number, bit n for `owners[f][n]`. Worked out once for a file, in one pass up its ways, parents first:
         whoever asks of many commits pays for no walk each (#945's review, F1, B2-5 and FWC-1)."""
-        if f not in self._built:
-            ways, bit = self.ways[f], {c: 1 << n for n, c in enumerate(self.owners[f])}
+        if self._built[0] != f:
+            self._built = ("", {})
+            ways, bit = self.way(f), {c: 1 << n for n, c in enumerate(self.owners[f])}
             on: dict[str, int] = {}
             for c in self.parents:
                 if c in ways:
                     on[c] = bit.get(c, 0)
                     for p in ways[c]:
                         on[c] |= on.get(p, 0)
-            self._built[f] = on
-        return self._built[f]
+            self._built = (f, on)
+        return self._built[1]
 
     def built_on(self, f: str, commit: str) -> set[str]:
         """The owners of `f` that `commit` is built on with no change to the file between (`built`), as a set.
