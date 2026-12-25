@@ -78,7 +78,9 @@ their Authorities and Scores) and settings are exported to a JSON file. Tokens a
 are not exported. Importing adds what isn't already there and leaves existing Sources and
 Trusts as they are. An imported Trust is accepted only if each of its files, its `AppKata.md`
 and each key file, passes with its exported Authorities as it would at a sync (R10.7); when one
-doesn't, the import's problem names the file and the commit. A Source's download filter that isn't
+doesn't, the import's problem names the file and the commit. An imported Trust whose file names
+one key twice among its Authorities, an OpenPGP fingerprint in capitals and in small letters
+being one key, isn't added, and the file's other Trusts are. A Source's download filter that isn't
 valid (R2.6.4) is left out, and the App log (R14) says which. One AppKata had no memory to read
 is kept as written (R2.6.4), and the App log says that too. A plain text file of URLs (one per
 line, `#` for comments) can also be imported as Sources. Import and export are recorded in the

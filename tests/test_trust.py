@@ -3169,8 +3169,12 @@ def test_an_export_that_names_one_key_twice_among_a_trusts_authorities_is_refuse
     else:
         assert out["trusts"] == 1 and not out["problems"], out
     r = " ".join(reqdocs.item("R7.6.4").split())
-    assert ("A Trust has one Authority for a fingerprint, an OpenPGP one being the same in capitals and in small letters: an "
-            "import (R11.2) adds no Trust whose file names one twice.") in r
+    assert "A Trust has one Authority for a fingerprint, an OpenPGP one being the same in capitals and in small letters." in r
+    assert "R11.2" not in r.split("A Trust has one Authority for a fingerprint")[1].split("When the key was first seen")[0]
+    # what an import refuses is said where an import is specified (CR1 #929: it was in R7.6.4's list of what a
+    # signer's popup shows, and R11.2 didn't have it)
+    assert ("An imported Trust whose file names one key twice among its Authorities, an OpenPGP fingerprint in capitals and in small "
+            "letters being one key, isn't added, and the file's other Trusts are.") in " ".join(reqdocs.item("R11.2").split())
 
 
 @needs_gpg
