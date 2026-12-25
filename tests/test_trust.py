@@ -6376,6 +6376,24 @@ def test_an_import_whose_trust_fails_after_its_clone_was_fetched_leaves_no_folde
     assert out["trusts"] == 1 and db.one("SELECT * FROM trusts")["verified_commit"] == first and os.path.isdir(sync.trust_dir(repo.url, root)), out
 
 
+# F3-1 (#945's review, pass 3; latent, fixed here by decision 32). A Source's settings are an object, and an import stored
+# whatever the file had there, with no problem said: text, a list or a number, which every later read of the Source
+# as an object then failed on, the Sources list's first (`st.get("track_only")`). How it slipped past: the check of
+# a Source's settings (CR1 #479's, `_valid_filters`) is about its filters, and passed on what has none. The
+# class is "a value somebody else wrote, stored as it came", so each kind of value that is no object is here.
+@pytest.mark.parametrize("settings", ["abc", [1], 5, True, "", [], 0])
+def test_an_import_stores_no_settings_of_a_source_that_arent_an_object_and_says_so(tmp_path, settings):
+    from appkata_core import transfer
+    db = DB(str(tmp_path / "appkata.db"))
+    out = transfer.apply(db, Http(), {"sources": [{"url": "https://github.com/jo/x", "settings": settings},
+                                                  {"url": "https://github.com/jo/y", "settings": {"track_only": True}}, {"url": "https://github.com/jo/z"}]})
+    assert out["sources"] == 3 and out["problems"] == ["https://github.com/jo/x: its settings aren't an object; they're left out"], out
+    stored = {r["url"]: json.loads(r["settings"]) for r in db.all("SELECT * FROM sources")}
+    assert stored == {"https://github.com/jo/x": {}, "https://github.com/jo/y": {"track_only": True}, "https://github.com/jo/z": {}}
+    assert all(isinstance(st.get("track_only", False), bool) for st in stored.values())             # as the Sources list reads them
+    assert transfer.export(db, {})["sources"][0]["settings"] == {}
+
+
 # B2-2. The Windows tier has no gpg, so a test marked `needs_gpg` skips there, and a skip its list doesn't name
 # fails the run (tests/conftest.py). Three such tests were added without their lines. How it slipped past: the list
 # is held to the tests only where it is used, on the Windows VM, which no pull request's CI runs. The class is "a

@@ -80,8 +80,15 @@ def apply(db: DB, http: Http, data: dict, root: str | None = None) -> dict:
             if db.one("SELECT 1 FROM sources WHERE url=?", (u,)):
                 out["skipped"] += 1
                 continue
+            settings = s.get("settings")
+            if settings is not None and not isinstance(settings, dict):
+                # A Source's settings are an object, read as one wherever a Source is read. Text, a list or a number
+                # was stored as it came, with nothing said, and the Sources list then failed on it
+                # (#945's review, F3-1)
+                out["problems"].append(f"{u}: its settings aren't an object; they're left out")
+                settings = None
             db.x("INSERT INTO sources(url, input_url, settings, added_at) VALUES(?,?,?,?)",
-                 (u, s.get("input_url") or s["url"], json.dumps(_valid_filters(s.get("settings") or {}, u, out["problems"])), now()))
+                 (u, s.get("input_url") or s["url"], json.dumps(_valid_filters(settings or {}, u, out["problems"])), now()))
             out["sources"] += 1
         except Exception as e:       # noqa: BLE001 — see above
             _couldnt(out, "a Source", s, e)
@@ -131,7 +138,7 @@ def _couldnt(out: dict, what: str, entry, e: Exception) -> None:
     out["problems"].append(f"{_named(entry, what)}: it couldn't be read ({type(e).__name__}: {one_line(str(e))[:200]}); the app log has the details")
 
 
-def _valid_filters(settings, url: str, problems: list[str]) -> dict:
+def _valid_filters(settings: dict, url: str, problems: list[str]) -> dict:
     """A Source's settings without the download filters that aren't valid RE2 syntax (R2.6.4), each
     one said in `problems`: the Source is added, and AppKata chooses its file where a filter was left
     out. The file may be someone else's, and a filter kept as it came stopped every reload, and every
@@ -141,9 +148,6 @@ def _valid_filters(settings, url: str, problems: list[str]) -> dict:
     A filter RE2 had no memory to read is kept as written, and said too: it may be as valid as it
     was where it was exported, and left out it was gone for good, for a state of this computer
     that a restart ends (PR #815's review, P2-3). Until then it chooses no file, and stops nothing."""
-    if not isinstance(settings, dict):
-        return settings
-
     def valid(pattern, platform="") -> bool:
         why = assets.filter_fault(pattern)
         if why:

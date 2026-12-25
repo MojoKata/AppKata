@@ -84,7 +84,8 @@ being one key, isn't added, and the file's other Trusts are. A Trust of the file
 read, for whatever reason, is a problem of the import, which goes on with the file's other
 Trusts. So is a Source or a pin that can't be read, and a list of the file's Sources, pins or
 Trusts that isn't a list: the import goes on with what is left, and its message says how many
-problems there were, which the App log (R14) names. A Source's download filter that isn't
+problems there were, which the App log (R14) names. A Source's settings that aren't an object
+are left out, and the Source is added without them. A Source's download filter that isn't
 valid (R2.6.4) is left out, and the App log (R14) says which. One AppKata had no memory to read
 is kept as written (R2.6.4), and the App log says that too. A plain text file of URLs (one per
 line, `#` for comments) can also be imported as Sources. Import and export are recorded in the
