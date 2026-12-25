@@ -389,7 +389,18 @@ def _preview_trust(http: Http, url: str) -> Preview:
         # from the tip down that is (R10.7.5). Nobody is an Authority yet, so a signature only has to verify.
         owners = sorted({c for f in owned.files for c in owned.owners[f]}, key=owned.order.__getitem__, reverse=True)
         covering: list[str] = []
+        about: dict[str, str] = {}                # {covering commit: the first file it covers}
         signatures: dict[str, str] = {}
+
+        def where(commit: str, f: str = "") -> str:
+            """A commit as a refusal names it, with the file it is about (R10.7.1), as a sync's row does (R10.8): `f`,
+            or for a commit that covers files the one it owns, else the first it covers. A key that couldn't be
+            found and a signature that didn't verify named the commit alone, of a Trust of up to 65 files
+            (#945's review, U01-7)."""
+            f = f or next((g for g in owned.files if commit in owned.owners[g]), about.get(commit, ""))
+            if commit in owned.owners[f]:
+                return f"{commit[:7]}, which last changed {f},"
+            return f"{commit[:7]}, which is built on the last change of {f},"
         for f in owned.files:
             for owner in owned.owners[f]:
                 by = next((c for c in owners if (c == owner or owner in owned.built_on(f, c)) and good(c)), "")
@@ -412,13 +423,14 @@ def _preview_trust(http: Http, url: str) -> Preview:
                         p.error = (f"The commit that last changed {f} ({owner[:7]}) isn't signed, and no signed commit is built on it. "
                                    "A Trust needs signed changes.")
                     elif chk.status == "nokey":
-                        p.error = (f"The OpenPGP key {gitsig_short(chk.signer.fingerprint if chk.signer else '')} that signed {owner[:7]} "
-                                   f"couldn't be found ({_looked(server)}).")
+                        p.error = (f"The OpenPGP key {gitsig_short(chk.signer.fingerprint if chk.signer else '')} that signed "
+                                   f"{where(owner, f)} couldn't be found ({_looked(server)}).")
                     else:
-                        p.error = f"The signature on {owner[:7]} couldn't be verified: {chk.reason or chk.status}."
+                        p.error = f"The signature on {where(owner, f)} couldn't be verified: {chk.reason or chk.status}."
                     return p
                 if by not in covering:
                     covering.append(by)
+                    about[by] = f
         covering.sort(key=owned.order.__getitem__)
         signers: dict[str, dict] = {}
         signed: dict[str, list[str]] = {}         # each signer's commits among them
@@ -437,7 +449,7 @@ def _preview_trust(http: Http, url: str) -> Preview:
         for fpr, key in gitsig.revocations_taken({fpr: s["key"] for fpr, s in mine.items()}, published).items():
             chk = gitsig.check_commit(repo, mine[fpr]["commit"], [key])
             if chk.status != "good":
-                p.error = f"The signature on {mine[fpr]['commit'][:7]} couldn't be verified: {chk.reason or chk.status}."
+                p.error = f"The signature on {where(chk.commit)} couldn't be verified: {chk.reason or chk.status}."
                 return p
             mine[fpr]["key"] = key
         # and what keys.openpgp.org says of it, asked once for each signer's key that wasn't found there (R10.7.4):
@@ -451,7 +463,7 @@ def _preview_trust(http: Http, url: str) -> Preview:
             for commit in signed[fpr] if key else []:
                 chk = gitsig.check_commit(repo, commit, [key])
                 if chk.status != "good":
-                    p.error = f"The signature on {commit[:7]} couldn't be verified: {chk.reason or chk.status}."
+                    p.error = f"The signature on {where(commit)} couldn't be verified: {chk.reason or chk.status}."
                     return p
             s["key"] = key or s["key"]
         p.signers = list(signers.values())

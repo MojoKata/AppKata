@@ -1483,7 +1483,7 @@ def test_a_signature_by_an_ssh_key_of_a_type_that_is_not_checked_is_not_applied_
     assert t["problem_detail"] == f"Commit {theirs[:7]}, which last changed AppKata.md: unsupported key type {key_type}. Nothing newer is applied."
     assert [a["pending"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))] == [0]     # the first one alone
     p = sync.preview_trust(Http(), repo.url)
-    assert p.error == f"The signature on {theirs[:7]} couldn't be verified: unsupported key type {key_type}." and not p.signers
+    assert p.error == f"The signature on {theirs[:7]}, which last changed AppKata.md, couldn't be verified: unsupported key type {key_type}." and not p.signers
 
 
 def test_a_commit_signed_with_an_rsa_key_too_large_to_check_is_refused_with_its_reason(env):
@@ -1988,7 +1988,7 @@ def test_no_trust_is_added_or_imported_at_a_commit_whose_key_the_key_server_has_
     said, t = added_or_imported(env, how, http, keys)
     # (an import judges the key file first, whose owner is the first commit; Add trust asks of the newest signed owner)
     in_folder = published == "in the keys folder"
-    assert said == (f"The signature on {theirs[:7]} couldn't be verified: the signing key was revoked." if how == "Add trust" else
+    assert said == (f"The signature on {theirs[:7]}, which last changed AppKata.md, couldn't be verified: the signing key was revoked." if how == "Add trust" else
                     f"Reviews: the signature on the latest change of {'.appkata/keys/jo.asc' if in_folder else 'AppKata.md'} "
                     f"({(first if in_folder else theirs)[:7]}) couldn't be verified: the signing key was revoked")
     assert t is None and db.all("SELECT * FROM authorities") == [] and http.asked == [KEY_SERVER + fpr]       # it was added, at Xz 0
@@ -2115,7 +2115,7 @@ def test_a_key_the_keys_folder_lacks_is_asked_for_once_when_two_commits_a_trust_
     assert not p.error and len(http.asked) == 1 and http.asked[0] in (KEY_SERVER + fpr, KEY_SERVER + sub), (p.error, http.asked)
     assert [(s["fingerprint"], s["key"], s["commit"]) for s in p.signers] == [(fpr, gitsig.gpg_key_of(fpr, [whole]), last[-1])]
     http = KeyServer({fpr: revoked_copy(gnupg, fpr), sub: revoked_copy(gnupg, fpr)})          # and what it says counts for both
-    assert sync.preview_trust(http, repo.url).error == f"The signature on {last[0][:7]} couldn't be verified: the signing key was revoked."
+    assert sync.preview_trust(http, repo.url).error == f"The signature on {last[0][:7]}, which last changed AppKata.md, couldn't be verified: the signing key was revoked."
     assert len(http.asked) == 1
 
 
@@ -2152,7 +2152,7 @@ def test_a_key_past_its_date_in_the_keys_folder_is_asked_of_the_key_server_befor
         assert key_states(gnupg, a["key"]) == {fpr: "-"} and a["last_commit"] == latest
     else:
         assert t is None and db.all("SELECT * FROM authorities") == []
-        assert said == (f"The signature on {first[:7]} couldn't be verified: the signing key has expired." if how == "Add trust" else
+        assert said == (f"The signature on {first[:7]}, which last changed .appkata/keys/mara.asc, couldn't be verified: the signing key has expired." if how == "Add trust" else
                         f"Reviews: the signature on the latest change of .appkata/keys/mara.asc ({first[:7]}) couldn't be verified: "
                         "the signing key has expired")
     r = " ".join(reqdocs.item("R10.7.4").split())
@@ -2370,7 +2370,7 @@ def test_a_key_found_at_the_key_server_when_a_trust_is_added_is_asked_for_once(e
     p = sync.preview_trust(http, repo.url)
     assert not p.error and [s["fingerprint"] for s in p.signers] == [fpr] and http.asked == [KEY_SERVER + fpr], p.error
     http = KeyServer({fpr: revoked_copy(gnupg, fpr)})
-    assert sync.preview_trust(http, repo.url).error == f"The signature on {first[:7]} couldn't be verified: the signing key was revoked."
+    assert sync.preview_trust(http, repo.url).error == f"The signature on {first[:7]}, which last changed AppKata.md, couldn't be verified: the signing key was revoked."
     assert http.asked == [KEY_SERVER + fpr]
 
 
@@ -2632,8 +2632,8 @@ def test_add_trust_says_where_a_key_that_wasnt_found_was_looked_for(env, gnupg, 
     first = keys.commit(repo, "first")                 # no keys folder: the key is looked for at the key server
     http = SilentKeyServer(how)
     looked = "looked in .appkata/keys/ and keys.openpgp.org" if how.startswith("answers") else "looked in .appkata/keys/; keys.openpgp.org gave no answer"
-    assert sync.preview_trust(http, repo.url).error == (f"The OpenPGP key {keys.fingerprint(0)[-16:]} that signed {first[:7]} "
-                                                        f"couldn't be found ({looked}).")
+    assert sync.preview_trust(http, repo.url).error == (f"The OpenPGP key {keys.fingerprint(0)[-16:]} that signed {first[:7]}, "
+                                                        f"which last changed AppKata.md, couldn't be found ({looked}).")
     assert http.asked == [KEY_SERVER + keys.fingerprint(0)]
 
 
@@ -3498,8 +3498,8 @@ def test_a_trust_whose_commit_a_subkey_signed_is_added_under_the_main_key(env, g
     # the key the folder has is asked about by its main key's fingerprint (R10.7.4); one found at the key server isn't again
     assert http.asked == ([KEY_SERVER + fpr] if published == "in the repository" else [KEY_SERVER + sub])
     if published == "nowhere":
-        assert p.signers == [] and p.error == (f"The OpenPGP key {sub[-16:]} that signed {first[:7]} couldn't be found "
-                                               "(looked in .appkata/keys/ and keys.openpgp.org).")
+        assert p.signers == [] and p.error == (f"The OpenPGP key {sub[-16:]} that signed {first[:7]}, which last changed .appkata/keys/a-nadia.asc, "
+                                               "couldn't be found (looked in .appkata/keys/ and keys.openpgp.org).")
         return
     assert not p.error, p.error
     (s,) = p.signers
@@ -3734,7 +3734,7 @@ def test_a_revocation_certificate_published_by_itself_revokes_the_authoritys_key
         assert key_states(gnupg, stored_key(db, tid, fpr)) == {fpr: "r"} and key_states(gnupg, stored_key(db, tid, nadia)) == {nadia: "-"}
         assert db.one("SELECT verified_commit FROM trusts WHERE id=?", (tid,))["verified_commit"] == first
         assert http.asked == [KEY_SERVER + fpr] * (by == "its owner")       # before the key's own commit passes; no change of its after
-    assert sync.preview_trust(KeyServer(), repo.url).error == f"The signature on {second[:7]} couldn't be verified: the signing key was revoked."
+    assert sync.preview_trust(KeyServer(), repo.url).error == f"The signature on {second[:7]}, which last changed AppKata.md, couldn't be verified: the signing key was revoked."
     r = " ".join(reqdocs.item("R10.7.4").split())
     assert "or by itself: the revocation certificate gpg makes with a key" in r
     # and how a key's owner does it themselves, which is this test's order: the certificate from `openpgp-revocs.d`,
@@ -3788,7 +3788,7 @@ def test_a_designated_revokers_revocation_counts_where_the_revokers_key_is_known
     assert key_states(empty, key) == {fpr: "-"} and key_states(empty, kept) == {jo: "-"}
     assert gitsig.check_commit(repo, second, [key]).status == "good" and gitsig.check_commit(repo, second, [key + gitsig.REVOKER + kept]).status == "bad"
     if revoker == "in the keys folder":      # a Trust isn't added at a change the revoked key signed
-        assert sync.preview_trust(KeyServer(), repo.url).error == f"The signature on {second[:7]} couldn't be verified: the signing key was revoked."
+        assert sync.preview_trust(KeyServer(), repo.url).error == f"The signature on {second[:7]}, which last changed AppKata.md, couldn't be verified: the signing key was revoked."
     # nothing is taken away again: the folder without the revocation and the revoker's key, Jo no Authority any more
     git_(repo, "reset", "-q", "--hard", published)
     git_(repo, "rm", "-q", "-r", ".appkata/keys")
@@ -5499,3 +5499,42 @@ def test_a_commit_built_on_an_owner_only_by_way_of_a_change_to_the_file_vouches_
             "as it was, the commit that put it back is an owner too (R10.7.3), and a signature above it vouches for that owner alone") in r
     assert ("it covers each other file whose owner it is built on, with no change to that file between the two, and which it has as "
             "it stands (R10.7.5)") in " ".join(reqdocs.item("R10.7.1").split())
+
+
+# U01-7. R10.7.1 has Add trust's refusal name the file and the commit, and only the unsigned case did: a key that
+# couldn't be found and a signature that didn't verify named the commit alone, of a Trust of up to 65 files, where
+# a sync's row names the file in every case (R10.8). How it slipped past: each refusal's test quoted its own
+# text, and none asked what all of them must say. The class is "one of several texts for one event leaves out what
+# the requirement says each has", so every refusal Add trust makes about a commit is here, held to the file.
+@pytest.mark.parametrize("stands_in_the_way", ["the owner", "a commit built on the owner"])
+@pytest.mark.parametrize("refused_for", ["no signature", "a key that can't be found", "a signature that doesn't verify"])
+def test_each_refusal_of_add_trust_about_a_commit_names_the_file_it_is_about(env, monkeypatch, refused_for, stands_in_the_way):
+    repo = env[0]
+    write(repo, TABLE + row("Xz", 5))
+    first = devtools.commit(repo, "first", ssh_seed=A)
+    write(repo, "a key\n", KEY_FILE)
+    owner = devtools.commit(repo, "a key")
+    if refused_for == "no signature" and stands_in_the_way == "a commit built on the owner":
+        return                              # (an unsigned commit above the owner stands in nobody's way)
+    write(repo, "notes\n", "NOTES.md")
+    above = devtools.commit(repo, "notes", **({"ssh_seed": B} if stands_in_the_way == "a commit built on the owner" else {}))
+    at = owner if stands_in_the_way == "the owner" else above
+    real = gitsig.check_commit
+
+    def check_commit(repo, commit, keys=None):          # what gpg says of the commit in question
+        if commit != at or refused_for == "no signature":
+            return real(repo, commit, keys)
+        if refused_for == "a key that can't be found":
+            return gitsig.Check(commit, "nokey", gitsig.Signer("gpg", "C" * 40))
+        return gitsig.Check(commit, "bad", gitsig.Signer("gpg", "C" * 40), reason="the signing key was revoked")
+    monkeypatch.setattr(gitsig, "check_commit", check_commit)
+    monkeypatch.setattr(sync, "_find_signer", lambda http, repo, chk, *args, **kwargs: chk)
+    said = sync.preview_trust(KeyServer(), repo.url).error
+    where = f"{at[:7]}, which last changed {KEY_FILE}," if at == owner else f"{at[:7]}, which is built on the last change of {KEY_FILE},"
+    assert said == {"no signature": f"The commit that last changed {KEY_FILE} ({owner[:7]}) isn't signed, and no signed commit is built on it. "
+                                    "A Trust needs signed changes.",
+                    "a key that can't be found": f"The OpenPGP key {'C' * 16} that signed {where} couldn't be found (looked in .appkata/keys/ and "
+                                                 "keys.openpgp.org).",
+                    "a signature that doesn't verify": f"The signature on {where} couldn't be verified: the signing key was revoked."}[refused_for]
+    assert KEY_FILE in said and at[:7] in said and first[:7] not in said
+    assert "the Trust is not added, and the dialog names the file and the commit" in " ".join(reqdocs.item("R10.7.1").split())
