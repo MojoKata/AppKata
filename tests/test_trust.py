@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 
 import pytest
@@ -4306,19 +4307,40 @@ IPV6_SHORT = {"git@[::1]:jo/reviews.git": ("git@::1", "jo/reviews.git"), "jo@[20
               "git@[2001:DB8:0:0:0:0:0:1]:~/reviews": ("git@2001:DB8:0:0:0:0:0:1", "~/reviews")}
 
 
+def whole(path, text, mode=0o644):
+    """Write a stand-in so that a call beside this one never starts it half written."""
+    part = path.with_name(f"{path.name}.{threading.get_ident()}")
+    part.write_text(text)
+    part.chmod(mode)
+    os.replace(part, path)
+
+
 def given_to_ssh(url, folder):
     """What git starts ssh with for the address `url`, None when it starts none: `git ls-remote` with a stand-in for
     ssh that writes down what it was started with and connects to nothing. git reads the text itself (connect.c),
-    before anything of the platform's is asked."""
+    before anything of the platform's is asked. The stand-in is a shell script where there is a shell, as it is
+    started once an address and a Python one cost a tenth of a second each (#881's review, D5-2), and each call
+    writes to a file of its own, so calls can run side by side."""
     import sys
-    seen = folder / "seen.json"
-    stand_in = folder / "ssh.py"
-    stand_in.write_text(f"import json, sys\nopen({str(seen)!r}, 'w').write(json.dumps(sys.argv[1:]))\nsys.exit(1)\n")
-    seen.unlink(missing_ok=True)
-    command = f'"{sys.executable}" "{stand_in}"'.replace("\\", "/")
-    env = {**os.environ, "GIT_SSH_COMMAND": command, "GIT_SSH_VARIANT": "ssh", "GIT_TERMINAL_PROMPT": "0"}
+    import uuid
+    seen = folder / f"seen-{uuid.uuid4().hex}"
+    if os.name == "nt":
+        stand_in = folder / "ssh.py"
+        if not stand_in.exists():
+            whole(stand_in, "import os, sys\nopen(os.environ['SEEN'], 'w').write('\\0'.join(sys.argv[1:]))\nsys.exit(1)\n")
+        command = f'"{sys.executable}" "{stand_in}"'.replace("\\", "/")
+    else:
+        stand_in = folder / "ssh.sh"
+        if not stand_in.exists():
+            whole(stand_in, '#!/bin/sh\nfor a in "$@"; do printf \'%s\\0\' "$a"; done > "$SEEN"\nexit 1\n', 0o755)
+        command = f'"{stand_in}"'
+    env = {**os.environ, "GIT_SSH_COMMAND": command, "GIT_SSH_VARIANT": "ssh", "GIT_TERMINAL_PROMPT": "0", "SEEN": str(seen)}
     subprocess.run(["git", "ls-remote", "--", url], env=env, capture_output=True, timeout=60)
-    return json.loads(seen.read_text()) if seen.exists() else None
+    if not seen.exists():
+        return None
+    text = seen.read_text()
+    seen.unlink()
+    return text.rstrip("\0").split("\0") if os.name != "nt" else text.split("\0")
 
 
 @pytest.mark.parametrize("url", list(IPV6_SHORT) + ["git@example.org:jo/reviews.git", "git@c:jo/reviews.git"])
@@ -4359,12 +4381,15 @@ def test_git_starts_ssh_for_the_user_host_and_port_an_address_is_read_as(tmp_pat
         except gitsig.GitError:
             continue
         port = after[1:] if form.startswith("ssh") and after[1:].isdigit() else ""
-        read = (user[:-1], host.strip("[]"), port)             # as its reader has it: what it starts with
-        args = given_to_ssh(url, tmp_path)
+        taken.append((url, (user[:-1], host.strip("[]"), port)))         # as its reader has it: what it starts with
+    # git is asked about each, four at a time (D5-2: one at a time, under CI's coverage, took 104 s)
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(4) as pool:
+        asked = list(pool.map(lambda url: given_to_ssh(url, tmp_path), [url for url, _ in taken]))
+    for (url, read), args in zip(taken, asked):
         given = args and (args[-2].rpartition("@")[0], args[-2].rpartition("@")[2], args[args.index("-p") + 1] if "-p" in args else "")
         if given != read:              # (ssh takes what follows the last "@" of its argument for the host)
             wrong.append((url, given))
-        taken.append((url, read))
     assert not wrong, wrong
     for url, read in taken:
         assert gitsig.ssh_target(url) == read, url
