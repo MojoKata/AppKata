@@ -195,12 +195,14 @@ def _is_port(digits: str) -> bool:
 
 def https_target(u: str) -> tuple[str, str, str] | None:
     """Whom an https address names as its user, and the host and port it is fetched from (R7.6.1), "" for no user and
-    for no port, the host without its brackets: None when `u` is no https address a Trust can have. The host and
-    the port are where git connects for that address (tests/test_trust.py asks git itself): the host as written,
-    or, for one written with letters outside ASCII, as IDNA maps it (`münchen.example` is `xn--mnchen-3ya.example`
-    to git, and full-width letters are the plain ones). Such a host is taken on purpose, as a download's is: it is
-    the same host written another way, never another one (#945's review, FWC-2; the owner's decision 19: A), which
-    `_a_host` holds it to."""
+    for no port, the host without its brackets: None when `u` is no https address a Trust can have. The host is
+    returned as it is written, and the host and the port name where git connects for that address
+    (tests/test_trust.py asks git itself): at the host as written, or, for one written with letters outside ASCII,
+    at its IDNA form, which git maps it to itself (`münchen.example` is `xn--mnchen-3ya.example` to git, and
+    full-width letters are the plain ones). Nothing here makes that form: a caller that wants the name git
+    connects to has the host's IDNA form to make (it said "the host as IDNA maps it" of what is returned, which is
+    the text: #945's review, B4-4). Such a host is taken on purpose, as a download's is: it is the same host
+    written another way, never another one (FWC-2; the owner's decision 19: A), which `_a_host` holds it to."""
     m = _HTTPS.match(u)
     if not m:
         return None

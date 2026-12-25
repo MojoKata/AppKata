@@ -4876,8 +4876,9 @@ def test_git_starts_ssh_for_the_user_host_and_port_an_address_is_read_as(tmp_pat
 HTTPS_USERS = ["", "git@", "jo.b-c@", "example.org@", "user:pw@", "jo+x@", "@"]
 # (a host written with letters outside ASCII is taken on purpose, and git fetches from its IDNA form: #945's review,
 # FWC-2, the owner's decision 19: A. The second is written with full-width letters, which IDNA maps to plain ones.)
+# (and two that IDNA 2003 and IDNA 2008 read apart, which are refused: B4-4)
 HTTPS_HOSTS = ["example.org", "127.0.0.1", "exa_mple.org", "[2001:db8::1]", "[evil.example]", "%65vil.example", "münchen.example",
-               "ｅxample.org"]
+               "ｅxample.org", "straße.example", "ὀδός.example"]
 HTTPS_AFTER_HOST = ["", ":8443", ":000443", ":65535", ":65536", ":+443", ":", "?@evil.example", "#@evil.example", "\\@evil.example", "@evil.example",
                     "%40evil.example", ":443@evil.example", "%2F@evil.example", "%2eevil.example", "%5c@evil.example", "%23@evil.example",
                     "\\.evil.example", "%3A8443", LONG_22, LONG_NO_PORT]
@@ -4933,7 +4934,8 @@ def test_git_connects_to_the_host_and_port_an_https_address_is_read_as(tmp_path)
     wrong = []
     for url, connect in zip(taken, asked):
         user, host, port = gitsig.https_target(url)
-        host = host if host.isascii() else host.encode("idna").decode("ascii")         # as IDNA maps it
+        # as IDNA maps it: IDNA 2003 here, which is git's name too for every host that is taken (B4-4, and the test below)
+        host = host if host.isascii() else host.encode("idna").decode("ascii")
         if connect is None or connect.rpartition(":")[0].strip("[]") != host or int(connect.rpartition(":")[2]) != int(port.lstrip("0") or 0 if port else 443):
             wrong.append((url, connect))
     assert not wrong, wrong[:20]
@@ -4946,7 +4948,7 @@ def test_git_connects_to_the_host_and_port_an_https_address_is_read_as(tmp_path)
     assert dict(zip(taken, asked))["https://münchen.example"] == "xn--mnchen-3ya.example:443"
     assert dict(zip(taken, asked))["https://ｅxample.org:8443"] == "example.org:8443"
     assert gitsig.https_target("https://münchen.example:8443/x") == ("", "münchen.example", "8443")         # as written
-    assert not any(LONG_NO_PORT in url for url in taken)
+    assert not any(LONG_NO_PORT in url for url in taken) and not any(gitsig.https_target(url)[1] in ("straße.example", "ὀδός.example") for url in taken)
     # what stands before an "@" is the user, as in an SSH address, and never part of where it is fetched from: with
     # no user written, no address taken is fetched from the host that is named after the first one
     assert gitsig.https_target("https://example.org@evil.example") == ("example.org", "evil.example", "")
@@ -5035,6 +5037,42 @@ def test_an_ssh_host_outside_ascii_is_refused_as_git_gives_it_to_ssh_as_written(
     assert gitsig.ssh_target(form.format("xn--mnchen-3ya.example"))[1] == "xn--mnchen-3ya.example"
     r = " ".join(reqdocs.item("R7.6.1").split())
     assert "An SSH address's host is written in ASCII" in r and "git gives ssh the host as it is written" in r
+
+
+# B4-4 (#945's review, pass 2), a test gap. The https test above reads where git should connect for a host outside ASCII off
+# Python's codec, which is IDNA 2003, and git maps a host by IDNA 2008 where its curl has libidn2: for `straße.example`
+# the codec says `strasse.example` and git connects to `xn--strae-oqa.example`. The two hosts the test had were ones
+# the two agree on. How it slipped past: the oracle was the nearest implementation of "IDNA", and R7.6.1 named no
+# version. The class is "an oracle that is the code's own reading again, not the thing it is about", so git is
+# the oracle here. No IDNA 2008 library is among the tests' packages, so what git does is asked of git: about the
+# four characters the two read apart, which no host a Trust can have holds (B4-3's rule), and about letters, marks
+# and digits of every script, one in 7 of them (one in 997 of the Han and Hangul blocks), each in a host that is taken.
+def test_git_connects_to_the_name_idna_2003_makes_for_each_host_taken_and_the_hosts_it_maps_otherwise_are_refused():
+    import unicodedata
+    from concurrent.futures import ThreadPoolExecutor
+    from appkata_core import http
+    apart = {"straße.example": ("strasse.example", "xn--strae-oqa.example"), "ὀδός.example": ("xn--pxa4a0a176w.example", "xn--pxa2a3a176w.example"),
+             "نامه\u200cای.example": ("xn--mgba3gch31f.example", "xn--mgba3gch31f060k.example"),
+             "क\u094d\u200dष.example": ("xn--11b2ezc.example", "xn--11b2ezcw70k.example")}
+    for host, (by_2003, by_2008) in apart.items():
+        assert http._idna(host) == by_2003 and gitsig.https_target(f"https://{host}/x") is None, host
+        where = asked_to_connect(f"https://{host}/x")
+        assert where in (f"{by_2008}:443", f"{by_2003}:443", None), (host, where)          # by 2008 where git has libidn2; by 2003 elsewhere
+    letters = [chr(c) for c in range(0x80, 0x30000) if not 0xD800 <= c < 0xE000
+               and (unicodedata.category(chr(c))[0] in "LM" or unicodedata.category(chr(c)) == "Nd") and unicodedata.ucd_3_2_0.category(chr(c)) != "Cn"]
+    blocks = [c for c in letters if 0x3400 <= ord(c) < 0xA000 or 0xAC00 <= ord(c) < 0xD7A4 or ord(c) >= 0x20000]         # Han, Hangul
+    hosts, in_blocks = [], set(blocks)
+    for c in [c for c in letters if c not in in_blocks][::7] + blocks[::997]:
+        # (in a host of its own direction: a letter written right to left stands in no part with one written left to right)
+        host = next((h for h in (f"a{c}b.example", f"{c}{c}.example", f"א{c}א.example", f"ا{c}ا.example") if gitsig.https_target(f"https://{h}/x")), None)
+        if host:
+            hosts.append(host)
+    assert len(hosts) > 1300, len(hosts)
+    with ThreadPoolExecutor(8) as pool:
+        asked = list(pool.map(lambda host: asked_to_connect(f"https://{host}/x"), hosts))
+    wrong = [(host, where) for host, where in zip(hosts, asked) if where != http._idna(host).lower() + ":443"]
+    assert not wrong, wrong[:10]
+    assert "git maps it" in gitsig.https_target.__doc__ and "as it is written" in gitsig.https_target.__doc__
 
 
 # CR1 #922 (#881's round 4): both patterns took the scheme in any case, and the test of the addresses a Trust may have
