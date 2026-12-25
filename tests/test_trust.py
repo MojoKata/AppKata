@@ -5792,3 +5792,28 @@ def test_a_file_with_many_owners_that_dont_pass_costs_a_bounded_number_of_checks
     assert (adv.problem, [chk.commit for chk in adv.applied]) == ("", [top]) and sorted(checked) == sorted([*made, top])
     r = " ".join(reqdocs.item("R10.7.3").split())
     assert "The Trust halts at the first of them that doesn't pass, and the owners after that one aren't checked for a tip that halts." in r
+
+
+# B2-2. The Windows tier has no gpg, so a test marked `needs_gpg` skips there, and a skip its list doesn't name
+# fails the run (tests/conftest.py). Three such tests were added without their lines. How it slipped past: the list
+# is held to the tests only where it is used, on the Windows VM, which no pull request's CI runs. The class is "a
+# list kept by hand beside the marks it follows", so the marks are read here, on every tier: each test of this file
+# whose decorators name `needs_gpg` is on the list, by its name or by the cases of it that are listed.
+# (It is here and not in tests/test_skip_lists.py, where 82f4068 put it: that file is other units' in the schedule.)
+def test_every_test_here_that_needs_gpg_is_one_the_windows_tier_may_skip():
+    import ast
+    import conftest
+    conftest.listed.cache_clear()
+    entries = conftest.listed("windows")
+    conftest.listed.cache_clear()
+    missing, marked = [], 0
+    with open(__file__, encoding="utf-8") as f:
+        tests = ast.parse(f.read()).body
+    for node in tests:
+        if isinstance(node, ast.FunctionDef) and node.name.startswith("test_") and any(
+                isinstance(d, ast.Name) and d.id == "needs_gpg" for d in node.decorator_list):
+            marked += 1
+            test = f"tests/test_trust.py::{node.name}"
+            if test not in entries and not any(entry.startswith(test + "[") for entry in entries):
+                missing.append(f"{test}  # gpg not installed")
+    assert marked > 50 and not missing, "tests/skips/windows.txt lacks:\n" + "\n".join(missing)
