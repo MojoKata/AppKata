@@ -6117,6 +6117,45 @@ def test_add_trust_refuses_at_the_first_owner_nothing_covers_without_checking_th
     assert "The owners are gone through as at a sync (R10.7.3), and the Trust is refused at the first that nothing covers" in r
 
 
+# CR1 #948 (found by #945's round 1, with U01-1). An import took a GitError from each Trust of its file as that Trust's
+# problem and went on, and anything else one Trust raised ended the import: the Trusts after it weren't added, and
+# the dialog had no result to show, where a sync and Add trust each take whatever one Trust raises. U01-1's port of
+# thousands of digits was one such error, and was fixed where it was raised. How it slipped past: each error was
+# met and fixed at its source, and the caller was held only to the refusals a test named. The class is "one item's
+# error ends the batch" (CR1 #229's for a Sync, #269's for an app), so each way a Trust of a file somebody else
+# wrote can fail is here: an entry that isn't a Trust's, one without its address, an Authority without its
+# fingerprint, and an error from the fetch that is no GitError.
+@pytest.mark.parametrize("broken", ["no entry at all", "no address", "an authority without a fingerprint", "a fetch that fails otherwise"])
+def test_an_import_takes_whatever_one_trust_raises_as_that_trusts_problem_and_goes_on(env, monkeypatch, caplog, broken):
+    from appkata_core import transfer
+    repo, db, root = env
+    keys = SshKeys()
+    write(repo, TABLE + row("Xz", 5))
+    first = devtools.commit(repo, "first", ssh_seed=A)
+    mine = {"kind": "ssh", "fingerprint": keys.fingerprint(0), "key": keys.key(0)}
+    real = gitsig.fetch
+
+    def fetch(loc, dest):
+        if "broken.example" in loc.clone_url:
+            raise OSError(28, "No space left on device")
+        return real(loc, dest)
+    monkeypatch.setattr(gitsig, "fetch", fetch)
+    entry, said = {"no entry at all": ("https://example.org/reviews", "a Trust: it couldn't be read (TypeError: "),
+                   "no address": ({"name": "Broken", "authorities": [mine]}, "Broken: it couldn't be read (KeyError: 'url')"),
+                   "an authority without a fingerprint": ({"url": "https://example.org/reviews", "name": "Broken", "authorities": [{"kind": "ssh"}]},
+                                                          "Broken: it couldn't be read (KeyError: 'fingerprint')"),
+                   "a fetch that fails otherwise": ({"url": "https://broken.example/reviews", "authorities": [mine]},
+                                                    "https://broken.example/reviews: it couldn't be read (OSError: [Errno 28] No space left on device)")}[broken]
+    data = {"sources": [], "trusts": [entry, {"url": repo.url, "name": "Reviews", "authorities": [mine]}]}
+    out = transfer.apply(db, Http(), data, root)            # it raised, and nothing after the first Trust was added
+    assert len(out["problems"]) == 1 and out["problems"][0].startswith(said) and out["problems"][0].endswith("; the app log has the details"), out
+    assert out["trusts"] == 1
+    assert [(t["url"], t["verified_commit"]) for t in db.all("SELECT * FROM trusts")] == [(repo.url, first)]
+    assert any(record.exc_info for record in caplog.records)                # the traceback is in the app log
+    r = " ".join(reqdocs.item("R11.2").split())
+    assert "A Trust of the file that can't be read, for whatever reason, is a problem of the import, which goes on with the file's other Trusts." in r
+
+
 # B2-2. The Windows tier has no gpg, so a test marked `needs_gpg` skips there, and a skip its list doesn't name
 # fails the run (tests/conftest.py). Three such tests were added without their lines. How it slipped past: the list
 # is held to the tests only where it is used, on the Windows VM, which no pull request's CI runs. The class is "a

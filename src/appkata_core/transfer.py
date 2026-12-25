@@ -4,6 +4,7 @@ JSON. Tokens are never exported. A plain text list of URLs can be imported as So
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import tempfile
@@ -11,6 +12,9 @@ import tempfile
 from . import assets, gitsig, sync, trustfile, urls
 from .db import DB, now
 from .http import Http
+from .install import one_line
+
+log = logging.getLogger("appkata.transfer")
 
 FORMAT = "appkata-export"
 VERSION = 1
@@ -73,12 +77,23 @@ def apply(db: DB, http: Http, data: dict, root: str | None = None) -> dict:
         db.x("INSERT OR IGNORE INTO app_settings(url, pinned, min_age) VALUES(?,?,?)", (r["url"], r.get("pinned"), r.get("min_age")))
     server = sync.KeyServer()            # the import's: a key server that gave no answer is asked nothing more (R10.7.4)
     for t in data.get("trusts", []):
-        if db.one("SELECT 1 FROM trusts WHERE url=?", (t["url"],)):
-            out["skipped"] += 1
-            continue
-        err = _import_trust(db, http, t, root, server)
+        # Whatever one Trust raises is that Trust's problem, and the file's other Trusts are still imported, as a
+        # Sync goes on after one Trust's error (`sync.sync_trust`) and Add trust answers with one
+        # (`sync.preview_trust`). Only a GitError was taken so: an entry that is no Trust's, one without its
+        # address, an Authority without its fingerprint, a disk that is full at the fetch each ended the import
+        # where it stood, with nothing to show for the Trusts before it (CR1 #948; a port of thousands of
+        # digits was one more, #945's review, U01-1). Cancelled is no Exception, and still ends it.
+        try:
+            if db.one("SELECT 1 FROM trusts WHERE url=?", (t["url"],)):
+                out["skipped"] += 1
+                continue
+            err = _import_trust(db, http, t, root, server)
+        except Exception as e:       # noqa: BLE001 — see above
+            log.exception("import: a Trust couldn't be read")
+            err = f"it couldn't be read ({type(e).__name__}: {one_line(str(e))[:200]}); the app log has the details"
         if err:
-            out["problems"].append(f"{t.get('name') or t['url']}: {err}")
+            named = (t.get("name") or t.get("url")) if isinstance(t, dict) else ""
+            out["problems"].append(f"{one_line(str(named)) if named else 'a Trust'}: {err}")
         else:
             out["trusts"] += 1
     return out
