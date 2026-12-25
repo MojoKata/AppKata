@@ -279,7 +279,9 @@ said below of the setup's file holds, so a setup that still waits is there at th
 AppKata keeps what it would have said in its record, beside the setup, and says it once when its
 window next opens after a start; then it is dropped. It keeps the setup's exit code the same way
 whenever it quits after the setup has ended and before it has said so, whatever quit it (a Quit in the
-wait for the setup's reason, which asks nothing; the session's end). A setup that is gone, can't be opened, or is no
+wait for the setup's reason, which asks nothing; the session's end). A window closed to the tray
+(R1.7.1) is no window to say it in either: wherever AppKata stays open and says so, below, with its
+window closed, what it says is kept the same way and said once when the window is next opened. A setup that is gone, can't be opened, or is no
 longer the file that was verified, is not run: AppKata stays open and says so, forgets that
 download, and offers the update again. A setup AppKata couldn't check just then (another program
 has the file open, which is Windows' sharing or lock violation when the file is opened and no other

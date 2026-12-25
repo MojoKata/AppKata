@@ -73,9 +73,10 @@ def take_quit_waited(db) -> bool:
 
 def keep_setup_note(db, text: str) -> bool:
     """Keep why AppKata's own setup installed nothing in AppKata's record, beside the setup, for the
-    next start to say (Backend.windowShown). For an outcome that has no window to be said in: a Quit
-    waited for the setup with the window closed, or the setup's reason found no AppKata running
-    (app.py, setup_stopped_unheard). The latest one is the one kept. False when AppKata has no record."""
+    window to say when it next opens (Backend.windowShown). For an outcome that has no window to be
+    said in: a Quit waited for the setup with the window closed, the window was closed to the tray,
+    or the setup's reason found no AppKata running (app.py, setup_stopped_unheard). The latest one
+    is the one kept. False when AppKata has no record."""
     with db.lock:
         row = db.one("SELECT record FROM installs WHERE url=?", (APPKATA_REPO,))
         if not row:
@@ -205,6 +206,7 @@ class Backend(QObject):
         self._closing_lock = threading.Lock()
         self._then = None           # what follows the install that is finishing: quit, restart, install AppKata
         self._quitting = False      # a Quit waits for it, with the window and the tray icon closed (says_quitting)
+        self._window_open = False   # the window is on screen (windowShown, windowHidden): not at a start in the tray
         # AppKata's own setup is running, started by Restart AppKata, and closes this AppKata when it
         # installs (_restart_self); and whether it has said why it didn't (setupStopped)
         # AppKata's own setup (_restart_self): begun from Restart AppKata until what it ended with has been said
@@ -818,12 +820,19 @@ class Backend(QObject):
                 keep_setup_note(self.db, self._exit_code_says(*over))
 
     def _tell(self, text: str) -> None:
-        """Say why AppKata's own setup installed nothing: in the window, or, while a Quit waits with the
-        window closed (quitConfirmed), kept in AppKata's record for the next start to say once
-        (R2.11.5). It was a toast in a hidden window of an AppKata about to go, so the user who had
-        pressed Restart AppKata and then Quit was never told (#845's review, N2)."""
+        """Say why AppKata's own setup installed nothing: in the window, or, where there is no window
+        to say it in, kept in AppKata's record for the window to say once when it next opens
+        (R2.11.5; windowShown). There is none while a Quit waits with the window closed
+        (quitConfirmed): it was a toast in a hidden window of an AppKata about to go, so the user who
+        had pressed Restart AppKata and then Quit was never told (#845's review, N2). Nor while the
+        window is closed to the tray (R1.7.1) with no Quit: the toast ran its few seconds in a window
+        nobody saw, and nothing was kept for the window's next opening (#845's review, U07-7, the
+        owner's decision A). With no record to keep it in, which a setup's AppKata always has, it is
+        a toast after all."""
         if self._quitting:
             keep_setup_note(self.db, text)
+        elif not self._window_open and keep_setup_note(self.db, text):
+            log.info("AppKata's window is closed: said when it next opens, why its setup installed nothing")
         else:
             self.toast.emit("error", text)
 
@@ -831,7 +840,9 @@ class Backend(QObject):
     def windowShown(self) -> None:
         """AppKata's window has opened (Main.qml): what was kept for it is said, once, and dropped. That
         is why AppKata's own setup installed nothing, where it had no window to be said in (R2.11.5;
-        keep_setup_note). Not while a Quit waits: that window says only that AppKata is quitting."""
+        keep_setup_note): at a start, or when a window closed to the tray is opened again.
+        Not while a Quit waits: that window says only that AppKata is quitting."""
+        self._window_open = True
         if self._quitting:
             return
         with self.db.lock:
@@ -844,8 +855,14 @@ class Backend(QObject):
             if text is None:
                 return
             self.db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(rec), APPKATA_REPO))
-        log.info("said at this start, why AppKata's setup installed nothing: %s", text)
+        log.info("said as the window opens, why AppKata's setup installed nothing: %s", text)
         self.toast.emit("error", str(text))
+
+    @Slot()
+    def windowHidden(self) -> None:
+        """AppKata's window has closed (Main.qml): to the tray, or for a Quit that waits. Until it
+        opens again there is no window to say anything in (_tell)."""
+        self._window_open = False
 
     @Slot(str)
     def setupStopped(self, why: str) -> None:

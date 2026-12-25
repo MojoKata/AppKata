@@ -2056,6 +2056,7 @@ def pending(be, tmp_path, monkeypatch):
     monkeypatch.setattr(windows, "authenticode", lambda path: (did.signature, ""))
     monkeypatch.setattr(QApplication, "quit", staticmethod(lambda: did.quits.append(1)))
     be.toast.connect(lambda kind, text: did.toasts.append((kind, text)))
+    be.windowShown()            # AppKata's window is open, as it is when Restart AppKata is pressed in it (Main.qml tells the backend)
 
     def store(scope="me", **record):
         rec = {"installer": "inno", "entry": {"hive": "HKLM" if scope == "everyone" else "HKCU", "key": "AppKata_is1"}, "scope": scope,
@@ -2775,9 +2776,83 @@ def test_why_a_setup_installed_nothing_is_said_once_when_the_window_next_opens_a
         assert wait(lambda: did.toasts) and did.toasts == [("error", says)]
         version, rec = own_install(be)
         assert "setupNote" not in rec and (version, rec["pendingSetup"]) == ("9.9.9", did.file)     # dropped, and the setup still waits
-        assert "said at this start, why AppKata's setup installed nothing: " + says in caplog.messages
+        assert "said as the window opens, why AppKata's setup installed nothing: " + says in caplog.messages
         win.hide(), win.show()
         assert not wait(lambda: len(did.toasts) > 1, 0.2)       # once
+    finally:
+        _close_main_window(engine, win)
+
+
+# #845's review, U07-7 (the owner's decision A: decisions-walk-1224.md, item 29). How it slipped past: N2 asked
+# where the user is told under a Quit that waits, and kept the sentence by that one state (_quitting); every test of
+# a setup's end without a Quit ran over a backend alone, where a toast emitted is a toast seen. The class is a thing
+# said where nobody can see it, so the window itself is asked here, over a real backend: closed to the tray when each
+# end of the setup comes, it must show nothing then, hold the sentence, and say it once when it is opened again.
+@pytest.mark.parametrize("ends", [_changed, _file_gone, _no_checksum, _open_elsewhere, _not_started, _prompt_declined, _ended_with_5, "its own reason"],
+                         ids=["changed after the check", "gone", "no checksum kept", "open in another program", "Windows couldn't start it",
+                              "Windows' prompt declined", "its own exit code", "its own reason"])
+def test_why_a_setup_installed_nothing_while_the_window_is_closed_to_the_tray_is_kept_and_said_when_it_is_next_opened(be, slow, pending, ends, monkeypatch, caplog):
+    import logging
+    from appkata_core import install
+    caplog.set_level(logging.INFO, logger="appkata")
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 20 if ends == "its own reason" else 0.1), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20)
+    did, held, start = pending("everyone", **({"pendingSha256": None} if ends is _no_checksum else {})), threading.Event(), install.start_own_setup
+
+    def start_own_setup(rec, args):
+        assert held.wait(20)
+        return start(rec, args)
+    monkeypatch.setattr(install, "start_own_setup", start_own_setup)
+    engine, win = _main_window(be)
+    try:
+        win.show()
+        be.restartSelf()                                        # Restart AppKata, in the window...
+        win.hide()                                              # ...which is then closed to the tray (R1.7.1): no Quit
+        assert wait(lambda: not win.isVisible()) and not be.quit_asked()
+        del slow.toasts[:]
+        if ends == "its own reason":
+            did.answer, says = 7, install.SETUP_STOPPED["other-account"]
+            held.set()
+            assert wait(lambda: not be._setup_runs)
+            be.setupStopped("other-account")                    # the slot alone: app.py's from_other opens the window first, below
+        else:
+            says = ends(did, monkeypatch)[3]
+            held.set()
+        assert wait(lambda: not be._setup_begun)
+        assert not wait(lambda: slow.toasts, 0.2) and did.quits == []       # nothing said in a window nobody sees, and AppKata stays
+        assert own_install(be)[1]["setupNote"] == says
+        assert "AppKata's window is closed: said when it next opens, why its setup installed nothing" in caplog.messages
+        win.show()                                              # the tray's Open AppKata, or a second start
+        assert wait(lambda: slow.toasts) and slow.toasts == [("error", says)] and "setupNote" not in own_install(be)[1]
+        win.hide(), win.show()
+        assert not wait(lambda: len(slow.toasts) > 1, 0.2)      # once
+    finally:
+        _close_main_window(engine, win)
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("A window closed to the tray (R1.7.1) is no window to say it in either: wherever AppKata stays open and says so, below, "
+            "with its window closed, what it says is kept the same way and said once when the window is next opened."
+            ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
+def test_a_window_that_was_never_opened_is_one_that_is_closed_and_the_setups_own_hand_over_opens_it_to_say_its_reason(be, pending, tmp_path, monkeypatch):
+    from appkata import app
+    from appkata.backend import Backend
+    from appkata_core import install
+    started_in_the_tray = Backend(db_path=str(tmp_path / "another.db"), heal=False)
+    try:
+        assert not started_in_the_tray._window_open             # `appkata --tray`: the window is made and never shown
+    finally:
+        started_in_the_tray._timer.stop()
+    did = pending("everyone")
+    engine, win = _main_window(be)
+    try:
+        win.show(), win.hide()
+        assert wait(lambda: not be._window_open)
+        # the reason the setup hands over (R1.9) opens the window to say it, as it did: said there, and nothing kept
+        app.from_other({"setupStopped": "other-account"}, be, lambda view="": win.show(), lambda link: None)
+        assert wait(lambda: did.toasts) and did.toasts == [("error", install.SETUP_STOPPED["other-account"])]
+        assert win.isVisible() and "setupNote" not in own_install(be)[1]
     finally:
         _close_main_window(engine, win)
 
