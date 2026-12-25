@@ -80,7 +80,8 @@ start of a host in brackets, and reads the percent-encoded characters of an `ssh
 characters themselves, so an address is refused when its user or host is spelled with anything
 but letters, digits, `.`, `-` and `_` (a host that is an IPv6 address in brackets apart), when
 its port isn't a number up to 65535, when what follows the host has `@[`, in an `ssh://` URL
-written as `%40%5B` too, and when an `ssh://` URL has a percent-encoded control character. An
+written as `%40%5B` too, and when an `ssh://` URL has a percent-encoded control character. The
+short form's path doesn't start with `-` and holds no `://`: git starts no ssh for such a path. An
 address is refused before git is run and before anything on
 this computer or the network is asked about it, whether it was typed, came from an imported file
 (R11.2), or is the address a Trust already has; the Add trust dialog then says which addresses a

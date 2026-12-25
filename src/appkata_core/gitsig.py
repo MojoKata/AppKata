@@ -141,6 +141,12 @@ def ssh_target(u: str) -> tuple[str, str, str] | None:
     read = urllib.parse.unquote(path, encoding="latin-1") if url else path
     if "@[" in read or (url and re.search(r"[\x00-\x1f\x7f]", read)):
         return None
+    # The short form's path, as git reads it: one that starts with "-" is "a strange pathname" it won't hand to
+    # ssh, and with "://" anywhere in the address git takes what stands before it for a protocol's name. For
+    # both it starts no ssh at all, so the address was taken and the Trust then failed with git's own line
+    # where the dialog says which addresses a Trust can have (CR1 #927). A URL's path may hold either.
+    if not url and (path.startswith("-") or "://" in path):
+        return None
     return user or "", host, port or ""
 
 

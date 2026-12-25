@@ -4711,7 +4711,10 @@ SSH_AFTER_HOST = ["", ":2222", ":022", ":000022", ":0000000022", ":65535", ":655
                   "%40evil.example", ":22@evil.example", "%2F@evil.example", "%3A2222", "@[evil.example]", "@[evil.example:2222]"]
 SSH_PATHS = ["jo/reviews.git", "~jo/reviews", "a@b/x.git", "x@evil.example:y", "x[evil.example]/y", "my%20reviews", "x%2540%255Bevil.example%255D/y",
              "x@[evil.example]/y", "x@[evil.example]:y", "x@[evil.example:2222]/y", "x/@[::1]:y", "x%40%5Bevil.example%5D/y",
-             "x%40[evil.example:2222]/y", "x@%5bevil.example%5d:y"]
+             "x%40[evil.example:2222]/y", "x@%5bevil.example%5d:y",
+             # what makes git start no ssh at all for a short form (CR1 #927): a path it takes for an option, and "://"
+             # anywhere, before which it looks for a protocol's name
+             "-x", "-oProxyCommand=x/y", "a://b", "jo/x://y"]
 
 
 def test_git_starts_ssh_for_the_user_host_and_port_an_address_is_read_as(tmp_path):
@@ -4751,6 +4754,9 @@ def test_git_starts_ssh_for_the_user_host_and_port_an_address_is_read_as(tmp_pat
                       ("ssh://example.org:65535/jo/reviews.git", "65535")):
         assert url in dict(taken) and gitsig.ssh_target(url)[2] == port, url
     assert not any(":65536" in url or ":99999" in url for url, _ in taken if url.startswith("ssh://"))
+    # (a URL's path may start with "-" or hold "://": git starts ssh for it; the short form's may not)
+    assert "ssh://example.org/-x" in dict(taken) and "ssh://example.org/a://b" in dict(taken)
+    assert not any(url in dict(taken) for url in ("git@example.org:-x", "git@example.org:a://b", "git@example.org:jo/x://y"))
     assert len(taken) > 150 and all("evil.example" not in read[1] for _, read in taken), len(taken)
     assert gitsig.ssh_target("https://example.org/jo/reviews.git") is None
     r = " ".join(reqdocs.item("R7.6.1").split())
@@ -4825,6 +4831,8 @@ def refused(repo):
         # a second host further on, as git reads it (#881's review, B4-2)
         "a host in brackets in the path": "git@example.org:jo/x@[evil.example]:y", "the same in a URL": "ssh://git@example.org/x@[evil.example:2222]/y",
         "the same, percent-encoded": "ssh://example.org/x%40%5Bevil.example%5D/y", "a host after the host": "ssh://example.org?@evil.example/x",
+        # a short form git starts no ssh for (CR1 #927)
+        "a short form whose path starts as an option": "git@example.org:-x", "a short form with :// in its path": "git@example.org:a://b",
         "text after the bracket": "git@[::1]x:reviews", "no path after the brackets": "git@[::1]:", "a URL after the brackets": "git@[::1]://reviews",
         "a share": r"\\host\share\reviews", "a share, with slashes": "//host/share/reviews", "a share, mixed": r"\/host\share",
         "a share as file://": r"file://\\host\share\reviews", "a share as file:////": "file:////host/share/reviews",
