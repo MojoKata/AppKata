@@ -3286,6 +3286,14 @@ def test_a_trust_is_added_when_each_of_its_files_is_covered_a_key_file_too(env):
     read = devtools.commit(repo, "read", ssh_seed=A)
     p = sync.preview_trust(Http(), repo.url)
     assert not p.error and (p.commit, p.start, [s["commit"] for s in p.signers]) == (read, keyed, [read]), p.error
+    # and at an import, which judges as a sync does (R11.2): the Trust is added at the owner of its files, and the
+    # Authority's Last signed is the commit that vouched. No test imported this flow (#945's review, U01-5): the
+    # imports here and below have a refusal or signed owners
+    out = transfer.apply(db, Http(), mine, root)
+    t, a = db.one("SELECT * FROM trusts"), db.one("SELECT * FROM authorities")
+    assert (out["trusts"], out["problems"]) == (1, []) and (t["verified_commit"], a["fingerprint"], a["last_commit"]) == (keyed, keys.fingerprint(0), read)
+    for table in ("reviews", "authorities", "trusts"):
+        db.x(f"DELETE FROM {table}")
     git_(repo, "reset", "-q", "--hard", first)
     write(repo, "a key\n", ".appkata/keys/somebody.asc")
     keyed = devtools.commit(repo, "a key", ssh_seed=A)
