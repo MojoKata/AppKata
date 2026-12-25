@@ -4668,9 +4668,9 @@ def refusal(url):
     one, an `ssh://` URL or `user@host:`, what an https address is held to when it starts `https://`, and else
     which addresses a Trust can have."""
     u = url.strip() if isinstance(url, str) else ""
-    if u.startswith("https://"):
+    if u.lower().startswith("https://"):            # (in whatever letters the scheme is written: its message says which it takes)
         return gitsig.NOT_AN_HTTPS_ADDRESS
-    return gitsig.NOT_AN_SSH_ADDRESS if u.startswith("ssh://") or re.match(r"[^\s@/:]+@[^\s/]*:", u) else gitsig.NOT_AN_ADDRESS
+    return gitsig.NOT_AN_SSH_ADDRESS if u.lower().startswith("ssh://") or re.match(r"[^\s@/:]+@[^\s/]*:", u) else gitsig.NOT_AN_ADDRESS
 
 
 @pytest.mark.parametrize("url", OPTIONS)
@@ -4969,14 +4969,21 @@ def test_an_https_address_that_is_refused_is_told_what_an_https_address_is_held_
 def test_an_address_whose_scheme_isnt_in_small_letters_is_refused_as_git_has_no_such_transport(url, tmp_path):
     with pytest.raises(gitsig.GitError) as e:
         gitsig.locate(url)
-    assert str(e.value) == gitsig.NOT_AN_ADDRESS
+    # It is told what its own form is held to, which says the scheme is written in small letters. It was told which
+    # addresses a Trust can have, "an https or ssh URL ..., or the short SSH form with its user": what it already
+    # was, with no word of the capitals (#945's review, B2-4; #925's class, a refusal that says what another is about)
+    said = gitsig.NOT_AN_SSH_ADDRESS if url.lower().startswith("ssh") else gitsig.NOT_AN_HTTPS_ADDRESS
+    assert str(e.value) == said == refusal(url) and f"{url[:url.index(':')].lower()}:// in small letters" in said
+    assert sync.preview_trust(Http(), url).error == said[:1].upper() + said[1:] + "."
     assert gitsig.locate(url[:url.index(":")].lower() + url[url.index(":"):])          # the same address in small letters is one
     # what git makes of it: no ssh is started, and it looks for a program named after the scheme
     assert given_to_ssh(url, tmp_path) is None
     said = subprocess.run(["git", "ls-remote", "--", url], capture_output=True, text=True, timeout=60,
                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "false"})
     assert said.returncode != 0 and f"remote-{url[:url.index(':')]}" in said.stderr, said.stderr
-    assert "written in small letters" in " ".join(reqdocs.item("R7.6.1").split())
+    r = " ".join(reqdocs.item("R7.6.1").split())
+    assert "written in small letters" in r
+    assert "Either message says that the scheme is written in small letters, and an address whose scheme isn't is told the one for its form." in r
 
 
 def test_the_addresses_a_trust_may_have():

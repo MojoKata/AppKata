@@ -130,14 +130,18 @@ NOT_AN_ADDRESS = ("that isn't an address a Trust can have: it is an https or ssh
 # What an address in the form of an SSH one is told when it is refused: what such an address is held to (R7.6.1). It was
 # told the line above, an `ssh://` URL and a short form with its user too: to add the user it had, or to write the
 # URL it was, with no word of the "+" in its user, the port over 65535 or the "@[" after its host (CR1 #925).
-NOT_AN_SSH_ADDRESS = ("that isn't an SSH address a Trust can have: it is ssh://user@host:port/path or user@host:path, where the user and "
+NOT_AN_SSH_ADDRESS = ("that isn't an SSH address a Trust can have: it is ssh://user@host:port/path or user@host:path, with ssh:// in small "
+                      "letters, where the user and "
                       'the host are spelled with letters, digits, ".", "-" and "_" (or the host is an IPv6 address in brackets), the '
                       'port is a number up to 65535, nothing after the host holds "@[", and a short form\'s path neither starts with '
                       '"-" nor holds "://"')
-_SSH_FORM = re.compile(r"^(?:ssh://|[^\s@/:]+@[^\s/]*:)")
+# (the form is told by the scheme in any letters: `SSH://` and `HTTPS://` are refused, CR1 #922, and were told the general
+# line above, "it is an https or ssh URL ...", which is what they are, with no word of the capitals: #945's review, B2-4)
+_SSH_FORM = re.compile(r"^(?:(?i:ssh)://|[^\s@/:]+@[^\s/]*:)")
+_HTTPS_FORM = re.compile(r"^(?i:https)://")
 # and what one that starts `https://` is told (CR1 #923), for the same reason
 NOT_AN_HTTPS_ADDRESS = ("that isn't an https address a Trust can have: it is https://host/path, or https://user@host:port/path with a "
-                        'user or a port, where the user and the host are spelled with letters, digits, ".", "-" and "_" (or the host '
+                        'user or a port, with https:// in small letters, where the user and the host are spelled with letters, digits, ".", "-" and "_" (or the host '
                         "is an IPv6 address in brackets), the port is a number up to 65535, and no password is written in it")
 
 
@@ -217,7 +221,7 @@ def locate(url: str) -> Location:
     - `nostr://` waits for its own signature check (R10.7)."""
     u = url.strip() if isinstance(url, str) else ""
     if not (https_target(u) or ssh_target(u)):
-        raise GitError(NOT_AN_HTTPS_ADDRESS if u.startswith("https://") else NOT_AN_SSH_ADDRESS if _SSH_FORM.match(u) else NOT_AN_ADDRESS)
+        raise GitError(NOT_AN_HTTPS_ADDRESS if _HTTPS_FORM.match(u) else NOT_AN_SSH_ADDRESS if _SSH_FORM.match(u) else NOT_AN_ADDRESS)
     # (a forge's words and the file's ending in either case; the scheme is in small letters by now)
     m = re.match(r"^(https://[^/]+/.+?)/(?:-/)?(?:blob|raw|src/branch)/([^/]+)/(.+\.md)$", u, re.I)
     if m:
