@@ -100,7 +100,9 @@ _URL = re.compile(rf"^https://(?![/-]){_TEXT}+$")
 _USER = r"[\w.][\w.-]*"
 _HOST = r"\w[\w.-]*"
 _HOST6 = r"\[[0-9A-Fa-f:.]+\]"
-_SSH = re.compile(rf"^ssh://(?:({_USER})@)?({_HOST}|{_HOST6})(?::([0-9]{{1,5}}))?(/{_TEXT}*)$")
+# (the port: digits, however many, whose number `ssh_target` holds to 65535, which is git's own rule. At most five
+# digits were taken, so `:000022`, port 22 to git and to ssh, was refused where R7.6.1 allows it: CR1 #928)
+_SSH = re.compile(rf"^ssh://(?:({_USER})@)?({_HOST}|{_HOST6})(?::([0-9]+))?(/{_TEXT}*)$")
 # The short form names its user, whoever that is. Without one (host:path) it was taken too, and what is before the
 # colon is then git's to read: a host, an alias of the user's SSH configuration, or a drive of this computer on
 # Windows (`C:\folder`, `c:/folder`). One letter and a colon was refused for that; a digit, "_" or a letter

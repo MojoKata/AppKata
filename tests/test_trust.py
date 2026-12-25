@@ -4707,7 +4707,7 @@ def test_git_reads_the_short_form_with_a_user_as_an_ssh_address(url, tmp_path):
 # a port, percent-encoded characters in a URL, and what a URL's host part may end in before the first "/".
 SSH_USERS = ["", "git@", "jo.b-c@"]
 SSH_HOSTS = ["example.org", "reviews", "[::1]", "[2001:db8::1]", "[evil.example]"]
-SSH_AFTER_HOST = ["", ":2222", ":022", ":99999", ":+22", ":0x16", ":", "?@evil.example", "#@evil.example", "\\@evil.example", "@evil.example",
+SSH_AFTER_HOST = ["", ":2222", ":022", ":000022", ":0000000022", ":65535", ":65536", ":99999", ":+22", ":0x16", ":", "?@evil.example", "#@evil.example", "\\@evil.example", "@evil.example",
                   "%40evil.example", ":22@evil.example", "%2F@evil.example", "%3A2222", "@[evil.example]", "@[evil.example:2222]"]
 SSH_PATHS = ["jo/reviews.git", "~jo/reviews", "a@b/x.git", "x@evil.example:y", "x[evil.example]/y", "my%20reviews", "x%2540%255Bevil.example%255D/y",
              "x@[evil.example]/y", "x@[evil.example]:y", "x@[evil.example:2222]/y", "x/@[::1]:y", "x%40%5Bevil.example%5D/y",
@@ -4746,6 +4746,11 @@ def test_git_starts_ssh_for_the_user_host_and_port_an_address_is_read_as(tmp_pat
                 "ssh://[::1]/my%20reviews", "git@reviews:x@evil.example:y", "jo.b-c@[::1]:x[evil.example]/y", "git@example.org:2222:a@b/x.git",
                 "ssh://git@example.org/x%2540%255Bevil.example%255D/y"):
         assert url in dict(taken), url
+    # a port is a number up to 65535 however many digits write it (CR1 #928): git reads it as a number, and so does ssh
+    for url, port in (("ssh://example.org:000022/jo/reviews.git", "000022"), ("ssh://git@[::1]:0000000022/jo/reviews.git", "0000000022"),
+                      ("ssh://example.org:65535/jo/reviews.git", "65535")):
+        assert url in dict(taken) and gitsig.ssh_target(url)[2] == port, url
+    assert not any(":65536" in url or ":99999" in url for url, _ in taken if url.startswith("ssh://"))
     assert len(taken) > 150 and all("evil.example" not in read[1] for _, read in taken), len(taken)
     assert gitsig.ssh_target("https://example.org/jo/reviews.git") is None
     r = " ".join(reqdocs.item("R7.6.1").split())
