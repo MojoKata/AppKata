@@ -129,3 +129,28 @@ def test_a_listed_name_covers_each_case_of_a_parametrized_test(monkeypatch):
     assert conftest.allows("windows", "tests/test_a.py::test_x")
     assert not conftest.allows("windows", "tests/test_a.py::test_x_more[1]")
     assert not conftest.allows("windows", "tests/test_b.py::test_x[1]")
+
+
+def test_every_test_that_needs_gpg_is_one_the_windows_tier_may_skip():
+    # The Windows tier has no gpg, so a test marked `needs_gpg` skips there, and a skip its list doesn't name
+    # fails the run. Three such tests were added without their lines (#945's review, B2-2): the list is checked
+    # only where it is used, on the Windows VM, which no pull request's CI runs. The class is "a list kept by
+    # hand beside the marks it follows", so the marks are read here, on every tier: each test whose decorators
+    # name `needs_gpg` is on the list, by its name or with every case of it that is listed by its parameters.
+    import ast
+    conftest.listed.cache_clear()
+    entries = conftest.listed("windows")
+    missing, marked = [], 0
+    for path in sorted(glob.glob(os.path.join(ROOT, "tests", "test_*.py"))):
+        name = "tests/" + os.path.basename(path)
+        if name + "::*" in entries:
+            continue
+        for node in ast.parse(open(path, encoding="utf-8").read()).body:
+            if isinstance(node, ast.FunctionDef) and node.name.startswith("test_") and any(
+                    isinstance(d, ast.Name) and d.id == "needs_gpg" for d in node.decorator_list):
+                marked += 1
+                test = f"{name}::{node.name}"
+                if test not in entries and not any(entry.startswith(test + "[") for entry in entries):
+                    missing.append(f"{test}  # gpg not installed")
+    conftest.listed.cache_clear()
+    assert marked > 50 and not missing, "tests/skips/windows.txt lacks:\n" + "\n".join(missing)
