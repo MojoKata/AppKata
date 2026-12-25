@@ -1653,7 +1653,8 @@
     756,
     789,
     831,
-    868
+    868,
+    951
    ],
    "files": [
     "docs/requirements/R1-platform-and-architecture.md",
@@ -14637,6 +14638,17 @@
    "size": "small",
    "proof": "A test against what git connects to",
    "note": "Found by #945's round 2 (Dec 25)."
+  },
+  {
+   "finding": 951,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "A test of each bad settings form",
+   "note": "Found by #945's round 3 (Dec 25)."
   }
  ],
  "shared_files": [
