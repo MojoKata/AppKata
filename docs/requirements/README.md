@@ -78,8 +78,8 @@ minimum age.
 
 # 10. Trust and the AppKata.md file
 
-[R10](R10-trust-and-the-appkata-md-file.md): the `AppKata.md` format, version reviews, tags,
-combining Trusts, signatures and Authorities.
+[R10](R10-trust-and-the-appkata-md-file/README.md): the `AppKata.md` format, version reviews, tags,
+combining Trusts, signed files and their owners, a Trust that halts, and Authorities.
 
 # 11. Settings
 
