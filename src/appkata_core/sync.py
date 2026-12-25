@@ -691,6 +691,14 @@ def sync_trust(db: DB, http: Http, tid: int, root: str | None = None, key_server
             elif adv.problem == "no-key" and s.signer:
                 detail = (f"The OpenPGP key {gitsig_short(s.signer.fingerprint)} that signed {where}, couldn't be found "
                           f"({_looked(key_server)}). Nothing newer is applied.")
+            elif adv.problem == "unsigned" and adv.vouching:
+                # A commit built on it names an Authority's key and doesn't verify: the row says which, and why, as
+                # Add trust does. It said that no authority had signed a commit built on it, which gave whoever
+                # signed one no word of what to mend (#945's review, U01-3; the owner's decision 16: B)
+                v = adv.vouching
+                detail = (f"{adv.file} was last changed by commit {s.commit[:7]} ({s.author}), which isn't signed, and commit "
+                          f"{v.commit[:7]}, which is built on it and names an authority's key, has a signature that doesn't verify: "
+                          f"{v.reason or 'bad signature'}. Nothing newer is applied.")
             elif adv.problem == "unsigned":
                 detail = (f"{adv.file} was last changed by commit {s.commit[:7]} ({s.author}), which isn't signed, and no authority "
                           "has signed a commit built on it. Nothing newer is applied.")

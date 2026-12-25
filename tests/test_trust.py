@@ -5639,3 +5639,47 @@ def test_add_trust_finds_what_covers_each_owner_in_work_that_grows_with_the_owne
         assert not p.error and [s["commit"] for s in p.signers] == [made[-1]] and p.start == tip(repo), p.error
         work[lines] = len(asked)
     assert 0 < work[8] <= 2 * work[4], work             # it was 13 and 57: a question for each pair of owners
+
+
+# U01-3, a question the owner's standing approval decided (B, decision 16). An unsigned owner with an Authority's commit
+# on top whose signature doesn't verify (its key past its date, say) halted with "no authority has signed a commit
+# built on it": one did, and the row gave the maintainer no word of the commit or of what is wrong with its
+# signature, where Add trust names both. R10.8 had no row for the case. How it slipped past: the rows were written
+# from the owner's states, and this one is a state of the commit above it. The class is "a halt whose row names
+# another cause than the one that ends it", so the row is held here to the commit and the reason, for each reason a
+# signature that names an Authority's key doesn't verify by.
+@pytest.mark.parametrize("reason", ["the signature doesn't match", gitsig.EXPIRED, "the signing key was revoked"])
+def test_a_halt_at_an_unsigned_owner_names_the_commit_built_on_it_whose_signature_doesnt_verify(env, monkeypatch, reason):
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    write(repo, TABLE + row("Xz", 4))
+    theirs = devtools.commit(repo, "a contribution", author="Sam", email="sam@x.org")
+    write(repo, "read\n", "README.md")
+    devtools.commit(repo, "read and agreed", ssh_seed=A)
+    over = spoiled(repo)                                # names the Authority's key, and doesn't verify
+    write(repo, "more\n", "MORE.md")
+    devtools.commit(repo, "more")
+    real = gitsig.check_commit
+
+    def check_commit(repo, commit, keys=None):          # the reason is gpg's to give: stood in for
+        chk = real(repo, commit, keys)
+        if commit == over:
+            assert chk.status == "bad" and chk.reason == "the signature doesn't match"
+            chk.reason = reason
+        return chk
+    monkeypatch.setattr(gitsig, "check_commit", check_commit)
+    adv = gitsig.judge(repo, tip(repo), "AppKata.md", first, sync.authorities_for(db, tid))
+    assert (adv.problem, adv.stopped.commit, adv.vouching.commit, adv.vouching.reason) == ("unsigned", theirs, over, reason)
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("unsigned", first)
+    assert t["problem_detail"] == (f"AppKata.md was last changed by commit {theirs[:7]} (Sam), which isn't signed, and commit {over[:7]}, which is "
+                                   f"built on it and names an authority's key, has a signature that doesn't verify: {reason}. Nothing newer is applied.")
+    r = " ".join(reqdocs.item("R10.8").split())
+    assert ("which isn't signed, and commit 5d6e7f8, which is built on it and names an authority's key, has a signature that doesn't "
+            "verify: the signing key has expired. Nothing newer is applied.") in r
+    # with no such commit the row is the first one, as it was; and an Authority's good signature on top ends either halt
+    adv = gitsig.judge(repo, theirs, "AppKata.md", first, sync.authorities_for(db, tid))
+    assert (adv.problem, adv.vouching) == ("unsigned", None)
+    write(repo, "read again\n", "README.md")
+    devtools.commit(repo, "read again", ssh_seed=A)
+    assert synced(env, tid)["problem"] == ""

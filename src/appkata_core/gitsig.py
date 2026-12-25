@@ -1149,6 +1149,9 @@ class Advance:
     # the fingerprint of an enabled OpenPGP Authority whose key, past its date, signed a commit that would vouch for
     # `file`: a newer copy of that key may let the file pass (R10.7.4), as it may for an owner the key signed
     renew: str = ""
+    # a commit built on `stopped` whose signature names an enabled Authority's key and doesn't verify, the tip's side
+    # first: what stands in the way of a file that would pass by it (R10.7.5, R10.8)
+    vouching: Check | None = None
 
 
 # How many signatures that name an Authority's key and don't verify are tried for one file before no more
@@ -1305,6 +1308,7 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
     turn = 0                              # how often the keys have changed: a result from before a change is made again
     used: dict[str, dict[str, Check]] = {}        # {file: the commits it passed by}
     expired: dict[str, str] = {}          # {file: the Authority whose expired key signed a commit that would vouch for it}
+    refused: dict[str, list[tuple[Check, int]]] = {}      # {file: the commits that would vouch and don't verify, with `built`}
     signed: dict[str, str] = {}           # commits' signatures, read when a file's owner doesn't pass
     named: dict[str, set[str]] = {}       # the fingerprints a signature by an enabled OpenPGP Authority may name
 
@@ -1386,7 +1390,7 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
         # whoever can push, were a check each at every sync (#945's review, F1). So a check that verifies
         # always vouches, and the ones that don't are VOUCH_TRIES at most.
         built, bit = owned.built(f), {c: 1 << n for n, c in enumerate(owned.owners[f])}
-        left, tries = sum(bit[chk.commit] for chk in failing), 0
+        left, tries, refused[f] = sum(bit[chk.commit] for chk in failing), 0, []
         above = [c for c in owned.above(f) if built[c] & left]
         for c in above:
             if not built[c] & left or not names_an_authority(c, above):
@@ -1400,6 +1404,7 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
             else:
                 if chk.status == "bad" and chk.reason == EXPIRED and chk.signer and chk.signer.kind == "gpg":
                     expired.setdefault(f, chk.signer.fingerprint)
+                refused[f].append((chk, built[c]))
                 tries += 1
                 if tries >= VOUCH_TRIES:
                     break
@@ -1440,6 +1445,8 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
                            if chk.signer and same_key(chk.signer.kind, chk.signer.fingerprint) == signer})
         res.checks = [res.stopped]
         res.renew = expired.get(res.file, "")
+        at = 1 << owned.owners[res.file].index(res.stopped.commit)
+        res.vouching = next((chk for chk, on in refused.get(res.file, []) if on & at), None)
         return res
     res.verified = owned.start()
     by = {c: chk for f in owned.files for c, chk in used.get(f, {}).items()}
