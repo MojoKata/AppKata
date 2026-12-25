@@ -86,8 +86,10 @@ An `https` address is read the same way: `https://`, a user if it has one, the h
 if it has one, each spelled as an SSH address's, and then nothing or `/` and the path. It has no
 password, and nothing else before the first `/`: git takes what stands before a later `@` there
 for a user and a password, and reads a percent-encoded character in the host as the character
-itself, so such an address is fetched from another host than the one it starts with. An
-address is refused before git is run and before anything on
+itself, so such an address is fetched from another host than the one it starts with. The
+letters are those of any script: a host written with letters outside ASCII is taken, and an
+`https` address is fetched from that host's IDNA form (`https://münchen.example/reviews` from
+`xn--mnchen-3ya.example`). An address is refused before git is run and before anything on
 this computer or the network is asked about it, whether it was typed, came from an imported file
 (R11.2), or is the address a Trust already has; the Add trust dialog then says which addresses a
 Trust can have, and for an address in the form of an SSH one, what an SSH address is held to;

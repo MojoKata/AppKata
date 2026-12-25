@@ -4874,7 +4874,10 @@ def test_git_starts_ssh_for_the_user_host_and_port_an_address_is_read_as(tmp_pat
 # it is held the same way: every https address `locate` takes, out of the ones put together below, is given to
 # git, and where git connects is held to `gitsig.https_target`.
 HTTPS_USERS = ["", "git@", "jo.b-c@", "example.org@", "user:pw@", "jo+x@", "@"]
-HTTPS_HOSTS = ["example.org", "127.0.0.1", "exa_mple.org", "[2001:db8::1]", "[evil.example]", "%65vil.example"]
+# (a host written with letters outside ASCII is taken on purpose, and git fetches from its IDNA form: #945's review,
+# FWC-2, the owner's decision 19: A. The second is written with full-width letters, which IDNA maps to plain ones.)
+HTTPS_HOSTS = ["example.org", "127.0.0.1", "exa_mple.org", "[2001:db8::1]", "[evil.example]", "%65vil.example", "münchen.example",
+               "ｅxample.org"]
 HTTPS_AFTER_HOST = ["", ":8443", ":000443", ":65535", ":65536", ":+443", ":", "?@evil.example", "#@evil.example", "\\@evil.example", "@evil.example",
                     "%40evil.example", ":443@evil.example", "%2F@evil.example", "%2eevil.example", "%5c@evil.example", "%23@evil.example",
                     "\\.evil.example", "%3A8443", LONG_22, LONG_NO_PORT]
@@ -4930,14 +4933,19 @@ def test_git_connects_to_the_host_and_port_an_https_address_is_read_as(tmp_path)
     wrong = []
     for url, connect in zip(taken, asked):
         user, host, port = gitsig.https_target(url)
+        host = host if host.isascii() else host.encode("idna").decode("ascii")         # as IDNA maps it
         if connect is None or connect.rpartition(":")[0].strip("[]") != host or int(connect.rpartition(":")[2]) != int(port.lstrip("0") or 0 if port else 443):
             wrong.append((url, connect))
     assert not wrong, wrong[:20]
     # and the ones that are taken: each user that is one, each kind of host, a port, an "@" after the first "/"
     for url in ("https://example.org", "https://git@example.org:8443/jo/x@evil.example/y?b#c@evil.example", "https://jo.b-c@[2001:db8::1]:000443",
                 "https://127.0.0.1:65535/jo/x@evil.example/y?b#c@evil.example", "https://exa_mple.org", "https://example.org@127.0.0.1",
-                f"https://git@example.org{LONG_22}"):
+                f"https://git@example.org{LONG_22}", "https://münchen.example/jo/x@evil.example/y?b#c@evil.example", "https://git@ｅxample.org:8443"):
         assert url in taken, url
+    # where git connects for a host outside ASCII is its IDNA form, which the loop above held each one to
+    assert dict(zip(taken, asked))["https://münchen.example"] == "xn--mnchen-3ya.example:443"
+    assert dict(zip(taken, asked))["https://ｅxample.org:8443"] == "example.org:8443"
+    assert gitsig.https_target("https://münchen.example:8443/x") == ("", "münchen.example", "8443")         # as written
     assert not any(LONG_NO_PORT in url for url in taken)
     # what stands before an "@" is the user, as in an SSH address, and never part of where it is fetched from: with
     # no user written, no address taken is fetched from the host that is named after the first one
@@ -4947,6 +4955,8 @@ def test_git_connects_to_the_host_and_port_an_https_address_is_read_as(tmp_path)
     r = " ".join(reqdocs.item("R7.6.1").split())
     assert ("An `https` address is read the same way: `https://`, a user if it has one, the host and a port if it has one, each spelled "
             "as an SSH address's, and then nothing or `/` and the path.") in r and "no password" in r
+    assert ("The letters are those of any script: a host written with letters outside ASCII is taken, and an `https` address is "
+            "fetched from that host's IDNA form (`https://münchen.example/reviews` from `xn--mnchen-3ya.example`).") in r
 
 
 @pytest.mark.parametrize("url", ["https://example.org@evil.example:99999/x", "https://user:pw@example.org/x", "https://example.org%2eevil.example/x",

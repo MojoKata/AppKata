@@ -96,6 +96,7 @@ _TEXT = r"[^\s\x00-\x1f\x7f]"
 # host than its reader does, so an SSH address is read here once, strictly (`ssh_target`), and what is read is
 # what git gives ssh: the user and the host are spelled with letters, digits, ".", "-" and "_" alone (the host may
 # be an IPv6 address in brackets instead), the port is a number, and nothing after the host holds "@[".
+# (letters and digits of any script, `\w` as Python reads it for text: see `https_target` for a host outside ASCII)
 _USER = r"[\w.][\w.-]*"
 _HOST = r"\w[\w.-]*"
 _HOST6 = r"\[[0-9A-Fa-f:.]+\]"
@@ -157,7 +158,10 @@ def _is_port(digits: str) -> bool:
 def https_target(u: str) -> tuple[str, str, str] | None:
     """Whom an https address names as its user, and the host and port it is fetched from (R7.6.1), "" for no user and
     for no port, the host without its brackets: None when `u` is no https address a Trust can have. The host and
-    the port are where git connects for that address (tests/test_trust.py asks git itself)."""
+    the port are where git connects for that address (tests/test_trust.py asks git itself): the host as written,
+    or, for one written with letters outside ASCII, as IDNA maps it (`münchen.example` is `xn--mnchen-3ya.example`
+    to git, and full-width letters are the plain ones). Such a host is taken on purpose, as a download's is: it is
+    the same host written another way, never another one (#945's review, FWC-2; the owner's decision 19: A)."""
     m = _HTTPS.match(u)
     if not m:
         return None
