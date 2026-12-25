@@ -764,7 +764,8 @@
     "src/appkata_core/transfer.py",
     "docs/requirements/R7-sources-perspective.md",
     "scripts/demo_data.py",
-    "tests/skips/windows.txt"
+    "tests/skips/windows.txt",
+    "src/appkata_core/http.py"
    ]
   },
   {
@@ -772,7 +773,9 @@
    "name": "A Trust's sync judges each file by its owner",
    "findings": [
     899,
-    902
+    902,
+    922,
+    923
    ],
    "files": [
     "src/appkata_core/gitsig.py",
@@ -14321,6 +14324,28 @@
    "size": "small",
    "proof": "The document checks; the existing test of exit code 0",
    "note": "Left over from #845's pass 5 (Dec 24), cycle 5 of 5. The owner's standing approval chose A."
+  },
+  {
+   "finding": 922,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A case in the test that asks git itself",
+   "note": "Found by #881's round 4 (Dec 24)."
+  },
+  {
+   "finding": 923,
+   "readiness": "check",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "Ask git which host each https form reaches; then the same test",
+   "note": "Found by #881's round 4 (Dec 24)."
   }
  ],
  "shared_files": [
