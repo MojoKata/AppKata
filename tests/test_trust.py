@@ -6293,6 +6293,56 @@ def test_an_import_takes_whatever_one_trust_raises_as_that_trusts_problem_and_go
     assert "A Trust of the file that can't be read, for whatever reason, is a problem of the import, which goes on with the file's other Trusts." in r
 
 
+# U05-3 with F3-2 (#945's review, pass 3; the owner's decision 31: A). CR1 #948's fix took whatever one Trust of a file raises
+# as that Trust's problem, and left the file's other entries as they were: a Source that is a string or a number,
+# a pin without its url, and a `sources`, `app_settings` or `trusts` that is no list each raised out of the import,
+# with nothing to show for what came before, and the dialog had no result. How it slipped past: #948 was filed and
+# fixed about Trusts, the loop its finding named. The class is the same, "one item's error ends the batch", one
+# step out: so every list of the file and every kind of entry in it is here, each wrong in each way a file
+# somebody else wrote can be, with a good entry of each kind after it that is still imported.
+NO_ENTRY = ["https://github.com/jo/x", 7, None, ["https://github.com/jo/x"]]
+
+
+@pytest.mark.parametrize("broken", ["a Source that is no entry", "a Source whose url is no text", "a Source whose input_url is no text",
+                                    "a pin that is no entry", "a pin without its url", "a pin whose url is no text", "a pin whose version is no text",
+                                    "sources that are no list", "pins that are no list", "trusts that are no list"])
+def test_an_import_takes_each_entry_that_cant_be_read_as_a_problem_and_goes_on_with_the_files_others(env, caplog, broken):
+    from appkata_core import transfer
+    repo, db, root = env
+    keys = SshKeys()
+    write(repo, TABLE + row("Xz", 5))
+    first = devtools.commit(repo, "first", ssh_seed=A)
+    good = {"sources": [{"url": "https://github.com/jo/good"}], "app_settings": [{"url": "https://github.com/jo/good", "pinned": "1.0"}],
+            "trusts": [{"url": repo.url, "name": "Reviews", "authorities": exported(keys, 0)}]}
+    bad = {"a Source that is no entry": ("sources", NO_ENTRY, "a Source: it couldn't be read ("),
+           "a Source whose url is no text": ("sources", [{"url": 5}, {"url": {"a": 1}}], ": it couldn't be read ("),
+           "a Source whose input_url is no text": ("sources", [{"url": "https://github.com/jo/x", "input_url": {"a": 1}}],
+                                                   "https://github.com/jo/x: it couldn't be read ("),
+           "a pin that is no entry": ("app_settings", NO_ENTRY, "a pin: it couldn't be read ("),
+           "a pin without its url": ("app_settings", [{"pinned": "1.0"}], "a pin: it couldn't be read (KeyError: 'url')"),
+           "a pin whose url is no text": ("app_settings", [{"url": 5, "pinned": "1.0"}, {"url": None}], ": it couldn't be read (TypeError: its url isn't text)"),
+           "a pin whose version is no text": ("app_settings", [{"url": "https://github.com/jo/x", "pinned": {"a": 1}}],
+                                              "https://github.com/jo/x: it couldn't be read ("),
+           "sources that are no list": ("sources", {"url": "https://github.com/jo/x"}, "the file's sources aren't a list: none of them is read"),
+           "pins that are no list": ("app_settings", "https://github.com/jo/x", "the file's app_settings aren't a list: none of them is read"),
+           "trusts that are no list": ("trusts", 5, "the file's trusts aren't a list: none of them is read")}[broken]
+    key, entries, said = bad
+    data = {k: ([*entries, *v] if k == key and isinstance(entries, list) else entries if k == key else v) for k, v in good.items()}
+    out = transfer.apply(db, Http(), data, root)            # it raised, at the first of them
+    wrong = len(entries) if isinstance(entries, list) else 1
+    assert len(out["problems"]) == wrong and all(said in p for p in out["problems"]), out
+    lost = key if not isinstance(entries, list) else ""             # nothing of a list that is no list is read; the rest is
+    assert (out["sources"], out["trusts"], out["skipped"]) == (lost != "sources", lost != "trusts", 0), out
+    assert [s["url"] for s in db.all("SELECT * FROM sources")] == ([] if lost == "sources" else ["https://github.com/jo/good"])
+    assert [(r["url"], r["pinned"]) for r in db.all("SELECT * FROM app_settings")] == ([] if lost == "app_settings" else [("https://github.com/jo/good", "1.0")])
+    assert [(t["url"], t["verified_commit"]) for t in db.all("SELECT * FROM trusts")] == ([] if lost == "trusts" else [(repo.url, first)])
+    if isinstance(entries, list):
+        assert all(p.endswith("; the app log has the details") for p in out["problems"]) and any(record.exc_info for record in caplog.records)
+    r = " ".join(reqdocs.item("R11.2").split())
+    assert ("So is a Source or a pin that can't be read, and a list of the file's Sources, pins or Trusts that isn't a list: the import goes "
+            "on with what is left") in r
+
+
 # B2-2. The Windows tier has no gpg, so a test marked `needs_gpg` skips there, and a skip its list doesn't name
 # fails the run (tests/conftest.py). Three such tests were added without their lines. How it slipped past: the list
 # is held to the tests only where it is used, on the Windows VM, which no pull request's CI runs. The class is "a

@@ -60,43 +60,75 @@ def read(path: str) -> dict:
 
 
 def apply(db: DB, http: Http, data: dict, root: str | None = None) -> dict:
-    """Add what's new; existing Sources and Trusts are left as they are. Returns counts and problems."""
+    """Add what's new; existing Sources and Trusts are left as they are. Returns counts and problems.
+
+    The file may be someone else's, so whatever one entry of it raises is that entry's problem (`_couldnt`), and
+    the file's other entries are still imported, as a Sync goes on after one Trust's error (`sync.sync_trust`)
+    and Add trust answers with one (`sync.preview_trust`). Only a Trust's GitError was taken so: an entry that is
+    no Trust's, one without its address, an Authority without its fingerprint, a disk that is full at the fetch
+    each ended the import where it stood, with nothing to show for the entries before it (CR1 #948; a port of
+    thousands of digits was one more, #945's review, U01-1). And then only a Trust's: a Source that is a
+    string, a pin without its url, and a list of the file that is no list still ended it (#945's review, U05-3
+    and F3-2; the owner's decision 31: A). Cancelled is no Exception, and still ends it."""
     out = {"sources": 0, "trusts": 0, "skipped": 0, "problems": []}
-    for s in data.get("sources", []):
-        u = urls.try_normalize(s.get("url", ""))
-        if not u:
-            out["problems"].append(f"not a repository URL: {s.get('url')}")
-            continue
-        if db.one("SELECT 1 FROM sources WHERE url=?", (u,)):
-            out["skipped"] += 1
-            continue
-        db.x("INSERT INTO sources(url, input_url, settings, added_at) VALUES(?,?,?,?)",
-             (u, s.get("input_url") or s["url"], json.dumps(_valid_filters(s.get("settings") or {}, u, out["problems"])), now()))
-        out["sources"] += 1
-    for r in data.get("app_settings", []):
-        db.x("INSERT OR IGNORE INTO app_settings(url, pinned, min_age) VALUES(?,?,?)", (r["url"], r.get("pinned"), r.get("min_age")))
+    for s in _entries(data, "sources", out):
+        try:
+            u = urls.try_normalize(s.get("url", ""))
+            if not u:
+                out["problems"].append(f"not a repository URL: {s.get('url')}")
+                continue
+            if db.one("SELECT 1 FROM sources WHERE url=?", (u,)):
+                out["skipped"] += 1
+                continue
+            db.x("INSERT INTO sources(url, input_url, settings, added_at) VALUES(?,?,?,?)",
+                 (u, s.get("input_url") or s["url"], json.dumps(_valid_filters(s.get("settings") or {}, u, out["problems"])), now()))
+            out["sources"] += 1
+        except Exception as e:       # noqa: BLE001 — see above
+            _couldnt(out, "a Source", s, e)
+    for r in _entries(data, "app_settings", out):
+        try:
+            if not isinstance(r["url"], str):
+                raise TypeError("its url isn't text")
+            db.x("INSERT OR IGNORE INTO app_settings(url, pinned, min_age) VALUES(?,?,?)", (r["url"], r.get("pinned"), r.get("min_age")))
+        except Exception as e:       # noqa: BLE001
+            _couldnt(out, "a pin", r, e)
     server = sync.KeyServer()            # the import's: a key server that gave no answer is asked nothing more (R10.7.4)
-    for t in data.get("trusts", []):
-        # Whatever one Trust raises is that Trust's problem, and the file's other Trusts are still imported, as a
-        # Sync goes on after one Trust's error (`sync.sync_trust`) and Add trust answers with one
-        # (`sync.preview_trust`). Only a GitError was taken so: an entry that is no Trust's, one without its
-        # address, an Authority without its fingerprint, a disk that is full at the fetch each ended the import
-        # where it stood, with nothing to show for the Trusts before it (CR1 #948; a port of thousands of
-        # digits was one more, #945's review, U01-1). Cancelled is no Exception, and still ends it.
+    for t in _entries(data, "trusts", out):
         try:
             if db.one("SELECT 1 FROM trusts WHERE url=?", (t["url"],)):
                 out["skipped"] += 1
                 continue
             err = _import_trust(db, http, t, root, server)
-        except Exception as e:       # noqa: BLE001 — see above
-            log.exception("import: a Trust couldn't be read")
-            err = f"it couldn't be read ({type(e).__name__}: {one_line(str(e))[:200]}); the app log has the details"
+        except Exception as e:       # noqa: BLE001
+            _couldnt(out, "a Trust", t, e)
+            continue
         if err:
-            named = (t.get("name") or t.get("url")) if isinstance(t, dict) else ""
-            out["problems"].append(f"{one_line(str(named)) if named else 'a Trust'}: {err}")
+            out["problems"].append(f"{_named(t, 'a Trust')}: {err}")
         else:
             out["trusts"] += 1
     return out
+
+
+def _entries(data: dict, key: str, out: dict) -> list:
+    """The entries the file has under `key`, none when it has no such list. A value that is no list is a problem of
+    the import, and nothing of it is read: its parts are no entries, whatever they are."""
+    entries = data.get(key)
+    if entries is None or isinstance(entries, list):
+        return entries or []
+    out["problems"].append(f"the file's {key} aren't a list: none of them is read")
+    return []
+
+
+def _named(entry, what: str) -> str:
+    """How a problem names an entry of the file: by its name or its address, else as `what` ("a Trust")."""
+    named = (entry.get("name") or entry.get("url")) if isinstance(entry, dict) else ""
+    return one_line(str(named)) if named else what
+
+
+def _couldnt(out: dict, what: str, entry, e: Exception) -> None:
+    """One entry of the file raised: it is a problem of the import, with the traceback in the app log."""
+    log.error("import: %s couldn't be read", what, exc_info=e)
+    out["problems"].append(f"{_named(entry, what)}: it couldn't be read ({type(e).__name__}: {one_line(str(e))[:200]}); the app log has the details")
 
 
 def _valid_filters(settings, url: str, problems: list[str]) -> dict:
