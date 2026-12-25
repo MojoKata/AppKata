@@ -1347,8 +1347,11 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
 
     A check is a verdict only with the keys as they are when the judging ends. Whenever a key changes, by `take`
     or by `fresh`, every check made before is dropped, and each file that hadn't passed is judged once more
-    (`turn`), a key file too, until a round changes no key: so a tip gets one answer whichever of its files, and
-    whichever of a file's owners, is come to first. Only the commit that asked `fresh` was checked again: a
+    (`turn`), a key file too, until a round changes no key: so a tip gets one answer whichever of its files is
+    come to first. Of a file's owners the judging stops at the first that doesn't pass (`owners_waiting`), with
+    a check made with the keys as they are; where a newer copy of its key would clear that check, the sync
+    looks for the key of the commit it halted at and judges again (`sync.follow`), so a sync gives one answer
+    whichever owner comes first. Only the commit that asked `fresh` was checked again: a
     change signed with a subkey that the key server's copy brought kept its "no-key" when it had been checked
     before the change that asked, and the Trust halted or not by the names of two key files and by the order of
     a file's two owners (#945's review, U01-6)."""
@@ -1432,41 +1435,55 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
                 return failing
 
     def owners_waiting(f: str, by: dict[str, Check]) -> list[Check]:
-        failing = []
-        for owner in owned.owners[f]:
+        """The check of the first of a file's owners, parents before children, that doesn't pass and that no
+        commit vouches for; none when every owner passes. `by` gets the commits the file passes by.
+
+        It stops there: the Trust halts at that owner whatever the others are, and each further owner is a check
+        that whoever can push sets the number of, with lines that each make the same change. Every owner was
+        checked before anything else was asked, at every sync of a Trust that halts (#945's review, B2-6; the
+        owner's decision 18: B).
+
+        An owner that doesn't pass by itself passes by the newest commit built on it whose signature names an
+        enabled Authority's key and verifies (R10.7.5). Which owners a commit is built on is read from the
+        history, with no signature: a commit built on another owner alone can't vouch for this one whatever
+        its signature says, so it is passed over before anything of it is read or checked. Every commit that
+        named an Authority's key was checked first, and one that verified and vouched for nothing counted for
+        nothing: commits an Authority had signed elsewhere, merged in by whoever can push, were a check each at
+        every sync (#945's review, F1). So a check that verifies always vouches, and the ones that don't are
+        VOUCH_TRIES at most, for the file."""
+        built: dict[str, int] = {}
+        above: list[str] = []
+        tried: set[str] = set()
+        refused[f] = []
+        for n, owner in enumerate(owned.owners[f]):
             chk = check(owner)
             if good(chk):
                 by[owner] = chk
-            else:
-                failing.append(chk)
-        if not failing:
-            return []
-        # Which owners a commit is built on is read from the history, with no signature: a commit built on none
-        # that waits can't vouch whatever its signature says, so it is passed over before anything of it is read
-        # or checked. Every commit that named an Authority's key was checked first, and one that verified and
-        # vouched for nothing counted for nothing: commits an Authority had signed elsewhere, merged in by
-        # whoever can push, were a check each at every sync (#945's review, F1). So a check that verifies
-        # always vouches, and the ones that don't are VOUCH_TRIES at most.
-        built, bit = owned.built(f), {c: 1 << n for n, c in enumerate(owned.owners[f])}
-        left, tries, refused[f] = sum(bit[chk.commit] for chk in failing), 0, []
-        above = [c for c in owned.above(f) if built[c] & left]
-        for c in above:
-            if not built[c] & left or not names_an_authority(c, above):
                 continue
-            chk = check(c)
-            if good(chk):
-                by[c] = chk
-                left &= ~built[c]
-                if not left:
-                    break
-            else:
-                if chk.status == "bad" and chk.reason == EXPIRED and chk.signer and chk.signer.kind == "gpg":
-                    expired.setdefault(f, chk.signer.fingerprint)
-                refused[f].append((chk, built[c]))
-                tries += 1
-                if tries >= VOUCH_TRIES:
-                    break
-        return [chk for chk in failing if bit[chk.commit] & left]
+            if not built:
+                built, above = owned.built(f), owned.above(f)
+            # the commits built on this owner, the tip's side first; one that didn't verify for another owner isn't tried again
+            among = [c for c in above if built[c] >> n & 1 and c not in tried]
+            vouched = False
+            for c in among:
+                if c not in by:
+                    if len(tried) >= VOUCH_TRIES:
+                        break
+                    if not names_an_authority(c, among):
+                        continue
+                    vouching = check(c)
+                    if not good(vouching):
+                        if vouching.status == "bad" and vouching.reason == EXPIRED and vouching.signer and vouching.signer.kind == "gpg":
+                            expired.setdefault(f, vouching.signer.fingerprint)
+                        refused[f].append((vouching, built[c]))
+                        tried.add(c)
+                        continue
+                    by[c] = vouching
+                vouched = True
+                break
+            if not vouched:
+                return [chk]
+        return []
 
     passed = {} if passed is None else passed
 

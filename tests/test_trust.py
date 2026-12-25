@@ -5345,7 +5345,15 @@ def test_a_check_made_before_a_key_changed_is_made_again_whichever_file_or_owner
         return True
     monkeypatch.setattr(gitsig, "check_commit", check_commit)
     adv = gitsig.judge(repo, m, "AppKata.md", first, [jo], None, fresh)
-    assert (adv.problem, adv.file, adv.verified) == ("", "", m), (adv.problem, adv.file, checks.index(needs_newer) < checks.index(({a, b} - {needs_newer}).pop()))
+    if adv.problem and files == "two owners of AppKata.md":
+        # Judging a file stops at its first owner that doesn't pass (B2-6, decision 18), so where that is the one whose
+        # check a newer copy clears, the other owner is never come to and nothing asks for the copy: the check that
+        # stands was made with the keys as they still are, which is the rule here. The sync then looks for the key
+        # of the commit it halted at and judges again (`sync.follow`): the test below, with gpg, in each order.
+        assert adv.stopped.commit == needs_newer == checks[0] and not asked and jo.key == "the copy AppKata has", (adv.problem, checks)
+        jo.key = "the key server's copy"
+        adv = gitsig.judge(repo, m, "AppKata.md", first, [jo], None, fresh)
+    assert (adv.problem, adv.file, adv.verified) == ("", "", m), (adv.problem, adv.file)
     assert sorted(chk.commit for chk in adv.applied) == sorted([a, b]) and all(chk.status == "good" for chk in adv.applied)
     r = " ".join(reqdocs.item("R10.7.4").split())
     assert ("That holds whichever of the key's changes AppKata checked first: a check made before the key server's copy came "
@@ -5383,7 +5391,10 @@ def test_a_sync_applies_two_changes_by_a_key_whose_new_subkey_the_key_server_alo
     http = KeyServer({fpr: today, s2: today})
     t = synced_with(env, tid, http)
     assert (t["problem"], t["problem_detail"], t["verified_commit"]) == ("", "", m), dict(t)
-    assert http.asked == [KEY_SERVER + fpr]                 # one key, one request (R10.7.4)
+    # one key, one request (R10.7.4): by the Authority's fingerprint, before the change the stored subkey signed passes,
+    # or by the new subkey's, where the commit it signed is the owner of AppKata.md that is judged first (B2-6)
+    assert len(http.asked) == 1 and http.asked[0] in (KEY_SERVER + fpr, KEY_SERVER + s2), http.asked
+    assert files == "two owners of AppKata.md" or http.asked == [KEY_SERVER + fpr]
     assert gitsig.key_fingerprints(stored_key(db, tid, fpr)) == {fpr, s1, s2}
 
 
@@ -5432,7 +5443,8 @@ def test_no_commit_is_checked_that_is_built_on_no_owner_that_waits_however_many_
     auths = sync.authorities_for(db, tid)
     adv = gitsig.judge(repo, tip(repo), "AppKata.md", first, auths)
     assert (adv.problem, adv.file, adv.stopped.commit, adv.verified) == ("unsigned", file, waits, first)
-    assert sorted(checked) == sorted([waits, *passes]), len(checked)          # it was one for each commit the Authority signed
+    # it was one for each commit the Authority signed. (The other owner is checked where it comes first: B2-6)
+    assert waits in checked and set(checked) <= {waits, *passes}, len(checked)
     # the Authority's commit on top is built on the owner that waits, and vouches (R10.7.5)
     write(repo, "read\n", "NOTES.md")
     read = devtools.commit(repo, "read and agreed", ssh_seed=A)
@@ -5737,3 +5749,36 @@ def test_finding_the_owners_of_many_key_files_takes_little_more_memory_than_of_a
         del got
     # (measured at 16 times the key files: 7.2 times the most memory and 6.5 times the memory kept, before; 2.5 and 1.1 now)
     assert took[32][1] < 4 * took[2][1] and took[32][0] < 2 * took[2][0], took
+
+
+# B2-6, a question the owner's standing approval decided (B, decision 18, against the pass's recommendation). Lines that
+# each make the same change, joined with no choice, give a file an owner each, and every one was checked before
+# anything else was asked: whoever can push writes such lines without a key, as many as they like, and each
+# follower's every sync checked them all while the Trust halted. The Trust halts at the first owner that doesn't
+# pass and that no commit vouches for, whatever the others are, so judging a file now stops there. How it slipped
+# past: decision 5's "at most 65 files' owners" was read as a bound, and it bounds files. The class is F1's and
+# B2-5's, a cost that whoever can push sets: so the checks a halted file costs are counted here against its owners.
+@pytest.mark.parametrize("above", ["nothing", "signatures that name the Authority's key and don't verify"])
+def test_a_file_with_many_owners_that_dont_pass_costs_a_bounded_number_of_checks_and_halts_where_it_did(env, monkeypatch, above):
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    made, spoiled_ones = same_change_on_lines(repo, 12, 0 if above == "nothing" else gitsig.VOUCH_TRIES // 4)
+    got = gitsig.Owned(repo, tip(repo), "AppKata.md", first)
+    assert sorted(got.owners["AppKata.md"]) == sorted(made)
+    real, checked = gitsig.check_commit, []
+    monkeypatch.setattr(gitsig, "check_commit", lambda repo, commit, keys=None: (checked.append(commit), real(repo, commit, keys))[1])
+    auths = sync.authorities_for(db, tid)
+    adv = gitsig.judge(repo, tip(repo), "AppKata.md", first, auths)
+    # the verdict is what it was: a halt at the first of the owners, in the history's order, that nothing vouches for
+    assert (adv.problem, adv.file, adv.stopped.commit, adv.verified, adv.applied) == ("unsigned", "AppKata.md", got.owners["AppKata.md"][0], first, [])
+    spoiled_over_it = [c for c in spoiled_ones if adv.stopped.commit in got.built_on("AppKata.md", c)]
+    assert set(checked) == {adv.stopped.commit, *spoiled_over_it} and len(checked) <= 1 + gitsig.VOUCH_TRIES, len(checked)     # it was all 12 owners
+    assert (adv.vouching.commit if adv.vouching else None) == (max(spoiled_over_it, key=got.order.__getitem__) if spoiled_over_it else None)
+    # an Authority's commit on top vouches for every one of them: each is checked, once, and the tip is applied
+    write(repo, "read\n", "NOTES.md")
+    top = devtools.commit(repo, "read and agreed", ssh_seed=A)
+    del checked[:]
+    adv = gitsig.judge(repo, top, "AppKata.md", first, auths)
+    assert (adv.problem, [chk.commit for chk in adv.applied]) == ("", [top]) and sorted(checked) == sorted([*made, top])
+    r = " ".join(reqdocs.item("R10.7.3").split())
+    assert "The Trust halts at the first of them that doesn't pass, and the owners after that one aren't checked for a tip that halts." in r
