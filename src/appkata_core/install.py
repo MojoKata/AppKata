@@ -174,6 +174,13 @@ def _host_as_sent(url: str) -> str:
     is sent, as an address that isn't a valid one (_UNSENDABLE). So is anything that is no plain
     `name[:port]` after an optional user part: an address in brackets, or one urllib can't split.
 
+    The host is read with its `%` escapes decoded, as Http reads one (R3.1.1) and as urllib sends
+    it: a request's host is the host part unquoted, and the lookup, the name TLS checks and the
+    Host header all have that. Read as written, a host in escapes was ASCII and so was passed over:
+    `https://stra%C3%9Fe.example/x` was fetched from `strasse.example` where `straße.example` was
+    refused, and `https://ex%C3%A4mple.org/x` still went out under a Latin-1 Host header (#845's
+    review, U07-1). The form written back has no `%` in it, so what is judged here is what is sent.
+
     Only an `https:` address is rewritten, and only to a name. IDNA folds more than scripts: the
     full-width digits of `１２７.0.0.1` become `127.0.0.1`, and full-width letters `localhost`. Plain
     `http:` is allowed to this computer alone and by its own words (:func:`_loopback`), so such a
@@ -186,10 +193,13 @@ def _host_as_sent(url: str) -> str:
     except ValueError:
         return url
     before, slashes, rest = url.partition("//")
-    if parts.scheme.lower() != "https" or not host or host.isascii() or not slashes or not rest.startswith(parts.netloc):
+    if parts.scheme.lower() != "https" or not host or not slashes or not rest.startswith(parts.netloc):
         return url
     user, at, host_port = parts.netloc.rpartition("@")
-    name, colon, port = host_port.partition(":")
+    written, colon, port = host_port.partition(":")
+    name = urllib.parse.unquote(written)        # as urllib sends it: Request.host is the host part with its escapes decoded
+    if name.isascii():
+        return url
     if why := two_hosts(name):
         raise TwoHosts(f"AppKata doesn't download from this address ({one_line(url)[:200]}): {why}; "
                          "written in its IDNA 2008 form (xn--…), it is one host")

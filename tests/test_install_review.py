@@ -1599,7 +1599,7 @@ def test_no_step_of_a_download_on_its_own_files_brings_anything_but_an_install_e
 _NO_SUCH_NAME = {
     "an-empty-label": "https://a..b/x.AppImage", "a-dot-first": "https://.example.org/x.AppImage",
     "a-label-of-64-characters": "https://" + "a" * 64 + ".example.org/x.AppImage",
-    "another-script-as-percents": "https://%E2%98%83.example.org/x.AppImage",
+    "half-a-character-as-percents": "https://%FF.example.org/x.AppImage",       # another script written so has an IDNA form, and is asked for (U07-1)
     "half-a-character": "https://\udcff.example.org/x.AppImage", "another-scripts-dot-alone": "https://\u3002/x.AppImage",
     "with-a-port": "https://a..b:8443/x.AppImage", "with-a-user": "https://user@a..b/x.AppImage",
 }
@@ -1616,7 +1616,7 @@ def test_an_address_whose_host_name_cant_be_encoded_fails_as_an_address_that_isn
                         r"the file's own address is (.+)", str(e.value))
     assert said and said.group(3) == install.one_line(address), str(e.value)
     # the name as it is shown: half a character in it is U+FFFD there (CR1.3-74), as in the address
-    assert said.group(1).encode("ascii", "backslashreplace").decode() in said.group(3).encode("ascii", "backslashreplace").decode().replace("%E2%98%83", "\\u2603")
+    assert said.group(1).encode("ascii", "backslashreplace").decode() in said.group(3).encode("ascii", "backslashreplace").decode().replace("%FF", "\\ufffd")
     assert waits == [] and os.listdir(dl) == []         # not tried again, and nothing kept to resume
     assert install.head_bytes(address) == b""
     a = Asset("App.AppImage", "https://example.org/App.AppImage")
@@ -1651,10 +1651,16 @@ _IN_ANOTHER_SCRIPT = {
     "https://\u0917\u093f\u091f.example:8443/dir/x.AppImage?a=1#f": "https://xn--31bq9g.example:8443/dir/x.AppImage?a=1#f",
     "https://user:pw@\u65e5\u672c\u8a9e.jp/x": "https://user:pw@xn--wgv71a119e.jp/x",
     "https://\u65e5\u672c\u8a9e\u3002jp/x": "https://xn--wgv71a119e.jp/x",                              # IDNA's own dot
+    # written with % escapes, which urllib decodes before it sends the host (#845's review, U07-1)
+    "https://%E2%98%83.example.org/x": "https://xn--n3h.example.org/x",
+    "https://ex%C3%A4mple.org/x.AppImage": "https://xn--exmple-cua.org/x.AppImage",                 # it went out as `Host: ex\xe4mple.org`
+    "https://ex%c3%a4mple.org:8443/x%C3%A4?a=%C3%A4": "https://xn--exmple-cua.org:8443/x%C3%A4?a=%C3%A4",
+    "https://EX%C3%84MPLE.Org/x": "https://xn--exmple-cua.org/x",
+    "https://user:pw@%65x\u00e4mple%2Eorg/x": "https://user:pw@xn--exmple-cua.org/x",                 # some of it escaped, an ASCII letter and a dot too
 }
 # ...and what is no name in another script is sent as it is written
 _AS_WRITTEN = ["https://example.org/x.AppImage", "https://xn--exmple-cua.org/x", "https://example.org/\u00e4?\u00e4#\u00e4", "https://[::1]:8443/\u00e4",
-               "https://%E2%98%83.example.org/x", "https://a..b/x", "https://\udcff.example.org/x", "https://" + "\u00e4" * 64 + ".example.org/x",
+               "https://%65xample.org/x", "https://a..b/x", "https://a%2E%2Eb/x", "https://%FF.example.org/x", "https://example.org/%C3%9F", "https://\udcff.example.org/x", "https://" + "\u00e4" * 64 + ".example.org/x",
                "https://\u3002/x", "https://[\u00e4]/x", "http://localhost:8000/\u00e4", "x\u00e4",
                # IDNA folds more than scripts, and what it makes of these is this computer, or an address: none is rewritten.
                # Rewritten, the first two passed as plain http: to this computer by its own words (R4.4's one exception).
@@ -1666,7 +1672,8 @@ _AS_WRITTEN = ["https://example.org/x.AppImage", "https://xn--exmple-cua.org/x",
 def test_a_host_name_written_in_another_script_is_asked_for_in_its_idna_form(tmp_path, no_network, address):
     sent = _IN_ANOTHER_SCRIPT[address]
     host = sent.split("//")[1].split("/")[0].split("@")[-1]
-    assert "xn--" in host and host.split(":")[0] == address.split("//")[1].split("/")[0].split("@")[-1].split(":")[0].replace("\u3002", ".").lower().encode("idna").decode()
+    written = urllib.parse.unquote(address.split("//")[1].split("/")[0].split("@")[-1].split(":")[0])
+    assert "xn--" in host and "%" not in host and host.split(":")[0] == written.replace("\u3002", ".").lower().encode("idna").decode()
     req = install._request(address)
     assert (req.full_url, req.host) == (sent, sent.split("//")[1].split("/")[0])        # urllib's Host header and connection are req.host's
     with pytest.raises(install.InstallError) as e:              # the test reaches no network: the name it would have reached
@@ -1687,7 +1694,8 @@ def test_an_address_that_is_no_name_in_another_script_is_sent_as_it_is_written(t
     assert no_network == []
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "docs", "requirements", "R4-installing-updating-and-uninstalling.md"), encoding="utf-8") as f:
-        assert ("A host name written in another script (`https://ex\u00e4mple.org/app.AppImage`) is asked for in its IDNA form "
+        assert ("A host name written in another script (`https://ex\u00e4mple.org/app.AppImage`), as it is or in `%` escapes "
+                "(`ex%C3%A4mple.org`), is asked for in its IDNA form "
                 "(`xn--exmple-cua.org`), as an image's address is (R3.1.1), so it is downloaded from like any other. A name that IDNA "
                 "2003 and IDNA 2008 read as two different hosts (one with `\u00df`, `\u03c2` or a zero-width joiner or non-joiner in it) is not "
                 "downloaded from, and the install says so: written in its IDNA 2008 form (`xn--\u2026`), it is one host. Only an `https:` "
@@ -1696,7 +1704,11 @@ def test_an_address_that_is_no_name_in_another_script_is_sent_as_it_is_written(t
                 ) in " ".join(f.read().split())
 
 
-@pytest.mark.parametrize("name", ["stra\u00dfe.example", "STRA\u1e9eE.example", "\u03bb\u03cc\u03b3\u03bf\u03c2.example", "a\u200cb.example", "a\u200db.example:8443"])
+_TWO_HOSTS = ["stra\u00dfe.example", "STRA\u1e9eE.example", "\u03bb\u03cc\u03b3\u03bf\u03c2.example", "a\u200cb.example", "a\u200db.example:8443"]
+
+
+@pytest.mark.parametrize("name", [*_TWO_HOSTS, "stra%C3%9Fe.example", "stra%c3%9fe.example", "STRA%E1%BA%9EE.example", "%CE%BB%CF%8C%CE%B3%CE%BF%CF%82.example",
+                                  "a%E2%80%8Cb.example", "a%e2%80%8db.example:8443", "%73tra\u00df%65.example"])
 def test_a_host_name_that_is_two_different_hosts_is_not_downloaded_from_and_says_so(tmp_path, no_network, name):
     # as Http refuses it (R3.1.1): its lookup took the IDNA 2003 form, `strasse.example`, another domain, and the file came from there
     address = f"https://{name}/x.AppImage"
@@ -1709,6 +1721,46 @@ def test_a_host_name_that_is_two_different_hosts_is_not_downloaded_from_and_says
     assert install.expected_sha256(a, [a, Asset("SHA256SUMS", address)]) == (
         set(), "", "couldn't read SHA256SUMS: its address's host name is two different hosts")
     assert no_network == []                                     # no name looked up, and no one connected to
+
+
+# #845's review, U07-1. How it slipped past: #858's tests wrote every host raw, and the one escaped host they had
+# (`%E2%98%83.example.org`) was in the list of what is left as written, so the test held the fault in place. The
+# class is a host judged in one spelling and sent in another: urllib decodes a host's escapes before the lookup,
+# the TLS check and the Host header, so the rule has to read what urllib sends. So each host of the tables above is
+# asked for in every spelling an address can give it (raw, each character outside ASCII escaped in upper and in
+# lower case, and every character escaped), and each must end exactly as the raw one does: the same address sent,
+# which is ASCII and has no escape in its host, or the same refusal. What urllib itself would send is asked too.
+def _spellings(address):
+    before, host_part = address.split("//")[0] + "//", address.split("//")[1].split("/")[0]
+    rest, (user, at, host_port) = address[len(before) + len(host_part):], host_part.rpartition("@")
+    name, colon, port = host_port.partition(":")
+    escaped = lambda keep, case: "".join(c if keep(c) else "".join(getattr(f"%{b:02X}", case)() for b in c.encode()) for c in name)
+    return {before + user + at + spelt + colon + port + rest
+            for spelt in (escaped(str.isascii, "upper"), escaped(str.isascii, "lower"), escaped(lambda c: False, "upper"))}
+
+
+def _ends(address):
+    try:
+        req = install._request(address)
+    except install.NotFetched as e:
+        return type(e).__name__, str(e).split("): ")[1]         # the refusal, less the address as it was written
+    return req.full_url, req.host
+
+
+_HOSTS_RAW = [a for a in _IN_ANOTHER_SCRIPT if "%" not in a.split("//")[1].split("/")[0].rpartition("@")[2]] + [f"https://{name}/x.AppImage" for name in _TWO_HOSTS]
+
+
+@pytest.mark.parametrize("address", _HOSTS_RAW, ids=[ascii(a)[:50] for a in _HOSTS_RAW])
+def test_a_host_written_with_escapes_is_the_host_it_is_without_them(no_network, address):
+    raw = _ends(address)
+    if raw[0] != "TwoHosts":
+        sent = raw[1].rpartition("@")[2]                        # what urllib looks up, checks the certificate for and sends as Host
+        assert sent.isascii() and "%" not in sent and "xn--" in sent
+    spelt = _spellings(address)
+    assert len(spelt) == 3
+    for one in spelt:
+        assert _ends(one) == raw, (ascii(one), raw)
+    assert no_network == []
 
 
 # The class: whatever a release gives as an address, the three requests end as they say they do
