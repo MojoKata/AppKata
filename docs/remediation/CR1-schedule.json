@@ -941,7 +941,8 @@
     "tests/test_core.py",
     "tests/test_selfinstall.py",
     "tests/test_backend.py"
-   ]
+   ],
+   "oversize": "Its last finding, #947 (the command-link tests' PATH entry on the VM), is in the same tests as its own command-link findings; a unit of one would change the same file."
   },
   {
    "id": "U15",
