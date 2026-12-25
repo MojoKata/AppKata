@@ -169,7 +169,11 @@ def _a_host(host: str, idna: bool) -> bool:
       two dots written apart, was refused though git fetches it, and it has every number, so `exa⒈evil.example`
       was taken, which git refuses and IDNA 2003 reads as `exa1.evil.example` (#945's review, B4-3). A letter
       IDNA 2003 doesn't know it leaves as written where git, by today's tables, maps it: `aꮀb.example` is
-      another name to each. Nor is it one of the six that are written and not seen (`_UNSEEN`);
+      another name to each. Nor is it one of the six that are written and not seen (`_UNSEEN`), nor one that
+      Unicode 3.2's tables, IDNA 2003's, and today's map to different characters: five CJK compatibility
+      ideographs whose mapping was corrected since (U+2F868 is U+2136A to the one and U+36FC to the other), which
+      were taken, and for which git refuses the URL (#945's review, B6-3). The rule compares the two tables, so
+      a later correction is refused without a list;
     - it is a name in the form it is sent, the same in either case, as Http asks for one (`http._a_name_as_sent`);
     - it has none of the four characters IDNA 2003 and IDNA 2008 read apart (`http.two_hosts`): git connects to
       `xn--strae-oqa.example` for `straße.example` where libidn2 maps it, and to `strasse.example` where IDNA 2003
@@ -187,7 +191,8 @@ def _a_host(host: str, idna: bool) -> bool:
 def _letters(text: str) -> bool:
     """Whether each character outside ASCII is one a host of another script is spelled with (`_a_host`'s first point)."""
     return all(c.isascii() or (unicodedata.category(c)[0] in "LM" or unicodedata.category(c) == "Nd")
-               and unicodedata.ucd_3_2_0.category(c) != "Cn" and c not in _UNSEEN for c in text)
+               and unicodedata.ucd_3_2_0.category(c) != "Cn" and c not in _UNSEEN
+               and unicodedata.ucd_3_2_0.normalize("NFKC", c).lower() == unicodedata.normalize("NFKC", c).lower() for c in text)
 
 
 def _a_part(part: str) -> bool:

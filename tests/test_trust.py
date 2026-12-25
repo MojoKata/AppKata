@@ -5106,6 +5106,31 @@ def test_an_https_host_with_a_part_that_starts_with_a_mark_is_refused_and_git_is
     assert "when one of its parts, between two dots, starts with a mark, or has `-` at an end" in r
 
 
+# B6-3 (#945's review, pass 3; latent). Five CJK compatibility ideographs are mapped to one character by Unicode 3.2, which is
+# IDNA 2003's and Python's codec's, and to another by Unicode since (a correction of the tables), which is what git's
+# curl maps by: `a\U0002F868b.example` was taken, AppKata read its host as one name, and git refused the URL. How it
+# slipped past: `_UNSEEN` was found by asking git about one in 7 of the characters and one in 997 of the Han
+# blocks, so these five weren't asked. The class is "a list found by sampling", so the rule is by construction
+# (a character the two tables map apart), and every compatibility ideograph there is, not a sample, is asked of
+# git here: 898 hosts that are taken, and the five.
+def test_an_https_host_with_a_character_the_tables_of_idna_2003_and_todays_map_apart_is_refused_and_git_is_asked_about_each():
+    import unicodedata
+    from appkata_core import http
+    spelled = [chr(c) for c in range(0x80, 0x30000) if not 0xD800 <= c < 0xE000
+               and (unicodedata.category(chr(c))[0] in "LM" or unicodedata.category(chr(c)) == "Nd") and unicodedata.ucd_3_2_0.category(chr(c)) != "Cn"]
+    apart = [c for c in spelled if unicodedata.ucd_3_2_0.normalize("NFKC", c).lower() != unicodedata.normalize("NFKC", c).lower()]
+    five = ["\U0002F868", "\U0002F874", "\U0002F91F", "\U0002F95F", "\U0002F9BF"]
+    assert set(five) <= set(apart) and len(apart) < 20, [hex(ord(c)) for c in apart]            # (five with Unicode 16's tables)
+    for c in apart:
+        assert gitsig.https_target(f"https://a{c}b.example/x") is None and gitsig.https_target(f"https://{c}{c}.example/x") is None, hex(ord(c))
+    ideographs = [chr(c) for c in [*range(0xF900, 0xFB00), *range(0x2F800, 0x2FA20)] if chr(c) in set(spelled) and chr(c) not in apart]
+    taken = {f"a{c}b.example": http._idna(f"a{c}b.example") for c in ideographs}
+    assert len(taken) > 880 and all(not name.isascii() for name in taken), len(taken)
+    held_to_git([f"a{c}b.example" for c in apart], taken)
+    r = " ".join(reqdocs.item("R7.6.1").split())
+    assert "one that Unicode has mapped to another character since IDNA 2003" in r
+
+
 @pytest.mark.parametrize("form", ["ssh://git@{}/jo/reviews.git", "ssh://{}:2222/jo/reviews.git", "git@{}:jo/reviews.git"])
 def test_an_ssh_host_outside_ascii_is_refused_as_git_gives_it_to_ssh_as_written(form, tmp_path):
     for host in [*HOSTS_OF_OTHER_SCRIPTS, *HOSTS_NO_TRUST_CAN_HAVE[:3]]:
