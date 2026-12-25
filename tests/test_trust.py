@@ -5553,3 +5553,65 @@ def test_each_refusal_of_add_trust_about_a_commit_names_the_file_it_is_about(env
                     "a signature that doesn't verify": f"The signature on {where} couldn't be verified: the signing key was revoked."}[refused_for]
     assert KEY_FILE in said and at[:7] in said and first[:7] not in said
     assert "the Trust is not added, and the dialog names the file and the commit" in " ".join(reqdocs.item("R10.7.1").split())
+
+
+def same_change_on_lines(repo, lines, spoiled_above, **who):
+    """`lines` branches from HEAD that each bring AppKata.md to the same text (signed as `who` says), each with
+    `spoiled_above` commits on top whose signature names the key of seed A and doesn't verify, joined by one unsigned
+    merge that chooses nothing: the file's owners, parents before children, and the commits above them."""
+    start, made, above = tip(repo), [], []
+    for n in range(lines):
+        git_(repo, "checkout", "-q", "-B", f"line-{n}", start)
+        write(repo, TABLE + row("Xz", 4))
+        made.append(devtools.commit(repo, f"Trust 4, on line {n}", **who))
+        for k in range(spoiled_above):
+            write(repo, f"{k}\n", f"line-{n}.txt")
+            devtools.commit(repo, f"work {k} on line {n}", ssh_seed=A)
+            above.append(spoiled(repo))
+    git_(repo, "checkout", "-q", "main")
+    joined(repo, [f"line-{n}" for n in range(lines)], "its own first", **FORGE)
+    assert set(owners(repo, tip(repo))) >= set(made)
+    return made, above
+
+
+# B2-5. Add trust looked for a commit that vouches once for each owner of a file, among every commit above the file's
+# owners that has a signature at all: each one's signature was read, and each was asked which owners it is built
+# on by a walk down the file's history, so the search grew with the square of the commits (F1's fix ended the walk:
+# `Owned.built` is one pass a file). How it slipped past: decision 5 calls this search "bounded by its own limit",
+# and the test of the limit is of a sync, with one owner. The class is F1's, work on a commit before the question
+# that rules it out, at Add trust's copy of the search: so, as in `judge`, a commit is read only when it is built on
+# an owner that waits, the search is made once for a file, and its limit is the file's.
+def test_add_trust_looks_for_a_vouching_commit_only_among_those_built_on_an_owner_that_waits_up_to_the_files_limit(env, monkeypatch):
+    repo = env[0]
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", ssh_seed=A)
+    real, checked, read = gitsig.check_commit, [], []
+    monkeypatch.setattr(gitsig, "check_commit", lambda repo, commit, keys=None: (checked.append(commit), real(repo, commit, keys))[1])
+    real_signatures = gitsig.signatures
+    monkeypatch.setattr(gitsig, "signatures", lambda repo, commits: (read.extend(commits), real_signatures(repo, commits))[1])
+    # three owners nobody signed, each under as many spoiled signatures as the limit: the limit is the file's
+    made, above = same_change_on_lines(repo, 3, gitsig.VOUCH_TRIES)
+    p = sync.preview_trust(Http(), repo.url)
+    assert p.error in [f"The signature on {c[:7]}, which is built on the last change of AppKata.md, couldn't be verified: the signature doesn't match."
+                       for c in above], p.error
+    assert len(set(checked)) <= len(made) + gitsig.VOUCH_TRIES, len(set(checked))             # the limit is the file's
+    # one owner nobody signed beside a signed one with spoiled signatures above it: none of those is built on the
+    # owner that waits, so none is read
+    git_(repo, "reset", "-q", "--hard", tip(repo) + "~1")
+    write(repo, TABLE + row("Xz", 3))
+    devtools.commit(repo, "Trust 3", ssh_seed=A)
+    git_(repo, "checkout", "-q", "-b", "sam")
+    write(repo, TABLE + row("Xz", 4))
+    sam = devtools.commit(repo, "Trust 4", author="Sam", email="sam@x.org")
+    git_(repo, "checkout", "-q", "main")
+    made, above = same_change_on_lines(repo, 1, 12, ssh_seed=B)
+    m = joined(repo, ["sam"], "its own first", **FORGE)
+    del checked[:], read[:]
+    p = sync.preview_trust(Http(), repo.url)
+    assert p.error == f"The commit that last changed AppKata.md ({sam[:7]}) isn't signed, and no signed commit is built on it. A Trust needs signed changes."
+    assert not set(read) & set(above) and set(checked) == {sam, *made}, (len(read), len(checked))
+    # and a signed commit on top covers the owner that waits, as before
+    write(repo, "read\n", "NOTES.md")
+    top = devtools.commit(repo, "read", ssh_seed=A)
+    p = sync.preview_trust(Http(), repo.url)
+    assert not p.error and sorted(s["commit"] for s in p.signers) == sorted([top, *made]) and m != top, p.error

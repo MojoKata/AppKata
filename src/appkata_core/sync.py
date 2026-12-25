@@ -402,35 +402,54 @@ def _preview_trust(http: Http, url: str) -> Preview:
                 return f"{commit[:7]}, which last changed {f},"
             return f"{commit[:7]}, which is built on the last change of {f},"
         for f in owned.files:
+            built, bit = owned.built(f), {c: 1 << n for n, c in enumerate(owned.owners[f])}
+            left = 0                              # the owners of this file that no signed owner covers
             for owner in owned.owners[f]:
                 by = next((c for c in owners if (c == owner or owner in owned.built_on(f, c)) and good(c)), "")
-                above, tried = ([] if by else owned.above(f)), []
-                signatures.update(gitsig.signatures(repo, [c for c in above if c not in signatures]))
-                for c in above:
-                    if signatures[c] and owner in owned.built_on(f, c):
-                        if good(c):
-                            by = c
-                            break
-                        tried.append(c)
-                        if len(tried) >= gitsig.VOUCH_TRIES:
-                            break
                 if not by:
-                    chk = verify(owner)
-                    if chk.status == "unsigned" and tried:
-                        # a signed commit is built on it, and its signature is what stands in the way: say that
-                        owner, chk = tried[0], verify(tried[0])
-                    if chk.status == "unsigned":
-                        p.error = (f"The commit that last changed {f} ({owner[:7]}) isn't signed, and no signed commit is built on it. "
-                                   "A Trust needs signed changes.")
-                    elif chk.status == "nokey":
-                        p.error = (f"The OpenPGP key {gitsig_short(chk.signer.fingerprint if chk.signer else '')} that signed "
-                                   f"{where(owner, f)} couldn't be found ({_looked(server)}).")
-                    else:
-                        p.error = f"The signature on {where(owner, f)} couldn't be verified: {chk.reason or chk.status}."
-                    return p
-                if by not in covering:
+                    left |= bit[owner]
+                elif by not in covering:
                     covering.append(by)
                     about[by] = f
+            # A commit that vouches is looked for once for the file, from the tip down, among the signed commits built
+            # on an owner still not covered: which those are is read from the history (`Owned.built`) before any
+            # signature is, and after VOUCH_TRIES of them that don't verify no more is tried, as at a sync
+            # (`gitsig.judge`, R10.7.5). It was looked for once for each owner, among every signed commit above the
+            # file's owners, with the limit counted for each owner by itself (#945's review, B2-5).
+            tried: list[str] = []
+            above = [c for c in owned.above(f) if built[c] & left]
+            signatures.update(gitsig.signatures(repo, [c for c in above if c not in signatures]))
+            for c in above:
+                if not built[c] & left or not signatures[c]:
+                    continue
+                if good(c):
+                    left &= ~built[c]
+                    if c not in covering:
+                        covering.append(c)
+                        about[c] = f
+                    if not left:
+                        break
+                else:
+                    tried.append(c)
+                    if len(tried) >= gitsig.VOUCH_TRIES:
+                        break
+            if left:
+                owner = next(c for c in owned.owners[f] if bit[c] & left)
+                chk = verify(owner)
+                if chk.status == "unsigned" and tried:
+                    # a signed commit is built on it, or on another owner that waits, and its signature is what
+                    # stands in the way: say that
+                    owner = next((c for c in tried if built[c] & bit[owner]), tried[0])
+                    chk = verify(owner)
+                if chk.status == "unsigned":
+                    p.error = (f"The commit that last changed {f} ({owner[:7]}) isn't signed, and no signed commit is built on it. "
+                               "A Trust needs signed changes.")
+                elif chk.status == "nokey":
+                    p.error = (f"The OpenPGP key {gitsig_short(chk.signer.fingerprint if chk.signer else '')} that signed "
+                               f"{where(owner, f)} couldn't be found ({_looked(server)}).")
+                else:
+                    p.error = f"The signature on {where(owner, f)} couldn't be verified: {chk.reason or chk.status}."
+                return p
         covering.sort(key=owned.order.__getitem__)
         signers: dict[str, dict] = {}
         signed: dict[str, list[str]] = {}         # each signer's commits among them
