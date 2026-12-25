@@ -4912,8 +4912,13 @@ def asked_to_connect(url):
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "NO_PROXY": "", "no_proxy": ""}
     subprocess.run(["git", "-c", f"http.proxy=http://127.0.0.1:{proxy.getsockname()[1]}", "ls-remote", "--", url], env=env,
                    capture_output=True, timeout=60)
-    proxy.close()
+    # Where git asked for nothing the stand-in still waits: it is woken, and has ended before its socket is closed. Closed
+    # first, it waited its 15 seconds out, on a number that the next socket opened here, another host's stand-in when
+    # hosts are asked about side by side, may be given
+    with contextlib.suppress(OSError):
+        proxy.shutdown(socket.SHUT_RDWR)
     waiting.join(15)
+    proxy.close()
     m = re.match(r"CONNECT (\S+) HTTP/", seen[0]) if seen else None
     return m.group(1) if m else None
 
@@ -5020,6 +5025,60 @@ def test_an_https_host_of_another_script_is_taken_when_it_is_one_name_and_git_co
     assert ("A host may be written in another script, in an `https` address alone: with letters, the marks they are written with, and "
             "digits, of any script") in r
     assert "(`https://münchen.example/reviews` from `xn--mnchen-3ya.example`)" in r
+
+
+# U05-2a (#945's review, pass 3; latent). B4-3's rule reads a host's characters and its IDNA 2003 form, and never the shape of
+# a part: IDNA 2008, by which git's curl makes the name where it has libidn2, has no name for a part with "-" at
+# an end or "--" in its third and fourth places, and none for a part that starts `xn--` and isn't the IDNA form of
+# a name. Such hosts were taken and git connected nowhere for them, where R7.6.1 refuses before git is run. How it
+# slipped past: round 2's sweep put one character at a time into `a{c}b.example`, a part of one shape. The class
+# is B4-3's, "one name in every reading" tested on one reading, at the part this time: so the parts here are of
+# each shape, in ASCII beside a part that isn't and outside it, and git is asked about every one, the hosts that
+# are taken too.
+def where_git_connects(hosts):
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(8) as pool:
+        return dict(zip(hosts, pool.map(lambda host: asked_to_connect(f"https://{host}/x"), hosts)))
+
+
+def held_to_git(refused, taken):
+    """Each of `refused` is no https host a Trust can have, and git connects nowhere for it, or, where its curl reads
+    hosts by IDNA 2003, to that reading's name: no name in every reading. Each of `taken` is one, fetched from
+    the name given."""
+    from appkata_core import http
+    for host in refused:
+        with pytest.raises(gitsig.GitError) as e:
+            gitsig.locate(f"https://{host}/jo/reviews.git")
+        assert str(e.value) == gitsig.NOT_AN_HTTPS_ADDRESS and gitsig.https_target(f"https://git@{host}:8443") is None, host
+    for host in taken:
+        assert gitsig.https_target(f"https://{host}/x") == ("", host, ""), host
+    asked = where_git_connects([*refused, *taken])
+    assert {host: asked[host] for host in taken} == {host: f"{name}:443" for host, name in taken.items()}
+    wrong = {host: asked[host] for host in refused if asked[host] not in (None, http._idna(host).lower() + ":443")}
+    assert not wrong, wrong
+    return [host for host in refused if asked[host] is None]
+
+
+PARTS_IDNA_2008_HAS_NO_NAME_FOR = ["mü--n.example", "mü-.example", "ab--cd.münchen.example", "a-.münchen.example", "ü.ab-c-.example", "ǆ--x.example",
+                                   "xn--abc.münchen.example", "münchen.xn--zz.example", "ü.xn--.example", "ü.xn--a-.example"]
+PARTS_OF_A_SHAPE_THAT_HAS_A_NAME = {"aǆ--x.example": "xn--ad--x-vib.example", "ü.a--b.example": "xn--tda.a--b.example", "ｍ--n.example": "m--n.example",
+                                    "a_b.münchen.example": "a_b.xn--mnchen-3ya.example", "münchen.example.": "xn--mnchen-3ya.example.",
+                                    "xn--mnchen-3ya.münchen.example": "xn--mnchen-3ya.xn--mnchen-3ya.example",
+                                    "XN--MNCHEN-3YA.ü.example": "xn--mnchen-3ya.xn--tda.example", "ü.xn--ab-2364a.example": "xn--tda.xn--ab-2364a.example"}
+
+
+def test_an_https_host_outside_ascii_with_a_part_idna_2008_has_no_name_for_is_refused_and_git_is_asked_about_each():
+    assert all(not host.isascii() for host in [*PARTS_IDNA_2008_HAS_NO_NAME_FOR, *PARTS_OF_A_SHAPE_THAT_HAS_A_NAME])
+    nowhere = held_to_git(PARTS_IDNA_2008_HAS_NO_NAME_FOR, PARTS_OF_A_SHAPE_THAT_HAS_A_NAME)
+    # a host wholly in ASCII is read by no IDNA and taken as written, these shapes too: git connects to it as it is
+    alone = ["ab--cd.example", "xn--abc.example", "a-.example"]
+    assert all(gitsig.https_target(f"https://{host}/x") for host in alone)
+    assert where_git_connects(alone) == {host: f"{host}:443" for host in alone}
+    if asked_to_connect("https://straße.example/x") == "xn--strae-oqa.example:443":         # this git reads hosts by IDNA 2008
+        assert nowhere == PARTS_IDNA_2008_HAS_NO_NAME_FOR
+    r = " ".join(reqdocs.item("R7.6.1").split())
+    assert "has `-` at an end or `--` in its third and fourth places as IDNA maps it, for which IDNA 2008 has no name" in r
+    assert "A part that is the IDNA form of a name taken here (`xn--mnchen-3ya`) is taken beside one of another script" in r
 
 
 @pytest.mark.parametrize("form", ["ssh://git@{}/jo/reviews.git", "ssh://{}:2222/jo/reviews.git", "git@{}:jo/reviews.git"])

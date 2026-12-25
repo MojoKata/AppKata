@@ -4,6 +4,7 @@ pure Python (sshsig), OpenPGP ones with gpg in a keyring that holds only the Tru
 
 from __future__ import annotations
 
+import encodings.idna
 import hashlib
 import ipaddress
 import os
@@ -173,15 +174,47 @@ def _a_host(host: str, idna: bool) -> bool:
     - it has none of the four characters IDNA 2003 and IDNA 2008 read apart (`http.two_hosts`): git connects to
       `xn--strae-oqa.example` for `straße.example` where libidn2 maps it, and to `strasse.example` where IDNA 2003
       or its transitional reading does (B4-4).
+    - each of its parts has a shape every reading has a name for (`_a_part`).
 
     An SSH address has no such host: git gives ssh the host as it is written and ssh looks that text up, with no
     IDNA form made by either, so it names no host a registry has, and never the one its https form does. It was
     taken (CR1 #949; asked of git and of OpenSSH 9.9: "Could not resolve hostname m\\303\\274nchen.example")."""
     if host.isascii():
         return True
-    return (idna and all(c.isascii() or (unicodedata.category(c)[0] in "LM" or unicodedata.category(c) == "Nd")
-                         and unicodedata.ucd_3_2_0.category(c) != "Cn" and c not in _UNSEEN for c in host)
-            and _a_name_as_sent(host) and not two_hosts(host))
+    return idna and _letters(host) and _a_name_as_sent(host) and not two_hosts(host) and all(_a_part(part) for part in host.split("."))
+
+
+def _letters(text: str) -> bool:
+    """Whether each character outside ASCII is one a host of another script is spelled with (`_a_host`'s first point)."""
+    return all(c.isascii() or (unicodedata.category(c)[0] in "LM" or unicodedata.category(c) == "Nd")
+               and unicodedata.ucd_3_2_0.category(c) != "Cn" and c not in _UNSEEN for c in text)
+
+
+def _a_part(part: str) -> bool:
+    """Whether one part of a host written outside ASCII, a label between its dots, has a shape that every reading of
+    IDNA has a name for. IDNA 2008, by which git's curl makes the name where it has libidn2, has none for a part
+    with "-" at an end or "--" in its third and fourth places, and it reads the whole host, so the parts in
+    ASCII beside the one that isn't are held to it too: `mü--n.example`, `mü-.example` and
+    `ab--cd.münchen.example` were taken, as IDNA 2003 has a name for each, and git connected nowhere for them
+    (#945's review, U05-2a). A part outside ASCII is read as IDNA maps it, which is where its "--" then stands
+    (`ǆ--x` is `dž--x`, which git connects nowhere for, and `aǆ--x` is `adž--x`, which it fetches).
+
+    The one part with "--" there that has a name is a part in its IDNA form already (`xn--mnchen-3ya`), and only
+    when it is the form of a name this rule takes: IDNA 2008 reads it back, so `xn--abc` and `xn--zz` beside
+    `münchen` were taken and never fetched too. (A host wholly in ASCII is not read by any IDNA, and is taken as
+    it is written: `_a_host`.)"""
+    def shaped(text: str) -> bool:
+        return not (text.startswith("-") or text.endswith("-") or text[2:4] == "--")
+    try:
+        if not part.isascii():
+            return shaped(encodings.idna.nameprep(part))
+        if part[:4].lower() != "xn--":
+            return shaped(part)
+        name = part[4:].lower().encode("ascii").decode("punycode")
+        return (not name.isascii() and _letters(name) and not two_hosts(name) and shaped(name)
+                and encodings.idna.ToASCII(name).decode("ascii") == part.lower())
+    except (UnicodeError, ValueError):
+        return False
 
 
 def _is_port(digits: str) -> bool:
