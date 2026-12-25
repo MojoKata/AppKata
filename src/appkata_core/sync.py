@@ -594,7 +594,8 @@ def follow(http: Http, repo: str, tip: str, path: str, since: str, auths: list[g
     # been without the key, and an Authority's found key was never stored (CR1 #288).
     tried: set[tuple[str, str]] = set()
     renewed: set[str] = set()                  # the keys past their date whose key server copy was asked for
-    passed: set[tuple[str, str]] = set()       # the key files that passed, with the keys as they were at the start
+    # the key files that passed, with the keys as they were at the start, and the checks each passed by
+    passed: dict[tuple[str, str], list[gitsig.Check]] = {}
     while True:
         adv = gitsig.judge(repo, tip, path, since, auths, take, fresh, passed)
         s = adv.stopped

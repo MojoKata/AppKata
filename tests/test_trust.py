@@ -2963,6 +2963,14 @@ def test_a_tip_judged_again_for_a_found_key_keeps_the_key_files_that_passed(env,
     assert http.asked == [KEY_SERVER + jo, KEY_SERVER + sub]
     assert (t["problem"], t["problem_detail"], t["verified_commit"]) == ("", "", m), dict(t)         # it was "bad", at Jo's commit
     assert rows(db, tid)["Xz"]["trust"] == 4 and key_states(gnupg, stored_key(db, tid, jo)) == {jo: "r"}
+    # Each Authority's Last signed is its change in the tip that was applied (R10.8), Jo's too, whose key file had
+    # passed before the tip was judged again: it stayed at the Trust's first commit, since the second judging took
+    # that file as passed and no longer had the check it passed by (#945's review, B2-1). How it slipped past: this
+    # test asked what was applied, not by whom. The class is "a result put together from the last of several
+    # rounds alone", so every Authority's Last signed is asked here, where the tip is judged twice.
+    last = {a["fingerprint"]: a["last_commit"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))}
+    assert last == {jo: revoking, nadia: theirs, SshKeys().fingerprint(1): four}, (first, last)
+    assert "to the newest change of theirs in it, an owner or a commit that vouched" in " ".join(reqdocs.item("R10.8").split())
 
 
 def synced_with(env, tid, http):

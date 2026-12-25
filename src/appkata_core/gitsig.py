@@ -1234,7 +1234,7 @@ def signatures(repo: str, commits: list[str]) -> dict[str, str]:
 
 
 def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authority], take=None, fresh=None,
-          passed: set[tuple[str, str]] | None = None) -> Advance:
+          passed: dict[tuple[str, str], list[Check]] | None = None) -> Advance:
     """Judge the tip of a Trust file by file (R10.7): its AppKata.md at `path` and each key file of its keys
     folder, each by its owner, the commit that last changed it (`Owned`). The tip is applied when every file
     passes, and the Trust halts at the first that doesn't: `stopped` is that file's owner, and nothing of the
@@ -1264,10 +1264,13 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
     one of its limits at the tip is problem "keys": nothing of such a folder is read (R10.7.1).
 
     `passed` holds the key files that passed when this same tip was judged before in the same sync, each as
-    (its path, its owners), and is added to: a sync judges again once it has found a key for the commit a Trust
-    halted at, and a key file passes with the keys as they were when the sync started, not with what that file,
-    or another, has published since. Judged again with those, the commit in which a key's owner publishes its
-    revocation, signed with that key, stopped the Trust at itself (found with CR1 #873).
+    (its path, its owners) with the checks it passed by, and is added to: a sync judges again once it has found
+    a key for the commit a Trust halted at, and a key file passes with the keys as they were when the sync
+    started, not with what that file, or another, has published since. Judged again with those, the commit in
+    which a key's owner publishes its revocation, signed with that key, stopped the Trust at itself (found with
+    CR1 #873). The checks are kept with it because they are part of what the tip is applied by (`applied`): kept
+    as a set of names, a key file that had passed in an earlier judging was in no later one's `applied`, and
+    its signer's Last signed didn't move (#945's review, B2-1).
 
     `fresh(fingerprint)` is called before a commit that an enabled OpenPGP Authority's key signed passes:
     it brings that key up to date from outside the repository (the key server's copy, R10.7.4) and says whether
@@ -1398,7 +1401,7 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
                     break
         return [chk for chk in failing if bit[chk.commit] & left]
 
-    passed = set() if passed is None else passed
+    passed = {} if passed is None else passed
 
     def earlier(f: str) -> tuple[str, str]:
         return f, " ".join(owned.owners[f])
@@ -1408,7 +1411,9 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
             at = turn
             now = [f for f in waiting if earlier(f) in passed or not waits(f)]
             new = [f for f in now if earlier(f) not in passed]         # (the others were read when they passed, in this sync)
-            passed.update(earlier(f) for f in now)
+            for f in now:
+                # what it passed by, then or now: the checks made when it passed are the ones that count
+                used[f] = {chk.commit: chk for chk in passed.setdefault(earlier(f), list(used.get(f, {}).values()))}
             if not now and turn == at:
                 break
             res.passed += now
