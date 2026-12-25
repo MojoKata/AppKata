@@ -1939,6 +1939,41 @@ def test_adding_a_trust_asks_the_key_server_once_for_a_key_and_for_no_ssh_key(en
 
 
 @needs_gpg
+@pytest.mark.parametrize("signed_with", ["the main key", "a subkey and the main key"])
+def test_a_key_the_keys_folder_lacks_is_asked_for_once_when_two_commits_a_trust_starts_at_are_its(env, gnupg, signed_with):
+    # R10.7.4: "once for each OpenPGP key that signed a commit the Trust would start at". Two commits changed the file
+    # last (a merge that left it as each had it, R10.7.1), both Jo's, and no keys folder: each was a lookup at the key
+    # server, two requests for one key (#881's review, B4-1). The test of one request has the key in the folder.
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    fpr = keys.fingerprint(0)
+    sub = fpr
+    if signed_with != "the main key":
+        gpg(gnupg, "--passphrase", "", "--quick-add-key", fpr, "ed25519", "sign", "never")
+        sub = [line.split(":")[9] for line in gpg(gnupg, "--with-colons", "--list-keys", fpr).splitlines() if line.startswith("fpr:")][1]
+    write(repo, TABLE + row("Xz", 5))
+    keys.commit(repo, "first")
+    git_(repo, "checkout", "-q", "-b", "side")
+    write(repo, TABLE + row("Xz", 4))
+    side = devtools.commit(repo, "Trust 4, again", gpg_key=sub + "!", gnupghome=gnupg)
+    git_(repo, "checkout", "-q", "main")
+    write(repo, TABLE + row("Xz", 4))
+    main = keys.commit(repo, "Trust 4")
+    merge(repo, "side")
+    last = gitsig.trust_start(repo, tip(repo), gitsig.signed_paths("AppKata.md"))[1]
+    assert set(last) == {side, main}
+    whole = gpg(gnupg, "--armor", "--export", fpr)
+    http = KeyServer({fpr: whole, sub: whole})
+    p = sync.preview_trust(http, repo.url)
+    # (asked by the fingerprint the first of the two signatures names: the subkey's, where that is the subkey's commit)
+    assert not p.error and len(http.asked) == 1 and http.asked[0] in (KEY_SERVER + fpr, KEY_SERVER + sub), (p.error, http.asked)
+    assert [(s["fingerprint"], s["key"], s["commit"]) for s in p.signers] == [(fpr, gitsig.gpg_key_of(fpr, [whole]), last[-1])]
+    http = KeyServer({fpr: revoked_copy(gnupg, fpr), sub: revoked_copy(gnupg, fpr)})          # and what it says counts for both
+    assert sync.preview_trust(http, repo.url).error == f"The signature on {last[0][:7]} couldn't be verified: the signing key was revoked."
+    assert len(http.asked) == 1
+
+
+@needs_gpg
 @pytest.mark.parametrize("how", ["Add trust", "import"])
 @pytest.mark.parametrize("server", ["has the key with its new date", "has no copy of the key", "has the key as the folder does", "times out"])
 def test_a_key_past_its_date_in_the_keys_folder_is_asked_of_the_key_server_before_a_trust_is_refused(env, gnupg, expired, how, server):

@@ -362,6 +362,7 @@ def _preview_trust(http: Http, url: str) -> Preview:
         signed: dict[str, list[str]] = {}         # each signer's commits among them
         asked: set[str] = set()                   # the OpenPGP signers whose key was found at the key server
         server = KeyServer()                      # this preview's: after one request without an answer no more are made
+        found: dict[str, str] = {}                # the keys looked for and found, in the folder or at the key server
         renewed: dict[str, str] = {}              # and the ones asked about because the folder's copy is past its date
         for commit, chk in zip(last, checks):
             if chk.status == "unsigned":
@@ -370,9 +371,19 @@ def _preview_trust(http: Http, url: str) -> Preview:
                 what = path if commit in gitsig.commits_touching(repo, tip, path) else gitsig.KEYS_FOLDER + "/"
                 p.error = f"{which} that last changed {what} ({commit[:7]}) isn't signed. A Trust needs signed changes."
                 return p
+            if chk.status == "nokey" and chk.signer and found:
+                # A key found for an earlier one of these commits is tried before it is looked for again: two
+                # commits by one key that the folder lacks were two requests to the key server for that key,
+                # where R10.7.4 has one (#881's review, B4-1).
+                got = gitsig.check_commit(repo, commit, list(found.values()))
+                if got.status != "nokey" and got.signer and found.get(gitsig.same_key("gpg", got.signer.fingerprint)):
+                    got.signer.key = found[gitsig.same_key("gpg", got.signer.fingerprint)]
+                    chk = got
             if chk.status == "nokey" and chk.signer:
                 # in the folder as the commit the Trust starts at has it: each last change has that same folder
                 chk = _find_signer(http, repo, chk, start, server, asked)
+                if chk.status != "nokey" and chk.signer and chk.signer.key:
+                    found[gitsig.same_key("gpg", chk.signer.fingerprint)] = chk.signer.key
             if chk.status == "bad" and chk.reason == gitsig.EXPIRED and chk.signer and chk.signer.kind == "gpg" and chk.signer.key:
                 # The folder's copy of the key is past its date, and the key server may have its new one (R10.7.4):
                 # it is asked now, as that key's one request, and the commit checked again. It was asked only once
