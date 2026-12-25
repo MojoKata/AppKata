@@ -187,6 +187,7 @@ def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.Ke
     if len({a["fingerprint"] for a in auths}) != len(auths):            # (the table's rule: a Trust's fingerprints differ)
         return "its authorities name one key twice"
     dest = tempfile.mkdtemp(prefix="appkata-import-")
+    final, added = "", False
     try:
         tip = gitsig.fetch(loc, os.path.join(dest, "repo"))
         repo = os.path.join(dest, "repo")
@@ -231,8 +232,14 @@ def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.Ke
                      (tid, a["kind"], a["fingerprint"], a.get("key", ""), a.get("name", ""), a.get("email", ""),
                       int(a.get("enabled", True)), commit, now(), *at))
             sync._store_reviews(db, tid, tf)
+        added = True
         return ""
     except gitsig.GitError as e:
         return str(e)
     finally:
         shutil.rmtree(dest, ignore_errors=True)
+        # The clone is in the Trusts folder before the rows are written, and belongs there only with them. Whatever
+        # the writing raised (a score that is no number, a name that is no text) rolled the rows back and left
+        # the clone, a folder no Trust has, for each such Trust of the file (#945's review, B6-2)
+        if final and not added:
+            shutil.rmtree(final, ignore_errors=True)

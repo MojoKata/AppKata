@@ -6343,6 +6343,39 @@ def test_an_import_takes_each_entry_that_cant_be_read_as_a_problem_and_goes_on_w
             "on with what is left") in r
 
 
+# B6-2 (#945's review, pass 3; latent, fixed here by the owner's decision 32). An import moves a Trust's clone into the Trusts
+# folder and then writes its rows: whatever the writing raised rolled the rows back and left the clone, a folder of
+# the Trusts folder that no Trust has, until the same address was added again. Since CR1 #948 each such Trust of a
+# file is reached, and leaves its folder. How it slipped past: the cleanup is for the temporary folder, where the
+# clone is until it is moved, and the tests of a Trust that fails end before the move. The class is "a step that
+# fails after the one before it took effect", so each thing the rows are written from fails here, one at a time.
+@pytest.mark.parametrize("fails", ["a score that is no number", "a score no number holds", "a name that is no text", "an authority's name that is no text",
+                                   "the reviews"])
+def test_an_import_whose_trust_fails_after_its_clone_was_fetched_leaves_no_folder_of_it(env, monkeypatch, fails):
+    import glob
+    from appkata_core import transfer
+    repo, db, root = env
+    keys = SshKeys()
+    write(repo, TABLE + row("Xz", 5))
+    first = devtools.commit(repo, "first", ssh_seed=A)
+    entry = {"url": repo.url, "authorities": exported(keys, 0)}
+    wrong = {"a score that is no number": {"score": "abc"}, "a score no number holds": {"score": 1e999}, "a name that is no text": {"name": {"x": 1}},
+             "an authority's name that is no text": {"authorities": [{**exported(keys, 0)[0], "name": ["Jo"]}]}, "the reviews": {}}[fails]
+    real = sync._store_reviews
+    if fails == "the reviews":
+        monkeypatch.setattr(sync, "_store_reviews", lambda *args: 1 / 0)
+    before = set(glob.glob(os.path.join(tempfile.gettempdir(), "appkata-import-*")))
+    out = transfer.apply(db, Http(), {"trusts": [{**entry, **wrong}]}, root)
+    assert out["trusts"] == 0 and len(out["problems"]) == 1 and "it couldn't be read (" in out["problems"][0], out
+    assert not db.all("SELECT * FROM trusts") and not db.all("SELECT * FROM authorities") and not db.all("SELECT * FROM reviews")
+    assert not os.path.exists(sync.trust_dir(repo.url, root))               # it was there, the clone of no Trust
+    assert set(glob.glob(os.path.join(tempfile.gettempdir(), "appkata-import-*"))) == before
+    # and the same Trust, written as it should be, is imported after it
+    monkeypatch.setattr(sync, "_store_reviews", real)
+    out = transfer.apply(db, Http(), {"trusts": [entry]}, root)
+    assert out["trusts"] == 1 and db.one("SELECT * FROM trusts")["verified_commit"] == first and os.path.isdir(sync.trust_dir(repo.url, root)), out
+
+
 # B2-2. The Windows tier has no gpg, so a test marked `needs_gpg` skips there, and a skip its list doesn't name
 # fails the run (tests/conftest.py). Three such tests were added without their lines. How it slipped past: the list
 # is held to the tests only where it is used, on the Windows VM, which no pull request's CI runs. The class is "a
