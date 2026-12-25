@@ -5845,6 +5845,48 @@ def test_a_commit_that_vouches_is_reached_or_not_by_the_history_alone_whichever_
     assert "whichever parent a merge names first" in r
 
 
+# B4-2 (#945's review, pass 2). R10.7.3 says the order of a merge's parents decides nothing, and its next sentence has
+# the Trust halt at "the first" of a file's owners that doesn't pass: the first in git's listing, which that order
+# sets. Of an unsigned owner and one signed by somebody who is no Authority, the Trust's row named the one or the
+# other, with "unsigned" and nobody offered, or with a new signer to trust; Add trust's refusal named the one or
+# the other of two unsigned owners. How it slipped past: decision 18 settled that judging stops at the first owner,
+# and its test took "the first" from `Owned.owners`, the list it was checking. The class is B4-1's, an answer read
+# off the order git lists equals in, so the owners are in the history's own order (`Owned.order`), and each merge
+# here is made with its parents in one order and in the other, over the same commits.
+@pytest.mark.parametrize("lines", ["lines as long as each other", "one line longer than the others"])
+def test_the_first_of_a_files_owners_is_the_same_one_whichever_parent_a_merge_names_first(env, lines):
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    made = {}
+    for name, who in (("sam", {"author": "Sam", "email": "sam@x.org"}), ("nadia", {"ssh_seed": B}), ("kim", {"author": "Kim", "email": "kim@x.org"})):
+        made[name] = side(repo, name, first, TABLE + row("Xz", 4), f"Trust 4, by {name}", **who)
+    if lines == "one line longer than the others":
+        git_(repo, "checkout", "-q", "kim")
+        write(repo, "notes\n", "NOTES.md")
+        devtools.commit(repo, "notes")
+        git_(repo, "checkout", "-q", "main")
+    tree = git_(repo, "rev-parse", "kim^{tree}").stdout.strip()
+    heads = ["sam", "nadia", "kim"]
+    tips = [git_(repo, "commit-tree", tree, *[x for name in order for x in ("-p", name)], "-m", "Merge").stdout.strip() for order in (heads, heads[::-1])]
+    auths = sync.authorities_for(db, tid)
+    halts, refusals = [], []
+    for t in tips:
+        got = gitsig.Owned(repo, t, "AppKata.md", first)
+        assert sorted(got.owners["AppKata.md"]) == sorted(made.values())
+        adv = gitsig.judge(repo, t, "AppKata.md", first, auths)
+        assert adv.stopped.commit == got.owners["AppKata.md"][0] and adv.verified == first
+        halts.append((got.owners["AppKata.md"], adv.problem, adv.stopped.commit, adv.waiting))
+        git_(repo, "reset", "-q", "--hard", t)
+        refusals.append(sync.preview_trust(Http(), repo.url).error)
+    assert halts[0] == halts[1] and refusals[0] == refusals[1], (halts, refusals)
+    assert "isn't signed, and no signed commit is built on it" in refusals[0]
+    if lines == "one line longer than the others":
+        # the owner farthest from the tip is the first: Kim's, under one more commit
+        assert halts[0][1:3] == ("unsigned", made["kim"]) and made["kim"][:7] in refusals[0]
+    r = " ".join(reqdocs.item("R10.7.3").split())
+    assert "the order of the merge's parents decides nothing" in r and "The first is the owner farthest from the tip" in r
+
+
 # B2-2. The Windows tier has no gpg, so a test marked `needs_gpg` skips there, and a skip its list doesn't name
 # fails the run (tests/conftest.py). Three such tests were added without their lines. How it slipped past: the list
 # is held to the tests only where it is used, on the Windows VM, which no pull request's CI runs. The class is "a

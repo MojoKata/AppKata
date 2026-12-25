@@ -478,7 +478,7 @@ class Owned:
             self.removed = []
         # the key files first: they are judged first (R10.7.4)
         self.files = sorted([*has, *self.removed]) + [path]
-        self.owners: dict[str, list[str]] = {}          # a file's owners that aren't applied yet, parents before children
+        self.owners: dict[str, list[str]] = {}          # a file's owners that aren't applied yet, the farthest from the tip first (`order`)
         self._pairs: list[tuple[str, str]] = []         # each (commit, parent) that differ in one of the files
         self._at: dict[str, tuple[int, ...]] = {}       # {file: which of `_pairs` differ in it}
         self._way: tuple[str, dict[str, list[str]]] = ("", {})      # (the file asked about last, its `way`)
@@ -486,6 +486,7 @@ class Owned:
         revs = [f"{since}..{tip}" if since else tip]
         self.parents, differs = _history(repo, revs, [path, KEYS_FOLDER])
         self._applied: set[str] = set()                 # the applied version's commits, when the whole history was read
+        self.order = self._order()
         if not self._find(differs, since):
             # a merge of `since..tip` has what a parent has whose history leaves out part of what lies under `since`,
             # and another parent's has more of that part: whether it chose is a question about the whole history
@@ -496,18 +497,19 @@ class Owned:
                 if c not in self._applied:
                     self._applied.add(c)
                     todo.extend(self.parents.get(c, []))
+            self.order = self._order()
             self._find(differs, "")
-        self.order = self._order()
 
     def _order(self) -> dict[str, int]:
         """{commit: its place among the commits read}, the tip last: the order everything here that takes one commit
-        before another goes by (`above`, Add trust's covering commits). A commit's place is set by the most steps
+        before another goes by (a file's `owners`, `above`, Add trust's covering commits, what a tip is applied by). A commit's place is set by the most steps
         there are from the tip down to it, the more the earlier, and between two with the same number by their
         ids. So a commit comes after every commit it is built on, and the order is a function of the history
         alone. It was git's listing (`rev-list --topo-order`), in which the order of a merge's parents says
         which of two lines that meet at the merge is listed nearer the tip: 16 signatures that don't verify
         on one line were tried before an Authority's commit on the other, or after it, by that order, and the
-        same tip was applied or halted (#945's review, B4-1)."""
+        same tip was applied or halted (#945's review, B4-1). And of a file's owners on two such lines the
+        first, which a halt names, was the one or the other (B4-2)."""
         steps: dict[str, int] = {}
         for c in reversed(self.parents):            # children before parents (git lists a parent before its children)
             mine = steps.setdefault(c, 0)
@@ -559,8 +561,8 @@ class Owned:
         return mine
 
     def _down(self, mine: dict[str, list[str]], changes) -> tuple[list[str], dict[str, list[str]]]:
-        """(the owners, parents before children, the way to them) of a file that differs as `mine` says, from the
-        tip down: `changes` holds the commits that changed it."""
+        """(the owners, the farthest from the tip first (`order`), the way to them) of a file that differs as `mine`
+        says, from the tip down: `changes` holds the commits that changed it."""
         owners, ways, todo = [], {}, [self.tip]
         while todo:
             c = todo.pop()
@@ -571,8 +573,7 @@ class Owned:
             if c in changes:
                 owners.append(c)
             todo.extend(ways[c])
-        found = set(owners)
-        return [c for c in self.parents if c in found], ways
+        return sorted(owners, key=self.order.__getitem__), ways
 
     def way(self, f: str) -> dict[str, list[str]]:
         """{commit that has the file `f` as the tip has it: the parents that do too}, from the tip down to the
@@ -1456,8 +1457,8 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
                 return failing
 
     def owners_waiting(f: str, by: dict[str, Check]) -> list[Check]:
-        """The check of the first of a file's owners, parents before children, that doesn't pass and that no
-        commit vouches for; none when every owner passes. `by` gets the commits the file passes by.
+        """The check of the first of a file's owners, the farthest from the tip first (`Owned.order`, which the
+        history alone sets: R10.7.3), that doesn't pass and that no commit vouches for; none when every owner passes. `by` gets the commits the file passes by.
 
         It stops there: the Trust halts at that owner whatever the others are, and each further owner is a check
         that whoever can push sets the number of, with lines that each make the same change. Every owner was
@@ -1546,6 +1547,6 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
         return res
     res.verified = owned.start()
     by = {c: chk for f in owned.files for c, chk in used.get(f, {}).items()}
-    res.applied = [by[c] for c in owned.parents if c in by]
+    res.applied = sorted(by.values(), key=lambda chk: owned.order[chk.commit])
     res.checks = list(res.applied)
     return res
