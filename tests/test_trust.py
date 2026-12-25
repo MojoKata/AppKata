@@ -5660,7 +5660,9 @@ def test_add_trust_finds_what_covers_each_owner_in_work_that_grows_with_the_owne
         made, _ = same_change_on_lines(repo, lines, 0, ssh_seed=A)
         del asked[:]
         p = sync.preview_trust(Http(), repo.url)
-        assert not p.error and [s["commit"] for s in p.signers] == [made[-1]] and p.start == tip(repo), p.error
+        # (one signer, shown with the last of its commits in the history's own order: of lines that are as far from the tip, by the ids)
+        last = max(made, key=gitsig.Owned(repo, tip(repo), "AppKata.md").order.__getitem__)
+        assert not p.error and [s["commit"] for s in p.signers] == [last] and p.start == tip(repo), p.error
         work[lines] = len(asked)
     assert 0 < work[8] <= 2 * work[4], work             # it was 13 and 57: a question for each pair of owners
 
@@ -5792,6 +5794,55 @@ def test_a_file_with_many_owners_that_dont_pass_costs_a_bounded_number_of_checks
     assert (adv.problem, [chk.commit for chk in adv.applied]) == ("", [top]) and sorted(checked) == sorted([*made, top])
     r = " ".join(reqdocs.item("R10.7.3").split())
     assert "The Trust halts at the first of them that doesn't pass, and the owners after that one aren't checked for a tip that halts." in r
+
+
+# B4-1 (#945's review, pass 2). A commit that vouches is looked for "from the tip down", and between two lines that a
+# merge joins, which one is nearer the tip was git's listing (`rev-list --topo-order`), which follows the order of
+# the merge's parents: with 16 signatures that don't verify on one line and the Authority's commit on the other,
+# the same tip was applied with one order and halted with the other, at a sync and at Add trust. How it slipped
+# past: the limit's tests are one line of history, and the tests that turn a merge's parents round have nothing
+# above their owners to look through. The class is "an answer read off the order git happens to list equals in"
+# (P1-3's, at the search this time), so the search's order is a function of the history alone (`Owned.order`), and
+# it is held here at the limit, with both orders of the parents, where the Authority's commit is as near the tip as
+# the nearest of the others and where 16 unsigned commits lie over it.
+@ORDERS
+@pytest.mark.parametrize("at", ["a sync", "Add trust"])
+@pytest.mark.parametrize("over_it", [0, 16], ids=["the Authority's commit ends its line", "16 unsigned commits over the Authority's commit"])
+@pytest.mark.parametrize("dont_verify", [gitsig.VOUCH_TRIES - 1, gitsig.VOUCH_TRIES])
+def test_a_commit_that_vouches_is_reached_or_not_by_the_history_alone_whichever_parent_a_merge_lists_first(env, parents, at, over_it, dont_verify):
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    write(repo, TABLE + row("Xz", 4))
+    theirs = devtools.commit(repo, "a contribution", author="Sam", email="sam@x.org")
+    git_(repo, "checkout", "-q", "-b", "work")
+    wrong = []
+    for n in range(dont_verify):                        # each names the Authority's key and doesn't verify
+        write(repo, f"{n}\n", "work.txt")
+        devtools.commit(repo, f"work {n}", ssh_seed=A)
+        wrong.append(spoiled(repo))
+    git_(repo, "checkout", "-q", "main")
+    write(repo, "read\n", "NOTES.md")
+    vouch = devtools.commit(repo, "read and agreed", ssh_seed=A)
+    for n in range(over_it):
+        write(repo, f"{n}\n", "NOTES.md")
+        devtools.commit(repo, f"notes {n}")
+    m = joined(repo, ["work"], parents, **FORGE)
+    got = gitsig.Owned(repo, m, "AppKata.md", first)
+    assert got.owners["AppKata.md"] == [theirs] and got.built_on("AppKata.md", vouch) == {theirs}
+    # the search goes by the steps from the tip, so the commit that vouches is reached when fewer than 16 of the
+    # others are nearer the tip than it is: always where it ends its line, and under 16 commits only with 15 of them
+    reached = not over_it or dont_verify < gitsig.VOUCH_TRIES
+    if at == "a sync":
+        t = synced(env, tid)
+        assert (t["problem"], rows(db, tid)["Xz"]["trust"]) == (("", 4) if reached else ("unsigned", 5)), t["problem_detail"]
+    else:
+        p = sync.preview_trust(Http(), repo.url)
+        if reached:
+            assert not p.error and [s["commit"] for s in p.signers] == [vouch], p.error
+        else:
+            assert p.error.endswith("which is built on the last change of AppKata.md, couldn't be verified: the signature doesn't match."), p.error
+    r = " ".join(reqdocs.item("R10.7.5").split())
+    assert "whichever parent a merge names first" in r
 
 
 # B2-2. The Windows tier has no gpg, so a test marked `needs_gpg` skips there, and a skip its list doesn't name

@@ -497,7 +497,24 @@ class Owned:
                     self._applied.add(c)
                     todo.extend(self.parents.get(c, []))
             self._find(differs, "")
-        self.order = {c: n for n, c in enumerate(self.parents)}
+        self.order = self._order()
+
+    def _order(self) -> dict[str, int]:
+        """{commit: its place among the commits read}, the tip last: the order everything here that takes one commit
+        before another goes by (`above`, Add trust's covering commits). A commit's place is set by the most steps
+        there are from the tip down to it, the more the earlier, and between two with the same number by their
+        ids. So a commit comes after every commit it is built on, and the order is a function of the history
+        alone. It was git's listing (`rev-list --topo-order`), in which the order of a merge's parents says
+        which of two lines that meet at the merge is listed nearer the tip: 16 signatures that don't verify
+        on one line were tried before an Authority's commit on the other, or after it, by that order, and the
+        same tip was applied or halted (#945's review, B4-1)."""
+        steps: dict[str, int] = {}
+        for c in reversed(self.parents):            # children before parents (git lists a parent before its children)
+            mine = steps.setdefault(c, 0)
+            for p in self.parents[c]:
+                if p in self.parents and steps.get(p, -1) <= mine:
+                    steps[p] = mine + 1
+        return {c: n for n, c in enumerate(sorted(steps, key=lambda c: (-steps[c], c)))}
 
     def _find(self, differs: dict[str, dict[str, list[str]]], since: str) -> bool:
         """Fill `owners` from the commits read; False when a merge's answer can't be told from them.
@@ -567,8 +584,8 @@ class Owned:
         return self._way[1]
 
     def above(self, f: str) -> list[str]:
-        """The commits that have the file `f` as the tip has it and aren't its owners, the tip's side first:
-        the ones that can vouch for it (R10.7.5)."""
+        """The commits that have the file `f` as the tip has it and aren't its owners, the tip's side first
+        (`order`): the ones that can vouch for it (R10.7.5)."""
         owners = set(self.owners[f])
         return sorted((c for c in self.way(f) if c not in owners), key=self.order.__getitem__, reverse=True)
 
