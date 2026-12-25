@@ -277,7 +277,9 @@ setup such a Quit waits for installs nothing, for any of the reasons below, the 
 quits, with why nothing was installed in the App log (R14.2) and said in no window, and what is
 said below of the setup's file holds, so a setup that still waits is there at the next start.
 AppKata keeps what it would have said in its record, beside the setup, and says it once when its
-window next opens after a start; then it is dropped. A setup that is gone, can't be opened, or is no
+window next opens after a start; then it is dropped. It keeps the setup's exit code the same way
+whenever it quits after the setup has ended and before it has said so, whatever quit it (a Quit in the
+wait for the setup's reason, which asks nothing; the session's end). A setup that is gone, can't be opened, or is no
 longer the file that was verified, is not run: AppKata stays open and says so, forgets that
 download, and offers the update again. A setup AppKata couldn't check just then (another program
 has the file open, which is Windows' sharing or lock violation when the file is opened and no other

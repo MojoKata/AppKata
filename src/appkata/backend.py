@@ -539,9 +539,23 @@ class Backend(QObject):
         Most often there is none: Quit and Restart AppKata have waited for it already (_close_then).
         Never for AppKata's own setup: a quit that gets here while it runs with nothing asked is the
         setup's own, closing AppKata to replace its files (Restart Manager), or the session's end, and a
-        Quit of the user's has waited for the setup before it got here (_quit_waits)."""
+        Quit of the user's has waited for the setup before it got here (_quit_waits).
+
+        And here what AppKata's setup ended with is kept for the next start, when AppKata goes before
+        _setup_ended has said it (_keep_exit_code): on the quit's own road, whatever led to it. It was
+        kept by the two places that saw such a quit coming, the worker when a Quit already waited and
+        quitConfirmed when the setup had already ended, and two quits came by neither (#845's review):
+        - a Quit confirmed as the setup ends: quitConfirmed counts the setup as running and so keeps
+          nothing, the worker then reads _quitting before quitConfirmed has set it and keeps nothing,
+          and the Quit goes at once (U07-3);
+        - a Quit in the wait for the setup's reason, which asks nothing (quitAsks) and so is the
+          window's own Qt.quit(), never quitConfirmed; and the session's end (P4-3, the owner's
+          decision A).
+        The exit code was in the App log alone then, said nowhere and kept nowhere."""
         with self._closing_lock:
             self._closing = True
+        if self._setup_over:
+            self._keep_exit_code()
         waits, began = self._installing_now(), time.monotonic()
         if waits:
             log.info("waiting for this to end before quitting: %s", ", ".join(waits))

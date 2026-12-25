@@ -2599,6 +2599,84 @@ def _open_elsewhere(did, monkeypatch):
     return "WARNING", "couldn't be checked and wasn't run", True, says
 
 
+# #845's review, U07-3 and P4-3 (the owner's decision A: decisions-walk-1224.md, item 27). How they slipped past:
+# N2's tests make a Quit before the setup ends or after it, each through quitConfirmed, and QApplication.quit is
+# stood in for, so no test went the road every real quit takes (aboutToQuit, finish_installs) and none made the
+# quit that never passes quitConfirmed. The class is a quit that goes before what the setup ended with was said,
+# so each such quit is made here and then taken down that road, as app.py does: what is in the record is asked.
+_EXIT_SAYS = ("The AppKata setup ended without installing the update: Windows' prompt for it was declined, or the setup failed "
+              "(exit code {}). Restart AppKata to try again.")
+
+
+@pytest.mark.parametrize("code", [5, 7])
+@pytest.mark.parametrize("quit_by", ["a Quit that asks nothing, or the session's end", "a Quit confirmed as the setup ends",
+                                     "a Quit confirmed after it", "a Quit that waited for it"])
+def test_whatever_quits_appkata_before_it_said_what_its_setup_ended_with_that_is_kept_for_the_next_start(be, slow, pending, code, quit_by, monkeypatch):
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 20), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20)
+    did = pending("everyone")
+    did.ends = code
+    be.restartSelf()
+    assert wait(did.runs.is_set)
+    if quit_by == "a Quit that waited for it":
+        be.quitConfirmed({})
+    if quit_by == "a Quit confirmed as the setup ends":
+        # the order of the two threads that kept nothing: quitConfirmed has counted the setup as running, and
+        # before it says that a Quit waits, the setup ends and its worker has asked whether one does
+        counts, once = be._quit_waits, []
+
+        def _quit_waits():
+            waits = counts()
+            if not once:
+                once.append(waits)
+                did.over.set()
+                began = time.monotonic()
+                while be._setup_runs and time.monotonic() - began < 10:
+                    time.sleep(0.01)
+            return waits
+        monkeypatch.setattr(be, "_quit_waits", _quit_waits)
+        be.quitConfirmed({})
+        assert once == [["AppKata's update"]] and not be._setup_runs
+    else:
+        did.over.set()                                          # the setup's process ends: AppKata waits for its reason
+        assert wait(lambda: not be._setup_runs and not be.quitAsks)
+    if quit_by == "a Quit confirmed after it":
+        be.quitConfirmed({})
+    if quit_by != "a Quit that asks nothing, or the session's end":     # that one is Qt.quit() itself (Main.qml, requestQuit)
+        assert wait(lambda: did.quits == [1])
+    be.finish_installs()                                        # every quit's road (app.py: aboutToQuit, closing)
+    assert own_install(be)[1]["setupNote"] == _EXIT_SAYS.format(code)
+    be._setup_reason.set()
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "src", "appkata", "qml", "Main.qml"), encoding="utf-8") as f:
+        assert "if (backend.quitAsks) { win.show(); win.raise(); confirm.ask(\"quit\", {}) } else Qt.quit()" in f.read()
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("It keeps the setup's exit code the same way whenever it quits after the setup has ended and before it has said so, "
+            "whatever quit it (a Quit in the wait for the setup's reason, which asks nothing; the session's end)."
+            ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
+@pytest.mark.parametrize("what", ["the setup's own reason is in", "the setup installed (exit code 0)", "the setup still runs: it is closing AppKata",
+                                  "it was said in the window"])
+def test_a_quit_keeps_no_exit_code_when_there_is_none_to_say_or_more_was_said(be, slow, pending, what, monkeypatch):
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.2 if what == "it was said in the window" else 20), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20)
+    did = pending("everyone")
+    did.ends = 0 if "exit code 0" in what else 5
+    be.windowShown()
+    be.restartSelf()
+    assert wait(did.runs.is_set)
+    if "still runs" not in what:
+        did.over.set()
+        assert wait(lambda: not be._setup_runs)
+    if "own reason" in what:
+        be.setupStopped("other-account")                        # said in the window, which is open
+    if what == "it was said in the window":
+        assert wait(lambda: not be._setup_begun) and "(exit code 5)" in slow.toasts[-1][1]
+    be.finish_installs()
+    assert "setupNote" not in own_install(be)[1]
+    did.over.set(), be._setup_reason.set()
+
+
 def _not_started(did, monkeypatch):
     did.answer = OSError(5, "Access is denied")
     return ("WARNING", "Windows couldn't start AppKata's setup: [Errno 5] Access is denied", True,
