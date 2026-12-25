@@ -581,6 +581,12 @@ def follow(http: Http, repo: str, tip: str, path: str, since: str, auths: list[g
     while True:
         adv = gitsig.judge(repo, tip, path, since, auths, take, fresh, passed)
         s = adv.stopped
+        if adv.renew and ("renew", adv.renew) not in tried:
+            # a commit that would vouch for the file is signed by an Authority's key that is past its date: the key
+            # server's copy is asked for as it is for an owner such a key signed (R10.7.4), and the tip judged again
+            tried.add(("renew", adv.renew))
+            if adv.renew.upper() not in asked and fresh(adv.renew):
+                continue
         if not (s and s.signer and s.signer.kind == "gpg") or (s.status, s.commit) in tried:
             break
         tried.add((s.status, s.commit))

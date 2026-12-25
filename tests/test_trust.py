@@ -2273,6 +2273,32 @@ def test_a_subkey_only_the_key_server_has_is_found_there_by_an_import_as_by_add_
         assert (out["trusts"], out["problems"]) == (0, [f"Reviews: the latest change of AppKata.md ({latest[:7]}) isn't signed by one of its authorities"])
 
 
+# #881's pass 5, C5-1 (CR1 #930). The export's key has the Authority's subkey S1 past its date; its owner gave S1 a
+# new date and added S2 at keys.openpgp.org alone, and the two commits the Trust starts at are signed with S1 and
+# with S2. The import checked each once, in the history's order, and asked the key server only when it met the
+# expired one: listed S1 first the Trust was added, listed S2 first it was refused with nothing asked. How it
+# slipped past: D4-1's test had one commit. The class is #899's, an answer that depends on the order a history
+# lists its commits in, so the same repository is imported with the merge's parents in both orders.
+@needs_gpg
+@pytest.mark.parametrize("parents", ["its own first", "the other one first"])
+@pytest.mark.parametrize("on_main", ["the subkey past its date", "the subkey the key server alone has"])
+def test_an_import_adds_the_same_trust_whichever_of_the_commits_it_starts_at_the_history_lists_first(env, gnupg, parents, on_main):
+    from appkata_core import transfer
+    repo, db, root = env
+    fpr, s1, s2, published, today = jos_key_with_subkeys(gnupg)
+    by_s1, by_s2 = ({"gpg_key": sub + "!", "gnupghome": gnupg} for sub in (s1, s2))
+    side, main = (by_s2, by_s1) if on_main == "the subkey past its date" else (by_s1, by_s2)
+    a, b = two_commits_a_trust_starts_at(repo, side, main, parents, key_file=published)
+    http = KeyServer({fpr: today, s2: today})
+    out = transfer.apply(db, http, {"sources": [], "trusts": [{"url": repo.url, "name": "Reviews", "authorities": [
+        {"kind": "gpg", "fingerprint": fpr, "key": published, "enabled": True}]}]}, root)
+    assert (out["trusts"], out["problems"]) == (1, []), out
+    assert len(http.asked) == 1 and http.asked[0] in (KEY_SERVER + fpr, KEY_SERVER + s2), http.asked       # one key, one request
+    stored = db.one("SELECT * FROM authorities")
+    assert gitsig.key_fingerprints(stored["key"]) == {fpr, s1, s2} and stored["last_commit"] in (a, b)
+    assert rows(db, db.one("SELECT id FROM trusts")["id"])["Xz"]["trust"] == 4
+
+
 NO_ANSWER_SAYS = ("A key server that gave no answer (a request timed out, couldn't connect, met its rate limit, or ended in HTTP 502, "
                   "503 or 504 or in an answer cut short) is asked nothing more in that Sync, import or Add trust.")
 

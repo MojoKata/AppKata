@@ -1061,6 +1061,9 @@ class Advance:
     file: str = ""                    # the file that didn't pass
     passed: list[str] = field(default_factory=list)       # the key files that passed: what a key may be looked for in
     waiting: int = 0                  # how many owners that didn't pass are signed by the key `stopped` is signed by
+    # the fingerprint of an enabled OpenPGP Authority whose key, past its date, signed a commit that would vouch for
+    # `file`: a newer copy of that key may let the file pass (R10.7.4), as it may for an owner the key signed
+    renew: str = ""
 
 
 # How many signatures that name an Authority's key and don't verify are tried for one file before no more
@@ -1203,6 +1206,7 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
     known = {same_key(a.kind, a.fingerprint) for a in authorities if not a.pending}
     checked: dict[str, Check] = {}        # each commit's check with the keys as they are; emptied when they change
     used: dict[str, Check] = {}           # the commits a file passed by
+    expired: dict[str, str] = {}          # {file: the Authority whose expired key signed a commit that would vouch for it}
     signed: dict[str, str] = {}           # commits' signatures, read when a file's owner doesn't pass
     named: dict[str, set[str]] = {}       # the fingerprints a signature by an enabled OpenPGP Authority may name
 
@@ -1273,6 +1277,8 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
                     if not left:
                         break
             else:
+                if chk.status == "bad" and chk.reason == EXPIRED and chk.signer and chk.signer.kind == "gpg":
+                    expired.setdefault(f, chk.signer.fingerprint)
                 tries += 1
                 if tries >= VOUCH_TRIES:
                     break
@@ -1306,6 +1312,7 @@ def judge(repo: str, tip: str, path: str, since: str, authorities: list[Authorit
         res.waiting = len({chk.commit for _, failing in halted for chk in failing
                            if chk.signer and same_key(chk.signer.kind, chk.signer.fingerprint) == signer})
         res.checks = [res.stopped]
+        res.renew = expired.get(res.file, "")
         return res
     res.verified = owned.start()
     res.applied = [used[c] for c in owned.parents if c in used]
