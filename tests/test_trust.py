@@ -5615,3 +5615,27 @@ def test_add_trust_looks_for_a_vouching_commit_only_among_those_built_on_an_owne
     top = devtools.commit(repo, "read", ssh_seed=A)
     p = sync.preview_trust(Http(), repo.url)
     assert not p.error and sorted(s["commit"] for s in p.signers) == sorted([top, *made]) and m != top, p.error
+
+
+# FWC-1. For each owner of each file, Add trust tried every owner of every file, newest first, as the one that covers
+# it, and asked of each which owners it is built on before it looked at its signature: with K owners of a file that
+# is K x K questions, each answered by going through the K owners (and, before F1's fix, by a walk). The same
+# cause as B2-5 at the loop before it. How it slipped past: no test has a file with more than two owners. The class
+# is "a question asked again for each pair where one pass answers it for all", so the work is counted here at two
+# sizes: what is asked about owners grows no faster than the owners do.
+def test_add_trust_finds_what_covers_each_owner_in_work_that_grows_with_the_owners_and_not_their_square(env, monkeypatch):
+    repo = env[0]
+    asked = []
+    for name in ("built", "built_on"):
+        real = getattr(gitsig.Owned, name)
+        monkeypatch.setattr(gitsig.Owned, name, lambda self, *args, real=real: (asked.append(args), real(self, *args))[1])
+    work = {}
+    for lines in (4, 8):
+        write(repo, TABLE + row("Xz", 5))
+        devtools.commit(repo, f"first, for {lines} lines", ssh_seed=B)
+        made, _ = same_change_on_lines(repo, lines, 0, ssh_seed=A)
+        del asked[:]
+        p = sync.preview_trust(Http(), repo.url)
+        assert not p.error and [s["commit"] for s in p.signers] == [made[-1]] and p.start == tip(repo), p.error
+        work[lines] = len(asked)
+    assert 0 < work[8] <= 2 * work[4], work             # it was 13 and 57: a question for each pair of owners

@@ -403,14 +403,17 @@ def _preview_trust(http: Http, url: str) -> Preview:
             return f"{commit[:7]}, which is built on the last change of {f},"
         for f in owned.files:
             built, bit = owned.built(f), {c: 1 << n for n, c in enumerate(owned.owners[f])}
-            left = 0                              # the owners of this file that no signed owner covers
-            for owner in owned.owners[f]:
-                by = next((c for c in owners if (c == owner or owner in owned.built_on(f, c)) and good(c)), "")
-                if not by:
-                    left |= bit[owner]
-                elif by not in covering:
-                    covering.append(by)
-                    about[by] = f
+            # The file's owners that nothing covers yet, as bits. First the signed owners, of any of the files, newest
+            # first: one that verifies covers each owner of this file it is built on (itself, when it is one), so
+            # each owner is covered by the newest such. Every owner was tried against every owner, and each pair
+            # asked again which owners the one is built on: the cube of a file's owners (#945's review, FWC-1).
+            left = (1 << len(owned.owners[f])) - 1
+            for c in owners:
+                if built.get(c, 0) & left and good(c):
+                    left &= ~built[c]
+                    if c not in covering:
+                        covering.append(c)
+                        about[c] = f
             # A commit that vouches is looked for once for the file, from the tip down, among the signed commits built
             # on an owner still not covered: which those are is read from the history (`Owned.built`) before any
             # signature is, and after VOUCH_TRIES of them that don't verify no more is tried, as at a sync
