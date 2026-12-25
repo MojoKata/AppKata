@@ -5447,3 +5447,47 @@ def test_a_port_written_with_thousands_of_digits_is_read_as_the_number_it_is(env
     sync.sync_trust(db, Http(), tid, root)
     assert db.one("SELECT problem_detail FROM trusts WHERE id=?", (tid,))["problem_detail"] == said        # a Trust's row
     assert "when its port isn't a number up to 65535" in " ".join(reqdocs.item("R7.6.1").split())
+
+
+# U01-2. R10.7.5 said a signature vouches for an owner the commit "is built on", and R10.7.1 the same of a signed
+# owner that covers another file; the code, as decision 8 has it, follows only the commits that have the file
+# unchanged. So the text told a maintainer that a signature ends a halt which it doesn't end. How it slipped past:
+# every test of vouching has one line between the owner and the commit. The class is "a requirement wider than its
+# code where the code fails closed", which no test of the code alone shows: the shape is here, at a sync and at
+# Add trust, beside the text.
+def test_a_commit_built_on_an_owner_only_by_way_of_a_change_to_the_file_vouches_for_nothing_of_it(env):
+    repo, db, root = env
+    write(repo, "notes\n", "NOTES.md")
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    write(repo, TABLE + row("Xz", 4))
+    o = devtools.commit(repo, "Trust 4", author="Sam", email="sam@x.org")          # an owner nobody signed
+    git_(repo, "checkout", "-q", "-b", "side")
+    write(repo, TABLE + row("Xz", 3))
+    devtools.commit(repo, "Trust 3", author="Sam", email="sam@x.org")
+    write(repo, TABLE + row("Xz", 4))
+    y = devtools.commit(repo, "Trust 4 after all", author="Sam", email="sam@x.org")       # the file put back: an owner too
+    write(repo, "read\n", "NOTES.md")
+    q = devtools.commit(repo, "read and agreed", ssh_seed=A)                                # an Authority's, on top of it
+    git_(repo, "checkout", "-q", "main")
+    write(repo, "more\n", "MORE.md")
+    devtools.commit(repo, "more")
+    m = joined(repo, ["side"], "its own first", **FORGE)
+    got = gitsig.Owned(repo, m, "AppKata.md", first)
+    assert set(got.owners["AppKata.md"]) == {o, y} and gitsig.is_ancestor(repo, o, q)
+    assert got.built_on("AppKata.md", q) == {y}                 # built on both, on `o` only by way of a change to the file
+    adv = gitsig.judge(repo, m, "AppKata.md", first, sync.authorities_for(db, tid))
+    assert (adv.problem, adv.stopped.commit, adv.verified) == ("unsigned", o, first)
+    p = sync.preview_trust(Http(), repo.url)                    # and no signed commit covers it for Add trust
+    assert p.error == (f"The commit that last changed AppKata.md ({o[:7]}) isn't signed, and no signed commit is built on it. "
+                       "A Trust needs signed changes."), p.error
+    # an Authority's commit on the merge is built on both with no change between, and vouches for both
+    write(repo, "read all\n", "NOTES.md")
+    top = devtools.commit(repo, "read all of it", ssh_seed=A)
+    adv = gitsig.judge(repo, top, "AppKata.md", first, sync.authorities_for(db, tid))
+    assert (adv.problem, [chk.commit for chk in adv.applied]) == ("", [top])
+    r = " ".join(reqdocs.item("R10.7.5").split())
+    assert "- is built on that owner with no change to the file between the two, and" in r
+    assert ("nor does one that is built on the owner only by way of a change to the file: where the file was changed and then put back "
+            "as it was, the commit that put it back is an owner too (R10.7.3), and a signature above it vouches for that owner alone") in r
+    assert ("it covers each other file whose owner it is built on, with no change to that file between the two, and which it has as "
+            "it stands (R10.7.5)") in " ".join(reqdocs.item("R10.7.1").split())
