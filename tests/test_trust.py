@@ -2189,6 +2189,90 @@ def test_a_pending_signers_last_signed_is_their_own_commit_and_once_trusted_thei
     assert "A pending signer's **Last signed** (R7.6.4) is that commit of theirs." in " ".join(reqdocs.item("R10.8").split())
 
 
+def jos_key_with_subkeys(home, first_subkey="past its date"):
+    """Jo's key as it was published (a main key that certifies, and a signing subkey S1) and as its owner has it
+    today, with one more signing subkey, S2: (the main key's fingerprint, S1, S2, the copy published, the copy
+    of today). "past its date": the key is of 2020 and S1 had a year to run, and today's copy gives it five more."""
+    os.makedirs(home, mode=0o700, exist_ok=True)
+    then = ["--faked-system-time", "20200101T000000"] if first_subkey == "past its date" else []
+    gpg(home, *then, "--passphrase", "", "--quick-gen-key", "Jo Subkeys <jo.subkeys@desk.coop>", "ed25519", "cert", "never")
+    fpr = [line.split(":")[9] for line in gpg(home, "--with-colons", "--list-keys", "jo.subkeys@desk.coop").splitlines() if line.startswith("fpr:")][0]
+    gpg(home, *then, "--passphrase", "", "--quick-add-key", fpr, "ed25519", "sign", "1y" if then else "never")
+    s1 = [line.split(":")[9] for line in gpg(home, "--with-colons", "--list-keys", fpr).splitlines() if line.startswith("fpr:")][1]
+    published = gpg(home, "--armor", "--export", fpr)
+    if then:
+        gpg(home, "--passphrase", "", "--quick-set-expire", fpr, "5y", s1)
+    gpg(home, "--passphrase", "", "--quick-add-key", fpr, "ed25519", "sign", "never")
+    s2 = [line.split(":")[9] for line in gpg(home, "--with-colons", "--list-keys", fpr).splitlines() if line.startswith("fpr:")][2]
+    return fpr, s1, s2, published, gpg(home, "--armor", "--export", fpr)
+
+
+def two_commits_a_trust_starts_at(repo, first_one, second_one, parents, key_file=""):
+    """An unsigned first commit (with `key_file` as .appkata/keys/jo.asc), then two branches that each bring the
+    file to the same text, signed as `first_one` and `second_one` say, joined by an unsigned merge that changes
+    nothing, its parents in the order named: the two commits that last changed the file."""
+    write(repo, TABLE + row("Xz", 5))
+    if key_file:
+        write(repo, key_file, ".appkata/keys/jo.asc")
+    devtools.commit(repo, "first")
+    git_(repo, "checkout", "-q", "-b", "side")
+    write(repo, TABLE + row("Xz", 4))
+    a = devtools.commit(repo, "Trust 4, again", **first_one)
+    git_(repo, "checkout", "-q", "main")
+    write(repo, TABLE + row("Xz", 4))
+    b = devtools.commit(repo, "Trust 4", **second_one)
+    joined(repo, ["side"], parents, **FORGE)
+    assert set(owners(repo, tip(repo))) == {a, b}
+    return a, b
+
+
+# #881's pass 5, C5-2 (CR1 #931; the owner's decision 14, made while away: A). An Authority's owner added a signing
+# subkey and sent the key to keys.openpgp.org; the export was made before, and the keys folder wasn't updated. Add
+# trust and a sync found the subkey there by the fingerprint the signature names; an import refused the Trust
+# without asking. How it slipped past: the import had checks of its own, written beside Add trust's and the
+# sync's, and each round added to one of the three what another already did. The class is "one question answered
+# in three places": an import now judges the tip as a sync does (`sync.follow`), and is held here to what Add
+# trust does with the same repository and the same key server.
+@needs_gpg
+@pytest.mark.parametrize("how", ["Add trust", "import"])
+@pytest.mark.parametrize("older_copy", ["in the keys folder", "in the export alone"])
+def test_a_subkey_only_the_key_server_has_is_found_there_by_an_import_as_by_add_trust(env, gnupg, how, older_copy):
+    repo, db, root = env
+    fpr, s1, s2, published, today = jos_key_with_subkeys(gnupg, "in its dates")
+    write(repo, TABLE + row("Xz", 5))
+    if older_copy == "in the keys folder":
+        write(repo, published, ".appkata/keys/jo.asc")
+    devtools.commit(repo, "first", gpg_key=s1 + "!", gnupghome=gnupg)
+    write(repo, TABLE + row("Xz", 4))
+    latest = devtools.commit(repo, "Trust 4", gpg_key=s2 + "!", gnupghome=gnupg)
+    http = KeyServer({fpr: today, s2: today})
+    if how == "Add trust":
+        p = sync.preview_trust(http, repo.url)
+        said = p.error
+        if not said:
+            sync.add_trust(db, p, root)
+    else:
+        from appkata_core import transfer
+        out = transfer.apply(db, http, {"sources": [], "trusts": [{"url": repo.url, "name": "Reviews", "authorities": [
+            {"kind": "gpg", "fingerprint": fpr, "key": published, "enabled": True}]}]}, root)
+        said = "; ".join(out["problems"])
+    # One request for the one key: by the fingerprint the latest signature names, the subkey's. (Where the keys
+    # folder has the older copy, an import judges that key file first, whose owner the first subkey signed: the
+    # request is the key's own, before that commit passes, and its answer has the new subkey.)
+    by_main = how == "import" and older_copy == "in the keys folder"
+    assert not said and http.asked == [KEY_SERVER + (fpr if by_main else s2)], (said, http.asked)
+    t, a = db.one("SELECT * FROM trusts"), db.one("SELECT * FROM authorities")
+    assert (t["verified_commit"], rows(db, t["id"])["Xz"]["trust"]) == (latest, 4)
+    assert (a["fingerprint"], a["last_commit"]) == (fpr, latest) and gitsig.key_fingerprints(a["key"]) == {fpr, s1, s2}
+    # an import that finds the key nowhere still refuses, and says which change
+    if how == "import":
+        db.x("DELETE FROM trusts")
+        db.x("DELETE FROM authorities")
+        out = transfer.apply(db, KeyServer(), {"sources": [], "trusts": [{"url": repo.url, "name": "Reviews", "authorities": [
+            {"kind": "gpg", "fingerprint": fpr, "key": published, "enabled": True}]}]}, root)
+        assert (out["trusts"], out["problems"]) == (0, [f"Reviews: the latest change of AppKata.md ({latest[:7]}) isn't signed by one of its authorities"])
+
+
 NO_ANSWER_SAYS = ("A key server that gave no answer (a request timed out, couldn't connect, met its rate limit, or ended in HTTP 502, "
                   "503 or 504 or in an answer cut short) is asked nothing more in that Sync, import or Add trust.")
 
