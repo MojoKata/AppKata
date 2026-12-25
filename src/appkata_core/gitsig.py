@@ -99,9 +99,9 @@ _TEXT = r"[^\s\x00-\x1f\x7f]"
 # host than its reader does, so an SSH address is read here once, strictly (`ssh_target`), and what is read is
 # what git gives ssh: the user and the host are spelled with letters, digits, ".", "-" and "_" alone (the host may
 # be an IPv6 address in brackets instead), the port is a number, and nothing after the host holds "@[".
-# (a user's letters and digits are of any script, `\w` as Python reads it for text. A host's are ASCII's in the
-# pattern, which takes any character outside ASCII beside them: what such a host must be is `_a_host`'s to say)
-_USER = r"[\w.][\w.-]*"
+# (a user's and a host's letters and digits are ASCII's in the patterns, which take any character outside ASCII beside
+# them: what such a user must be is `_a_user`'s to say, and what such a host, `_a_host`'s)
+_USER = r"(?:[A-Za-z0-9_.]|[^\x00-\x7f])(?:[A-Za-z0-9_.-]|[^\x00-\x7f])*"
 _HOST = r"(?:[A-Za-z0-9_]|[^\x00-\x7f])(?:[A-Za-z0-9._-]|[^\x00-\x7f])*"
 _HOST6 = r"\[[0-9A-Fa-f:.]+\]"
 # (the port: digits, however many, whose number `ssh_target` holds to 65535, which is git's own rule. At most five
@@ -156,6 +156,15 @@ NOT_AN_HTTPS_ADDRESS = ("that isn't an https address a Trust can have: it is htt
 # host `_a_host` took: of 9,157 asked (all of them but the Han and Hangul blocks, of which one in 400), git
 # connected to the name Python's codec makes for every one but these six.
 _UNSEEN = "\u115f\u1160\u3164\uffa0\u17b4\u17b5"
+
+
+def _a_user(user: str) -> bool:
+    """Whether a user the patterns took is one an address may have (R7.6.1): each character outside ASCII is a
+    letter, a mark or a digit (Unicode's L, M and Nd), of any script. git gives a user to ssh, and to curl, as it
+    is written, so nothing more is asked of it than of what it is spelled with. `\\w` stood in the pattern: every
+    number, so `a⒈b@example.org:x` and `a¼b` were taken, and no marks, so a user in Hindi was refused: what B4-3
+    found of the host, left in the user (#945's review, B6-5)."""
+    return all(c.isascii() or unicodedata.category(c)[0] in "LM" or unicodedata.category(c) == "Nd" for c in user)
 
 
 def _a_host(host: str, idna: bool) -> bool:
@@ -249,6 +258,8 @@ def https_target(u: str) -> tuple[str, str, str] | None:
     if not m:
         return None
     user, host, port, _ = m.groups()
+    if user and not _a_user(user):
+        return None
     if host.startswith("["):
         try:
             ipaddress.IPv6Address(host[1:-1])
@@ -271,6 +282,8 @@ def ssh_target(u: str) -> tuple[str, str, str] | None:
     if not m:
         return None
     user, host, port, path = m.groups()
+    if user and not _a_user(user):
+        return None
     if host.startswith("["):
         try:
             ipaddress.IPv6Address(host[1:-1])

@@ -5131,6 +5131,34 @@ def test_an_https_host_with_a_character_the_tables_of_idna_2003_and_todays_map_a
     assert "one that Unicode has mapped to another character since IDNA 2003" in r
 
 
+# B6-5 (#945's review, pass 3; latent). B4-3's class, numbers that are no digits and no marks, was closed for the host and
+# left in the user, whose pattern stayed `\w`: `a⒈b@example.org:x` was taken, where R7.6.1 refuses a user spelled
+# with anything but letters, digits, ".", "-" and "_", and a user in Hindi, or `jö` with its dots written apart,
+# was refused. It names no other host: the user ends at the first "@". How it slipped past: B4-3's thread and its
+# tests were about the host, and the comment beside the pattern kept `\w` for the user. The class is "one rule
+# for two fields, fixed in the one the finding named", so the user is held to the host's letters, marks and digits
+# here in all three forms, and git is asked what it gives ssh for each user that is taken.
+USERS_OF_OTHER_SCRIPTS = ["jö", "jo\u0308", "उपयोगकर्ता", "ผู้ใช้", "用户", "१२३", "jo.ö-b_c"]
+USERS_NO_ADDRESS_CAN_HAVE = ["a⒈b", "a²b", "a¼b", "a①b", "Ⅷ", "a☃b", "a\u00a0b", "a\u3000b"]
+
+
+@pytest.mark.parametrize("form", ["ssh://{}@example.org/jo/reviews.git", "ssh://{}@example.org:2222/jo/reviews.git", "{}@example.org:jo/reviews.git",
+                                  "https://{}@example.org/jo/reviews.git", "https://{}@example.org:8443"])
+def test_a_user_is_spelled_with_letters_marks_and_digits_of_any_script_and_no_number_that_is_no_digit(form, tmp_path):
+    target = gitsig.https_target if form.startswith("https") else gitsig.ssh_target
+    for user in USERS_OF_OTHER_SCRIPTS:
+        assert gitsig.locate(form.format(user)).clone_url == form.format(user) and target(form.format(user))[0] == user, user
+        if not form.startswith("https"):
+            given = given_to_ssh(form.format(user), tmp_path)
+            assert given and given[-2] == f"{user}@example.org", (user, given)              # as written
+    for user in USERS_NO_ADDRESS_CAN_HAVE:
+        with pytest.raises(gitsig.GitError) as e:
+            gitsig.locate(form.format(user))
+        assert str(e.value) == refusal(form.format(user)) and target(form.format(user)) is None, user
+    r = " ".join(reqdocs.item("R7.6.1").split())
+    assert "A user's letters, with the marks they are written with, and digits are those of any script; a number that is no digit" in r
+
+
 @pytest.mark.parametrize("form", ["ssh://git@{}/jo/reviews.git", "ssh://{}:2222/jo/reviews.git", "git@{}:jo/reviews.git"])
 def test_an_ssh_host_outside_ascii_is_refused_as_git_gives_it_to_ssh_as_written(form, tmp_path):
     for host in [*HOSTS_OF_OTHER_SCRIPTS, *HOSTS_NO_TRUST_CAN_HAVE[:3]]:

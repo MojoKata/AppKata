@@ -82,6 +82,8 @@ but letters, digits, `.`, `-` and `_` (a host that is an IPv6 address in bracket
 its port isn't a number up to 65535, when what follows the host has `@[`, in an `ssh://` URL
 written as `%40%5B` too, and when an `ssh://` URL has a percent-encoded control character. The
 short form's path doesn't start with `-` and holds no `://`: git starts no ssh for such a path.
+A user's letters, with the marks they are written with, and digits are those of any script; a
+number that is no digit (`²`, `¼`, `⒈`) is neither.
 An `https` address is read the same way: `https://`, a user if it has one, the host and a port
 if it has one, each spelled as an SSH address's, and then nothing or `/` and the path. It has no
 password, and nothing else before the first `/`: git takes what stands before a later `@` there
