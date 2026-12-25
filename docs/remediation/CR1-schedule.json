@@ -789,7 +789,9 @@
     930,
     931,
     942,
-    943
+    943,
+    948,
+    949
    ],
    "files": [
     "src/appkata_core/gitsig.py",
@@ -14598,6 +14600,29 @@
    "size": "small",
    "proof": "A check after a VM run that the user PATH is as before",
    "note": "Found by #845's VM run of #932's fix (Dec 24)."
+  },
+  {
+   "finding": 948,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/transfer.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Found by #945's round 1 (Dec 25)."
+  },
+  {
+   "finding": 949,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "docs/requirements/R7-sources-perspective.md"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Found by #945's round 1 (Dec 25)."
   }
  ],
  "shared_files": [
