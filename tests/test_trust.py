@@ -2013,6 +2013,35 @@ def test_a_key_past_its_date_in_the_keys_folder_is_asked_of_the_key_server_befor
             "published while the key is in its dates, or by another Authority, or found at the key server (below)") in r
 
 
+NO_ANSWER_SAYS = ("A key server that gave no answer (a request timed out, couldn't connect, met its rate limit, or ended in HTTP 502, "
+                  "503 or 504 or in an answer cut short) is asked nothing more in that Sync, import or Add trust.")
+
+
+@needs_gpg
+@pytest.mark.parametrize("how", ["times out", "answers 429", "answers that it has no such key"])
+def test_add_trust_asks_a_key_server_that_gave_no_answer_nothing_more(env, gnupg, how):
+    # R10.7.4 said it of a Sync and an import; Add trust does the same and nothing said so (#881's review, B4-5). Two
+    # commits changed the file last, Jo's and Nadia's, both keys in the keys folder: two requests, or one without an answer
+    repo, db, root = env
+    keys = GpgKeys(gnupg)
+    write(repo, TABLE + row("Xz", 5))
+    write(repo, keys.key(0), ".appkata/keys/jo.asc")
+    write(repo, keys.key(1), ".appkata/keys/nadia.asc")
+    keys.commit(repo, "first")
+    git_(repo, "checkout", "-q", "-b", "side")
+    write(repo, TABLE + row("Xz", 4))
+    keys.commit(repo, "Trust 4, again", who=1)
+    git_(repo, "checkout", "-q", "main")
+    write(repo, TABLE + row("Xz", 4))
+    keys.commit(repo, "Trust 4")
+    merge(repo, "side")
+    http = SilentKeyServer(how)
+    p = sync.preview_trust(http, repo.url)
+    assert not p.error and {s["fingerprint"] for s in p.signers} == {keys.fingerprint(0), keys.fingerprint(1)}, p.error
+    assert len(http.asked) == (2 if how == "answers that it has no such key" else 1) and len(set(http.asked)) == len(http.asked)
+    assert NO_ANSWER_SAYS in " ".join(reqdocs.item("R10.7.4").split())
+
+
 @needs_gpg
 def test_a_key_found_at_the_key_server_when_a_trust_is_added_is_asked_for_once(env, gnupg):
     # Add trust looks at the key server for a key the keys folder lacks (R10.7.1): what it has of the key is then in
@@ -2220,8 +2249,7 @@ def test_a_key_server_that_gave_no_answer_is_asked_nothing_more_in_that_sync(tmp
     assert ("the Trust row's warning names the key, the commit and where it was looked for: the key server only when it "
             "answered.") in r
     r = " ".join(reqdocs.item("R10.7.4").split())
-    assert ("A key server that gave no answer (a request timed out, couldn't connect, met its rate limit, or ended in HTTP "
-            "502, 503 or 504 or in an answer cut short) is asked nothing more in that Sync or import.") in r
+    assert NO_ANSWER_SAYS in r
 
 
 @pytest.mark.parametrize("answer, requests, waits, after", [

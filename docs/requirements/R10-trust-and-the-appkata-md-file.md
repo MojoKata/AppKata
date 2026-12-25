@@ -433,18 +433,18 @@ The key server is asked as well (R10.7.1). Before a change signed by an enabled 
 OpenPGP key is applied, AppKata asks keys.openpgp.org for that key, by the Authority's
 fingerprint, and takes its copy in the same way: once in a sync for a key, and only in a sync that
 has a change by that key that isn't applied yet. Whoever can push to the Trust's repository
-chooses the history a follower is given, and can leave out the commit that publishes a revocation;
-the key server's copy is not theirs to choose. What is found there has no commit it counts from:
-it counts for every change by that key that isn't applied yet, so a key revoked there signs no
-such change, the commit in which its owner publishes that revocation neither. It is asked in that
-way too when a Trust is added or imported (R11.2), once for each OpenPGP key that signed a commit
-the Trust would start at, and no Trust is added at a commit whose key is revoked there. When the
-key server can't be reached or has no copy, AppKata's own copy is the one used. A key server that
-gave no answer (a request timed out, couldn't connect, met its rate limit, or ended in HTTP 502,
-503 or 504 or in an answer cut short) is asked nothing more in that Sync or import. When a change is signed by an enabled Authority's expired key
-and the repository has no newer copy, the key server is asked the same way, unless this sync asked
-for that key already. A change signed by a key or a subkey that has expired or was revoked, as the
-copy then stands, counts as one whose signature doesn't verify (R10.8).
+chooses the history a follower is given, and can leave out a revocation's commit; the key server's
+copy is not theirs to choose. What is found there has no commit it counts from: it counts for
+every change by that key that isn't applied yet, so a key revoked there signs no such change, the
+commit in which its owner publishes that revocation neither. It is asked in that way too when a
+Trust is added or imported (R11.2), once for each OpenPGP key that signed a commit the Trust would
+start at, and no Trust is added at a commit whose key is revoked there. When the key server can't
+be reached or has no copy, AppKata's own copy is the one used. A key server that gave no answer (a
+request timed out, couldn't connect, met its rate limit, or ended in HTTP 502, 503 or 504 or in an
+answer cut short) is asked nothing more in that Sync, import or Add trust. When a change is signed
+by an enabled Authority's expired key and the repository has no newer copy, it is asked the same
+way, unless this sync already asked for that key. A change signed by a key or a subkey that has
+expired or was revoked, as the copy then stands, is one whose signature doesn't verify (R10.8).
 
 A revocation is published as the revoked key's export, or by itself: the revocation certificate
 gpg makes with a key (`gpg --gen-revoke`, or the one gpg keeps for a key in `openpgp-revocs.d`), in
