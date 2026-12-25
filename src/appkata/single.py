@@ -8,7 +8,7 @@ import hashlib
 import json
 import os
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Signal, qInstallMessageHandler
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
 from appkata_core.platform import data_dir
@@ -47,11 +47,31 @@ def hand_over(msg: dict, timeout_ms: int = 800, answer_ms: int = 3000) -> str:
     this start is the first. UNANSWERED when one accepted the connection and gave no answer in
     `answer_ms`: it is there, so this start is no first start, and whether the message was acted on
     isn't known. An AppKata accepts connections until its process ends, which is a moment after its
-    event loop has made its last round (about 20 ms, measured), and a message written in that
-    moment is read by nobody. Written counted as taken, so the reason AppKata's own setup hands
-    over (`--setup-stopped`) was lost there, in no record and no log, and the next start said the
-    exit code's sentence in its place (#845's review, U07-2). An AppKata whose main thread is held
-    for longer than `answer_ms` gives no answer either, and reads the message when it is free."""
+    event loop has made its last round, and a message written in that moment is read by nobody.
+    Written counted as taken, so the reason AppKata's own setup hands over (`--setup-stopped`) was
+    lost there, in no record and no log, and the next start said the exit code's sentence in its
+    place (#845's review, U07-2). An AppKata whose main thread is held for longer than `answer_ms`
+    gives no answer either, and reads the message when it is free.
+
+    While the hand-over is made, Qt's messages go to no Python: the handler the caller installed
+    (app.py, qt_messages) is taken out, and put back when the socket is gone. Every call of
+    QLocalSocket's holds Python's lock for as long as it takes (none of them releases it in PySide6
+    6.12, the three waits included: its typesystem releases it for QIODevice's and QAbstractSocket's
+    waits, and QLocalSocket's own aren't among them), and a message handler in Python needs that
+    lock on whichever thread Qt warns from. On Windows the pipe is read and written through the
+    system's thread pool, whose thread warns when the other end goes (a quitting AppKata's), and the
+    call that holds the lock waits for that thread: neither ends. 12 of 13 of the setup's starts
+    that met an AppKata in its last moment stayed for good, with no window and nothing logged
+    (CR1, #932). What Qt says meanwhile goes to stderr, as it does with no handler."""
+    theirs = qInstallMessageHandler(None)
+    try:
+        return _hand_over(msg, timeout_ms, answer_ms)       # the socket is gone when this returns: it is its own
+    finally:
+        if theirs is not None:
+            qInstallMessageHandler(theirs)
+
+
+def _hand_over(msg: dict, timeout_ms: int, answer_ms: int) -> str:
     sock = QLocalSocket()
     sock.connectToServer(server_name())
     if not sock.waitForConnected(timeout_ms):

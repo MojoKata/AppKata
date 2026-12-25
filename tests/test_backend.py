@@ -2987,6 +2987,70 @@ def test_a_hand_over_counts_as_taken_only_when_the_running_appkata_has_answered_
             "of its quit doesn't.") in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
 
 
+def _runs(tmp_path, script, *args, seconds=60):
+    """A Python of its own on the test's data folder, as _starts makes a start: how it ended, or None when it
+    was still running after `seconds`."""
+    import subprocess
+    import sys
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p), "QT_QPA_PLATFORM": "offscreen",
+           "APPKATA_DATA": str(tmp_path)}
+    try:
+        return subprocess.run([sys.executable, "-c", script, *args], env=env, cwd=here, capture_output=True, text=True, timeout=seconds)
+    except subprocess.TimeoutExpired:
+        return None
+
+
+# CR1, #932. On the Windows VM 12 of 13 of the setup's starts that met an AppKata in the last moment of its quit
+# never ended: the start's main thread inside a call of QLocalSocket's, which holds Python's lock, and a thread of
+# Qt's waiting for that lock in the message handler main() had installed, to log a warning. How it slipped past:
+# the other end of every hand-over the tests made either answered or was a QLocalServer of this process's on
+# Linux, where the socket has no thread of its own, and no test had Qt warn from a thread of its own at all. The
+# class is Python called on a thread of Qt's while a call of Qt's holds Python's lock, so here a thread of Qt's
+# warns every 10 ms with no Python on it (a timer that lives there starts one that lives here), a handler in
+# Python is installed as main() installs its own, and the hand-over is made to an AppKata that never answers:
+# the thread must go on warning all through it, held by nothing. On the source before the fix it warns once and
+# stays in the handler until the hand-over is over, as it did on Windows, where the hand-over waited for it too.
+_QT_WARNS_FROM_ITS_OWN_THREAD = '''
+import json, sys, time
+from PySide6.QtCore import QCoreApplication, QMetaObject, QThread, QTimer, Qt, qInstallMessageHandler
+from PySide6.QtNetwork import QLocalServer
+from appkata import single
+app = QCoreApplication([])
+heard = []
+qInstallMessageHandler(lambda mode, context, message: heard.append(message))
+ending = QLocalServer()                 # an AppKata in the last moment of its quit: it accepts and reads nothing
+assert ending.listen(single.server_name())
+thread = QThread()
+thread.start()
+there, here = QTimer(), QTimer()
+there.setInterval(10)
+there.moveToThread(thread)
+there.timeout.connect(here.start, Qt.ConnectionType.DirectConnection)
+QMetaObject.invokeMethod(there, "start", Qt.ConnectionType.QueuedConnection)
+time.sleep(0.3)
+before = len(heard)
+came = single.hand_over({"link": "", "tray": False, "setupStopped": ""}, answer_ms=1000)
+during = len(heard) - before
+time.sleep(0.3)
+after = len(heard) - before - during
+QMetaObject.invokeMethod(there, "stop", Qt.ConnectionType.BlockingQueuedConnection)
+thread.quit()
+thread.wait()
+print(json.dumps({"came": came, "before": before, "during": during, "after": after}))
+'''
+
+
+def test_a_warning_from_a_thread_of_qts_during_the_hand_over_waits_for_no_python(tmp_path):
+    ran = _runs(tmp_path, _QT_WARNS_FROM_ITS_OWN_THREAD)
+    assert ran is not None and ran.returncode == 0, ran and ran.stderr
+    said = json.loads(ran.stdout.strip().splitlines()[-1])
+    # the handler in Python heard the thread before the hand-over and again after it (it is put back), and not during it
+    assert said["came"] == "unanswered" and said["before"] > 5 and said["after"] > 5 and said["during"] == 0, said
+    # ...while the thread went on warning all through the hand-over's second, to Qt's own handler, which needs no Python
+    assert ran.stderr.count("QObject::startTimer: Timers cannot be started from another thread") > 30, (said, ran.stderr[-2000:])
+
+
 # #845's review, U04b2-4. How it slipped past: the test above ends the setup in a way that is said without a
 # hitch. The quit hung on the last line of the function that says it, and no test had that function fail.
 @pytest.mark.parametrize("fails", ["forgetting the setup", "reading the record"])
