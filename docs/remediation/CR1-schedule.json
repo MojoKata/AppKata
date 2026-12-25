@@ -712,6 +712,23 @@
    "oversize": "35 findings: 14 from the review, seven its own batches found where their fixes stopped short (#846, #848, #856, #859, #860, #861, #862), three found by its review and VM runs (#884, #885, #887), and ten the owner's walk thru (Dec 24) brought into its last round, each in code the unit already changes: #883, #889, #890, #893, #894 (the quitting and setup lines), #855, #858 (the checksum and address code), #863, #882 (quitting), #900 (its own CI); and #909, found by its CI."
   },
   {
+   "id": "U56",
+   "name": "Follow-ups to U12: the setup's exit codes and a Quit after an import",
+   "findings": [
+    911,
+    910
+   ],
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py",
+    "tests/test_windows.py",
+    "src/appkata_core/sync.py"
+   ],
+   "depends_on": [
+    "U12"
+   ]
+  },
+  {
    "id": "U54",
    "name": "Follow-ups to U08: a revocation across branches, and the cost of the merge rule",
    "findings": [
@@ -14154,6 +14171,41 @@
    "size": "small",
    "proof": "A process start with no name for the user",
    "note": "Found by CI on #845 (Dec 24); fixed in 5bdf0ec."
+  },
+  {
+   "finding": 910,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py",
+    "tests/test_windows.py"
+   ],
+   "size": "small",
+   "proof": "Tests of the text for exit codes 2 and 1223; the VM's real decline at a UAC prompt",
+   "note": "Found by #845's VM run of round 3 (Dec 24)."
+  },
+  {
+   "finding": 911,
+   "readiness": "check",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py",
+    "src/appkata_core/sync.py"
+   ],
+   "size": "medium",
+   "proof": "A profile of a large import's aftermath; a test that a Quit during the import's sync ends it; the VM's timing again",
+   "note": "Found by #845's VM run of round 3 (Dec 24). The check comes first: why the main thread's load grows faster than the sources."
+  },
+  {
+   "finding": 912,
+   "readiness": "choice",
+   "files": [
+    "src/appkata/qml/Toast.qml",
+    "src/appkata/backend.py"
+   ],
+   "size": "small",
+   "proof": "A test that the reason stays shown as decided; the VM's next start",
+   "note": "Found by #845's VM run of round 3 (Dec 24). The owner's choice: how long a reason from an earlier run stays shown."
   }
  ],
  "shared_files": [
@@ -14264,6 +14316,10 @@
   {
    "finding": 832,
    "why": "The owner's walk thru of 2026-12-23 (item 5, B): left as recorded. Compiled filters and their answers are kept for the run, so only a starved start or sync is left, where the next allocation of anything fails too."
+  },
+  {
+   "finding": 912,
+   "why": "The owner's choice (#845's VM run, Dec 24): how long a reason from an earlier run stays shown; for the walk thru on the owner's return, then U56."
   }
  ]
 }
