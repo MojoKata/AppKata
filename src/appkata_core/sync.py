@@ -581,14 +581,15 @@ def follow(http: Http, repo: str, tip: str, path: str, since: str, auths: list[g
     # A key that was found used to be checked once and then dropped: the stop stayed what it had
     # been without the key, and an Authority's found key was never stored (CR1 #288).
     tried: set[tuple[str, str]] = set()
+    renewed: set[str] = set()                  # the keys past their date whose key server copy was asked for
     passed: set[tuple[str, str]] = set()       # the key files that passed, with the keys as they were at the start
     while True:
         adv = gitsig.judge(repo, tip, path, since, auths, take, fresh, passed)
         s = adv.stopped
-        if adv.renew and ("renew", adv.renew) not in tried:
+        if adv.renew and adv.renew not in renewed:
             # a commit that would vouch for the file is signed by an Authority's key that is past its date: the key
             # server's copy is asked for as it is for an owner such a key signed (R10.7.4), and the tip judged again
-            tried.add(("renew", adv.renew))
+            renewed.add(adv.renew)
             if adv.renew.upper() not in asked and fresh(adv.renew):
                 continue
         if not (s and s.signer and s.signer.kind == "gpg") or (s.status, s.commit) in tried:
