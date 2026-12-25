@@ -832,7 +832,11 @@
     "tests/durations/tooling.json",
     "tests/durations/trust.json",
     "tests/durations/ui-backend.json",
-    "tests/durations/windows.json"
+    "tests/durations/windows.json",
+    ".github/workflows/ci.yml",
+    "docs/github-workflows.md",
+    "docs/testing.md",
+    "tests/test_workflows.py"
    ],
    "depends_on": [
     "U54"
@@ -14739,11 +14743,15 @@
     "tests/durations/tooling.json",
     "tests/durations/trust.json",
     "tests/durations/ui-backend.json",
-    "tests/durations/windows.json"
+    "tests/durations/windows.json",
+    ".github/workflows/ci.yml",
+    "docs/github-workflows.md",
+    "docs/testing.md",
+    "tests/test_workflows.py"
    ],
    "size": "small",
    "proof": "ci-times passes on the PR's run: tier 1's five parts each under 5 minutes",
-   "note": "Left over from #945's pass 4 (Dec 25), the stopping pass; fixed in #945 itself (Dec 25) by fresh times from run 51810164280, once #845's fifth part had landed."
+   "note": "Left over from #945's pass 4 (Dec 25), the stopping pass; fixed in #945 itself (Dec 25) by fresh times from run 51810164280, once #845's fifth part had landed. Then a sixth tier-1 part (owner, Dec 25, 1-A): the even split still put two of five past 5 minutes on slower runners."
   }
  ],
  "shared_files": [

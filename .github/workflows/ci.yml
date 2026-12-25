@@ -54,7 +54,7 @@ jobs:
   # tier 1 in five parts side by side, split by measured time (tests/parts.py), each measured by
   # coverage.py and timed test by test (docs/github-workflows.md, "Tier 1's parts", "Coverage")
   tier1:
-    name: tier1 ${{ matrix.part }} of 5
+    name: tier1 ${{ matrix.part }} of 6
     needs: [changes]
     if: needs.changes.outputs.tested != 'true'
     runs-on: ubuntu-24.04
@@ -62,9 +62,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5]
+        part: [1, 2, 3, 4, 5, 6]
     env:
-      APPKATA_PART: ${{ matrix.part }}/5
+      APPKATA_PART: ${{ matrix.part }}/6
       APPKATA_COVERAGE: 1
       APPKATA_DURATIONS: 1
     steps:
