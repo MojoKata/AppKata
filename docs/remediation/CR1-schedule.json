@@ -826,6 +826,25 @@
    ]
   },
   {
+   "id": "U57",
+   "name": "Follow-ups to U55: host shapes, an import's problems and the trust tests' time",
+   "findings": [
+    952,
+    953,
+    954,
+    955,
+    956
+   ],
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "src/appkata_core/transfer.py"
+   ],
+   "depends_on": [
+    "U55"
+   ]
+  },
+  {
    "id": "U13",
    "name": "Documents: process guides, the requirements' own rules and their wording",
    "findings": [
@@ -14649,6 +14668,59 @@
    "size": "small",
    "proof": "A test of each bad settings form",
    "note": "Found by #945's round 3 (Dec 25)."
+  },
+  {
+   "finding": 952,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #945's pass 4 (Dec 25), the stopping pass."
+  },
+  {
+   "finding": 953,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #945's pass 4 (Dec 25), the stopping pass."
+  },
+  {
+   "finding": 954,
+   "readiness": "ready",
+   "files": [
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #945's pass 4 (Dec 25), the stopping pass."
+  },
+  {
+   "finding": 955,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/transfer.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #945's pass 4 (Dec 25), the stopping pass."
+  },
+  {
+   "finding": 956,
+   "readiness": "ready",
+   "files": [
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "A test of the case",
+   "note": "Left over from #945's pass 4 (Dec 25), the stopping pass."
   }
  ],
  "shared_files": [
