@@ -5537,6 +5537,109 @@ def test_the_builds_own_libraries_are_in_the_process_before_the_first_start_thro
             "libraries are loaded before the first one, so none is looked for in the user's `PATH` meanwhile."
             ) in " ".join(reqdocs.item("R15.16").split())
 
+
+# PR #1018's Windows VM run at 0a24ee4, item 1: the Windows build's start (PyInstaller's bootloader) names its folder to
+# Windows' loader (SetDllDirectoryW), a new process inherits that whatever environment it is given, and nothing put it
+# back: every program AppKata started looked in ...\AppKata\_internal before Windows' own folder for a library asked
+# for by name (the C++ runtime, OpenSSL, SQLite, Python), where the same program from Explorer has no such folder. How
+# it slipped past: #982 asked what a started program is given and read the environment alone, as did every test and
+# the first VM run; the folder for the loader is no name in it. The class is what a new process inherits from this
+# one that no argument of its start carries, and it has one home, the swap around a start (as_a_started_program), so
+# every road is held to be inside it: each is run here with stand-ins for Windows' two calls, and the source's own
+# starts in windows.py are read for it.
+def test_no_started_program_inherits_the_builds_folder_for_windows_loader(monkeypatch, tmp_path):
+    import ast
+    import inspect
+    import subprocess
+    from appkata_core import applog, windows
+    seen = []
+
+    def shell_execute_ex(info, theirs):
+        seen.append(("the shell", named[0]))
+        if inside:                              # a prompt's own message loop runs another start, which ends first
+            inside.pop()()
+            seen.append(("the shell, after the one inside", named[0]))
+        return True
+    user, appkata, theirs = _the_shell(monkeypatch, tmp_path, shell_execute_ex)
+    home = str(tmp_path / "AppKata" / "_internal")
+    named, calls, inside = [home], [], []         # the folder this process has named for Windows' loader
+    monkeypatch.setattr(windows, "_dll_folder", lambda: named[0] or "")
+    monkeypatch.setattr(windows, "_set_dll_folder", lambda folder: (calls.append(folder), named.__setitem__(0, folder)))
+    monkeypatch.setattr(windows.as_a_started_program, "_own_loaded", False)
+    said = windows.load_own_libraries.__doc__
+    monkeypatch.setattr(windows, "load_own_libraries", lambda: seen.append(("the build's own are loaded", named[0])))
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: seen.append((os.path.basename(cmd[0]), named[0])))
+    monkeypatch.setattr(windows, "run_hidden", lambda cmd, **kw: seen.append((cmd[0], named[0])) or subprocess.CompletedProcess(cmd, 0, "", ""))
+    monkeypatch.setattr(applog, "OS", "windows")
+    app = os.path.join(str(tmp_path), "apps", "app.exe")
+    roads = {
+        "Open, by its program": lambda: windows.launch(app),
+        "Open, through the shell": lambda: windows.launch(app, through_shell=True),
+        "a setup or an uninstaller": lambda: windows.shell_execute("setup.exe", "/S", wait=False),
+        "an MSIX app's PowerShell": lambda: windows.powershell("Start-Process x", started=True),
+        "the editor a log opens in": lambda: applog.open_in_editor(str(tmp_path / "AppKata.log")),
+    }
+    for road, start in roads.items():
+        del seen[:], calls[:]
+        start()
+        starts = [s for s in seen if s[0] != "the build's own are loaded"]
+        assert len(starts) == 1 and starts[0][1] is None, (road, seen)      # at its start no folder is named: Windows' own order
+        assert calls == [None, home] and named[0] == home, (road, calls)    # ...and after it the build's is, for AppKata's own loads
+        assert windows.as_a_started_program.in_flight == 0
+    # the build's own libraries were in the process before the folder was first taken away, once
+    del seen[:], calls[:]
+    monkeypatch.setattr(windows.as_a_started_program, "_own_loaded", False)
+    monkeypatch.setattr(os, "environ", dict(user))      # nothing of the environment to change: the folder alone asks for them
+    theirs.clear(), theirs.update(user)
+    windows.launch(app)
+    windows.launch(app)
+    assert seen == [("the build's own are loaded", home), ("app.exe", None), ("app.exe", None)] and calls == [None, home, None, home]
+    # starts in flight together are counted: a start inside another, and one inside that, take nothing away twice,
+    # and the folder is named again only when the last of them leaves
+    del seen[:], calls[:]
+    inside += [lambda: (windows.launch(app), seen.append(("in flight", windows.as_a_started_program.in_flight, list(calls)))),
+               lambda: windows.launch(app, through_shell=True)]
+    windows.shell_execute("setup.exe", "/S", wait=False)
+    assert seen == [("the shell", None), ("the shell", None), ("app.exe", None), ("in flight", 2, [None]),
+                    ("the shell, after the one inside", None), ("the shell, after the one inside", None)]
+    assert calls == [None, home] and named[0] == home and windows.as_a_started_program.in_flight == 0
+    # a start that raises puts it back too
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: (_ for _ in ()).throw(OSError("no such program")))
+    with pytest.raises(OSError, match="no such program"):
+        windows.launch(app)
+    assert named[0] == home and windows.as_a_started_program.in_flight == 0
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: seen.append((os.path.basename(cmd[0]), named[0])))
+    # a command of AppKata's own, run to its end, is no started program: nothing is taken away for it
+    del calls[:]
+    windows.powershell("Get-AppxPackage")
+    assert calls == []
+    # where no folder is named (a run from source) nothing is set, and Windows refusing either call stops no start
+    named[0] = None
+    windows.launch(app)
+    assert calls == []
+    monkeypatch.setattr(windows, "_dll_folder", lambda: (_ for _ in ()).throw(OSError("kernel32")))
+    windows.launch(app)
+    named[0] = home
+    monkeypatch.setattr(windows, "_dll_folder", lambda: home)
+    monkeypatch.setattr(windows, "_set_dll_folder", lambda folder: (_ for _ in ()).throw(OSError("kernel32")))
+    del seen[:]
+    windows.launch(app)
+    assert seen == [("app.exe", home)] and windows.as_a_started_program._folder == ""       # not taken away, so not put back
+    # the class: each start windows.py makes itself (a process left running, the shell's call, the PowerShell given a
+    # started program's environment) is written inside the swap
+    tree = ast.parse(inspect.getsource(windows))
+    swapped = {id(n) for w in ast.walk(tree) if isinstance(w, ast.With) and any("as_a_started_program" in ast.unparse(i.context_expr) for i in w.items)
+               for n in ast.walk(w)}
+    starts = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and
+              (getattr(n.func, "attr", "") in ("Popen", "ShellExecuteExW", "startfile") or
+               (getattr(n.func, "id", "") == "run_hidden" and "child_env" in ast.unparse(n)))]
+    assert len(starts) == 3 and all(id(n) in swapped for n in starts), [ast.unparse(n)[:60] for n in starts if id(n) not in swapped]
+    assert "SetDllDirectoryW" in windows.as_a_started_program.__doc__ and "SetDllDirectoryW" in said
+    import reqdocs
+    assert ("nor is AppKata's own folder the first place Windows looks for a started program's libraries, which is Windows' own "
+            "order, as from Explorer") in " ".join(reqdocs.item("R15.16").split())
+    assert "its own folder in `PATH` and as the first place Windows looks for a program's libraries" in " ".join(reqdocs.item("R1.3").split())
+
 # PR #1018's review, P1-4: with every started program given the user's environment, AppKata's own setup lost
 # `--data-dir`'s folder, which had reached it as `APPKATA_DATA`, and so did the AppKatas the setup starts: the
 # reason of `--setup-stopped` went to the default folder, where no AppKata waited for it, and `--after-update`

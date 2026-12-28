@@ -37,8 +37,9 @@ A program AppKata starts that isn't AppKata (an installed app by **Open**, a set
 uninstaller, the editor a log opens in) is given the user's environment, as the app menu or the
 Start menu gives it: what AppKata's packaging and its own start set for AppKata alone isn't passed
 on (the AppImage's Python settings and its runtime's `APPIMAGE`, `APPDIR`, `ARGV0` and `OWD`; the
-Windows build's Qt and PyInstaller names and its own folder in `PATH`; `--data-dir`'s folder), and
-a name the user had set is as the user set it. AppKata's own setup is such a program too: an
+Windows build's Qt and PyInstaller names, and its own folder in `PATH` and as the first place
+Windows looks for a program's libraries; `--data-dir`'s folder), and a name the user had set is as
+the user set it. AppKata's own setup is such a program too: an
 AppKata it starts is given `--data-dir`'s folder as that argument (R2.11.5).
 
 R1.4. Git operations use the system `git`, which must be 2.34 or newer for SSH signature

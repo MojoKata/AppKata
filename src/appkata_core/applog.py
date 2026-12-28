@@ -315,9 +315,12 @@ def combined() -> str:
 
 def open_in_editor(path: str) -> None:
     """The system's text editor (R14.5.2), started as any program AppKata starts that isn't AppKata:
-    with the user's environment (platform.child_env)."""
+    with the user's environment (platform.child_env), and on Windows inside the swap of what a new
+    process inherits whatever it is told (windows.as_a_started_program)."""
     if OS == "windows":
-        subprocess.Popen(["notepad.exe", path], env=child_env())
+        from .windows import as_a_started_program
+        with as_a_started_program():
+            subprocess.Popen(["notepad.exe", path], env=child_env())
     elif OS == "macos":
         subprocess.Popen(["open", "-t", path], env=child_env())
     else:       # the desktop's default app for text files

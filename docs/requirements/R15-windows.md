@@ -407,6 +407,9 @@ R15.16. **Files and processes.**
   the process that asks, which for the moment of that start is the user's. Starts made at the
   same moment share that change and none waits for another's prompt from Windows; AppKata's own
   libraries are loaded before the first one, so none is looked for in the user's `PATH` meanwhile.
+  For that moment, and for every start of a program (the shell's or not), nor is AppKata's own
+  folder the first place Windows looks for a started program's libraries, which is Windows' own
+  order, as from Explorer.
 
 R15.17. **TLS certificates** are checked by Windows itself (`truststore`). Python's own check sees
 only the root certificates already in Windows' store, while Windows fetches missing roots when
