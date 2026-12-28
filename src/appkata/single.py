@@ -5,13 +5,14 @@ answered, then exits."""
 from __future__ import annotations
 
 import collections
+import errno
 import getpass
 import hashlib
 import json
 import os
 import time
 
-from PySide6.QtCore import QLockFile, QObject, Signal, qInstallMessageHandler
+from PySide6.QtCore import QObject, Signal, qInstallMessageHandler
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
 from appkata_core.db import private_dir
@@ -40,14 +41,31 @@ def server_name() -> str:
 
 
 # ---------------------------------------------------------------- which start is the first (R1.9)
-_first: tuple[str, QLockFile] | None = None         # the lock this process holds, and the file it is
+_first: tuple[str, int] | None = None       # the lock this process holds: its file, and the open file the lock is on
+
+
+def _lock(fd: int, windows: bool = os.name == "nt") -> bool | None:
+    """Take the system's own lock on an open file, without waiting: True when this process has it,
+    False when another open file has (a live process's, always), None when the file takes no lock
+    (a file system without them)."""
+    try:
+        if windows:
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)      # the file's first byte, which needn't be there
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError as e:
+        # held by another: EWOULDBLOCK from flock (EACCES on some file systems), EACCES from Windows
+        return False if e.errno in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES) else None
 
 
 def be_first() -> bool | None:
     """Make this process the one AppKata of its data folder, and say whether it is: True when it
     holds the folder's lock (now, or since an earlier call), False when another process does, and
-    None when no lock can be made there (a folder that can't be written), which is logged by the
-    caller and leaves the socket as the only word on who is there.
+    None when no lock can be made there (a folder that can't be written, a file system without
+    locks), which is logged by the caller and leaves the socket as the only word on who is there.
 
     The lock is what makes "none is there" and "I am the first" one step. The socket alone never
     did: two starts that both found nobody listening both listened. On Linux the second removed
@@ -57,9 +75,19 @@ def be_first() -> bool | None:
     running 14 times of 50). And a socket says less than who is there: one that is full, or closed
     a moment before its process ends, is an AppKata still (P1-1).
 
-    It is Qt's lock file in the data folder, held until the process ends: the file names the
-    process, and a lock whose process is gone (a crash, a kill) is taken over by the next start,
-    whatever the file's age. So only a process that lives holds it."""
+    It is the system's lock on `appkata.lock` in the data folder, on a file this process keeps open
+    (`flock`; on Windows a lock on the file's first byte). The system lets it go when the process
+    ends, however it ends, and never before: a start that can't take it is beside a live process
+    every time, and one that can is beside none. So what the file holds, or that it is there,
+    says nothing, and it is never removed: removing it would let a start lock a new file of that
+    name beside the holder of the old one.
+
+    It was Qt's lock file (QLockFile), which says who holds it by what the holder wrote in the
+    file, and is taken over only when Qt can tell from that text that the process is gone. A file
+    that names another computer (a data folder copied or restored while AppKata ran, which a
+    session's end leaves there), or that holds nothing, was never taken over: every start then
+    asked for 5 s and opened nothing, with a line in the App log its only word, until the user
+    removed the file (PR #970's review, P2-1)."""
     global _first
     path = os.path.join(data_dir(), "appkata.lock")
     if _first is not None:
@@ -68,22 +96,23 @@ def be_first() -> bool | None:
         let_go()                # another data folder's (a test's): one process is one folder's AppKata
     try:
         private_dir(data_dir())
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)       # not inherited by what this process starts (PEP 446)
     except OSError:
         return None
-    lock = QLockFile(path)
-    lock.setStaleLockTime(0)    # never stale by its age (Qt's default is 30 s), only by its process being gone
-    if lock.tryLock(0):
-        _first = (path, lock)
+    got = _lock(fd)
+    if got:
+        _first = (path, fd)
         return True
-    return False if lock.error() == QLockFile.LockError.LockFailedError else None
+    os.close(fd)
+    return got
 
 
 def let_go() -> None:
     """Give the data folder's lock back before the process ends: a start that held it to keep
-    something and opens no AppKata (app.py, the setup's own start)."""
+    something and opens no AppKata (app.py, the setup's own start). The file stays (be_first)."""
     global _first
     if _first is not None:
-        _first[1].unlock()
+        os.close(_first[1])
         _first = None
 
 

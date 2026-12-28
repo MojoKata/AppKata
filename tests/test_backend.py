@@ -3546,8 +3546,8 @@ def test_one_start_is_the_first_on_a_data_folder_and_no_start_beside_it_takes_it
         req = f.read()
     assert ("The first start on a data folder takes the folder's lock and holds it until its process ends, and only the start "
             "that holds it opens: starts made at the same moment leave one AppKata, and while a process holds the lock an "
-            "AppKata is there, whatever its socket says. A lock left by a process that is gone (a crash) is taken over by the "
-            "next start.") in " ".join(req[req.index("R1.9. "):].split())
+            "AppKata is there, whatever its socket says. The lock is the system's own, on a file the process keeps open "
+            "(`appkata.lock`): it ends with the process, however that ends, and what the file holds says nothing.") in " ".join(req[req.index("R1.9. "):].split())
 
 
 def test_starts_made_at_the_same_moment_on_a_fresh_data_folder_leave_one_appkata(tmp_path, monkeypatch):
@@ -3570,6 +3570,98 @@ def test_starts_made_at_the_same_moment_on_a_fresh_data_folder_leave_one_appkata
     # the one that opened was killed, and its lock is no live process's: the next start takes it over
     assert single.be_first()
     single.let_go()
+
+
+# PR #970's review, P2-1 (a regression of P1-2's fix). The lock was Qt's lock file, which another start takes over
+# only when Qt can tell from the file's own text that its process is gone: a file naming another computer (a data
+# folder copied or restored while an AppKata ran, which a session's end leaves there) or holding nothing was never
+# taken over, and every start gave up after 5 s of asking, for good. How it slipped past: every test's holder was a
+# process of this machine, ended in the test, so the file always named a PID this machine could judge. The class is
+# a lock whose release depends on its holder cleaning up, or on what the holder wrote being readable later. So the
+# lock is asked here with a file left in every state a holder could leave it in, and with holders ended with no
+# chance to clean up: only a process that lives holds it, and what the file says counts for nothing.
+_HOLDS_THE_LOCK = '''
+import sys, time
+from appkata import single
+print(single.be_first(), flush=True)
+time.sleep(120)
+'''
+_LEFT_IN_THE_LOCK_FILE = {
+    "nothing": b"",
+    "half a line": b"12",
+    "no lock file's text": b"\x00\xff not a lock file\n",
+    "a process that is gone, on another computer": b"999999\nappkata\nanother-computer\n0123456789abcdef0123456789abcdef\n\n",
+    "a PID that lives here, on another computer": b"%d\npython\nanother-computer\n0123456789abcdef0123456789abcdef\n\n",
+}
+
+
+@pytest.mark.parametrize("left", list(_LEFT_IN_THE_LOCK_FILE))
+def test_a_lock_file_no_process_holds_is_taken_by_the_next_start_whatever_it_says(tmp_path, monkeypatch, left):
+    from appkata import single
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    text = _LEFT_IN_THE_LOCK_FILE[left]
+    (tmp_path / "appkata.lock").write_bytes(text % os.getpid() if b"%d" in text else text)
+    try:
+        assert single.be_first() is True
+    finally:
+        single.let_go()
+    if left == "a process that is gone, on another computer":   # ...and the start itself opens, as its own process
+        ran = _runs(tmp_path, _IS_IT_THE_FIRST)
+        assert ran is not None and ran.returncode == 0, ran and ran.stderr
+        assert json.loads(ran.stdout.strip().splitlines()[-1]) == [True, None, None]
+        assert "not opening a second one" not in ran.stderr
+
+
+@pytest.mark.parametrize("ended", ["kill", "terminate"])        # SIGKILL and SIGTERM (a session's end); on Windows TerminateProcess
+def test_the_lock_is_a_live_process_s_for_as_long_as_it_lives_and_nobodys_once_it_was_ended(tmp_path, monkeypatch, ended):
+    import subprocess
+    import sys
+    from appkata import single
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p), "APPKATA_DATA": str(tmp_path)}
+    holder = subprocess.Popen([sys.executable, "-c", _HOLDS_THE_LOCK], env=env, stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "True"
+        assert single.be_first() is False                       # held, and still held however often it is asked
+        (tmp_path / "appkata.lock").read_bytes()                # (reading it takes nothing from its holder)
+        assert single.be_first() is False
+        getattr(holder, ended)()
+        holder.wait(30)
+        assert single.be_first() is True                        # no handler ran, nothing was cleaned up: the lock went with the process
+        assert os.path.isfile(tmp_path / "appkata.lock")
+    finally:
+        holder.kill()
+        holder.communicate()
+        single.let_go()
+    assert os.path.isfile(tmp_path / "appkata.lock")            # never removed: a start could lock a new file beside the old one's holder
+    assert single.be_first() is True and single.be_first() is True and single.let_go() is None
+
+
+def test_the_lock_is_the_systems_own_on_windows_too_and_only_held_by_another_is_false(tmp_path, monkeypatch):
+    import errno
+    import sys
+    from appkata import single
+    calls, fails = [], []
+
+    def locking(fd, mode, nbytes):
+        calls.append((fd, mode, nbytes))
+        if fails:
+            raise OSError(fails[0], "said by the system")
+    monkeypatch.setitem(sys.modules, "msvcrt", types.SimpleNamespace(locking=locking, LK_NBLCK=2, LK_LOCK=1))
+    assert single._lock(7, windows=True) is True and calls == [(7, 2, 1)]       # without waiting, and nothing written
+    fails.append(errno.EACCES)
+    assert single._lock(7, windows=True) is False                # another process's
+    fails[:] = [errno.EINVAL]
+    assert single._lock(7, windows=True) is None                 # no lock can be made: the socket alone says who is there
+    if os.name == "nt":
+        return
+    fd = os.open(tmp_path / "f", os.O_RDWR | os.O_CREAT)        # ...as on a file system that has none, on Linux
+    try:
+        import fcntl
+        monkeypatch.setattr(fcntl, "flock", lambda *a: (_ for _ in ()).throw(OSError(errno.ENOLCK, "no locks")))
+        assert single._lock(fd, windows=False) is None
+    finally:
+        os.close(fd)
 
 
 def test_a_first_start_that_cant_listen_for_the_starts_after_it_ends_and_says_so(tmp_path, monkeypatch):
