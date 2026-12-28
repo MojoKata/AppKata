@@ -144,10 +144,13 @@ NOT_AN_SSH_ADDRESS = ("that isn't an SSH address a Trust can have: it is ssh://u
 # line above, "it is an https or ssh URL ...", which is what they are, with no word of the capitals: #945's review, B2-4)
 _SSH_FORM = re.compile(r"^(?:(?i:ssh)://|[^\s@/:]+@[^\s/]*:)")
 _HTTPS_FORM = re.compile(r"^(?i:https)://")
-# and what one that starts `https://` is told (CR1 #923), for the same reason
+# and what one that starts `https://` is told (CR1 #923), for the same reason. Each point an https address is held to
+# has its word here: #953 and #963 gave a host its length and the message said nothing of it, so an address that met
+# every point it named was refused with it (#965's review, P1-3)
 NOT_AN_HTTPS_ADDRESS = ("that isn't an https address a Trust can have: it is https://host/path, or https://user@host:port/path with a "
                         'user or a port, with https:// in small letters, where the user and the host are spelled with letters, digits, ".", "-" and "_" (or the host '
-                        "is an IPv6 address in brackets), a host in another script is one name in every reading of IDNA, the port is a "
+                        "is an IPv6 address in brackets), a host that is a name is at most 253 characters in parts of 1 to 63, a host in "
+                        "another script is one name in every reading of IDNA, the port is a "
                         "number up to 65535, and no password is written in it")
 
 

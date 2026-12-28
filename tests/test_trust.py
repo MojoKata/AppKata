@@ -4967,11 +4967,23 @@ def test_git_connects_to_the_host_and_port_an_https_address_is_read_as(tmp_path)
 
 
 @pytest.mark.parametrize("url", ["https://example.org@evil.example:99999/x", "https://user:pw@example.org/x", "https://example.org%2eevil.example/x",
-                                 "https://%65vil.example/x", "https://example.org\\@evil.example/x", "https://example.org?@evil.example/x"])
+                                 "https://%65vil.example/x", "https://example.org\\@evil.example/x", "https://example.org?@evil.example/x",
+                                 # P1-3 (#965's review, pass 1): #963 and #953 gave an https host a limit, and the message that says
+                                 # what an https address is held to had no word of it. An address that met every point of the
+                                 # message was refused with it, so its writer couldn't tell what to change (CR1 #925's class).
+                                 # How it slipped past: their tests held the refusal to the constant, whatever it said. The class
+                                 # is "a rule added without its word in the message that tells the rule", so a host over each
+                                 # limit is among the addresses here, and the message is held to naming each limit.
+                                 pytest.param("https://" + ".".join(["a" * 50] * 5) + "/jo/reviews.git", id="a-host-of-254"),
+                                 pytest.param("https://" + "a" * 64 + ".example/jo/reviews.git", id="a-part-of-64"),
+                                 pytest.param("https://a..example/jo/reviews.git", id="an-empty-part"),
+                                 pytest.param("https://" + ".".join(["ü" * 50] * 4 + ["a" * 26]) + "/jo/reviews.git", id="254-as-sent")])
 def test_an_https_address_that_is_refused_is_told_what_an_https_address_is_held_to(url):
     said = gitsig.NOT_AN_HTTPS_ADDRESS
-    for part in ("https://host/path", 'letters, digits, ".", "-" and "_"', "IPv6 address in brackets", "a number up to 65535", "no password"):
+    for part in ("https://host/path", 'letters, digits, ".", "-" and "_"', "IPv6 address in brackets", "a number up to 65535", "no password",
+                 "a host that is a name is at most 253 characters in parts of 1 to 63", "one name in every reading of IDNA"):
         assert part in said, part
+    assert "AppKata" not in said and len(said) <= 490             # (it never names the app; an import's problem has room for it: `transfer._PROBLEM_MOST`)
     with pytest.raises(gitsig.GitError) as e:
         gitsig.locate(url)
     assert str(e.value) == said == refusal(url)
