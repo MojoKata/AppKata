@@ -396,6 +396,10 @@ def _http_address(url: str):
     except ValueError:
         parts = None
     written = url.partition("//")[2].partition("/")[0]        # the host part: up to the first `/`, as a proxy may read it
+    if parts is None and re.match("https?://", re.sub(r"[\t\r\n]", "", url), re.IGNORECASE):
+        # An http or https address whose host part urlsplit can't read: a port past 65535 or that is no number,
+        # a bracket with no end. It was said to be no http or https address, which it is (PR #970's review, P1-18).
+        raise _refused("an address whose host part is more than a host and its port", url)
     if parts is None or parts.scheme not in ("http", "https") or not parts.hostname:
         raise _refused("an address that isn't an http or https one", url)
     if re.split(r"[?#]", written, maxsplit=1)[0] != parts.netloc:      # and urlsplit's, up to a `?` or `#` (P5-B1)

@@ -1103,22 +1103,28 @@ def unnamed(said):
     return said.replace(" ({})", "")
 
 
+# PR #970's review, P1-18 (latent): an http or https address whose host part urlsplit can't read (a port past 65535 or
+# that is no number, an `@` in another spelling) was said to be "an address that isn't an http or https one", which it
+# is. It is said as what it is, a host part that is more than a host and its port; what has another scheme, or no host
+# part, keeps the other words. The rows below held the old words for ten such addresses.
 @pytest.mark.parametrize("url, said", [
-    ("https://user:pw@images.example.com:99999/x", NOT_HTTP.format("images.example.com:99999")),
+    ("https://user:pw@images.example.com:99999/x", MORE.format("images.example.com:99999")),
     ("ftp://user:pw@images.example.com/x", NOT_HTTP.format("images.example.com")),
     ("ftp://user:SECRET%40images.example.com/x", NOT_HTTP.format("images.example.com")),    # a user part spelled with %40 (P6-B2)
-    ("https:/\n/user:SECRET%40images.example.com/x", NOT_HTTP.format("images.example.com")),  # a line break in its `//` too
-    ("https://user:SECRET%40images.example.com:8x/x", unnamed(NOT_HTTP)),     # what follows the `@` isn't a host and its port
-    ("https://user:pw@images.example.com:8x/x", unnamed(NOT_HTTP)),
-    ("https://images.example.com:8x/x?u=a", unnamed(NOT_HTTP)),
-    ("http://user:p/w@images.example.com/x", unnamed(NOT_HTTP)),             # urlsplit's port: "p", and the rest a path
+    ("https:/\n/user:SECRET%40images.example.com/x", MORE.format("images.example.com")),  # a line break in its `//` too
+    ("https://user:SECRET%40images.example.com:8x/x", unnamed(MORE)),     # what follows the `@` isn't a host and its port
+    ("https://user:pw@images.example.com:8x/x", unnamed(MORE)),
+    ("https://images.example.com:8x/x?u=a", unnamed(MORE)),
+    ("http://user:p/w@images.example.com/x", unnamed(MORE)),             # urlsplit's port: "p", and the rest a path
     ("http://user:pw@/x", unnamed(NOT_HTTP)),
     # a user part in another spelling (P7-B4)
-    ("https://user:SECRET＠images.example.com/x", unnamed(NOT_HTTP)),         # a full-width @, which urlsplit refuses
-    ("https://SECRET＠images.example.com/x", unnamed(NOT_HTTP)),
-    ("https://user:SECRET%EF%BC%A0images.example.com/x", unnamed(NOT_HTTP)),  # the same, escaped
-    ("https://user:SECRET%2540images.example.com/x", unnamed(NOT_HTTP)),      # %40, escaped once more
+    ("https://user:SECRET＠images.example.com/x", unnamed(MORE)),         # a full-width @, which urlsplit refuses
+    ("https://SECRET＠images.example.com/x", unnamed(MORE)),
+    ("https://user:SECRET%EF%BC%A0images.example.com/x", unnamed(MORE)),  # the same, escaped
+    ("https://user:SECRET%2540images.example.com/x", unnamed(MORE)),      # %40, escaped once more
     # no host part: nothing of the address (P7-B4)
+    ("https://images.example.com:99999/x", MORE.format("images.example.com:99999")),
+    ("https://images.example.com:%34%34%33/x", unnamed(MORE)), ("https://[::1/x", unnamed(MORE)), ("HTTP://images.example.com:8x/x", unnamed(MORE)),
     ("file:///home/me/SECRET/path@x.png", unnamed(NOT_HTTP)),
     ("data:image/png;base64,SECRET@AAAA", unnamed(NOT_HTTP)),
     ("file:C:\\Users\\me\\SECRET.png", unnamed(NOT_HTTP)),
