@@ -5053,6 +5053,52 @@ def test_nothing_in_the_backend_says_a_toast_but_the_one_rule():
             assert not re.search(r"\btoast\.emit\(", f.read()), name
 
 
+# CR1 #961 (the owner's walk thru of Dec 27). About a hundred messages named the app ("The downloaded AppKata setup
+# can't be opened ...", "AppKata doesn't download from this address ..."), against the owner's rule for a message,
+# which was written nowhere in the project: each was worded by whoever wrote its code. How it slipped past: a text
+# test holds a message to its own words, and nothing held every message to the rule. The class is "a message that
+# names the app", so the rule is R5.5.2 now, and this reads every text the code says as a toast or raises as an
+# error: one that names AppKata is in the list here, with why it does, or fails.
+_NAMES_THE_PRODUCT = {
+    # the installed app's own name, as any app's before "installed" (R2.11)
+    'f"AppKata {target} installed. Restart to use it."',
+    # the file a Trust is, and an export, by their names
+    '"no AppKata.md in the repository root or docs/ folder"', '"not an AppKata export"', '"neither an AppKata export nor a list of repository URLs"',
+}
+# Still to be reworded (#961's sweep stopped before sandbox.py; the report of U58 lists them with the QML's)
+_LEFT_FOR_THE_SWEEP = {"src/appkata_core/sandbox.py": 2}
+
+
+def test_no_toast_and_no_error_names_the_app_but_where_it_names_the_product():
+    import collections
+    import reqdocs
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    named, left = [], collections.Counter()
+    for path in sorted(glob.glob(os.path.join(here, "src", "appkata", "*.py")) + glob.glob(os.path.join(here, "src", "appkata_core", "*.py"))):
+        with open(path, encoding="utf-8") as f:
+            src = f.read()
+        rel = os.path.relpath(path, here).replace(os.sep, "/")
+        for node in ast.walk(ast.parse(src)):
+            said = None
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (
+                    (node.func.attr == "emit" and ast.unparse(node.func.value) in ("self._toast", "self.toast")) or node.func.attr in ("_tell", "_say")):
+                said = node.args[-1] if node.args else None
+            elif isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and node.exc.args:
+                said = node.exc.args[0]
+            if said is None or not any(isinstance(n, ast.Constant) and isinstance(n.value, str) and "AppKata" in n.value for n in ast.walk(said)):
+                continue
+            text = " ".join(ast.get_source_segment(src, said).split())
+            if rel in _LEFT_FOR_THE_SWEEP:
+                left[rel] += 1
+            elif text not in _NAMES_THE_PRODUCT:
+                named.append(f"{rel}:{said.lineno}: {text}")
+    assert named == [], "\n".join(named)
+    assert dict(left) == _LEFT_FOR_THE_SWEEP                    # (a list that shrinks: a message reworded leaves it)
+    r = " ".join(reqdocs.item("R5.5.2").split())
+    assert "never names AppKata: its reader is in it." in r and 'tersely, as "<thing> <state>: <cause> (<action>)"' in r
+    assert "Where a limit or a form is broken, it states what works, not what doesn't" in r
+
+
 def test_a_download_a_quit_stops_keeps_its_partial_file_where_a_cancel_deletes_it(tmp_path, monkeypatch):
     from appkata_core import install
     sent = [b"x" * 1000] * 3

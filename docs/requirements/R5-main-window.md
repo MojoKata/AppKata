@@ -59,6 +59,18 @@ At most 5 are kept, an older confirmation going before any error, and the messag
 with how many more the App log has. None is dropped on purpose, and none is kept past the
 running AppKata: only the setup's are in its record.
 
+R5.5.2. **What a message says.** A message (a toast, an error, a refusal, a dialog's text that
+says what happened or why not) never names AppKata: its reader is in it. An error says what is
+wrong, what to do, or both, tersely, as "<thing> <state>: <cause> (<action>)": "Update not
+installed: downloaded setup missing. Update again", "Download address unsupported: must be an
+https: address (…)". Where a limit or a form is broken, it states what works, not what doesn't:
+"host name must be less than 254 characters", "user name is not allowed", "host must be a name
+or an address:port". The name stays on a button or a title that acts on AppKata itself
+(**Restart AppKata**, **Keep AppKata open**, "AppKata is quitting"), where it names the product
+and not the speaker (its row among the apps, "AppKata 1.2 installed.", `AppKata.md`, an AppKata
+export, `AppKata.log`), and in the App log (R14) and the Audit (R13). An installed app's own
+name before a message ("<App>: Cancelled by app quit") is not the name this rule means.
+
 R5.6. **App Detail panel.** Clicking an app in Apps or Catalog opens a closable App Detail
 panel docked to the right. It is the same panel in both perspectives (R5.7).
 
