@@ -6147,6 +6147,35 @@ def test_a_rotation_of_the_app_log_that_is_refused_deletes_nothing_and_loses_no_
     assert ("While another program has either file so that it can't be renamed, nothing is deleted: lines go on into AppKata.log, "
             "past 2 MB, and each line tries again.") in " ".join(reqdocs.item("R14.4.1").split())
 
+# PR #1018's review, P1-9: a line holding half a character (a lone surrogate: a file name that isn't UTF-8, read
+# by `os.listdir`; text read with `surrogateescape`) can't be made UTF-8, so the handler's own measuring and its
+# write both raised, and the line was dropped with a logging error. How it slipped past: the one test of such a line
+# (an install's address, tests/test_install_review.py) logs a message its caller had already made safe. The class
+# is text from outside written with a strict encoding. So every kind of half is written here, alone and at the
+# 2 MB mark, where the line is measured.
+@pytest.mark.parametrize("text", ["a\udcffb", "\ud800", "caf\udcc3\udca9 \udfff", "plain"], ids=ascii)
+def test_a_line_with_half_a_character_is_written_to_the_app_log_with_its_escape(tmp_path, text):
+    import logging
+    from appkata_core import applog
+    h, lost = applog.TwoFileHandler(str(tmp_path), limit=250), []
+    h.handleError = lost.append
+    h.setFormatter(logging.Formatter("%(message)s"))
+    lg = logging.getLogger("test.half-a-character")
+    lg.addHandler(h); lg.setLevel(logging.INFO); lg.propagate = False
+    try:
+        lg.warning("couldn't remove %s", text)
+        lg.info("the next line")
+        for i in range(6):                      # ...and through a rotation, which measures the line
+            lg.info("%s %s", text, "x" * 40)
+    finally:
+        lg.removeHandler(h)
+        h.close()
+    assert lost == []
+    written = (tmp_path / "AppKata-prev.log").read_bytes() + (tmp_path / "AppKata.log").read_bytes()
+    shown = text.encode("utf-8", "backslashreplace")
+    assert written.startswith(b"couldn't remove " + shown + b"\nthe next line\n") and written.count(shown) == 7
+    assert written.decode("utf-8") and (text == "plain" or b"\\ud" in written)       # valid UTF-8, the half as its escape
+
 def test_the_app_log_item_says_where_qts_first_messages_go_on_each_system():
     # PR #970's VM run 3, finding 3: R14.2 said "goes to stderr alone" of what Qt says before a start is the one
     # AppKata, which was read from Linux. The windowed appkata.exe has no stderr: the VM found the line in the

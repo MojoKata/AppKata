@@ -91,7 +91,7 @@ class TwoFileHandler(logging.Handler):
         text = "".join(lines)
         try:
             size = self._size()
-            if size + len(text.encode("utf-8")) > self.limit and size > 0:
+            if size + len(text.encode("utf-8", "backslashreplace")) > self.limit and size > 0:
                 try:
                     self._rotate()
                 except FileNotFoundError:       # another AppKata's rotation took the file first: these lines start the new one
@@ -100,7 +100,9 @@ class TwoFileHandler(logging.Handler):
                     pass                        # limit, and the next line tries again
             if not os.path.exists(self.path):       # a new one after a rotation, or one removed meanwhile: the user's alone
                 private_file(self.path)
-            with open(self.path, "a", encoding="utf-8") as f:
+            # half a character (a lone surrogate, as in a file name that isn't UTF-8) is written as its escape: the
+            # line was dropped for it, with a logging error (PR #1018's review, P1-9)
+            with open(self.path, "a", encoding="utf-8", errors="backslashreplace") as f:
                 f.write(text)
         except OSError:
             if self._timer is None:                 # with no line to come, they are tried again from here
