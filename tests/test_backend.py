@@ -4771,7 +4771,7 @@ def test_the_setups_own_reason_is_taken_whatever_appkata_waits_for_and_no_exit_c
     # taken, and no "AppKata is quitting" in its place: said in the window, or kept for the next start where a Quit closed it
     said = [] if quit_waits else [reason]
     assert be._setup_said and slow.toasts == said and own_install(be)[1].get("setupNote") == (reason[1] if quit_waits else None)
-    assert shown == ([] if quit_waits else [""]) and links == []        # the window of a Quit that waits stays closed
+    assert shown == [] and links == []      # no window is opened for it, a Quit's or not: an open one says it (V5)
     assert "AppKata's setup installed nothing: other-account" in caplog.messages
     began = time.monotonic()
     did.over.set()                                              # the setup ends, with exit code 7

@@ -84,8 +84,8 @@ stays, the tray icon is back, and what the Quit waited for goes on (an install t
 own setup, its file still held, R2.11.5); installs the Quit stopped stay stopped: those still queued
 when the Quit was confirmed were taken out of the queue by it, as Cancel takes one out (R4.8.3), and
 none of them starts when its turn comes. One that was downloading, or past its download and not yet
-in its Installing phase, was stopped there, its download kept (R4.8.2), and doesn't go on. Each says "Cancelled by app quit" after the app's name; said while the Quit waits, or with the window closed, it is kept and said when the window is a running AppKata's again, as a message that stays until it is closed (R2.11.5). The wait has no
-time limit, so this is the way out of a Quit that waits for a setup left at Windows' prompt. A sync that
+in its Installing phase, was stopped there, its download kept (R4.8.2), and doesn't go on. The wait has no
+time limit, so this is the way out of a Quit that waits for a setup left at Windows' prompt. Each says "Cancelled by app quit" after the app's name; said while the Quit waits, or with the window closed, it is kept and said when the window is a running AppKata's again, as a message that stays until it is closed (R2.11.5). A sync that
 runs when a quit begins is stopped where it is, as Cancel stops one (R9.2.1), none starts while a Quit
 waits, and Keep AppKata open starts none again: **Sync** does. An uninstall that runs an uninstaller or a package manager
 (R15.8.2, R16.4.3), the install of the Visual C++ run-time (R15.18.3), the sandbox's one-time
