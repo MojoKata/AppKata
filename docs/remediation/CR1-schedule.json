@@ -887,7 +887,19 @@
     "src/appkata_core/selfinstall.py",
     "packaging/windows/appkata.spec",
     "packaging/windows/rth_users_environment.py",
-    "src/appkata/__init__.py"
+    "src/appkata/__init__.py",
+    "tests/durations/channels.json",
+    "tests/durations/docs.json",
+    "tests/durations/install.json",
+    "tests/durations/qml.json",
+    "tests/durations/sandbox.json",
+    "tests/durations/scripts.json",
+    "tests/durations/sources.json",
+    "tests/durations/store.json",
+    "tests/durations/tooling.json",
+    "tests/durations/trust.json",
+    "tests/durations/ui-backend.json",
+    "tests/durations/windows.json"
    ],
    "depends_on": [
     "U56"
