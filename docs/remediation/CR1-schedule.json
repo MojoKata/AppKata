@@ -1082,7 +1082,39 @@
     "tests/test_sshsig.py",
     "src/appkata_core/http.py",
     "src/appkata_core/sandbox.py",
-    "docs/requirements/R15-windows.md"
+    "docs/requirements/R15-windows.md",
+    "docs/requirements/R16-package-channels.md",
+    "docs/requirements/R17-app-sandboxing/R17.12-self-update.md",
+    "src/appkata/qml/AddTrustDialog.qml",
+    "src/appkata/qml/AppDetail.qml",
+    "src/appkata/qml/ConfirmDialog.qml",
+    "src/appkata/qml/ExploreDialog.qml",
+    "src/appkata/qml/InstallDialog.qml",
+    "src/appkata/qml/LaunchCommandDialog.qml",
+    "src/appkata/qml/RemoveSourceDialog.qml",
+    "src/appkata/qml/SandboxDialog.qml",
+    "src/appkata/qml/SettingsDialog.qml",
+    "src/appkata/qml/SourceSettingsDialog.qml",
+    "src/appkata/qml/SourcesView.qml",
+    "src/appkata/qml/Toast.qml",
+    "tests/data/launchers/cli-tool.sh",
+    "tests/data/launchers/online-app-appimage-with-folders.sh",
+    "tests/durations/channels.json",
+    "tests/durations/docs.json",
+    "tests/durations/install.json",
+    "tests/durations/qml.json",
+    "tests/durations/sandbox.json",
+    "tests/durations/scripts.json",
+    "tests/durations/sources.json",
+    "tests/durations/store.json",
+    "tests/durations/tooling.json",
+    "tests/durations/trust.json",
+    "tests/durations/ui-backend.json",
+    "tests/durations/windows.json",
+    "tests/test_audit_log_explore.py",
+    "tests/test_sandbox.py",
+    "tests/test_sandbox_adversarial.py",
+    "tests/test_sandbox_ui_surfaces.py"
    ],
    "depends_on": [
     "U56",
@@ -1104,7 +1136,11 @@
     1020,
     1027,
     1024,
-    1026
+    1026,
+    1029,
+    1030,
+    1031,
+    1032
    ],
    "files": [
     "src/appkata_core/http.py",
@@ -1127,7 +1163,11 @@
     "src/appkata_core/windows.py",
     "screenshots/src/render.js",
     "packaging/windows/appkata.iss",
-    "src/appkata/app.py"
+    "src/appkata/app.py",
+    "tests/test_main.py",
+    "docs/requirements/R3-app-metadata.md",
+    "tests/test_sandbox.py",
+    "docs/hardening/mutation/survivors/windows.json"
    ],
    "depends_on": [
     "U58",
@@ -15830,6 +15870,49 @@
    "size": "small",
    "proof": "A VM check after an uninstall",
    "note": "Found by #1022's VM run (Dec 28)."
+  },
+  {
+   "finding": 1029,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/app.py",
+    "tests/test_main.py"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "Found by #1018's VM run (Dec 28)."
+  },
+  {
+   "finding": 1030,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/http.py",
+    "docs/requirements/R3-app-metadata.md",
+    "tests/test_forges.py"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "#1025's pass 1, P1-10 (Dec 28)."
+  },
+  {
+   "finding": 1031,
+   "readiness": "ready",
+   "files": [
+    "tests/test_sandbox.py"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "Found by #1025's round 1 (Dec 28)."
+  },
+  {
+   "finding": 1032,
+   "readiness": "ready",
+   "files": [
+    "docs/hardening/mutation/survivors/windows.json"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "Found by #1025's round 1 (Dec 28)."
   }
  ],
  "shared_files": [
@@ -15934,7 +16017,25 @@
   "tests/test_version_reviews.py",
   "tests/test_windows.py",
   "tests/skips/tier1.txt",
-  "tests/skips/windows.txt"
+  "tests/skips/windows.txt",
+  "docs/requirements/R17-app-sandboxing/R17.12-self-update.md",
+  "src/appkata/qml/Toast.qml",
+  "src/appkata_core/http.py",
+  "src/appkata_core/selfinstall.py",
+  "src/appkata_core/sshsig.py",
+  "tests/durations/channels.json",
+  "tests/durations/docs.json",
+  "tests/durations/install.json",
+  "tests/durations/qml.json",
+  "tests/durations/sandbox.json",
+  "tests/durations/scripts.json",
+  "tests/durations/sources.json",
+  "tests/durations/store.json",
+  "tests/durations/tooling.json",
+  "tests/durations/trust.json",
+  "tests/durations/ui-backend.json",
+  "tests/durations/windows.json",
+  "tests/test_sandbox_adversarial.py"
  ],
  "set_aside": [
   {
