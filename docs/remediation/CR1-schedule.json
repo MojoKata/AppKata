@@ -1065,6 +1065,21 @@
    ]
   },
   {
+   "id": "U63",
+   "name": "A same-version reinstall records its Uninstall entry",
+   "findings": [
+    999
+   ],
+   "files": [
+    "src/appkata_core/windows.py",
+    "src/appkata_core/install.py",
+    "tests/test_windows.py"
+   ],
+   "depends_on": [
+    "U61"
+   ]
+  },
+  {
    "id": "U13",
    "name": "Documents: process guides, the requirements' own rules and their wording",
    "findings": [
@@ -1167,7 +1182,6 @@
     981,
     977,
     998,
-    999,
     1001,
     1003
    ],
