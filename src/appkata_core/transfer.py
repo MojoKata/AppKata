@@ -127,6 +127,9 @@ def apply(db: DB, http: Http, data: dict, root: str | None = None) -> dict:
 # the most a whole problem has: room for the longest name and the longest of the refusals (an address's, 411)
 _NAME_MOST = 200
 _PROBLEM_MOST = 700
+# and the most of a signature's reason a Trust's problem quotes (`_import_trust`): with the commit and the words
+# before it, less than the end a problem over its bound keeps
+_REASON_MOST = 200
 
 
 def _said(problem: str) -> str:
@@ -142,12 +145,20 @@ def _said(problem: str) -> str:
     quotes what it is about (a path, a file's name, git's line with the whole address in it), and says what is
     wrong last, with the commit: this kept the first 700 characters, so a long path left "the latest change of
     <path> (84511", the commit cut and "isn't signed by one of its authorities" gone, and git's line about a long
-    address ended in the address (#965's review, P1-4). What is cut is what is quoted, which is in the middle."""
-    line = one_line(problem)
-    if len(line) <= _PROBLEM_MOST:
+    address ended in the address (#965's review, P1-4). What is cut is what is quoted, which is in the middle.
+
+    That holds where what is quoted last is short. A piece that is someone else's and comes last, a signature's
+    reason, is bounded where the problem is written (`_import_trust`), so this cut finds the commit and the
+    words before it in the end it keeps (P2-3)."""
+    return _cut(one_line(problem), _PROBLEM_MOST)
+
+
+def _cut(line: str, most: int) -> str:
+    """`line` in `most` characters at most: as it is, or its start and its end with `…` for its middle."""
+    if len(line) <= most:
         return line
-    start = (_PROBLEM_MOST - 1) // 2
-    return line[:start] + "…" + line[len(line) - (_PROBLEM_MOST - 1 - start):]
+    start = (most - 1) // 2
+    return line[:start] + "…" + line[len(line) - (most - 1 - start):]
 
 
 def _entries(data: dict, key: str, out: dict) -> list:
@@ -248,7 +259,11 @@ def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.Ke
         if adv.problem:
             change = f"the latest change of {adv.file or path} ({(adv.stopped.commit if adv.stopped else tip)[:7]})"
             if adv.problem == "bad" and adv.stopped and adv.stopped.signer and adv.stopped.reason:
-                return f"the signature on {change} couldn't be verified: {adv.stopped.reason}"
+                # The reason quotes the signature, whose writer is whoever pushed the commit: an SSH signature's key
+                # type, hash and namespace, of any length ("unsupported key type <400 characters>"). It was written
+                # whole, last, where the bound of a problem (`_said`) keeps 350 characters: of a long one those were
+                # the key type alone, without the commit or a word of what is wrong (#965's review, P2-3).
+                return f"the signature on {change} couldn't be verified: {_cut(one_line(adv.stopped.reason), _REASON_MOST)}"
             return f"{change} isn't signed by one of its authorities"
         for a, with_key in zip(auths, judged):
             if with_key.key:

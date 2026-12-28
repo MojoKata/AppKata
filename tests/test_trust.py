@@ -6959,6 +6959,59 @@ def test_a_problem_of_an_import_longer_than_its_bound_keeps_its_end_where_what_i
             "its middle: the entry it names, and what is wrong with it.") in r
 
 
+# P2-3 (#965's review, pass 2; a regression of P1-4's fix). `_said`'s cut keeps a problem's first 349 characters and its
+# last 350, which takes what is wrong, and the commit, to be the short end of it. A signature's reason isn't: an SSH
+# signature's key type, hash and namespace are its writer's, of any length, and the reason quotes them ("unsupported
+# key type <the type>"). With a Trust named by 176 characters at a path of 131 and a key type of 400, the problem
+# was the name and the path, `…`, and 350 characters of the key type: no "couldn't be verified", no "unsupported key
+# type", no commit, all of which the first-700 cut before P1-4 had kept. How it slipped past: P1-4's test gave the
+# length to the name, the path and the address, and its one signature problem had a reason of four words. The
+# class is "a bound on the whole that takes one of the pieces it quotes to be short", so the piece is bounded
+# where the problem is written (a reason is 200 characters at most, its start and its end), which leaves the
+# commit and the words in the last 350 whatever the rest is, and each text of a signature that a reason quotes is
+# long here, under a long name and path.
+def test_a_problem_of_an_import_keeps_the_commit_and_what_is_wrong_whatever_a_signatures_reason_quotes(env):
+    from appkata_core import transfer
+    from appkata_core.install import one_line
+    repo, db, root = env
+    keys = SshKeys()
+    at, deep = "/".join(["d" * 60] * 2) + "/AppKata.md", "/".join(["e" * 60] * 8) + "/AppKata.md"
+    for path in (at, deep):
+        write(repo, TABLE + row("Xz", 5), path)
+    devtools.commit(repo, "first", ssh_seed=A)
+    name, auths = "N" * 176, {"authorities": exported(keys, 0)}
+    assert (len(at), len(deep)) == (132, 498)
+    long = {"a key type": (dict(key_type=b"k" * 400, signature_type=b"k" * 400), "unsupported key type " + "k" * 78 + "…" + "k" * 100),
+            "a key type of several lines": (dict(key_type=b"k\nERROR forged\n" + b"k" * 100_000), "unsupported key type k ERROR forged " + "k" * 63 + "…" + "k" * 100),
+            "a hash": (dict(hash_name=b"h" * 3000), "unsupported hash " + "h" * 82 + "…" + "h" * 100),
+            "a namespace": (dict(namespace=b"n" * 3000), "signature namespace is '" + "n" * 75 + "…" + "n" * 83 + "', expected 'git'")}
+    for what, (fields, reason) in long.items():
+        for path in (at, deep):
+            write(repo, TABLE + row("Xz", 4) + f"\n{what}\n", path)
+        devtools.commit(repo, "second")
+        theirs = with_signature(repo, armored(sshsig_blob(**fields)))
+        assert len(gitsig.check_commit(repo, theirs).reason) > 400 and len(reason) == 200, what
+        out = transfer.apply(db, Http(), {"trusts": [{"url": repo.url, "name": name, "path": at, **auths}, {"url": repo.url, "name": name, "path": deep, **auths}]}, root)
+        whole, cut = out["problems"]
+        tail = f"({theirs[:7]}) couldn't be verified: {reason}"
+        # under the bound it is whole, with the reason's start and end; over it, it keeps the commit, the words and the reason
+        assert whole == f"{name}: the signature on the latest change of {at} {tail}" and len(whole) < 700, (what, whole)
+        assert cut.startswith(f"{name}: the signature on the latest change of eeee") and cut.endswith(f"/AppKata.md {tail}"), (what, cut)
+        assert len(cut) == 700 and cut.count("…") == 2 and all(p == one_line(p) for p in (whole, cut)), (what, cut)
+    assert db.all("SELECT 1 FROM trusts") == []
+    # the bound of a piece itself: within it as written, and over it its start and its end around one `…`
+    assert [transfer._cut("a" * n, 200) for n in (0, 199, 200)] == ["a" * n for n in (0, 199, 200)]
+    for n in (201, 5000):
+        text = "".join(chr(0x4E00 + i) for i in range(n))
+        assert transfer._cut(text, 200) == text[:99] + "…" + text[-100:]
+    # and why the commit and the words are then kept by the bound of the whole: they and a reason fit the end it keeps
+    assert len(" (abc1234) couldn't be verified: ") + transfer._REASON_MOST <= transfer._PROBLEM_MOST // 2
+    r = " ".join(reqdocs.item("R11.2").split())
+    assert ("A longer problem keeps its start and its end, with `…` for its middle: the entry it names, and what is wrong with it. The reason it "
+            "quotes of a signature that couldn't be verified is 200 characters of that at most, kept the same way, so a long one leaves the "
+            "commit and what is wrong in place.") in r
+
+
 # B2-2. The Windows tier has no gpg, so a test marked `needs_gpg` skips there, and a skip its list doesn't name
 # fails the run (tests/conftest.py). Three such tests were added without their lines. How it slipped past: the list
 # is held to the tests only where it is used, on the Windows VM, which no pull request's CI runs. The class is "a

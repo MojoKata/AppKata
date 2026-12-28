@@ -87,7 +87,9 @@ Trusts that isn't a list: the import goes on with what is left, and its message 
 problems there were, which the App log (R14) names. Each problem is one line there, of 700
 characters at most, and names its entry by its name or address, 200 characters of it at most, or
 where that is no text as what it is (`a Source`, `a pin`, `a Trust`). A longer problem keeps its
-start and its end, with `…` for its middle: the entry it names, and what is wrong with it.
+start and its end, with `…` for its middle: the entry it names, and what is wrong with it. The
+reason it quotes of a signature that couldn't be verified is 200 characters of that at most, kept
+the same way, so a long one leaves the commit and what is wrong in place.
 A Source's settings that aren't an object
 are left out, and the Source is added without them. A Source's download filter that isn't
 valid (R2.6.4) is left out, and the App log (R14) says which. One AppKata had no memory to read
