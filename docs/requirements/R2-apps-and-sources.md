@@ -117,8 +117,8 @@ large for the 64 KiB of memory a filter may use. Nor is one longer than 256 char
 AppKata never gives to RE2. A filter RE2 had no memory to read isn't valid either, until AppKata
 is started again: AppKata doesn't have RE2 read it a second time, since RE2 ends the program
 after some 30 readings that failed for memory. That is the computer's state and no fault of the
-filter's, so AppKata says it as that wherever it says why ("AppKata had no memory to read it;
-restart AppKata to have it read"), and loses no filter for it: the one a Source already has
+filter's, so AppKata says it as that wherever it says why ("not enough memory to read it (restart
+to have it read)"), and loses no filter for it: the one a Source already has
 stays, and the dialog saves the Source's other settings beside it (R2.6.7); an import keeps one
 as written (R11.2), and so does a Trust's file (R10.3.1); only a new one, typed into the dialog
 or given with Add source, isn't kept. Until the restart it chooses no file: an app with such a
@@ -299,8 +299,7 @@ that installed: a setup that ends with it and leaves AppKata open has installed 
 and AppKata says "Restart to finish update"; it keeps nothing of that setup, and **Restart AppKata** then starts the installed version without running a setup again. The setup changes nothing while AppKata is open in another
 account (R15.10), whose AppKata it can't close: it asks before it replaces or deletes a file, ends
 with the installed version as it was, and tells the AppKata that waits for it why (it starts `appkata.exe
---setup-stopped=other-account` as the user who pressed the button, which hands the reason over), where it says "AppKata is open
-in another account" and the setup waits for the next restart. That reason opens no window and brings none to the front: a window that is closed or minimized says it when the user opens it, as above. AppKata gives that reason half a minute to
+--setup-stopped=other-account` as the user who pressed the button, which hands the reason over), where it says "Update not installed: open in another account. Quit it there, then Restart to try again" and the setup waits for the next restart. That reason opens no window and brings none to the front: a window that is closed or minimized says it when the user opens it, as above. AppKata gives that reason half a minute to
 arrive after the setup has ended, and says the setup's exit code only when none came. When no
 AppKata is open to take the reason (a Quit that waited for the setup goes ahead when the setup ends,
 which is before that start arrives), that start opens no window: it keeps the reason in AppKata's

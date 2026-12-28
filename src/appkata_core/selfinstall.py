@@ -172,7 +172,7 @@ def install_self(db: DB, root: str, image: str | None = None, delete_download: b
     it fails (#689's review, P7-B3: a failed copy left a partial `.new` there for good)."""
     image = image or running_appimage()
     if not image:
-        raise OSError("AppKata isn't running as an AppImage")
+        raise OSError("not running as an AppImage")
     t = target(root)
     _exec_value(os.path.join(t, STABLE))        # refused before anything is copied, never half-way
     os.makedirs(t, exist_ok=True)

@@ -285,8 +285,8 @@ def two_hosts(name: str) -> str:
     where a browser asks for `xn--strae-oqa.example`, its IDNA 2008 form (the review's pass 7, P7-1).
     In that form, which is ASCII, a name is sent as it is written."""
     held = [_TWO_HOSTS[c] for c in dict.fromkeys(name.lower()) if c in _TWO_HOSTS]
-    return (f"a name with {' and '.join(held)} in it is two different hosts, one by IDNA 2003, by which AppKata "
-            "writes a name in ASCII, and another by IDNA 2008, by which browsers and registries write it") if held else ""
+    return (f"a name with {' and '.join(held)} in it is two different hosts, one by IDNA 2003, by which a name "
+            "is written in ASCII here, and another by IDNA 2008, by which browsers and registries write it") if held else ""
 
 
 def one_name(name: str) -> bool:

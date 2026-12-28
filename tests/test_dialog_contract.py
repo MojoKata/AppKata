@@ -1073,8 +1073,8 @@ ApplicationWindow {
     ConfirmDialog { objectName: "confirm" }
 }
 """
-BROUGHT_FLATHUB = ("This Flatpak bundle set up a remote of its own on this computer, flathub (https://dl.flathub.org/repo/). AppKata took it "
-                   "out again, with what was installed from it, and didn't install the app")
+BROUGHT_FLATHUB = ("This Flatpak bundle set up a remote of its own on this computer, flathub (https://dl.flathub.org/repo/). It was taken "
+                   "out again, with what was installed from it, and the app wasn't installed")
 
 
 @pytest.fixture

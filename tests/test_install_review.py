@@ -178,10 +178,10 @@ _NO_CHECKSUM = {
     "a list of another kind of digest": ([("checksums.txt", f"{_SHA512}  App.AppImage\n")], "", "checksums.txt doesn't list this file"),
     "an empty list": ([("SHA256SUMS", "")], "", "SHA256SUMS doesn't list this file"),
     "the file listed after the first 1 MB":
-        ([("SHA256SUMS", _long_list("") + _MINE)], "", "SHA256SUMS is longer than 1 MB, and the part AppKata reads doesn't list this file"),
+        ([("SHA256SUMS", _long_list("") + _MINE)], "", "SHA256SUMS is longer than 1 MB, and its first 1 MB doesn't list this file"),
     "the first 1 MB ends inside the line of a file whose name starts as this one's":
         ([("SHA256SUMS", _long_list(f"{_OTHER}  App.AppImage") + ".zsync\n" + _MINE)], "",
-         "SHA256SUMS is longer than 1 MB, and the part AppKata reads doesn't list this file"),
+         "SHA256SUMS is longer than 1 MB, and its first 1 MB doesn't list this file"),
     "the file's own .sha256 answers 404 and the list is without it":
         ([("App.AppImage.sha256", None), ("SHA256SUMS", f"{_OTHER}  Other.AppImage\n")], "",
          "couldn't read App.AppImage.sha256 (HTTP 404); SHA256SUMS doesn't list this file"),
@@ -618,7 +618,7 @@ def test_command_link_never_replaces_a_real_file(env, server, tmp_path):
     (tmp_path / "cmd").mkdir()
     (tmp_path / "cmd" / "demo-tool").write_text("mine")
     a = Asset("t.AppImage", base + "/t.AppImage")
-    with pytest.raises(install.InstallError, match="isn't a link AppKata made"):
+    with pytest.raises(install.InstallError, match="exists already; not replacing it"):
         install.install(env, APP, a, "appimage", [a], portable=install.Portable(folder=str(tmp_path / "f"), command_dir=str(tmp_path / "cmd")))
     assert (tmp_path / "cmd" / "demo-tool").read_text() == "mine"
 
@@ -814,8 +814,8 @@ def test_a_download_with_something_that_isnt_a_file_at_one_of_its_paths_fails_na
     before = sorted(os.listdir(tmp_path)), os.lstat(str(dest) + at).st_mode
     with pytest.raises(install.InstallError) as e:
         install.download(range_server, str(dest))
-    assert str(e.value) == (f"download failed: {what} is at {dest}{at}, where AppKata keeps this download; "
-                            "move or delete it, then try again")
+    assert str(e.value) == (f"download failed: {what} is at {dest}{at}, where this download is kept "
+                            "(move or delete it, then try again)")
     assert (sorted(os.listdir(tmp_path)), os.lstat(str(dest) + at).st_mode) == before and _RangeHandler.broke == []
     if "folder" in there:
         assert os.path.isdir(os.path.join(str(dest) + at, "inside"))
@@ -852,7 +852,7 @@ def test_an_install_whose_download_has_a_folder_at_its_path_fails_as_an_install_
     a = Asset("Tool.AppImage", base + "/Tool.AppImage")
     left = os.path.join(install.downloads_dir(), "demo-tool", "Tool.AppImage")
     os.makedirs(os.path.join(left, "inside"))
-    with pytest.raises(install.InstallError, match=re.escape(f"download failed: a folder is at {left}, where AppKata keeps this download")):
+    with pytest.raises(install.InstallError, match=re.escape(f"download failed: a folder is at {left}, where this download is kept")):
         install.install(env, APP, a, "appimage", [a])
     assert os.path.isdir(os.path.join(left, "inside")) and env.one("SELECT * FROM installs") is None
     assert not (tmp_path / "apps").exists() or not os.listdir(tmp_path / "apps")
@@ -1084,7 +1084,7 @@ def _refused_everywhere(url, folder, at_once=False):
     folder.mkdir(exist_ok=True)
     (folder / "x.AppImage.part").write_bytes(b"half of it")
     (folder / "x.AppImage.part.json").write_text(json.dumps({"url": "https://example.org/earlier.AppImage", "validator": '"v1"'}))
-    with pytest.raises(install.InstallError, match=r"isn't https:|isn't an https: address|HTTP 30[0-9]"):
+    with pytest.raises(install.InstallError, match=r"must be an https: address|must go to an https: address|HTTP 30[0-9]"):
         install.download(url, str(dest))
     left = sorted(os.listdir(folder))
     assert "x.AppImage" not in left and (not at_once or (left == ["x.AppImage.part", "x.AppImage.part.json"]
@@ -1103,7 +1103,7 @@ def test_nothing_is_fetched_from_an_address_that_isnt_https(tmp_path, no_network
     secret = tmp_path / "secret.txt"
     secret.write_text(_SHA + "  App.AppImage\n")                     # readable, and a checksum file if it were read
     url = address.format(file=secret.as_uri(), path=secret.as_uri()[len("file://"):])
-    with pytest.raises(install.NotFetched, match="AppKata downloads over https: only"):
+    with pytest.raises(install.NotFetched, match="Download address unsupported: must be an https: address"):
         install.download(url, str(tmp_path / "y.AppImage"))
     assert _refused_everywhere(url, tmp_path / "dl", at_once=True) == "couldn't read SHA256SUMS: it isn't at an https: address"
     assert no_network == [] and sorted(os.listdir(tmp_path)) == ["dl", "secret.txt"]
@@ -1337,7 +1337,7 @@ def test_a_redirect_from_https_down_to_http_is_not_followed(tmp_path, no_network
     no_tls.answers = {"https://example.org/x.AppImage": to.format(loopback=sends_on)}
     why = _refused_everywhere("https://example.org/x.AppImage", tmp_path / "dl")
     assert why == "couldn't read SHA256SUMS: it isn't at an https: address"
-    with pytest.raises(install.NotFetched, match=r"sent on to an address that isn't https: \(" + re.escape(no_tls.answers["https://example.org/x.AppImage"])):
+    with pytest.raises(install.NotFetched, match=r"Download address unsupported: a redirect must go to an https: address \(" + re.escape(no_tls.answers["https://example.org/x.AppImage"])):
         install.download("https://example.org/x.AppImage", str(tmp_path / "y.AppImage"))
     assert no_network == [] and _SendsOn.asked == [] and set(no_tls.asked) == {"https://example.org/x.AppImage"}
 
@@ -1768,7 +1768,7 @@ def test_an_address_that_is_no_name_in_another_script_is_sent_as_it_is_written(t
     for address in _AS_WRITTEN:
         assert install._host_as_sent(address) == address, ascii(address)
     for address in (a for a in _AS_WRITTEN if a.startswith(("http://\uff11", "http://\uff4c", "ftp:", "http://ex"))):
-        with pytest.raises(install.NotFetched, match="AppKata downloads over https: only"):        # refused as it was, by what it says of itself
+        with pytest.raises(install.NotFetched, match="Download address unsupported: must be an https: address"):        # refused as it was, by what it says of itself
             install.download(address, str(tmp_path / "x.AppImage"), timeout=5)
     assert no_network == []
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1777,7 +1777,7 @@ def test_an_address_that_is_no_name_in_another_script_is_sent_as_it_is_written(t
                 "(`ex%C3%A4mple.org`), is asked for in its IDNA form "
                 "(`xn--exmple-cua.org`), as an image's address is (R3.1.1), so it is downloaded from like any other. A name that IDNA "
                 "2003 and IDNA 2008 read as two different hosts (one with `\u00df`, `\u03c2` or a zero-width joiner or non-joiner in it) is not "
-                "downloaded from, and the install says so: written in its IDNA 2008 form (`xn--\u2026`), it is one host. Nor is a name "
+                "downloaded from, and the install says so, and to write the host in its IDNA 2008 form (`xn--\u2026`), in which it is one host. Nor is a name "
                 "whose IDNA form changes when the name is written in lower case (`\u023aB.example`), which is no host an image is asked "
                 "from either (R3.1.1): the install says so, and written in lower case it is one host, and is downloaded from, where its "
                 "small letter is one every reading of IDNA maps alike (`\u0250.example` for `\u2c6f.example`). Nor is a name with a "
@@ -1803,8 +1803,8 @@ def test_a_host_name_that_is_two_different_hosts_is_not_downloaded_from_and_says
     address = f"https://{name}/x.AppImage"
     with pytest.raises(install.NotFetched) as e:
         install.download(address, str(tmp_path / "x.AppImage"), timeout=5)
-    assert str(e.value).startswith(f"AppKata doesn't download from this address ({address}): a name with ")
-    assert str(e.value).endswith(" by which browsers and registries write it; written in its IDNA 2008 form (xn--\u2026), it is one host")
+    assert str(e.value).startswith(f"Download address unsupported ({address}): a name with ")
+    assert str(e.value).endswith(" by which browsers and registries write it (write the host in its IDNA 2008 form, xn--\u2026)")
     assert os.listdir(tmp_path) == [] and install.head_bytes(address, timeout=5) == b""
     a = Asset("App.AppImage", "https://example.org/App.AppImage")
     assert install.expected_sha256(a, [a, Asset("SHA256SUMS", address)]) == (
@@ -2837,7 +2837,7 @@ def test_a_flatpak_bundle_that_flatpak_refuses_fails_with_flatpaks_own_last_line
 
 ELSEWHERE = "https://elsewhere.example/repo/"
 BROUGHT = "This Flatpak bundle set up a remote of its own on this computer, {} (https://elsewhere.example/repo/)"
-TAKEN_OUT = ". AppKata took it out again, with what was installed from it, and didn't install the app"
+TAKEN_OUT = ". It was taken out again, with what was installed from it, and the app wasn't installed"
 BUNDLES_REMOTE = {
     # what the stand-in is told → what the install says, and the refs and remotes that are there after it
     "it takes Flathub's name, and the runtime comes from it": (
@@ -2854,7 +2854,7 @@ BUNDLES_REMOTE = {
         + BROUGHT.format("flathub") + TAKEN_OUT, [], ["aktest"]),
     "flatpak names no app": (
         dict(prints="", installs=[HELLO], brings={"flathub": [ELSEWHERE, ""]}),
-        "flatpak didn't say which app it installed, so AppKata can't keep track of it. " + BROUGHT.format("flathub") + TAKEN_OUT,
+        "flatpak didn't say which app it installed, so it can't be tracked. " + BROUGHT.format("flathub") + TAKEN_OUT,
         [HELLO], ["aktest", "hello-origin"]),
     "an update that flatpak refuses, of an app that was there": (
         dict(prints="", exit=1, errors="error: This version of org.appkata.Hello is already installed\n", installed=[HELLO],
@@ -2866,7 +2866,7 @@ BUNDLES_REMOTE = {
         BROUGHT.format("other-origin") + TAKEN_OUT, [], ["aktest", "hello-origin"]),
     "one that can't be taken out": (
         dict(prints=f"Installing {HELLO}\n", installs=[HELLO], brings={"flathub": [ELSEWHERE, ""]}, stuck=["flathub"]),
-        BROUGHT.format("flathub") + ", and AppKata couldn't take all of it out again: flathub is still there. The app was not installed",
+        BROUGHT.format("flathub") + ", and not all of it could be taken out again: flathub is still there. The app was not installed",
         [], ["aktest", "flathub", "hello-origin"]),
 }
 
@@ -2901,7 +2901,7 @@ def test_a_flatpak_bundle_leaves_no_remote_behind_but_its_apps_own(env, server, 
 
 NEWER_RUNTIME = "runtime/org.appkata.Platform/x86_64/2"
 KEPT = "The update is kept: the app was installed before, and flatpak had updated it by then"
-REMOTE_OUT = BROUGHT.format("flathub") + ". AppKata took the remote out again. " + KEPT
+REMOTE_OUT = BROUGHT.format("flathub") + ". The remote was taken out again. " + KEPT
 AN_UPDATES_BUNDLE = {
     # what the bundle of the newer release does → what the install says with it, and the refs and remotes that are there after it
     "it brings a remote and takes nothing from it": (
@@ -2914,11 +2914,11 @@ AN_UPDATES_BUNDLE = {
     "the remote can't be taken out": (
         dict(prints=f"Installing {NEWER_RUNTIME}\nUpdating {HELLO}\n", installs=[NEWER_RUNTIME], brings={"flathub": [ELSEWHERE, ""]},
              origins={NEWER_RUNTIME: "flathub"}, stuck=["flathub"]),
-        BROUGHT.format("flathub") + ", and AppKata couldn't take it out again: flathub is still there. " + KEPT,
+        BROUGHT.format("flathub") + ", which couldn't be taken out again: flathub is still there. " + KEPT,
         [RUNTIME, HELLO, NEWER_RUNTIME], ["aktest", "hello-origin", "flathub"]),
     "flatpak can't list the remotes afterwards": (
         dict(prints=f"Updating {HELLO}\n", brings={"flathub": [ELSEWHERE, ""]}, breaks=["remotes"]),
-        "flatpak couldn't list your remotes after it installed the bundle, so AppKata can't tell what the bundle added to them. "
+        "flatpak couldn't list your remotes after it installed the bundle, so what the bundle added to them isn't known. "
         "`flatpak remotes --user` lists them. " + KEPT, [RUNTIME, HELLO], ["aktest", "hello-origin", "flathub"]),
     "it brings no remote, the control": (dict(prints=f"Updating {HELLO}\n"), "", [RUNTIME, HELLO], ["aktest", "hello-origin"]),
 }
@@ -3034,7 +3034,7 @@ FLATHUB_STAYS_OUT = {
         ["aktest", "hello-origin"]),
     "Flathub, which can't be taken out again": (
         dict(**WITH_ITS_RUNTIME, brings={"flathub": [FLATHUBS, ""]}, stuck=["flathub"]), {}, False,
-        BROUGHT_FLATHUB.format("flathub") + ", and AppKata couldn't take all of it out again: flathub is still there. The app was not installed",
+        BROUGHT_FLATHUB.format("flathub") + ", and not all of it could be taken out again: flathub is still there. The app was not installed",
         ["aktest", "flathub", "hello-origin"]),
     # after the Yes the question was asked once: a remote the bundle sets up all the same is refused like any other, Flathub's address or not
     "after Add Flathub, Flathub's repository once more under another name": (
@@ -3077,14 +3077,14 @@ def test_an_update_through_a_bundle_that_brings_flathub_is_kept_as_any_other_and
     will(prints=f"Updating {HELLO}\n", installed=[RUNTIME, HELLO], brings={"flathub": [FLATHUBS, ""]})
     newer = _bundle(server, "Hello-2.0-x86_64.flatpak")
     rec = install.install(env, {**APP, "installVersion": "2.0"}, newer, "flatpak", [newer])
-    assert rec["note"] == BROUGHT_FLATHUB.format("flathub") + ". AppKata took the remote out again. " + KEPT
+    assert rec["note"] == BROUGHT_FLATHUB.format("flathub") + ". The remote was taken out again. " + KEPT
     assert list(state()["remotes"]) == ["aktest", "hello-origin"] and _ran(state, "remote-add") == []
     assert env.one("SELECT version FROM installs WHERE url=?", (APP["url"],))["version"] == "2.0" and _downloads() == []
 
 
 UNREACHABLE = "error: Unable to connect to dl.flathub.org"
 NO_RUNTIME = "error: The application org.appkata.Hello/x86_64/stable requires the runtime org.appkata.Platform/x86_64/1 which was not found"
-NOT_NAMED = "flatpak didn't say which app it installed, so AppKata can't keep track of it"
+NOT_NAMED = "flatpak didn't say which app it installed, so it can't be tracked"
 FLATHUB_NOT_ASKED = {
     # whether AppKata had installed the app, and what flatpak does with the bundle that brings Flathub → the error, and what flatpak has after it
     "a first install that flatpak fails": (
@@ -3694,7 +3694,7 @@ def test_a_file_of_the_users_at_the_command_links_place_stops_the_install_whatev
     a = _appimage(server)
     p = install.Portable(folder=str(tmp_path / "apps"), command_dir=str(cmd))
     before = _left(tmp_path, env)
-    with pytest.raises(install.InstallError, match=re.escape(f"{cmd / slug} exists and isn't a link AppKata made; not replacing it")):
+    with pytest.raises(install.InstallError, match=re.escape(f"{cmd / slug} exists already; not replacing it")):
         install.install(env, {**APP, "name": name}, a, "appimage", [a], portable=p)
     assert _changed(before, _left(tmp_path, env)) == {}                  # nothing of the install, nothing of theirs touched
     assert (os.readlink(cmd / slug) if theirs.startswith("a link") else (cmd / slug).read_text()) == mine
@@ -3781,7 +3781,7 @@ def _tarball(server, name, files):
     return Asset(name, f"{base}/{name}")
 
 
-_REFUSALS = {"the command link": "isn't a link AppKata made", "an archive with no program": "couldn't find the program",
+_REFUSALS = {"the command link": "exists already; not replacing it", "an archive with no program": "couldn't find the program",
              "a folder that can't be put in place": "Not a directory"}
 
 
@@ -3969,10 +3969,10 @@ def test_what_the_user_put_where_a_command_link_was_is_never_removed_or_replaced
         assert env.one("SELECT * FROM installs") is None and not os.path.lexists(tmp_path / "apps" / "demo-tool")
     elif then in ("a launcher rewrite", "the next start"):      # no install: made in full, without the command (CR1.3-46)
         rec = act()
-        assert rec["commandRefused"] == f"{link} exists and isn't a link AppKata made; not replacing it"
+        assert rec["commandRefused"] == f"{link} exists already; not replacing it"
         assert str(link) not in rec["links"] and set(_changed(before, _left(tmp_path, env))) == {"<installs>"}
     else:
-        with pytest.raises(install.InstallError, match="isn't a link AppKata made"):
+        with pytest.raises(install.InstallError, match="exists already; not replacing it"):
             act()
         assert _changed(before, _left(tmp_path, env)) == {}
     assert (os.readlink(link) if link.is_symlink() else link.read_text()) == was
@@ -4627,7 +4627,7 @@ def test_a_sandbox_change_is_made_whole_when_the_user_has_taken_the_command_link
     assert os.access(rec["exec"], os.X_OK)                                                  # what AppKata's Open starts
     assert _menu_starts(_exec_words(_entry(entry)["Desktop Entry"]["Exec"])[1]) == rec["exec"]    # and what the menu starts
     assert (os.readlink(link) if link.is_symlink() else link.read_text()) == kept_as and str(link) not in rec["links"]
-    assert rec["options"]["commandLink"] is True and rec["commandRefused"] == f"{link} exists and isn't a link AppKata made; not replacing it"
+    assert rec["options"]["commandLink"] is True and rec["commandRefused"] == f"{link} exists already; not replacing it"
     link.unlink()                                                                           # the place is free again
     rec = install.rewrite_launcher(env, {**APP, "sandbox": after}, p)
     assert "commandRefused" not in rec and os.readlink(link) == rec["exec"] and str(link) in rec["links"]
@@ -5736,7 +5736,7 @@ def test_a_package_swapped_after_its_check_is_refused_on_the_administrators_side
     out, staging = package_tools
     a, _ = _package_file(server, kind)
     _swap_after_the_dry_run(monkeypatch, swap)
-    with pytest.raises(install.InstallError, match="^the downloaded file changed after AppKata checked it; nothing was installed$"):
+    with pytest.raises(install.InstallError, match="^the downloaded file changed after it was checked; nothing was installed$"):
         install.install(env, {**APP, "installVersion": "1.0"}, a, kind, [a])
     assert os.listdir(out) == []                                                 # the package manager was handed nothing
     assert os.listdir(staging) == [] and not env.one("SELECT 1 FROM installs")

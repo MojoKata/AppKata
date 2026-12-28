@@ -2002,7 +2002,7 @@ class Backend(QObject):
             Qt_open.openUrl(QUrl(url + "/releases"))
             return
         if a["foreign"]:
-            self._toast.emit("error", f"{a['name']} is installed outside AppKata; uninstall that copy first.")
+            self._toast.emit("error", f"{a['name']} is installed another way (uninstall that copy first).")
             return
         if a.get("ch"):                    # installed from a package channel: update through it (R16.5.5)
             self._install_channel(url, {}, "", update=True)

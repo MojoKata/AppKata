@@ -1349,7 +1349,7 @@ def test_a_filter_longer_than_256_characters_is_not_valid_by_any_road_and_is_nev
     longest = (fresh + r"-linux-x86_64\.AppImage$|").ljust(256, "x")
     assert len(longest) == 256 and _read_as_valid(longest, tmp_path) and compiles == [longest]
     assert not _read_as_valid(longest + "x", tmp_path) and assets.filter_fault(longest + "x") == why and compiles == [longest]
-    with pytest.raises(assets.FilterError, match=why):
+    with pytest.raises(assets.FilterError, match=re.escape(why)):
         assets.name_filter(longest + "x")
     # the finding's filters, all `\PL`: 128 KiB took 6.5 s and 1.4 GB to be called too large, and 1 MiB is past this test's memory
     del compiles[:]
@@ -1405,7 +1405,7 @@ def test_a_filter_re2_has_no_memory_to_read_is_not_valid_until_appkata_starts_ag
     import re2
     from appkata_core import catalog
     why, real, tried = assets.NO_MEMORY, re2.compile, []
-    assert why == "AppKata had no memory to read it; restart AppKata to have it read"
+    assert why == "not enough memory to read it (restart to have it read)"
     assert assets.NOT_READ == "the download filter wasn't read: " + why and "RE2 syntax" not in assets.NOT_READ
 
     def no_memory(pattern, options=None):
@@ -1429,7 +1429,7 @@ def test_a_filter_re2_has_no_memory_to_read_is_not_valid_until_appkata_starts_ag
     monkeypatch.setattr(re2, "compile", no_memory)
     # every road a filter comes in by, the check twice, and three builds for 40 apps: not valid, and RE2 was given it once
     assert assets.filter_fault(pattern) == why and _kept_but_not_read(pattern) and assets.filter_fault(pattern) == why
-    with pytest.raises(assets.FilterError, match=why):
+    with pytest.raises(assets.FilterError, match=re.escape(why)):
         assets.name_filter(pattern)
     assert builds(pattern) == ours and tried == [pattern]
     # with memory again it is still not valid, and RE2 is not given it: that is kept while AppKata runs
@@ -1447,12 +1447,12 @@ def test_a_filter_re2_has_no_memory_to_read_is_not_valid_until_appkata_starts_ag
     monkeypatch.setattr(assets, "_compiled", functools.lru_cache(maxsize=assets.FILTERS_KEPT)(assets._compiled.__wrapped__))
     monkeypatch.setattr(re2, "compile", no_memory)
     del tried[:]
-    with pytest.raises(assets.FilterError, match=why):
+    with pytest.raises(assets.FilterError, match=re.escape(why)):
         matches("Another-1.0-x86_64.tar.gz")
     assert assets.choose(A("Other-1.0-x86_64.AppImage"), "linux", "x86_64", override=pattern).reason == assets.NOT_READ
     assert assets.filter_fault(pattern) == why and builds(pattern) == ours
     monkeypatch.setattr(re2, "compile", real)
-    with pytest.raises(assets.FilterError, match=why):
+    with pytest.raises(assets.FilterError, match=re.escape(why)):
         matches("Another-1.0-x86_64.tar.gz")
     assert assets.filter_fault(pattern) == why and tried == [pattern]
     # And where the cache of compiled filters keeps nothing, as it has none of a catalog with more

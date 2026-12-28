@@ -620,7 +620,7 @@ def test_a_refused_portable_install_leaves_everything_as_it_was(windows_road, en
     if refused == "the shortcut":
         windows_road["refuse"], match = OSError("Access is denied"), "couldn't add the Start-menu shortcut: Access is denied"
     elif refused == "the command link":
-        p, match = install.Portable(folder=str(apps), command_dir=str(theirs), keep=2), "isn't a command link AppKata made"
+        p, match = install.Portable(folder=str(apps), command_dir=str(theirs), keep=2), "exists already; not replacing it"
     else:
         real, failed, match = w.write_shim, [], "appeared since"
 
@@ -889,7 +889,7 @@ def _replaced(path):
 
 
 @pytest.mark.parametrize("swap, code, error", [
-    (_replaced, 0, "the downloaded file changed after AppKata checked it; nothing was installed"),
+    (_replaced, 0, "the downloaded file changed after it was checked; nothing was installed"),
     (None, "NOT_STARTED", "Windows couldn't make the administrators' copy of the installer or start it; nothing was installed"),
     (None, 1223, ""),                                           # declined at the UAC prompt: cancelled (R15.7.3)
     (None, 1603, "the installer exited with code 1603"),
@@ -974,7 +974,7 @@ def _a_folder(path):
 
 @pytest.mark.parametrize("kind, exe_kind", [("exe", "nsis"), ("exe", "installer"), ("exe", "inno"), ("msi", "")])
 @pytest.mark.parametrize("swap, error", [
-    (_replaced, "the downloaded file changed after AppKata checked it; nothing was installed"),
+    (_replaced, "the downloaded file changed after it was checked; nothing was installed"),
     (_removed, "couldn't run the installer: "), (_a_folder, "couldn't run the installer: "),
 ], ids=["other bytes", "gone", "a folder"])
 def test_an_installer_appkata_doesnt_elevate_isnt_started_when_its_download_is_no_longer_the_file_that_was_checked(held_road, env, server, tmp_path, monkeypatch,
@@ -1112,7 +1112,7 @@ def test_the_visual_cpp_runtime_is_started_by_the_same_script_held_to_the_file_w
     assert (v["name"], v["argl"], v["msi"], v["want"]) == ("vc_redist.x64.exe", "/install /quiet /norestart", False, hashlib.sha256(data).hexdigest())
     installer_road["started"].clear()
     installer_road["swap"] = _replaced                           # swapped between the signature check and the start
-    with pytest.raises(install.InstallError, match="changed after AppKata checked it"):
+    with pytest.raises(install.InstallError, match="changed after it was checked"):
         install.install_msvcrt()
 
 
@@ -1179,7 +1179,7 @@ def test_a_download_that_cant_be_removed_takes_nothing_from_what_the_install_say
     monkeypatch.setattr(w, "authenticode", lambda path: ("Valid", "Microsoft Corporation"))
     monkeypatch.setattr(w, "msvcrt_installed", lambda: "14.40")
     monkeypatch.setattr(w, "run_elevated", lambda file, sha256, args="", **how: installer_road["code"])
-    for code, said in ((0, "ok"), (w.CHANGED, "the downloaded file changed after AppKata checked it; nothing was installed")):
+    for code, said in ((0, "ok"), (w.CHANGED, "the downloaded file changed after it was checked; nothing was installed")):
         installer_road["code"] = code
         caplog.clear()
         if code:
@@ -5230,7 +5230,7 @@ def test_appkatas_own_setup_is_held_from_its_check_until_it_has_ended(env, serve
     del did[:]
     with open(file, "ab") as f:
         f.write(b"!")
-    with pytest.raises(install.SetupChanged, match="changed after AppKata checked it"):
+    with pytest.raises(install.SetupChanged, match="changed after it was checked"):
         install.start_own_setup(rec, "/VERYSILENT")
     assert did == [("held", file)] and held[1].closed           # read as held, and nothing asked of Windows about another file
 
@@ -5241,12 +5241,12 @@ def test_appkatas_own_setup_is_held_from_its_check_until_it_has_ended(env, serve
     monkeypatch.setattr(w, "open_held", refused)
     # ...which says nothing of the file: not run, and no SetupChanged, whose end is the file deleted (#845's review, U01-4)
     for refused.code in (32, 33):
-        with pytest.raises(install.SetupUnchecked, match="another program has the file open. Restart AppKata to try again"):
+        with pytest.raises(install.SetupUnchecked, match="another program has the downloaded setup open. Restart to try again"):
             install.start_own_setup(rec, "/VERYSILENT")
     assert not issubclass(install.SetupUnchecked, install.SetupChanged) and os.path.isfile(file)
     # ...and only Windows' word for "open elsewhere" is that: an open refused for good is no setup to keep (#845's review, N5)
     for refused.code in (5, 225, 2, None):
-        with pytest.raises(install.SetupChanged, match="can't be opened .*; update again") as e:
+        with pytest.raises(install.SetupChanged, match="can't be opened .*. Update again") as e:
             install.start_own_setup(rec, "/VERYSILENT")
         assert "another program" not in str(e.value)
     assert install._OPEN_ELSEWHERE == (32, 33)
@@ -5254,7 +5254,7 @@ def test_appkatas_own_setup_is_held_from_its_check_until_it_has_ended(env, serve
     def gone(file):
         raise FileNotFoundError(2, "The system cannot find the file specified")
     monkeypatch.setattr(w, "open_held", gone)                   # gone between the look and the open: that is the file's own news
-    with pytest.raises(install.SetupChanged, match="is gone; update again"):
+    with pytest.raises(install.SetupChanged, match="downloaded setup missing. Update again"):
         install.start_own_setup(rec, "/VERYSILENT")
 
 
@@ -5293,8 +5293,8 @@ def test_a_signature_check_that_gives_no_answer_is_no_changed_setup(env, server,
         with pytest.raises(install.SetupUnchecked if ends == "unchecked" else install.SetupChanged) as e:
             install.start_own_setup(rec, "/VERYSILENT")
         assert type(e.value) is (install.SetupUnchecked if ends == "unchecked" else install.SetupChanged) and started == []
-        assert ("Restart AppKata to try again" in str(e.value)) == (ends == "unchecked")
-        assert ("update again" in str(e.value)) == (ends == "changed")
+        assert ("Restart to try again" in str(e.value)) == (ends == "unchecked")
+        assert ("Update again" in str(e.value)) == (ends == "changed") and "AppKata" not in str(e.value)
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
         req = f.read()

@@ -140,7 +140,7 @@ OTHER_OS = re.compile(r"android|\.apk$|\.aab$|(?<![a-z0-9])ios(?![a-z0-9])|\.ipa
 FILTER_MEMORY = 1 << 16
 FILTER_LENGTH = 256
 FILTERS_KEPT = 4096
-NO_MEMORY = "AppKata had no memory to read it; restart AppKata to have it read"
+NO_MEMORY = "not enough memory to read it (restart to have it read)"
 NOT_VALID = "the download filter isn't valid RE2 syntax"        # why a release has no file, with a filter that isn't valid
 NOT_READ = f"the download filter wasn't read: {NO_MEMORY}"      # and with one RE2 had no memory to read
 

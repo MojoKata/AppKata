@@ -1235,7 +1235,7 @@ def test_the_install_notice_says_what_an_install_that_went_through_has_to_say_be
     any other to the application: its notice, with the note after "installed", and its line in the
     audit log (R13), which an install that failed has none of."""
     note = ("This Flatpak bundle set up a remote of its own on this computer, flathub (https://elsewhere.example/repo/). "
-            "AppKata took the remote out again. The update is kept: the app was installed before, and flatpak had updated it by then")
+            "The remote was taken out again. The update is kept: the app was installed before, and flatpak had updated it by then")
     source(be, release("1.0", APPIMAGE))
     toasts = []
     be.toast.connect(lambda kind, text: toasts.append((kind, text)))
@@ -1256,8 +1256,8 @@ def test_the_install_notice_says_what_an_install_that_went_through_has_to_say_be
 # application: the question (the dialog a Flatpak on Flathub has), each answer, and that it is asked once. How it slipped
 # past: the question was the channel's alone, and no install of a release's file had it to ask.
 BUNDLE = "demo-1.0-x86_64.flatpak"
-BROUGHT_FLATHUB = ("This Flatpak bundle set up a remote of its own on this computer, flathub (https://dl.flathub.org/repo/). AppKata took it "
-                   "out again, with what was installed from it, and didn't install the app")
+BROUGHT_FLATHUB = ("This Flatpak bundle set up a remote of its own on this computer, flathub (https://dl.flathub.org/repo/). It was taken "
+                   "out again, with what was installed from it, and the app wasn't installed")
 
 
 @pytest.fixture
@@ -2127,14 +2127,15 @@ def _as_verified(did):
 
 
 @pytest.mark.parametrize("record, since, says", [
-    ({}, _another_file, "changed after AppKata checked it"),
-    ({}, _longer, "changed after AppKata checked it"),
-    ({}, _gone, "is gone"),
-    ({}, _a_folder, "is gone"),
-    ({"pendingSha256": None}, _as_verified, "kept no checksum"),
-    ({"pendingSha256": ""}, _as_verified, "kept no checksum"),
-    ({"pendingSignature": "Valid", "verified": "signed", "signer": "AppKata"}, _as_verified, "digital signature no longer checks"),
-    ({}, _signature_changed, "digital signature no longer checks"),
+    ({}, _another_file, "Update not installed: downloaded setup changed after it was checked. Update again"),
+    ({}, _longer, "Update not installed: downloaded setup changed after it was checked. Update again"),
+    ({}, _gone, "Update not installed: downloaded setup missing. Update again"),
+    ({}, _a_folder, "Update not installed: downloaded setup missing. Update again"),
+    ({"pendingSha256": None}, _as_verified, "Update not installed: no checksum kept for the downloaded setup. Update again"),
+    ({"pendingSha256": ""}, _as_verified, "Update not installed: no checksum kept for the downloaded setup. Update again"),
+    ({"pendingSignature": "Valid", "verified": "signed", "signer": "AppKata"}, _as_verified,
+     "Update not installed: downloaded setup's digital signature changed after it was checked. Update again"),
+    ({}, _signature_changed, "Update not installed: downloaded setup's digital signature changed after it was checked. Update again"),
 ], ids=["another file", "a longer file", "gone", "a folder", "no checksum kept", "an empty checksum", "no longer signed", "signature broken"])
 @pytest.mark.parametrize("scope", ["me", "everyone"])
 def test_restart_appkata_runs_no_setup_that_isnt_the_one_verified_and_says_why(be, pending, scope, record, since, says):
@@ -2143,7 +2144,7 @@ def test_restart_appkata_runs_no_setup_that_isnt_the_one_verified_and_says_why(b
     be.restartSelf()
     assert wait(lambda: len(did.toasts) == 2 and not be._closing)
     assert did.started == [] and did.quits == []                            # nothing run, and AppKata stays
-    assert did.toasts[0][0] == "info" and did.toasts[1][0] == "error" and says in did.toasts[1][1] and "update again" in did.toasts[1][1]
+    assert did.toasts[0][0] == "info" and did.toasts[1][0] == "error" and says == did.toasts[1][1] and "AppKata" not in says
     # ...and "update again" can be done: AppKata is the version that runs again, with no setup waiting
     from appkata_core import __version__
     version, rec = own_install(be)
@@ -2169,12 +2170,12 @@ def _in_use(did, monkeypatch):
         return held(file)
     held, did.signature = windows.open_held, "in use"
     monkeypatch.setattr(windows, "open_held", refused)
-    return "Couldn't check the downloaded AppKata setup: another program has the file open. Restart AppKata to try again."
+    return "Update not installed: another program has the downloaded setup open. Restart to try again"
 
 
 def _no_answer(did, monkeypatch):
     did.signature = ""
-    return "Couldn't check the downloaded AppKata setup's digital signature. Restart AppKata to try again."
+    return "Update not installed: downloaded setup's digital signature couldn't be checked. Restart to try again"
 
 
 @pytest.mark.parametrize("check", [_in_use, _no_answer], ids=["the file is open elsewhere", "the signature check gives no answer"])
@@ -2221,13 +2222,12 @@ def test_a_setup_that_can_never_be_opened_is_forgotten_and_offered_again_and_onl
         version, rec = own_install(be)
         own = next(a for a in be._apps if a.get("self"))
         if kept:
-            assert did.toasts[-1] == ("error", "Couldn't check the downloaded AppKata setup: another program has the file open. "
-                                               "Restart AppKata to try again.")
+            assert did.toasts[-1] == ("error", "Update not installed: another program has the downloaded setup open. Restart to try again")
             assert version == "9.9.9" and rec["pendingSetup"] == did.file and os.path.isfile(did.file) and own["restartNeeded"]
             del did.toasts[:]
         else:
             # said with Windows' own words for it and no cause that wasn't established, and "update again" can be done
-            assert did.toasts[-1] == ("error", f"The downloaded AppKata setup can't be opened ({text}), so it wasn't run; update again.")
+            assert did.toasts[-1] == ("error", f"Update not installed: downloaded setup can't be opened ({text}). Update again")
             assert version == __version__ and "pendingSetup" not in rec and not os.path.isfile(did.file) and not own["restartNeeded"]
             break
 
@@ -2262,8 +2262,7 @@ def test_a_read_of_the_held_setup_that_windows_refuses_is_a_file_open_in_another
     be.restartSelf()
     assert wait(lambda: len(did.toasts) >= 2 and not be._closing)
     assert did.started == [] and did.quits == [] and did.open == []          # nothing run, and the file let go
-    assert did.toasts[-1] == ("error", says or "Couldn't check the downloaded AppKata setup: another program has the file open. "
-                                               "Restart AppKata to try again.")
+    assert did.toasts[-1] == ("error", says or "Update not installed: another program has the downloaded setup open. Restart to try again")
     version, rec = own_install(be)                              # kept either way: nothing says it is another file
     assert version == "9.9.9" and rec["pendingSetup"] == did.file and os.path.isfile(did.file)
     assert next(a for a in be._apps if a.get("self"))["restartNeeded"]
@@ -2580,18 +2579,18 @@ def test_the_setup_starts_the_version_it_installed_as_its_own_start_and_the_requ
 # never crossed. Here every end that installs nothing meets a waiting Quit, and each is asked what it leaves.
 def _changed(did, monkeypatch):
     _another_file(did)
-    says = "The downloaded AppKata setup changed after AppKata checked it, so it wasn't run; update again."
+    says = "Update not installed: downloaded setup changed after it was checked. Update again"
     return "WARNING", "AppKata's downloaded setup wasn't run: " + says, False, says
 
 
 def _file_gone(did, monkeypatch):
     _gone(did)
-    says = "The downloaded AppKata setup is gone; update again."
+    says = "Update not installed: downloaded setup missing. Update again"
     return "WARNING", "AppKata's downloaded setup wasn't run: " + says, False, says
 
 
 def _no_checksum(did, monkeypatch):       # the record as the test stored it: with no SHA-256 of the setup
-    says = "AppKata kept no checksum of its downloaded setup, so it wasn't run; update again."
+    says = "Update not installed: no checksum kept for the downloaded setup. Update again"
     return "WARNING", "AppKata's downloaded setup wasn't run: " + says, False, says
 
 
@@ -2805,7 +2804,7 @@ def test_why_a_setup_installed_nothing_is_said_once_when_the_window_next_opens_a
     from appkata import backend
     caplog.set_level(logging.INFO, logger="appkata")
     did = pending("everyone")
-    says = "AppKata is open in another account, so the update wasn't installed. Quit AppKata in that account, then Restart AppKata to try again."
+    says = "Update not installed: open in another account. Quit it there, then Restart to try again"
     engine, win = _main_window(be)
     try:
         win.show()                                              # a start with nothing kept says nothing
@@ -4077,7 +4076,7 @@ def test_a_quit_that_waited_for_appkatas_setup_still_goes_when_saying_how_the_se
 
     def start_own_setup(rec, args):
         assert held.wait(20)
-        raise install.SetupChanged("The downloaded AppKata setup is gone; update again.")
+        raise install.SetupChanged("Update not installed: downloaded setup missing. Update again")
 
     def refuses(*a):
         raise sqlite3.OperationalError("database is locked")
@@ -4287,7 +4286,7 @@ def test_the_setup_asks_before_it_changes_anything_whether_appkata_is_open_in_an
     assert said.startswith("--setup-stopped=")
     a, rest = app.parser().parse_known_args([said])
     assert rest == [] and a.setup_stopped in install.SETUP_STOPPED and a.link == ""
-    assert "AppKata is open in another account" in install.SETUP_STOPPED[a.setup_stopped]
+    assert install.SETUP_STOPPED[a.setup_stopped] == "Update not installed: open in another account. Quit it there, then Restart to try again"
     # only a program of the folder the setup installs to, in a session that isn't the setup's own
     assert "Open(True)" in re.search(r"^function OpenInAnotherAccount: Boolean;.*?^end;", iss, re.M | re.S).group(0)
     check = re.search(r"^function Open\(Elsewhere: Boolean\): Boolean;.*?^end;", iss, re.M | re.S).group(0)
@@ -4334,8 +4333,7 @@ def test_appkata_takes_no_reason_for_a_stopped_setup_that_it_doesnt_know(capsys)
 def test_appkata_started_again_by_its_stopped_setup_says_why_and_the_setup_still_waits(be, pending):
     did = pending("everyone")
     be.setupStopped("other-account")
-    assert did.toasts == [("error", "AppKata is open in another account, so the update wasn't installed. "
-                                    "Quit AppKata in that account, then Restart AppKata to try again.")]
+    assert did.toasts == [("error", "Update not installed: open in another account. Quit it there, then Restart to try again")]
     assert did.started == [] and did.quits == []
     # the update is as it was before the button: its setup is there, and Restart AppKata is the button
     assert own_install(be)[0] == "9.9.9" and own_install(be)[1]["pendingSetup"] == did.file and os.path.isfile(did.file)

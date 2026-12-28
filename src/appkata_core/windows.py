@@ -728,7 +728,7 @@ def make_junction(target: str, link: str) -> None:
     if is_junction(link):
         os.rmdir(link)
     elif os.path.lexists(link):
-        raise FileExistsError(f"{link} exists and isn't a junction AppKata made")
+        raise FileExistsError(f"{link} exists already; not replacing it")
     import _winapi
     _winapi.CreateJunction(os.path.abspath(target), os.path.abspath(link))
 
@@ -990,7 +990,7 @@ def write_shim(folder: str, name: str, program: str) -> str:
     if os.path.exists(path):
         with open(path, encoding="utf-8", errors="replace") as f:
             if not f.read().startswith(SHIM_MARK):
-                raise FileExistsError(f"{path} exists and isn't a command link AppKata made; not replacing it")
+                raise FileExistsError(f"{path} exists already; not replacing it")
     os.makedirs(folder, exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="") as f:
         f.write(shim_text(program))
