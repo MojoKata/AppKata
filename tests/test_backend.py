@@ -3329,6 +3329,16 @@ def test_a_setup_that_installed_and_left_appkata_open_is_said_as_installed(be, p
     assert wait(lambda: len(did.toasts) == 2 and not be._closing)
     assert did.toasts[1] == ("info", "Restart to finish update")
     assert did.quits == []
+    # #845's pass 5, P5-7 (the owner's decision A, with the owner's words; CR1, #921): R2.11.5 said every end with AppKata still
+    # open installed nothing and is said with its exit code, and this one says the update is installed. The requirement names it.
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    said = " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+    assert "A setup that ends with AppKata still open and an exit code other than 0 has installed nothing, whatever stopped it" in said
+    assert ("Exit code 0 is the one end that installed: a setup that ends with it and leaves AppKata open has installed the update, "
+            'the version that runs is still the old one, and AppKata says "Restart to finish update".') in said
+    assert "A setup that ends with AppKata still open has installed nothing" not in said
 
 
 @pytest.mark.parametrize("first", ["the reason", "the setup's end"])
