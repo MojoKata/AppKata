@@ -1277,13 +1277,44 @@ def test_behind_a_proxy_a_redirect_to_an_address_whose_host_part_is_more_than_a_
     ("https://İstanbul.example/shot.png", "https://xn--istanbul-o0e.example/shot.png"),  # a capital İ, which lower() makes an i and a mark
     ("https://%E0%A4%AD%E0%A4%BE%E0%A4%B0%E0%A4%A4.example/shot.png", "https://xn--h2brj9c.example/shot.png"),  # भारत, escaped
     ("https://Images.Example.COM:8443/Shot.png?A=B", "https://images.example.com:8443/Shot.png?A=B"),         # the host in lower case, and only it
-    ("https://a。b.example/shot.png", "https://a.b.example/shot.png"),             # IDNA's own dots (review pass 6, P6-1)
-    ("https://⒈x.example./shot.png", "https://1.x.example./shot.png"),             # a dot its IDNA form makes, and a name's final dot
+    ("https://bücher.example./shot.png", "https://xn--bcher-kva.example./shot.png"),     # ...with a name's final dot
 ])
 def test_an_address_whose_host_part_is_a_host_alone_is_asked_for(url, sent):
     seen = []
     _ask(names(Http(opener=recording({}, seen))), url, token_host="git.example.org")
     assert [u for u, _ in seen] == [sent]
+
+
+# CR1, #950. Http sent a host by the form Python's codec makes of it, IDNA 2003's, whatever it was spelled with: for
+# a letter that codec doesn't know, `aꮀb.example`, that is `xn--ab-jh1i.example`, where git and a browser, by IDNA
+# 2008, connect to `xn--ab-cbm.example`, which is another name. #945 held a Trust's https host to the characters
+# every reading agrees on, and Http's hosts and a download's weren't. How it slipped past: the rule was written
+# where it was found, for a Trust's address, with Http's own two points of it (two_hosts, the case rule) left as
+# they were. The class is one rule kept in several places, so it is one function now (http.one_name, which is the
+# Trust's), and what it refuses is refused here whoever asks: the letter, IDNA's other dots and a dot its form
+# makes (which were asked for: pass 6's P6-1 held only their empty parts), a symbol, a part of no shape.
+@pytest.mark.parametrize("host", ["aꮀb.example", "a。b.example", "a．b.example", "a｡b.example", "⒈x.example.", "☃.example", "exa¼mple.org",
+                                  "mü-.example", "mü--n.example", "한\u3164국.example", "a%EA%AE%80b.example", "%E2%98%83.example"])
+def test_a_host_that_is_not_one_name_in_every_reading_of_idna_is_asked_for_nowhere(host):
+    from urllib.parse import unquote
+    from appkata_core import gitsig, http as http_module
+    seen = []
+    http = names(Http(opener=recording({}, seen)))
+    for url in (f"https://{host}/shot.png", f"https://{host}:8443/shot.png", f"http://{host}/shot.png"):
+        with pytest.raises(Unreachable) as e:
+            http.bytes(url, token_host="git.example.org")
+        assert str(e.value).endswith(" isn't asked for: its name is not one name in every reading of IDNA; in its IDNA 2008 form "
+                                     "(xn--…), it is") or "more than a host and its port" in str(e.value), str(e.value)
+    assert seen == []
+    assert not http_module.one_name(unquote(host)) and not gitsig._a_host(unquote(host), True)     # the Trust's rule: one function
+    # ...and in that form, which is ASCII, it is asked for as it is written
+    _ask(http, "https://xn--ab-cbm.example/shot.png", token_host="git.example.org")
+    assert [u for u, _ in seen] == ["https://xn--ab-cbm.example/shot.png"]
+    assert ("Nor is any other name that is not one name in every reading of IDNA, by the rule a Trust's https address has (R7.6.1): "
+            "one with a character outside ASCII that is no letter, mark or digit IDNA 2003 maps as today's tables do (a letter it "
+            "doesn't know, as in `aꮀb.example`; a symbol; another script's dot), or with a part IDNA 2008 has no name for. It is "
+            "refused wherever an address or a redirect is judged, and in its IDNA form it is asked for."
+            ) in " ".join(reqdocs.item("R3.1.1").split())
 
 
 # The review's pass 5, P5-1 and P5-2: the rule above judged a name by Python's \w, after .lower(),
@@ -1415,7 +1446,7 @@ BOUNDS = [                       # a host part, and the form it is sent in, or N
     pytest.param(NAME_253 + ":" + "65535".zfill(46), NAME_253 + ":" + "65535".zfill(46), id="300-characters"),
     pytest.param(NAME_253 + ":" + "65535".zfill(47), None, id="301-characters"),
     *(pytest.param("a" * 40 + dot + "b" * 40 + ".example", "a" * 40 + "." + "b" * 40 + ".example", id=f"a-name-with-{name}")
-      for dot, name in ((".", "a-dot"), ("。", "an-ideographic-dot"), ("．", "a-full-width-dot"), ("｡", "a-half-width-ideographic-dot"))),
+      for dot, name in ((".", "a-dot"),)),       # IDNA's other dots are no part of a name Http asks for (CR1, #950, above)
 ]
 
 

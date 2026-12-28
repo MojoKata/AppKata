@@ -217,7 +217,7 @@ def _host_as_sent(url: str) -> str:
     `http:` is allowed to this computer alone and by its own words (:func:`_loopback`), so such a
     host, rewritten, would have passed as this computer's own; and a name that becomes an address
     is no name. Both are left as written, and are refused or fail as they did."""
-    from .http import _a_name, _a_name_as_sent, _idna, _sent, two_hosts
+    from .http import _a_name, _a_name_as_sent, _idna, _sent, one_name, two_hosts
     try:
         parts = urllib.parse.urlsplit(url)
         host = parts.hostname
@@ -258,6 +258,12 @@ def _host_as_sent(url: str) -> str:
     # alone, Http's test would have full-width `１２７.0.0.1` rewritten to an address.
     if not _a_name_as_sent(name):
         return url
+    # A name that is sent is one name in every reading of IDNA, as a Trust's https host and every host of Http's
+    # is (http.one_name): `aꮀb.example` was sent as `xn--ab-jh1i.example`, where git and a browser connect to
+    # `xn--ab-cbm.example` (CR1, #950).
+    if not one_name(name):
+        raise TwoHosts("Download address unsupported: host name is read as another host, or none, by other programs "
+                       "(use its xn-- form)")
     return before + slashes + user + at + sent + colon + port + rest[len(parts.netloc):]
 
 

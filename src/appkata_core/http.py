@@ -278,6 +278,29 @@ def two_hosts(name: str) -> str:
             "writes a name in ASCII, and another by IDNA 2008, by which browsers and registries write it") if held else ""
 
 
+def one_name(name: str) -> bool:
+    """Whether a host that is a name, its escapes decoded, is one name to every program that makes
+    its IDNA form: the rule a Trust's https address is held to (gitsig._a_host, R7.6.1), which is
+    the one function for a Trust's address, for every request of Http's and for a download's host
+    (R3.1.1, R4.4). A name in ASCII is, as it is written. One outside ASCII is when each of its
+    characters is a letter, a mark or a digit that IDNA 2003, by which Python's codec makes the
+    form that is sent, maps as today's tables do, and each of its parts has a shape every reading
+    has a name for.
+
+    Http and a download had the four characters IDNA 2003 and IDNA 2008 read apart (two_hosts)
+    and the case rule (_a_name_as_sent), and not this: `aꮀb.example`, with a letter Unicode 3.2
+    hadn't, was sent as `xn--ab-jh1i.example`, the form the codec makes of the letter as written,
+    where git and a browser, by IDNA 2008, connect to `xn--ab-cbm.example`, another name, which
+    may be anyone's (CR1, #950; found by asking git about 9,157 hosts for a Trust's address).
+
+    The rule's home is gitsig, whose module reads this one's names, so it is brought in here and
+    not at the top."""
+    if name.isascii():
+        return True
+    from .gitsig import _a_host
+    return _a_host(name, True)
+
+
 def _a_host_and_port(text: str) -> bool:
     """Whether a host part is a host and its port and nothing else (_HOST_PART): an IPv6 address in
     brackets as they are written, or a name in the form it is sent (_a_name_as_sent). One longer
@@ -374,6 +397,9 @@ def _http_address(url: str):
     if reason:
         raise Unreachable(f"{_named(url) or 'an address'} isn't asked for: {reason}; in its IDNA 2008 form (xn--…), it is",
                           no_answer=True)
+    if not one_name(unquote(parts.hostname)):       # ...nor one that is another name, or none, by another reading of IDNA
+        raise Unreachable(f"{_named(url) or 'an address'} isn't asked for: its name is not one name in every reading of IDNA; "
+                          "in its IDNA 2008 form (xn--…), it is", no_answer=True)
     return parts
 
 

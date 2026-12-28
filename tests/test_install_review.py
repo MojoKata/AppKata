@@ -1722,13 +1722,12 @@ def test_a_redirect_to_a_host_name_that_cant_be_encoded_fails_the_same_way(tmp_p
 # the request is made as far as a test can take it: the name that is looked up.
 _IN_ANOTHER_SCRIPT = {
     "https://ex\u00e4mple.org/x.AppImage": "https://xn--exmple-cua.org/x.AppImage",                # inside Latin-1: it was sent, as a Host header no server knows
-    "https://exa\u2603mple.org/x.AppImage": "https://xn--example-cz6d.org/x.AppImage",             # outside it: "can't be encoded"
+    "https://\u043f\u0440\u0438\u043c\u0435\u0440.example/x.AppImage": "https://xn--e1afmkfd.example/x.AppImage",   # outside it: "can't be encoded"
     "https://EX\u00c4MPLE.Org/x.AppImage": "https://xn--exmple-cua.org/x.AppImage",
     "https://\u0917\u093f\u091f.example:8443/dir/x.AppImage?a=1#f": "https://xn--31bq9g.example:8443/dir/x.AppImage?a=1#f",
     "https://user:pw@\u65e5\u672c\u8a9e.jp/x": "https://user:pw@xn--wgv71a119e.jp/x",
-    "https://\u65e5\u672c\u8a9e\u3002jp/x": "https://xn--wgv71a119e.jp/x",                              # IDNA's own dot
     # written with % escapes, which urllib decodes before it sends the host (#845's review, U07-1)
-    "https://%E2%98%83.example.org/x": "https://xn--n3h.example.org/x",
+    "https://%E6%97%A5%E6%9C%AC%E8%AA%9E.jp/x": "https://xn--wgv71a119e.jp/x",
     "https://ex%C3%A4mple.org/x.AppImage": "https://xn--exmple-cua.org/x.AppImage",                 # it went out as `Host: ex\xe4mple.org`
     "https://ex%c3%a4mple.org:8443/x%C3%A4?a=%C3%A4": "https://xn--exmple-cua.org:8443/x%C3%A4?a=%C3%A4",
     "https://EX%C3%84MPLE.Org/x": "https://xn--exmple-cua.org/x",
@@ -1752,7 +1751,7 @@ def test_a_host_name_written_in_another_script_is_asked_for_in_its_idna_form(tmp
     sent = _IN_ANOTHER_SCRIPT[address]
     host = sent.split("//")[1].split("/")[0].split("@")[-1]
     written = urllib.parse.unquote(address.split("//")[1].split("/")[0].split("@")[-1].split(":")[0])
-    assert "xn--" in host and "%" not in host and host.split(":")[0] == written.replace("\u3002", ".").lower().encode("idna").decode()
+    assert "xn--" in host and "%" not in host and host.split(":")[0] == written.lower().encode("idna").decode()
     req = install._request(address)
     assert (req.full_url, req.host) == (sent, sent.split("//")[1].split("/")[0])        # urllib's Host header and connection are req.host's
     with pytest.raises(install.InstallError) as e:              # the test reaches no network: the name it would have reached
@@ -1779,7 +1778,12 @@ def test_an_address_that_is_no_name_in_another_script_is_sent_as_it_is_written(t
                 "2003 and IDNA 2008 read as two different hosts (one with `\u00df`, `\u03c2` or a zero-width joiner or non-joiner in it) is not "
                 "downloaded from, and the install says so: written in its IDNA 2008 form (`xn--\u2026`), it is one host. Nor is a name "
                 "whose IDNA form changes when the name is written in lower case (`\u023aB.example`), which is no host an image is asked "
-                "from either (R3.1.1): the install says so, and written in lower case it is one host, and is downloaded from. Nor is an "
+                "from either (R3.1.1): the install says so, and written in lower case it is one host, and is downloaded from, where its "
+                "small letter is one every reading of IDNA maps alike (`\u0250.example` for `\u2c6f.example`). Nor is a name with a "
+                "character that is no letter, mark or digit every "
+                "reading of IDNA maps alike (a letter IDNA 2003 doesn't know, as in `a\uab80b.example`; a symbol; another script's dot), "
+                "the one rule a Trust's address has too (R7.6.1): written in its IDNA form (`xn--\u2026`) each is one host, and is "
+                "downloaded from. Nor is an "
                 "`https:` address whose host part has a character that ends or divides it written as a `%` escape (`:`, `@`, `/`, `\\`, "
                 "`?`, `#`, `[` or `]`, as in `example.org%3A443`), which Http asks for nowhere either (R3.1.1): the install says so. Only an `https:` "
                 "address is read so, and only a name: a host that IDNA would make an address of (full-width digits) is left as written, "
@@ -1826,7 +1830,7 @@ def _ends(address):
     try:
         req = install._request(address)
     except install.NotFetched as e:
-        return type(e).__name__, str(e).split("): ")[1]         # the refusal, less the address as it was written
+        return type(e).__name__, str(e).split("): ")[-1]        # the refusal, less the address as it was written where it names it
     return req.full_url, req.host
 
 
@@ -1852,9 +1856,18 @@ def test_a_host_name_whose_idna_form_changes_with_its_case_is_not_downloaded_fro
     assert install.expected_sha256(a, [a, Asset("SHA256SUMS", address)]) == (
         set(), "", "couldn't read SHA256SUMS: its address's host name is two different hosts")
     assert no_network == []                                     # no name looked up, and no one connected to
-    lower = f"https://{host.lower()}{name[len(name.split(':')[0]):]}/x.AppImage"          # in lower case it is one host, and is asked for
-    req = install._request(lower)
-    assert req.host.split(":")[0] == host.lower().encode("idna").decode() and "xn--" in req.host
+    # In lower case its IDNA form is one, whichever case it is read in, and it is asked for where its small letter is one
+    # every reading of IDNA maps alike (`\u0250`, for `\u2c6f`). Where the small letter is one Unicode 3.2 hadn't either
+    # (`\u2c65`, for `\u023a`), it is no name in every reading (CR1, #950, below), and only its IDNA form is asked for.
+    lower = f"https://{host.lower()}{name[len(name.split(':')[0]):]}/x.AppImage"
+    assert http._a_name_as_sent(host.lower()) and http.one_name(host.lower()) == ("\u2c6f" in host)
+    if http.one_name(host.lower()):
+        assert install._request(lower).host.split(":")[0] == host.lower().encode("idna").decode()
+    else:
+        with pytest.raises(install.TwoHosts, match="use its xn-- form"):
+            install._request(lower)
+    in_idna = f"https://{host.lower().encode('idna').decode()}{name[len(name.split(':')[0]):]}/x.AppImage"
+    assert install._request(in_idna).full_url == in_idna
 
 
 def test_every_name_a_download_rewrites_is_one_http_asks_for():
@@ -1869,12 +1882,42 @@ def test_every_name_a_download_rewrites_is_one_http_asks_for():
         try:
             sent = install._host_as_sent(f"https://{name}/x")
         except install.TwoHosts:
-            assert not http._a_name_as_sent(name.split(":")[0]) or http.two_hosts(name), ascii(name)
+            assert not http._a_name_as_sent(name.split(":")[0]) or http.two_hosts(name) or not http.one_name(name.split(":")[0]), ascii(name)
             continue
         if sent != f"https://{name}/x":
             rewritten += 1
-            assert http._a_name_as_sent(name.split(":")[0]), ascii(name)
+            assert http._a_name_as_sent(name.split(":")[0]) and http.one_name(name.split(":")[0]), ascii(name)
     assert rewritten >= 8
+
+
+# CR1, #950: a download's host is held to the rule a Trust's https address has (http.one_name), as Http's hosts are
+# (tests/test_forges.py). How it slipped past, and the class, are said there: one rule kept in several places. Here
+# the three are asked about the same hosts, a Trust's own tables of them (tests/test_trust.py), and git is asked
+# where it connects: what a download and Http send for a host is the name git connects to, and a host no Trust can
+# have is one neither sends anything for.
+def test_a_download_and_http_send_for_a_host_what_git_connects_to_and_refuse_what_no_trust_can_have(no_network):
+    import test_trust
+    from appkata_core import gitsig, http
+    for host, name in test_trust.HOSTS_OF_OTHER_SCRIPTS.items():
+        assert gitsig._a_host(host, True) and http.one_name(host), host
+        assert install._request(f"https://{host}/x").host == name, host
+        assert http._host_part_as_sent(http._http_address(f"https://{host}:8443/x")) == name + ":8443", host
+    asked = test_trust.where_git_connects(list(test_trust.HOSTS_OF_OTHER_SCRIPTS))
+    assert asked == {host: name + ":443" for host, name in test_trust.HOSTS_OF_OTHER_SCRIPTS.items()}
+    for host in test_trust.HOSTS_NO_TRUST_CAN_HAVE:
+        assert not gitsig._a_host(host, True), host
+        with pytest.raises(http.Unreachable):
+            http._http_address(f"https://{host}/x")
+        try:                                                    # refused, or left as written for what is no name at all: never rewritten
+            assert install._host_as_sent(f"https://{host}/x") == f"https://{host}/x", host
+        except install.NotFetched:
+            pass
+    for host in ("a\uab80b.example", "\u2603.example", "\u65e5\u672c\u8a9e\u3002jp", "exa\u2603mple.org", "%E2%98%83.example.org"):
+        with pytest.raises(install.TwoHosts) as e:
+            install._request(f"https://{host}/x.AppImage")
+        assert str(e.value) == "Download address unsupported: host name is read as another host, or none, by other programs (use its xn-- form)"
+    assert install._request("https://xn--ab-cbm.example/x").host == "xn--ab-cbm.example"      # in that form it is asked for
+    assert no_network == []
 
 
 def test_no_character_makes_a_download_rewrite_a_host_that_http_refuses():
