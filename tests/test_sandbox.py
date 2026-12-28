@@ -3308,7 +3308,7 @@ def test_the_apparmor_setup_has_no_path_in_its_script_and_profiles_only_a_path_i
     monkeypatch.setattr(sb, "userns_works", lambda refresh=False: True)
     monkeypatch.setattr(sb, "nested_userns_works", lambda refresh=False: True)
     if folder != "plain":
-        with pytest.raises(sb.SandboxError, match="must have only letters, digits and . _ \+ - / for an AppArmor profile to name it"):
+        with pytest.raises(sb.SandboxError, match=r"must have only letters, digits and . _ \+ - / for an AppArmor profile to name it"):
             sb.install_profile()
         assert prompts == [] and not ran.exists() and not (d / "appkata-sandbox").exists()     # no prompt, nothing run or written
         return
