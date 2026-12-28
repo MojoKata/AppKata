@@ -57,6 +57,11 @@ The AppImage checks are described in [`build.md`](build.md) ("AppImage"), the sa
 [the sandboxing record](reviews/app-sandboxing-build.md) ("Tests, in four tiers"), the Windows VM in `build.md`
 ("Windows").
 
+A proof on the Windows VM that presses something while a UAC prompt is up, such as Quit at the
+prompt of AppKata's own setup, needs the secure desktop off for its run (`PromptOnSecureDesktop` 0):
+with it on, which is Windows' default, nothing else can be pressed while the prompt is up. The run
+switches it off itself and puts it back after, as it does every UAC setting it changes.
+
 ## What each environment boots with
 
 What the documents say of a system's kernel and its boot-time settings is said here once, as each

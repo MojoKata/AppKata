@@ -456,6 +456,19 @@ def test_portable_zip_for_everyone(winenv, server, tmp_path, monkeypatch):
     assert not os.path.exists(lnk) and not os.path.exists(rec["target"]) and not os.path.exists(marker)
 
 
+def test_the_testing_guide_says_what_a_proof_at_a_uac_prompt_needs():
+    # CR1, #959 (the owner's decision B, walk thru of Dec 27): #882's and #883's "Quit while the prompt is up" proofs were
+    # run with the secure desktop off, which only #845's description said. The next run looks in docs/testing.md.
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "testing.md"), encoding="utf-8") as f:
+        guide = " ".join(f.read().split())
+    assert ("A proof on the Windows VM that presses something while a UAC prompt is up, such as Quit at the prompt of AppKata's own "
+            "setup, needs the secure desktop off for its run (`PromptOnSecureDesktop` 0): with it on, which is Windows' default, "
+            "nothing else can be pressed while the prompt is up. The run switches it off itself and puts it back after, as it does "
+            "every UAC setting it changes.") in guide
+    assert guide.index("the Windows VM in `build.md` (\"Windows\").") < guide.index("A proof on the Windows VM that presses something")
+
+
 # CR1, #946: a start's last resort (app.last_resort), on the platform it is for. #845's first one ended the process by
 # faulthandler's exit, which on Windows never ended it (shiboken's exit code waits for Python's lock), and its one test
 # ran on Linux, where that exit works: the class is a last resort proven where it isn't needed. So here the process is
