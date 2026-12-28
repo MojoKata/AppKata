@@ -598,7 +598,7 @@ def main(argv: list[str] | None = None) -> int:
     from appkata_core import applog
     import logging
     applog.setup()
-    from PySide6.QtCore import QtMsgType, qInstallMessageHandler
+    from PySide6.QtCore import QtMsgType
     qtlog = logging.getLogger("appkata.qt")
     levels = {QtMsgType.QtDebugMsg: logging.DEBUG, QtMsgType.QtInfoMsg: logging.INFO, QtMsgType.QtWarningMsg: logging.WARNING,
               QtMsgType.QtCriticalMsg: logging.ERROR, QtMsgType.QtFatalMsg: logging.CRITICAL}
@@ -647,7 +647,8 @@ def main(argv: list[str] | None = None) -> int:
     # has one, the console it was started from or a file it was given (use_the_console), and for the windowed
     # appkata.exe started with neither (Explorer, the Start menu) the debugger output alone (OutputDebugString,
     # what DebugView shows; PR #970's VM run 3, finding 3: `-style=nosuch`, which QApplication warns of as it is made).
-    qInstallMessageHandler(qt_messages)
+    from .single import install_message_handler
+    install_message_handler(qt_messages)        # through single, which refuses a hand-over from here on (CR1, #993)
     if not a.tour:
         server = listen()
         if not server.listening:        # no later start could reach this AppKata, and it would never know

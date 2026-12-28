@@ -3335,10 +3335,44 @@ def test_no_message_handler_in_python_is_ever_taken_out():
                 found = re.findall(r"qInstallMessageHandler\((.*?)\)", text)
                 if found:
                     calls[os.path.relpath(os.path.join(folder, name), here).replace(os.sep, "/")] = found
-    assert calls == {"src/appkata/app.py": ["qt_messages"]}, calls
+    assert calls == {"src/appkata/single.py": ["handler"]}, calls       # single.install_message_handler, which main() calls
     main = open(os.path.join(here, "src", "appkata", "app.py"), encoding="utf-8").read()
     main = main[main.index("\ndef main("):]
-    assert main.index("one_at_a_time(a, link)") < main.index("qInstallMessageHandler(qt_messages)") < main.index("server = listen()")
+    assert main.count("install_message_handler(qt_messages)") == 1
+    assert main.index("one_at_a_time(a, link)") < main.index("install_message_handler(qt_messages)") < main.index("server = listen()")
+
+
+# CR1, #993. hand_over was safe for any caller while it took the handler out itself; round 3 removed that (taking one
+# out is the crash), and from then on a hand-over met no handler in Python only because both callers run before
+# main() installs it. The docstring said so and nothing checked it: a caller after the install would bring #932's
+# hang back on Windows with every test green, since the tests replace one_at_a_time or read only where the handler
+# is installed. The class is a rule kept by the order of its callers. So the install goes through single, which
+# knows of it, and a hand-over after it is refused, by either road, and so is a second handler.
+_HANDS_OVER_AFTER_THE_HANDLER = '''
+import json, sys
+from PySide6.QtCore import QCoreApplication
+from appkata import single
+qt, said = QCoreApplication([]), {}
+msg = {"link": "", "tray": False, "setupStopped": ""}
+said["before"] = single.hand_over(msg, timeout_ms=200)           # none is there: ""
+single.install_message_handler(lambda mode, context, message: None)
+for name, asks in (("hand_over", lambda: single.hand_over(msg)), ("ask_again", lambda: single.ask_again(msg, 0.6)),
+                   ("a second handler", lambda: single.install_message_handler(print))):
+    try:
+        said[name] = repr(asks())
+    except RuntimeError as e:
+        said[name] = "refused: " + str(e)
+print(json.dumps(said))
+'''
+
+
+def test_a_hand_over_after_the_message_handler_is_installed_is_refused_whoever_asks(tmp_path):
+    ran = _runs(tmp_path, _HANDS_OVER_AFTER_THE_HANDLER)
+    assert ran is not None and ran.returncode == 0, ran and ran.stderr
+    said = json.loads(ran.stdout.strip().splitlines()[-1])
+    refused = "refused: hand-over refused: Qt's message handler in Python is installed (a start makes its hand-overs before single.install_message_handler)"
+    assert said == {"before": "", "hand_over": refused, "ask_again": refused,
+                    "a second handler": "refused: Qt's message handler is installed already: one is installed, once, and never replaced or taken out"}
 
 
 # CR1, #932, its class: a wait in a start with no bound. The answer was waited for `answer_ms` at a time, anew
