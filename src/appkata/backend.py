@@ -36,7 +36,6 @@ PENDING_SETUP = ("pendingSetup", "pendingSha256", "pendingSignature")
 # ...and, beside it, why that setup installed nothing when no window was there to say it in: one
 # sentence, said once when AppKata's window next opens, then dropped (R2.11.5; keep_setup_note)
 # The most messages kept for a window nobody sees (Backend._say), beside the setup's and a Quit's own
-_KEPT_MOST = 5
 SETUP_NOTE = "setupNote"
 SETUP_NOTE_KIND = "setupNoteKind"       # the kind of toast it is said as, where that isn't an error's
 # ...and that a Quit the user confirmed waited for that setup: when the setup then installs and starts
@@ -211,11 +210,13 @@ class Backend(QObject):
         # not shown (Main.qml says so as it is made). None until a window has said either: a Backend with no
         # window at all, which has nothing to keep a message for (_say).
         self._window_open: bool | None = None
-        # what was to be said while nobody saw the window, kept for its next opening (_say): (kind, text),
-        # `_KEPT_MOST` at most, and how many more there were
-        # (each text once, with its kind, in the order they came; and the texts that went over the most)
+        # what was to be said while nobody saw the window, kept for its next opening (_say): each text once,
+        # with its kind, in the order they first came
         self._kept_said: dict[str, str] = {}
-        self._kept_unsaid: set[str] = set()
+        # the kept message the window says now, (kind, text), until its toast is closed (keptToastClosed),
+        # and how many more its "(+N more in the App log)" counts (_say_kept)
+        self._kept_shown: tuple[str, str] | None = None
+        self._kept_count = 0
         # AppKata's own setup is running, started by Restart AppKata, and closes this AppKata when it
         # installs (_restart_self); and whether it has said why it didn't (setupStopped)
         # AppKata's own setup (_restart_self): begun from Restart AppKata until what it ended with has been said
@@ -603,31 +604,20 @@ class Backend(QObject):
         stopped were kept by paths of their own (_tell, _say_stopped), and every other toast ran its
         4.5 s in a window nobody saw: "Demo 1.0 installed.", "Sync failed: ..." (CR1 #980).
 
-        Both kinds are kept, an error and a confirmation, none dropped on purpose; the same message
-        once, at its latest place, and as an error if it came as one: the message is its text, so
-        one text that came as both kinds was said twice ("A · A"). `_KEPT_MOST` at most: over it an
-        older confirmation goes before any error, then the oldest error, and how many texts the
-        opening then doesn't say is said with the rest. That is a count of texts, not of drops: one
-        that went and came again is kept again and said, and was still counted ("E2 · E3 · E4 · E5 ·
-        E0 · 2 more", of six messages; #1025's review, P1-6). The App log has each one that went,
-        as not said: the count sends the user there for those. Kept by this AppKata alone, as what
-        a Quit stopped is: the next start has nothing to say of them.
+        Both kinds are kept, an error and a confirmation; the same message once, where it first
+        came, and as an error if it came as one: the message is its text, so one text that came as
+        both kinds was said twice (#1025's review, P1-6). The opening says one of them and counts
+        the others (_say_kept). Kept by this AppKata alone, as what a Quit stopped is: the next
+        start has nothing to say of them.
 
         A Backend no window has told anything (`_window_open` None) has no window whose opening
         would say what was kept, so its toast is said as it comes."""
         if self._window_open is not False:
             self.toast.emit(kind, text)
             return
-        if self._kept_said.pop(text, kind) == "error":
-            kind = "error"
-        self._kept_unsaid.discard(text)
-        self._kept_said[text] = kind
-        log.info("AppKata's window is closed: said when it next opens, %s", text)
-        if len(self._kept_said) > _KEPT_MOST:
-            goes = next((t for t, k in self._kept_said.items() if k != "error"), next(iter(self._kept_said)))
-            del self._kept_said[goes]
-            self._kept_unsaid.add(goes)
-            log.info("over %d kept for the window: not said when it opens, %s", _KEPT_MOST, goes)
+        if self._kept_said.get(text) != "error":
+            self._kept_said[text] = kind
+        log.info("AppKata's window is closed: kept for when it next opens, %s", text)
 
     def _say_stopped(self, text: str) -> None:
         """Say that a Quit stopped an install ("<app>: Cancelled by app quit"): in the window, or,
@@ -1063,8 +1053,19 @@ class Backend(QObject):
 
     def _say_kept(self) -> None:
         """Say what was kept for the window, once, as one message that stays (toastKept): what the
-        record has of AppKata's own setup, and what a Quit stopped while there was no window to say
-        it in (_say_stopped).
+        record has of AppKata's own setup, what a Quit stopped while there was no window to say it
+        in (_say_stopped), and every other message of that time (_say), in that order.
+
+        One message and a count, never several joined (the owner's answer to #1025's review, P1-12:
+        "don't join messages, just start adding '(+N more in the App log)' when a second message
+        arrives"). The window says the first error among them, else the first of them; every other
+        one only counts, in "(+N more in the App log)" after it. While that toast is still on screen
+        (it stays until it is clicked, through any closing and opening of the window:
+        keptToastClosed), what is kept meanwhile is not said in its place at the next opening, as
+        it was (`keptToast.show` wrote the newer text over one nobody had closed): the text stays
+        and N counts up. The App log has each message that only counted, as not said. They were
+        joined by " · " up to five, with a count of those dropped (CR1 #980): a line as long as the
+        window, of which the first was read.
 
         What a Quit stopped is in no record, only in this AppKata's list, so the list is emptied
         only once the record's work is over, and that work's failing ends neither: the list was
@@ -1089,21 +1090,33 @@ class Backend(QObject):
         if stopped:
             names = [text.rpartition(": Cancelled by app quit")[0] for text in stopped]
             stopped = [f"{', '.join(names)}: Cancelled by app quit"]
-        # ...and every other message that came while nobody saw the window (_say): the errors before the
-        # confirmations, then how many more there were than are kept
-        others, more, self._kept_said, self._kept_unsaid = self._kept_said, len(self._kept_unsaid), {}, set()
-        stopped += [t for t, k in others.items() if k == "error"] + [t for t, k in others.items() if k != "error"]
-        if more:
-            stopped.append(f"{more} more in the App log")
         text = said.get("text")
         kind = said["kind"] if said.get("kind") in ("info", "error") else "error" if said else "info"
-        if "error" in others.values():
-            kind = "error"
-        if text is not None:
-            log.info("said as the window opens, %s: %s", "why AppKata's setup installed nothing" if kind == "error"
-                     else "what AppKata's setup ended with", text)
-        if text is not None or stopped:
-            self.toastKept.emit(kind, " · ".join(([str(text)] if text is not None else []) + stopped))
+        # ...and every other message that came while nobody saw the window (_say), after those two
+        others, self._kept_said = self._kept_said, {}
+        kept = ([(kind, str(text))] if text is not None else []) + [("info", t) for t in stopped] + [(k, t) for t, k in others.items()]
+        if not kept:
+            return
+        first = self._kept_shown is None
+        if first:
+            self._kept_shown = next((m for m in kept if m[0] == "error"), kept[0])
+            self._kept_count = 0
+            kept.remove(self._kept_shown)
+            if text is not None and self._kept_shown[1] == str(text):
+                log.info("said as the window opens, %s: %s", "why AppKata's setup installed nothing" if kind == "error"
+                         else "what AppKata's setup ended with", text)
+        unsaid = list(dict.fromkeys(t for _, t in kept if t != self._kept_shown[1]))
+        for t in unsaid:
+            log.info("not said in the window, which says one message and counts this one: %s", t)
+        self._kept_count += len(unsaid)
+        if first or unsaid:
+            self.toastKept.emit(self._kept_shown[0], self._kept_shown[1] + (f" (+{self._kept_count} more in the App log)" if self._kept_count else ""))
+
+    @Slot()
+    def keptToastClosed(self) -> None:
+        """The message that stays was closed, by its click (Main.qml): the next opening with something
+        kept says a message of its own, and counts from nothing."""
+        self._kept_shown, self._kept_count = None, 0
 
     @Slot()
     def windowHidden(self) -> None:

@@ -157,7 +157,8 @@ ApplicationWindow {
     SourceSettingsDialog { id: sourceSettingsDialog }
     Toast { id: toast; objectName: "toast"; z: 20 }
     // what was kept from an earlier run, or from while the window was closed, stays until it is closed (R2.11.5)
-    Toast { id: keptToast; objectName: "keptToast"; z: 20; stays: true; anchors.bottomMargin: 84 }
+    // (one message and a count of the others, "(+N more in the App log)": the backend is told of its closing, R5.5.1)
+    Toast { id: keptToast; objectName: "keptToast"; z: 20; stays: true; anchors.bottomMargin: 84; onClosed: backend.keptToastClosed() }
     // While a Quit waits for what can't be stopped, the window a second start brings back shows only that, and
     // takes nothing on (R1.7.3): over the header too, whose menu has Quit and Install AppKata, with the views
     // under it disabled so that no key reaches a button either. It was a whole window under a toast, and its

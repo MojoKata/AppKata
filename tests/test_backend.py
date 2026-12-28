@@ -2908,6 +2908,7 @@ def test_what_a_quit_stopped_is_said_as_the_window_opens_though_the_records_note
         be.windowShown()
     assert slow.kept == [("info", "Demo: Cancelled by app quit")] and be._stopped_said == []
     assert own_install(be)[1]["setupNote"] == says              # not said, so not taken: the next opening says it
+    be.keptToastClosed()                                        # (the first message closed: one still on screen would only count the next, R5.5.1)
     be.windowHidden(), be.windowShown()
     assert slow.kept[1:] == [("error", says)] and "setupNote" not in own_install(be)[1]
 
@@ -2948,18 +2949,25 @@ def test_what_was_kept_is_said_as_a_toast_that_stays_until_it_is_closed_and_a_mi
         win.showNormal()
         assert wait(lambda: len(slow.kept) == 2 and kept.property("opacity") == 1) and "setupNote" not in own_install(be)[1]
         assert kept.property("text") == "Update not installed: Windows' prompt declined. Restart to try again" and not kept.property("hiding")
-        # ...with what a Quit stopped while nobody saw the window, in the one message (PR #970's VM run, V6)
+        # ...with what a Quit stopped while nobody saw the window (PR #970's VM run, V6), as a count on the one message:
+        # the one still on screen keeps its text (R5.5.1), and once it is closed the next opening says the first kept
         be.windowHidden()
         be._tell(says), be._say_stopped("Demo: Cancelled by app quit")
         be.windowShown()
-        assert slow.kept[2:] == [("error", says + " · Demo: Cancelled by app quit")] and kept.property("text") == slow.kept[2][1]
+        assert slow.kept[2:] == [("error", "Update not installed: Windows' prompt declined. Restart to try again (+2 more in the App log)")]
+        assert wait(lambda: kept.property("text") == slow.kept[2][1])
+        be.keptToastClosed(), be.windowHidden()
+        be._tell(says), be._say_stopped("Demo: Cancelled by app quit")
+        be.windowShown()
+        assert slow.kept[3:] == [("error", says + " (+1 more in the App log)")] and wait(lambda: kept.property("text") == slow.kept[3][1])
     finally:
         _close_main_window(engine, win)
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
         req = f.read()
-    assert ("A minimized window is none either. What was kept is said as a message that stays until it is closed, where a message "
-            "about what AppKata is doing now goes by itself after a few seconds."
+    assert ("A minimized window is none either. What was kept is said as a message that stays until it is closed, one message with a count "
+            "of any others kept, \"(+N more in the App log)\" (R5.5.1), where a message about what AppKata is doing now goes by itself after "
+            "a few seconds."
             ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
 
 
@@ -3090,7 +3098,7 @@ def test_a_window_that_was_never_opened_is_one_that_is_closed_and_the_setups_own
             opened()                                            # the user opens it: said, as a message that stays
             assert wait(lambda: kept and toast.property("opacity") == 1) and kept == [("error", reason)] and not toast.property("hiding")
             assert did.toasts == [] and "setupNote" not in own_install(be)[1]
-            kept.clear()
+            kept.clear(), be.keptToastClosed()                  # (closed, as its click does: the same reason again is then said again)
         # ...and in a window that is open it is said there, at once
         app.from_other({"setupStopped": "other-account"}, be, show_window, lambda link: None)
         assert wait(lambda: did.toasts) and did.toasts == [("error", reason)] and kept == [] and "setupNote" not in own_install(be)[1]
@@ -3883,6 +3891,7 @@ def test_what_an_earlier_start_left_is_taken_up_by_the_appkata_that_takes_the_ne
         assert ran is not None and ran.returncode == 0 and shown == [""], ran and ran.stderr
         # said at once, in the window that is open, as what was kept is said; nothing waits in the record
         assert kept == [("error", reason)] and "setupNote" not in own_install(be)[1] and not left.exists()
+        be.keptToastClosed()                                    # (the message closed, as its click does)
         be.windowHidden()                                       # closed to the tray: kept, and said when it is opened
         left = _left_by_an_earlier_start(tmp_path)
         ran = _starts(tmp_path, "--tray", meanwhile=lambda start: None)
@@ -4905,6 +4914,7 @@ def test_keep_appkata_open_leaves_a_download_a_quit_stopped_stopped_and_its_file
         if phase == "downloading":                              # said now, and it stays until it is closed
             assert slow.kept == [("info", "Demo: Cancelled by app quit")] and slow.toasts == []
         del slow.toasts[:], slow.kept[:]
+        be.keptToastClosed()                                    # (the message closed, as its click does)
         got["go"] = True                                        # the one that was verifying goes on to its next step
         if not wait(lambda: not be.busy, 1.0):
             gate.set()                                          # the download was left running: let it end, to say how
@@ -4986,84 +4996,105 @@ def test_an_install_that_ends_while_the_window_is_closed_says_how_when_it_opens(
     assert slow.kept == [("error", "Demo: ended by the test")] and slow.toasts == []
 
 
-def test_what_is_kept_for_the_window_is_one_message_errors_first_each_once_and_five_at_most(be, pending):
+# #1025's review, P1-12, and the owner's answer (B, in his words: "don't join messages, just start adding '(+N more in
+# the App log)' when a second message arrives"). What was kept was said joined by " · ", five at most, and a kept
+# message still on screen when the window next opened with more was written over by the newer one. How it slipped
+# past: #980's tests opened the window once for each batch, with the toast of the batch before never on screen. The
+# class is "a message shown, then replaced unread", so every kept toast is one message and a count, and both ways of
+# a second message are here: kept with the first at one opening, and kept while the first is still on screen.
+def test_the_window_opens_with_one_kept_message_the_first_error_else_the_first_confirmation_and_a_count_of_the_others(be, pending, caplog):
+    import logging
     from appkata import backend
     pending("everyone")
     kept = []
     be.toastKept.connect(lambda k, text: kept.append((k, text)))
-    be.windowShown(), be.windowHidden()
-    for k, text in [("info", "A 1.0 installed."), ("error", "Sync failed: no network"), ("info", "B 2.0 updated."), ("error", "Sync failed: no network"),
-                    ("info", "A 1.0 installed.")]:
-        be._toast.emit(k, text)
-    # with what the record kept of the setup and what a Quit stopped, which come first
+
+    def opened(*said):
+        be.windowHidden()
+        for k, text in said:
+            be._toast.emit(k, text)
+        be.windowShown()
+        out, kept[:] = list(kept), []
+        be.keptToastClosed()                                    # (its click, for the next case: the test below is the one without)
+        return out
+    be.windowShown()
+    assert opened(("info", "A 1.0 installed.")) == [("info", "A 1.0 installed.")]                # one message: no count
+    assert opened(("info", "A 1.0 installed."), ("info", "B 2.0 updated.")) == [("info", "A 1.0 installed. (+1 more in the App log)")]
+    # the first error, wherever it came, else the first confirmation; each text once, as an error if it came as one
+    with caplog.at_level(logging.INFO, logger="appkata"):
+        assert opened(("info", "A 1.0 installed."), ("error", "Sync failed: no network"), ("info", "B 2.0 updated."), ("error", "B: no checksum"),
+                      ("error", "Sync failed: no network"), ("info", "A 1.0 installed.")) == [("error", "Sync failed: no network (+3 more in the App log)")]
+    lines = [r.getMessage() for r in caplog.records]
+    # ...and the App log has each one the window didn't say, as not said
+    assert [m.partition("counts this one: ")[2] for m in lines if m.startswith("not said in the window")] == ["A 1.0 installed.", "B 2.0 updated.", "B: no checksum"]
+    assert not [m for m in lines if m.startswith("not said in the window") and "Sync failed" in m]
+    assert opened(("info", "A"), ("error", "A"), ("info", "B")) == [("error", "A (+1 more in the App log)")]
+    assert opened(("error", "A"), ("info", "A")) == [("error", "A")]
+    # no limit of five: thirty messages are one and a count
+    assert opened(*[("info", f"App{n} 1.0 installed.") for n in range(30)]) == [("info", "App0 1.0 installed. (+29 more in the App log)")]
+    # with what the record kept of the setup and what a Quit stopped, which come before the others: an error among them first
     assert backend.keep_setup_note(be.db, "Update installed", "info")
-    be._say_stopped("Demo: Cancelled by app quit")
-    be.windowShown()
-    assert kept == [("error", "Update installed · Demo: Cancelled by app quit · Sync failed: no network · B 2.0 updated. · A 1.0 installed.")]
-    del kept[:]
-    # five at most: an older confirmation goes before any error, then the oldest error, and the message says how many more
-    be.windowHidden()
-    for n in range(4):
-        be._toast.emit("info", f"App{n} 1.0 installed.")
-    for n in range(4):
-        be._toast.emit("error", f"App{n}: no checksum")
-    be.windowShown()
-    assert kept == [("error", "App0: no checksum · App1: no checksum · App2: no checksum · App3: no checksum · App3 1.0 installed. · 3 more in the App log")]
-    del kept[:]
-    be.windowHidden()
-    for n in range(7):
-        be._toast.emit("error", f"App{n}: no checksum")
-    be._toast.emit("info", "App 1.0 installed.")                # (a confirmation with five errors kept: it is the one that goes)
-    be.windowShown()
-    assert kept == [("error", " · ".join(f"App{n}: no checksum" for n in range(2, 7)) + " · 3 more in the App log")]
-    del kept[:]
-    be.windowHidden(), be._toast.emit("info", "App 1.0 installed."), be.windowShown()
-    assert kept == [("info", "App 1.0 installed.")]             # the count starts again, and confirmations alone are an info
-    del kept[:]
-    # #1025's review, P1-6. The count was of drops, not of messages left unsaid: a dropped one that came again was
-    # kept and said, and still counted ("E2 · E3 · E4 · E5 · E0 · 2 more": six messages, five said, one unsaid).
-    # The test above never said a text again after its drop. The count is of the texts not said at the opening.
-    be.windowHidden()
-    for n in (0, 1, 2, 3, 4, 5, 0):
-        be._toast.emit("error", f"E{n}")
-    be.windowShown()
-    assert kept == [("error", "E2 · E3 · E4 · E5 · E0 · 1 more in the App log")]
-    del kept[:]
-    be.windowHidden()
-    for n in (0, 1, 2, 3, 4, 5, 0, 1, 5):                       # (dropped, back, and dropped again: each unsaid text counts once)
-        be._toast.emit("error", f"E{n}")
-    be._toast.emit("info", "E6"), be._toast.emit("info", "E6")  # the one that goes, twice: one text unsaid
-    be.windowShown()
-    assert kept == [("error", "E3 · E4 · E0 · E1 · E5 · 2 more in the App log")]
-    del kept[:]
-    # ...and one text as both kinds was kept twice ("A · A"): the same message is kept once, as an error if it was one
-    be.windowHidden()
-    for k, text in [("error", "A"), ("info", "B"), ("info", "A")]:
-        be._toast.emit(k, text)
-    be.windowShown()
-    assert kept == [("error", "A · B")]
-    del kept[:]
-    be.windowHidden(), be._toast.emit("info", "A"), be._toast.emit("error", "A"), be.windowShown()
-    assert kept == [("error", "A")]
+    be.windowHidden(), be._say_stopped("Demo: Cancelled by app quit"), be._say_stopped("Other: Cancelled by app quit")
+    assert opened(("info", "A 1.0 installed.")) == [("info", "Update installed (+2 more in the App log)")]
+    assert backend.keep_setup_note(be.db, "Update installed", "info")
+    assert opened(("info", "A 1.0 installed."), ("error", "B: no checksum")) == [("error", "B: no checksum (+2 more in the App log)")]
+    assert opened() == [] and be._kept_said == {} and be._kept_shown is None
     import reqdocs
     r = " ".join(reqdocs.item("R5.5.1").split())
     assert ("One rule holds for every message, of either kind, an error or a confirmation of a finished action: it is kept by the running AppKata "
-            "and said when the window next opens") in r
-    assert "At most 5 are kept" in r and "ends with how many more the App log has" in r and "None is dropped on purpose" in r
-    assert "The same message is kept once, as an error if it came as one" in r
+            "until the window next opens") in r
+    assert ('Messages are never joined: the window says one, the first error kept, else the first confirmation, and every other one only adds a count '
+            'after it, "(+N more in the App log)".') in r
+    assert "The same message is kept once, as an error if it came as one" in r and "At most 5" not in r
+    assert "The App log has each message the window didn't say, as not said." in r
 
 
-def test_the_app_log_says_which_kept_message_the_opening_does_not_say(be, caplog):
-    # (#1025's review, P1-6: every kept text was logged as "said when it next opens", a dropped one too, and the
-    # message's count sends the user to the App log for exactly those)
+def test_a_message_kept_while_the_kept_one_is_still_on_screen_only_raises_its_count(be, caplog):
     import logging
-    be.windowShown(), be.windowHidden()
-    with caplog.at_level(logging.INFO, logger="appkata"):
-        for n in range(6):
-            be._toast.emit("error", f"E{n}")
-    lines = [r.getMessage() for r in caplog.records]
-    assert [m for m in lines if "not said" in m] == ["over 5 kept for the window: not said when it opens, E0"]
-    assert sum("said when it next opens, E" in m for m in lines) == 6
+    from PySide6.QtCore import QObject, QPoint, Qt
+    from PySide6.QtTest import QTest
+    kept = []
+    be.toastKept.connect(lambda k, text: kept.append((k, text)))
+    engine, win = _main_window(be)
+    try:
+        shown = win.findChild(QObject, "keptToast")
+        be._toast.emit("info", "Demo 1.1 updated.")             # kept at a start in the tray
+        win.show()
+        assert wait(lambda: shown.property("opacity") == 1) and shown.property("text") == "Demo 1.1 updated."
+        # the window is closed with the message unread, and more is kept: at the next opening its text stays, with a count
+        win.hide()
+        assert wait(lambda: be._window_open is False)
+        with caplog.at_level(logging.INFO, logger="appkata"):
+            be._toast.emit("error", "Sync failed: no network")  # (an error too: the one on screen is not replaced by it)
+            win.show()
+            assert wait(lambda: len(kept) == 2) and shown.property("text") == "Demo 1.1 updated. (+1 more in the App log)"
+        assert [r.getMessage() for r in caplog.records if "not said" in r.getMessage()] == [
+            "not said in the window, which says one message and counts this one: Sync failed: no network"]
+        assert (shown.property("kind"), shown.property("opacity")) == ("info", 1) and not shown.property("hiding")
+        win.showMinimized()                                     # ...and N counts up, at each opening with more kept
+        assert wait(lambda: be._window_open is False)
+        be._toast.emit("info", "Other 2.0 installed."), be._toast.emit("info", "Demo 1.1 updated."), be._toast.emit("error", "Other: no checksum")
+        win.showNormal()
+        assert wait(lambda: len(kept) == 3) and shown.property("text") == "Demo 1.1 updated. (+3 more in the App log)"      # (its own text again counts nothing)
+        win.hide(), wait(lambda: be._window_open is False), win.show()
+        assert not wait(lambda: len(kept) > 3, 0.2)             # an opening with nothing more kept says nothing again
+        # closed by its click, the next kept message is said as itself, counting from nothing
+        middle = QPoint(int(shown.property("x") + shown.property("width") / 2), int(shown.property("y") + shown.property("height") / 2))
+        QTest.mouseClick(win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, middle)
+        assert wait(lambda: shown.property("opacity") == 0 and be._kept_shown is None) and be._kept_count == 0
+        win.hide()
+        assert wait(lambda: be._window_open is False)
+        be._toast.emit("info", "Other 2.1 updated.")
+        win.show()
+        assert wait(lambda: len(kept) == 4 and shown.property("opacity") == 1) and kept[3] == ("info", "Other 2.1 updated.")
+        assert shown.property("text") == "Other 2.1 updated."
+    finally:
+        _close_main_window(engine, win)
+    import reqdocs
+    r = " ".join(reqdocs.item("R5.5.1").split())
+    assert ("A message kept while that one is still on screen, closed by nobody, doesn't take its place when the window next opens: the text stays "
+            "and N counts up.") in r
+    assert 'with a count of any others kept, "(+N more in the App log)" (R5.5.1)' in " ".join(reqdocs.item("R2.11.5").split())
 
 
 def test_a_backend_no_window_has_told_anything_says_a_toast_as_it_comes(be):

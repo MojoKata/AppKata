@@ -51,14 +51,16 @@ bottom of the window.
 R5.5.1. **A window nobody sees.** No message is shown in a window that isn't on screen: one
 closed to the tray (R1.7.1), minimized, made and not opened yet after a start in the tray, or
 closed by a Quit that waits (R1.7.3). One rule holds for every message, of either kind, an error or a confirmation of a
-finished action: it is kept by the running AppKata and said when the window next opens, in the
-one message that stays until it is closed (R2.11.5), after what was kept of AppKata's own setup
-and of what a Quit stopped, the errors before the confirmations. The window a second start
-brings back while a Quit waits says it only once that Quit is cancelled. The same message is kept once,
-as an error if it came as one. At most 5 are kept, an older confirmation going before any error, and
-the message then ends with how many more the App log has: the messages it doesn't say, each of which
-the App log has as not said. None is dropped on purpose, and none is kept past the
-running AppKata: only the setup's are in its record.
+finished action: it is kept by the running AppKata until the window next opens, and that opening
+says what was kept in the one message that stays until it is closed (R2.11.5). Messages are never
+joined: the window says one, the first error kept, else the first confirmation, and every other
+one only adds a count after it, "(+N more in the App log)". What was kept of AppKata's own setup
+and of what a Quit stopped come before the others in that order. A message kept while that one is
+still on screen, closed by nobody, doesn't take its place when the window next opens: the text
+stays and N counts up. The App log has each message the window didn't say, as not said. The window
+a second start brings back while a Quit waits says what was kept only once that Quit is cancelled.
+The same message is kept once, as an error if it came as one. None is dropped on purpose, and none
+is kept past the running AppKata: only the setup's are in its record.
 
 R5.5.2. **What a message says.** A message (a toast, an error, a refusal, a dialog's text that
 says what happened or why not) never names AppKata: its reader is in it. An error says what is
