@@ -37,6 +37,32 @@ def parser() -> argparse.ArgumentParser:
     return ap
 
 
+# Qt's own options that take their value as the next argument (QApplication's and QGuiApplication's, Qt 6.12), by
+# name, without their dash. Each is taken with `=` too (`-style=fusion`), which is one argument and needs no list.
+QT_TAKES_A_VALUE = frozenset({"style", "stylesheet", "platform", "platformpluginpath", "platformtheme", "plugin", "qwindowgeometry",
+                              "qwindowicon", "qwindowtitle", "session", "display", "geometry", "qmljsdebugger"})
+
+
+def qt_options(argv: list[str]) -> tuple[list[str], list[str]]:
+    """The arguments less Qt's own options that have their value apart, and those options with
+    their values, for Qt. `-style fusion` lost its value: `-style` was left to Qt as an argument
+    AppKata doesn't know, and `fusion`, alone, was read as the link (CR1, #1004). Qt takes two
+    dashes as one. Everything after `--` is AppKata's own."""
+    ours, qts, at = [], [], 0
+    while at < len(argv):
+        arg = argv[at]
+        if arg == "--":
+            ours += argv[at:]
+            break
+        if arg.startswith("-") and arg.lstrip("-") in QT_TAKES_A_VALUE and len(arg) - len(arg.lstrip("-")) <= 2 and at + 1 < len(argv):
+            qts += [arg, argv[at + 1]]
+            at += 2
+        else:
+            ours.append(arg)
+            at += 1
+    return ours, qts
+
+
 def from_other(msg: dict, backend, show_window, open_link) -> None:
     """What the running AppKata does with what a second start hands over (R1.9): its window, and for a
     link the Add source dialog. While a Quit waits for an install to end (R1.7.3) the window says so and
@@ -527,7 +553,9 @@ def main(argv: list[str] | None = None) -> int:
     if os.name == "nt":
         use_the_console()
     ap = parser()
-    a, qt_args = ap.parse_known_args(argv)
+    ours, with_values = qt_options(sys.argv[1:] if argv is None else list(argv))
+    a, qt_args = ap.parse_known_args(ours)
+    qt_args = with_values + qt_args
     from appkata_core.platform import set_own
     if a.data_dir:              # this process's own, as each name set here is: no app it starts is given it (platform.child_env)
         set_own("APPKATA_DATA", os.path.abspath(a.data_dir))

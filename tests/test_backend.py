@@ -3789,6 +3789,63 @@ def test_the_software_backend_is_chosen_in_qt_and_an_app_started_on_windows_is_g
         assert said == {"chose": True, "qt": "software", "drawn in software": True, "given": {}, "own": {}}
 
 
+# CR1, #1004 (PR #970's VM run 3): `appkata -style fusion` read `fusion` as the link. Qt's own options are left to Qt
+# as arguments AppKata doesn't know, and one whose value is the next argument left that value behind, alone, where
+# the one argument AppKata takes without a name is the link. How it slipped past: every test and script wrote Qt's
+# options with `=`. The class is an option of another program's whose value is a separate argument, so each one Qt
+# has is asked here in both forms, and the arguments are read as main() reads them.
+def test_qts_own_options_keep_their_values_and_only_a_link_is_the_link():
+    from appkata import app
+
+    def read(*argv):
+        ours, with_values = app.qt_options(list(argv))
+        a, rest = app.parser().parse_known_args(ours)
+        return a.link, a.tray, with_values + rest
+    assert read("-style", "fusion") == ("", False, ["-style", "fusion"])
+    assert read("-style=fusion") == ("", False, ["-style=fusion"])
+    assert read("--style", "fusion", "--tray", "appkata://add/x") == ("appkata://add/x", True, ["--style", "fusion"])
+    assert read("appkata://add/x", "-platform", "offscreen", "-qwindowtitle", "a b") == ("appkata://add/x", False, ["-platform", "offscreen", "-qwindowtitle", "a b"])
+    for name in sorted(app.QT_TAKES_A_VALUE):
+        assert read(f"-{name}", "value") == ("", False, [f"-{name}", "value"]), name
+        assert read(f"-{name}=value") == ("", False, [f"-{name}=value"]), name
+    assert read("-reverse", "appkata://add/x") == ("appkata://add/x", False, ["-reverse"])      # an option of Qt's with no value takes none
+    assert read("-style") == ("", False, ["-style"])                                            # ...and one with none given is Qt's to refuse
+    assert read("--", "-style") [0:2] == ("-style", False)                                      # after `--` everything is AppKata's own
+    assert app.names_a_style(["-style", "fusion"]) and app.names_a_style(["--style=fusion"]) and not app.names_a_style(["-stylesheet", "x.qss", "style"])
+    main = open(app.__file__, encoding="utf-8").read().split("\ndef main(")[1]
+    assert main.index("qt_options(") < main.index("parse_known_args(ours)") < main.index("basic_style(qt_args)") < main.index("QApplication([sys.argv[0]] + qt_args)")
+
+
+# CR1, #982: the Basic style was `QT_QUICK_CONTROLS_STYLE=Basic` in AppKata's own environment, which every app it
+# started was given. It is chosen in Qt now, where the user named none. In a process of its own: the choice is the
+# process's, and Qt keeps the first.
+_CHOOSES_ITS_STYLE = '''
+import json, os, sys
+from appkata import app
+chose = app.basic_style(sys.argv[1:])
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQuickControls2 import QQuickStyle
+qt = QGuiApplication(["appkata"] + sys.argv[1:])
+engine = QQmlApplicationEngine()
+engine.loadData(b"import QtQuick; import QtQuick.Controls; ApplicationWindow { Button { text: 'x' } }")
+print(json.dumps({"chose": chose, "style": QQuickStyle.name(), "loaded": bool(engine.rootObjects()),
+                  "own": os.environ.get("QT_QUICK_CONTROLS_STYLE")}))
+'''
+
+
+@pytest.mark.parametrize("users, args, style", [({}, [], "Basic"), ({"QT_QUICK_CONTROLS_STYLE": "Fusion"}, [], "Fusion"), ({}, ["-style", "Fusion"], "Fusion"),
+                                                ({}, ["-style=Fusion"], "Fusion")], ids=["none named", "the environment's", "-style", "-style="])
+def test_the_basic_style_is_chosen_in_qt_unless_the_user_named_one_and_nothing_is_written_for_it(tmp_path, monkeypatch, users, args, style):
+    monkeypatch.delenv("QT_QUICK_CONTROLS_STYLE", raising=False)
+    for name, value in users.items():
+        monkeypatch.setenv(name, value)
+    ran = _runs(tmp_path, _CHOOSES_ITS_STYLE, *args)
+    assert ran is not None and ran.returncode == 0, ran and ran.stderr
+    said = json.loads(ran.stdout.strip().splitlines()[-1])
+    assert said == {"chose": style == "Basic", "style": style, "loaded": True, "own": users.get("QT_QUICK_CONTROLS_STYLE")}
+
+
 # PR #970's Windows VM run, V1 (a regression of #912's fix): every start wrote a WARNING of Qt's to the App log,
 # 'Parameter "visibility" is not declared', from Main.qml's onVisibilityChanged, which read the signal's own parameter
 # by its name. How it slipped past: the tests that load Main.qml read what the window does, and nothing read what Qt
