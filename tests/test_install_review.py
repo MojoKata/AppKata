@@ -1972,10 +1972,10 @@ _HOSTS_HTTP_REFUSES = {
                     "https://good.example%2F:pw@evil.example/x", "https://user:pw@\u65e5\u672c\u8a9e.jp/x", "https://user@a..b/x",
                     "https://a%40b@example.org/x", "https://@example.org/x"],
 }
-_SAYS = {"a character no name has": "Download address unsupported: host is not a host name or an address with its port",
-         "a port in escapes": "Download address unsupported: host is not a host name or an address with its port",
-         "longer than 253": "Download address unsupported: host name longer than 253 characters",
-         "a user part": "Download address unsupported: user name before the host (remove it)"}
+_SAYS = {"a character no name has": "Download address unsupported: host must be a name or an address:port",
+         "a port in escapes": "Download address unsupported: host must be a name or an address:port",
+         "longer than 253": "Download address unsupported: host name must be less than 254 characters",
+         "a user part": "Download address unsupported: user name is not allowed"}
 
 
 @pytest.mark.parametrize("what", list(_HOSTS_HTTP_REFUSES))
@@ -2001,7 +2001,8 @@ def test_a_download_refuses_the_host_parts_http_refuses_in_ascii_too_and_any_use
     r44 = " ".join(reqdocs.item("R4.4").split())
     assert ("Nor is an `https:` address with a user part before its host, a host name of more than 253 characters, or a host part "
             "in ASCII that is no host name or address and its port (`a+b.example`), none of which Http asks for either (R3.1.1): "
-            "the install says so.") in r44
+            "the install says what works, \"Download address unsupported: user name is not allowed\", \"host name must be less than 254 "
+            "characters\" or \"host must be a name or an address:port\".") in r44
 
 
 # PR #970's review, P1-17 (latent: the same at the base). A download's first address goes through the one host rule
@@ -2013,9 +2014,9 @@ def test_a_download_refuses_the_host_parts_http_refuses_in_ascii_too_and_any_use
 _SENT_ON_TO = {
     "https://ex%C3%A4mple.org%3A443/x": "Download address unsupported: host has an escaped ':' (%3A; write the host without escapes)",
     "https://a%40b.example/x": "Download address unsupported: host has an escaped '@' (%40; write the host without escapes)",
-    "https://" + ".".join(["a" * 60] * 4) + "." + "b" * 10 + "/x": "Download address unsupported: host name longer than 253 characters",
-    "https://user@example.org/x": "Download address unsupported: user name before the host (remove it)",
-    "https://a+b.example/x": "Download address unsupported: host is not a host name or an address with its port",
+    "https://" + ".".join(["a" * 60] * 4) + "." + "b" * 10 + "/x": "Download address unsupported: host name must be less than 254 characters",
+    "https://user@example.org/x": "Download address unsupported: user name is not allowed",
+    "https://a+b.example/x": "Download address unsupported: host must be a name or an address:port",
     "https://a\uab80b.example/x": "Download address unsupported: host name is read as another host, or none, by other programs (use its xn-- form)",
     "https://\u023aB.example/x": "Download address unsupported: host name capitalization matches two hosts (use lower case or xn-- form)",
     "https://ex\u00e4mple.org/x": "", "https://ex%C3%A4mple.org:8443/x": "", "https://example.org/x": "",      # asked for

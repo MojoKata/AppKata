@@ -154,11 +154,13 @@ NOT_AN_HTTPS_ADDRESS = ("that isn't an https address a Trust can have: it is htt
 # that met every point it named was refused with it (#965's review, P1-3); the limits were then added to it,
 # which made it 480 characters that its reader had to find the one fault in, and of a host in another script it
 # said "at most 253 characters" of one that is 230 as written and 254 in its IDNA form (P2-1).
-HOST_TOO_LONG = "that address's host is over 253 characters, the most a name has"
-HOST_TOO_LONG_AS_SENT = "that address's host is over 253 characters in its IDNA form, the most a name has"
-PART_TOO_LONG = "a part of that address's host, between two dots, is over 63 characters"
-PART_TOO_LONG_AS_SENT = "a part of that address's host, between two dots, is over 63 characters in its IDNA form"
-EMPTY_PART = "that address's host has two dots with nothing between them"
+# Each in the owner's form for a message, "<thing> <state>: <cause>", and saying what works, not what the host is
+# over (CR1 #1009; the wording is the owner's).
+HOST_TOO_LONG = "Trust address unsupported: host name must be less than 254 characters"
+HOST_TOO_LONG_AS_SENT = "Trust address unsupported: host name must be less than 254 characters in its IDNA form"
+PART_TOO_LONG = "Trust address unsupported: each part of the host name must be less than 64 characters"
+PART_TOO_LONG_AS_SENT = "Trust address unsupported: each part of the host name must be less than 64 characters in its IDNA form"
+EMPTY_PART = "Trust address unsupported: each part of the host name must have at least one character"
 
 
 # Letters and marks that are written and not seen, which git (libidn2) connects nowhere for: the Hangul fillers and

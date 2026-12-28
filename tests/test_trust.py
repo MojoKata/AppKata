@@ -5020,24 +5020,27 @@ def test_an_https_address_that_is_refused_is_told_what_an_https_address_is_held_
 # no other, at `locate`, at Add trust's check and at an import, and for the hosts of every other test's lists:
 # one that is told a limit is over it by a count made here, apart from the rule, and a host in ASCII that is
 # refused is always told one.
-OVER_A_LIMIT = {"253-written": (".".join(["a" * 50] * 5), "that address's host is over 253 characters, the most a name has"),
-                "253-written-and-a-final-dot": (".".join(["a" * 50] * 5) + ".", "that address's host is over 253 characters, the most a name has"),
-                "253-written-in-another-script": (".".join(["u\u0308" * 31] * 4 + ["aaa"]), "that address's host is over 253 characters, the most a name has"),
-                "253-as-sent": (".".join(["ü" * 50] * 4 + ["a" * 26]), "that address's host is over 253 characters in its IDNA form, the most a name has"),
-                "a-part-of-64": ("a" * 64 + ".example", "a part of that address's host, between two dots, is over 63 characters"),
-                "a-part-of-64-in-another-script": ("u\u0308" * 32 + ".example", "a part of that address's host, between two dots, is over 63 characters"),
-                "a-part-of-64-as-sent": ("ü" * 58 + ".example", "a part of that address's host, between two dots, is over 63 characters in its IDNA form"),
-                "an-empty-part": ("a..example", "that address's host has two dots with nothing between them"),
-                "an-empty-part-last": ("example.org..", "that address's host has two dots with nothing between them"),
-                "an-empty-part-in-another-script": ("münchen..example", "that address's host has two dots with nothing between them")}
+OVER_A_LIMIT = {"253-written": (".".join(["a" * 50] * 5), "Trust address unsupported: host name must be less than 254 characters"),
+                "253-written-and-a-final-dot": (".".join(["a" * 50] * 5) + ".", "Trust address unsupported: host name must be less than 254 characters"),
+                "253-written-in-another-script": (".".join(["u\u0308" * 31] * 4 + ["aaa"]), "Trust address unsupported: host name must be less than 254 characters"),
+                "253-as-sent": (".".join(["ü" * 50] * 4 + ["a" * 26]), "Trust address unsupported: host name must be less than 254 characters in its IDNA form"),
+                "a-part-of-64": ("a" * 64 + ".example", "Trust address unsupported: each part of the host name must be less than 64 characters"),
+                "a-part-of-64-in-another-script": ("u\u0308" * 32 + ".example", "Trust address unsupported: each part of the host name must be less than 64 characters"),
+                "a-part-of-64-as-sent": ("ü" * 58 + ".example", "Trust address unsupported: each part of the host name must be less than 64 characters in its IDNA form"),
+                "an-empty-part": ("a..example", "Trust address unsupported: each part of the host name must have at least one character"),
+                "an-empty-part-last": ("example.org..", "Trust address unsupported: each part of the host name must have at least one character"),
+                "an-empty-part-in-another-script": ("münchen..example", "Trust address unsupported: each part of the host name must have at least one character")}
 
 
 @pytest.mark.parametrize("host, said", [pytest.param(*case, id=name) for name, case in OVER_A_LIMIT.items()])
 def test_an_https_host_over_a_limit_of_a_name_is_told_that_limit_and_nothing_else(tmp_path, host, said):
     from appkata_core import transfer
     assert said in (gitsig.HOST_TOO_LONG, gitsig.HOST_TOO_LONG_AS_SENT, gitsig.PART_TOO_LONG, gitsig.PART_TOO_LONG_AS_SENT, gitsig.EMPTY_PART)
-    # the owner's rule for a message: what is wrong, tersely, and never the app's name
-    assert len(said) <= 90 and "AppKata" not in said and gitsig._over_a_limit(host) == said
+    # the owner's rule for a message (CR1 #1009): never the app's name, "<thing> <state>: <cause>", and of a limit what
+    # works ("must be less than", "must have at least"), never what the host is over
+    assert len(said) <= 110 and "AppKata" not in said and gitsig._over_a_limit(host) == said
+    assert re.fullmatch(r"Trust address unsupported: (host name|each part of the host name) must (be less than (254|64) characters( in its IDNA form)?"
+                        r"|have at least one character)", said) and " over " not in said
     for url in (f"https://{host}/jo/reviews.git", f"https://git@{host}:8443/jo/AppKata.md", f"https://{host}"):
         with pytest.raises(gitsig.GitError) as e:
             gitsig.locate(url)
@@ -5061,8 +5064,9 @@ def test_an_https_host_over_a_limit_of_a_name_is_told_that_limit_and_nothing_els
                 gitsig.locate(url)
             assert str(e.value) == gitsig.NOT_AN_SSH_ADDRESS
     r = " ".join(reqdocs.item("R7.6.1").split())
-    assert ("for one that starts `https://`, what an https address is held to, or, when its host is over one of a name's limits, that limit and "
-            "nothing else: the name's 253 characters or a part's 63, as it is written or in its IDNA form, or a part with nothing in it.") in r
+    assert ("for one that starts `https://`, what an https address is held to, or, when its host is over one of a name's limits, what works for "
+            "that limit and nothing else, as \"Trust address unsupported: host name must be less than 254 characters\": the host name less than 254 "
+            "characters or each part of it less than 64, as it is written or \"in its IDNA form\", or each part with at least one character.") in r
 
 
 def test_a_host_is_told_a_limit_only_when_it_is_over_it_and_a_refused_host_in_ascii_always_is():
@@ -5504,7 +5508,7 @@ def test_a_trusts_address_on_a_host_longer_than_any_is_refused_at_once(tmp_path,
         gitsig.locate(url)
     # an SSH address's host is read by no codec either, refused or taken
     gitsig.ssh_target(f"ssh://git@{host}/x"), gitsig.ssh_target(f"git@{host}:jo/reviews.git")
-    assert sync.preview_trust(Http(), url).error == "That address's host is over 253 characters, the most a name has."
+    assert sync.preview_trust(Http(), url).error == "Trust address unsupported: host name must be less than 254 characters."
     # an import, of a file someone else wrote: each such Trust of it is a problem, and nothing of its host is read
     db = DB(str(tmp_path / "appkata.db"))
     out = transfer.apply(db, Http(), {"trusts": [{"url": url, "name": "One"}, {"url": url + "/AppKata.md", "name": "Two"}]}, str(tmp_path))

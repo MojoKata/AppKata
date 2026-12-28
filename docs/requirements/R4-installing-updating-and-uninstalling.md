@@ -279,7 +279,7 @@ asked from either (R3.1.1): the install says so, and written in lower case it is
 downloaded from. Nor is an `https:` address whose host part has a character that ends or divides it written as a `%` escape (`:`, `@`, `/`, `\`, `?`, `#`, `[` or `]`, as in `example.org%3A443`), which Http asks for nowhere either (R3.1.1): the install says so. Only an `https:` address is
 read so, and only a name: a host that IDNA would make an address of (full-width digits) is left as
 written, and plain `http:` is this computer's by its own words alone. The address a redirect
-names is read the same way, and refused or rewritten as a first address is. Nor is an `https:` address with a user part before its host, a host name of more than 253 characters, or a host part in ASCII that is no host name or address and its port (`a+b.example`), none of which Http asks for either (R3.1.1): the install says so.
+names is read the same way, and refused or rewritten as a first address is. Nor is an `https:` address with a user part before its host, a host name of more than 253 characters, or a host part in ASCII that is no host name or address and its port (`a+b.example`), none of which Http asks for either (R3.1.1): the install says what works, "Download address unsupported: user name is not allowed", "host name must be less than 254 characters" or "host must be a name or an address:port".
 
 A signature a publisher puts beside a release's file (a GPG `.asc` or `.sig`, a minisign
 `.minisig`, a sigstore bundle) is not checked.

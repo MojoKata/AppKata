@@ -114,8 +114,10 @@ before anything on this computer or the network is asked about it, whether it wa
 (R11.2), or is the address a Trust already has; the Add trust dialog then says which addresses a
 Trust can have, and for an address in the form of an SSH one, what an SSH address is held to;
 for one that starts `https://`, what an https address is held to, or, when its host is over one
-of a name's limits, that limit and nothing else: the name's 253 characters or a part's 63, as it
-is written or in its IDNA form, or a part with nothing in it. Either message says that the
+of a name's limits, what works for that limit and nothing else, as "Trust address unsupported:
+host name must be less than 254 characters": the host name less than 254 characters or each
+part of it less than 64, as it is written or "in its IDNA form", or each part with at least one
+character. Either message says that the
 scheme is written in small letters, and an address whose scheme isn't is told the one for its
 form. A web address of a file on a forge is read as a browser shows it: the
 percent-encoded characters in its branch and its path (`%20` for a space, `%C3%A9` for é) stand

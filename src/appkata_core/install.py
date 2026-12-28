@@ -244,13 +244,13 @@ def _host_as_sent(url: str) -> str:
         # up (`user@example.org`), so no such address was ever downloaded from, and an escaped divider before
         # the `@` passed the check below, which reads what follows it: `https://good.example%2f@evil.example/x`
         # (PR #970's review, P1-13). Not said back: it may be a password.
-        raise UnsupportedHost("Download address unsupported: user name before the host (remove it)")
+        raise UnsupportedHost("Download address unsupported: user name is not allowed")
     if escaped := _ESCAPED_IN_HOST.search(host_port):
         raise EscapedHost(f"Download address unsupported: host has an escaped '{urllib.parse.unquote(escaped[0])}' "
                           f"({escaped[0]}; write the host without escapes)")
     written, colon, port = host_port.partition(":")
     name = urllib.parse.unquote(written)        # as urllib sends it: Request.host is the host part with its escapes decoded
-    too_long = UnsupportedHost(f"Download address unsupported: host name longer than {_LONGEST_NAME} characters")
+    too_long = UnsupportedHost(f"Download address unsupported: host name must be less than {_LONGEST_NAME + 1} characters")
     if len(name) - name.endswith(".") > _LONGEST_NAME:
         raise too_long
     if name.isascii():
@@ -262,7 +262,7 @@ def _host_as_sent(url: str) -> str:
         # and fails as an address that isn't a valid one, with that failure's own words (_UNSENDABLE): a name
         # with no IDNA form, a port that is no number, a space or a control character.
         if not _a_host_and_port(host_port) and _is_sent(name, port):
-            raise UnsupportedHost("Download address unsupported: host is not a host name or an address with its port")
+            raise UnsupportedHost("Download address unsupported: host must be a name or an address:port")
         return url
     if why := two_hosts(name):
         raise TwoHosts(f"AppKata doesn't download from this address ({one_line(url)[:200]}): {why}; "
