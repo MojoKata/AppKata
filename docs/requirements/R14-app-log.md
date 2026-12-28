@@ -41,9 +41,8 @@ As AppKata ends it tries such lines for a second more; one the file still refuse
 
 R14.4.1. When AppKata.log would pass 2 MB:
 
-1. AppKata-prev.log is deleted, if it exists.
-2. AppKata.log is renamed to AppKata-prev.log.
-3. The next line starts a new AppKata.log.
+1. AppKata.log is renamed to AppKata-prev.log, which replaces the previous one in the same step.
+2. The next line starts a new AppKata.log.
 
 While another program has either file so that it can't be renamed, nothing is deleted: lines go
 on into AppKata.log, past 2 MB, and each line tries again.

@@ -6492,6 +6492,27 @@ def test_a_rotation_of_the_app_log_that_is_refused_deletes_nothing_and_loses_no_
     assert ("While another program has either file so that it can't be renamed, nothing is deleted: lines go on into AppKata.log, "
             "past 2 MB, and each line tries again.") in " ".join(reqdocs.item("R14.4.1").split())
 
+# PR #1018's review, P2-4: R14.4.1's steps still read "the previous log is deleted" and then "renamed", the two
+# steps P1-8's fix made one, beside a new paragraph saying a refused rename deletes nothing: the section said both.
+# How it slipped past: P1-8's text test read the paragraph it added and not the steps it changed the meaning of.
+# The class is a requirement's list left as it was under a fix to what it lists. So the steps are held to the
+# rotation's own: one call, and the item's numbers as the code cites them.
+def test_r14_4_1s_steps_are_the_rotations_own_one_rename_that_replaces_the_previous_log():
+    import ast
+    import inspect
+    import re
+    import reqdocs
+    from appkata_core import applog
+    said = " ".join(reqdocs.item("R14.4.1").split())
+    assert ("When AppKata.log would pass 2 MB: 1. AppKata.log is renamed to AppKata-prev.log, which replaces the previous one in the "
+            "same step. 2. The next line starts a new AppKata.log. While another program has either file") in said
+    assert "deleted, if it exists" not in said and "3." not in said
+    rotate = ast.parse(inspect.getsource(applog.TwoFileHandler._rotate).lstrip()).body[0]
+    calls = [ast.unparse(n) for n in ast.walk(rotate) if isinstance(n, ast.Call)]
+    assert calls == ["os.replace(self.path, self.prev)"]          # the one step, which is what the item's first step says
+    cited = set(re.findall(r"14\.4\.1\.\d", inspect.getsource(applog)))
+    assert cited == {"14.4.1.1", "14.4.1.2"}                      # ...and the source cites no step the item no longer has
+
 # PR #1018's review, P1-9: a line holding half a character (a lone surrogate: a file name that isn't UTF-8, read
 # by `os.listdir`; text read with `surrogateescape`) can't be made UTF-8, so the handler's own measuring and its
 # write both raised, and the line was dropped with a logging error. How it slipped past: the one test of such a line

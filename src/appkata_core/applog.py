@@ -207,7 +207,7 @@ class TwoFileHandler(logging.Handler):
 
     def _rotate(self) -> None:
         """AppKata.log becomes AppKata-prev.log, in one step that takes the old one's place
-        (14.4.1.1 and 14.4.1.2); the next line opens the new one (14.4.1.3). Nothing is closed for
+        (14.4.1.1); the next line opens the new one (14.4.1.2). Nothing is closed for
         it: the file is open only while a line is written.
 
         The previous log was deleted first, and then the rename tried. A program that has either
