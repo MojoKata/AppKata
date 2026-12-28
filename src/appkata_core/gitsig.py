@@ -330,7 +330,7 @@ def locate(url: str) -> Location:
     if m:
         return Location(m.group(1) + ".git" if "github.com" in m.group(1) else m.group(1), _named(m.group(3)), _named(m.group(2)))
     m = re.match(r"^(https://.+?)/(.+\.md)$", u, re.I) if a_file else None
-    if m and not u.endswith(".git"):
+    if m:
         return Location(m.group(1), _named(m.group(2)))
     return Location(u, "")
 
