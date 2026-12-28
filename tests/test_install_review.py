@@ -553,7 +553,7 @@ def test_tarball_and_foreign_refused(env, server):
     a = Asset("tool-1.2-linux-x86_64.tar.gz", base + "/tool-1.2-linux-x86_64.tar.gz")
     rec = install.install(env, {**APP, "name": "tool"}, a, "tarball", [a])
     assert rec["exec"].endswith("tool-1.2/tool") and rec["verified"] == "unverified"
-    with pytest.raises(install.InstallError, match="outside AppKata"):
+    with pytest.raises(install.InstallError, match="installed another way"):
         install.install(env, {**APP, "foreign": "/usr/share/applications/tool.desktop"}, a, "tarball", [a])
 
 

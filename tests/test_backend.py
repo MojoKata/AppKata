@@ -966,7 +966,7 @@ def test_a_filter_re2_has_no_memory_to_read_is_said_as_that_by_every_road_and_no
     # texts no other filter of this process has: what is kept of them is this test's own
     typed, other = (rf"(no-memory-{uuid.uuid4().hex[:12]}-)?x86_64\.AppImage$" for _ in range(2))
     why, tried, real = assets.NO_MEMORY, [], re2.compile
-    assert "memory" in why and "restart AppKata" in why and "syntax" not in why
+    assert "memory" in why and "restart to have it read" in why and "AppKata" not in why and "syntax" not in why
     not_read = {"file": "", "note": f"Not read: {why}"}
 
     def no_memory(pattern, options=None):
