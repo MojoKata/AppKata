@@ -3339,25 +3339,67 @@ def test_a_warning_from_a_thread_of_qts_during_the_hand_over_waits_for_no_python
     assert "Timers cannot be started" not in _app_log(tmp_path)         # ...and nothing Qt said before it was in is there
 
 
+def _names_of(text, name):
+    """Every place a Python source says `name`, however: as a name or an attribute (each is a NAME token, wherever
+    its call's parentheses are), as an imported name with or without `as`, or inside a string (`getattr`'s way).
+    Its line and what the line holds, comments and docstrings left out."""
+    import io
+    import tokenize
+    found, first = [], True
+    lines = text.splitlines()
+    for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+        if tok.type in (tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENCODING):
+            first = tok.type != tokenize.COMMENT and (first or tok.type in (tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT))
+            continue
+        docstring = first and tok.type == tokenize.STRING       # a statement that is only a string says nothing to Python
+        first = False
+        if (tok.type == tokenize.NAME and tok.string == name) or (tok.type == tokenize.STRING and name in tok.string and not docstring) \
+                or (tok.type == getattr(tokenize, "FSTRING_MIDDLE", -1) and name in tok.string):
+            found.append((tok.start[0], lines[tok.start[0] - 1].strip()))
+    return found
+
+
 def test_no_message_handler_in_python_is_ever_taken_out():
     """PySide6 forgets a handler the moment another, or none, is installed, and a thread of Qt's that waits for
     Python's lock on its way into it then calls what is gone (above). So the source installs one handler, once,
-    in main() after its hand-overs, and nothing else names the function at all."""
-    import re
+    through single.install_message_handler, which main() calls after its hand-overs, and nothing else names
+    Qt's function at all.
+
+    CR1, #991: this found a call only as the name, an open parenthesis and the close on one line. An alias
+    (`import ... as install`), a call wrapped after its parenthesis or `getattr(QtCore, "qInstall...")` took a
+    handler out with the test green, and its docstring's "names the function nowhere else" wasn't asked. The
+    class is a rule about a name, held by a pattern for one spelling of its use. So the name is read as Python
+    reads it, by its tokens, and every one of them is accounted for: the import and the one call."""
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    calls = {}
+    named = {}
     for folder, _, files in os.walk(os.path.join(here, "src")):
         for name in files:
             if name.endswith(".py"):
-                text = open(os.path.join(folder, name), encoding="utf-8").read()
-                found = re.findall(r"qInstallMessageHandler\((.*?)\)", text)
+                found = _names_of(open(os.path.join(folder, name), encoding="utf-8").read(), "qInstallMessageHandler")
                 if found:
-                    calls[os.path.relpath(os.path.join(folder, name), here).replace(os.sep, "/")] = found
-    assert calls == {"src/appkata/single.py": ["handler"]}, calls       # single.install_message_handler, which main() calls
+                    named[os.path.relpath(os.path.join(folder, name), here).replace(os.sep, "/")] = [line for _, line in found]
+    assert named == {"src/appkata/single.py": ["from PySide6.QtCore import QObject, Signal, qInstallMessageHandler",
+                                               "qInstallMessageHandler(handler)"]}, named
+    # ...and that one call is install_message_handler's own, which is named in turn only where main() calls it
+    callers = {}
+    for folder, _, files in os.walk(os.path.join(here, "src")):
+        for name in files:
+            if name.endswith(".py"):
+                found = _names_of(open(os.path.join(folder, name), encoding="utf-8").read(), "install_message_handler")
+                if found:
+                    callers[os.path.relpath(os.path.join(folder, name), here).replace(os.sep, "/")] = [line.split("#")[0].strip() for _, line in found]
+    assert callers == {"src/appkata/single.py": ["def install_message_handler(handler) -> None:", '"single.install_message_handler)")'],
+                       "src/appkata/app.py": ["from .single import install_message_handler", "install_message_handler(qt_messages)"]}, callers
     main = open(os.path.join(here, "src", "appkata", "app.py"), encoding="utf-8").read()
     main = main[main.index("\ndef main("):]
-    assert main.count("install_message_handler(qt_messages)") == 1
     assert main.index("one_at_a_time(a, link)") < main.index("install_message_handler(qt_messages)") < main.index("server = listen()")
+    # the reader itself, on each form the pattern missed and on what says nothing
+    forms = ("from PySide6.QtCore import qInstallMessageHandler as install\ninstall(None)\n", "from PySide6 import QtCore\nQtCore.qInstallMessageHandler(\n    None)\n",
+             "from PySide6 import QtCore\ngetattr(QtCore, 'qInstallMessageHandler')(None)\n", "from PySide6 import QtCore\ngetattr(QtCore, 'qInstall' 'MessageHandler')(None)\n",
+             "take_out = f'{1}qInstallMessageHandler'\n")
+    # (the fourth is what no reader of names finds: a name put together when the program runs)
+    assert [len(_names_of(form, "qInstallMessageHandler")) for form in forms] == [1, 1, 1, 0, 1]
+    assert _names_of('def f():\n    """qInstallMessageHandler(None) is the crash."""\n    # qInstallMessageHandler\n    return 1\n', "qInstallMessageHandler") == []
 
 
 # CR1, #993. hand_over was safe for any caller while it took the handler out itself; round 3 removed that (taking one
