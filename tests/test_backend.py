@@ -3690,7 +3690,7 @@ def test_the_lock_is_a_live_process_s_for_as_long_as_it_lives_and_nobodys_once_i
     try:
         assert holder.stdout.readline().strip() == "True"
         assert single.be_first() is False                       # held, and still held however often it is asked
-        (tmp_path / "appkata.lock").read_bytes()                # (reading it takes nothing from its holder)
+        assert (tmp_path / "appkata.lock").read_bytes() == b""  # read by anyone, on Windows too (tests/test_windows.py has the lock's own tests), which takes nothing from its holder
         assert single.be_first() is False
         getattr(holder, ended)()
         holder.wait(30)
@@ -3704,31 +3704,8 @@ def test_the_lock_is_a_live_process_s_for_as_long_as_it_lives_and_nobodys_once_i
     assert single.be_first() is True and single.be_first() is True and single.let_go() is None
 
 
-def test_the_lock_is_the_systems_own_on_windows_too_and_only_held_by_another_is_false(tmp_path, monkeypatch):
-    import errno
-    import sys
-    from appkata import single
-    calls, fails = [], []
-
-    def locking(fd, mode, nbytes):
-        calls.append((fd, mode, nbytes))
-        if fails:
-            raise OSError(fails[0], "said by the system")
-    monkeypatch.setitem(sys.modules, "msvcrt", types.SimpleNamespace(locking=locking, LK_NBLCK=2, LK_LOCK=1))
-    assert single._lock(7, windows=True) is True and calls == [(7, 2, 1)]       # without waiting, and nothing written
-    fails.append(errno.EACCES)
-    assert single._lock(7, windows=True) is False                # another process's
-    fails[:] = [errno.EINVAL]
-    assert single._lock(7, windows=True) is None                 # no lock can be made: the socket alone says who is there
-    if os.name == "nt":
-        return
-    fd = os.open(tmp_path / "f", os.O_RDWR | os.O_CREAT)        # ...as on a file system that has none, on Linux
-    try:
-        import fcntl
-        monkeypatch.setattr(fcntl, "flock", lambda *a: (_ for _ in ()).throw(OSError(errno.ENOLCK, "no locks")))
-        assert single._lock(fd, windows=False) is None
-    finally:
-        os.close(fd)
+# What the lock is on each system, and that only "held by another" is False, is asked where the Windows suite runs it too:
+# tests/test_windows.py (PR #970's VM run 3: this file is skipped whole there, #981).
 
 
 def test_a_first_start_that_cant_listen_for_the_starts_after_it_ends_and_says_so(tmp_path, monkeypatch):

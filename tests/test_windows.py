@@ -5301,3 +5301,184 @@ def test_a_signature_check_that_gives_no_answer_is_no_changed_setup(env, server,
     assert ("A setup that wasn't signed at the download, or whose signature Windows couldn't check then, was verified by its SHA-256 "
             "alone: a signature that checks at the restart changes nothing, and it is run."
             ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
+# ---------------------------------------------------------------- the data folder's lock (R1.9)
+# PR #970's VM run 3, finding 1 (pass 3's P3-3, #987). The lock was Windows' on the file's first byte, on a handle
+# open for writing. A lock of Windows' on bytes is no word to the others as `flock` is: it refuses every read that
+# asks for those bytes, and a handle open for writing refuses whoever opens the file for readers only. So while
+# AppKata ran, no program read `appkata.lock`, and one that held any bytes (it is never emptied) couldn't be copied:
+# Explorer, robocopy and Copy-Item stopped at it, and a backup of the data folder broke.
+# How it slipped past: the lock's tests were made on Linux, whose lock stops no read, with a stand-in for Windows
+# that only wrote down that it was called, and they are in tests/test_backend.py, which the Windows suite skips
+# whole (no PySide6 in its Python, #981): no test of the lock ever ran where the lock is Windows'. The class is a
+# lock that also locks what others read. So the lock is in a module the Windows suite loads, and it is asked two
+# ways: by processes, on whichever system the suite runs (on Windows that is the lock itself), and on every system
+# with a stand-in that keeps Windows' two rules, as the VM showed them, and refuses what Windows refused.
+_OLD_LINES = b"4364\nappkata\nTESTERW-O0QD1QP\n3c9d15eb-724e-4004-a5d6-8738468b0f44\n"     # an older AppKata's (Qt's lock file)
+_HOLDS_THE_LOCK = "import sys, time; from appkata_core import platform; print(platform.hold_lock(sys.argv[1])[0], flush=True); time.sleep(120)"
+
+
+@pytest.mark.parametrize("holds, ended", [(b"", "kill"), (_OLD_LINES, "terminate")], ids=["empty, killed", "an older AppKata's lines, terminated"])     # on Windows both are TerminateProcess
+def test_the_data_folders_lock_is_one_processs_and_its_file_stays_readable_and_copyable(tmp_path, holds, ended):
+    import shutil
+    import subprocess
+    import sys
+    from appkata_core import platform
+    path = tmp_path / "data" / "appkata.lock"
+    path.parent.mkdir()
+    path.write_bytes(holds)
+    (path.parent / "appkata.db").write_bytes(b"beside it")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
+    holder = subprocess.Popen([sys.executable, "-c", _HOLDS_THE_LOCK, str(path)], env=env, stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "True"
+        assert platform.hold_lock(str(path)) == (False, -1)     # a second taker is refused while the first lives
+        assert path.read_bytes() == holds                       # ...and the file is anyone's to read
+        with open(path, "rb") as f:
+            assert f.read(1 << 20) == holds
+        assert shutil.copyfile(path, tmp_path / "one") and (tmp_path / "one").read_bytes() == holds
+        shutil.copytree(path.parent, tmp_path / "backup")       # ...and to copy, alone and with its folder
+        assert sorted(os.listdir(tmp_path / "backup")) == ["appkata.db", "appkata.lock"] and (tmp_path / "backup" / "appkata.lock").read_bytes() == holds
+        if os.name == "nt":                                     # Windows' own copy, which stopped at the file even when it was empty
+            ran = subprocess.run(["cmd", "/c", "copy", "/y", str(path), str(tmp_path / "cmd.lock")], capture_output=True, text=True)
+            assert ran.returncode == 0 and (tmp_path / "cmd.lock").read_bytes() == holds, ran.stdout + ran.stderr
+        assert platform.hold_lock(str(path)) == (False, -1)     # none of which took anything from its holder
+        getattr(holder, ended)()
+        holder.wait(30)
+        got, fd = platform.hold_lock(str(path))                 # the lock went when its holder ended, with nothing cleaned up
+        assert got is True and fd >= 0
+        assert platform.hold_lock(str(path)) == (False, -1)     # ...and is this process's now, on that one open file
+        os.close(fd)
+        got, fd = platform.hold_lock(str(path))
+        assert got is True
+        os.close(fd)
+    finally:
+        holder.kill()
+        holder.communicate()
+    assert path.read_bytes() == holds                           # never written, never removed
+    import reqdocs
+    assert ("The lock stops no other program reading or copying that file while AppKata runs, so a copy of the data folder "
+            "made then is whole.") in " ".join(reqdocs.item("R1.9").split())
+
+
+class _WindowsFiles:
+    """Windows' two rules for a file others have open, as VM run 3 showed them on `appkata.lock`
+    (09-item9-P3-3-*): a program that opens a file for readers only (`ReadAllBytes`, `Get-FileHash`) is
+    refused while any handle is open for writing (a sharing violation, 0x80070020); and a read is
+    refused when the bytes it asks for, which is the size of its buffer and not what the file holds,
+    meet a locked byte of another handle's (a lock violation, 0x80070021). A copy reads the whole
+    file, and nothing of an empty one. It stands in for what the lock calls on Windows: kernel32's
+    `LockFileEx` and `msvcrt.get_osfhandle`, and `msvcrt.locking`, which the lock was before."""
+    SHARING, LOCKED = 32, 33
+
+    def __init__(self, monkeypatch):
+        import ctypes
+        import sys
+        import types
+        self.handles, self.error = {}, 0        # fd: [path, open for writing, [(first byte, bytes) locked]]
+        opens, closes = os.open, os.close
+
+        def opened(path, flags, *a, **k):
+            fd = opens(path, flags, *a, **k)
+            if os.fspath(path).endswith("appkata.lock"):
+                self.handles[fd] = [os.fspath(path), bool(flags & (os.O_RDWR | os.O_WRONLY)), []]
+            return fd
+
+        def closed(fd):
+            self.handles.pop(fd, None)          # a handle's locks go with it
+            closes(fd)
+        monkeypatch.setattr(os, "open", opened)
+        monkeypatch.setattr(os, "close", closed)
+        monkeypatch.setitem(sys.modules, "msvcrt", types.SimpleNamespace(get_osfhandle=lambda fd: fd, locking=self.locking, LK_NBLCK=2))
+        monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=False: types.SimpleNamespace(LockFileEx=lambda *a: self.lock_file_ex(*a)), raising=False)
+        monkeypatch.setattr(ctypes, "get_last_error", lambda: self.error, raising=False)
+
+    def _met(self, path, first, n, but=None):
+        return any(first < at + m and at < first + n for fd, h in self.handles.items() if h[0] == path and fd != but for at, m in h[2])
+
+    def lock_file_ex(self, handle, flags, reserved, low, high, overlapped):
+        at = overlapped._obj                    # ctypes.byref's
+        first, n = at.Offset | at.OffsetHigh << 32, low | high << 32
+        assert flags == 3 and reserved == 0 and n > 0           # for this handle alone, and without waiting
+        if self.error not in (0, self.LOCKED):                  # the system's other refusals (set by the test)
+            return 0
+        if self._met(self.handles[handle][0], first, n, but=handle):
+            self.error = self.LOCKED
+            return 0
+        self.handles[handle][2].append((first, n))
+        self.error = 0
+        return 1
+
+    def locking(self, fd, mode, n):             # LockFile at the handle's own position: the lock as it was
+        import errno
+        first = os.lseek(fd, 0, os.SEEK_CUR)
+        if self._met(self.handles[fd][0], first, n, but=fd):
+            raise OSError(errno.EACCES, "Permission denied")
+        self.handles[fd][2].append((first, n))
+
+    def reads(self, path, for_readers_only=False, buffer=4096):
+        """Another program's read of the whole file, `buffer` bytes asked for at a time."""
+        path = os.fspath(path)
+        if for_readers_only and any(h[1] for h in self.handles.values() if h[0] == path):
+            raise PermissionError(self.SHARING, "being used by another process")
+        size, at = os.path.getsize(path), 0
+        while True:
+            if self._met(path, at, buffer):
+                raise PermissionError(self.LOCKED, "another process has locked a portion of the file")
+            if at >= size:
+                return size
+            at += min(buffer, size - at)
+
+    def copies(self, path, buffer=1 << 20):
+        return self.reads(path, buffer=buffer) if os.path.getsize(path) else 0
+
+
+@pytest.mark.parametrize("holds", [b"", _OLD_LINES], ids=["empty", "an older AppKata's lines"])
+def test_windows_lock_on_the_data_folder_is_on_no_byte_a_read_can_ask_for_and_on_a_handle_for_reading(tmp_path, monkeypatch, holds):
+    import errno
+    from appkata_core import platform
+    win = _WindowsFiles(monkeypatch)
+    path = str(tmp_path / "appkata.lock")
+    with open(path, "wb") as f:
+        f.write(holds)
+    # the stand-in says of the lock as it was what the VM said: no read at all, and no copy of a file that holds bytes
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    win.locking(fd, 2, 1)
+    for reader in ({"for_readers_only": True}, {}):
+        with pytest.raises(PermissionError) as e:
+            win.reads(path, **reader)
+        assert e.value.errno == (win.SHARING if reader else win.LOCKED)
+    if holds:
+        with pytest.raises(PermissionError):
+            win.copies(path)
+    else:
+        assert win.copies(path) == 0
+    os.close(fd)
+    # the lock as it is
+    got, fd = platform.hold_lock(path, windows=True)
+    assert got is True and platform.hold_lock(path, windows=True) == (False, -1)        # one holder, asked without waiting
+    (opened, writes, locked), = win.handles.values()
+    assert not writes and locked == [(platform.LOCK_AT, 1)]
+    for buffer in (1, 4096, 1 << 20, 0x7FFFFFFF, 0xFFFFFFFF):   # up to the most one ReadFile can ask for
+        assert win.reads(path, for_readers_only=True, buffer=buffer) == len(holds)
+        assert win.reads(path, buffer=buffer) == len(holds) and win.copies(path, buffer=buffer) == len(holds)
+    assert platform.LOCK_AT >= 1 << 62          # ...whatever the file comes to hold: no read from inside it reaches the byte
+    with open(path, "rb") as f:
+        assert f.read() == holds                # nothing is written to take it, and the far byte makes the file no longer
+    os.close(fd)
+    assert win.handles == {}
+    got, fd = platform.hold_lock(path, windows=True)            # the handle's end is the lock's
+    assert got is True
+    os.close(fd)
+    win.error = 5                               # any other refusal of the system's: no lock can be made here (the socket alone says who is there)
+    assert platform.hold_lock(path, windows=True) == (None, -1) and win.handles == {}
+    if os.name != "nt":
+        import fcntl
+        fd = os.open(tmp_path / "f", os.O_RDWR | os.O_CREAT)    # ...as on a file system that has none, on Linux
+        try:
+            monkeypatch.setattr(fcntl, "flock", lambda *a: (_ for _ in ()).throw(OSError(errno.ENOLCK, "no locks")))
+            assert platform._lock(fd, windows=False) is None
+        finally:
+            os.close(fd)
+    assert platform.hold_lock(str(tmp_path / "no such folder" / "appkata.lock")) == (None, -1)

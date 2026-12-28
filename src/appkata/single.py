@@ -5,7 +5,6 @@ answered, then exits."""
 from __future__ import annotations
 
 import collections
-import errno
 import getpass
 import hashlib
 import json
@@ -16,7 +15,7 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
 from appkata_core.db import private_dir
-from appkata_core.platform import data_dir
+from appkata_core.platform import data_dir, hold_lock
 
 
 def _user() -> str:
@@ -44,23 +43,6 @@ def server_name() -> str:
 _first: tuple[str, int] | None = None       # the lock this process holds: its file, and the open file the lock is on
 
 
-def _lock(fd: int, windows: bool = os.name == "nt") -> bool | None:
-    """Take the system's own lock on an open file, without waiting: True when this process has it,
-    False when another open file has (a live process's, always), None when the file takes no lock
-    (a file system without them)."""
-    try:
-        if windows:
-            import msvcrt
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)      # the file's first byte, which needn't be there
-        else:
-            import fcntl
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return True
-    except OSError as e:
-        # held by another: EWOULDBLOCK from flock (EACCES on some file systems), EACCES from Windows
-        return False if e.errno in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES) else None
-
-
 def be_first() -> bool | None:
     """Make this process the one AppKata of its data folder, and say whether it is: True when it
     holds the folder's lock (now, or since an earlier call), False when another process does, and
@@ -76,7 +58,8 @@ def be_first() -> bool | None:
     a moment before its process ends, is an AppKata still (P1-1).
 
     It is the system's lock on `appkata.lock` in the data folder, on a file this process keeps open
-    (`flock`; on Windows a lock on the file's first byte). The system lets it go when the process
+    (platform.hold_lock: `flock`; on Windows a lock on one byte far past the file's end, on a handle
+    for reading, so that the file stays anyone's to read and to copy). The system lets it go when the process
     ends, however it ends, and never before: a start that can't take it is beside a live process
     every time, and one that can is beside none. So what the file holds, or that it is there,
     says nothing, and it is never removed: removing it would let a start lock a new file of that
@@ -96,14 +79,11 @@ def be_first() -> bool | None:
         let_go()                # another data folder's (a test's): one process is one folder's AppKata
     try:
         private_dir(data_dir())
-        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)       # not inherited by what this process starts (PEP 446)
     except OSError:
         return None
-    got = _lock(fd)
+    got, fd = hold_lock(path)
     if got:
         _first = (path, fd)
-        return True
-    os.close(fd)
     return got
 
 
