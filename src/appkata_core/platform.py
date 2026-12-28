@@ -108,36 +108,36 @@ def child_env(env=None, own: dict | None = None, frozen_home: str | None = None)
       user set elsewhere is the user's.
 
     `env`, `own` and `frozen_home` are this process's, given by a test."""
-    env = dict(os.environ if env is None else env)
+    theirs = dict(os.environ if env is None else env)       # a copy: this process's own is never changed here
     for name, was in (_own if own is None else own).items():
         if was is None:
-            env.pop(name, None)
+            theirs.pop(name, None)
         else:
-            env[name] = was
-    for name in env.pop(SET_BY_START, "").split():
-        was = env.pop(WAS + name, None)
+            theirs[name] = was
+    for name in theirs.pop(SET_BY_START, "").split():
+        was = theirs.pop(WAS + name, None)
         if was is None:
-            env.pop(name, None)
+            theirs.pop(name, None)
         else:
-            env[name] = was
-    for name in [n for n in env if n.startswith(WAS)]:
-        del env[name]
-    appdir = env.get("APPDIR") or ""
+            theirs[name] = was
+    for name in [n for n in theirs if n.startswith(WAS)]:
+        del theirs[name]
+    appdir = theirs.get("APPDIR") or ""
     if appdir and _inside(os.path.realpath(__file__), os.path.realpath(appdir)):
         for name in APPIMAGE_RUNTIME:
-            env.pop(name, None)
+            theirs.pop(name, None)
     home = getattr(sys, "_MEIPASS", None) if frozen_home is None else frozen_home
     if home:
         # Windows' names have no case: the environment may hold `Path`
-        for name in list(env):
+        for name in list(theirs):
             upper = name.upper()
             if upper.startswith(FROZEN_PREFIX):
-                del env[name]
-            elif upper in FROZEN_NAMES and (upper == "PYSIDE6_OPTION_PYTHON_ENUM" or all(_inside(p, home) for p in env[name].split(os.pathsep) if p)):
-                del env[name]
+                del theirs[name]
+            elif upper in FROZEN_NAMES and (upper == "PYSIDE6_OPTION_PYTHON_ENUM" or all(_inside(p, home) for p in theirs[name].split(os.pathsep) if p)):
+                del theirs[name]
             elif upper in FROZEN_LISTS:
-                env[name] = os.pathsep.join(p for p in env[name].split(os.pathsep) if not (p and _inside(p, home)))
-    return env
+                theirs[name] = os.pathsep.join(p for p in theirs[name].split(os.pathsep) if not (p and _inside(p, home)))
+    return theirs
 
 
 # ---------------------------------------------------------------- the data folder's lock (R1.9)

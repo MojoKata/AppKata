@@ -5120,43 +5120,184 @@ _WRITTEN_TO_THE_ENVIRONMENT = {
     # (platform.set_own and child_env; CR1, #982). `--data-dir` and the tour's platform are written through it.
     ("appkata_core/platform.py", "(a name made at run time)"),
     ("appkata_core/selfinstall.py", "QT_QPA_PLATFORM"),     # `--install-self` alone, with no display: it starts AppKata, and no app
+    # Windows' own copy of this process's environment, for the moment of a start through the shell, where it is made the
+    # started program's and put back (windows.as_a_started_program): the one write that is for a started app
+    ("appkata_core/windows.py", "(a name made at run time)"),
 }
 
 
-def test_no_setting_for_appkata_alone_is_written_to_the_environment_its_started_apps_are_given():
+# CR1, #985: this test stands for P2-3's class, and found a write only as `os.environ[...]`, a method of `os.environ`,
+# an attribute call of `putenv`, or the environment under a name assigned from it in the same file. It found none of
+# Qt's `qputenv`, Windows' `SetEnvironmentVariableW` through ctypes, a bare `putenv` after `from os import putenv`,
+# `os.environ |= {...}`, `from os import environ`, or a parameter defaulted to the environment: a new write in any of
+# those forms passed, and reached every app AppKata starts, as P2-3 did. How it slipped past: the reader was written
+# from the one form the fault had. The class is a list kept by a reader that knows fewer forms than the language
+# has. So the reader follows the environment by what it is, under any name, judges a function that writes one by
+# its name wherever that comes from, and where it can't follow a use (the environment given on by position,
+# returned, kept in an attribute, a name spelled in a string) it says so, which fails the test until that use is
+# written another way or judged here. It is asked on each form first (the test after this one).
+# Functions that write a process's environment, by name, wherever the name comes from: os's, Qt's, the C runtime's, Windows'.
+_ENV_WRITERS = {"putenv", "unsetenv", "qputenv", "qunsetenv", "setenv", "_putenv", "_putenv_s", "_wputenv", "_wputenv_s",
+            "SetEnvironmentVariableW", "SetEnvironmentVariableA", "SetEnvironmentStringsW"}
+_ENV_WRITES = {"setdefault", "update", "pop", "popitem", "clear", "__setitem__", "__delitem__", "__ior__"}      # a mapping's methods that change it
+_ENV_READS = {"get", "items", "keys", "values", "copy", "__contains__", "__getitem__", "__iter__", "__len__"}
+_ENV_COPIES = {"dict", "list", "sorted", "set", "frozenset", "tuple", "len", "bool", "iter", "any", "all"}          # calls that only read what they are given
+_ENV_NAMES = {"environ", "environb"}
+_ENV_CANT = "(the environment, used in a way this test can't judge)"
+
+
+def _environment_writes(text: str, rel: str) -> set:
+    """Every place a Python source writes its process's environment, or may: (file, the name written)."""
     import ast
-    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+    tree = ast.parse(text)
+    parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
     found = set()
 
-    def is_environ(node, also=()):
-        return (isinstance(node, ast.Attribute) and node.attr == "environ") or (isinstance(node, ast.Name) and node.id in also)
-
-    def may_be_environ(value):          # `os.environ`, or it on one side of an `if` or an `or`: not a copy of it
-        sides = [value.body, value.orelse] if isinstance(value, ast.IfExp) else value.values if isinstance(value, ast.BoolOp) else [value]
-        return any(is_environ(side) for side in sides)
-
     def name(node):
-        return node.value if isinstance(node, ast.Constant) else "(a name made at run time)"
+        return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else "(a name made at run time)"
+
+    def direct(node):               # `os.environ`, or `environ` itself where it was imported
+        return (isinstance(node, ast.Attribute) and node.attr in _ENV_NAMES) or (isinstance(node, ast.Name) and node.id in imported)
+
+    def may_be(value):              # the environment, or it on one side of an `if` or an `or`: not a copy of it
+        sides = [value.body, value.orelse] if isinstance(value, ast.IfExp) else value.values if isinstance(value, ast.BoolOp) else [value]
+        return any(direct(side) or (isinstance(side, (ast.IfExp, ast.BoolOp)) and may_be(side)) for side in sides)
+
+    # the environment under another name: imported so, a parameter that is it by default or by its name, a name assigned from it
+    imported = {a.asname or a.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) for a in node.names if a.name in _ENV_NAMES}
+    scopes = {}                     # each function (and the module): the names that may be the environment in it
+
+    def scope_of(node):
+        while node in parent and not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.Module)):
+            node = parent[node]
+        return node
+
+    def also(scope):
+        if scope not in scopes:
+            names = set()
+            if not isinstance(scope, ast.Module):
+                a = scope.args
+                params = a.posonlyargs + a.args + a.kwonlyargs
+                defaults = [None] * (len(a.posonlyargs + a.args) - len(a.defaults)) + a.defaults + a.kw_defaults
+                names |= {p.arg for p, d in zip(params, defaults) if p.arg in ("env", "environ") or (d is not None and may_be(d))}
+                names |= also(scope_of(parent[scope])) - {p.arg for p in params if p.arg not in names}
+            for node in ast.walk(scope):
+                if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None and scope_of(node) is scope \
+                        and (may_be(node.value) or _is(node.value, names)):
+                    names |= {t.id for t in (node.targets if isinstance(node, ast.Assign) else [node.target]) if isinstance(t, ast.Name)}
+            scopes[scope] = names
+        return scopes[scope]
+
+    def _is(node, names):
+        return direct(node) or (isinstance(node, ast.Name) and node.id in names) or (isinstance(node, (ast.IfExp, ast.BoolOp)) and any(
+            _is(side, names) for side in ([node.body, node.orelse] if isinstance(node, ast.IfExp) else node.values)))
+
+    functions = {node.name: node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+    def _takes_it(call, at):
+        to = functions.get(getattr(call.func, "id", None))
+        params = to.args.posonlyargs + to.args.args if to else []
+        return at < len(params) and params[at].arg in ("env", "environ")
+
+    for node in ast.walk(tree):
+        # a function that writes the environment, named in any way: called, imported, kept, or spelled in a string
+        if (isinstance(node, ast.Attribute) and node.attr in _ENV_WRITERS) or (isinstance(node, ast.Name) and node.id in _ENV_WRITERS) \
+                or (isinstance(node, ast.alias) and node.name in _ENV_WRITERS) or (isinstance(node, ast.Constant) and node.value in _ENV_WRITERS | _ENV_NAMES):
+            call = parent.get(node)
+            if isinstance(call, ast.Attribute) and call.attr in ("argtypes", "restype"):
+                continue                                        # ctypes' declaration of it: the call is found where it is made
+            called = isinstance(call, ast.Call) and call.func is node
+            found.add((rel, name(call.args[0]) if called and call.args else "(all of it)" if called else _ENV_CANT))
+            continue
+        if isinstance(node, (ast.IfExp, ast.BoolOp)) or not _is(node, also(scope_of(node))):
+            continue
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            continue                                            # the name's own assignment: judged by what is assigned
+        use, above = node, parent.get(node)
+        while isinstance(above, (ast.IfExp, ast.BoolOp)):       # one side of an `if` or an `or`: judged where that is used
+            use, above = above, parent.get(above)
+        if isinstance(above, ast.Attribute) and above.value is use:
+            call = parent.get(above)
+            if above.attr in _ENV_WRITES:
+                found.add((rel, name(call.args[0]) if isinstance(call, ast.Call) and call.args else "(all of it)"))
+            elif above.attr in _ENV_NAMES or (isinstance(node, ast.Attribute) and node is use and node.attr in _ENV_NAMES and above.attr in _ENV_READS):
+                pass
+            elif above.attr not in _ENV_READS:
+                found.add((rel, _ENV_CANT))
+        elif isinstance(above, ast.Subscript) and above.value is use:
+            if not isinstance(above.ctx, ast.Load):
+                found.add((rel, name(above.slice)))
+        elif isinstance(above, (ast.AugAssign, ast.Delete)) or (isinstance(above, (ast.Assign, ast.AnnAssign)) and use is not above.value):
+            found.add((rel, "(all of it)"))                     # `os.environ |= ...`, `del os.environ`, `os.environ = ...`
+        elif isinstance(above, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
+            targets = above.targets if isinstance(above, ast.Assign) else [above.target]
+            if not all(isinstance(t, ast.Name) for t in targets):
+                found.add((rel, _ENV_CANT))                         # kept somewhere this test doesn't follow (an attribute, an item)
+        elif isinstance(above, ast.Compare) or isinstance(above, ast.arguments) or (isinstance(above, ast.Dict) and use in above.values) \
+                or (isinstance(above, ast.keyword) and above.arg in ("env", "environ")) or isinstance(above, (ast.For, ast.comprehension)) \
+                or (isinstance(above, ast.Call) and getattr(above.func, "id", None) in _ENV_COPIES and use in above.args) \
+                or (isinstance(above, ast.Attribute) and above.attr in _ENV_NAMES):
+            pass                                                # read, copied, or given on as `env=` to what is judged in its own place
+        elif isinstance(above, ast.Call) and use in above.args and _takes_it(above, above.args.index(use)):
+            pass                                                # given by position to a function of this file that takes it as `env`
+        else:
+            found.add((rel, _ENV_CANT))                             # passed on by position, returned, kept: no reader of names can follow it
+    return found
+
+
+_FORMS_OF_A_WRITE = [      # each form of a write, and what the reader says of it
+    ('import os\nos.environ["X"] = "1"\n', {"X"}),
+    ('import os\ndel os.environ["X"]\n', {"X"}),
+    ('import os\nos.environ.setdefault("X", "1")\n', {"X"}),
+    ('import os\nos.putenv("X", "1")\n', {"X"}),
+    # ...and the forms the test's first reader found none of (CR1, #985)
+    ('from PySide6.QtCore import qputenv\nqputenv("X", b"1")\n', {"X", _ENV_CANT}),
+    ('import ctypes\nctypes.windll.kernel32.SetEnvironmentVariableW("X", "1")\n', {"X"}),
+    ('from os import putenv\nputenv("X", "1")\n', {"X", _ENV_CANT}),
+    ('from os import putenv as put\nput("X", "1")\n', {_ENV_CANT}),
+    ('import os\nos.environ |= {"X": "1"}\n', {"(all of it)"}),
+    ('from os import environ\nenviron["X"] = "1"\n', {"X"}),
+    ('from os import environ as e\ne["X"] = "1"\n', {"X"}),
+    ('import os\ndef f(env=os.environ):\n    env["X"] = "1"\n', {"X"}),
+    ('import os\ndef f(given=os.environ):\n    given.update(X="1")\n', {"(all of it)"}),
+    ('def f(env=None):\n    env.pop("X")\n', {"X"}),
+    ('import os\ne = os.environ\ne.clear()\n', {"(all of it)"}),
+    ('import os\ndef f(env=None):\n    env = os.environ if env is None else env\n    env["X"] = "1"\n', {"X"}),
+    # what no reader of names can follow fails as it stands, until it is written another way or judged
+    ('import os\ngetattr(os, "putenv")("X", "1")\n', {_ENV_CANT}),
+    ('import os\nvars(os)["environ"]["X"] = "1"\n', {_ENV_CANT}),
+    ('import os\ndef f(x):\n    x["X"] = "1"\nf(os.environ)\n', {_ENV_CANT}),
+    ('import os\nclass C:\n    def __init__(self):\n        self.env = os.environ\n', {_ENV_CANT}),
+    ('import os\ndef f():\n    return os.environ\n', {_ENV_CANT}),
+    ('import os\nput = os.putenv\n', {_ENV_CANT}),
+]
+_FORMS_OF_A_READ = [       # reads, copies, and the environment given on to what is judged in its own place: nothing
+    'import os\nx = os.environ.get("X")\ny = os.environ["X"]\nz = "X" in os.environ\n',
+    'import os\ncopy = dict(os.environ)\ncopy["X"] = "1"\ndel copy["Y"]\n',
+    'import os\nenv = {**os.environ, "X": "1"}\n',
+    'import os, subprocess\nsubprocess.run(["x"], env=os.environ)\nsubprocess.run(["x"], env={**os.environ, "X": "1"})\n',
+    'import os\ndef f(env=None):\n    env = os.environ if env is None else env\n    return env.get("X"), [k for k in env], g(env)\ndef g(env):\n    return "X" in env\n',
+    'import os\nfor name in os.environ:\n    pass\nnames = sorted(os.environ)\n',
+    'import os\nx = {k: v for k, v in os.environ.items() if k != "X"}\n',
+    'import ctypes\nk = ctypes.WinDLL("kernel32")\nk.SetEnvironmentVariableW.argtypes = []\nk.SetEnvironmentVariableW.restype = int\n',
+]
+
+
+def test_the_reader_of_environment_writes_finds_each_form_of_one_and_no_read():
+    for text, names in _FORMS_OF_A_WRITE:
+        assert {name for _file, name in _environment_writes(text, "a.py")} == names, text
+    for text in _FORMS_OF_A_READ:
+        assert _environment_writes(text, "a.py") == set(), text
+
+
+def test_no_setting_for_appkata_alone_is_written_to_the_environment_its_started_apps_are_given():
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+    found = set()
     for folder, _dirs, files in os.walk(src):
         for file in (f for f in files if f.endswith(".py")):
             path = os.path.join(folder, file)
-            rel = os.path.relpath(path, src).replace(os.sep, "/")
             with open(path, encoding="utf-8") as f:
-                tree = ast.parse(f.read())
-            # the environment under another name (`env = os.environ if env is None else env`, as the fault had it)
-            also = {t.id for node in ast.walk(tree) if isinstance(node, ast.Assign) and may_be_environ(node.value)
-                    for t in node.targets if isinstance(t, ast.Name)}
-            for node in ast.walk(tree):
-                if isinstance(node, (ast.Assign, ast.AugAssign, ast.Delete)):
-                    for t in (node.targets if hasattr(node, "targets") else [node.target]):
-                        if isinstance(t, ast.Subscript) and is_environ(t.value, also):
-                            found.add((rel, name(t.slice)))
-                elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                    f_ = node.func
-                    if is_environ(f_.value, also) and f_.attr in ("setdefault", "update", "pop", "popitem", "clear", "__setitem__"):
-                        found.add((rel, name(node.args[0]) if node.args else "(all of it)"))
-                    elif f_.attr in ("putenv", "unsetenv"):
-                        found.add((rel, name(node.args[0]) if node.args else "(all of it)"))
+                found |= _environment_writes(f.read(), os.path.relpath(path, src).replace(os.sep, "/"))
     assert found == _WRITTEN_TO_THE_ENVIRONMENT
 
 
