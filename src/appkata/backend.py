@@ -158,6 +158,7 @@ class Backend(QObject):
     prefsChanged = Signal()
     busyChanged = Signal()
     toast = Signal(str, str)                     # kind, text
+    toastKept = Signal(str, str)                 # the same, for what was kept to be said: it stays until it is closed (windowShown)
     sourcePreview = Signal("QVariant")
     trustPreview = Signal("QVariant")
     reviewSaved = Signal("QVariant")
@@ -930,8 +931,14 @@ class Backend(QObject):
     def windowShown(self) -> None:
         """AppKata's window has opened (Main.qml): what was kept for it is said, once, and dropped. That
         is why AppKata's own setup installed nothing, where it had no window to be said in (R2.11.5;
-        keep_setup_note): at a start, or when a window closed to the tray is opened again.
-        Not while a Quit waits: that window says only that AppKata is quitting."""
+        keep_setup_note): at a start, or when a window closed to the tray, or minimized, is opened
+        again. Not while a Quit waits: that window says only that AppKata is quitting.
+
+        It is said as a toast that stays until it is closed (toastKept), where a toast about what
+        AppKata is doing now goes by itself after a few seconds. What was kept is about an earlier
+        run, or a time nobody was looking, and it is said as the window is still opening: as an
+        ordinary toast it was gone in 4.5 s, the only telling of why the update didn't install, and
+        the record had dropped it (CR1, #912, the owner's decision A)."""
         self._window_open = True
         if self._quitting:
             return
@@ -949,12 +956,12 @@ class Backend(QObject):
             self.db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(rec), APPKATA_REPO))
         log.info("said as the window opens, %s: %s", "why AppKata's setup installed nothing" if kind == "error"
                  else "what AppKata's setup ended with", text)
-        self.toast.emit(kind, str(text))
+        self.toastKept.emit(kind, str(text))
 
     @Slot()
     def windowHidden(self) -> None:
-        """AppKata's window has closed (Main.qml): to the tray, or for a Quit that waits. Until it
-        opens again there is no window to say anything in (_tell)."""
+        """AppKata's window has closed (Main.qml): to the tray, or for a Quit that waits, or it is
+        minimized. Until it opens again there is no window to say anything in (_tell)."""
         self._window_open = False
 
     @Slot(str)

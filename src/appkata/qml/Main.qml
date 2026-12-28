@@ -36,10 +36,13 @@ ApplicationWindow {
     Component.onCompleted: Theme.mode = themeOverride || backend.prefs.theme || "system"
     // what was kept for the window to say is said as it opens, and what comes while it is closed is kept (R2.11.5)
     onVisibleChanged: { if (visible) backend.windowShown(); else backend.windowHidden() }
+    // ...and a minimized window is one nobody sees either: what comes then is kept, and said when it is back
+    onVisibilityChanged: { if (visibility === Window.Minimized) backend.windowHidden(); else if (visible) backend.windowShown() }
     Connections {
         target: backend
         function onPrefsChanged() { if (!themeOverride) Theme.mode = backend.prefs.theme || "system" }
         function onToast(kind, text) { toast.show(kind, text) }
+        function onToastKept(kind, text) { keptToast.show(kind, text) }
         function onInUse(info) { win.show(); win.raise(); confirm.ask("inUse", info) }      // R15.9
         function onMsvcrtNeeded(info) { win.show(); win.raise(); confirm.ask("msvcrt", info) }    // R15.18.3
         function onFlathubNeeded(info) { win.show(); win.raise(); confirm.ask("flathub", info) }  // R16.3.4
@@ -150,7 +153,9 @@ ApplicationWindow {
     }
     SettingsDialog { id: settingsDialog; onConfirmAction: (k, x) => confirm.ask(k, x) }
     SourceSettingsDialog { id: sourceSettingsDialog }
-    Toast { id: toast; z: 20 }
+    Toast { id: toast; objectName: "toast"; z: 20 }
+    // what was kept from an earlier run, or from while the window was closed, stays until it is closed (R2.11.5)
+    Toast { id: keptToast; objectName: "keptToast"; z: 20; stays: true; anchors.bottomMargin: 84 }
     // While a Quit waits for what can't be stopped, the window a second start brings back shows only that, and
     // takes nothing on (R1.7.3): over the header too, whose menu has Quit and Install AppKata, with the views
     // under it disabled so that no key reaches a button either. It was a whole window under a toast, and its

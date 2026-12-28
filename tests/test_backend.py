@@ -2056,6 +2056,8 @@ def pending(be, tmp_path, monkeypatch):
     monkeypatch.setattr(windows, "authenticode", lambda path: (did.signature, ""))
     monkeypatch.setattr(QApplication, "quit", staticmethod(lambda: did.quits.append(1)))
     be.toast.connect(lambda kind, text: did.toasts.append((kind, text)))
+    did.kept = []                               # what was kept and is said as the window opens: a toast that stays (CR1, #912)
+    be.toastKept.connect(lambda kind, text: did.kept.append((kind, text)))
     be.windowShown()            # AppKata's window is open, as it is when Restart AppKata is pressed in it (Main.qml tells the backend)
 
     def store(scope="me", **record):
@@ -2528,7 +2530,7 @@ def test_a_quit_confirmed_while_appkatas_setup_runs_wins_over_the_setups_start_o
     with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "appkata", "app.py"), encoding="utf-8") as f:
         main = f.read().split("def main(")[1]
     # main() asks before it hands over or opens anything
-    assert main.index("if a.after_update and not a.tour and quit_kept_over_update():") < main.index("QApplication(") < main.index("hand_over(")
+    assert main.index("if a.after_update and not a.tour and quit_kept_over_update():") < main.index("QApplication(") < main.index("one_at_a_time(")
     did.over.set()
     assert wait(lambda: did.quits == [1])
 
@@ -2782,12 +2784,12 @@ def test_why_a_setup_installed_nothing_is_said_once_when_the_window_next_opens_a
         assert backend.keep_setup_note(be.db, "an earlier one") and backend.keep_setup_note(be.db, says)    # the latest is the one kept
         assert own_install(be)[1]["setupNote"] == says
         win.show()                                              # as a start does (app.py, show_window), or the tray's Open AppKata
-        assert wait(lambda: did.toasts) and did.toasts == [("error", says)]
+        assert wait(lambda: did.kept) and did.kept == [("error", says)] and did.toasts == []     # as a toast that stays (CR1, #912)
         version, rec = own_install(be)
         assert "setupNote" not in rec and (version, rec["pendingSetup"]) == ("9.9.9", did.file)     # dropped, and the setup still waits
         assert "said as the window opens, why AppKata's setup installed nothing: " + says in caplog.messages
         win.hide(), win.show()
-        assert not wait(lambda: len(did.toasts) > 1, 0.2)       # once
+        assert not wait(lambda: len(did.kept) > 1 or did.toasts, 0.2)       # once
     finally:
         _close_main_window(engine, win)
 
@@ -2838,10 +2840,10 @@ def test_why_a_setup_installed_nothing_while_the_window_is_closed_to_the_tray_is
         assert ("AppKata's window is closed: said when it next opens, "
                 + ("why its setup installed nothing" if kind == "error" else "what its setup ended with")) in caplog.messages
         win.show()                                              # the tray's Open AppKata, or a second start
-        assert wait(lambda: slow.toasts) and slow.toasts == [(kind, says)]
+        assert wait(lambda: slow.kept) and slow.kept == [(kind, says)] and slow.toasts == []
         assert "setupNote" not in own_install(be)[1] and "setupNoteKind" not in own_install(be)[1]
         win.hide(), win.show()
-        assert not wait(lambda: len(slow.toasts) > 1, 0.2)      # once
+        assert not wait(lambda: len(slow.kept) > 1 or slow.toasts, 0.2)     # once
     finally:
         _close_main_window(engine, win)
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -2849,6 +2851,52 @@ def test_why_a_setup_installed_nothing_while_the_window_is_closed_to_the_tray_is
         req = f.read()
     assert ("A window closed to the tray (R1.7.1) is no window to say it in either: wherever AppKata stays open and says so, below, "
             "with its window closed, what it says is kept the same way and said once when the window is next opened."
+            ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
+# CR1, #912 (the owner's decision A, walk thru of Dec 27). On the VM the reason kept for the next start was a toast like
+# any other: gone 4.5 s after a window that was still opening, the only telling of why the update didn't install, and
+# dropped from the record by then. And a minimized window counted as open, so a reason that came then was a toast
+# nobody saw (#845's round 4). How it slipped past: every test of what is said as the window opens read the backend's
+# signal, where a toast emitted is a toast seen, for as long as the test looks. The class is a thing said where or
+# when nobody can see it, so the window's own toasts are asked here: what was kept stays until it is closed, beside
+# a toast of now that goes by itself, and a minimized window is told nothing until it is back.
+def test_what_was_kept_is_said_as_a_toast_that_stays_until_it_is_closed_and_a_minimized_window_is_no_window(be, pending, slow):
+    from PySide6.QtCore import QObject, QPoint, Qt
+    from PySide6.QtTest import QTest
+    from appkata import backend
+    pending("everyone")
+    says = "Update not installed: setup failed (exit code 5). Restart to try again"
+    assert backend.keep_setup_note(be.db, says)
+    engine, win = _main_window(be)
+    try:
+        kept, now_ = win.findChild(QObject, "keptToast"), win.findChild(QObject, "toast")
+        assert kept.property("stays") and not now_.property("stays")
+        win.show()                                              # a start: what was kept is said...
+        assert wait(lambda: kept.property("opacity") == 1) and (kept.property("kind"), kept.property("text")) == ("error", says)
+        assert not kept.property("hiding") and slow.kept == [("error", says)] and slow.toasts == []      # ...by no timer: it stays
+        be.toast.emit("info", "Demo 1.0 installed.")            # a toast about now is beside it, and goes by itself
+        assert wait(lambda: now_.property("opacity") == 1) and now_.property("hiding") and now_.property("text") == "Demo 1.0 installed."
+        assert kept.property("opacity") == 1 and kept.property("text") == says and not kept.property("hiding")
+        assert abs(kept.property("y") - now_.property("y")) >= now_.property("height")        # neither covers the other
+        middle = QPoint(int(kept.property("x") + kept.property("width") / 2), int(kept.property("y") + kept.property("height") / 2))
+        QTest.mouseClick(win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, middle)     # closed by a click, as any toast is
+        assert wait(lambda: kept.property("opacity") == 0)
+        # a minimized window: what comes then is kept, as for one closed to the tray, and said when the window is back
+        win.showMinimized()
+        assert wait(lambda: not be._window_open)
+        be._tell("Update not installed: Windows' prompt declined. Restart to try again")
+        assert own_install(be)[1]["setupNote"].startswith("Update not installed: Windows' prompt declined") and len(slow.kept) == 1
+        win.showNormal()
+        assert wait(lambda: len(slow.kept) == 2 and kept.property("opacity") == 1) and "setupNote" not in own_install(be)[1]
+        assert kept.property("text") == "Update not installed: Windows' prompt declined. Restart to try again" and not kept.property("hiding")
+    finally:
+        _close_main_window(engine, win)
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("A minimized window is none either. What was kept is said as a message that stays until it is closed, where a message "
+            "about what AppKata is doing now goes by itself after a few seconds."
             ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
 
 
@@ -3710,6 +3758,8 @@ def slow(be, monkeypatch):
     be.hideWindow.connect(lambda: s.hidden.append(1))
     be.quitConfirm.connect(lambda how: s.asked.append(dict(how)))
     be.toast.connect(lambda kind, text: s.toasts.append((kind, text)))
+    s.kept = []                                 # what was kept and is said as the window opens: a toast that stays (CR1, #912)
+    be.toastKept.connect(lambda kind, text: s.kept.append((kind, text)))
     yield s
     for gates in s.gates.values():
         for gate in gates.values():
