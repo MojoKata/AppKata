@@ -1323,6 +1323,37 @@ def test_a_host_that_is_not_one_name_in_every_reading_of_idna_is_asked_for_nowhe
             ) in " ".join(reqdocs.item("R3.1.1").split())
 
 
+# CR1 #968. #950's one function stood in gitsig, the Trust's module, which reads Http's names: Http brought it in
+# inside `one_name`, the network layer reading the Trust's, and a name's 253 characters were written in both
+# modules (#964 here, #963 there). How it slipped past: each limit was written where its finding was, in two units
+# side by side, and nothing asked where the rule lives. The class is "one rule, or one number, with two homes", so
+# the rule's parts are each one object under http.py, gitsig's being the same ones, Http's module brings in no
+# module that reads it, and a name's two limits are each written once in src.
+def test_the_host_rule_and_a_names_limits_have_one_home_under_http():
+    import ast
+    from appkata_core import gitsig, http as http_module
+    assert gitsig._a_host is http_module._a_host and http_module._a_host.__module__ == "appkata_core.http"
+    assert (gitsig._LONGEST_NAME, gitsig._LONGEST_PART) == (http_module._LONGEST_NAME, http_module._LONGEST_PART) == (253, 63)
+    src = os.path.dirname(http_module.__file__)
+    trees = {}
+    for name in sorted(os.listdir(src)):
+        if name.endswith(".py"):
+            with open(os.path.join(src, name), encoding="utf-8") as f:
+                trees[name] = ast.parse(f.read())
+    # Http's module brings in nothing of this package but the package's own names, at the top or inside a function
+    brought = [(node.module, node.level) for node in ast.walk(trees["http.py"]) if isinstance(node, ast.ImportFrom) and node.level]
+    assert brought == [(None, 1)]
+    assert not [node for node in ast.walk(trees["http.py"]) if isinstance(node, ast.Import) and any("appkata" in a.name for a in node.names)]
+    # and each limit is one assignment in src: a name for it anywhere else is that one, brought in
+    homes = [(name, target.id) for name, tree in trees.items() for node in ast.walk(tree) if isinstance(node, ast.Assign)
+             for target in node.targets if isinstance(target, ast.Name) and target.id in ("_LONGEST_NAME", "_LONGEST_PART")]
+    assert homes == [("http.py", "_LONGEST_NAME"), ("http.py", "_LONGEST_PART")]
+    # (nor is either number written out where a host is measured: a comparison with 253 or 63 in the two modules)
+    numbers = [(name, node.lineno) for name in ("gitsig.py", "http.py") for node in ast.walk(trees[name]) if isinstance(node, ast.Compare)
+               for c in [node.left, *node.comparators] if isinstance(c, ast.Constant) and c.value in (253, 63, 254, 64)]
+    assert numbers == []
+
+
 # The review's pass 5, P5-1 and P5-2: the rule above judged a name by Python's \w, after .lower(),
 # and \w is letters and digits without Unicode's marks. A name in Devanagari, Tamil or Thai, whose
 # vowels and tone marks are marks, was refused, and so was İstanbul, whose İ lower() makes an i and a

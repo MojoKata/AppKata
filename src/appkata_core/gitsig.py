@@ -18,7 +18,7 @@ import urllib.parse
 from dataclasses import dataclass, field
 
 from . import sshsig
-from .http import _IDNA_DOTS, _LONGEST_HOST_PART, _a_name_as_sent, _idna, two_hosts
+from .http import _IDNA_DOTS, _LONGEST_NAME, _LONGEST_PART, _a_host
 
 GIT_TIMEOUT = 120
 GPG_TIMEOUT = 60                # one gpg run, and git's one run of gpg for a commit (verify-commit)
@@ -161,13 +161,6 @@ PART_TOO_LONG_AS_SENT = "a part of that address's host, between two dots, is ove
 EMPTY_PART = "that address's host has two dots with nothing between them"
 
 
-# Letters and marks that are written and not seen, which git (libidn2) connects nowhere for: the Hangul fillers and
-# Khmer's two inherent vowels. Found by asking git about the letters, marks and digits IDNA 2003 knows, each in a
-# host `_a_host` took: of 9,157 asked (all of them but the Han and Hangul blocks, of which one in 400), git
-# connected to the name Python's codec makes for every one but these six.
-_UNSEEN = "\u115f\u1160\u3164\uffa0\u17b4\u17b5"
-
-
 def _a_user(user: str) -> bool:
     """Whether a user the patterns took is one an address may have (R7.6.1): each character outside ASCII is a
     letter, a mark or a digit (Unicode's L, M and Nd), of any script. git gives a user to ssh, and to curl, as it
@@ -177,169 +170,65 @@ def _a_user(user: str) -> bool:
     return all(c.isascii() or unicodedata.category(c)[0] in "LM" or unicodedata.category(c) == "Nd" for c in user)
 
 
-def _a_host(host: str, idna: bool) -> bool:
-    """Whether a host the patterns took, a name and no address in brackets, is one a Trust's address may have
-    (R7.6.1): the one rule for an https address (`idna`) and an SSH one. A host in ASCII is, as the patterns
-    spell it, and in an https address where it is no longer than a name can be (`_LONGEST_NAME`, its final dot
-    apart): #953's limit was put on a host outside ASCII alone, so one in ASCII of 254 characters and more was
-    taken, a name no registry has, which git asks a proxy to connect to and nothing can fetch (CR1 #963). And
-    where it is a name in the form it is sent (`http._a_name_as_sent`), as a host outside ASCII is asked and Http
-    asks of every host: #963's limit was the length alone, so a part of more than 63 characters and an empty
-    part (`a..example`, `example.org..`) were still taken in a host in ASCII, and refused beside a part of
-    another script (#965's review, P1-2). One
-    outside ASCII is only in an https address, where git (curl) connects to its IDNA form, and only
-    when that form is one name whoever makes it:
-
-    - each character outside ASCII is a letter, a mark or a digit (Unicode's L, M and Nd), and one IDNA 2003
-      knows (Unicode 3.2). `\\w` stood here: it has no marks, so a host in Hindi or Thai, or `münchen` with its
-      two dots written apart, was refused though git fetches it, and it has every number, so `exa⒈evil.example`
-      was taken, which git refuses and IDNA 2003 reads as `exa1.evil.example` (#945's review, B4-3). A letter
-      IDNA 2003 doesn't know it leaves as written where git, by today's tables, maps it: `aꮀb.example` is
-      another name to each. Nor is it one of the six that are written and not seen (`_UNSEEN`), nor one that
-      Unicode 3.2's tables, IDNA 2003's, and today's map to different characters: five CJK compatibility
-      ideographs whose mapping was corrected since (U+2F868 is U+2136A to the one and U+36FC to the other), which
-      were taken, and for which git refuses the URL (#945's review, B6-3). The rule compares the two tables, so
-      a later correction is refused without a list;
-    - it is a name in the form it is sent, the same in either case, as Http asks for one (`http._a_name_as_sent`);
-    - it has none of the four characters IDNA 2003 and IDNA 2008 read apart (`http.two_hosts`): git connects to
-      `xn--strae-oqa.example` for `straße.example` where libidn2 maps it, and to `strasse.example` where IDNA 2003
-      or its transitional reading does (B4-4).
-    - each of its parts has a shape every reading has a name for (`_a_part`);
-    - it is no longer than a name can be, as it is written and in the form it is sent (`_fits`).
-
-    A part in its IDNA form already (`xn--mnchen-3ya`) beside one that isn't is read back first, and the host is
-    judged as the name written out (`_written_out`): by these same points, and no list of its own.
-
-    An SSH address has no such host: git gives ssh the host as it is written and ssh looks that text up, with no
-    IDNA form made by either, so it names no host a registry has, and never the one its https form does. It was
-    taken (CR1 #949; asked of git and of OpenSSH 9.9: "Could not resolve hostname m\\303\\274nchen.example")."""
-    if host.isascii():
-        return not idna or _a_name_as_sent(host) and len(host) - host.endswith(".") <= _LONGEST_NAME
-    # (a name as it is sent first: that refuses a host over 300 characters and a part over 63 before any codec reads
-    # it, and nothing is read back of a host it refuses: #965's review, P1-1)
-    written = _written_out(host) if idna and _a_name_as_sent(host) else None
-    return (written is not None and _letters(written) and _a_name_as_sent(written) and not two_hosts(written)
-            and all(_a_part(part) for part in written.split(".")) and _fits(host))
-
-
-# The most characters a name has in the form it is sent, its final dot apart: 255 bytes on the wire, each part with
-# its length before it and the root's empty part after the last
-_LONGEST_NAME = 253
-# and the most one part of it has, between two dots
-_LONGEST_PART = 63
-
-
-def _fits(host: str) -> bool:
-    """Whether a host that is a name in the form it is sent (`http._a_name_as_sent`) is no longer than a name can be
-    (`_LONGEST_NAME`), its final dot apart, in that form and as it is written. The rule measured each part,
-    which has 63 at most, and the host as it is written against a bound of Http's own (300), never the name
-    that is sent: four parts of 50 `ü` and one of 26 `a` are 230 characters written and 254 sent, which
-    Python's codec makes and libidn2 has no name for, so the host was taken and git connected nowhere (CR1
-    #953). A name of 253, or 254 with its final dot, git fetches.
-
-    And as it is written, since libidn2 measures what it is given too, before it makes the form: a host whose
-    letters are written with their marks apart is longer written than sent, and git connects nowhere for
-    one of 255 characters that is 155 as it is sent. (It fetches one of 254 with no final dot, which is refused
-    here: one number for both.)"""
-    sent = _idna(host)
-    return max(len(sent) - sent.endswith("."), len(host) - host.endswith(".")) <= _LONGEST_NAME
+# What a host must be, `_a_host`, is Http's rule (`http._a_host`), the one function for a Trust's address, every request
+# of Http's and a download's host, with a name's two limits (`_LONGEST_NAME`, `_LONGEST_PART`). It stood here, and
+# Http brought it in from this module inside a function, the network layer reading the Trust's, with the 253
+# written in both (CR1 #968).
 
 
 def _over_a_limit(host: str) -> str:
     """Which of a name's limits a host the https pattern took, a name and no address in brackets, is over, as its
     writer is told (R7.6.1), "" when it is over none: the first of the whole name's 253 characters as it is
     written, a part with nothing in it, a part's 63 as it is written, a part's 63 in its IDNA form, and the whole
-    name's 253 in that form. `_a_host` refuses a host for each (`http._a_name_as_sent`, `_fits`); this says which,
+    name's 253 in that form. `_a_host` refuses a host for each (`http._a_name_as_sent`, `http._fits`); this says which,
     for the refusal's message alone, and takes or refuses nothing. A host in ASCII that the pattern took is
     refused for nothing else, so it always has one.
 
-    Each limit as it is written is asked before any form is made, so no codec reads a host or a part longer than
-    a name's (P1-1)."""
+    Each limit as it is written is asked before any form is made, so no codec makes the form of a host longer
+    than a name or of a part longer than a part of one (P1-1).
+
+    A part's IDNA form is made by the steps Python's codec takes (`encodings.idna.ToASCII`), which is what refuses
+    the host (`http._a_name_as_sent`), and a host with a part that has no form by them is over no limit in its
+    IDNA form: it has none. The form was made by nameprep and Punycode alone, which make one of two kinds of part
+    the codec has none for: one that starts `xn--` and isn't in ASCII, and one nameprep maps to nothing (a soft
+    hyphen). So `xn--` and 59 `ü`, 63 characters and no part of any name, was told its part is over 63
+    characters in its IDNA form, and shortened to the limit it was refused as before (CR1 #972).
+
+    A host's parts are what stands between its `.`, as the rule that refuses reads them (`http._a_host`), for which
+    IDNA's other dots (`。`, `．`, `｡`) are characters no host is spelled with. The host was split at all four here,
+    as the codec splits it, so `。example.org` was told it has two dots with nothing between them: it has one such
+    dot, and by the rule none. A part that holds one has no IDNA form as one part, and the host is told no limit
+    in that form (CR1 #973).
+
+    A part's 63 as it is written is the one limit counted between all four dots, since that is where the rule
+    that refuses counts it (`http._idna`), so every limit told is one the host is refused for. It was counted
+    between `.` alone, with the rest: 40 `a`, `。` and 23 `a` was told a part is over 63 characters, and the rule
+    refuses that host for its `。` alone, as it does with one `a` fewer, and takes it with `.` in its place. Such
+    a host is told no limit (#1011's review, P1-4; the owner's answer, B). The name's 253 as it is written stays
+    as the rule counts it: a final `.` apart, and any other dot a character."""
     if len(host) - host.endswith(".") > _LONGEST_NAME:
         return HOST_TOO_LONG
-    parts = _IDNA_DOTS.split(host)
+    parts = host.split(".")
     if "" in parts[:-1]:                                    # (what follows a final dot is no part)
         return EMPTY_PART
-    if any(len(part) > _LONGEST_PART for part in parts):
+    if any(len(part) > _LONGEST_PART for part in _IDNA_DOTS.split(host)):
         return PART_TOO_LONG
     sent = []
     for part in parts:
-        try:
-            form = encodings.idna.nameprep(part)
-            sent.append(form if form.isascii() else "xn--" + form.encode("punycode").decode("ascii"))
-        except UnicodeError:                                # no part of a name at all: that is what is wrong with it, and no limit
-            return ""
+        form = part                                         # (a part in ASCII is its own form, as it is written)
+        if not part.isascii():
+            try:
+                form = encodings.idna.nameprep(part)
+            except UnicodeError:                            # no part of a name at all: that is what is wrong with it, and no limit
+                return ""
+            if not form or not form.isascii() and form.lower().startswith("xn--") or _IDNA_DOTS.search(part):
+                return ""                                   # (nor is one mapped to nothing, one outside ASCII that starts as a form does, or one the codec reads as two)
+            if not form.isascii():
+                form = "xn--" + form.encode("punycode").decode("ascii")
+        sent.append(form)
     if any(len(form) > _LONGEST_PART for form in sent):
         return PART_TOO_LONG_AS_SENT
     return HOST_TOO_LONG_AS_SENT if len(".".join(sent)) - (not sent[-1]) > _LONGEST_NAME else ""
-
-
-def _written_out(host: str) -> str | None:
-    """A host outside ASCII with each part that is in its IDNA form (`xn--`) read back to the name it is the form of,
-    None when one of them is the form of no name: one that isn't Punycode, or reads back to a name in ASCII, or
-    to one whose IDNA form is another (`xn--abc` and `xn--zz` beside `münchen` were taken, and never fetched:
-    IDNA 2008 reads such a part back).
-
-    `_a_host` judges what this returns, so a name is held to one rule however it is written. The rule for a part
-    in its IDNA form was written out a second time beside the rule for a name, with one point of it missing:
-    that the name's IDNA form is the same in either case. `ü.xn--d5a.example` was taken where `Ӏ.ü.example`
-    (U+04C0), the same name written out, is refused, and so were 125 more capitals Unicode 3.2 has no small
-    letter for; git connects nowhere for 41 of them (CR1 #952).
-
-    None too for a host longer than any (`http._LONGEST_HOST_PART`, 300) or with such a part of more than a part's
-    63 characters, of which nothing is read back: no name is as long, and Python's Punycode decoder takes a time
-    that grows as the square of what it is given. `_a_host` asked this before it asked whether the host is a name
-    as it is sent, where those two limits are, so `ü.xn--<a million characters>.example` held Add trust's check,
-    or an import for each such Trust of its file, for 10 seconds before it was refused, and a host of 400,000
-    short parts for 2 (#965's review, P1-1). The limits are here, where the decoding is, and `_a_host` asks for
-    the name as it is sent first."""
-    if len(host) > _LONGEST_HOST_PART:
-        return None
-    parts = []
-    for part in host.split("."):
-        if part[:4].lower() == "xn--" and part.isascii():
-            if len(part) > _LONGEST_PART:
-                return None
-            try:
-                name = part[4:].lower().encode("ascii").decode("punycode")
-                if name.isascii() or encodings.idna.ToASCII(name).decode("ascii") != part.lower():
-                    return None
-            except (UnicodeError, ValueError):
-                return None
-            part = name
-        parts.append(part)
-    return ".".join(parts)
-
-
-def _letters(text: str) -> bool:
-    """Whether each character outside ASCII is one a host of another script is spelled with (`_a_host`'s first point)."""
-    return all(c.isascii() or (unicodedata.category(c)[0] in "LM" or unicodedata.category(c) == "Nd")
-               and unicodedata.ucd_3_2_0.category(c) != "Cn" and c not in _UNSEEN
-               and unicodedata.ucd_3_2_0.normalize("NFKC", c).lower() == unicodedata.normalize("NFKC", c).lower() for c in text)
-
-
-def _a_part(part: str) -> bool:
-    """Whether one part of a host written outside ASCII, a label between its dots, has a shape that every reading of
-    IDNA has a name for. IDNA 2008, by which git's curl makes the name where it has libidn2, has none for a part
-    with "-" at an end or "--" in its third and fourth places, and it reads the whole host, so the parts in
-    ASCII beside the one that isn't are held to it too: `mü--n.example`, `mü-.example` and
-    `ab--cd.münchen.example` were taken, as IDNA 2003 has a name for each, and git connected nowhere for them
-    (#945's review, U05-2a). A part outside ASCII is read as IDNA maps it, which is where its "--" then stands
-    (`ǆ--x` is `dž--x`, which git connects nowhere for, and `aǆ--x` is `adž--x`, which it fetches).
-
-    The one part with "--" there that has a name is a part in its IDNA form already (`xn--mnchen-3ya`), which
-    never comes here: `_a_host` gives this the name it reads back to (`_written_out`). (A host wholly in ASCII
-    is not read by any IDNA, and none of this is asked of it: it is taken as it is written, an https address's
-    within a name's limits, 253 characters in parts of 1 to 63, and an SSH address's of any length: `_a_host`.)
-
-    Nor has it a name for a part that starts with a mark, which is written on the letter before it and has none
-    there. `\\w[\\w.-]*` refused one, a mark being no `\\w`, and the rule that took marks took them anywhere:
-    `\\u0301mü.example` was taken, and git connected nowhere for it (U05-2b)."""
-    try:
-        text = part if part.isascii() else encodings.idna.nameprep(part)
-    except UnicodeError:
-        return False
-    return not (text.startswith("-") or text.endswith("-") or text[2:4] == "--" or unicodedata.category(text[:1] or "a")[0] == "M")
 
 
 def _is_port(digits: str) -> bool:
@@ -448,7 +337,7 @@ def locate(url: str) -> Location:
     if m:
         return Location(m.group(1) + ".git" if "github.com" in m.group(1) else m.group(1), _named(m.group(3)), _named(m.group(2)))
     m = re.match(r"^(https://.+?)/(.+\.md)$", u, re.I) if a_file else None
-    if m and not u.endswith(".git"):
+    if m:
         return Location(m.group(1), _named(m.group(2)))
     return Location(u, "")
 
