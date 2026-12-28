@@ -870,7 +870,8 @@
     "src/appkata_core/sshsig.py",
     "src/appkata_core/transfer.py",
     "src/appkata_core/gitsig.py",
-    "docs/requirements/R7-sources-perspective.md"
+    "docs/requirements/R7-sources-perspective.md",
+    "tests/test_trust.py"
    ],
    "depends_on": [
     "U56"
