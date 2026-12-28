@@ -780,7 +780,8 @@ class Owned:
 
     def built_on(self, f: str, commit: str) -> set[str]:
         """The owners of `f` that `commit` is built on with no change to the file between (`built`), as a set.
-        None for a commit that doesn't have the file as the tip has it."""
+        An empty set for a commit that doesn't have the file as the tip has it. (This said None, which it never
+        gave: CR1 #967.)"""
         on = self.built(f).get(commit, 0)
         return {c for n, c in enumerate(self.owners[f]) if on >> n & 1}
 

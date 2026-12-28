@@ -6034,6 +6034,9 @@ def test_a_commit_built_on_an_owner_only_by_way_of_a_change_to_the_file_vouches_
     got = gitsig.Owned(repo, m, "AppKata.md", first)
     assert set(got.owners["AppKata.md"]) == {o, y} and gitsig.is_ancestor(repo, o, q)
     assert got.built_on("AppKata.md", q) == {y}                 # built on both, on `o` only by way of a change to the file
+    # and on none, an empty set, for a commit that hasn't the file as the tip has it, or that it doesn't know (CR1 #967:
+    # the docstring said None)
+    assert got.built_on("AppKata.md", first) == set() == got.built_on("AppKata.md", "0" * 40)
     adv = gitsig.judge(repo, m, "AppKata.md", first, sync.authorities_for(db, tid))
     assert (adv.problem, adv.stopped.commit, adv.verified) == ("unsigned", o, first)
     p = sync.preview_trust(Http(), repo.url)                    # and no signed commit covers it for Add trust
