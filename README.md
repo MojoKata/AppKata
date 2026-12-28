@@ -1,5 +1,6 @@
 # AppKata
 
+
 A FOSS app store built on git. Apps come from **Sources** (git projects you trust yourself)
 and from **Trusts**: reviewers' `AppKata.md` files, accepted only when their changes are
 signed by the Trust's Authorities. AppKata installs and updates apps from the projects'
