@@ -1838,7 +1838,7 @@ def test_the_sandbox_is_told_the_command_links_folder_of_settings_and_of_every_i
 
 # ---------------------------------------------------------------- every install folder (R17.3.1; CR1, #701)
 URL2 = "https://github.com/example/other"
-APPS = "AppKata's installed apps"
+APPS = "the installed apps"
 
 
 def test_the_sandbox_is_told_every_install_folder_apps_are_in_and_the_one_settings_name(be):
@@ -1909,7 +1909,7 @@ def test_the_review_badge_and_the_audit_leave_a_refused_folder_out_of_what_a_rev
     chips = [c[0] for c in info["reviewSuggests"]]                         # the dialog names them, as refused
     assert {"~/Notes", "~/.ssh · refused: SSH keys", f"~/Documents/../.cache · refused: {sandbox.DOTDOT}",
             "~/.local/share/cinnamon/applets · refused: Cinnamon's applets, desklets, extensions and panel launchers",
-            "~/bin/apps/other · refused: AppKata's installed apps"} <= set(chips), chips
+            "~/bin/apps/other · refused: the installed apps"} <= set(chips), chips
     # "Use theirs": the Audit says what the app was given
     be.useSuggestion(URL)
     entry = audit.page(be.db, kind="app")[0]
@@ -5065,15 +5065,12 @@ _NAMES_THE_PRODUCT = {
     # the file a Trust is, and an export, by their names
     '"no AppKata.md in the repository root or docs/ folder"', '"not an AppKata export"', '"neither an AppKata export nor a list of repository URLs"',
 }
-# Still to be reworded (#961's sweep stopped before sandbox.py; the report of U58 lists them with the QML's)
-_LEFT_FOR_THE_SWEEP = {"src/appkata_core/sandbox.py": 2}
 
 
 def test_no_toast_and_no_error_names_the_app_but_where_it_names_the_product():
-    import collections
     import reqdocs
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    named, left = [], collections.Counter()
+    named = []
     for path in sorted(glob.glob(os.path.join(here, "src", "appkata", "*.py")) + glob.glob(os.path.join(here, "src", "appkata_core", "*.py"))):
         with open(path, encoding="utf-8") as f:
             src = f.read()
@@ -5085,15 +5082,14 @@ def test_no_toast_and_no_error_names_the_app_but_where_it_names_the_product():
                 said = node.args[-1] if node.args else None
             elif isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and node.exc.args:
                 said = node.exc.args[0]
-            if said is None or not any(isinstance(n, ast.Constant) and isinstance(n.value, str) and "AppKata" in n.value for n in ast.walk(said)):
+            # ("restart AppKata" where no Restart button is: kept, since "restart" alone could mean the computer)
+            if said is None or not any(isinstance(n, ast.Constant) and isinstance(n.value, str) and "AppKata" in n.value.replace("restart AppKata", "")
+                                       for n in ast.walk(said)):
                 continue
             text = " ".join(ast.get_source_segment(src, said).split())
-            if rel in _LEFT_FOR_THE_SWEEP:
-                left[rel] += 1
-            elif text not in _NAMES_THE_PRODUCT:
+            if text not in _NAMES_THE_PRODUCT:
                 named.append(f"{rel}:{said.lineno}: {text}")
     assert named == [], "\n".join(named)
-    assert dict(left) == _LEFT_FOR_THE_SWEEP                    # (a list that shrinks: a message reworded leaves it)
     r = " ".join(reqdocs.item("R5.5.2").split())
     assert "never names AppKata: its reader is in it." in r and 'tersely, as "<thing> <state>: <cause> (<action>)"' in r
     assert "Where a limit or a form is broken, it states what works, not what doesn't" in r

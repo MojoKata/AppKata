@@ -599,11 +599,11 @@ def _protected_roots(apps_root: str | None = None, own: Own | None = None) -> li
     # shared as it is, and as a root it would make every folder of the home AppKata's own.
     above_home = lambda d: (os.path.realpath(home) + os.sep).startswith(os.path.realpath(d).rstrip(os.sep) + os.sep)      # noqa: E731
     others = sorted({os.path.expanduser(r) for r in (own or Own()).roots if r and not above_home(r)})
-    roots = [(r, "AppKata's installed apps") for r in dict.fromkeys([apps_root or apps_dir(), *others, apps_dir()])]
+    roots = [(r, "the installed apps") for r in dict.fromkeys([apps_root or apps_dir(), *others, apps_dir()])]
     commands = sorted({os.path.expanduser(c) for c in (*(own or Own()).commands, command_dir_default()) if c})
     roots += [(c, "the command links folder, which is on your PATH") for c in commands if not above_home(c)]
     areas = len(roots) + 1             # AppKata's own areas, the data folder the last of them
-    roots += [(data_dir(), "AppKata's own data and the apps' private homes"),
+    roots += [(data_dir(), "app data and the apps' private homes"),
              (h(".config", "autostart"), "autostart entries"),
              (h(".config", "autostart-scripts"), "autostart scripts"),
              (h(".config", "systemd"), "systemd user units"),
@@ -862,7 +862,7 @@ def system_folder(path: str) -> str:
 # Why a folder written with a `..` step is refused (R17.3.1): no full path, to a reader
 DOTDOT = "not a full path (it has a .. in it: name the folder it leads to)"
 # Why every folder grant is refused while AppKata's own session bus names a socket file it can't read
-BUS_UNREADABLE = "a folder the session bus's socket could be in (its address names a file AppKata can't read)"
+BUS_UNREADABLE = "a folder the session bus's socket could be in (its address names a file that can't be read)"
 
 
 def protected_folder(path: str, apps_root: str | None = None, own: Own | None = None) -> str:
@@ -871,7 +871,7 @@ def protected_folder(path: str, apps_root: str | None = None, own: Own | None = 
     since sharing a parent shares everything beneath it — the system's own places the same way
     (:func:`system_folder`), and the session bus's own socket file and
     anything above it, wherever it is (a folder beside it may be shared), and every folder where
-    the address names a socket file AppKata can't read, which could be in any (the launcher shares
+    the address names a socket file that can't be read, which could be in any (the launcher shares
     no folder then either; PR #694's review, P3-2): both are :func:`bus_files`'s. Reviews
     and the Customize picker both go through this; the CLI tool's `$cwd` has its own run-time rule
     (R17.3.3)."""
@@ -1695,9 +1695,9 @@ def setup_command(bwrap: str | None = None) -> list[str]:
     root. Raises SandboxError for a bwrap whose real path a profile can't name as it is."""
     bwrap = bwrap or bwrap_path()
     if not _PROFILE_NAMES.fullmatch(bwrap):
-        raise SandboxError(f"the bwrap AppKata found, {bwrap!r}, has characters an AppArmor profile can't name "
-                           "(only letters, digits and . _ + - /), so its profile isn't set up. Install bubblewrap "
-                           "from your system's packages (sudo apt install bubblewrap) and restart AppKata")
+        raise SandboxError(f"bwrap's path, {bwrap!r}, must have only letters, digits and . _ + - / for an AppArmor profile "
+                           "to name it, so its profile isn't set up (install bubblewrap from your system's packages, "
+                           "sudo apt install bubblewrap, and restart AppKata)")
     return ["/bin/sh", "-c", SETUP_SCRIPT, "appkata-setup", PROFILE_PATH, profile_text(bwrap), bwrap]
 
 
@@ -1729,7 +1729,7 @@ def install_profile() -> bool:
         raise SandboxError("AppArmor setup is only needed on Linux")
     if others := other_bwrap_profiles():
         raise SandboxError(f"this system has its own AppArmor profile for bwrap ({', '.join(others)}); "
-                           "AppKata's beside it would stop bwrap working, so it isn't installed")
+                           "a second profile beside it would stop bwrap working, so none is installed")
     _run_privileged(setup_command(), "AppArmor setup")
     # The script checked as the user; check again from here, in case this process differs.
     if not userns_works(refresh=True):
@@ -3185,7 +3185,7 @@ PROVIDE_NOTES = {
     "start": "Not offered here: another program that provides saved passwords is installed (such as gnome-keyring) and starts "
              "when an app asks for it, so the app starts without Password service, which could start that program and reach "
              "every password it holds.",
-    "ask": "Not offered here: AppKata couldn't ask this session's bus (with gdbus or busctl) whether another program provides "
+    "ask": "Not offered here: this session's bus couldn't be asked (with gdbus or busctl) whether another program provides "
            "saved passwords, so the app starts without Password service.",
 }
 
@@ -3285,7 +3285,7 @@ else
     esac
     echo "Run it from a project folder, or give it a folder in AppKata (App Detail > Sandbox). A file you name on the command line is handed over either way, unless it is in a never-shared folder of your home (your keys, your startup files, AppKata's own) or named through a link." >&2
   else
-    printf "%s runs sandboxed and can't see %s, nor any folder here: this session bus's address (%s) names a socket file AppKata can't read, which could be there. A file you name on the command line is handed over all the same, unless it is in a never-shared folder of your home or named through a link.\\n" {name} "$here" "$upstream" >&2
+    printf "%s runs sandboxed and can't see %s, nor any folder here: this session bus's address (%s) names a socket file that can't be read, which could be there. A file you name on the command line is handed over all the same, unless it is in a never-shared folder of your home or named through a link.\\n" {name} "$here" "$upstream" >&2
   fi
 fi
 """
@@ -3415,7 +3415,7 @@ def build_launcher(app_id: str, name: str, appdir: str, exec_rel: str, gs: dict,
             d = q(os.path.expanduser(p))
             cover.append(f'  if [ -z "${stands[p]}" ]; then :; elif [ -S {d} ]; then set -- --ro-bind /dev/null {d} "$@"; elif [ -d {d} ]; then set -- --tmpfs {d} --remount-ro {d} "$@"; fi')
         cover.append(f"  printf \"%s runs sandboxed and can't see the folders it was given (%s): this session bus's address (%s) names a socket file "
-                     f"AppKata can't read, which could be in one of them.\\n\" {q(name)} {q(', '.join(granted))} \"$upstream\" >&2")
+                     f"that can't be read, which could be in one of them.\\n\" {q(name)} {q(', '.join(granted))} \"$upstream\" >&2")
         out.append("\n".join(cover + ["fi"]) + "\n")
 
     # 1. The filtered session-bus proxy (Standard only; Strict adds none).

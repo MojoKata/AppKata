@@ -191,7 +191,7 @@ else
     esac
     echo "Run it from a project folder, or give it a folder in AppKata (App Detail > Sandbox). A file you name on the command line is handed over either way, unless it is in a never-shared folder of your home (your keys, your startup files, AppKata's own) or named through a link." >&2
   else
-    printf "%s runs sandboxed and can't see %s, nor any folder here: this session bus's address (%s) names a socket file AppKata can't read, which could be there. A file you name on the command line is handed over all the same, unless it is in a never-shared folder of your home or named through a link.\n" App "$here" "$upstream" >&2
+    printf "%s runs sandboxed and can't see %s, nor any folder here: this session bus's address (%s) names a socket file that can't be read, which could be there. A file you name on the command line is handed over all the same, unless it is in a never-shared folder of your home or named through a link.\n" App "$here" "$upstream" >&2
   fi
 fi
 
