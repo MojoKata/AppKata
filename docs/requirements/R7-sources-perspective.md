@@ -96,7 +96,8 @@ address is fetched from that name's IDNA form (`https://münchen.example/reviews
 zero-width non-joiner, which IDNA 2003 and IDNA 2008 read apart; when it has a character IDNA
 2003 doesn't know, one that Unicode has mapped to another character since IDNA 2003 (five CJK
 compatibility ideographs), or one that is written and not seen; when its IDNA form changes with its
-case; or when one of its parts, between two dots, starts with a mark, or has `-` at an end or
+case; when it is longer than 253 characters, as it is written or in its IDNA form, a final dot apart;
+or when one of its parts, between two dots, starts with a mark, or has `-` at an end or
 `--` in its third and fourth places as IDNA maps it, for which IDNA 2008 has no name. A part
 that is the IDNA form of
 a name taken here (`xn--mnchen-3ya`) is taken beside one of another script, and no other part

@@ -18,7 +18,7 @@ import urllib.parse
 from dataclasses import dataclass, field
 
 from . import sshsig
-from .http import _a_name_as_sent, two_hosts
+from .http import _a_name_as_sent, _idna, two_hosts
 
 GIT_TIMEOUT = 120
 GPG_TIMEOUT = 60                # one gpg run, and git's one run of gpg for a commit (verify-commit)
@@ -187,7 +187,8 @@ def _a_host(host: str, idna: bool) -> bool:
     - it has none of the four characters IDNA 2003 and IDNA 2008 read apart (`http.two_hosts`): git connects to
       `xn--strae-oqa.example` for `straße.example` where libidn2 maps it, and to `strasse.example` where IDNA 2003
       or its transitional reading does (B4-4).
-    - each of its parts has a shape every reading has a name for (`_a_part`).
+    - each of its parts has a shape every reading has a name for (`_a_part`);
+    - it is no longer than a name can be, as it is written and in the form it is sent (`_fits`).
 
     A part in its IDNA form already (`xn--mnchen-3ya`) beside one that isn't is read back first, and the host is
     judged as the name written out (`_written_out`): by these same points, and no list of its own.
@@ -199,7 +200,28 @@ def _a_host(host: str, idna: bool) -> bool:
         return True
     written = _written_out(host) if idna else None
     return (written is not None and _a_name_as_sent(host) and _letters(written) and _a_name_as_sent(written) and not two_hosts(written)
-            and all(_a_part(part) for part in written.split(".")))
+            and all(_a_part(part) for part in written.split(".")) and _fits(host))
+
+
+# The most characters a name has in the form it is sent, its final dot apart: 255 bytes on the wire, each part with
+# its length before it and the root's empty part after the last
+_LONGEST_NAME = 253
+
+
+def _fits(host: str) -> bool:
+    """Whether a host that is a name in the form it is sent (`http._a_name_as_sent`) is no longer than a name can be
+    (`_LONGEST_NAME`), its final dot apart, in that form and as it is written. The rule measured each part,
+    which has 63 at most, and the host as it is written against a bound of Http's own (300), never the name
+    that is sent: four parts of 50 `ü` and one of 26 `a` are 230 characters written and 254 sent, which
+    Python's codec makes and libidn2 has no name for, so the host was taken and git connected nowhere (CR1
+    #953). A name of 253, or 254 with its final dot, git fetches.
+
+    And as it is written, since libidn2 measures what it is given too, before it makes the form: a host whose
+    letters are written with their marks apart is longer written than sent, and git connects nowhere for
+    one of 255 characters that is 155 as it is sent. (It fetches one of 254 with no final dot, which is refused
+    here: one number for both.)"""
+    sent = _idna(host)
+    return max(len(sent) - sent.endswith("."), len(host) - host.endswith(".")) <= _LONGEST_NAME
 
 
 def _written_out(host: str) -> str | None:

@@ -5167,6 +5167,52 @@ def test_an_xn_part_is_taken_only_where_the_name_it_reads_back_to_is_taken_writt
             "starts `xn--`: such a part is read back, and the host is held to all it is held to with that name written out.") in r
 
 
+# CR1 #953 (#945's pass 4; latent). A name has at most 253 characters in the form it is sent (254 with its final dot), and
+# the rule measured each part and the host as it is written (against 300, Http's bound on what it reads): four parts
+# of 50 `ü` and one of 26 `a` are 230 characters written and 254 sent, which Python's codec makes and libidn2 has no
+# name for, so the host was taken and git connected nowhere. How it slipped past: every host of the tests is a few
+# parts long, and R7.6.1 said nothing of a name's length. The class is "a limit measured on one form of the text,
+# where what it limits is another", so the hosts here are at the limit in each form, with and without a final dot:
+# longer as sent than as written (`ü`), as long (full-width letters), and longer as written than as sent (letters
+# with their marks apart), and a part at its own limit of 63. The last direction found one more that was taken:
+# libidn2 measures the host it is given too, and git connected nowhere for a host of 255 characters written that
+# is 155 as sent. Git is asked about each.
+def test_an_https_host_longer_than_a_name_can_be_as_written_or_as_sent_is_refused_and_git_is_asked_about_each():
+    from appkata_core import http
+    u, apart, wide = "ü" * 50, "u\u0308" * 31, "ａ" * 60               # a part of each kind: 50 written and 56 sent, 62 and 37, 60 and 60
+
+    def host(part, last):
+        return ".".join([part] * 4 + [last])
+    fits = [host(u, "a" * 25), host(u, "a" * 25) + ".", host(apart, "a"), host(apart, "a") + ".", host(wide, "a" * 9), host(wide, "a" * 9) + ".",
+            "ü" * 57 + ".example"]
+    assert [(len(h), len(http._idna(h))) for h in fits] == [(229, 253), (230, 254), (253, 153), (254, 154), (253, 253), (254, 254), (65, 71)]
+    too_long = [host(u, "a" * 26), host(u, "a" * 26) + ".", ".".join([u] * 5 + ["example"]), host(apart, "aaa"), host(apart, "aa") + ".",
+                host(wide, "a" * 10), host(wide, "a" * 10) + ".", "ü" * 58 + ".example"]
+    assert [(len(h), len(http._idna(h))) for h in too_long[:7]] == [(230, 254), (231, 255), (262, 292), (255, 155), (255, 155), (254, 254), (255, 255)]
+    assert len(too_long[7]) == 66 and not http._a_name_as_sent(too_long[7])                 # its part is 58 written, and would be 64 sent
+    # one number for both forms, where git has two: it fetches a host of 254 written with no final dot, and one whose
+    # part is 64 written and 38 sent. Both are refused, and each is fetched from the name it is here too, no other.
+    strict = {h: h.encode("idna").decode("ascii") for h in (host(apart, "aa"), "u\u0308" * 32 + ".example")}             # (the codec with no bound of Http's)
+    assert [(len(h), len(name)) for h, name in strict.items()] == [(254, 154), (72, 46)]
+    for h in [*too_long, *strict]:
+        with pytest.raises(gitsig.GitError) as e:
+            gitsig.locate(f"https://{h}/jo/reviews.git")
+        assert str(e.value) == gitsig.NOT_AN_HTTPS_ADDRESS and gitsig.https_target(f"https://git@{h}:8443") is None, h
+    for h in fits:
+        assert gitsig.https_target(f"https://{h}/x") == ("", h, ""), h
+    asked = where_git_connects([*fits, *too_long, *strict])
+    assert {h: asked[h] for h in fits} == {h: f"{http._idna(h)}:443" for h in fits}
+    assert {h: asked[h] for h in strict} in ({h: f"{name}:443" for h, name in strict.items()}, dict.fromkeys(strict))
+    if asked_to_connect("https://straße.example/x") == "xn--strae-oqa.example:443":         # this git reads hosts by IDNA 2008
+        assert {h: asked[h] for h in too_long} == dict.fromkeys(too_long)
+    # in an address, with its user and port, and as an `xn--` part beside one that isn't
+    assert gitsig.https_target(f"https://git@{fits[0]}:8443/x") == ("git", fits[0], "8443")
+    part = http._idna(u)
+    assert gitsig.https_target(f"https://{'.'.join([part] * 3 + [u, 'a' * 25])}/x") and not gitsig.https_target(f"https://{'.'.join([part] * 3 + [u, 'a' * 26])}/x")
+    r = " ".join(reqdocs.item("R7.6.1").split())
+    assert "when it is longer than 253 characters, as it is written or in its IDNA form, a final dot apart;" in r
+
+
 # B6-3 (#945's review, pass 3; latent). Five CJK compatibility ideographs are mapped to one character by Unicode 3.2, which is
 # IDNA 2003's and Python's codec's, and to another by Unicode since (a correction of the tables), which is what git's
 # curl maps by: `a\U0002F868b.example` was taken, AppKata read its host as one name, and git refused the URL. How it
