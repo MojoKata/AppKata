@@ -1788,7 +1788,8 @@ def test_an_address_that_is_no_name_in_another_script_is_sent_as_it_is_written(t
                 "`https:` address whose host part has a character that ends or divides it written as a `%` escape (`:`, `@`, `/`, `\\`, "
                 "`?`, `#`, `[` or `]`, as in `example.org%3A443`), which Http asks for nowhere either (R3.1.1): the install says so. Only an `https:` "
                 "address is read so, and only a name: a host that IDNA would make an address of (full-width digits) is left as written, "
-                "and plain `http:` is this computer's by its own words alone. A redirect names its host in the IDNA form already."
+                "and plain `http:` is this computer's by its own words alone. The address a redirect names is read the same way, and "
+                "refused or rewritten as a first address is."
                 ) in " ".join(f.read().split())
 
 
@@ -2001,6 +2002,43 @@ def test_a_download_refuses_the_host_parts_http_refuses_in_ascii_too_and_any_use
     assert ("Nor is an `https:` address with a user part before its host, a host name of more than 253 characters, or a host part "
             "in ASCII that is no host name or address and its port (`a+b.example`), none of which Http asks for either (R3.1.1): "
             "the install says so.") in r44
+
+
+# PR #970's review, P1-17 (latent: the same at the base). A download's first address goes through the one host rule
+# (_host_as_sent), and the address a server sends it on to went through none of it: only its scheme was judged, and
+# R4.4's "a redirect names its host in the IDNA form already" was a premise nobody checked. How it slipped past: every
+# table of hosts above is asked of a first address. The class is a rule held at one of the two places an address
+# comes from, so a server here sends the download on to each kind of address, and the redirect must end as the
+# first address does: refused with the same words, or asked for under the name that is sent.
+_SENT_ON_TO = {
+    "https://ex%C3%A4mple.org%3A443/x": "Download address unsupported: host has an escaped ':' (%3A; write the host without escapes)",
+    "https://a%40b.example/x": "Download address unsupported: host has an escaped '@' (%40; write the host without escapes)",
+    "https://" + ".".join(["a" * 60] * 4) + "." + "b" * 10 + "/x": "Download address unsupported: host name longer than 253 characters",
+    "https://user@example.org/x": "Download address unsupported: user name before the host (remove it)",
+    "https://a+b.example/x": "Download address unsupported: host is not a host name or an address with its port",
+    "https://a\uab80b.example/x": "Download address unsupported: host name is read as another host, or none, by other programs (use its xn-- form)",
+    "https://\u023aB.example/x": "Download address unsupported: host name capitalization matches two hosts (use lower case or xn-- form)",
+    "https://ex\u00e4mple.org/x": "", "https://ex%C3%A4mple.org:8443/x": "", "https://example.org/x": "",      # asked for
+}
+
+
+@pytest.mark.parametrize("to", list(_SENT_ON_TO), ids=[ascii(a)[:40] for a in _SENT_ON_TO])
+def test_the_address_a_download_is_sent_on_to_is_held_to_the_rule_its_first_address_is(tmp_path, no_network, sends_on, to):
+    _SendsOn.to = to.encode("utf-8").decode("latin-1")          # as a server writes it: the bytes of UTF-8
+    says = _SENT_ON_TO[to]
+    with pytest.raises(install.InstallError) as e:
+        install.download(sends_on + "/go", str(tmp_path / "x.AppImage"), timeout=5, retries=0)
+    if says:
+        assert isinstance(e.value, install.NotFetched) and str(e.value) == says and no_network == []
+        with pytest.raises(install.NotFetched) as first:        # ...which is what the same address says as a first one
+            install._request(to)
+        assert str(first.value) == says
+    else:                                                       # the test reaches no network: the name it would have reached
+        assert set(no_network) == {"xn--exmple-cua.org" if "mple" in to and "example" not in to else "example.org"}
+    assert os.listdir(tmp_path) == []
+    r44 = " ".join(reqdocs.item("R4.4").split())
+    assert "The address a redirect names is read the same way, and refused or rewritten as a first address is." in r44
+    assert "A redirect names its host in the IDNA form already." not in r44
 
 
 # #845's pass 5, P5-3 (CR1, #917). How it slipped past: U07-1's spellings above escape a host's name and never the

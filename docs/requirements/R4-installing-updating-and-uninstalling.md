@@ -278,8 +278,8 @@ form changes when the name is written in lower case (`ȺB.example`), which is no
 asked from either (R3.1.1): the install says so, and written in lower case it is one host, and is downloaded from, where its small letter is one every reading of IDNA maps alike (`ɐ.example` for `Ɐ.example`). Nor is a name with a character that is no letter, mark or digit every reading of IDNA maps alike (a letter IDNA 2003 doesn't know, as in `aꮀb.example`; a symbol; another script's dot), the one rule a Trust's address has too (R7.6.1): written in its IDNA form (`xn--…`) each is one host, and is
 downloaded from. Nor is an `https:` address whose host part has a character that ends or divides it written as a `%` escape (`:`, `@`, `/`, `\`, `?`, `#`, `[` or `]`, as in `example.org%3A443`), which Http asks for nowhere either (R3.1.1): the install says so. Only an `https:` address is
 read so, and only a name: a host that IDNA would make an address of (full-width digits) is left as
-written, and plain `http:` is this computer's by its own words alone. A redirect names its
-host in the IDNA form already. Nor is an `https:` address with a user part before its host, a host name of more than 253 characters, or a host part in ASCII that is no host name or address and its port (`a+b.example`), none of which Http asks for either (R3.1.1): the install says so.
+written, and plain `http:` is this computer's by its own words alone. The address a redirect
+names is read the same way, and refused or rewritten as a first address is. Nor is an `https:` address with a user part before its host, a host name of more than 253 characters, or a host part in ASCII that is no host name or address and its port (`a+b.example`), none of which Http asks for either (R3.1.1): the install says so.
 
 A signature a publisher puts beside a release's file (a GPG `.asc` or `.sig`, a minisign
 `.minisig`, a sigstore bundle) is not checked.

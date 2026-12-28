@@ -332,9 +332,19 @@ def _request(url: str, headers: dict | None = None) -> urllib.request.Request:
 
 class _Redirects(urllib.request.HTTPRedirectHandler):
     """A redirect is followed only to an address :func:`_refusal` allows after the one that sent it
-    there: from https: to https:, never down to http:."""
+    there: from https: to https:, never down to http:. And its host is read by the one host rule, as
+    a first address's is (:func:`_host_as_sent`): refused with the same words, or asked for in its
+    IDNA form. Only the scheme was judged, so a server could send a download on to every host part
+    a first address is refused for (an escaped divider, a user part, a name that is two hosts, one
+    of 254 characters), and a name in another script went out as it was written (PR #970's review,
+    P1-17)."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            newurl = _host_as_sent(newurl)
+        except NotFetched:
+            fp.close()
+            raise
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new is not None and (why := _refusal(new, sent_on_by=req)):
             fp.close()
