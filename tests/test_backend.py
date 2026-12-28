@@ -4001,7 +4001,8 @@ _QT_OPTIONS_WITH_NO_VALUE = {"reverse": "QGuiApplication's: right to left", "dog
                              "widgetcount": "QApplication's: counts widgets at the end", "qdebug": "QApplication's, for testing",
                              "qdevel": "QApplication's, for testing", "testability": "QGuiApplication's: loads the testability plugin"}
 _NOT_OPTIONS = {"editable", "enabled", "frameless", "sunken",       # words a style sheet's selectors are told apart by
-                "arevmda", "geok", "hak", "hbot", "hbsc", "lux", "navajo", "provenc", "syre", "syrj", "syrn"}     # font language tags
+                "arevmda", "geok", "hak", "hbot", "hbsc", "lux", "navajo", "provenc", "syre", "syrj", "syrn",     # font language tags
+                "inf", "nan"}                                       # QtCore's text for a number that is none
 
 
 @pytest.mark.skipif(os.name == "nt", reason="reads the Linux wheel's Qt libraries")
@@ -4009,12 +4010,17 @@ def test_every_option_qts_own_libraries_take_is_one_whose_value_is_kept_or_is_ju
     import re
     import PySide6
     from appkata import app
-    found = {}
-    for lib in ("Gui", "Widgets", "XcbQpa"):
+    found, forms = {}, {}
+    # an option is kept as its own text, `-name`, or with the `=` it is matched by, `-style=` (QtGui keeps `-style`
+    # that way alone); and QtCore has options too (`-qmljsdebugger`). The read saw neither form of those two, so a
+    # new option kept like either passed it unseen (PR #1018's review, P2-6): both are in what it must find.
+    for lib in ("Core", "Gui", "Widgets", "XcbQpa"):
         with open(os.path.join(os.path.dirname(PySide6.__file__), "Qt", "lib", f"libQt6{lib}.so.6"), "rb") as f:
-            for name in re.findall(rb"\x00-([a-z]{3,24})(?=\x00)", f.read()):
-                found[name.decode()] = lib
-    assert {"title", "icon", "name", "visual", "display", "geometry", "platform", "reverse"} <= set(found), sorted(found)    # the read finds them
+            for name, equals in re.findall(rb"\x00-([a-z]{3,24})(=?)(?=\x00)", f.read()):
+                found.setdefault(name.decode(), lib)
+                forms.setdefault(name.decode(), set()).add(equals.decode())
+    assert {"title", "icon", "name", "visual", "display", "geometry", "platform", "reverse", "style", "qmljsdebugger"} <= set(found), sorted(found)    # the read finds them
+    assert found["qmljsdebugger"] == "Core" and "=" in forms["style"] and "" in forms["title"]      # ...in each library and in each form
     unjudged = {name: lib for name, lib in found.items() if name not in app.QT_TAKES_A_VALUE | set(_QT_OPTIONS_WITH_NO_VALUE) | _NOT_OPTIONS}
     assert not unjudged, f"options of Qt's that are in no list: {unjudged}"
     assert not app.QT_TAKES_A_VALUE & (set(_QT_OPTIONS_WITH_NO_VALUE) | _NOT_OPTIONS)
