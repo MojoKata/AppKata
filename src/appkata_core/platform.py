@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import errno
 import os
 import platform as _p
@@ -146,25 +147,45 @@ def child_env(env=None, own: dict | None = None, frozen_home: str | None = None)
 LOCK_AT = 0x7FFFFFFF00000000
 
 
+class Overlapped(ctypes.Structure):
+    """Windows' OVERLAPPED, which carries the offset of a lock on bytes: two fields the size of a
+    pointer, the offset's low and high 32 bits, and a handle. Declared here, with widths that are
+    the same on every system (`wintypes.DWORD` is 8 bytes off Windows), so that a test anywhere
+    holds its layout (CR1, #1008)."""
+    _fields_ = [("Internal", ctypes.c_void_p), ("InternalHigh", ctypes.c_void_p), ("Offset", ctypes.c_uint32),
+                ("OffsetHigh", ctypes.c_uint32), ("hEvent", ctypes.c_void_p)]
+
+
+# The call as kernel32 declares it: HANDLE, DWORDs and the OVERLAPPED's address in, BOOL out.
+_LOCK_FILE_EX = ([ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(Overlapped)], ctypes.c_int)
+_LOCK_VIOLATION = 33            # ERROR_LOCK_VIOLATION: another handle has the byte
+
+
+def _kernel32():
+    """kernel32 with its call for a lock on bytes declared, and with Windows' error kept for
+    `ctypes.get_last_error` (`use_last_error`): without it the error read after a refusal is some
+    earlier call's, a held lock is no longer told from no lock at all, and every second start goes
+    by the socket alone (the race of PR #970's P1-2)."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.LockFileEx.argtypes, kernel32.LockFileEx.restype = _LOCK_FILE_EX
+    return kernel32
+
+
 def _lock_far_byte(fd: int) -> None:
     """Windows' lock on the one byte at LOCK_AT of an open file, for this handle alone and without
-    waiting (LockFileEx; `msvcrt.locking` reaches no byte past 2 GB). An OSError when it isn't had:
-    EACCES when another handle has it."""
-    import ctypes
-    import msvcrt
-    from ctypes import wintypes
+    waiting (LockFileEx, which takes the byte's place with the call: the handle's own position
+    stays where it is). An OSError when it isn't had: EACCES
+    when another handle has it.
 
-    class Overlapped(ctypes.Structure):
-        _fields_ = [("Internal", ctypes.c_void_p), ("InternalHigh", ctypes.c_void_p), ("Offset", wintypes.DWORD),
-                    ("OffsetHigh", wintypes.DWORD), ("hEvent", wintypes.HANDLE)]
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.LockFileEx.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(Overlapped)]
-    kernel32.LockFileEx.restype = wintypes.BOOL
+    This said `msvcrt.locking` reaches no byte past 2 GB, as the reason for ctypes. It does: after
+    a seek to that byte it locks it, and a LockFileEx there by another handle is then refused
+    (PR #970's VM run 4; CR1, #1008)."""
+    import msvcrt
     at = Overlapped(Offset=LOCK_AT & 0xFFFFFFFF, OffsetHigh=LOCK_AT >> 32)
     exclusive_at_once = 0x2 | 0x1               # LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY
-    if not kernel32.LockFileEx(msvcrt.get_osfhandle(fd), exclusive_at_once, 0, 1, 0, ctypes.byref(at)):
+    if not _kernel32().LockFileEx(msvcrt.get_osfhandle(fd), exclusive_at_once, 0, 1, 0, ctypes.byref(at)):
         code = ctypes.get_last_error()
-        raise OSError(errno.EACCES if code == 33 else errno.EIO, f"LockFileEx: Windows' error {code}")      # 33: ERROR_LOCK_VIOLATION
+        raise OSError(errno.EACCES if code == _LOCK_VIOLATION else errno.EIO, f"LockFileEx: Windows' error {code}")
 
 
 def _lock(fd: int, windows: bool = os.name == "nt") -> bool | None:

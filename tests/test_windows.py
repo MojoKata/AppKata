@@ -5462,15 +5462,45 @@ class _WindowsFiles:
         monkeypatch.setattr(os, "open", opened)
         monkeypatch.setattr(os, "close", closed)
         monkeypatch.setitem(sys.modules, "msvcrt", types.SimpleNamespace(get_osfhandle=lambda fd: fd, locking=self.locking, LK_NBLCK=2))
-        monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=False: types.SimpleNamespace(LockFileEx=lambda *a: self.lock_file_ex(*a)), raising=False)
-        monkeypatch.setattr(ctypes, "get_last_error", lambda: self.error, raising=False)
+        # kernel32 as ctypes gives it: a call is made as its `argtypes` and `restype` say, which are whatever was set on it,
+        # and Windows' error is kept for `get_last_error` only where the library was asked for with `use_last_error`
+        # (CR1, #1008: the stand-in took any arguments and any library, so no test off Windows saw the binding)
+        self.asked, self.kept_error = [], False
+
+        class Call:
+            argtypes = restype = None
+
+            def __init__(call, does):
+                call.does = does
+
+            def __call__(call, *args):
+                self.asked.append((call.does.__name__, call.argtypes, call.restype))
+                return call.does(*args)
+
+        def win_dll(name, use_last_error=False):
+            assert name == "kernel32"
+            self.kept_error = use_last_error
+            return types.SimpleNamespace(LockFileEx=Call(self.lock_file_ex))
+        monkeypatch.setattr(ctypes, "WinDLL", win_dll, raising=False)
+        monkeypatch.setattr(ctypes, "get_last_error", lambda: self.error if self.kept_error else 0, raising=False)
 
     def _met(self, path, first, n, but=None):
         return any(first < at + m and at < first + n for fd, h in self.handles.items() if h[0] == path and fd != but for at, m in h[2])
 
-    def lock_file_ex(self, handle, flags, reserved, low, high, overlapped):
+    @staticmethod
+    def _offset(overlapped):
+        """The offset an OVERLAPPED carries, read as Windows reads it, from its bytes: two pointers, then the low and
+        the high 32 bits, then a handle. Never by the fields' names, which say nothing of where they are."""
+        import ctypes
+        import struct
         at = overlapped._obj                    # ctypes.byref's
-        first, n = at.Offset | at.OffsetHigh << 32, low | high << 32
+        raw = ctypes.string_at(ctypes.addressof(at), ctypes.sizeof(at))
+        assert len(raw) == struct.calcsize("PPIIP")
+        _internal, _internal_high, low, high, _event = struct.unpack("PPIIP", raw)
+        return low | high << 32
+
+    def lock_file_ex(self, handle, flags, reserved, low, high, overlapped):
+        first, n = self._offset(overlapped), low | high << 32
         assert flags == 3 and reserved == 0 and n > 0           # for this handle alone, and without waiting
         if self.error not in (0, self.LOCKED):                  # the system's other refusals (set by the test)
             return 0
@@ -5505,6 +5535,23 @@ class _WindowsFiles:
         return self.reads(path, buffer=buffer) if os.path.getsize(path) else 0
 
 
+def _the_binding_is_windows_own(win, platform):
+    """CR1, #1008: what the lock's calls into kernel32 are declared as, which on Windows decides what they do. The
+    stand-in took any arguments, read the offset by its fields' names and gave the error whatever the library was
+    asked for with, so the four cases passed with `use_last_error` dropped (a held lock then reads as no lock at
+    all), and would with OVERLAPPED's fields in another order. Off Windows nothing else can ask: CI has no Windows
+    runner. So the structure is the module's own, with widths that are every system's, and held here by its bytes."""
+    import ctypes
+    pointer, o = ctypes.sizeof(ctypes.c_void_p), platform.Overlapped
+    assert ctypes.sizeof(o) == 3 * pointer + 8                  # 32 bytes on 64-bit Windows, 20 on 32-bit
+    assert [(name, getattr(o, name).offset, getattr(o, name).size) for name, _ in o._fields_] == [
+        ("Internal", 0, pointer), ("InternalHigh", pointer, pointer), ("Offset", 2 * pointer, 4), ("OffsetHigh", 2 * pointer + 4, 4),
+        ("hEvent", 2 * pointer + 8, pointer)]
+    handle, dword, at, boolean = ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(o), ctypes.c_int
+    assert win.kept_error is True                               # the error read after a refusal is that call's
+    assert win.asked and all(call == ("lock_file_ex", [handle, dword, dword, dword, dword, at], boolean) for call in win.asked), win.asked
+
+
 @pytest.mark.parametrize("holds", [b"", _OLD_LINES], ids=["empty", "an older AppKata's lines"])
 def test_windows_lock_on_the_data_folder_is_on_no_byte_a_read_can_ask_for_and_on_a_handle_for_reading(tmp_path, monkeypatch, holds):
     import errno
@@ -5531,6 +5578,7 @@ def test_windows_lock_on_the_data_folder_is_on_no_byte_a_read_can_ask_for_and_on
     assert got is True and platform.hold_lock(path, windows=True) == (False, -1)        # one holder, asked without waiting
     (opened, writes, locked), = win.handles.values()
     assert not writes and locked == [(platform.LOCK_AT, 1)]
+    _the_binding_is_windows_own(win, platform)
     for buffer in (1, 4096, 1 << 20, 0x7FFFFFFF, 0xFFFFFFFF):   # up to the most one ReadFile can ask for
         assert win.reads(path, for_readers_only=True, buffer=buffer) == len(holds)
         assert win.reads(path, buffer=buffer) == len(holds) and win.copies(path, buffer=buffer) == len(holds)
