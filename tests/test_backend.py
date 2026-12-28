@@ -3275,7 +3275,7 @@ def _runs(tmp_path, script, *args, seconds=60):
 # answers, held by nothing; at the second main()'s own handler is there.
 _QT_WARNS_FROM_ITS_OWN_THREAD = '''
 import json, sys, time
-from PySide6.QtCore import QMetaObject, QThread, QTimer, Qt, qInstallMessageHandler, qWarning
+from PySide6.QtCore import QLoggingCategory, QMetaObject, QThread, QTimer, Qt, qCWarning, qInstallMessageHandler, qWarning
 from PySide6.QtNetwork import QLocalServer
 from appkata import app, single
 said = {}
@@ -3303,6 +3303,10 @@ def asks(a, link):                      # in one_at_a_time's place: where main()
 def listens():
     said["listening"] = getattr(single._handler, "__name__", repr(single._handler))
     qWarning("a warning of Qt's, made by this test")     # ...and it logs: read from the App log by the test (CR1, #995)
+    # CR1, #996: the platform plugin's messages too. The handler had a filter for them that matched nothing Qt says: it
+    # asked whether the text begins with "qt.qpa", and a handler is given the text without its category.
+    qCWarning(QLoggingCategory("qt.qpa.window"), "the platform plugin's warning, made by this test")
+    qWarning("qt.qpa.window: a text that begins as a category does, made by this test")
     print(json.dumps(said), flush=True)
     sys.exit(0)
 app.one_at_a_time, single.listen = asks, listens
@@ -3323,9 +3327,15 @@ def test_a_warning_from_a_thread_of_qts_during_the_hand_over_waits_for_no_python
     # showed a warning of Qt's arriving there: the one that reads the log for Qt's lines asserts there are none,
     # which a handler that drops everything passes, and so does a start with no handler at all.
     logged = [line for line in _app_log(tmp_path).splitlines() if " appkata.qt: " in line]
-    assert [line for line in logged if "made by this test" in line] == [logged[0]], logged
-    assert logged[0].endswith(" WARNING appkata.qt: a warning of Qt's, made by this test")
-    assert ran.stderr.count("a warning of Qt's, made by this test") == 1
+    assert [line.split(" appkata.qt: ")[1] for line in logged if "made by this test" in line] == [
+        "a warning of Qt's, made by this test",
+        # CR1, #996: R14.2 names no exception, and the handler's "qt.qpa" filter never was one: it dropped only a text
+        # that itself begins so, which nothing of Qt's does (the last line), and every warning of the platform
+        # plugin's was logged all along (the second)
+        "the platform plugin's warning, made by this test",
+        "qt.qpa.window: a text that begins as a category does, made by this test"], logged
+    assert all(" WARNING appkata.qt: " in line for line in logged if "made by this test" in line)
+    assert ran.stderr.count("a warning of Qt's, made by this test") == 1 and ran.stderr.count("made by this test") == 3
     assert "Timers cannot be started" not in _app_log(tmp_path)         # ...and nothing Qt said before it was in is there
 
 

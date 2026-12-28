@@ -603,9 +603,7 @@ def main(argv: list[str] | None = None) -> int:
     levels = {QtMsgType.QtDebugMsg: logging.DEBUG, QtMsgType.QtInfoMsg: logging.INFO, QtMsgType.QtWarningMsg: logging.WARNING,
               QtMsgType.QtCriticalMsg: logging.ERROR, QtMsgType.QtFatalMsg: logging.CRITICAL}
 
-    def qt_messages(mode, context, message):        # Qt and QML warnings go to the App log (R14.2)
-        if message.startswith("qt.qpa"):
-            return
+    def qt_messages(mode, context, message):        # Qt and QML warnings go to the App log (R14.2), the platform plugin's too
         qtlog.log(levels.get(mode, logging.INFO), "%s", message)
         if mode != QtMsgType.QtDebugMsg:
             print(message, file=sys.stderr)
