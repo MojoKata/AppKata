@@ -3275,7 +3275,7 @@ def _runs(tmp_path, script, *args, seconds=60):
 # answers, held by nothing; at the second main()'s own handler is there.
 _QT_WARNS_FROM_ITS_OWN_THREAD = '''
 import json, sys, time
-from PySide6.QtCore import QMetaObject, QThread, QTimer, Qt, qInstallMessageHandler
+from PySide6.QtCore import QMetaObject, QThread, QTimer, Qt, qInstallMessageHandler, qWarning
 from PySide6.QtNetwork import QLocalServer
 from appkata import app, single
 said = {}
@@ -3301,8 +3301,8 @@ def asks(a, link):                      # in one_at_a_time's place: where main()
     ending.close()
     return None                         # none is there now: this start is the first, and goes on to listen
 def listens():
-    theirs = qInstallMessageHandler(None)       # no thread of Qt's is left to warn
-    said["listening"] = getattr(theirs, "__name__", repr(theirs))
+    said["listening"] = getattr(single._handler, "__name__", repr(single._handler))
+    qWarning("a warning of Qt's, made by this test")     # ...and it logs: read from the App log by the test (CR1, #995)
     print(json.dumps(said), flush=True)
     sys.exit(0)
 app.one_at_a_time, single.listen = asks, listens
@@ -3319,6 +3319,14 @@ def test_a_warning_from_a_thread_of_qts_during_the_hand_over_waits_for_no_python
     assert said["came"] == "unanswered" and 0.9 < said["lasted"] < 3, said
     # ...and the thread went on warning all through the hand-over's second, to Qt's own handler, which needs no Python
     assert ran.stderr.count("QObject::startTimer: Timers cannot be started from another thread") > 30, (said, ran.stderr[-2000:])
+    # CR1, #995: once main()'s handler is in, what Qt says is in the App log (R14.2), and on stderr once. No test
+    # showed a warning of Qt's arriving there: the one that reads the log for Qt's lines asserts there are none,
+    # which a handler that drops everything passes, and so does a start with no handler at all.
+    logged = [line for line in _app_log(tmp_path).splitlines() if " appkata.qt: " in line]
+    assert [line for line in logged if "made by this test" in line] == [logged[0]], logged
+    assert logged[0].endswith(" WARNING appkata.qt: a warning of Qt's, made by this test")
+    assert ran.stderr.count("a warning of Qt's, made by this test") == 1
+    assert "Timers cannot be started" not in _app_log(tmp_path)         # ...and nothing Qt said before it was in is there
 
 
 def test_no_message_handler_in_python_is_ever_taken_out():
