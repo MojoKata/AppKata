@@ -2684,6 +2684,36 @@ def test_a_quit_keeps_no_exit_code_when_there_is_none_to_say_or_more_was_said(be
     did.over.set(), be._setup_reason.set()
 
 
+# PR #970's review, P1-11: three lines of the kept note that no test failed without. How they slipped past: each test
+# of a kept note kept one kind of note, once, and the exit code 0 case above asserts before the setup's worker has
+# said anything. The class is a line whose removal no test sees, so each is given the one case that needs it (the
+# third of them, the kind dropped when an update is adopted, is asked where adoption is: started_again's test).
+def test_a_later_note_is_said_as_its_own_kind_whatever_kind_the_note_before_it_was(be, pending, slow):
+    from appkata import backend
+    pending("everyone")
+    assert backend.keep_setup_note(be.db, "Restart to finish update", "info")
+    assert backend.keep_setup_note(be.db, "Update not installed: setup failed (exit code 5). Restart to try again")
+    assert "setupNoteKind" not in own_install(be)[1]            # the earlier note's kind went with the earlier note
+    be.windowShown()
+    assert slow.kept == [("error", "Update not installed: setup failed (exit code 5). Restart to try again")]
+
+
+def test_a_quit_that_waited_for_a_setup_that_installed_keeps_nothing_and_says_nothing(be, slow, pending, monkeypatch):
+    monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 0.05)
+    did = pending("everyone")
+    did.ends = 0
+    be.windowShown()
+    be.restartSelf()
+    assert wait(did.runs.is_set)
+    be.quitConfirmed({})                                        # Quit AppKata: it waits for the setup, with the window closed
+    be.windowHidden()
+    del slow.toasts[:]                                          # "Starting the AppKata setup…"
+    did.over.set()                                              # the setup ends with exit code 0, and the Quit goes ahead
+    assert wait(lambda: did.quits == [1] and not be._setup_begun)      # ...and the worker has said what it had to: nothing,
+    assert not wait(lambda: slow.toasts or slow.kept, 0.2)      # since the next start is the restart "Restart to finish update" asks for
+    assert "setupNote" not in own_install(be)[1] and "setupNoteKind" not in own_install(be)[1]
+
+
 def _not_started(did, monkeypatch):
     did.answer = OSError(5, "Access is denied")
     return ("WARNING", "Windows couldn't start AppKata's setup: [Errno 5] Access is denied", True,
@@ -5417,8 +5447,9 @@ def test_after_its_own_update_appkata_keeps_nothing_of_the_setup_that_installed_
 
 def test_after_its_own_update_appkata_says_nothing_of_an_earlier_try_that_installed_nothing(be, started_again):
     from appkata_core import __version__
-    started_again(__version__, setupNote="Update not installed: setup failed (exit code 5). Restart to try again")
-    assert "setupNote" not in own_install(be)[1]
+    # ...nor how it was to be said: a note of another kind leaves neither key (PR #970's review, P1-11)
+    started_again(__version__, setupNote="Restart to finish update", setupNoteKind="info")
+    assert "setupNote" not in own_install(be)[1] and "setupNoteKind" not in own_install(be)[1]
 
 
 def test_a_downloaded_setup_that_hasnt_been_run_waits_for_restart_appkata_over_a_start(be, started_again):
