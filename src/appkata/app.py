@@ -406,17 +406,65 @@ BACKEND_NAMED_BY = ("QT_QUICK_BACKEND", "QMLSCENE_DEVICE")
 def draws_in_software(tour: bool, windows: bool = os.name == "nt", env=None) -> bool:
     """Whether this start draws with Qt Quick's software backend: the tour does, as ever, and on
     Windows every start (R15.13), unless the environment names a backend (`QT_QUICK_BACKEND`, or
-    Qt's older `QMLSCENE_DEVICE`), which is the way back to the graphics card's. On the Windows 10
-    VM AppKata crashed in Qt Quick's batch renderer after an install (CR1, #933), and with the
-    software backend, which has no such renderer, it didn't (hyperfine 0 of 3, ripgrep 0 of 1).
-    What sets the crash off isn't known yet, so until it is Windows draws without that renderer."""
+    Qt's older `QMLSCENE_DEVICE`), which is the way back to the graphics card's.
+
+    On the Windows 10 VM AppKata crashed in Qt Quick's batch renderer as an install started (CR1,
+    #933), and with the software backend, which has no such renderer, it didn't. What sets it off
+    is Qt's (6.12.0 and 6.12.1): a Text whose glyphs are drawn again keeps its glyph nodes to use
+    them again, and they are left in the renderer's batches in a state it can't use (draw_text_as_curves
+    has the two faults). Text drawn as curves isn't kept that way, so a start with the graphics
+    card's backend no longer crashes, but on that VM, which has no graphics card of its own, a
+    long README then scrolls slower than with the software backend: turning the wheel over App
+    Detail's README, the installed build drew 17 to 23 frames a second against 28 (all the
+    screen capture that counted them could see), and the first change after one notch came at a
+    median of 123 to 149 ms against 50 to 63 (PR #1022's VM run, 30 notches a run; a first note
+    here of "a few steps a second" didn't reproduce). Windows keeps the software backend until
+    the Qt AppKata carries draws text that holds."""
     env = os.environ if env is None else env
     return (tour or windows) and not any(name in env for name in BACKEND_NAMED_BY)
 
 
+def draw_text_as_curves() -> None:
+    """Ask Qt to draw every Text as curves (its curve renderer), in a start that draws with the
+    graphics card's backend (R5.2.2). Before the first window is made, and for this process alone.
+    It is a preference, and Qt keeps two kinds of glyphs out of it (the last paragraph).
+
+    Qt 6.12 keeps a Text's glyph nodes when its glyphs are laid out again (the text, its colour or
+    its width changed, or a text of more than 10,000 characters moved: App Detail's README, when
+    the row above it appears as an install starts, and at every step of a scroll), and uses them
+    again. Each kept node is first emptied where it is, still in the scene graph and in the
+    renderer's batch (`QSGInternalTextNode::recycle`), and two things go wrong for the batch renderer:
+
+    - a distance-field glyph node's material is deleted and the node still points at it, so the
+      next node of that Text to be given its new material is compared with a deleted one
+      (`Batch::isMaterialCompatible`): a pure virtual call on Windows, which ends the process.
+      Qt 6.12.0 and 6.12.1, the default text rendering;
+    - its place in the renderer (its matrix) is forgotten and, where the Text became a batch root,
+      never set again: an access violation as its bounds are worked out. Qt 6.12.0, the default
+      and the native text rendering; 6.12.1 has the fix.
+
+    A curve-rendered glyph node has child nodes, which Qt deletes and makes again as it did before
+    6.12. The software backend has no batch renderer and no render types: the setting means
+    nothing to it.
+
+    Not every glyph becomes a curve. Qt draws a run natively, whatever is asked, where its font's
+    outlines can't be relied on, which is every colour font (an emoji in a README, from Noto
+    Color Emoji, Apple Color Emoji or Segoe UI Emoji), or where the font doesn't scale smoothly
+    (a bitmap font) (`QSGInternalTextNode::addGlyphs`). Those native nodes have no children and
+    are kept and used again as before. The first fault doesn't reach them: they keep their
+    material. The second does, on Qt 6.12.0 alone, and only where nothing makes the renderer
+    visit the Text's nodes again: in a Text that also has glyphs drawn as curves, their nodes,
+    new at every layout, do. What is left is a Text of colour or bitmap glyphs alone, which
+    didn't end the process in any shape tried (PR #1022's review, P1-1), and Qt 6.12.1 has that
+    fault's fix (#1023)."""
+    from PySide6.QtQuick import QQuickWindow
+    QQuickWindow.setTextRenderType(QQuickWindow.TextRenderType.CurveTextRendering)
+
+
 def draw_in_software(tour: bool, windows: bool = os.name == "nt", env=None) -> bool:
     """Choose Qt Quick's software backend where this start draws with it (draws_in_software), and
-    say whether it was chosen. Before the first window is made.
+    say whether it was chosen; a start that draws with the graphics card's draws its text as
+    curves (draw_text_as_curves). Before the first window is made.
 
     The choice is made in Qt, for this process alone, and nothing is written to the environment.
     It was `QT_QUICK_BACKEND=software` in AppKata's own environment, which every app AppKata
@@ -425,6 +473,7 @@ def draw_in_software(tour: bool, windows: bool = os.name == "nt", env=None) -> b
     was fine (PR #970's review, P2-3). Qt takes what is set here over the environment's names,
     so it is set only where neither is there."""
     if not draws_in_software(tour, windows, env):
+        draw_text_as_curves()
         return False
     from PySide6.QtQuick import QQuickWindow
     QQuickWindow.setSceneGraphBackend("software")
