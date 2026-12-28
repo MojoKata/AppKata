@@ -2700,6 +2700,12 @@ def _ended_with_5(did, monkeypatch):
             "Update not installed: setup failed (exit code 5). Restart to try again")
 
 
+def _ended_with_0(did, monkeypatch):
+    # It installed, and left AppKata open: said as every other end is, and as no error (#845's review, P5-2; CR1, #916)
+    did.answer = 0
+    return ("WARNING", "AppKata's setup ended with exit code 0 and didn't close this AppKata", True, "Restart to finish update")
+
+
 # #845's walk thru, N2 (B), and pass 3's P3-2. The App log was all a Quit that waited left, and for three ends
 # (the file gone, no checksum kept, changed after the check) it had what became of the setup and not why: the
 # test asked for one line of the log per end, and for those the line it asked for names no cause. Each end is
@@ -2791,9 +2797,14 @@ def test_why_a_setup_installed_nothing_is_said_once_when_the_window_next_opens_a
 # a setup's end without a Quit ran over a backend alone, where a toast emitted is a toast seen. The class is a thing
 # said where nobody can see it, so the window itself is asked here, over a real backend: closed to the tray when each
 # end of the setup comes, it must show nothing then, hold the sentence, and say it once when it is opened again.
-@pytest.mark.parametrize("ends", [_changed, _file_gone, _no_checksum, _open_elsewhere, _not_started, _prompt_declined, _ended_with_5, "its own reason"],
+# CR1, #916 (pass 5's P5-2): the test listed eight ends, and the ninth, exit code 0 with AppKata left open, emitted
+# its toast itself and so kept nothing. How it slipped past: the list was made of the ends that say why nothing was
+# installed, by hand. The class is an end of the setup that says something by a road of its own, so the list below is
+# held to every branch of _say_setup_end that says anything (the test after this one counts them in the source).
+@pytest.mark.parametrize("ends", [_changed, _file_gone, _no_checksum, _open_elsewhere, _not_started, _prompt_declined, _ended_with_5,
+                                  _ended_with_0, "its own reason"],
                          ids=["changed after the check", "gone", "no checksum kept", "open in another program", "Windows couldn't start it",
-                              "Windows' prompt declined", "its own exit code", "its own reason"])
+                              "Windows' prompt declined", "its own exit code", "exit code 0", "its own reason"])
 def test_why_a_setup_installed_nothing_while_the_window_is_closed_to_the_tray_is_kept_and_said_when_it_is_next_opened(be, slow, pending, ends, monkeypatch, caplog):
     import logging
     from appkata_core import install
@@ -2822,10 +2833,13 @@ def test_why_a_setup_installed_nothing_while_the_window_is_closed_to_the_tray_is
             held.set()
         assert wait(lambda: not be._setup_begun)
         assert not wait(lambda: slow.toasts, 0.2) and did.quits == []       # nothing said in a window nobody sees, and AppKata stays
-        assert own_install(be)[1]["setupNote"] == says
-        assert "AppKata's window is closed: said when it next opens, why its setup installed nothing" in caplog.messages
+        kind = "info" if ends is _ended_with_0 else "error"     # an update that is installed is no error
+        assert own_install(be)[1]["setupNote"] == says and own_install(be)[1].get("setupNoteKind") == (None if kind == "error" else kind)
+        assert ("AppKata's window is closed: said when it next opens, "
+                + ("why its setup installed nothing" if kind == "error" else "what its setup ended with")) in caplog.messages
         win.show()                                              # the tray's Open AppKata, or a second start
-        assert wait(lambda: slow.toasts) and slow.toasts == [("error", says)] and "setupNote" not in own_install(be)[1]
+        assert wait(lambda: slow.toasts) and slow.toasts == [(kind, says)]
+        assert "setupNote" not in own_install(be)[1] and "setupNoteKind" not in own_install(be)[1]
         win.hide(), win.show()
         assert not wait(lambda: len(slow.toasts) > 1, 0.2)      # once
     finally:
@@ -2836,6 +2850,17 @@ def test_why_a_setup_installed_nothing_while_the_window_is_closed_to_the_tray_is
     assert ("A window closed to the tray (R1.7.1) is no window to say it in either: wherever AppKata stays open and says so, below, "
             "with its window closed, what it says is kept the same way and said once when the window is next opened."
             ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
+def test_every_end_of_the_setup_that_says_something_says_it_through_the_one_road_that_keeps_it_for_a_closed_window():
+    # the class of #916: no branch of _say_setup_end emits a toast itself, and each that says something is in the test above
+    import inspect
+    from appkata.backend import Backend
+    says = inspect.getsource(Backend._say_setup_end)
+    assert "toast.emit" not in says and says.count("self._tell(") == 6
+    # SetupChanged (3 of the list: changed, gone, no checksum), SetupUnchecked, an error starting it, 1223, exit code 0, any other code;
+    # the ninth of the list, the setup's own reason, is setupStopped's
+    assert "self._tell(" in inspect.getsource(Backend.setupStopped) and "toast.emit" not in inspect.getsource(Backend.setupStopped)
 
 
 def test_a_window_that_was_never_opened_is_one_that_is_closed_and_the_setups_own_hand_over_opens_it_to_say_its_reason(be, pending, tmp_path, monkeypatch):
@@ -3302,7 +3327,7 @@ def test_a_setup_that_installed_and_left_appkata_open_is_said_as_installed(be, p
     did.answer = 0
     be.restartSelf()
     assert wait(lambda: len(did.toasts) == 2 and not be._closing)
-    assert did.toasts[1] == ("info", "The AppKata setup has finished. Quit AppKata and open it again to use the new version.")
+    assert did.toasts[1] == ("info", "Restart to finish update")
     assert did.quits == []
 
 

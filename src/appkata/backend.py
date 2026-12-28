@@ -36,6 +36,7 @@ PENDING_SETUP = ("pendingSetup", "pendingSha256", "pendingSignature")
 # ...and, beside it, why that setup installed nothing when no window was there to say it in: one
 # sentence, said once when AppKata's window next opens, then dropped (R2.11.5; keep_setup_note)
 SETUP_NOTE = "setupNote"
+SETUP_NOTE_KIND = "setupNoteKind"       # the kind of toast it is said as, where that isn't an error's
 # ...and that a Quit the user confirmed waited for that setup: when the setup then installs and starts
 # the new AppKata, that start opens no window (R2.11.5; note_quit_waited, take_quit_waited)
 QUIT_WAITED = "quitWaited"
@@ -71,18 +72,21 @@ def take_quit_waited(db) -> bool:
     return waited
 
 
-def keep_setup_note(db, text: str) -> bool:
+def keep_setup_note(db, text: str, kind: str = "error") -> bool:
     """Keep why AppKata's own setup installed nothing in AppKata's record, beside the setup, for the
     window to say when it next opens (Backend.windowShown). For an outcome that has no window to be
     said in: a Quit waited for the setup with the window closed, the window was closed to the tray,
     or the setup's reason found no AppKata running (app.py, setup_stopped_unheard). The latest one
-    is the one kept. False when AppKata has no record."""
+    is the one kept, with the kind of toast it is (`kind`). False when AppKata has no record."""
     with db.lock:
         row = db.one("SELECT record FROM installs WHERE url=?", (APPKATA_REPO,))
         if not row:
             return False
         rec = json.loads(row["record"] or "{}")
         rec[SETUP_NOTE] = text
+        rec.pop(SETUP_NOTE_KIND, None)
+        if kind != "error":
+            rec[SETUP_NOTE_KIND] = kind
         db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(rec), APPKATA_REPO))
     return True
 
@@ -679,6 +683,7 @@ class Backend(QObject):
                 if waiting:
                     kept = self._without_setup(old)
                     kept.pop(SETUP_NOTE, None)      # why an earlier try installed nothing: it is installed now
+                    kept.pop(SETUP_NOTE_KIND, None)
                     if kept != old:
                         self.db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(kept), APPKATA_REPO))
                     if "pendingSetup" not in kept:
@@ -863,8 +868,13 @@ class Backend(QObject):
         elif self._setup_said:
             log.info("AppKata's setup ended with exit code %s, having said why", end)
         elif end == 0:
+            # It installed, and didn't close this AppKata: the version that runs is the old one until a restart
+            # (R2.11.5). Said through _tell as every other end is, so that a window closed to the tray has it when
+            # it is next opened: this one emitted its toast itself, into a window nobody saw, and kept nothing
+            # (#845's review, P5-2; CR1, #916). Not under a Quit that waits: the next start is that restart.
             log.warning("AppKata's setup ended with exit code 0 and didn't close this AppKata")
-            self.toast.emit("info", "The AppKata setup has finished. Quit AppKata and open it again to use the new version.")
+            if not self._quitting:
+                self._tell("Restart to finish update", "info")
         else:
             # the setup's own prompt for administrator rights declined (Everyone), or a failure of its own
             log.warning("AppKata's setup ended with exit code %s and installed nothing", end)
@@ -898,7 +908,7 @@ class Backend(QObject):
             if over and over[0] != 0 and not self._setup_said:
                 keep_setup_note(self.db, self._exit_code_says(*over))
 
-    def _tell(self, text: str) -> None:
+    def _tell(self, text: str, kind: str = "error") -> None:
         """Say why AppKata's own setup installed nothing: in the window, or, where there is no window
         to say it in, kept in AppKata's record for the window to say once when it next opens
         (R2.11.5; windowShown). There is none while a Quit waits with the window closed
@@ -909,11 +919,12 @@ class Backend(QObject):
         owner's decision A). With no record to keep it in, which a setup's AppKata always has, it is
         a toast after all."""
         if self._quitting:
-            keep_setup_note(self.db, text)
-        elif not self._window_open and keep_setup_note(self.db, text):
-            log.info("AppKata's window is closed: said when it next opens, why its setup installed nothing")
+            keep_setup_note(self.db, text, kind)
+        elif not self._window_open and keep_setup_note(self.db, text, kind):
+            log.info("AppKata's window is closed: said when it next opens, %s",
+                     "why its setup installed nothing" if kind == "error" else "what its setup ended with")
         else:
-            self.toast.emit("error", text)
+            self.toast.emit(kind, text)
 
     @Slot()
     def windowShown(self) -> None:
@@ -933,9 +944,12 @@ class Backend(QObject):
             text = rec.pop(SETUP_NOTE, None) if isinstance(rec, dict) else None
             if text is None:
                 return
+            kind = rec.pop(SETUP_NOTE_KIND, None)
+            kind = kind if kind in ("info", "error") else "error"
             self.db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(rec), APPKATA_REPO))
-        log.info("said as the window opens, why AppKata's setup installed nothing: %s", text)
-        self.toast.emit("error", str(text))
+        log.info("said as the window opens, %s: %s", "why AppKata's setup installed nothing" if kind == "error"
+                 else "what AppKata's setup ended with", text)
+        self.toast.emit(kind, str(text))
 
     @Slot()
     def windowHidden(self) -> None:
