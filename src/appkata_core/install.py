@@ -49,6 +49,12 @@ class Cancelled(InstallError):
         super().__init__("cancelled")
 
 
+class Stopped(Cancelled):
+    """Stopped by a quit and not by Cancel (R1.7.3): nothing is installed, as for a cancel, and what was
+    downloaded is kept to be resumed (R4.8.2), where a cancel deletes it (R4.8.3). The `cancel` an
+    install is given raises it, in place of answering, where it is asked."""
+
+
 class InUse(InstallError):
     """Windows can't replace a running program's files (R15.9)."""
     def __init__(self, name: str, programs: list[str]):
@@ -371,7 +377,8 @@ def downloads_dir() -> str:
 def download(url: str, dest: str, progress=None, cancel=None, timeout: float = 60, retries: int = 3) -> str:
     """Download to dest through dest + ".part", resuming a broken or earlier download with a Range
     request when the server still has the same file (R4.8.2). Returns the SHA-256 hex
-    digest of the whole file. Cancelling deletes the partial file; other failures keep it. A
+    digest of the whole file. Cancelling deletes the partial file; other failures keep it, and so
+    does a stop that is a quit's (:class:`Stopped`, which `cancel` raises). A
     failure to write, read or remove one of its own files is this computer's and no broken
     connection (:func:`_keeping`): it isn't tried again, and the install error names the folder
     and the system's reason. Only
@@ -446,6 +453,8 @@ def _download(url: str, dest: str, part: str, meta_path: str, meta: dict, progre
                 if total and got < total:
                     raise OSError(f"the connection closed after {got} of {total} bytes")
             break
+        except Stopped:                         # a quit's stop: the partial file stays, to be resumed (R4.8.2)
+            raise
         except Cancelled:
             for f in (part, meta_path):         # a file that can't be deleted makes it no less a cancel: it is said in the log
                 try:
@@ -2246,6 +2255,9 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
         ok = True
         _forget(retired + ([{"path": _aside(rec["current"]["path"])}] if rec.get("current") else []))
         return rec
+    except Stopped:
+        keep = True                             # a quit's stop: what was downloaded stays, part or whole (R1.7.3, R4.8.2)
+        raise
     except Cancelled:
         ok = True                               # download() already removed the partial file
         raise

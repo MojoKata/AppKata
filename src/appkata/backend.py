@@ -199,6 +199,7 @@ class Backend(QObject):
         self._busy: dict[str, dict] = {}
         self._install_lock = threading.Lock()      # one install at a time; the rest wait (R4.8.1)
         self._cancel: set[str] = set()
+        self._stopped: set[str] = set()     # the downloads a Quit that waits has stopped (_unqueue): no cancel, the file stays
         # Quitting, or restarting (R1.7.3): no install starts and none enters its Installing phase, and the
         # one that is in it runs to its end before AppKata goes (_close_then, finish_installs). The lock makes
         # "is anything installing?" and a worker's step into that phase one question (_to_installing).
@@ -436,6 +437,8 @@ class Backend(QObject):
         install ends here as a cancelled one, with nothing placed. Under the lock _close_then and
         finish_installs take, so an install is either seen as Installing by them or never gets there."""
         with self._closing_lock:
+            if url in self._stopped:        # a Quit stopped it, and Keep AppKata open doesn't start it again (_unqueue)
+                raise install.Stopped()
             if self._closing:
                 log.info("%s: not installed, %s", url, self._closing_says())
                 raise install.Cancelled()
@@ -500,14 +503,28 @@ class Backend(QObject):
         after the install the Quit waits for has ended: by then Keep AppKata open, which can be
         pressed only before that, had opened AppKata again, so every Keep AppKata open let every
         queued install run, where R1.7.3 says the installs a Quit stopped stay stopped (#845's
-        review, U07-8, the owner's decision A). Not an install that is past its turn: one in its
-        Installing phase is what the Quit waits for (a package's shows as Waiting again while another
-        package manager runs, and is no less begun), and a download goes on until AppKata ends."""
-        out = [url for url, b in self._busy.copy().items() if b.get("phase") == "Waiting" and not b.get("committed")]
+        review, U07-8, the owner's decision A). Not an install in its Installing phase, which is what
+        the Quit waits for (a package's shows as Waiting again while another package manager runs,
+        and is no less begun).
+
+        An install past its turn and not yet in that phase, downloading or verifying, is stopped
+        too, where it is (_stopped): it was left to go on until AppKata ended, so under a Quit that
+        waited for something else and was then cancelled, it went on and installed, one more install
+        a Quit had stopped that didn't stay stopped (CR1, #914). Its stop is a quit's and no cancel:
+        what it has downloaded is kept and resumed by the next install of it (R1.7.3, R4.8.2).
+        Returns what was taken out of the queue."""
+        busy = self._busy.copy().items()
+        out = [url for url, b in busy if b.get("phase") == "Waiting" and not b.get("committed")]
         for url in out:
             self.cancelInstall(url)
         if out:
             log.info("out of the queue, as the Quit stops them: %s", ", ".join(out))
+        under_way = [url for url, b in busy if url not in out and not b.get("committed") and url not in self._cancel]
+        if under_way:
+            with self._closing_lock:        # as _to_installing reads it: stopped here, or already installing
+                under_way = [url for url in under_way if not self._busy.get(url, {}).get("committed")]
+                self._stopped.update(under_way)
+            log.info("stopped where they are, their downloads kept, as the Quit stops them: %s", ", ".join(under_way))
         return out
 
     def _stop_syncs(self) -> None:
@@ -1866,6 +1883,11 @@ class Backend(QObject):
                 self._busy[url] = {**self._busy.get(url, {}), "phase": name, "progress": 1.0}
             self.busyChanged.emit()
 
+        def cancel() -> bool:
+            if url in self._stopped:        # a Quit's stop, which keeps the download (_unqueue)
+                raise install.Stopped()
+            return url in self._cancel
+
         def work():
             self._install_lock.acquire()
             try:
@@ -1914,7 +1936,7 @@ class Backend(QObject):
                                                     "sandbox_for_kind": lambda is_cli, k=ch.kind: self._sandbox_for_install(url, kind=k, is_cli=is_cli),
                                                     "menuFromDefault": self._menu_from_default(url, choice, a),
                                                     **({"cliKind": ck} if ck in ("cli", "gui") else {})},
-                                          ch.asset, ch.kind, assets, prog, cancel=lambda: url in self._cancel, portable=port,
+                                          ch.asset, ch.kind, assets, prog, cancel=cancel, portable=port,
                                           phase=phase)
                     if rec.get("restart"):
                         self._toast.emit("info", f"Restart Windows to finish installing {a['name']}.")
@@ -1958,6 +1980,9 @@ class Backend(QObject):
                     log.warning("install %s %s failed: %s; asking \"Add Flathub?\"", a["name"], target, e)
                     self._flathubNeeded.emit({"url": url, "name": a["name"], "updates": "", "option": {
                         "release": True, "version": version, "choice": dict(choice or {}), "pin": pin, "refusal": str(e)}})
+            except install.Stopped:
+                log.info("install %s %s stopped by the Quit; what it downloaded is kept", a["name"], target)
+                self._toast.emit("info", f"{a['name']}: Cancelled by app quit")
             except install.Cancelled:
                 log.info("install %s %s cancelled", a["name"], target)
                 self._toast.emit("info", f"{a['name']}: cancelled.")
@@ -1974,6 +1999,7 @@ class Backend(QObject):
             finally:
                 self._install_lock.release()
                 self._cancel.discard(url)
+                self._stopped.discard(url)
                 self._busy.pop(url, None)
                 self.busyChanged.emit()
                 self._refresh.emit()

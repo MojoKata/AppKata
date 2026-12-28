@@ -3893,7 +3893,9 @@ def test_keep_appkata_open_cancels_a_quit_that_waits_and_what_it_waited_for_goes
             "cancels the Quit: the window stays, the tray icon is back, and what the Quit waited for goes on (an install to its end; "
             "AppKata's own setup, its file still held, R2.11.5); installs the Quit stopped stay stopped: those still queued when the "
             "Quit was confirmed were taken out of the queue by it, as Cancel takes one out (R4.8.3), and none of them starts when its "
-            "turn comes. The wait has no time limit, so this is the way out of a Quit that waits for a setup left at Windows' prompt."
+            "turn comes. One that was downloading, or past its download and not yet in its Installing phase, was stopped there, its "
+            "download kept (R4.8.2), and doesn't go on. The wait has no time limit, so this is the way out of a Quit that waits for "
+            "a setup left at Windows' prompt."
             ) in " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
 
 
@@ -3939,8 +3941,100 @@ def test_a_quit_takes_out_of_the_queue_only_what_still_waits_its_turn(be, slow):
         assert be._unqueue() == ["queued", "waits for another package manager"]
         assert be._cancel == {"queued", "waits for another package manager"}
         assert [b["phase"] for b in be._busy.values()] == ["Cancelling", "Cancelling", "Downloading", "Verifying", "Installing", "Waiting"]
+        assert be._stopped == {"downloading", "verifying"}      # past their turn and not begun: stopped where they are (CR1, #914, below)
     finally:
-        be._busy.clear(), be._cancel.clear()
+        be._busy.clear(), be._cancel.clear(), be._stopped.clear()
+
+
+# CR1, #914: an install that is past its turn and still downloading holds the install lock and is in no Installing
+# phase. A Quit that waited for something else left it, and after Keep AppKata open it went on and installed, though
+# R1.7.3 says the installs a Quit stopped stay stopped. How it slipped past: U07-8's test above queues an install behind
+# one that is installing, the only state of an install the Quit was taught, and the unit test beside it held the
+# other phases to being left alone. The class is again a thing a Quit stops only by AppKata's going, so each phase
+# before Installing is held here under a Quit that waits for other work, and Keep AppKata open pressed.
+@pytest.mark.parametrize("phase", ["downloading", "verifying"])
+def test_keep_appkata_open_leaves_a_download_a_quit_stopped_stopped_and_its_file_kept(be, slow, phase, monkeypatch, tmp_path):
+    from appkata_core import install
+    held = threading.Event()
+    assert be._start_held("the sandbox's setup", "Sandbox support (Setting up…)", lambda: held.wait(20))
+    got = {}
+    gate = threading.Event()
+
+    def install_(db, app, asset, kind, assets, progress=None, cancel=None, portable=None, phase=None):
+        # as install.install asks: in its download's loop, then once more after it has verified the file
+        got["at"] = "downloading"
+        try:
+            while not gate.wait(0.02):
+                if cancel():
+                    raise install.Cancelled()
+            got["at"] = "verifying"
+            phase("Verifying")
+            got["verified"] = True
+            while not got.get("go"):
+                time.sleep(0.02)
+            if cancel():
+                raise install.Cancelled()
+            phase("Installing")
+            got["at"] = "installed"
+        except install.Cancelled as e:
+            got["ended"] = type(e).__name__
+            raise
+        raise install.InstallError("ended by the test")
+    monkeypatch.setattr(install, "install", install_)
+    try:
+        be._install(URL, "")
+        assert wait(lambda: got.get("at") == "downloading")
+        if phase == "verifying":
+            gate.set()
+            assert wait(lambda: got.get("verified"))
+        be.quitConfirmed({})                                    # Quit AppKata: it waits for the setup, with the window closed
+        assert slow.hidden == [1] and slow.quits == []
+        be.keepOpen()                                           # ...and Keep AppKata open
+        del slow.toasts[:]
+        got["go"] = True                                        # the one that was verifying goes on to its next step
+        if not wait(lambda: not be.busy, 1.0):
+            gate.set()                                          # the download was left running: let it end, to say how
+        assert wait(lambda: not be.busy)
+        assert got["at"] == phase and got["ended"] == "Stopped", got       # it didn't go on; a quit's stop, which keeps the file
+        assert slow.toasts == [("info", "Demo: Cancelled by app quit")] and be._stopped == set()
+    finally:
+        gate.set(), held.set()
+        got["go"] = True
+    assert wait(lambda: be.finishing == [])
+
+
+def test_a_download_a_quit_stops_keeps_its_partial_file_where_a_cancel_deletes_it(tmp_path, monkeypatch):
+    from appkata_core import install
+    sent = [b"x" * 1000] * 3
+
+    class Answer:
+        status, headers = 200, {"Content-Length": "5000"}
+        __enter__, __exit__ = (lambda self: self), (lambda self, *a: None)
+
+        def read(self, n=-1):
+            return sent.pop(0) if sent else b""
+    monkeypatch.setattr(install, "_opener", lambda: types.SimpleNamespace(open=lambda req, timeout=None: Answer()))
+
+    def stop():
+        if len(sent) < 2:
+            raise install.Stopped()
+        return False
+    dest = str(tmp_path / "demo.bin")
+    with pytest.raises(install.Stopped):
+        install.download("https://example.org/demo.bin", dest, cancel=stop)
+    assert os.path.getsize(dest + ".part") == 2000              # kept, to be resumed (R4.8.2)
+    sent[:] = [b"x" * 1000] * 3
+    with pytest.raises(install.Cancelled):
+        install.download("https://example.org/demo.bin", dest, cancel=lambda: len(sent) < 2)
+    assert not os.path.exists(dest + ".part")                   # a cancel deletes it (R4.8.3)
+
+
+def test_the_requirement_says_a_download_a_quit_stopped_stays_stopped_with_its_file_kept():
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("One that was downloading, or past its download and not yet in its Installing phase, was stopped there, its download "
+            "kept (R4.8.2), and doesn't go on.") in " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
 
 
 # #845's review, FC-1 (a question of pass 2's, checked in round 3: real). How it slipped past: every test of Quit
