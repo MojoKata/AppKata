@@ -3750,6 +3750,7 @@ if chose:
     qt.processEvents()
     drawn = w.rendererInterface().graphicsApi() == QSGRendererInterface.GraphicsApi.Software
 print(json.dumps({"chose": chose, "qt": QQuickWindow.sceneGraphBackend(), "drawn in software": drawn,
+                  "text": QQuickWindow.textRenderType().name,
                   "given": {k: v for k, v in given[0].items() if k in names},
                   "own": {k: v for k, v in os.environ.items() if k in names}}))
 '''
@@ -3764,10 +3765,14 @@ def test_the_software_backend_is_chosen_in_qt_and_an_app_started_on_windows_is_g
     ran = _runs(tmp_path, _CHOOSES_ITS_BACKEND)
     assert ran is not None and ran.returncode == 0, ran and ran.stderr
     said = json.loads(ran.stdout.strip().splitlines()[-1])
+    # PR #1022's review, P1-4: a Windows start with a backend named was held to curve text (R5.2.2) only by where the
+    # call sits in draw_in_software's source, which a condition on `windows` around it would still pass. This is that
+    # start, run: the text rendering Qt was told is asked too. The software start leaves Qt's default, which the
+    # software backend never reads.
     if users:           # the user's choice is the way back, and it is the started app's too, as the user set it
-        assert said == {"chose": False, "qt": "", "drawn in software": None, "given": users, "own": users}
+        assert said == {"chose": False, "qt": "", "drawn in software": None, "text": "CurveTextRendering", "given": users, "own": users}
     else:               # Windows' default: software, for this process alone
-        assert said == {"chose": True, "qt": "software", "drawn in software": True, "given": {}, "own": {}}
+        assert said == {"chose": True, "qt": "software", "drawn in software": True, "text": "QtTextRendering", "given": {}, "own": {}}
 
 
 # CR1, #933 (U60): what ended AppKata on Windows about a second after Install, with the graphics card's backend. Qt
