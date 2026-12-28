@@ -4724,7 +4724,9 @@ def test_every_lock_the_source_takes_by_hand_is_followed_at_once_by_the_try_that
                                 h.type is None or getattr(h.type, "id", "") == "BaseException" for h in after.handlers))
                             if not gives_back:
                                 bare.append(f"{os.path.relpath(path, here)}:{stmt.lineno}")
-    assert taken >= 4 and bare == [], bare
+    # the reader reads: the source takes three by hand (the fourth, around a start through Windows' shell, became a count
+    # held with `with`: PR #1018's review, P1-1)
+    assert taken >= 3 and bare == [], bare
 
 
 def test_quitting_lets_the_install_that_cant_be_stopped_end_with_the_window_closed_and_starts_none(be, slow):
