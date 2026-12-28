@@ -497,7 +497,7 @@ def test_no_function_says_it_gives_none_when_its_return_type_has_no_none():
                 read, methods = read + 1, methods + ("." in name)
                 doc = " ".join((fn.__doc__ or "").split())
                 if found_in := _SAYS_NONE.search(doc):
-                    says[f"{module.__name__}.{name}"] = doc[max(0, found_in.start() - 40):found_in.end() + 60]
+                    says[f"{module.__name__}.{name}"] = doc[max(0, found_in.start() - 90):found_in.end() + 60]
     assert read > 600 and methods > 150
     allowed = {**_NONE_OF_A_PARAMETER, **_NONE_STILL_SAID}
     wrong = {name: text for name, text in says.items() if name not in allowed}
