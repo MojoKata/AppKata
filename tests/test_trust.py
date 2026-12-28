@@ -5433,47 +5433,70 @@ def test_an_https_host_in_ascii_with_a_part_no_name_has_is_refused_and_git_is_as
 # the form of a few characters, and no test of a Trust's host timed a refusal, as Http's do since P8-B1. The class
 # is P8-B1's, "work that grows faster than what it is given, done before any bound", so every way a Trust's
 # address reaches a codec is given a host of one long part and a long host of short parts here, written out,
-# in its IDNA form, in ASCII alone and as an SSH address's, and each refusal is timed: at the rule itself, at
-# Add trust's check and at an import.
-LONG_HOSTS = {"an-xn-part": "ü.xn--" + "a1b2c9z" * 60_000 + ".example", "xn-parts": "ü." + "xn--tda." * 150_000 + "example",
-              "a-part-written-out": "ü" * 200_000 + ".example", "parts-written-out": "ü." * 150_000 + "example",
-              "an-xn-part-in-ascii": "xn--" + "a1b2c9z" * 60_000 + ".example", "xn-parts-in-ascii": "xn--tda." * 150_000 + "example",
-              "an-xn-part-capitals": "ü.XN--" + "A1B2C9Z" * 60_000 + ".example"}
+# in its IDNA form, in ASCII alone and as an SSH address's, and each refusal is held to reading nothing: at the
+# rule itself, at Add trust's check and at an import.
+#
+# P2-4 (#965's review, pass 2). Each refusal was held to 1 s by the clock, and what the clock measured was the making
+# of a host of 1.2 million characters and the address pattern's passes over it, 0.13 s each: under a load of 12
+# the blocks took 0.38 s, so a slower runner fails with nothing wrong, and a decoding that crept back for a host of
+# a size that takes 0.5 s would pass. How it slipped past: the time was the finding's measure, so it became the
+# test's. The class is "a property held by a clock", so what P1-1 is about is counted instead: the characters
+# given to a codec that makes or reads back a name's IDNA form (`codecs_read`), which are none for these hosts.
+# A count needs no size to show it, so the hosts are of 14,000 to 40,000 characters, where they were of a million:
+# on P1-1's parent the codecs are given 14,000 characters at once for a long part, and are asked 20,000 times for
+# the parts of a long host.
+LONG_HOSTS = {"an-xn-part": "ü.xn--" + "a1b2c9z" * 2_000 + ".example", "xn-parts": "ü." + "xn--tda." * 5_000 + "example",
+              "a-part-written-out": "ü" * 20_000 + ".example", "parts-written-out": "ü." * 5_000 + "example",
+              "an-xn-part-in-ascii": "xn--" + "a1b2c9z" * 2_000 + ".example", "xn-parts-in-ascii": "xn--tda." * 5_000 + "example",
+              "an-xn-part-capitals": "ü.XN--" + "A1B2C9Z" * 2_000 + ".example"}
+
+
+def codecs_read(monkeypatch):
+    """The lengths of what each codec that makes a name's IDNA form, or reads one back, is given from here on, in
+    the order it is asked: Python's `idna` and `punycode` codecs go by these five functions, and so does what
+    asks them itself (`gitsig._written_out`, `gitsig._a_part`, `gitsig._over_a_limit`)."""
+    import encodings.idna
+    import encodings.punycode
+    read = []
+    for module, name in ((encodings.idna, "ToASCII"), (encodings.idna, "ToUnicode"), (encodings.idna, "nameprep"),
+                         (encodings.punycode, "punycode_decode"), (encodings.punycode, "punycode_encode")):
+        def counted(text, *args, was=getattr(module, name)):
+            read.append(len(text))
+            return was(text, *args)
+        monkeypatch.setattr(module, name, counted)
+    return read
 
 
 @pytest.mark.parametrize("host", [pytest.param(host, id=name) for name, host in LONG_HOSTS.items()])
-def test_a_trusts_address_on_a_host_longer_than_any_is_refused_at_once(tmp_path, host):
+def test_a_trusts_address_on_a_host_longer_than_any_is_refused_at_once(tmp_path, monkeypatch, host):
     from appkata_core import transfer
     url = f"https://{host}/jo/reviews.git"
-    started = time.monotonic()
+    read = codecs_read(monkeypatch)
     assert gitsig.https_target(url) is None and gitsig.https_target(f"https://git@{host}:8443/x") is None
     with pytest.raises(gitsig.GitError):
         gitsig.locate(url)
-    assert time.monotonic() - started < 1
-    # an SSH address's host is read by no codec, and is refused or taken as fast
-    started = time.monotonic()
+    # an SSH address's host is read by no codec either, refused or taken
     gitsig.ssh_target(f"ssh://git@{host}/x"), gitsig.ssh_target(f"git@{host}:jo/reviews.git")
-    assert time.monotonic() - started < 1
-    started = time.monotonic()
     assert sync.preview_trust(Http(), url).error == "That address's host is over 253 characters, the most a name has."
-    assert time.monotonic() - started < 1
-    # an import, of a file someone else wrote: each such Trust of it is a problem, as fast
+    # an import, of a file someone else wrote: each such Trust of it is a problem, and nothing of its host is read
     db = DB(str(tmp_path / "appkata.db"))
-    started = time.monotonic()
     out = transfer.apply(db, Http(), {"trusts": [{"url": url, "name": "One"}, {"url": url + "/AppKata.md", "name": "Two"}]}, str(tmp_path))
-    assert time.monotonic() - started < 1
+    assert read == []
+    # (the count sees a codec: a host that is taken, and one refused within a name's limits, are read, a name's length of them)
+    assert gitsig.https_target("https://ü.xn--tda.example/x") and not gitsig.https_target("https://ü.xn--abc.example/x") and 0 < max(read) <= 253 and len(read) < 200
     assert out["trusts"] == 0 and len(out["problems"]) == 2
     assert out["problems"] == [f"{name}: {gitsig.HOST_TOO_LONG}" for name in ("One", "Two")]
     assert db.all("SELECT 1 FROM trusts") == []
 
 
-def test_no_xn_part_is_read_back_before_the_limits_of_a_name_are_asked():
+def test_no_xn_part_is_read_back_before_the_limits_of_a_name_are_asked(monkeypatch):
     """The bound where the decoding is (`_written_out`), whoever calls it: a host over Http's longest host part, or
     with an `xn--` part over a part's 63 characters, has no name written out, and none is looked for."""
-    started = time.monotonic()
+    read = codecs_read(monkeypatch)
     for host in LONG_HOSTS.values():
         assert gitsig._written_out(host) is None
-    assert time.monotonic() - started < 1
+    assert read == []                                           # (counted, not timed: P2-4)
+    monkeypatch.undo()
     # at the limits themselves: a part of 63 is read back, and one of 64 isn't; a host of 300 is, and one of 301 isn't
     part = "ü" * 57
     form = part.encode("idna").decode("ascii")
