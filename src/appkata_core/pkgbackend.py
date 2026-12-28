@@ -721,8 +721,8 @@ def apt_policy(name: str) -> dict:
 # ---------------------------------------------------------------- whose key checked it (R16.3.6)
 def apt_installed_sources(text: str) -> list[tuple[str, str]]:
     """`apt-cache policy <pkg>` → the repositories that offer the installed version, as
-    [(site, "suite/component")]. None for a version only `/var/lib/dpkg/status` has: one installed
-    from a file with `dpkg -i`, or one its repository no longer offers."""
+    [(site, "suite/component")]. An empty list for a version only `/var/lib/dpkg/status` has: one
+    installed from a file with `dpkg -i`, or one its repository no longer offers."""
     out, mine = [], False
     for line in text.splitlines():
         s = line.strip()
