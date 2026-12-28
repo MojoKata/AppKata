@@ -3759,8 +3759,29 @@ def test_one_start_is_the_first_on_a_data_folder_and_no_start_beside_it_takes_it
         req = f.read()
     assert ("The first start on a data folder takes the folder's lock and holds it until its process ends, and only the start "
             "that holds it opens: starts made at the same moment leave one AppKata, and while a process holds the lock an "
-            "AppKata is there, whatever its socket says. The lock is the system's own, on a file the process keeps open "
+            "AppKata is there, whatever its socket says. Where the data folder takes no lock (a folder that can't be written, a "
+            "file system without locks), the socket alone says whether an AppKata is there, starts made at the same moment can "
+            "leave two, and the App log says that no lock could be made. The lock is the system's own, on a file the process keeps open "
             "(`appkata.lock`): it ends with the process, however that ends, and what the file holds says nothing.") in " ".join(req[req.index("R1.9. "):].split())
+
+
+# CR1, #988: R1.9 said without condition that starts made at the same moment leave one AppKata, which holds only
+# where the data folder takes a lock. Where none can be made the socket alone says who is there (pass 2's remedy,
+# decided), and two starts that both find no socket both open; be_first's docstring was the only place that named
+# the limit. The requirement names it now, and this holds what it says of that road: the start goes by the socket,
+# and its App log says why.
+@pytest.mark.parametrize("socket_says, opens", [("", True), ("taken", False)], ids=["nobody answers", "an AppKata answers"])
+def test_where_the_data_folder_takes_no_lock_the_socket_alone_says_who_is_there_and_the_app_log_says_so(tmp_path, monkeypatch, caplog,
+                                                                                                         socket_says, opens):
+    import logging
+    from appkata import app, single
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    monkeypatch.setattr(single, "be_first", lambda: None)
+    monkeypatch.setattr(single, "hand_over", lambda msg, **kw: socket_says)
+    with caplog.at_level(logging.WARNING, logger="appkata"):
+        ended = app.one_at_a_time(app.parser().parse_args([]), "")
+    assert ended == (None if opens else 0)                      # the first AppKata by the socket's word alone: two such starts both open
+    assert "no lock can be made in the data folder: the socket alone says whether an AppKata is there" in caplog.text
 
 
 def test_starts_made_at_the_same_moment_on_a_fresh_data_folder_leave_one_appkata(tmp_path, monkeypatch):
