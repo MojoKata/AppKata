@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import faulthandler
+import logging
 import os
 import signal
 import sys
@@ -132,20 +133,29 @@ def _terminate_after(seconds: float):
 
     The exit code is what TerminateProcess is given, the callback's second argument: TRUE, a
     BOOLEAN, so 1 in its lowest byte, and the calling convention says nothing of the bytes above
-    it. It is no fixed number, and never 0."""
-    import ctypes
-    from ctypes import wintypes
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateTimerQueueTimer.argtypes = [ctypes.POINTER(wintypes.HANDLE), wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p,
-                                               wintypes.DWORD, wintypes.DWORD, wintypes.ULONG]
-    kernel32.CreateTimerQueueTimer.restype = wintypes.BOOL
-    kernel32.DeleteTimerQueueTimer.argtypes = [wintypes.HANDLE, wintypes.HANDLE, wintypes.HANDLE]
-    kernel32.DeleteTimerQueueTimer.restype = wintypes.BOOL
-    WT_EXECUTEONLYONCE, WT_EXECUTEINTIMERTHREAD = 0x8, 0x20
-    this_process = ctypes.c_void_p(-1)              # GetCurrentProcess()'s value, which needs no handle opened or closed
-    timer = wintypes.HANDLE()
-    if not kernel32.CreateTimerQueueTimer(ctypes.byref(timer), None, ctypes.cast(kernel32.TerminateProcess, ctypes.c_void_p),
-                                          this_process, int(seconds * 1000), 0, WT_EXECUTEONLYONCE | WT_EXECUTEINTIMERTHREAD):
+    it. It is no fixed number, and never 0.
+
+    None too for anything that goes wrong in setting it up (a name kernel32 hasn't, an argument
+    ctypes won't take): last_resort calls this outside its own `try`s and says nothing stops a
+    start, so an error here would have ended the start it is the deadline of (PR #970's review,
+    P1-4). Nothing known raises one."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateTimerQueueTimer.argtypes = [ctypes.POINTER(wintypes.HANDLE), wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p,
+                                                   wintypes.DWORD, wintypes.DWORD, wintypes.ULONG]
+        kernel32.CreateTimerQueueTimer.restype = wintypes.BOOL
+        kernel32.DeleteTimerQueueTimer.argtypes = [wintypes.HANDLE, wintypes.HANDLE, wintypes.HANDLE]
+        kernel32.DeleteTimerQueueTimer.restype = wintypes.BOOL
+        WT_EXECUTEONLYONCE, WT_EXECUTEINTIMERTHREAD = 0x8, 0x20
+        this_process = ctypes.c_void_p(-1)              # GetCurrentProcess()'s value, which needs no handle opened or closed
+        timer = wintypes.HANDLE()
+        if not kernel32.CreateTimerQueueTimer(ctypes.byref(timer), None, ctypes.cast(kernel32.TerminateProcess, ctypes.c_void_p),
+                                              this_process, int(seconds * 1000), 0, WT_EXECUTEONLYONCE | WT_EXECUTEINTIMERTHREAD):
+            return None
+    except Exception:           # noqa: BLE001
+        logging.getLogger("appkata").exception("making the timer that ends this start at its deadline")
         return None
     return lambda: kernel32.DeleteTimerQueueTimer(None, timer, None)
 

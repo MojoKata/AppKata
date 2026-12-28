@@ -3784,6 +3784,35 @@ def test_a_start_with_no_file_of_its_own_goes_on_to_its_hand_over_under_its_dead
     assert ran is not None and ran.returncode == 1 and glob.glob(str(tmp_path / "start-*.hung")) == []     # ended all the same
 
 
+# PR #970's review, P1-4: last_resort says nothing in it stops a start, and called _terminate_after outside its own
+# `try`s, so an error in making the Windows timer would have ended the start the timer is for. How it slipped past:
+# the timer's tests make it where it can be made. The class is a helper whose failure is its caller's, so it is made
+# to fail here in each step, and gives None, the road that logs and goes on.
+@pytest.mark.parametrize("fails", ["no WinDLL", "a name kernel32 hasn't", "an argument ctypes won't take"])
+def test_the_timer_that_ends_a_start_on_windows_gives_none_and_no_error_when_it_cant_be_made(fails, monkeypatch, caplog):
+    import ctypes
+    import inspect
+    from appkata import app
+
+    class Kernel32:
+        TerminateProcess = None                                 # nothing ctypes.cast takes for a function
+
+        def __getattr__(self, name):
+            if fails == "a name kernel32 hasn't":
+                raise AttributeError(f"function '{name}' not found")
+            return types.SimpleNamespace()
+
+    def win_dll(name, **how):
+        if fails == "no WinDLL":
+            raise OSError("no kernel32")
+        return Kernel32()
+    monkeypatch.setattr(ctypes, "WinDLL", win_dll, raising=False)
+    assert app._terminate_after(1) is None
+    assert "making the timer that ends this start at its deadline" in caplog.text
+    says = inspect.getsource(app.last_resort)                   # ...which last_resort logs, and goes on with no deadline
+    assert 'call_off = _terminate_after(seconds + _AFTER_THE_DUMP_S)\n        if call_off is None:\n            log.warning(' in says
+
+
 def test_a_starts_deadline_is_past_every_bound_of_its_hand_over_and_the_requirement_names_it():
     import inspect
     from appkata import app, single
