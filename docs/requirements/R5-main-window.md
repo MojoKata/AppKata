@@ -17,9 +17,11 @@ AppKata maximized on it: whatever that leaves the window, which is 1920 × 1040 
 taskbar or Linux Mint's panel at 100% scaling. The screenshots and the tour's layout check are made
 at that size, and smaller windows aren't tested.
 
-R5.2.2. **Text.** With the graphics card's backend, on any system, AppKata draws its text as curves
-(Qt's curve renderer): drawn Qt 6.12's other ways, a long text that moves or changes ends AppKata (a
-fault of Qt's). That backend is every system's default but Windows' (R15.13).
+R5.2.2. **Text.** With the graphics card's backend, on any system, AppKata asks Qt to draw its text
+as curves (Qt's curve renderer). Qt 6.12's other text rendering (distance field, its default, and
+native on 6.12.0) ends AppKata when a text is laid out again after it was drawn: its text, colour or
+width changed, or a text of more than 10,000 characters moved (a fault of Qt's). That backend is
+every system's default but Windows' (R15.13).
 
 Code in rendered Markdown (a README, release notes, a review, a review's preview) is drawn in the
 window's own monospace font, `Theme.qml`'s, with the system's default fixed font only where that one

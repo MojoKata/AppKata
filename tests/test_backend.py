@@ -3872,9 +3872,12 @@ def test_a_long_readme_laid_out_again_under_the_graphics_cards_backend_doesnt_en
     # the rule is the main window's, for every system (PR #1022's review, P1-3), with Windows' default beside it
     import reqdocs
     text = " ".join(reqdocs.item("R5.2.2").split())
-    assert ("With the graphics card's backend, on any system, AppKata draws its text as curves (Qt's curve renderer): "
-            "drawn Qt 6.12's other ways, a long text that moves or changes ends AppKata (a fault of Qt's). That backend "
-            "is every system's default but Windows' (R15.13).") in text
+    # ...naming the renderings that have the fault, and every change that sets it off: only a move needs a long text (P1-2)
+    assert ("With the graphics card's backend, on any system, AppKata asks Qt to draw its text as curves (Qt's curve "
+            "renderer). Qt 6.12's other text rendering (distance field, its default, and native on 6.12.0) ends AppKata "
+            "when a text is laid out again after it was drawn: its text, colour or width changed, or a text of more "
+            "than 10,000 characters moved (a fault of Qt's). That backend is every system's default but Windows' "
+            "(R15.13).") in text
     assert "R5.2.2" in reqdocs.item("R15.13") and "curve" not in reqdocs.item("R15.13")       # said once, with a pointer each way
     # ...and no text of AppKata's asks for a rendering of its own, which Qt takes over the window's
     files = [n for n in sorted(os.listdir(qml)) if n.endswith(".qml")]
