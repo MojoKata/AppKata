@@ -3929,15 +3929,13 @@ given = []
 subprocess.Popen = lambda cmd, **kw: given.append(dict(os.environ if kw.get("env") is None else kw["env"]))
 windows.launch(os.path.join(os.sep, "apps", "app.exe"))         # as Open starts an installed app on Windows
 qt = QGuiApplication([])
-drawn = None
-if chose:
-    w = QQuickWindow()
-    w.show()
-    qt.processEvents()
-    drawn = w.rendererInterface().graphicsApi() == QSGRendererInterface.GraphicsApi.Software
-print(json.dumps({"chose": chose, "qt": QQuickWindow.sceneGraphBackend(), "drawn in software": drawn,
+print(json.dumps({"chose": chose, "qt": QQuickWindow.sceneGraphBackend(),
                   "given": {k: v for k, v in given[0].items() if k in names},
-                  "own": {k: v for k, v in os.environ.items() if k in names}}))
+                  "own": {k: v for k, v in os.environ.items() if k in names}}), flush=True)
+w = QQuickWindow()                      # ...and what a window is then drawn with, on a line of its own
+w.show()
+qt.processEvents()
+print(json.dumps({"drawn in software": w.rendererInterface().graphicsApi() == QSGRendererInterface.GraphicsApi.Software}), flush=True)
 '''
 
 
@@ -3948,12 +3946,21 @@ def test_the_software_backend_is_chosen_in_qt_and_an_app_started_on_windows_is_g
     for name, value in users.items():
         monkeypatch.setenv(name, value)
     ran = _runs(tmp_path, _CHOOSES_ITS_BACKEND)
-    assert ran is not None and ran.returncode == 0, ran and ran.stderr
-    said = json.loads(ran.stdout.strip().splitlines()[-1])
+    assert ran is not None, "still running"
+    lines = [json.loads(line) for line in ran.stdout.strip().splitlines() if line.startswith("{")]
+    assert lines, ran.stderr
+    said, drawn = lines[0], (lines[1]["drawn in software"] if len(lines) > 1 else None)
     if users:           # the user's choice is the way back, and it is the started app's too, as the user set it
-        assert said == {"chose": False, "qt": "", "drawn in software": None, "given": users, "own": users}
-    else:               # Windows' default: software, for this process alone
-        assert said == {"chose": True, "qt": "software", "drawn in software": True, "given": {}, "own": {}}
+        assert said == {"chose": False, "qt": "", "given": users, "own": users}
+        # CR1, #989: what the window is drawn with is asked here, where it can tell the cases apart. This test's
+        # platform (offscreen) draws in software whenever no backend is named, chosen or not, so "drawn in software"
+        # in the default case was true with draw_in_software() taken out, and proved nothing; with the user's
+        # name set it draws with the graphics card's API, which a choice made over the user's would not. Where
+        # the machine has no such API to draw with, Qt ends the process as it makes the window, and says so.
+        assert drawn is False or (drawn is None and ran.returncode != 0 and "graphics" in ran.stderr.lower()), (drawn, ran.returncode, ran.stderr[-500:])
+    else:               # Windows' default: software, for this process alone. That it draws so is the VM's to show (`QSG_INFO=1`).
+        assert said == {"chose": True, "qt": "software", "given": {}, "own": {}}
+        assert ran.returncode == 0 and drawn is True, ran.stderr
 
 
 # CR1, #1004 (PR #970's VM run 3): `appkata -style fusion` read `fusion` as the link. Qt's own options are left to Qt
