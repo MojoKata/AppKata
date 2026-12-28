@@ -495,6 +495,14 @@ class Backend(QObject):
             with self._closing_lock:
                 self._closing = False
 
+    def _waited_for(self, waits: list[str]) -> str:
+        """What a quit or a restart waits for first, as a sentence names it: "the update" for
+        AppKata's own setup, whose label in the "Quit while installing?" list (`_OWN_SETUP`) names
+        the app, as a label may and a message doesn't (R5.5.2). One place for both sentences: the
+        restart's toast said "the update" and the quitting window "AppKata's update" (#1025's
+        review, P1-9)."""
+        return "the install that is running" if waits[0] in self._busy else "the update" if waits[0] in self._OWN_SETUP else waits[0]
+
     @Slot("QVariant")
     def quitConfirmed(self, how) -> None:
         """Quit AppKata in "Quit while installing?": what was asked for goes on once the install that can't
@@ -503,7 +511,7 @@ class Backend(QObject):
         waits = self._quit_waits()
         if how.get("then") in ("restart", "installSelf"):
             if waits:
-                what = "the install that is running" if waits[0] in self._busy else "the update" if waits[0] in self._OWN_SETUP else waits[0]
+                what = self._waited_for(waits)
                 self._toast.emit("info", f"Restarting as soon as {what} has finished.")
             delete = bool(how.get("deleteDownload"))
             self._close_then(self._restart_self if how["then"] == "restart" else lambda: self._install_self(delete))
@@ -678,8 +686,7 @@ class Backend(QObject):
         waits = self._quit_waits()
         if not (self._quitting and waits):
             return ""
-        what = "the install that is running" if waits[0] in self._busy else waits[0]
-        return f"It closes as soon as {what} has finished. Open it again after that."
+        return f"It closes as soon as {self._waited_for(waits)} has finished. Open it again after that."
 
     def says_quitting(self) -> bool:
         """Whether a Quit is waiting for what can't be stopped: a second start of AppKata hands over to

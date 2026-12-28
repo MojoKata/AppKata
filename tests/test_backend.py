@@ -4617,7 +4617,7 @@ def test_while_a_quit_waits_a_second_start_is_shown_that_appkata_is_quitting_and
     else:
         be.restartSelf()
         assert wait(did.runs.is_set)
-        what = "AppKata's update"
+        what = "the update"         # (it said "AppKata's update", the list's label, in a sentence: #1025's review, P1-9)
     again({"link": "", "tray": False}), again({"link": "appkata://add/x"}), again({"tray": True})
     assert shown == ["", "sources"] and links == ["appkata://add/x"]       # a running AppKata's answers (R1.9)
     del shown[:], links[:], slow.toasts[:]
@@ -4674,7 +4674,7 @@ def test_the_window_brought_back_while_a_quit_waits_shows_only_that_and_offers_n
             be.restartSelf = type(be).restartSelf.__get__(be)
             be.restartSelf()
             assert wait(did.runs.is_set)
-            what = "AppKata's update"
+            what = "the update"
         assert not cover.isVisible() and body.isEnabled()         # what runs covers nothing: only a Quit that waits does
         confirm = win.findChild(QObject, "confirm")
         QMetaObject_call(win, "requestQuit")                      # Quit asks first (R1.7.3)...
