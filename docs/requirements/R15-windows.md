@@ -402,7 +402,9 @@ R15.16. **Files and processes.**
 - Paths longer than 260 characters use the `\\?\` prefix, so deep archives and Trust clones work
   without Windows' long-path setting.
 - An app AppKata opens is started detached (`DETACHED_PROCESS`), so it keeps running when
-  AppKata quits.
+  AppKata quits. It is given the user's environment (R1.3), also when Windows' shell starts it (a
+  download Windows marked, a setup, an uninstaller): the shell gives a program the environment of
+  the process that asks, which for the moment of that start is the user's.
 
 R15.17. **TLS certificates** are checked by Windows itself (`truststore`). Python's own check sees
 only the root certificates already in Windows' store, while Windows fetches missing roots when

@@ -11,7 +11,7 @@ import tempfile
 import threading
 
 from .db import private_dir, private_file
-from .platform import OS
+from .platform import OS, child_env
 
 LIMIT = 2 * 1024 * 1024
 CURRENT, PREVIOUS = "AppKata.log", "AppKata-prev.log"
@@ -238,10 +238,11 @@ def combined() -> str:
 
 
 def open_in_editor(path: str) -> None:
-    """The system's text editor (R14.5.2)."""
+    """The system's text editor (R14.5.2), started as any program AppKata starts that isn't AppKata:
+    with the user's environment (platform.child_env)."""
     if OS == "windows":
-        subprocess.Popen(["notepad.exe", path])
+        subprocess.Popen(["notepad.exe", path], env=child_env())
     elif OS == "macos":
-        subprocess.Popen(["open", "-t", path])
+        subprocess.Popen(["open", "-t", path], env=child_env())
     else:       # the desktop's default app for text files
-        subprocess.Popen(["xdg-open", path], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.Popen(["xdg-open", path], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=child_env())

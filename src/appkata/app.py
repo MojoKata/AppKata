@@ -431,6 +431,30 @@ def draw_in_software(tour: bool, windows: bool = os.name == "nt", env=None) -> b
     return True
 
 
+def names_a_style(qt_args: list[str]) -> bool:
+    """Whether the arguments left to Qt name a style (`-style=fusion`, `-style fusion`; Qt takes
+    two dashes as one)."""
+    return any(arg.lstrip("-") == "style" or arg.lstrip("-").startswith("style=") for arg in qt_args if arg.startswith("-"))
+
+
+def basic_style(qt_args: list[str], env=None) -> bool:
+    """Choose Qt Quick Controls' Basic style, which AppKata's own controls are drawn for, unless the
+    user named one (`QT_QUICK_CONTROLS_STYLE`, or Qt's `-style`), and say whether it was chosen.
+    Before any QML is loaded.
+
+    In Qt, for this process alone, as the backend is (draw_in_software). It was
+    `QT_QUICK_CONTROLS_STYLE=Basic` in AppKata's own environment, which every app AppKata starts
+    was given: a Qt Quick Controls app that names no style in its code drew in Basic when opened
+    from AppKata, and in its platform's style from the app menu (CR1, #982, #634). What is set
+    here wins over the environment and the argument in Qt, so it is set only where neither is."""
+    env = os.environ if env is None else env
+    if "QT_QUICK_CONTROLS_STYLE" in env or names_a_style(qt_args):
+        return False
+    from PySide6.QtQuickControls2 import QQuickStyle
+    QQuickStyle.setStyle("Basic")
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     if os.name == "nt" and sys.stdout is None:      # the windowed appkata.exe: print to the console it was started from
         import ctypes
@@ -439,15 +463,16 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr = open("CONOUT$", "w")
     ap = parser()
     a, qt_args = ap.parse_known_args(argv)
-    if a.data_dir:
-        os.environ["APPKATA_DATA"] = os.path.abspath(a.data_dir)
+    from appkata_core.platform import set_own
+    if a.data_dir:              # this process's own, as each name set here is: no app it starts is given it (platform.child_env)
+        set_own("APPKATA_DATA", os.path.abspath(a.data_dir))
 
     if a.install_self:          # before the one-AppKata hand-off (R1.9): it never reaches a running AppKata
         return install_self()
 
     if a.tour and os.name != "nt":
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
+        set_own("QT_QPA_PLATFORM", "offscreen", unless_set=True)
+    basic_style(qt_args)        # in Qt, never in the environment
 
     from PySide6.QtCore import QMetaObject, Q_ARG, QTimer, QUrl
     from PySide6.QtGui import QIcon

@@ -5,11 +5,13 @@ Windows (ctypes, winreg, PowerShell) are made only on Windows."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
 import re
 import subprocess
+import threading
 import time
 
 log = logging.getLogger("appkata.windows")
@@ -323,6 +325,58 @@ def uninstall_command(entry: dict, exe_kind: str = "") -> tuple[str, str, bool]:
 
 
 # ---------------------------------------------------------------- running programs (R15.2)
+def _set_for_new_processes(name: str, value: str | None) -> None:
+    """Set or (None) remove a name in Windows' own environment of this process, which is what a new
+    process is given when it is given none. Python's `os.environ` and the C runtime's copy, which
+    Qt reads, are other copies and stay as they are."""
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.SetEnvironmentVariableW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+    kernel32.SetEnvironmentVariableW.restype = wintypes.BOOL
+    kernel32.SetEnvironmentVariableW(name, value)
+
+
+_one_shell_start = threading.Lock()
+
+
+class as_a_started_program:
+    """For a start through the shell (ShellExecuteEx), which takes no environment for the program
+    it starts and gives it this process's: while this is entered, Windows' environment of this
+    process is what a started app is to be given (platform.child_env), and after it is as it was.
+
+    Only Windows' own copy changes, the one a new process inherits. This process reads its
+    settings from Python's copy and the C runtime's, so nothing of AppKata's own, on any thread,
+    sees the change; a program another thread starts meanwhile is given the same environment,
+    which is right for it too. One at a time: a second entering waits for the first to put it
+    back. A start through the shell can take as long as Windows' own prompt is open."""
+
+    def __enter__(self):
+        from .platform import child_env
+        mine = dict(os.environ)
+        theirs = child_env(mine)
+        self.changed = [(name, mine.get(name), theirs.get(name)) for name in sorted(mine.keys() | theirs.keys())
+                        if mine.get(name) != theirs.get(name)] if IS_WINDOWS else []
+        if self.changed:
+            _one_shell_start.acquire()
+            try:
+                for name, _mine, their in self.changed:
+                    _set_for_new_processes(name, their)
+            except BaseException:
+                self.__exit__()
+                raise
+        return self
+
+    def __exit__(self, *exc) -> None:
+        if self.changed:
+            try:
+                for name, mine_, _their in self.changed:
+                    with contextlib.suppress(Exception):
+                        _set_for_new_processes(name, mine_)
+            finally:
+                _one_shell_start.release()
+
+
 def shell_execute(program: str, args: str = "", elevate: bool = False, wait: bool = True, cwd: str = "",
                   show: int = 1, timeout: float = 3600) -> int:
     """Start a program through the shell, as Explorer does: Windows asks for administrator rights
@@ -350,8 +404,10 @@ def shell_execute(program: str, args: str = "", elevate: bool = False, wait: boo
     shell32, kernel32 = ctypes.windll.shell32, ctypes.windll.kernel32
     shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(SHELLEXECUTEINFOW)]
     log.info("run%s: %s %s", " (elevated)" if elevate else "", program, args)
-    if not shell32.ShellExecuteExW(ctypes.byref(info)):
-        err = ctypes.GetLastError()
+    with as_a_started_program():        # the shell takes no environment for what it starts: it gives this process's (CR1, #982)
+        started = shell32.ShellExecuteExW(ctypes.byref(info))
+        err = 0 if started else ctypes.GetLastError()
+    if not started:
         if err == 1223:
             return 1223
         raise OSError(err, ctypes.FormatError(err).strip(), program)
@@ -674,12 +730,14 @@ def powershell(script: str, env: dict | None = None, timeout: float = 120) -> st
 
 
 def launch(program: str, args: list[str] | None = None, through_shell: bool = False) -> None:
-    """Start an app detached from AppKata, so it keeps running when AppKata quits (R15.16)."""
+    """Start an app detached from AppKata, so it keeps running when AppKata quits (R15.16), with the
+    user's environment and nothing of AppKata's own (platform.child_env; CR1, #982)."""
+    from .platform import child_env
     if through_shell:           # Mark of the Web: let SmartScreen look at it (R15.11.1)
         shell_execute(program, subprocess.list2cmdline(args or []), wait=False, cwd=os.path.dirname(program))
         return
     subprocess.Popen([program, *(args or [])], cwd=os.path.dirname(program) or None, close_fds=True,
-                     creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+                     creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, env=child_env(),
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 

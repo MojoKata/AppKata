@@ -34,7 +34,7 @@ from .assets import checksums_for, shown, tools_missing
 from .db import DB, now
 from .forges import Asset
 from .http import UA
-from .platform import OS, apps_dir, data_dir, desktop_dir
+from .platform import OS, apps_dir, child_env, data_dir, desktop_dir
 
 
 log = logging.getLogger("appkata.install")
@@ -3059,7 +3059,11 @@ def launch(db: DB, url: str, on_failed=None, grace: float = applog.GRACE):
     is called when it fails to start (R14.2, :func:`applog.watch`): a sandboxed launch can
     fail before the app runs — bwrap refused, the AppImage didn't unpack, a CLI tool refused its
     folder — and the user should see why rather than nothing happening. Returns the watching thread
-    for a portable app (tests join it), else None."""
+    for a portable app (tests join it), else None.
+
+    Every road gives the app the user's environment and nothing of AppKata's own (platform.child_env;
+    CR1, #982): the plain start here, `flatpak run`, a package's menu entry (_launch_package), and on
+    Windows the program itself or the shell's start of it (windows.launch)."""
     row = db.one("SELECT * FROM installs WHERE url=?", (url,))
     if not row:
         raise InstallError("not installed")
@@ -3071,10 +3075,10 @@ def launch(db: DB, url: str, on_failed=None, grace: float = applog.GRACE):
         with out:
             since = out.tell()
             p = subprocess.Popen([rec["exec"]], start_new_session=True, stdin=subprocess.DEVNULL,
-                                 stdout=out, stderr=subprocess.STDOUT)
+                                 stdout=out, stderr=subprocess.STDOUT, env=child_env())
         return applog.watch(p, row["name"], logfile, on_failed, grace, since=since, launcher=bool(rec.get("launcher")))
     elif rec.get("flatpak"):
-        subprocess.Popen(["flatpak", "run", rec["flatpak"]], start_new_session=True)
+        subprocess.Popen(["flatpak", "run", rec["flatpak"]], start_new_session=True, env=child_env())
     elif rec.get("package"):
         from .platform import linux_family
         _launch_package(row["name"], rec["package"], rec.get("manager") or ("apt" if linux_family() == "debian" else "dnf"))
@@ -3378,7 +3382,8 @@ def _launch_package(name: str, package: str, manager: str) -> None:
         cmd = ["gtk-launch", os.path.basename(entries[0])]
     else:
         raise InstallError(f"couldn't open {name}: neither gio nor gtk-launch is on this computer")
-    subprocess.Popen(cmd, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.Popen(cmd, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     env=child_env())
 
 
 def _launch_windows(name: str, rec: dict) -> None:

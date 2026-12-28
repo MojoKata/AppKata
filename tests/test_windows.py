@@ -5112,10 +5112,10 @@ def test_on_windows_appkata_draws_with_qt_quicks_software_backend_unless_the_env
 # Every name the source writes to its own process's environment, which every app started later is given, and why that
 # one may be: (file, name). Anything else is a setting for this process alone, to be made some other way (P2-3).
 _WRITTEN_TO_THE_ENVIRONMENT = {
-    ("appkata/app.py", "APPKATA_DATA"),             # `--data-dir`: the tests' and the demo's copies; it names a folder and changes no other program
-    ("appkata/app.py", "QT_QPA_PLATFORM"),          # the tour alone, which starts no app
-    ("appkata_core/selfinstall.py", "QT_QPA_PLATFORM"),     # `--install-self` alone, with no display: it starts AppKata, which the tour's rule covers
-    ("appkata/app.py", "QT_QUICK_CONTROLS_STYLE"),  # known, and wrong for a started Qt Quick app: #982 (PR #970's review, P2-5)
+    # the one way to write a setting of this process's own: it remembers what was there, and no started app is given it
+    # (platform.set_own and child_env; CR1, #982). `--data-dir` and the tour's platform are written through it.
+    ("appkata_core/platform.py", "(a name made at run time)"),
+    ("appkata_core/selfinstall.py", "QT_QPA_PLATFORM"),     # `--install-self` alone, with no display: it starts AppKata, and no app
 }
 
 
@@ -5154,6 +5154,77 @@ def test_no_setting_for_appkata_alone_is_written_to_the_environment_its_started_
                     elif f_.attr in ("putenv", "unsetenv"):
                         found.add((rel, name(node.args[0]) if node.args else "(all of it)"))
     assert found == _WRITTEN_TO_THE_ENVIRONMENT
+
+
+# CR1, #982, on Windows: an app opened with Open was given AppKata's own environment (PR #970's VM run 2;
+# tests/test_install_review.py has the finding, its class and what an app's environment is). Windows starts an app
+# two ways. The program itself takes an environment. The shell's start (ShellExecuteEx, for a download Windows
+# marked, and for every setup and uninstaller) takes none and gives the new program this process's, so for as long
+# as that call lasts Windows' own copy of this process's environment is the app's, and Python's copy, which
+# AppKata reads, is never touched. Both are asked with stand-ins here; the VM's run reads a started app's own.
+def _as_the_windows_build(monkeypatch, tmp_path):
+    import sys
+    home = str(tmp_path / "AppKata" / "_internal")
+    monkeypatch.setattr(sys, "_MEIPASS", home, raising=False)
+    user = {"USERNAME": "u", "PATH": os.pathsep.join([str(tmp_path / "bin"), str(tmp_path / "Qt" / "plugins")]), "QT_QUICK_BACKEND": "rhi"}
+    appkata = {**user, "PATH": os.pathsep.join([home, user["PATH"]]), "QT_PLUGIN_PATH": os.path.join(home, "PySide6", "plugins"),
+               "QML2_IMPORT_PATH": os.path.join(home, "PySide6", "qml"), "_PYI_ARCHIVE_FILE": os.path.join(home, "base_library.zip"),
+               "_PYI_PARENT_PROCESS_LEVEL": "1", "PYSIDE6_OPTION_PYTHON_ENUM": "1"}
+    monkeypatch.setattr(os, "environ", dict(appkata))
+    return user, appkata
+
+
+def test_an_app_opened_on_windows_by_its_program_is_given_the_users_environment(monkeypatch, tmp_path):
+    import subprocess
+    from appkata_core import platform, windows
+    user, appkata = _as_the_windows_build(monkeypatch, tmp_path)
+    monkeypatch.setattr(platform, "_own", {})
+    platform.set_own("APPKATA_DATA", str(tmp_path / "demo"))
+    given = []
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: given.append((cmd, kw.get("env"))))
+    windows.launch(os.path.join(str(tmp_path), "apps", "app.exe"), ["--new"])
+    assert given == [([os.path.join(str(tmp_path), "apps", "app.exe"), "--new"], user)]
+    assert os.environ == {**appkata, "APPKATA_DATA": str(tmp_path / "demo")}       # AppKata's own is as it was
+
+
+@pytest.mark.parametrize("ends", ["started", "refused", "raises"])
+def test_a_start_through_the_shell_gives_the_program_the_users_environment_and_this_process_keeps_its_own(monkeypatch, tmp_path, ends):
+    import ctypes
+    from appkata_core import platform, windows
+    user, appkata = _as_the_windows_build(monkeypatch, tmp_path)
+    monkeypatch.setattr(platform, "_own", {})
+    monkeypatch.setattr(windows, "IS_WINDOWS", True)
+    theirs, seen = dict(appkata), []            # Windows' own copy of this process's environment: what a new process is given
+
+    def set_(name, value):
+        assert windows._one_shell_start.locked()                # one start at a time has it changed
+        theirs.pop(name, None) if value is None else theirs.__setitem__(name, value)
+
+    def shell_execute_ex(info):
+        seen.append(dict(theirs))
+        assert os.environ == appkata                            # Python's copy, which AppKata reads, is never the app's
+        if ends == "raises":
+            raise OSError("the shell")
+        return ends == "started"
+    monkeypatch.setattr(windows, "_set_for_new_processes", set_)
+    shell32 = type("shell32", (), {"ShellExecuteExW": staticmethod(shell_execute_ex)})
+    monkeypatch.setattr(ctypes, "windll", type("windll", (), {"shell32": shell32, "kernel32": object()}), raising=False)
+    monkeypatch.setattr(ctypes, "GetLastError", lambda: 1223, raising=False)
+    if ends == "raises":
+        with pytest.raises(OSError, match="the shell"):
+            windows.launch(os.path.join(str(tmp_path), "apps", "app.exe"), through_shell=True)
+    else:       # a marked download's start (launch), and a setup's or an uninstaller's are the same call
+        windows.launch(os.path.join(str(tmp_path), "apps", "app.exe"), through_shell=True)
+        assert windows.shell_execute("setup.exe", "/S", wait=False) == (0 if ends == "started" else 1223)
+    assert seen and all(given == user for given in seen)        # the program's: the user's, with nothing of AppKata's own
+    assert theirs == appkata and os.environ == appkata          # ...and put back, however the start ended
+    assert not windows._one_shell_start.locked()
+    # where this process holds nothing of its own, nothing is changed and nothing is waited for
+    monkeypatch.setattr(os, "environ", dict(user))
+    theirs.clear(), theirs.update(user)
+    monkeypatch.setattr(windows, "_set_for_new_processes", lambda *a: pytest.fail("nothing to change"))
+    with windows.as_a_started_program():
+        assert not windows._one_shell_start.locked()
 
 
 # CR1, #958 (the owner's decision B, walk thru of Dec 27). AppKata's own update kept, and at Restart AppKata ran, a

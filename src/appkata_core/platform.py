@@ -50,6 +50,95 @@ def data_dir() -> str:
     return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "appkata")
 
 
+# ---------------------------------------------------------------- what a started app inherits (CR1, #982)
+# What this process wrote into its own environment after it began (set_own): each name, and what was there (None: nothing).
+_own: dict[str, str | None] = {}
+# What the packaging's start script wrote before Python began (the AppImage's AppRun): it names what it set in
+# APPKATA_SET, and keeps what the user's environment held under each name in APPKATA_WAS_<name>.
+SET_BY_START, WAS = "APPKATA_SET", "APPKATA_WAS_"
+# What an AppImage's runtime gives the program in it, which is AppKata and no program AppKata starts.
+APPIMAGE_RUNTIME = ("APPIMAGE", "APPDIR", "ARGV0", "OWD")
+# What the Windows build's start (PyInstaller's bootloader and its Qt hook) writes for the program in it: names it
+# makes outright, and lists it puts its own folder into.
+FROZEN_NAMES = ("QT_PLUGIN_PATH", "QML2_IMPORT_PATH", "PYSIDE6_OPTION_PYTHON_ENUM")
+FROZEN_PREFIX = "_PYI_"
+FROZEN_LISTS = ("PATH",)
+
+
+def set_own(name: str, value: str, unless_set: bool = False) -> None:
+    """Write a setting for this process into its environment, and remember what was there, so that
+    no app it starts is given it (child_env). `unless_set`: only where the user's environment has
+    none of that name. The one way the source writes to the environment: a write anywhere else
+    reaches every app started later, as `QT_QUICK_BACKEND=software` did (PR #970's review, P2-3)."""
+    if unless_set and name in os.environ:
+        return
+    _own.setdefault(name, os.environ.get(name))
+    os.environ[name] = value
+
+
+def _inside(path: str, folder: str) -> bool:
+    path, folder = os.path.normcase(os.path.abspath(path)), os.path.normcase(os.path.abspath(folder))
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def child_env(env=None, own: dict | None = None, frozen_home: str | None = None) -> dict[str, str]:
+    """The environment for a program AppKata starts that isn't AppKata: this process's, less what
+    AppKata's packaging and its start added for AppKata alone, each name as the user's environment
+    had it (CR1, #982). An app opened from AppKata is given what the same app is given from the
+    app menu or the Start menu.
+
+    They were all passed on. On Windows an app opened with Open had `QT_PLUGIN_PATH` and
+    `QML2_IMPORT_PATH` pointing into AppKata's own folder, `_PYI_ARCHIVE_FILE` and
+    `_PYI_PARENT_PROCESS_LEVEL`, AppKata's folder first in `PATH` and
+    `QT_QUICK_CONTROLS_STYLE=Basic`, and from the Start menu none of them (PR #970's VM run 2):
+    a Qt app then looks for its plugins among another Qt's, and a Qt Quick Controls app that
+    names no style draws in Basic. On Linux an app with no launcher had the AppImage's
+    `PYTHONPATH`, `PYTHONNOUSERSITE` and `PYTHONDONTWRITEBYTECODE` (a Python program then sees
+    none of the user's own packages), and the runtime's `APPIMAGE`, `APPDIR`, `ARGV0` and `OWD`.
+    And `--data-dir` reached every one as `APPKATA_DATA`.
+
+    Four kinds, each taken out by what made it:
+    - what this process wrote (set_own): the name is as it was before;
+    - what the start script wrote (AppRun): the names in `APPKATA_SET`, each as `APPKATA_WAS_<name>`
+      kept it, and those names of AppKata's own;
+    - the AppImage runtime's four, where this AppKata is the program of the AppImage they name;
+    - the Windows build's (`frozen_home`, PyInstaller's folder): its names where they point into
+      that folder or are the bootloader's own, and that folder's entries in `PATH`. A name the
+      user set elsewhere is the user's.
+
+    `env`, `own` and `frozen_home` are this process's, given by a test."""
+    env = dict(os.environ if env is None else env)
+    for name, was in (_own if own is None else own).items():
+        if was is None:
+            env.pop(name, None)
+        else:
+            env[name] = was
+    for name in env.pop(SET_BY_START, "").split():
+        was = env.pop(WAS + name, None)
+        if was is None:
+            env.pop(name, None)
+        else:
+            env[name] = was
+    for name in [n for n in env if n.startswith(WAS)]:
+        del env[name]
+    appdir = env.get("APPDIR") or ""
+    if appdir and _inside(os.path.realpath(__file__), os.path.realpath(appdir)):
+        for name in APPIMAGE_RUNTIME:
+            env.pop(name, None)
+    home = getattr(sys, "_MEIPASS", None) if frozen_home is None else frozen_home
+    if home:
+        # Windows' names have no case: the environment may hold `Path`
+        for name in list(env):
+            upper = name.upper()
+            if upper.startswith(FROZEN_PREFIX):
+                del env[name]
+            elif upper in FROZEN_NAMES and (upper == "PYSIDE6_OPTION_PYTHON_ENUM" or all(_inside(p, home) for p in env[name].split(os.pathsep) if p)):
+                del env[name]
+            elif upper in FROZEN_LISTS:
+                env[name] = os.pathsep.join(p for p in env[name].split(os.pathsep) if not (p and _inside(p, home)))
+    return env
+
+
 # ---------------------------------------------------------------- the data folder's lock (R1.9)
 # The byte Windows' lock is on: far past anything the file will hold, and past what a read can ask for. A read is
 # refused when the bytes it asks for meet a locked one, and it asks for its buffer's size, at most 4 GB from where

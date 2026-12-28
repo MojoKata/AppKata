@@ -5846,3 +5846,199 @@ def test_a_package_whose_plan_needs_the_users_ok_is_copied_nowhere_before_it_is_
     assert os.listdir(out) == [] and os.listdir(staging) == [] and _downloads() == []
     install.install(env, {**APP, "installVersion": "1.0", "confirmed": True}, a, "deb", [a])
     assert (out / "file").read_bytes() == data and os.listdir(staging) == []
+
+
+# CR1, #982 (and #634, #526): every app AppKata started was given AppKata's own environment. PR #970's VM run 2 read
+# it from a started app on Windows: `QT_PLUGIN_PATH` and `QML2_IMPORT_PATH` into AppKata's folder, PyInstaller's
+# `_PYI_*`, AppKata's folder first in `PATH`, `QT_QUICK_CONTROLS_STYLE=Basic`; on Linux the AppImage's `PYTHONPATH`,
+# `PYTHONNOUSERSITE` and `PYTHONDONTWRITEBYTECODE`, and on both `APPKATA_DATA` from `--data-dir`. How it slipped
+# past: every launch test asked what the app did, and none what it was given; P2-3's test listed the source's own
+# writes, which is one of the four kinds, and left the packaging's out. The class is a program started with whatever
+# this process happens to hold. So an app's environment is one function's answer (platform.child_env), asked here
+# for each kind by what made it; each road that starts an app is run to a program that writes down what it was
+# given; and every start of a program in the source is listed with the environment it gives (the last test).
+_USERS = {"HOME": "/home/u", "PATH": "/usr/local/bin:/usr/bin", "LANG": "C.UTF-8", "QT_QPA_PLATFORM": "wayland"}
+
+
+def _apprun(tmp_path):
+    """The AppImage's AppRun as scripts/build-appimage.sh writes it, in an AppDir whose Python says what it is given."""
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "scripts", "build-appimage.sh"), encoding="utf-8") as f:
+        script = f.read()
+    text = script.split("cat > \"$APPDIR/AppRun\" <<'EOF'\n")[1].split("\nEOF\n")[0]
+    appdir = tmp_path / "AppDir"
+    (appdir / "usr" / "python" / "bin").mkdir(parents=True, exist_ok=True)
+    (appdir / "AppRun").write_text(text + "\n")
+    (appdir / "usr" / "python" / "bin" / "python3").write_text("#!/bin/sh\nexec /usr/bin/env -0\n")
+    for file in (appdir / "AppRun", appdir / "usr" / "python" / "bin" / "python3"):
+        file.chmod(0o755)
+    return appdir
+
+
+def _given(out: bytes) -> dict:
+    return dict(line.split("=", 1) for line in out.decode().split("\0") if line and not line.startswith(("_=", "SHLVL=")))  # less the shell's own
+
+
+@linux_only
+@pytest.mark.parametrize("users", [{}, {"PYTHONPATH": "/home/u/lib", "PYTHONDONTWRITEBYTECODE": ""}, {"PYTHONNOUSERSITE": "0"}],
+                         ids=["no Python settings", "a path and an empty name", "one name"])
+def test_an_app_started_from_the_appimage_is_given_the_users_python_settings_and_none_of_appruns(tmp_path, monkeypatch, users):
+    from appkata_core import platform
+    appdir = _apprun(tmp_path)
+    user = {**_USERS, **users}
+    # the runtime starts AppRun with its four names, and AppRun starts AppKata's Python
+    runtime = {"APPIMAGE": "/home/u/AppKata.AppImage", "APPDIR": str(appdir), "ARGV0": "AppKata.AppImage", "OWD": "/home/u"}
+    appkata = _given(subprocess.run([str(appdir / "AppRun")], env={**user, **runtime}, capture_output=True, check=True).stdout)
+    assert appkata["PYTHONPATH"] == f"{appdir}/usr/lib/appkata" and appkata["PYTHONNOUSERSITE"] == "1" and appkata["PYTHONDONTWRITEBYTECODE"] == "1"
+    appkata.pop("PWD", None)
+    # ...which is this AppKata, the program of that AppDir
+    monkeypatch.setattr(platform, "__file__", str(appdir / "usr" / "lib" / "appkata" / "appkata_core" / "platform.py"))
+    assert platform.child_env(appkata, own={}, frozen_home="") == user
+    # an AppKata started by that AppKata (its own restart) is given AppKata's, and what it starts is still given the user's
+    again = _given(subprocess.run([str(appdir / "AppRun")], env=appkata, capture_output=True, check=True).stdout)
+    again.pop("PWD", None)
+    assert again == appkata and platform.child_env(again, own={}, frozen_home="") == user
+    # the runtime's four are another program's where this AppKata isn't in the AppDir they name (it was started by an AppImage's app)
+    monkeypatch.undo()
+    theirs = {**user, **runtime, "APPDIR": str(tmp_path / "another")}
+    assert platform.child_env(theirs, own={}, frozen_home="") == theirs
+
+
+def test_what_a_start_sets_for_itself_is_as_the_user_had_it_in_a_started_apps_environment(monkeypatch):
+    from appkata_core import platform
+    monkeypatch.setattr(platform, "_own", {})
+    monkeypatch.setattr(os, "environ", dict(_USERS))
+    platform.set_own("APPKATA_DATA", "/tmp/demo")                       # `--data-dir`
+    platform.set_own("QT_QPA_PLATFORM", "offscreen", unless_set=True)   # the tour's, where the user set none
+    platform.set_own("LANG", "C")
+    platform.set_own("LANG", "en_US.UTF-8")                             # twice: what was there is the user's, not the first write
+    assert os.environ == {**_USERS, "APPKATA_DATA": "/tmp/demo", "LANG": "en_US.UTF-8"}
+    assert platform.child_env(frozen_home="") == _USERS
+    del os.environ["QT_QPA_PLATFORM"]
+    platform.set_own("QT_QPA_PLATFORM", "offscreen", unless_set=True)
+    assert os.environ["QT_QPA_PLATFORM"] == "offscreen"
+    assert platform.child_env(frozen_home="") == {k: v for k, v in _USERS.items() if k != "QT_QPA_PLATFORM"}
+
+
+@pytest.mark.parametrize("sep, home, other", [(";", "C:\\Program Files\\AppKata\\_internal", "D:\\Qt\\6.8\\plugins"), (":", "/opt/appkata/_internal", "/opt/qt/plugins")],
+                         ids=["Windows' paths", "POSIX paths"])
+def test_an_app_started_from_the_windows_build_is_given_nothing_that_points_into_appkatas_own_folder(monkeypatch, sep, home, other):
+    from appkata_core import platform
+    if (sep == ";") != (os.name == "nt"):       # each system reads its own paths: the other's are asked with its path rules
+        import ntpath
+        import posixpath
+        theirs = ntpath if sep == ";" else posixpath
+        monkeypatch.setattr(platform.os, "pathsep", sep)
+        monkeypatch.setattr(platform.os, "sep", theirs.sep)
+        monkeypatch.setattr(platform.os, "path", theirs)
+    j = (lambda *parts: (home[:0] + ("\\" if sep == ";" else "/")).join(parts))
+    user = {"USERNAME": "u", "Path": sep.join(["C:\\Windows" if sep == ";" else "/usr/bin", other]), "QT_QUICK_BACKEND": "rhi"}
+    # as PR #970's VM run 2 read it from an app opened with Open, with the names the build's start makes
+    appkata = {**user, "Path": sep.join([home, home.upper() if sep == ";" else home + "/", user["Path"]]),
+               "QT_PLUGIN_PATH": j(home, "PySide6", "plugins"), "QML2_IMPORT_PATH": j(home, "PySide6", "qml"),
+               "PYSIDE6_OPTION_PYTHON_ENUM": "1", "_PYI_ARCHIVE_FILE": j(home, "..", "appkata.exe"), "_PYI_PARENT_PROCESS_LEVEL": "1",
+               "_PYI_APPLICATION_HOME_DIR": home}
+    assert platform.child_env(appkata, own={}, frozen_home=home) == user
+    # a name the user set, for another Qt's own folders, is the user's: only what points into AppKata's folder is AppKata's
+    users_qt = {**appkata, "QT_PLUGIN_PATH": other, "QML2_IMPORT_PATH": sep.join([j(home, "PySide6", "qml"), other])}
+    assert platform.child_env(users_qt, own={}, frozen_home=home) == {**user, "QT_PLUGIN_PATH": other, "QML2_IMPORT_PATH": users_qt["QML2_IMPORT_PATH"]}
+    # ...and where AppKata isn't the build (run from its source), none of those names is AppKata's
+    assert platform.child_env(users_qt, own={}, frozen_home="") == users_qt
+
+
+@linux_only
+@pytest.mark.parametrize("road", ["exec", "flatpak", "package"])
+def test_every_road_that_opens_an_app_gives_it_the_users_environment(env, tmp_path, monkeypatch, road):
+    from appkata_core import platform
+    said = tmp_path / "given"
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name in ("app", "flatpak", "gio"):
+        (tools / name).write_text(f"#!/bin/sh\n/usr/bin/env -0 > {shlex.quote(str(said))}.part && mv {shlex.quote(str(said))}.part {shlex.quote(str(said))}\n")
+        (tools / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("APPKATA_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.delenv("QT_QPA_PLATFORM", raising=False)
+    monkeypatch.delenv("PYTHONNOUSERSITE", raising=False)
+    user = dict(os.environ)
+    del user["APPKATA_DATA"]                    # the fixture's stands for `--data-dir`'s here
+    # AppKata's own, each kind: its start's writes, and the start script's
+    monkeypatch.setattr(platform, "_own", {"APPKATA_DATA": None})
+    platform.set_own("QT_QPA_PLATFORM", "offscreen", unless_set=True)
+    monkeypatch.setenv("APPKATA_SET", "PYTHONPATH PYTHONNOUSERSITE")
+    if "PYTHONPATH" in user:
+        monkeypatch.setenv("APPKATA_WAS_PYTHONPATH", user["PYTHONPATH"])
+    monkeypatch.setenv("PYTHONPATH", "/appdir/usr/lib/appkata")
+    monkeypatch.setenv("PYTHONNOUSERSITE", "1")
+    record = {"exec": {"exec": str(tools / "app")}, "flatpak": {"flatpak": "org.example.Demo"}, "package": {"package": "demo", "manager": "apt"}}[road]
+    monkeypatch.setattr(install, "_package_entries", lambda package, manager: ["/usr/share/applications/demo.desktop"])
+    env.x("INSERT INTO installs(url, name, version, kind, record, installed_at) VALUES(?,?,?,?,?,?)",
+          (APP["url"], "Demo", "1.0", "appimage", json.dumps(record), "2026-01-01T00:00:00Z"))
+    try:
+        watching = install.launch(env, APP["url"])
+        if watching is not None:
+            watching.join(20)
+        assert _waits(said.exists)
+    finally:
+        monkeypatch.delenv("QT_QPA_PLATFORM", raising=False)
+    given = _given(said.read_bytes())
+    for name in ("PWD", "SHLVL", "OLDPWD", "_"):        # the shell's own, in the program that wrote it down
+        given.pop(name, None), user.pop(name, None)
+    assert given == user
+
+
+def _waits(done, seconds=20):
+    import time
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        if done():
+            return True
+        time.sleep(0.05)
+    return done()
+
+
+# Every start of a program that outlives the call (Popen), by the environment it is given: the user's (child_env),
+# or, for the few judged here, another, with why. A new one fails until it is given the user's or judged.
+_STARTS_GIVEN_ANOTHER_ENVIRONMENT = {
+    ("appkata/backend.py", "_restart_self"): "AppKata itself, restarted: its own environment is its own",
+    ("appkata_core/selfinstall.py", "launch"): "AppKata itself, the installed copy: its own, less the AppImage runtime's four",
+    ("appkata_core/flatpak.py", "_stream"): "a command of AppKata's, read to its end: `flatpak` with the environment flatpak.py makes for it",
+    ("appkata_core/pkgbackend.py", "_stream"): "a command of AppKata's, read to its end: the package manager",
+    ("appkata_core/desktop.py", "open_folder"): "known, and the same fault: the file manager a folder opens in (reported with #982's fix)",
+}
+
+
+def test_every_program_the_source_starts_and_leaves_running_is_given_the_users_environment_or_is_judged():
+    import ast
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+    judged, starts = set(), 0
+    for folder, _dirs, files in os.walk(src):
+        for file in (f for f in files if f.endswith(".py")):
+            path = os.path.join(folder, file)
+            rel = os.path.relpath(path, src).replace(os.sep, "/")
+            with open(path, encoding="utf-8") as f:
+                tree = ast.parse(f.read())
+
+            def walk(node, inside):
+                nonlocal starts
+                for child in ast.iter_child_nodes(node):
+                    here = child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and inside is None else inside
+                    called = child.func if isinstance(child, ast.Call) else None
+                    if called is not None and (getattr(called, "attr", None) == "Popen" or getattr(called, "id", None) == "Popen"):
+                        starts += 1
+                        env = next((k.value for k in child.keywords if k.arg == "env"), None)
+                        users = isinstance(env, ast.Call) and getattr(env.func, "id", getattr(env.func, "attr", None)) == "child_env" and not env.args
+                        if not users:
+                            judged.add((rel, here))
+                    walk(child, here)
+            for top in tree.body:
+                if isinstance(top, ast.ClassDef):
+                    walk(top, None)
+                else:
+                    walk(ast.Module(body=[top], type_ignores=[]), None)
+    assert starts >= 10 and judged == set(_STARTS_GIVEN_ANOTHER_ENVIRONMENT), judged ^ set(_STARTS_GIVEN_ANOTHER_ENVIRONMENT)
+    said = " ".join(reqdocs.item("R1.3").split())
+    assert ("A program AppKata starts that isn't AppKata (an installed app by **Open**, a setup or an uninstaller, the editor a log "
+            "opens in) is given the user's environment, as the app menu or the Start menu gives it: what AppKata's packaging and its "
+            "own start set for AppKata alone isn't passed on") in said
+    assert "It is given the user's environment (R1.3), also when Windows' shell starts it" in " ".join(reqdocs.item("R15.16").split())
