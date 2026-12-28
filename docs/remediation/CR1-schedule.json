@@ -793,7 +793,12 @@
     "src/appkata/qml/AppDetail.qml",
     "docs/requirements/R15-windows.md",
     "tests/test_windows.py",
-    "tests/test_backend.py"
+    "tests/test_backend.py",
+    "docs/requirements/R5-main-window.md",
+    "src/appkata/backend.py",
+    "src/appkata/qml/ReviewDialog.qml",
+    "tests/test_dialog_contract.py",
+    "src/appkata/qml/MarkdownText.qml"
    ],
    "depends_on": [
     "U56"
