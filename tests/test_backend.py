@@ -3594,6 +3594,8 @@ def test_what_an_earlier_start_left_is_kept_by_the_setups_own_start_no_appkata_t
     left = _left_by_an_earlier_start(tmp_path)
     ran = _a_start(tmp_path, "--tray")                          # a start of the user's, and the first AppKata
     try:
+        # by itself, before any start is handed to it (which takes such a file up too, as the test above has it)
+        assert wait(lambda: ran.poll() is not None or not left.exists(), 20) and ran.poll() is None, "the first AppKata left the file"
         msg = {"link": "", "tray": True, "setupStopped": ""}
         assert wait(lambda: ran.poll() is not None or single.hand_over(msg, timeout_ms=200, answer_ms=1000) == single.TAKEN, 40)
         assert ran.poll() is None, ran.communicate()
