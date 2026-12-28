@@ -3708,6 +3708,25 @@ def test_the_lock_is_a_live_process_s_for_as_long_as_it_lives_and_nobodys_once_i
 # tests/test_windows.py (PR #970's VM run 3: this file is skipped whole there, #981).
 
 
+def test_the_lock_a_start_gives_back_on_purpose_is_unlocked_before_its_file_is_closed(tmp_path, monkeypatch):
+    """CR1, #986: let_go closed the lock's file and left the unlock to Windows, whose page for the lock says to
+    unlock first. What the unlock is on each system is tests/test_windows.py's; here, that let_go makes it."""
+    from appkata import single
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    released, release = [], single.release_lock
+    monkeypatch.setattr(single, "release_lock", lambda fd: (released.append(fd), release(fd)))
+    assert single.be_first() is True
+    fd = single._first[1]
+    single.let_go()
+    assert released == [fd] and single._first is None
+    with pytest.raises(OSError):
+        os.fstat(fd)
+    single.let_go()                             # nothing held: nothing to give back
+    assert released == [fd]
+    assert single.be_first() is True            # ...and the lock is the next taker's at once
+    single.let_go()
+
+
 def test_a_first_start_that_cant_listen_for_the_starts_after_it_ends_and_says_so(tmp_path, monkeypatch):
     from PySide6.QtNetwork import QLocalServer
     from appkata import single

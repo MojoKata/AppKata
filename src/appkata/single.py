@@ -15,7 +15,7 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
 from appkata_core.db import private_dir
-from appkata_core.platform import data_dir, hold_lock
+from appkata_core.platform import data_dir, hold_lock, release_lock
 
 
 def _user() -> str:
@@ -89,11 +89,14 @@ def be_first() -> bool | None:
 
 def let_go() -> None:
     """Give the data folder's lock back before the process ends: a start that held it to keep
-    something and opens no AppKata (app.py, the setup's own start). The file stays (be_first)."""
+    something and opens no AppKata (app.py, the setup's own start). The file stays (be_first).
+    Unlocked, then closed (platform.release_lock): the next start may be made at once, and is to
+    find the lock free. An AppKata that quits gives nothing back by hand: its lock is its
+    process's to the end (R1.9), so that no start opens beside a process that is still ending."""
     global _first
     if _first is not None:
-        os.close(_first[1])
-        _first = None
+        fd, _first = _first[1], None
+        release_lock(fd)
 
 
 # What a hand-over came to (hand_over): the running AppKata answered that it took the message, or

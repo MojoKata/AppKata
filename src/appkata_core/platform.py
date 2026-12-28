@@ -156,25 +156,27 @@ class Overlapped(ctypes.Structure):
                 ("OffsetHigh", ctypes.c_uint32), ("hEvent", ctypes.c_void_p)]
 
 
-# The call as kernel32 declares it: HANDLE, DWORDs and the OVERLAPPED's address in, BOOL out.
+# The two calls as kernel32 declares them: HANDLE, DWORDs and the OVERLAPPED's address in, BOOL out.
 _LOCK_FILE_EX = ([ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(Overlapped)], ctypes.c_int)
+_UNLOCK_FILE_EX = ([ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(Overlapped)], ctypes.c_int)
 _LOCK_VIOLATION = 33            # ERROR_LOCK_VIOLATION: another handle has the byte
 
 
 def _kernel32():
-    """kernel32 with its call for a lock on bytes declared, and with Windows' error kept for
+    """kernel32 with its two calls for a lock on bytes declared, and with Windows' error kept for
     `ctypes.get_last_error` (`use_last_error`): without it the error read after a refusal is some
     earlier call's, a held lock is no longer told from no lock at all, and every second start goes
     by the socket alone (the race of PR #970's P1-2)."""
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.LockFileEx.argtypes, kernel32.LockFileEx.restype = _LOCK_FILE_EX
+    kernel32.UnlockFileEx.argtypes, kernel32.UnlockFileEx.restype = _UNLOCK_FILE_EX
     return kernel32
 
 
 def _lock_far_byte(fd: int) -> None:
     """Windows' lock on the one byte at LOCK_AT of an open file, for this handle alone and without
     waiting (LockFileEx, which takes the byte's place with the call: the handle's own position
-    stays where it is). An OSError when it isn't had: EACCES
+    stays where it is, and UnlockFileEx names the same byte). An OSError when it isn't had: EACCES
     when another handle has it.
 
     This said `msvcrt.locking` reaches no byte past 2 GB, as the reason for ctypes. It does: after
@@ -186,6 +188,24 @@ def _lock_far_byte(fd: int) -> None:
     if not _kernel32().LockFileEx(msvcrt.get_osfhandle(fd), exclusive_at_once, 0, 1, 0, ctypes.byref(at)):
         code = ctypes.get_last_error()
         raise OSError(errno.EACCES if code == _LOCK_VIOLATION else errno.EIO, f"LockFileEx: Windows' error {code}")
+
+
+def release_lock(fd: int, windows: bool = os.name == "nt") -> None:
+    """Give back a lock hold_lock took, on purpose and before the process ends: unlock, then close
+    the file. On Windows the unlock is its own call, on the byte that was locked (UnlockFileEx at
+    LOCK_AT): a closed handle's locks are the system's to let go, "however, the time it takes for
+    the operating system to unlock these locks depends upon available system resources"
+    (Microsoft's LockFileEx page, which says to unlock before closing), and a start made right
+    after one that gave the lock back would find it held (CR1, #986). An unlock that fails changes
+    nothing: the close follows, and is the lock's end as before. `flock`'s lock ends with its
+    open file, at the close."""
+    try:
+        if windows:
+            import msvcrt
+            at = Overlapped(Offset=LOCK_AT & 0xFFFFFFFF, OffsetHigh=LOCK_AT >> 32)
+            _kernel32().UnlockFileEx(msvcrt.get_osfhandle(fd), 0, 1, 0, ctypes.byref(at))
+    finally:
+        os.close(fd)
 
 
 def _lock(fd: int, windows: bool = os.name == "nt") -> bool | None:

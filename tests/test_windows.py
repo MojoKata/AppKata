@@ -5456,8 +5456,12 @@ class _WindowsFiles:
                 self.handles[fd] = [os.fspath(path), bool(flags & (os.O_RDWR | os.O_WRONLY)), []]
             return fd
 
+        self.closed_locked = []                 # each handle closed with a lock still on it: its locks are let go when Windows gets to it
+
         def closed(fd):
-            self.handles.pop(fd, None)          # a handle's locks go with it
+            gone = self.handles.pop(fd, None)   # a handle's locks go with it
+            if gone and gone[2]:
+                self.closed_locked.append(gone[2])
             closes(fd)
         monkeypatch.setattr(os, "open", opened)
         monkeypatch.setattr(os, "close", closed)
@@ -5480,7 +5484,7 @@ class _WindowsFiles:
         def win_dll(name, use_last_error=False):
             assert name == "kernel32"
             self.kept_error = use_last_error
-            return types.SimpleNamespace(LockFileEx=Call(self.lock_file_ex))
+            return types.SimpleNamespace(LockFileEx=Call(self.lock_file_ex), UnlockFileEx=Call(self.unlock_file_ex))
         monkeypatch.setattr(ctypes, "WinDLL", win_dll, raising=False)
         monkeypatch.setattr(ctypes, "get_last_error", lambda: self.error if self.kept_error else 0, raising=False)
 
@@ -5509,6 +5513,14 @@ class _WindowsFiles:
             return 0
         self.handles[handle][2].append((first, n))
         self.error = 0
+        return 1
+
+    def unlock_file_ex(self, handle, reserved, low, high, overlapped):
+        assert reserved == 0
+        locked, this = self.handles[handle][2], (self._offset(overlapped), low | high << 32)
+        if this not in locked:                  # only a range that was locked, by its own bounds: else Windows' error 158
+            return 0
+        locked.remove(this)
         return 1
 
     def locking(self, fd, mode, n):             # LockFile at the handle's own position: the lock as it was
@@ -5549,7 +5561,8 @@ def _the_binding_is_windows_own(win, platform):
         ("hEvent", 2 * pointer + 8, pointer)]
     handle, dword, at, boolean = ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(o), ctypes.c_int
     assert win.kept_error is True                               # the error read after a refusal is that call's
-    assert win.asked and all(call == ("lock_file_ex", [handle, dword, dword, dword, dword, at], boolean) for call in win.asked), win.asked
+    assert win.asked and all(call in (("lock_file_ex", [handle, dword, dword, dword, dword, at], boolean),
+                                      ("unlock_file_ex", [handle, dword, dword, dword, at], boolean)) for call in win.asked), win.asked
 
 
 @pytest.mark.parametrize("holds", [b"", _OLD_LINES], ids=["empty", "an older AppKata's lines"])
@@ -5586,10 +5599,23 @@ def test_windows_lock_on_the_data_folder_is_on_no_byte_a_read_can_ask_for_and_on
     with open(path, "rb") as f:
         assert f.read() == holds                # nothing is written to take it, and the far byte makes the file no longer
     os.close(fd)
-    assert win.handles == {}
+    assert win.handles == {} and win.closed_locked == [[(platform.LOCK_AT, 1)]]
     got, fd = platform.hold_lock(path, windows=True)            # the handle's end is the lock's
     assert got is True
-    os.close(fd)
+    # CR1, #986: given back on purpose, the byte that was locked is unlocked before the file is closed. Closed alone,
+    # the lock is Windows' to let go when it gets to it, and Microsoft's page says to unlock first.
+    platform.release_lock(fd, windows=True)
+    assert win.handles == {} and len(win.closed_locked) == 1 and win.asked[-1][0] == "unlock_file_ex"
+    with pytest.raises(OSError):
+        os.fstat(fd)                            # ...and closed
+    _the_binding_is_windows_own(win, platform)
+    got, fd = platform.hold_lock(path, windows=True)
+    assert got is True
+    win.handles[fd][2].clear()                  # an unlock that Windows refuses (the range isn't locked) still closes the file
+    platform.release_lock(fd, windows=True)
+    with pytest.raises(OSError):
+        os.fstat(fd)
+    assert win.handles == {}
     win.error = 5                               # any other refusal of the system's: no lock can be made here (the socket alone says who is there)
     assert platform.hold_lock(path, windows=True) == (None, -1) and win.handles == {}
     if os.name != "nt":
