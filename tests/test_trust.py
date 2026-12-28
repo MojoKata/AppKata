@@ -5481,7 +5481,7 @@ LONG_HOSTS = {"an-xn-part": "ü.xn--" + "a1b2c9z" * 2_000 + ".example", "xn-part
 def codecs_read(monkeypatch):
     """The lengths of what each codec that makes a name's IDNA form, or reads one back, is given from here on, in
     the order it is asked: Python's `idna` and `punycode` codecs go by these five functions, and so does what
-    asks them itself (`gitsig._written_out`, `gitsig._a_part`, `gitsig._over_a_limit`)."""
+    asks them itself (`http._written_out`, `http._a_part`, `gitsig._over_a_limit`)."""
     import encodings.idna
     import encodings.punycode
     read = []
@@ -5519,19 +5519,20 @@ def test_a_trusts_address_on_a_host_longer_than_any_is_refused_at_once(tmp_path,
 def test_no_xn_part_is_read_back_before_the_limits_of_a_name_are_asked(monkeypatch):
     """The bound where the decoding is (`_written_out`), whoever calls it: a host over Http's longest host part, or
     with an `xn--` part over a part's 63 characters, has no name written out, and none is looked for."""
+    from appkata_core import http
     read = codecs_read(monkeypatch)
     for host in LONG_HOSTS.values():
-        assert gitsig._written_out(host) is None
+        assert http._written_out(host) is None
     assert read == []                                           # (counted, not timed: P2-4)
     monkeypatch.undo()
     # at the limits themselves: a part of 63 is read back, and one of 64 isn't; a host of 300 is, and one of 301 isn't
     part = "ü" * 57
     form = part.encode("idna").decode("ascii")
-    assert len(form) == 63 and gitsig._written_out(f"ü.{form}.example") == f"ü.{part}.example"
-    assert gitsig._written_out("ü.xn--" + "a" * 60 + ".example") is None
+    assert len(form) == 63 and http._written_out(f"ü.{form}.example") == f"ü.{part}.example"
+    assert http._written_out("ü.xn--" + "a" * 60 + ".example") is None
     short = "xn--tda."
-    assert gitsig._written_out("ü." + short * 36 + "exampl" + "e" * 4) == "ü." + "ü." * 36 + "exampl" + "e" * 4
-    assert len("ü." + short * 36 + "exampl" + "e" * 4) == 300 and gitsig._written_out("ü." + short * 36 + "exampl" + "e" * 5) is None
+    assert http._written_out("ü." + short * 36 + "exampl" + "e" * 4) == "ü." + "ü." * 36 + "exampl" + "e" * 4
+    assert len("ü." + short * 36 + "exampl" + "e" * 4) == 300 and http._written_out("ü." + short * 36 + "exampl" + "e" * 5) is None
 
 
 # P2-6 (#965's review, pass 2; latent, the same lines at cb8f9eb). `locate` ran its two file patterns on the whole
