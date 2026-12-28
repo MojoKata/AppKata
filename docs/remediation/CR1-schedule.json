@@ -821,7 +821,9 @@
     1005,
     1006,
     1007,
-    1008
+    1008,
+    634,
+    526
    ],
    "files": [
     "src/appkata_core/install.py",
@@ -838,11 +840,15 @@
     "src/appkata/qml/Main.qml",
     "src/appkata_core/applog.py",
     "src/appkata_core/db.py",
-    "src/appkata_core/platform.py"
+    "src/appkata_core/platform.py",
+    "src/appkata_core/windows.py",
+    "tests/skips/windows.txt",
+    "docs/remediation/CR1-schedule.json"
    ],
    "depends_on": [
     "U56"
-   ]
+   ],
+   "oversize": "Follow-ups to U56 left over by its review's stopping rule, plus #634 and #526, which its one child environment (#982) settles; one class, one set of files."
   },
   {
    "id": "U58",
@@ -1026,6 +1032,36 @@
    "depends_on": [
     "U56",
     "U57"
+   ]
+  },
+  {
+   "id": "U62",
+   "name": "Follow-ups to U59 and U61: a limit's message, the Owned test, and what else a started program inherits",
+   "findings": [
+    1012,
+    1013,
+    1014,
+    1015,
+    1016,
+    1017
+   ],
+   "files": [
+    "src/appkata_core/http.py",
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "tests/test_forges.py",
+    "src/appkata_core/desktop.py",
+    "src/appkata/backend.py",
+    "src/appkata/qml/Main.qml",
+    "src/appkata/qml/AppDetail.qml",
+    "scripts/appimage_trace.sh",
+    "src/appkata_core/selfinstall.py",
+    "tests/test_backend.py"
+   ],
+   "depends_on": [
+    "U58",
+    "U59",
+    "U61"
    ]
   },
   {
@@ -2108,7 +2144,6 @@
    "name": "The builds: the AppImage, its tests and the notices",
    "findings": [
     541,
-    526,
     527,
     528,
     530,
@@ -2118,8 +2153,7 @@
     553,
     554,
     555,
-    602,
-    634
+    602
    ],
    "files": [
     "docs/build.md",
@@ -9285,9 +9319,11 @@
    "finding": 526,
    "readiness": "ready",
    "files": [
+    "src/appkata_core/platform.py",
+    "src/appkata_core/install.py",
     "scripts/build-appimage.sh",
-    "docs/build.md",
-    "tests/test_pinned_inputs.py"
+    "src/appkata/app.py",
+    "tests/test_backend.py"
    ],
    "related": [
     541,
@@ -9295,7 +9331,7 @@
    ],
    "size": "medium",
    "proof": "A test that AppRun exports none of the three variables; then an AppImage build and test-appimage.sh's mint step (its container): the AppImage starts, and a program started from it has none of the three in its environment.",
-   "note": "Same lines of AppRun as #541 (build-appimage.sh:81-82). The path goes in a `.pth` file or the two packages go into site-packages: the implementer's pick. docs/build.md:173-174 says AppRun sets PYTHONDONTWRITEBYTECODE. The test may be a file of its own, which scripts/areas.py then lists. #634 is the same fault for a setting app.py makes."
+   "note": "Same lines of AppRun as #541 (build-appimage.sh:81-82). The path goes in a `.pth` file or the two packages go into site-packages: the implementer's pick. docs/build.md:173-174 says AppRun sets PYTHONDONTWRITEBYTECODE. The test may be a file of its own, which scripts/areas.py then lists. #634 is the same fault for a setting app.py makes. Settled by U61's #982 fix (efd6cd3): one child environment for every launch, AppRun's variables recorded and restored (Dec 28)."
   },
   {
    "finding": 527,
@@ -10905,16 +10941,18 @@
    "finding": 634,
    "readiness": "ready",
    "files": [
-    "src/appkata/app.py",
+    "src/appkata_core/platform.py",
     "src/appkata_core/install.py",
-    "tests/test_launch.py"
+    "scripts/build-appimage.sh",
+    "src/appkata/app.py",
+    "tests/test_backend.py"
    ],
    "depends_on": [
     526
    ],
    "size": "small",
    "proof": "The finding's own run as a test in tests/test_launch.py: with QT_QUICK_CONTROLS_STYLE and APPKATA_DATA set as app.py sets them, install.launch starts a script that prints its environment, and neither is in it; the tour and the offscreen QML tests still draw in the Basic style.",
-   "note": "One change in install.launch (an environment without AppKata's own variables, for the plain, Flatpak and package starts) serves this and #526, whose remedy removes AppRun's Python settings the same way: one unit. The style itself moves to QQuickStyle.setStyle in app.py. What the AppImage runtime's own APPIMAGE, APPDIR and OWD do was not run; the unit's test can say."
+   "note": "One change in install.launch (an environment without AppKata's own variables, for the plain, Flatpak and package starts) serves this and #526, whose remedy removes AppRun's Python settings the same way: one unit. The style itself moves to QQuickStyle.setStyle in app.py. What the AppImage runtime's own APPIMAGE, APPDIR and OWD do was not run; the unit's test can say. Settled by U61's #982 fix (efd6cd3): one child environment for every launch, AppRun's variables recorded and restored (Dec 28)."
   },
   {
    "finding": 635,
@@ -15538,6 +15576,80 @@
    "size": "small",
    "proof": "The text tests of each message",
    "note": "The owner's walk thru of Dec 28 (item 9): the owner's wording."
+  },
+  {
+   "finding": 1012,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/http.py",
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "tests/test_forges.py"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "#1011's pass 1, the stopping pass (Dec 28)."
+  },
+  {
+   "finding": 1013,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/http.py",
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "tests/test_forges.py"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "#1011's pass 1, the stopping pass (Dec 28)."
+  },
+  {
+   "finding": 1014,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/http.py",
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "tests/test_forges.py"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "#1011's pass 1, the stopping pass (Dec 28)."
+  },
+  {
+   "finding": 1015,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/desktop.py",
+    "src/appkata/backend.py",
+    "src/appkata/qml/Main.qml",
+    "src/appkata/qml/AppDetail.qml"
+   ],
+   "size": "medium",
+   "proof": "The finding's own test",
+   "note": "Found by U61's implementer (Dec 28), #982's class."
+  },
+  {
+   "finding": 1016,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "Found by U61's implementer (Dec 28)."
+  },
+  {
+   "finding": 1017,
+   "readiness": "ready",
+   "files": [
+    "scripts/appimage_trace.sh",
+    "src/appkata_core/selfinstall.py"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "Found by U61's implementer (Dec 28)."
   }
  ],
  "shared_files": [
@@ -15656,6 +15768,10 @@
   {
    "finding": 944,
    "why": "The owner's walk thru of Dec 27 (#945's item 15): B, built with the branch model's rewrite of R10.8 (#962)."
+  },
+  {
+   "finding": 1010,
+   "why": "The owner's choice (U59, Dec 28): where a repository ends in an address of a file with no forge words (refine)."
   }
  ]
 }
