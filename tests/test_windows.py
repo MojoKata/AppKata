@@ -5482,3 +5482,16 @@ def test_windows_lock_on_the_data_folder_is_on_no_byte_a_read_can_ask_for_and_on
         finally:
             os.close(fd)
     assert platform.hold_lock(str(tmp_path / "no such folder" / "appkata.lock")) == (None, -1)
+
+
+def test_the_app_log_item_says_where_qts_first_messages_go_on_each_system():
+    # PR #970's VM run 3, finding 3: R14.2 said "goes to stderr alone" of what Qt says before a start is the one
+    # AppKata, which was read from Linux. The windowed appkata.exe has no stderr: the VM found the line in the
+    # debugger output when Explorer started it, and nowhere when cmd did. No test can ask a windowed program's
+    # output here, so this holds the sentence to what the VM saw.
+    import reqdocs
+    said = " ".join(reqdocs.item("R14.2").split())
+    assert ("isn't in the App log. On Linux it goes to stderr. On Windows, where `appkata.exe` is a windowed program with no stderr "
+            "of its own, it goes to the debugger output (what DebugView shows) when AppKata was started with no console (the Start "
+            "menu, Explorer), and nowhere when it was started from a console.") in said
+    assert "stderr alone" not in said

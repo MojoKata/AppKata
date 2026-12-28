@@ -137,8 +137,8 @@ def hand_over(msg: dict, timeout_ms: int = 800, answer_ms: int = 3000) -> str:
     in its last moment stayed for good, with no window and nothing logged: the main thread in a
     call of the socket's, and a thread of the system's pool, where Qt reads and writes the pipe,
     waiting for the lock in the handler (CR1, #932; that the call waited for that thread is how the
-    two dumps read, without symbols). What Qt says meanwhile goes to stderr, as it does with no
-    handler.
+    two dumps read, without symbols). What Qt says meanwhile goes where Qt writes with no
+    handler: stderr on Linux, and on Windows the debugger output or nowhere (R14.2).
 
     This function took the caller's handler out itself and put it back after, and that ended the
     process now and then: installing None (`qInstallMessageHandler`) makes PySide forget the

@@ -504,7 +504,11 @@ def main(argv: list[str] | None = None) -> int:
     # one, which is no safe thing to do in PySide6 (6.12): a thread of Qt's that is on its way into the handler,
     # waiting for Python's lock, calls the one PySide has just forgotten when it gets the lock, and the process
     # ends with a segmentation fault (PR #970's round 3; CI's tier 1 met it, in a start it measures). So what Qt
-    # says while QApplication is made and the start asks who is there goes to stderr, as Qt writes it (R14.2).
+    # says while QApplication is made and the start asks who is there goes where Qt writes with no handler, and
+    # never to the App log (R14.2). On Linux that is stderr. On Windows it isn't, for the windowed appkata.exe
+    # (PR #970's VM run 3, finding 3: `-style=nosuch`, which QApplication warns of as it is made): started by
+    # Explorer, with no console, the line is in the debugger output alone (OutputDebugString, what DebugView
+    # shows); started from cmd it is nowhere, not on the console main() attaches to, not in the debugger output.
     qInstallMessageHandler(qt_messages)
     if not a.tour:
         server = listen()
