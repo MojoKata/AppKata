@@ -189,12 +189,42 @@ def _a_host(host: str, idna: bool) -> bool:
       or its transitional reading does (B4-4).
     - each of its parts has a shape every reading has a name for (`_a_part`).
 
+    A part in its IDNA form already (`xn--mnchen-3ya`) beside one that isn't is read back first, and the host is
+    judged as the name written out (`_written_out`): by these same points, and no list of its own.
+
     An SSH address has no such host: git gives ssh the host as it is written and ssh looks that text up, with no
     IDNA form made by either, so it names no host a registry has, and never the one its https form does. It was
     taken (CR1 #949; asked of git and of OpenSSH 9.9: "Could not resolve hostname m\\303\\274nchen.example")."""
     if host.isascii():
         return True
-    return idna and _letters(host) and _a_name_as_sent(host) and not two_hosts(host) and all(_a_part(part) for part in host.split("."))
+    written = _written_out(host) if idna else None
+    return (written is not None and _a_name_as_sent(host) and _letters(written) and _a_name_as_sent(written) and not two_hosts(written)
+            and all(_a_part(part) for part in written.split(".")))
+
+
+def _written_out(host: str) -> str | None:
+    """A host outside ASCII with each part that is in its IDNA form (`xn--`) read back to the name it is the form of,
+    None when one of them is the form of no name: one that isn't Punycode, or reads back to a name in ASCII, or
+    to one whose IDNA form is another (`xn--abc` and `xn--zz` beside `münchen` were taken, and never fetched:
+    IDNA 2008 reads such a part back).
+
+    `_a_host` judges what this returns, so a name is held to one rule however it is written. The rule for a part
+    in its IDNA form was written out a second time beside the rule for a name, with one point of it missing:
+    that the name's IDNA form is the same in either case. `ü.xn--d5a.example` was taken where `Ӏ.ü.example`
+    (U+04C0), the same name written out, is refused, and so were 125 more capitals Unicode 3.2 has no small
+    letter for; git connects nowhere for 41 of them (CR1 #952)."""
+    parts = []
+    for part in host.split("."):
+        if part[:4].lower() == "xn--" and part.isascii():
+            try:
+                name = part[4:].lower().encode("ascii").decode("punycode")
+                if name.isascii() or encodings.idna.ToASCII(name).decode("ascii") != part.lower():
+                    return None
+            except (UnicodeError, ValueError):
+                return None
+            part = name
+        parts.append(part)
+    return ".".join(parts)
 
 
 def _letters(text: str) -> bool:
@@ -213,26 +243,18 @@ def _a_part(part: str) -> bool:
     (#945's review, U05-2a). A part outside ASCII is read as IDNA maps it, which is where its "--" then stands
     (`ǆ--x` is `dž--x`, which git connects nowhere for, and `aǆ--x` is `adž--x`, which it fetches).
 
-    The one part with "--" there that has a name is a part in its IDNA form already (`xn--mnchen-3ya`), and only
-    when it is the form of a name this rule takes: IDNA 2008 reads it back, so `xn--abc` and `xn--zz` beside
-    `münchen` were taken and never fetched too. (A host wholly in ASCII is not read by any IDNA, and is taken as
-    it is written: `_a_host`.)
+    The one part with "--" there that has a name is a part in its IDNA form already (`xn--mnchen-3ya`), which
+    never comes here: `_a_host` gives this the name it reads back to (`_written_out`). (A host wholly in ASCII
+    is not read by any IDNA, and is taken as it is written: `_a_host`.)
 
     Nor has it a name for a part that starts with a mark, which is written on the letter before it and has none
     there. `\\w[\\w.-]*` refused one, a mark being no `\\w`, and the rule that took marks took them anywhere:
     `\\u0301mü.example` was taken, and git connected nowhere for it (U05-2b)."""
-    def shaped(text: str) -> bool:
-        return not (text.startswith("-") or text.endswith("-") or text[2:4] == "--" or unicodedata.category(text[:1] or "a")[0] == "M")
     try:
-        if not part.isascii():
-            return shaped(encodings.idna.nameprep(part))
-        if part[:4].lower() != "xn--":
-            return shaped(part)
-        name = part[4:].lower().encode("ascii").decode("punycode")
-        return (not name.isascii() and _letters(name) and not two_hosts(name) and shaped(name)
-                and encodings.idna.ToASCII(name).decode("ascii") == part.lower())
-    except (UnicodeError, ValueError):
+        text = part if part.isascii() else encodings.idna.nameprep(part)
+    except UnicodeError:
         return False
+    return not (text.startswith("-") or text.endswith("-") or text[2:4] == "--" or unicodedata.category(text[:1] or "a")[0] == "M")
 
 
 def _is_port(digits: str) -> bool:

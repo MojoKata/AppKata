@@ -100,7 +100,8 @@ case; or when one of its parts, between two dots, starts with a mark, or has `-`
 `--` in its third and fourth places as IDNA maps it, for which IDNA 2008 has no name. A part
 that is the IDNA form of
 a name taken here (`xn--mnchen-3ya`) is taken beside one of another script, and no other part
-that starts `xn--`. An SSH address's host is written
+that starts `xn--`: such a part is read back, and the host is held to all it is held to with
+that name written out. An SSH address's host is written
 in ASCII: git gives ssh the host as it is written, and ssh looks that text up as it is, so a host
 of another script is written there in its IDNA form. An address is refused before git is run and
 before anything on this computer or the network is asked about it, whether it was typed, came from an imported file

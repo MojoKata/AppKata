@@ -5106,6 +5106,67 @@ def test_an_https_host_with_a_part_that_starts_with_a_mark_is_refused_and_git_is
     assert "when one of its parts, between two dots, starts with a mark, or has `-` at an end" in r
 
 
+# CR1 #952 (#945's pass 4; latent). A part in its IDNA form beside a part of another script was held to a list of its own:
+# what the name it reads back to is spelled with, its shape, and that the codec makes the part again of it. The rule
+# for a name written out asks one thing more, that its IDNA form is the same in either case, so `ü.xn--d5a.example`
+# was taken where `Ӏ.ü.example` (U+04C0), the same name written out, is refused: a capital Unicode 3.2 has no small
+# letter for, and today's tables do, stays as it is in the codec. 126 capitals do it, and git connects nowhere for
+# 41 of them. How it slipped past: U05-2a's tests have four `xn--` parts, each the form of a name in small letters,
+# and nothing held the two branches to each other. The class is "one rule written twice", so the code judges an
+# `xn--` part as the name written out, and this holds the two to each other for the letters, marks and digits of
+# every script (one in 97 of the Han and Hangul blocks), in three shapes and in both cases of `xn--`: a part is
+# taken where the name it reads back to is, and nowhere else. Git is asked about each of the capitals.
+def test_an_xn_part_is_taken_only_where_the_name_it_reads_back_to_is_taken_written_out_and_git_is_asked_about_the_capitals():
+    import encodings.idna
+    import unicodedata
+    spelled = [chr(c) for c in range(0x80, 0x30000) if not 0xD800 <= c < 0xE000
+               and (unicodedata.category(chr(c))[0] in "LM" or unicodedata.category(chr(c)) == "Nd") and unicodedata.ucd_3_2_0.category(chr(c)) != "Cn"]
+    blocks = [c for c in spelled if 0x3400 <= ord(c) < 0xA000 or 0xAC00 <= ord(c) < 0xD7A4 or ord(c) >= 0x20000]         # Han, Hangul
+    in_blocks = set(blocks)
+
+    def taken(part):
+        return gitsig.https_target(f"https://ü.{part}.example/x") is not None
+    apart, parts, parts_taken = [], 0, 0
+    for c in [c for c in spelled if c not in in_blocks] + blocks[::97]:
+        for name in (f"a{c}b", c + c, c):
+            try:
+                part = encodings.idna.ToASCII(name).decode("ascii")
+            except UnicodeError:                        # no part is the IDNA form of this one
+                continue
+            if not part.startswith("xn--"):
+                continue
+            written = part[4:].encode("ascii").decode("punycode")             # the name as IDNA maps it, which `part` is the form of
+            parts += 1
+            parts_taken += taken(written)
+            apart += [(name, form) for form in (part, part.upper(), "XN--" + part[4:]) if taken(form) != taken(written)]
+    assert not apart, (len(apart), apart[:10])
+    assert parts > 25000 and parts_taken > 20000, (parts, parts_taken)
+    # the capitals: IDNA 2003 leaves each as it is, and today's tables have a small letter for it, so the name written
+    # out has one IDNA form as written and another in small letters, and is refused (`http._a_name_as_sent`)
+    def kept(c):
+        try:
+            return encodings.idna.nameprep(c) == c
+        except UnicodeError:                            # a mark alone, a letter written right to left beside none
+            return False
+    capitals = [c for c in spelled if c.lower() != c and kept(c)]
+    assert len(capitals) >= 126 and {"\u04c0", "\u10a0", "\u13a0", "\u2132", "\u2183"} <= set(capitals), len(capitals)
+    as_parts = {c: encodings.idna.ToASCII(c).decode("ascii") for c in capitals}
+    assert as_parts["\u04c0"] == "xn--d5a" and as_parts["\u13a0"] == "xn--58d"
+    for c, part in as_parts.items():
+        assert not taken(c) and not taken(part) and not taken(part.upper()) and not taken(f"xn--a{part[4:]}"), hex(ord(c))
+    # git connects nowhere for those that aren't Cherokee, and for a Cherokee one to the name IDNA 2003 makes (today's
+    # tables map it to a small letter, and back): refused all the same, as the name written out is (the owner's
+    # decision 35 on #945)
+    nowhere = held_to_git([f"ü.{part}.example" for part in as_parts.values()], {})
+    if asked_to_connect("https://straße.example/x") == "xn--strae-oqa.example:443":         # this git reads hosts by IDNA 2008
+        assert "ü.xn--d5a.example" in nowhere and len(nowhere) >= 41, len(nowhere)
+    # and a part that is the form of a name taken here still is, in either case of it
+    assert taken("xn--mnchen-3ya") and taken("XN--MNCHEN-3YA") and taken("xn--p1b6ci4b4b3a") and not taken("xn--abc")
+    r = " ".join(reqdocs.item("R7.6.1").split())
+    assert ("A part that is the IDNA form of a name taken here (`xn--mnchen-3ya`) is taken beside one of another script, and no other part that "
+            "starts `xn--`: such a part is read back, and the host is held to all it is held to with that name written out.") in r
+
+
 # B6-3 (#945's review, pass 3; latent). Five CJK compatibility ideographs are mapped to one character by Unicode 3.2, which is
 # IDNA 2003's and Python's codec's, and to another by Unicode since (a correction of the tables), which is what git's
 # curl maps by: `a\U0002F868b.example` was taken, AppKata read its host as one name, and git refused the URL. How it
