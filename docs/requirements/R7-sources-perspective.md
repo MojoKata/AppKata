@@ -89,7 +89,8 @@ if it has one, each spelled as an SSH address's, and then nothing or `/` and the
 password, and nothing else before the first `/`: git takes what stands before a later `@` there
 for a user and a password, and reads a percent-encoded character in the host as the character
 itself, so such an address is fetched from another host than the one it starts with. Every
-host that is a name is at most 253 characters, a final dot apart, as no name is longer: as it is
+host that is a name is at most 253 characters, a final dot apart, in parts of 1 to 63 between its
+dots, as no name is longer or has an empty part: as it is
 written, and for one of another script in its IDNA form too. A host
 may be written in another script, in an `https` address alone: with letters, the marks they are
 written with, and digits, of any script, where it is one name in every reading of IDNA, and the

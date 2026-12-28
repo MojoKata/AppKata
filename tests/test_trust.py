@@ -5210,8 +5210,8 @@ def test_an_https_host_longer_than_a_name_can_be_as_written_or_as_sent_is_refuse
     part = http._idna(u)
     assert gitsig.https_target(f"https://{'.'.join([part] * 3 + [u, 'a' * 25])}/x") and not gitsig.https_target(f"https://{'.'.join([part] * 3 + [u, 'a' * 26])}/x")
     r = " ".join(reqdocs.item("R7.6.1").split())
-    assert ("Every host that is a name is at most 253 characters, a final dot apart, as no name is longer: as it is written, and for one of "
-            "another script in its IDNA form too.") in r
+    assert ("Every host that is a name is at most 253 characters, a final dot apart, in parts of 1 to 63 between its dots, as no name is longer "
+            "or has an empty part: as it is written, and for one of another script in its IDNA form too.") in r
 
 
 # CR1 #963 (found while fixing #953). #953's limit was put where the finding was, on a host outside ASCII, and a host
@@ -5242,7 +5242,51 @@ def test_an_https_host_in_ascii_longer_than_a_name_can_be_is_refused_and_git_is_
     # an address in brackets is no name, and is as it was
     assert gitsig.https_target("https://[2001:db8::1]/x") == ("", "2001:db8::1", "")
     r = " ".join(reqdocs.item("R7.6.1").split())
-    assert "Every host that is a name is at most 253 characters, a final dot apart, as no name is longer" in r
+    assert "Every host that is a name is at most 253 characters, a final dot apart, in parts of 1 to 63 between its dots, as no name is longer or has an empty part" in r
+
+
+# P1-2 (#965's review, pass 1; latent). #963's fix held an https host in ASCII to a name's 253 characters and to nothing else
+# a name is held to: one with a part of 64 characters and more, or with an empty part (`a..example`,
+# `example.org..`), was still a Trust's address, a name no registry has, which git asks a proxy to connect to
+# as it is written, where the same parts beside one of another script (`ü.a..example`) are refused, and so is
+# every such host by Http. How it slipped past: #963 was written from #953, whose finding was a length, and its
+# test drew hosts at that one limit; the parts' limits were asked of a host outside ASCII only by the rule they
+# came with (`http._a_name_as_sent`), which a host in ASCII never reached. The class is #953's and #963's, "a
+# limit of a name asked of some of its forms": so the rule for a host in ASCII is now the same question a host
+# outside it is asked (a name as it is sent), not a limit copied beside it, and the hosts here are at each
+# limit a name has (a part of 63 and 64, alone, first, last and in capitals, an empty part at each place), with
+# the shapes a host in ASCII keeps (`a-`, `a_b`, `ab--cd`, `xn--abc`, an IPv4 address, a final dot), each as an
+# https host in ASCII and beside a part of another script. Git is asked about each in ASCII.
+def test_an_https_host_in_ascii_with_a_part_no_name_has_is_refused_and_git_is_asked_about_each():
+    from appkata_core import http
+    a63, a64 = "a" * 63, "a" * 64
+    fits = [f"{a63}.example", f"example.{a63}", f"{a63}.{a63}.", a63, a63.upper() + ".example", "a-.example", "a_b.example", "ab--cd.example", "xn--abc.example",
+            "_.example", "127.0.0.1", "example.org.", "a"]
+    no_name = [f"{a64}.example", f"example.{a64}", f"{a64}.", a64, a64.upper() + ".example", "a" * 253, "a..example", "example.org..", "a.b..c.example",
+               "a...example"]
+    assert all(h.isascii() for h in [*fits, *no_name]) and all(len(h) <= 253 for h in no_name)
+    for h in fits:
+        assert gitsig.https_target(f"https://{h}/x") == ("", h, "") and gitsig.https_target(f"https://git@{h}:8443/x") == ("git", h, "8443"), h
+        assert gitsig.locate(f"https://{h}/jo/reviews.git").clone_url == f"https://{h}/jo/reviews.git"
+    for h in no_name:
+        with pytest.raises(gitsig.GitError) as e:
+            gitsig.locate(f"https://{h}/jo/reviews.git")
+        assert str(e.value) == gitsig.NOT_AN_HTTPS_ADDRESS and gitsig.https_target(f"https://git@{h}:8443") is None, h
+    # one rule for a host, Http's: what is refused here is no name as Http sends one, and what is taken is
+    assert not any(http._a_name_as_sent(h) for h in no_name) and all(http._a_name_as_sent(h) for h in fits)
+    # and the same beside a part of another script, where each limit was asked already (the shapes IDNA 2008 has no
+    # name for apart, which a host outside ASCII is held to and one in ASCII isn't: `_a_part`)
+    for h in no_name[:5] + no_name[6:]:
+        assert gitsig.https_target(f"https://ü.{h}/x") is None, h
+    for h in ("a_b.example", "example.org.", "127.0.0.1", "a"):
+        assert gitsig.https_target(f"https://ü.{h}/x") == ("", f"ü.{h}", ""), h
+    # git reads no ASCII host by IDNA and counts nothing of it: it asks for each as it is written
+    asked = where_git_connects([*fits, *no_name])
+    assert asked == {h: f"{h}:443" for h in [*fits, *no_name]}
+    # an SSH address's host is as it was (it may be an alias of the user's SSH configuration, of any shape)
+    assert gitsig.ssh_target(f"ssh://git@{a64}.example/x") and gitsig.ssh_target("git@a..example:jo/reviews.git")
+    r = " ".join(reqdocs.item("R7.6.1").split())
+    assert ("Every host that is a name is at most 253 characters, a final dot apart, in parts of 1 to 63 between its dots, as no name is longer or has an empty part: as it is written, and for one of another script in its IDNA form too.") in r
 
 
 # P1-1 (#965's review, pass 1; a regression of #952's fix). `_a_host` read a host's `xn--` parts back (`_written_out`)

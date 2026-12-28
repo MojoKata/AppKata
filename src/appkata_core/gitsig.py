@@ -172,7 +172,11 @@ def _a_host(host: str, idna: bool) -> bool:
     (R7.6.1): the one rule for an https address (`idna`) and an SSH one. A host in ASCII is, as the patterns
     spell it, and in an https address where it is no longer than a name can be (`_LONGEST_NAME`, its final dot
     apart): #953's limit was put on a host outside ASCII alone, so one in ASCII of 254 characters and more was
-    taken, a name no registry has, which git asks a proxy to connect to and nothing can fetch (CR1 #963). One
+    taken, a name no registry has, which git asks a proxy to connect to and nothing can fetch (CR1 #963). And
+    where it is a name in the form it is sent (`http._a_name_as_sent`), as a host outside ASCII is asked and Http
+    asks of every host: #963's limit was the length alone, so a part of more than 63 characters and an empty
+    part (`a..example`, `example.org..`) were still taken in a host in ASCII, and refused beside a part of
+    another script (#965's review, P1-2). One
     outside ASCII is only in an https address, where git (curl) connects to its IDNA form, and only
     when that form is one name whoever makes it:
 
@@ -200,7 +204,7 @@ def _a_host(host: str, idna: bool) -> bool:
     IDNA form made by either, so it names no host a registry has, and never the one its https form does. It was
     taken (CR1 #949; asked of git and of OpenSSH 9.9: "Could not resolve hostname m\\303\\274nchen.example")."""
     if host.isascii():
-        return not idna or len(host) - host.endswith(".") <= _LONGEST_NAME
+        return not idna or _a_name_as_sent(host) and len(host) - host.endswith(".") <= _LONGEST_NAME
     # (a name as it is sent first: that refuses a host over 300 characters and a part over 63 before any codec reads
     # it, and nothing is read back of a host it refuses: #965's review, P1-1)
     written = _written_out(host) if idna and _a_name_as_sent(host) else None
