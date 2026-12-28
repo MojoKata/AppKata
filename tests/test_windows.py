@@ -5060,7 +5060,7 @@ def test_appkatas_own_setup_that_nothing_verifies_is_refused_and_not_kept(env, s
     import reqdocs
     from appkata_core import install
     from appkata_core.platform import data_dir
-    with pytest.raises(install.InstallError) as e:
+    with pytest.raises(install.OwnSetupRefused) as e:       # the error the window says as it is (test_backend.py, P1-8)
         _own_setup_downloaded(env, server, monkeypatch, status, checksum=False)
     assert str(e.value) == "Update not installed: download unverified (no checksum, no signature)"
     assert env.one("SELECT record FROM installs WHERE url=?", (APP["url"],)) is None        # nothing recorded: no setup waits

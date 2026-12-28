@@ -44,6 +44,12 @@ class InstallError(Exception):
     pass
 
 
+class OwnSetupRefused(InstallError):
+    """AppKata's own update, refused (R2.11.5). Its words are the whole of what the user reads: every
+    other install's error is said after the app's name, and here that app is AppKata, which a message
+    never names (CR1, #960)."""
+
+
 class Cancelled(InstallError):
     def __init__(self):
         super().__init__("cancelled")
@@ -2158,7 +2164,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
                 # (CR1, #958, the owner's decision B). It is not kept: the file is deleted on the way out.
                 log.warning("%s is AppKata's own setup and nothing verifies it (%s): not kept, and not run", name,
                             why_not or "its release has no checksum for it, and it has no valid signature")
-                raise InstallError("Update not installed: download unverified (no checksum, no signature)")
+                raise OwnSetupRefused("Update not installed: download unverified (no checksum, no signature)")
             from .platform import data_dir
             updates = os.path.join(data_dir(), "updates")
             os.makedirs(updates, exist_ok=True)

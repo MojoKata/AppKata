@@ -2083,6 +2083,11 @@ class Backend(QObject):
                 log.info("install %s %s waits: running from %s", a["name"], target, e.programs)
                 self._inUse.emit({"url": url, "name": a["name"], "action": "install", "version": version,
                                   "programs": [os.path.basename(x) for x in e.programs]})
+            except install.OwnSetupRefused as e:
+                # said as it is: after the app's name, as below, it read "AppKata: Update not installed: ...", the
+                # name a message leaves out, and not the sentence R2.11.5 gives (PR #970's review, P1-8; the VM run)
+                log.warning("install %s %s failed: %s", a["name"], target, e)
+                self._toast.emit("error", str(e))
             except (install.InstallError, SourceError) as e:
                 log.warning("install %s %s failed: %s", a["name"], target, e)
                 self._toast.emit("error", f"{a['name']}: {e}")

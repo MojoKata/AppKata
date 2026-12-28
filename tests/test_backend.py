@@ -2916,6 +2916,27 @@ def test_every_end_of_the_setup_that_says_something_says_it_through_the_one_road
     assert "self._tell(" in inspect.getsource(Backend.setupStopped) and "toast.emit" not in inspect.getsource(Backend.setupStopped)
 
 
+# PR #970's review, P1-8 (on the Windows VM the window said "AppKata: Update not installed: download unverified (no
+# checksum, no signature)"). The refusal of #958 was an InstallError like any install's, which the worker says after the
+# app's name, and for AppKata's own update that app is AppKata. How it slipped past: #958's test reads the exception
+# install() raises, and nothing read what the window then says. The class is a message checked where it is made and
+# not where it is said, so the install is run here by the backend's own worker and the toast is what is asked.
+def test_the_refusal_of_appkatas_own_setup_is_said_as_it_is_with_no_apps_name_before_it(be, slow, monkeypatch):
+    from appkata_core import install
+    refusal = "Update not installed: download unverified (no checksum, no signature)"
+
+    def install_(db, app, *asked, **how):
+        raise install.OwnSetupRefused(refusal) if app["url"] == URL else install.InstallError("its checksum doesn't match")
+    monkeypatch.setattr(install, "install", install_)
+    be._install(URL, "")
+    assert wait(lambda: settled(be) and slow.toasts)
+    assert slow.toasts == [("error", refusal)]                  # R2.11.5's sentence, whole
+    be._install(OTHER, "")                                      # any other install's error names its app, as before
+    assert wait(lambda: settled(be) and len(slow.toasts) == 2) and slow.toasts[1] == ("error", "Other: its checksum doesn't match")
+    with open(install.__file__, encoding="utf-8") as f:         # ...and it is that error the own setup's refusal raises
+        assert f.read().count(f'raise OwnSetupRefused("{refusal}")') == 1
+
+
 # PR #970's VM run, V5: the setup's reason, handed to a minimized AppKata, restored the window and was an ordinary
 # toast, gone in 4.5 s. from_other showed the window before it told, so _tell always found one open. How it slipped
 # past: #912's test of a minimized window calls _tell itself, and the one test of the hand-over (this one, before) held
