@@ -4095,6 +4095,20 @@ def test_a_quit_that_waited_for_appkatas_setup_still_goes_when_saying_how_the_se
     assert [r.levelname for r in caplog.records if "saying how AppKata's setup ended" in r.getMessage()] == ["ERROR"]
 
 
+def test_install_appkata_that_fails_says_what_was_not_installed_and_why(be, monkeypatch):
+    # #1025's review, P1-5: the toast was "Not installed: <cause>", with no thing: R5.5.2's form is "<thing> <state>:
+    # <cause>", and the thing here is the product, named as "AppKata 1.2 installed." names it. No test said the toast.
+    from appkata import backend
+    toasts = []
+    be.toast.connect(lambda k, text: toasts.append((k, text)))
+
+    def no_room(*a, **kw):
+        raise OSError("not running as an AppImage")
+    monkeypatch.setattr(backend.selfinstall, "install_self", no_room)
+    assert be._install_self(False) is False
+    assert toasts == [("error", "AppKata not installed: not running as an AppImage")]
+
+
 def test_install_appkata_while_appkatas_setup_runs_asks_and_waits_as_quit_does(be, slow, pending, monkeypatch):
     monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 0.05)
     did = pending("me")
@@ -5101,7 +5115,7 @@ def test_nothing_in_the_backend_says_a_toast_but_the_one_rule():
 # error: one that names AppKata is in the list here, with why it does, or fails.
 _NAMES_THE_PRODUCT = {
     # the installed app's own name, as any app's before "installed" (R2.11)
-    'f"AppKata {target} installed. Restart to use it."',
+    'f"AppKata {target} installed. Restart to use it."', 'f"AppKata not installed: {e}"',
     # the file a Trust is, and an export, by their names
     '"no AppKata.md in the repository root or docs/ folder"', '"not an AppKata export"', '"neither an AppKata export nor a list of repository URLs"',
 }

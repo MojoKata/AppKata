@@ -319,7 +319,7 @@ class Backend(QObject):
             rec = selfinstall.install_self(self.db, p.root, delete_download=delete_download,
                                            options={"appMenu": True, "commandLink": False, "stableName": True})
         except OSError as e:
-            self._toast.emit("error", f"Not installed: {e}")
+            self._toast.emit("error", f"AppKata not installed: {e}")     # the product, as the thing (R5.5.2)
             return False
         self.auditChanged.emit()
         log.info("installed itself to %s", rec["exec"])
