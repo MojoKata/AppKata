@@ -37,7 +37,8 @@ ApplicationWindow {
     // what was kept for the window to say is said as it opens, and what comes while it is closed is kept (R2.11.5)
     onVisibleChanged: { if (visible) backend.windowShown(); else backend.windowHidden() }
     // ...and a minimized window is one nobody sees either: what comes then is kept, and said when it is back
-    onVisibilityChanged: { if (visibility === Window.Minimized) backend.windowHidden(); else if (visible) backend.windowShown() }
+    // (the window's own property, by its id: bare, the name is the signal's parameter, which Qt warns of at every start)
+    onVisibilityChanged: { if (win.visibility === Window.Minimized) backend.windowHidden(); else if (win.visible) backend.windowShown() }
     Connections {
         target: backend
         function onPrefsChanged() { if (!themeOverride) Theme.mode = backend.prefs.theme || "system" }

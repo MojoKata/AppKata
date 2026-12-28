@@ -3451,6 +3451,35 @@ def test_a_first_start_that_cant_listen_for_the_starts_after_it_ends_and_says_so
         os.rmdir(at)
 
 
+# PR #970's Windows VM run, V1 (a regression of #912's fix): every start wrote a WARNING of Qt's to the App log,
+# 'Parameter "visibility" is not declared', from Main.qml's onVisibilityChanged, which read the signal's own parameter
+# by its name. How it slipped past: the tests that load Main.qml read what the window does, and nothing read what Qt
+# said while it did it; the VM's App log was the first reader. The class is a QML handler that relies on a parameter
+# Qt injects, and more widely anything Qt warns of as the window opens, so a start is made here as its own process,
+# its window shown and a second start handed over to it, and its App log asked for any line of Qt's at WARNING or
+# above. What a handler says that runs only later (a dialog's) is still read by nothing.
+def test_a_start_that_opens_its_window_and_takes_a_second_start_logs_no_warning_of_qts(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from appkata import single
+    QApplication.instance() or QApplication([])
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    ran = _a_start(tmp_path)
+    try:
+        msg = {"link": "", "tray": False, "setupStopped": ""}
+        assert wait(lambda: ran.poll() is not None or single.hand_over(msg, timeout_ms=200, answer_ms=1000) == single.TAKEN, 40)
+        assert ran.poll() is None, ran.communicate()
+        time.sleep(0.3)
+    finally:
+        ran.kill()
+        ran.communicate()
+        single.let_go()
+    # every line of Qt's at WARNING or above, but the one this test's own platform says (offscreen has no window system)
+    said = [line for line in _app_log(tmp_path).splitlines() if " appkata.qt: " in line and " DEBUG " not in line
+            and " INFO " not in line and "This plugin does not support raise()" not in line]
+    assert said == []
+
+
 # CR1, #946: no start stays for good, whatever holds it. The hand-over's own bounds end a wait that Qt ends; a call
 # of Qt's that never returns keeps Python's lock, and then nothing of Python's runs in the start to notice, which is
 # how 12 starts stayed on the VM (#932). #845's first deadline for it (30c8633) ended the process by faulthandler's
