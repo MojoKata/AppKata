@@ -6062,7 +6062,8 @@ def test_what_pyside6_writes_at_its_import_is_as_the_user_had_it_in_a_started_pr
         env[name] = users
     ran = subprocess.run([sys.executable, "-c", "import os, appkata, PySide6.QtCore\nfrom appkata_core import platform\n"
                           f"print(repr((os.environ.get({name!r}), platform.child_env().get({name!r}))))"],
-                         env={**env, "PYTHONPATH": src}, capture_output=True, text=True, timeout=120)
+                         env={**env, "PYTHONPATH": os.pathsep.join([src, *filter(None, [env.get("PYTHONPATH")])])},
+                         capture_output=True, text=True, timeout=120)
     assert ran.returncode == 0, ran.stderr
     assert ran.stdout.strip() == repr(("2" if users == "2" else "True", users))       # PySide6 writes it where there is none; the app has the user's
     # the record itself: left to the packaging's where that has the name (the Windows build's first hook), and not
