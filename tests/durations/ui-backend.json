@@ -2,6 +2,8 @@
  "short": 0.133,
  "tests": {
   "tests/test_backend.py::test_a_hand_over_counts_as_taken_only_when_the_running_appkata_has_answered_it": 13.8,
+  "tests/test_backend.py::test_a_long_readme_laid_out_again_under_the_graphics_cards_backend_doesnt_end_appkata": 3.2,
+  "tests/test_backend.py::test_a_setup_that_refused_is_given_the_time_its_reason_takes_to_arrive_and_only_the_reason_is_said": 1.0,
   "tests/test_backend.py::test_a_socket_that_takes_no_more_connections_is_an_appkata_that_is_there_and_only_none_listening_is_none": 2.5,
   "tests/test_backend.py::test_a_start_that_ends_in_time_leaves_nothing_and_is_ended_by_no_deadline": 2.6,
   "tests/test_backend.py::test_a_start_that_is_held_for_good_is_ended_at_its_deadline_and_the_next_start_keeps_its_reason": 3.5,
@@ -13,6 +15,7 @@
   "tests/test_backend.py::test_a_window_that_was_never_opened_is_one_that_is_closed_and_the_setups_own_hand_over_opens_none_to_say_its_reason": 1.2,
   "tests/test_backend.py::test_every_wait_of_a_hand_over_has_a_bound_whatever_the_other_end_does": 4.5,
   "tests/test_backend.py::test_keep_appkata_open_cancels_a_quit_that_waits_and_what_it_waited_for_goes_on[AppKata's own setup]": 3.6,
+  "tests/test_backend.py::test_keep_appkata_open_cancels_a_quit_that_waits_and_what_it_waited_for_goes_on[an install]": 1.1,
   "tests/test_backend.py::test_no_worker_thread_of_the_application_makes_a_timer": 1.3,
   "tests/test_backend.py::test_one_start_is_the_first_on_a_data_folder_and_no_start_beside_it_takes_its_socket_or_opens": 2.1,
   "tests/test_backend.py::test_starts_made_at_the_same_moment_on_a_fresh_data_folder_leave_one_appkata": 1.4,

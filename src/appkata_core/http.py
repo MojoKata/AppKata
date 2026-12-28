@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import encodings.idna
 import http.client
 import io
 import ipaddress
@@ -13,6 +14,7 @@ import ssl
 import threading
 import time
 import types
+import unicodedata
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -218,6 +220,8 @@ _LONGEST_HOST_PART = 300
 # The most characters a name has in the form it is sent, its final dot apart: 255 bytes on the wire, each part
 # with its length before it and the root's empty part after the last.
 _LONGEST_NAME = 253
+# and the most one part of it has, between two dots
+_LONGEST_PART = 63
 # Where Python's idna codec ends a name's parts: at a `.` and at IDNA's own dots (the review's pass 6, P6-1).
 _IDNA_DOTS = re.compile("[.\u3002\uff0e\uff61]")
 
@@ -236,7 +240,7 @@ def _idna(name: str) -> str:
     of 500,000 parts, where no deadline or Cancel reaches (the review's pass 9, P9-B2)."""
     if len(name) > _LONGEST_HOST_PART:
         raise UnicodeError("the name is longer than any host")
-    if any(len(part) > 63 for part in _IDNA_DOTS.split(name)):
+    if any(len(part) > _LONGEST_PART for part in _IDNA_DOTS.split(name)):
         raise UnicodeError("a part of the name is more than 63 characters")
     return name.encode("idna").decode("ascii")
 
@@ -291,7 +295,7 @@ def two_hosts(name: str) -> str:
 
 def one_name(name: str) -> bool:
     """Whether a host that is a name, its escapes decoded, is one name to every program that makes
-    its IDNA form: the rule a Trust's https address is held to (gitsig._a_host, R7.6.1), which is
+    its IDNA form: the rule a Trust's https address is held to (_a_host, R7.6.1), which is
     the one function for a Trust's address, for every request of Http's and for a download's host
     (R3.1.1, R4.4). A name in ASCII is, as it is written. One outside ASCII is when each of its
     characters is a letter, a mark or a digit that IDNA 2003, by which Python's codec makes the
@@ -304,12 +308,146 @@ def one_name(name: str) -> bool:
     where git and a browser, by IDNA 2008, connect to `xn--ab-cbm.example`, another name, which
     may be anyone's (CR1, #950; found by asking git about 9,157 hosts for a Trust's address).
 
-    The rule's home is gitsig, whose module reads this one's names, so it is brought in here and
-    not at the top."""
-    if name.isascii():
-        return True
-    from .gitsig import _a_host
-    return _a_host(name, True)
+    The rule is `_a_host`, below. It stood in gitsig, whose module reads this one's names, so it
+    was brought in here inside this function, and a name's 253 characters were written in both
+    modules (CR1 #968)."""
+    return name.isascii() or _a_host(name, True)
+
+
+# Letters and marks that are written and not seen, which git (libidn2) connects nowhere for: the Hangul fillers and
+# Khmer's two inherent vowels. Found by asking git about the letters, marks and digits IDNA 2003 knows, each in a
+# host `_a_host` took: of 9,157 asked (all of them but the Han and Hangul blocks, of which one in 400), git
+# connected to the name Python's codec makes for every one but these six.
+_UNSEEN = "\u115f\u1160\u3164\uffa0\u17b4\u17b5"
+
+
+def _a_host(host: str, idna: bool) -> bool:
+    """Whether a host the patterns took, a name and no address in brackets, is one a Trust's address may have
+    (R7.6.1): the one rule for an https address (`idna`) and an SSH one. A host in ASCII is, as the patterns
+    spell it, and in an https address where it is no longer than a name can be (`_LONGEST_NAME`, its final dot
+    apart): #953's limit was put on a host outside ASCII alone, so one in ASCII of 254 characters and more was
+    taken, a name no registry has, which git asks a proxy to connect to and nothing can fetch (CR1 #963). And
+    where it is a name in the form it is sent (`_a_name_as_sent`), as a host outside ASCII is asked and Http
+    asks of every host: #963's limit was the length alone, so a part of more than 63 characters and an empty
+    part (`a..example`, `example.org..`) were still taken in a host in ASCII, and refused beside a part of
+    another script (#965's review, P1-2). One
+    outside ASCII is only in an https address, where git (curl) connects to its IDNA form, and only
+    when that form is one name whoever makes it:
+
+    - each character outside ASCII is a letter, a mark or a digit (Unicode's L, M and Nd), and one IDNA 2003
+      knows (Unicode 3.2). `\\w` stood here: it has no marks, so a host in Hindi or Thai, or `münchen` with its
+      two dots written apart, was refused though git fetches it, and it has every number, so `exa⒈evil.example`
+      was taken, which git refuses and IDNA 2003 reads as `exa1.evil.example` (#945's review, B4-3). A letter
+      IDNA 2003 doesn't know it leaves as written where git, by today's tables, maps it: `aꮀb.example` is
+      another name to each. Nor is it one of the six that are written and not seen (`_UNSEEN`), nor one that
+      Unicode 3.2's tables, IDNA 2003's, and today's map to different characters: five CJK compatibility
+      ideographs whose mapping was corrected since (U+2F868 is U+2136A to the one and U+36FC to the other), which
+      were taken, and for which git refuses the URL (#945's review, B6-3). The rule compares the two tables, so
+      a later correction is refused without a list;
+    - it is a name in the form it is sent, the same in either case, as Http asks for one (`_a_name_as_sent`);
+    - it has none of the four characters IDNA 2003 and IDNA 2008 read apart (`two_hosts`): git connects to
+      `xn--strae-oqa.example` for `straße.example` where libidn2 maps it, and to `strasse.example` where IDNA 2003
+      or its transitional reading does (B4-4).
+    - each of its parts has a shape every reading has a name for (`_a_part`);
+    - it is no longer than a name can be, as it is written and in the form it is sent (`_fits`).
+
+    A part in its IDNA form already (`xn--mnchen-3ya`) beside one that isn't is read back first, and the host is
+    judged as the name written out (`_written_out`): by these same points, and no list of its own.
+
+    An SSH address has no such host: git gives ssh the host as it is written and ssh looks that text up, with no
+    IDNA form made by either, so it names no host a registry has, and never the one its https form does. It was
+    taken (CR1 #949; asked of git and of OpenSSH 9.9: "Could not resolve hostname m\\303\\274nchen.example")."""
+    if host.isascii():
+        return not idna or _a_name_as_sent(host) and len(host) - host.endswith(".") <= _LONGEST_NAME
+    # (a name as it is sent first: that refuses a host over 300 characters and a part over 63 before any codec reads
+    # it, and nothing is read back of a host it refuses: #965's review, P1-1)
+    written = _written_out(host) if idna and _a_name_as_sent(host) else None
+    return (written is not None and _letters(written) and _a_name_as_sent(written) and not two_hosts(written)
+            and all(_a_part(part) for part in written.split(".")) and _fits(host))
+
+
+def _fits(host: str) -> bool:
+    """Whether a host that is a name in the form it is sent (`_a_name_as_sent`) is no longer than a name can be
+    (`_LONGEST_NAME`), its final dot apart, in that form and as it is written. The rule measured each part,
+    which has 63 at most, and the host as it is written against a bound of Http's own (300), never the name
+    that is sent: four parts of 50 `ü` and one of 26 `a` are 230 characters written and 254 sent, which
+    Python's codec makes and libidn2 has no name for, so the host was taken and git connected nowhere (CR1
+    #953). A name of 253, or 254 with its final dot, git fetches.
+
+    And as it is written, since libidn2 measures what it is given too, before it makes the form: a host whose
+    letters are written with their marks apart is longer written than sent, and git connects nowhere for
+    one of 255 characters that is 155 as it is sent. (It fetches one of 254 with no final dot, which is refused
+    here: one number for both.)"""
+    sent = _idna(host)
+    return max(len(sent) - sent.endswith("."), len(host) - host.endswith(".")) <= _LONGEST_NAME
+
+
+def _written_out(host: str) -> str | None:
+    """A host outside ASCII with each part that is in its IDNA form (`xn--`) read back to the name it is the form of,
+    None when one of them is the form of no name: one that isn't Punycode, or reads back to a name in ASCII, or
+    to one whose IDNA form is another (`xn--abc` and `xn--zz` beside `münchen` were taken, and never fetched:
+    IDNA 2008 reads such a part back).
+
+    `_a_host` judges what this returns, so a name is held to one rule however it is written. The rule for a part
+    in its IDNA form was written out a second time beside the rule for a name, with one point of it missing:
+    that the name's IDNA form is the same in either case. `ü.xn--d5a.example` was taken where `Ӏ.ü.example`
+    (U+04C0), the same name written out, is refused, and so were 125 more capitals Unicode 3.2 has no small
+    letter for; git connects nowhere for 41 of them (CR1 #952).
+
+    None too for a host longer than any (`_LONGEST_HOST_PART`, 300) or with such a part of more than a part's
+    63 characters, of which nothing is read back: no name is as long, and Python's Punycode decoder takes a time
+    that grows as the square of what it is given. `_a_host` asked this before it asked whether the host is a name
+    as it is sent, where those two limits are, so `ü.xn--<a million characters>.example` held Add trust's check,
+    or an import for each such Trust of its file, for 10 seconds before it was refused, and a host of 400,000
+    short parts for 2 (#965's review, P1-1). The limits are here, where the decoding is, and `_a_host` asks for
+    the name as it is sent first."""
+    if len(host) > _LONGEST_HOST_PART:
+        return None
+    parts = []
+    for part in host.split("."):
+        if part[:4].lower() == "xn--" and part.isascii():
+            if len(part) > _LONGEST_PART:
+                return None
+            try:
+                name = part[4:].lower().encode("ascii").decode("punycode")
+                if name.isascii() or encodings.idna.ToASCII(name).decode("ascii") != part.lower():
+                    return None
+            except (UnicodeError, ValueError):
+                return None
+            part = name
+        parts.append(part)
+    return ".".join(parts)
+
+
+def _letters(text: str) -> bool:
+    """Whether each character outside ASCII is one a host of another script is spelled with (`_a_host`'s first point)."""
+    return all(c.isascii() or (unicodedata.category(c)[0] in "LM" or unicodedata.category(c) == "Nd")
+               and unicodedata.ucd_3_2_0.category(c) != "Cn" and c not in _UNSEEN
+               and unicodedata.ucd_3_2_0.normalize("NFKC", c).lower() == unicodedata.normalize("NFKC", c).lower() for c in text)
+
+
+def _a_part(part: str) -> bool:
+    """Whether one part of a host written outside ASCII, a label between its dots, has a shape that every reading of
+    IDNA has a name for. IDNA 2008, by which git's curl makes the name where it has libidn2, has none for a part
+    with "-" at an end or "--" in its third and fourth places, and it reads the whole host, so the parts in
+    ASCII beside the one that isn't are held to it too: `mü--n.example`, `mü-.example` and
+    `ab--cd.münchen.example` were taken, as IDNA 2003 has a name for each, and git connected nowhere for them
+    (#945's review, U05-2a). A part outside ASCII is read as IDNA maps it, which is where its "--" then stands
+    (`ǆ--x` is `dž--x`, which git connects nowhere for, and `aǆ--x` is `adž--x`, which it fetches).
+
+    The one part with "--" there that has a name is a part in its IDNA form already (`xn--mnchen-3ya`), which
+    never comes here: `_a_host` gives this the name it reads back to (`_written_out`). (A host wholly in ASCII
+    is not read by any IDNA, and none of this is asked of it: it is taken as it is written, an https address's
+    within a name's limits, 253 characters in parts of 1 to 63, and an SSH address's of any length: `_a_host`.)
+
+    Nor has it a name for a part that starts with a mark, which is written on the letter before it and has none
+    there. `\\w[\\w.-]*` refused one, a mark being no `\\w`, and the rule that took marks took them anywhere:
+    `\\u0301mü.example` was taken, and git connected nowhere for it (U05-2b)."""
+    try:
+        text = part if part.isascii() else encodings.idna.nameprep(part)
+    except UnicodeError:
+        return False
+    return not (text.startswith("-") or text.endswith("-") or text[2:4] == "--" or unicodedata.category(text[:1] or "a")[0] == "M")
 
 
 def _a_host_and_port(text: str) -> bool:

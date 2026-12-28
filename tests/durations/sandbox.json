@@ -9,6 +9,7 @@
   "tests/test_sandbox.py::test_password_service_counts_the_name_held_where_the_bus_answers_the_first_ask_alone[gdbus]": 5.1,
   "tests/test_sandbox.py::test_password_service_counts_the_name_held_where_the_bus_cannot_be_asked[a bus that never answers]": 5.1,
   "tests/test_sandbox.py::test_the_helper_hands_over_nothing_a_grant_could_not_share_but_under_the_systems_places": 2.3,
+  "tests/test_sandbox.py::test_what_an_app_was_handed_is_taken_back_and_the_portal_is_asked_only_for_an_app_the_helper_named": 1.0,
   "tests/test_sandbox_audit.py::test_the_system_setup_is_audited_once_it_really_worked": 5.0,
   "tests/test_sandbox_backend.py::test_no_backend_a_test_builds_runs_appkatas_start_up_pass_on_its_own": 1.6,
   "tests/test_sandbox_exposure.py::test_the_harness_catches_an_agent_socket_passed_into_the_environment": 1.1,
