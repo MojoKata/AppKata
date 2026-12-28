@@ -6144,7 +6144,7 @@ def test_a_line_the_app_log_cant_write_while_another_program_has_the_file_is_kep
     held, timers = [False], []
 
     def opens(path, *a, **k):
-        if held[0] and os.path.basename(path) == "AppKata.log" and a[:1] == ("a",):
+        if held[0] and os.path.basename(path) == "AppKata.log" and a[:1] == ("ab",):
             raise PermissionError(13, "The process cannot access the file because it is being used by another process", path)
         return builtins.open(path, *a, **k)
 
@@ -6295,6 +6295,102 @@ def test_only_another_programs_hold_keeps_a_line_of_the_app_log_and_the_wait_for
         h.close()
     assert cur.read_text().endswith("line 8\nline 9\n")
     assert "AGAIN_TRIES = 240 " in open(applog.__file__, encoding="utf-8").read()
+
+# PR #1018's review, P2-2: the kept lines were written as one text through a buffer, which passes a long one to the
+# file in pieces. An error after the first piece left it in the file and every line still kept, so the next try
+# wrote the whole again and the first part was in the file twice, once more for each such try. How it slipped past:
+# every refusal in P1-7's test is of the open, which writes nothing. The class is a write tried again whole after a
+# part of it went through. So the file here takes a part and then fails, cut at a line's end, inside a line and
+# inside a character, for a hold and for a full disk, and each line is asked for once afterwards.
+@pytest.mark.parametrize("error", [PermissionError(13, "The process cannot access the file because another process has locked a portion of the file"),
+                                   OSError(28, "No space left on device")], ids=lambda e: e.strerror[:20])
+@pytest.mark.parametrize("takes", [[21], [30], [35, 0], [3, 5, 2], [7, 14, 21, 40]], ids=str)
+def test_what_the_app_log_took_of_its_kept_lines_before_an_error_is_never_written_twice(tmp_path, monkeypatch, error, takes):
+    import builtins
+    import logging
+    from appkata_core import applog
+    budget, wrote, hold = [], [], PermissionError(13, "The process cannot access the file because it is being used by another process")
+
+    class File:         # the log's file: takes what the budget says of each write, or fails as it says
+        def __init__(self, f):
+            self.f = f
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.f.close()
+
+        def write(self, data):
+            if not budget:
+                return self.f.write(data)
+            n = budget.pop(0)
+            if isinstance(n, OSError):
+                raise n
+            wrote.append(n)
+            return self.f.write(data[:n])
+
+    def opens(path, *a, **k):
+        f = builtins.open(path, *a, **k)
+        return File(f) if os.path.basename(path) == "AppKata.log" and a[:1] == ("ab",) else f
+    monkeypatch.setattr(applog, "open", opens, raising=False)
+    monkeypatch.setattr(applog.threading, "Timer", lambda *a: type("Timer", (), {"start": lambda self: None, "cancel": lambda self: None})())
+    monkeypatch.setattr(applog, "KEPT", 4)
+    h, lost = applog.TwoFileHandler(str(tmp_path), limit=100000), []
+    h.handleError = lambda record: lost.append(record.getMessage())
+    h.setFormatter(logging.Formatter("%(message)s"))
+    lg = logging.getLogger("test.part-written")
+    lg.addHandler(h); lg.setLevel(logging.INFO); lg.propagate = False
+    cur = tmp_path / "AppKata.log"
+    line = lambda i: f"line {i} caf\u00e9 \u20ac{'x' * 8}\n"             # 21 bytes with the newline, two characters of more than one
+    try:
+        lg.info(line(0)[:-1])
+        budget[:] = [hold] * 3                  # held outright: three lines kept, nothing in the file
+        for i in (1, 2, 3):
+            lg.info(line(i)[:-1])
+        for n in takes:                         # then a try takes that much and fails, and so does each try after it
+            budget[:] = [n, error]
+            h.flush()
+        budget[:] = [5, 1, 0, 3]                # short writes with no error are gone on with: one try
+        lg.info(line(4)[:-1])
+        assert budget == []
+    finally:
+        lg.removeHandler(h)
+        h.close()
+    assert cur.read_bytes() == "".join(map(line, range(5))).encode(), cur.read_bytes()     # each line once, whole, in order
+    assert lost == [] and wrote
+    # with more kept than KEPT, the lost line is begun and cut with them: said once, whole
+    h = applog.TwoFileHandler(str(tmp_path / "more"), limit=100000)
+    h.setFormatter(logging.Formatter("%(message)s"))
+    lg.addHandler(h)
+    try:
+        budget[:] = [hold] * 6
+        for i in range(6):
+            lg.info(line(i)[:-1])
+        for n in takes:
+            budget[:] = [n, error]
+            h.flush()
+    finally:
+        lg.removeHandler(h)
+        h.close()
+    assert (tmp_path / "more" / "AppKata.log").read_bytes() == ("2 lines lost: the log file couldn't be written\n" + "".join(map(line, range(2, 6)))).encode()
+    # the line of the moment, when the error isn't a hold: lost whole and said so, or kept from its cut; never half and gone
+    if not applog._held(error):
+        h, lost = applog.TwoFileHandler(str(tmp_path / "now"), limit=100000), []
+        h.handleError = lambda record: lost.append(record.getMessage())
+        h.setFormatter(logging.Formatter("%(message)s"))
+        lg.addHandler(h)
+        try:
+            budget[:] = [error]
+            lg.info("gone")
+            budget[:] = [4, error]
+            lg.info("cut here")
+            lg.info("and after")
+        finally:
+            lg.removeHandler(h)
+            h.close()
+        assert lost == ["gone"] and (tmp_path / "now" / "AppKata.log").read_text() == "cut here\nand after\n"
+
 
 # PR #1018's review, P1-8: the rotation deleted the previous log and then renamed the current one, neither step
 # guarded. A program holding either file (`Get-Content -Wait`, an archiver) made one of them fail at the 2 MB mark,

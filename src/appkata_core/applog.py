@@ -64,7 +64,14 @@ class TwoFileHandler(logging.Handler):
     the line of how many were lost gave another program as the cause (PR #1018's review, P2-1).
     Any other error drops its line through `handleError`, as before there was a backlog; the
     timer gives up after `AGAIN_TRIES` in a row and leaves what is kept to the next line; and
-    the lost line names no program."""
+    the lost line names no program.
+
+    What is kept is each line's bytes, and what the file took of them is kept no longer. They
+    were written as one text through a buffer, which passes a long one to the file in pieces: an
+    error after the first of them (the disk full; a lock on a part of the file) left that part
+    in the file and every line still kept, and the next try wrote all of it again, the first
+    part twice (P2-2 of the same review). The bytes now go to the file itself, which says how
+    many it took, and a line cut there is kept from where it was cut."""
 
     def __init__(self, folder: str, limit: int = LIMIT):
         super().__init__()
@@ -73,7 +80,7 @@ class TwoFileHandler(logging.Handler):
         self.path = os.path.join(folder, CURRENT)
         self.prev = os.path.join(folder, PREVIOUS)
         self._lock = threading.Lock()
-        self._kept: list[str] = []             # lines the file didn't take yet, oldest first
+        self._kept: list[bytes] = []           # lines the file didn't take yet, oldest first, as their bytes
         self._lost = 0                         # ...and how many more there were than KEPT
         self._timer: threading.Timer | None = None
         self._tries = 0                        # the timer's tries in a row that the file refused
@@ -89,7 +96,7 @@ class TwoFileHandler(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
-            line = self.format(record) + "\n"
+            line = self._bytes(self.format(record) + "\n")
             with self._lock:
                 self._kept.append(line)
                 if len(self._kept) > KEPT:
@@ -98,24 +105,32 @@ class TwoFileHandler(logging.Handler):
                 try:
                     self._write_kept()
                 except OSError:                 # not another program's hold: this line is lost, and logging says so
-                    if self._kept and self._kept[-1] is line:
-                        del self._kept[-1]
+                    if not (self._kept and self._kept[-1] is line):
+                        return                  # ...unless the file took a part of it: the rest is kept, for a whole line
+                    del self._kept[-1]
                     raise
         except Exception:      # noqa: BLE001 — logging must never break the app
             self.handleError(record)
 
+    @staticmethod
+    def _bytes(text: str) -> bytes:
+        """A line as the file holds it: the system's line ending, and half a character (a lone
+        surrogate, as in a file name that isn't UTF-8) as its escape: the line was dropped for
+        it, with a logging error (PR #1018's review, P1-9)."""
+        return text.replace("\n", os.linesep).encode("utf-8", "backslashreplace")
+
     def _write_kept(self) -> bool:
         """Write every kept line, with the handler's lock held; False when another program has
         the file (`_held`), and they stay kept. Any other error of the file is raised."""
-        lines = list(self._kept)
+        parts = list(self._kept)
         if self._lost:
             lost = logging.LogRecord("appkata.log", logging.WARNING, "", 0, "%d lines lost: the log file couldn't be written",
                                      (self._lost,), None)
-            lines.insert(0, self.format(lost) + "\n")
-        text = "".join(lines)
+            parts.insert(0, self._bytes(self.format(lost) + "\n"))
+        data, wrote = b"".join(parts), 0
         try:
             size = self._size()
-            if size + len(text.encode("utf-8", "backslashreplace")) > self.limit and size > 0:
+            if size + len(data) > self.limit and size > 0:
                 try:
                     self._rotate()
                 except FileNotFoundError:       # another AppKata's rotation took the file first: these lines start the new one
@@ -124,11 +139,22 @@ class TwoFileHandler(logging.Handler):
                     pass                        # limit, and the next line tries again
             if not os.path.exists(self.path):       # a new one after a rotation, or one removed meanwhile: the user's alone
                 private_file(self.path)
-            # half a character (a lone surrogate, as in a file name that isn't UTF-8) is written as its escape: the
-            # line was dropped for it, with a logging error (PR #1018's review, P1-9)
-            with open(self.path, "a", encoding="utf-8", errors="backslashreplace") as f:
-                f.write(text)
+            with open(self.path, "ab", buffering=0) as f:       # no buffer: each write says how much the file took
+                while wrote < len(data):
+                    wrote += f.write(data[wrote:]) or 0
         except OSError as e:
+            if wrote:                               # what the file took is kept no longer, and is never written twice
+                rest = []
+                for part in parts:
+                    if wrote >= len(part):
+                        wrote -= len(part)
+                    else:
+                        rest.append(part[wrote:])       # a line cut there goes on from the cut
+                        wrote = 0
+                self._kept[:], self._lost = rest, 0     # the lost line is the first: begun, it is among them
+                if not rest:                            # all of it was in the file before the error (the close's)
+                    self._tries = 0
+                    return True
             if not _held(e):
                 raise
             if self._timer is None and self._tries < AGAIN_TRIES:   # with no line to come, they are tried again from here
