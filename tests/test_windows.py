@@ -456,6 +456,49 @@ def test_portable_zip_for_everyone(winenv, server, tmp_path, monkeypatch):
     assert not os.path.exists(lnk) and not os.path.exists(rec["target"]) and not os.path.exists(marker)
 
 
+# CR1, #946: a start's last resort (app.last_resort), on the platform it is for. #845's first one ended the process by
+# faulthandler's exit, which on Windows never ended it (shiboken's exit code waits for Python's lock), and its one test
+# ran on Linux, where that exit works: the class is a last resort proven where it isn't needed. So here the process is
+# held as a call of Qt's that never returns holds it, with Python's lock kept, and Windows' own timer must end it. No
+# Qt is in it: the deadline needs none, and the VM's test Python has none.
+def _a_python(tmp_path, script, seconds=60):
+    import subprocess
+    import sys
+    import appkata_core
+    src = os.path.dirname(os.path.dirname(os.path.abspath(appkata_core.__file__)))
+    env = {**os.environ, "PYTHONPATH": src, "APPKATA_DATA": str(tmp_path)}
+    return subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=seconds)
+
+
+@on_windows
+def test_on_windows_a_start_held_with_pythons_lock_kept_is_ended_at_its_deadline_and_leaves_its_reason(tmp_path, monkeypatch):
+    import glob
+    import time
+    from appkata import app
+    began = time.monotonic()
+    ran = _a_python(tmp_path, "import ctypes\nfrom appkata import app\nwith app.last_resort('other-account', 2):\n"
+                              "    ctypes.PyDLL('kernel32').Sleep(60000)\n")       # PyDLL keeps Python's lock for the call
+    lasted = time.monotonic() - began
+    # ended by TerminateProcess from the timer, a moment after the deadline: TRUE in the exit code's lowest byte, and never 0
+    assert ran.returncode != 0 and ran.returncode & 0xFF == 1 and 2 + app._AFTER_THE_DUMP_S <= lasted < 30, (ran.returncode, lasted, ran.stderr)
+    left = glob.glob(os.path.join(glob.escape(str(tmp_path)), "start-*.hung"))
+    assert len(left) == 1
+    with open(left[0], encoding="utf-8") as f:
+        why, how = f.read().split("\n", 1)
+    assert why == "other-account" and how.startswith("Timeout (0:00:02)!") and "Ended by itself" not in how
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    assert app.ended_starts() == [("other-account", how.strip(), left[0])]
+
+
+@on_windows
+def test_on_windows_a_start_that_ends_in_time_calls_its_timer_off(tmp_path):
+    import glob
+    ran = _a_python(tmp_path, "import time\nfrom appkata import app\nwith app.last_resort('other-account', 1):\n    pass\n"
+                              "time.sleep(1 + app._AFTER_THE_DUMP_S + 2)\nprint('still here')\n")
+    assert (ran.returncode, ran.stdout.strip()) == (0, "still here"), ran.stderr
+    assert glob.glob(os.path.join(glob.escape(str(tmp_path)), "start-*.hung")) == []
+
+
 @on_windows
 def test_registering_with_windows():
     from appkata_core import desktop

@@ -3245,6 +3245,161 @@ def test_the_running_appkata_acts_once_on_a_starts_message_however_often_it_is_a
         server.server.close()
 
 
+# CR1, #946: no start stays for good, whatever holds it. The hand-over's own bounds end a wait that Qt ends; a call
+# of Qt's that never returns keeps Python's lock, and then nothing of Python's runs in the start to notice, which is
+# how 12 starts stayed on the VM (#932). #845's first deadline for it (30c8633) ended the process by faulthandler's
+# exit, which on Windows never ended it, and was taken out again. How that slipped past: its test ran on Linux alone,
+# where that exit works, and the one platform the deadline was for had no run of it before the VM's. The class is a
+# last resort proven where it isn't needed, so the deadline has a test on each platform: this one for Linux, and
+# tests/test_windows.py's for Windows, which the VM's test run takes. Here the socket's first wait never returns,
+# with Python's lock kept as a call of Qt's keeps it.
+_NEVER_RETURNS = ("import ctypes, sys\n"
+                  "from PySide6.QtNetwork import QLocalSocket\n"
+                  "from appkata import app, single\n"
+                  "class Held(QLocalSocket):\n"
+                  "    def waitForConnected(self, ms):\n"
+                  "        ctypes.PyDLL(None).pause()\n"        # PyDLL keeps Python's lock for the call
+                  "single.QLocalSocket = Held\n"
+                  "app.LAST_RESORT_S = 3\n"
+                  "sys.argv[0] = 'appkata'\n"
+                  "sys.exit(app.main())\n")
+
+
+def test_a_start_that_is_held_for_good_is_ended_at_its_deadline_and_the_next_start_keeps_its_reason(be, pending, tmp_path, monkeypatch, caplog):
+    import logging
+    from appkata import app
+    from appkata_core import install
+    caplog.set_level(logging.INFO, logger="appkata")
+    did = pending("everyone")
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    began = time.monotonic()
+    ran = _runs(tmp_path, _NEVER_RETURNS, "--setup-stopped=other-account", "--data-dir", str(tmp_path))
+    lasted = time.monotonic() - began
+    assert ran is not None and ran.returncode == 1 and 3 <= lasted < 20, (lasted, ran and ran.stderr)
+    left = glob.glob(str(tmp_path / "start-*.hung"))
+    assert len(left) == 1 and "setupNote" not in own_install(be)[1]
+    with open(left[0], encoding="utf-8") as f:
+        why, where = f.read().split("\n", 1)
+    assert why == "other-account" and where.startswith("Timeout (0:00:03)!") and "in waitForConnected" in where and "in hand_over" in where
+    assert app.ended_starts() == [("other-account", where.strip(), left[0])] and os.path.exists(left[0])       # kept first, removed after
+    app.starts_that_never_ended()                               # the next start, whatever it is for
+    version, rec = own_install(be)
+    assert rec["setupNote"] == install.SETUP_STOPPED["other-account"] and (version, rec["pendingSetup"]) == ("9.9.9", did.file)
+    said = "\n".join(caplog.messages)
+    assert "a start of AppKata didn't end by itself: Timeout (0:00:03)!" in said and "in waitForConnected" in said
+    assert ("AppKata's setup installed nothing: other-account. The start that came to say so didn't end by itself: "
+            "it is said when the window next opens") in said
+    assert glob.glob(str(tmp_path / "start-*.hung")) == [] and app.ended_starts() == []       # said once
+
+
+def test_a_start_that_ends_in_time_leaves_nothing_and_is_ended_by_no_deadline(tmp_path):
+    ran = _runs(tmp_path, "import time\nfrom appkata import app\nwith app.last_resort('other-account', 1):\n    pass\n"
+                          "time.sleep(2.5)\nprint('still here')\n")
+    assert ran is not None and (ran.returncode, ran.stdout.strip()) == (0, "still here"), ran and ran.stderr
+    assert glob.glob(str(tmp_path / "start-*.hung")) == []
+
+
+# What a start's file says, and what the next start makes of it: #845's pass 6 found four faults in the first
+# deadline's files (P6-1, P6-2, P6-3 and P6-5, the findings that went with its revert), each a state of the file nobody
+# had made. So each state is made here, in a data folder with a `[` in its path.
+def test_what_an_earlier_start_left_is_read_by_how_that_start_ended(be, pending, tmp_path, monkeypatch, caplog):
+    import logging
+    from appkata import app, backend
+    from appkata_core import install
+    caplog.set_level(logging.INFO, logger="appkata")
+    pending("everyone")
+    data = tmp_path / "a [b] c"
+    data.mkdir()
+    monkeypatch.setenv("APPKATA_DATA", str(data))
+    with app.last_resort("other-account", 30):                  # two starts at once have a file each (P6-2: one name per PID)
+        with app.last_resort("", 30):
+            now_ = sorted(glob.glob(str(glob.escape(str(data)) + "/start-*.hung")))
+            assert len(now_) == 2 and sorted(open(f, encoding="utf-8").read() for f in now_) == ["\n", "other-account\n"]
+            assert app.ended_starts() == []                     # ...and a start that is at its hand-over now is left alone
+    assert os.listdir(data) == []                               # each ended by itself, and removed its file
+    with pytest.raises(RuntimeError):
+        with app.last_resort("other-account", 30):              # P6-1: an error inside leaves the file, saying so
+            raise RuntimeError("database is locked")
+    raised = os.path.join(data, os.listdir(data)[0])
+    assert open(raised, encoding="utf-8").read() == "other-account\nRaised: RuntimeError: database is locked\n"
+    (data / "start-couldnt-remove.hung").write_text("other-account\nEnded by itself\n", encoding="utf-8")       # P6-1: its remove failed then
+    (data / "start-killed.hung").write_text("other-account\n", encoding="utf-8")
+    (data / "start-killed-long-ago.hung").write_text("\n", encoding="utf-8")
+    old = time.time() - 3 * app.LAST_RESORT_S - 1
+    os.utime(data / "start-killed-long-ago.hung", (old, old))
+    (data / "start-timed-out.hung").write_text("\nTimeout (0:00:30)!\nThread 0x1 (most recent call first):\n", encoding="utf-8")
+    (data / "not-a-start.hung").write_text("x", encoding="utf-8")
+    found = app.ended_starts()
+    assert sorted((why, how.split("\n")[0]) for why, how, _ in found) == [
+        ("", ""), ("", "Timeout (0:00:30)!"), ("other-account", "Raised: RuntimeError: database is locked")]
+    assert sorted(os.listdir(data)) == sorted(["not-a-start.hung", "start-killed-long-ago.hung", "start-killed.hung", "start-timed-out.hung",
+                                               os.path.basename(raised)])      # the one that ended by itself is gone, with nothing said
+    # P6-5: a reason is kept before its file is removed, and what one file raises is that file's alone
+    keep, kept = backend.keep_setup_note, []
+
+    def keep_setup_note(db, text, kind="error"):
+        if not kept:
+            kept.append("raised")
+            raise OSError("database is locked")
+        kept.append(text)
+        return keep(db, text, kind)
+    monkeypatch.setattr(backend, "keep_setup_note", keep_setup_note)
+    monkeypatch.setenv("APPKATA_DATA", str(data))
+    import shutil
+    shutil.copy(tmp_path / "appkata.db", data / "appkata.db")
+    (data / "start-zz-second.hung").write_text("other-account\nRaised: OSError: x\n", encoding="utf-8")
+    app.starts_that_never_ended()
+    assert kept == ["raised", install.SETUP_STOPPED["other-account"]]
+    left = sorted(n for n in os.listdir(data) if n.startswith("start-"))
+    assert left == sorted(["start-killed.hung", os.path.basename(raised)])      # the live one, and the one whose reason wasn't kept
+    assert "taking up what an earlier start left in " + raised in "\n".join(caplog.messages)
+    assert "a start of AppKata didn't end by itself: it was ended from outside, at its hand-over" in caplog.messages
+
+
+def test_a_start_with_no_file_of_its_own_goes_on_to_its_hand_over_under_its_deadline(tmp_path, monkeypatch, caplog):
+    import logging
+    import tempfile
+    from appkata import app
+    caplog.set_level(logging.INFO, logger="appkata")
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(tempfile, "mkstemp", full)
+    done = []
+    with app.last_resort("other-account", 30):
+        done.append(1)
+    assert done == [1] and any("this start keeps no file of its own while it hands over" in m for m in caplog.messages)
+    monkeypatch.undo()
+    ran = _runs(tmp_path, "import ctypes, tempfile\nfrom appkata import app\n"
+                          "def full(*a, **k): raise OSError(28, 'No space left on device')\n"
+                          "tempfile.mkstemp = full\n"
+                          "with app.last_resort('other-account', 2):\n    ctypes.PyDLL(None).pause()\n", seconds=30)
+    assert ran is not None and ran.returncode == 1 and glob.glob(str(tmp_path / "start-*.hung")) == []     # ended all the same
+
+
+def test_a_starts_deadline_is_past_every_bound_of_its_hand_over_and_the_requirement_names_it():
+    import inspect
+    from appkata import app, single
+    bounds = {name: p.default / 1000 for name, p in inspect.signature(single.hand_over).parameters.items() if name != "msg"}
+    first = 2 * bounds["timeout_ms"] + bounds["answer_ms"]
+    again = single.ASK_AGAIN_S + 0.3 + 0.3 + 1.0                # the last asking begins just inside ASK_AGAIN_S (ask_again's own bounds)
+    qts = 5.0                                                   # Windows: a busy pipe's connect, which no bound of ours reaches (#939)
+    assert (first, round(first + again, 1), round(first + again + 2 * qts - 0.3, 1)) == (4.6, 11.2, 20.9)
+    assert app.LAST_RESORT_S == 30 > first + again + 2 * qts
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("Every wait of a hand-over has a bound, and a start has one deadline over all of it as a last resort: a start that is "
+            "neither the first AppKata nor ended 30 seconds after it began its hand-over, whatever holds it, is ended there, by the "
+            "system and with an exit code that isn't 0. The App log of the next start says where it was held, and the setup's "
+            "reason it carried is kept by that start (R2.11.5).") in " ".join(req[req.index("R1.9. "):].split())
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("And when that start itself never ends and is ended at its deadline (R1.9), the next start of AppKata keeps the reason "
+            "it carried.") in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
 # #845's review, U04b2-4. How it slipped past: the test above ends the setup in a way that is said without a
 # hitch. The quit hung on the last line of the function that says it, and no test had that function fail.
 @pytest.mark.parametrize("fails", ["forgetting the setup", "reading the record"])

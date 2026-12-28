@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import faulthandler
 import os
 import signal
 import sys
+import tempfile
+import time
+import traceback
 
 from appkata_core import __version__
 
@@ -81,6 +86,217 @@ def setup_stopped_unheard(why: str, running: bool = False) -> int:
                                          "The AppKata that is open didn't answer" if running else "No AppKata is open",
                                          "it is said at the next start" if kept else "AppKata has no record to keep it in")
     return 0
+
+
+# ---------------------------------------------------------------- a start's last resort (R1.9; CR1, #946)
+# How long a start may take, from before its hand-over until it is the first AppKata or has ended, before it is
+# ended (last_resort). Well past all a hand-over's waits: 4.6 s for the first asking (single.hand_over), 5 s of
+# asking again (single.ASK_AGAIN_S) and the last asking's own 1.6 s make 11.2 s; on Windows a busy pipe adds Qt's
+# own 5 s to a connect (CR1, #939), which is 8.8 s for the first asking and 20.1 s with one more such connect.
+LAST_RESORT_S = 30
+# On Windows the process is ended this long after its deadline, which is when where it was is written.
+_AFTER_THE_DUMP_S = 2
+_TIMEOUT, _RAISED, _ENDED = "Timeout (", "Raised: ", "Ended by itself"      # how a start's file says the start ended
+_STALE_S = 3 * LAST_RESORT_S        # a start's file with no end in it and this old: the start was ended from outside
+
+
+def _terminate_after(seconds: float):
+    """Windows: end this process `seconds` from now, with no code of Python's and no exit code of a
+    DLL's run for it, and give back what calls that off. None where it couldn't be set up.
+
+    It is a timer of Windows' own timer queue whose callback is `TerminateProcess` itself, called
+    by a thread of the system's pool with the two arguments a timer's callback gets: what the timer
+    was made with, which here is the handle that means "this process", and TRUE. So the deadline
+    needs neither Python's lock nor any thread of Python's, which is the case it is for: a call of
+    Qt's that never returns keeps the lock, and no Python runs. And the process ends as
+    TerminateProcess ends one, with no DLL told: #845's first watchdog ended it by faulthandler's
+    `_exit`, which on Windows runs the DLLs' exit code, where shiboken waits for Python's lock in a
+    process whose other threads are already gone; the process stayed for good, a start with no
+    window that `taskkill /F` couldn't end (CR1, #946; three of three on the Windows 10 VM).
+
+    The exit code is what TerminateProcess is given, the callback's second argument: TRUE, a
+    BOOLEAN, so 1 in its lowest byte, and the calling convention says nothing of the bytes above
+    it. It is no fixed number, and never 0."""
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateTimerQueueTimer.argtypes = [ctypes.POINTER(wintypes.HANDLE), wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p,
+                                               wintypes.DWORD, wintypes.DWORD, wintypes.ULONG]
+    kernel32.CreateTimerQueueTimer.restype = wintypes.BOOL
+    kernel32.DeleteTimerQueueTimer.argtypes = [wintypes.HANDLE, wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.DeleteTimerQueueTimer.restype = wintypes.BOOL
+    WT_EXECUTEONLYONCE, WT_EXECUTEINTIMERTHREAD = 0x8, 0x20
+    this_process = ctypes.c_void_p(-1)              # GetCurrentProcess()'s value, which needs no handle opened or closed
+    timer = wintypes.HANDLE()
+    if not kernel32.CreateTimerQueueTimer(ctypes.byref(timer), None, ctypes.cast(kernel32.TerminateProcess, ctypes.c_void_p),
+                                          this_process, int(seconds * 1000), 0, WT_EXECUTEONLYONCE | WT_EXECUTEINTIMERTHREAD):
+        return None
+    return lambda: kernel32.DeleteTimerQueueTimer(None, timer, None)
+
+
+@contextlib.contextmanager
+def last_resort(why: str, seconds: float | None = None):
+    """A start ends by a deadline of its own, whatever holds it (R1.9; CR1, #946): what is done
+    inside is over in `seconds` (LAST_RESORT_S), or the process is ended there. Every wait of a
+    hand-over has its bound, and this is for what those don't reach and isn't known: a call of
+    Qt's that never returns keeps Python's lock, so no Python runs on any thread to notice, which
+    is how 12 starts stayed on the VM with no window (CR1, #932). So nothing of the deadline is
+    Python's when it comes. On Linux it is faulthandler's watchdog, a thread of C's, which writes
+    where every thread was and ends the process with exit code 1. On Windows faulthandler writes
+    the same and ends nothing (its exit never ends there), and a timer of Windows' own ends the
+    process a moment after (_terminate_after).
+
+    A start that is ended so can say nothing by then, so it says it first: `why`, the reason
+    AppKata's own setup gave it (`--setup-stopped`; "" for any other start), is the first line of a
+    file of this start's own in the data folder, under a name no other start has. The file's next
+    lines say how the start ended: where its threads were (faulthandler's, at the deadline), the
+    error that came out of what was done inside, or that it ended by itself, after which it is
+    removed. The next start reads what is left (ended_starts, starts_that_never_ended), so a
+    reason isn't lost with the start that had it (R2.11.5).
+
+    Nothing here stops a start: with no file (a full disk, a folder that can't be written) it goes
+    on under its deadline alone, and with no deadline (Windows refusing the timer) it goes on as
+    it did before there was one. Each is in the App log."""
+    import logging
+    from appkata_core.db import private_dir
+    from appkata_core.platform import data_dir
+    log = logging.getLogger("appkata")
+    seconds = LAST_RESORT_S if seconds is None else seconds
+    f = path = call_off = None
+    try:
+        private_dir(data_dir())
+        fd, path = tempfile.mkstemp(prefix="start-", suffix=".hung", dir=data_dir())
+        f = os.fdopen(fd, "w", encoding="utf-8")
+        f.write(why + "\n")
+        f.flush()
+    except OSError as e:
+        log.warning("this start keeps no file of its own while it hands over: %s", e)
+    out = f
+    try:
+        if out is None:         # the watchdog needs a file to write to, whatever becomes of what it writes
+            out = open(os.devnull, "w", encoding="utf-8")
+        faulthandler.dump_traceback_later(seconds, exit=os.name != "nt", file=out)
+    except (OSError, ValueError, RuntimeError) as e:
+        log.warning("this start can't write where it is at its deadline%s: %s", "" if os.name == "nt" else ", and has none", e)
+    if os.name == "nt":
+        call_off = _terminate_after(seconds + _AFTER_THE_DUMP_S)
+        if call_off is None:
+            log.warning("this start has no deadline: Windows made no timer for it")
+    ended = _ENDED
+    try:
+        yield
+    except BaseException as e:
+        if not isinstance(e, (SystemExit, GeneratorExit)):
+            ended = _RAISED + "".join(traceback.format_exception_only(type(e), e)).strip()
+        raise
+    finally:
+        faulthandler.cancel_dump_traceback_later()
+        if call_off is not None:
+            call_off()
+        if out is not None and out is not f:
+            out.close()
+        if f is not None:
+            with contextlib.suppress(OSError, ValueError):
+                f.write(ended + "\n")
+                f.close()
+            if ended == _ENDED:
+                with contextlib.suppress(OSError):      # one that can't be removed says it ended by itself, and is dropped later
+                    os.remove(path)
+
+
+def ended_starts(stale_s: float = _STALE_S) -> list[tuple[str, str, str]]:
+    """What earlier starts left that didn't end by themselves (last_resort): for each, the setup's
+    reason it had (or ""), how it ended, and its file, which the caller removes once it has kept
+    the reason: removed first, a reason was lost when keeping it failed (#845's pass 6, P6-5).
+    How it ended is where its threads were at its deadline, the error that came out of it, or ""
+    for one that was ended from outside while it was at its hand-over: a file with nothing after
+    the reason that is older than any start can be. A younger one is a start's that is at its
+    hand-over now, and is left alone. A file that says its start ended by itself is one that
+    couldn't be removed then, and is removed here and not reported: such a file was taken for a
+    start killed at its hand-over, and its reason said a second time (P6-1).
+
+    The data folder is read by its entries and not by a pattern: its path is the user's own
+    choice, and one with a `[` in it matched nothing (P6-3)."""
+    from appkata_core.platform import data_dir
+    found = []
+    try:
+        entries = sorted(e.path for e in os.scandir(data_dir()) if e.name.startswith("start-") and e.name.endswith(".hung"))
+    except OSError:
+        return found
+    for path in entries:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                why, _, how = f.read().partition("\n")
+            how = how.strip()
+            if how.endswith(_ENDED) and _TIMEOUT not in how and _RAISED not in how:
+                os.remove(path)
+            elif how or time.time() - os.path.getmtime(path) >= stale_s:
+                found.append((why.strip(), how, path))
+        except OSError:         # another start has it, or it is gone
+            continue
+    return found
+
+
+def starts_that_never_ended() -> None:
+    """Take up what earlier starts left that didn't end by themselves (ended_starts): the App log
+    says how each ended, and the reason AppKata's own setup gave it is kept in AppKata's record
+    for the window to say when it next opens, as setup_stopped_unheard keeps it. That start could
+    do neither. Each file is removed once that is done, and whatever one of them raises is logged
+    and is that file's alone: nothing here ends the start that runs it (#845's pass 6, P6-5)."""
+    import logging
+    from appkata_core.install import SETUP_STOPPED
+    log = logging.getLogger("appkata")
+    try:
+        left = ended_starts()
+    except Exception:           # noqa: BLE001
+        log.exception("reading what earlier starts left")
+        return
+    for why, how, path in left:
+        try:
+            log.warning("a start of AppKata didn't end by itself: %s", how or "it was ended from outside, at its hand-over")
+            if why in SETUP_STOPPED:
+                from appkata_core.db import DB
+                from appkata_core.platform import data_dir
+                from .backend import keep_setup_note
+                kept = keep_setup_note(DB(os.path.join(data_dir(), "appkata.db")), SETUP_STOPPED[why])
+                log.warning("AppKata's setup installed nothing: %s. The start that came to say so didn't end by itself: %s", why,
+                            "it is said when the window next opens" if kept else "AppKata has no record to keep it in")
+            os.remove(path)
+        except Exception:       # noqa: BLE001
+            log.exception("taking up what an earlier start left in %s", path)
+
+
+def one_at_a_time(a, link: str):
+    """R1.9, for every start but the tour's: hand this start over to the AppKata that is running.
+    Its exit code when the start ends here, or None when it is the first AppKata, and opens. All
+    of it under the start's own deadline (last_resort)."""
+    import logging
+    from .single import ASK_AGAIN_S, TAKEN, ask_again, hand_over, start_id
+    msg = {"link": link, "tray": bool(a.tray), "setupStopped": a.setup_stopped or "", "start": start_id()}
+    with last_resort(a.setup_stopped or ""):
+        handed = hand_over(msg)
+        # after the hand-over, so that nothing earlier starts left holds up a start meant for the running AppKata,
+        # and before this start keeps a reason of its own, which is the later one
+        starts_that_never_ended()
+        if handed == TAKEN:
+            return 0
+        # The setup's own start, and no AppKata that took its reason: none is running, or one is and gave no
+        # answer (it is in its last moments, or held). Kept for the next start either way (R2.11.5; U07-2).
+        if a.setup_stopped:
+            return setup_stopped_unheard(a.setup_stopped, running=bool(handed))
+        if handed:
+            # A start of the user's, and an AppKata that is there and didn't answer: it is in the last moment
+            # of its quit, or held. This start asks again for a few seconds, and is the first AppKata once
+            # none is there. It ended here with nothing opened and nothing said, to be made again (CR1, #913).
+            handed = ask_again(msg)
+            if handed == TAKEN:
+                return 0
+            if handed:          # still there, and silent: no second one beside it (R1.9)
+                logging.getLogger("appkata").warning("an AppKata is running and didn't answer this start in %.0f s of asking: "
+                                                     "not opening a second one", ASK_AGAIN_S)
+                return 0
+            logging.getLogger("appkata").info("the AppKata that didn't answer this start has gone: this one opens")
+    return None
 
 
 def quit_kept_over_update() -> bool:
@@ -199,27 +415,10 @@ def main(argv: list[str] | None = None) -> int:
     link = parse_link(a.link)
     server = None
     if not a.tour:          # one AppKata at a time (R1.9)
-        from .single import ASK_AGAIN_S, TAKEN, ask_again, hand_over, listen, start_id
-        msg = {"link": link, "tray": bool(a.tray), "setupStopped": a.setup_stopped or "", "start": start_id()}
-        handed = hand_over(msg)
-        if handed == TAKEN:
-            return 0
-        # The setup's own start, and no AppKata that took its reason: none is running, or one is and gave no
-        # answer (it is in its last moments, or held). Kept for the next start either way (R2.11.5; U07-2).
-        if a.setup_stopped:
-            return setup_stopped_unheard(a.setup_stopped, running=bool(handed))
-        if handed:
-            # A start of the user's, and an AppKata that is there and didn't answer: it is in the last moment
-            # of its quit, or held. This start asks again for a few seconds, and is the first AppKata once
-            # none is there. It ended here with nothing opened and nothing said, to be made again (CR1, #913).
-            handed = ask_again(msg)
-            if handed == TAKEN:
-                return 0
-            if handed:          # still there, and silent: no second one beside it (R1.9)
-                logging.getLogger("appkata").warning("an AppKata is running and didn't answer this start in %.0f s of asking: "
-                                                     "not opening a second one", ASK_AGAIN_S)
-                return 0
-            logging.getLogger("appkata").info("the AppKata that didn't answer this start has gone: this one opens")
+        from .single import listen
+        ended = one_at_a_time(a, link)
+        if ended is not None:
+            return ended
         server = listen()
 
     backend = Backend(heal=not a.tour)

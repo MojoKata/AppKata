@@ -306,7 +306,8 @@ AppKata is open to take the reason (a Quit that waited for the setup goes ahead 
 which is before that start arrives), that start opens no window: it keeps the reason in AppKata's
 record, in place of what was kept there for the setup's exit code, and the next start says it once
 the same way. So does that start when an AppKata is still there and doesn't answer the hand-over
-(R1.9), as one in the last moment of its quit doesn't. Run by hand, the setup says the same
+(R1.9), as one in the last moment of its quit doesn't. And when that start itself never ends and is
+ended at its deadline (R1.9), the next start of AppKata keeps the reason it carried. Run by hand, the setup says the same
 and installs nothing. Nor does it delete or replace a file under an AppKata that is still open in
 any session once Restart Manager has had its turn (one that couldn't be closed, or that the setup
 was told to leave open): `appkata.exe` is the first file it replaces, which Windows refuses while
