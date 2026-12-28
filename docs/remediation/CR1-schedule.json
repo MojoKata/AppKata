@@ -1109,7 +1109,8 @@
     "src/appkata_core/applog.py",
     "src/appkata_core/windows.py",
     "screenshots/src/render.js",
-    "packaging/windows/appkata.iss"
+    "packaging/windows/appkata.iss",
+    "src/appkata/app.py"
    ],
    "depends_on": [
     "U58",
