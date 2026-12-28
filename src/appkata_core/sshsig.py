@@ -25,6 +25,25 @@ class SshSigError(ValueError):
 UNREADABLE = "the signature can't be read"
 
 
+# The most characters of a name a reason quotes (`_name`): the longest key type OpenSSH has is 43
+_NAME_MOST = 64
+
+
+def _name(text: str) -> str:
+    """A name the signature gives (its key type, hash or namespace) as a reason quotes it: one line of
+    `_NAME_MOST` characters at most, its start and its end with `…` for its middle. The name is its
+    writer's, whoever pushed the commit, of any length and with any characters, and the reason goes
+    into Add trust's message, a Trust's stored problem and an import's: quoted as read, a key type of
+    3,000,000 characters was a message as long, and a line break in one started a line (CR1 #971).
+    Every character that isn't printable (a control character, a line or paragraph separator, a
+    direction mark) becomes a space, and each run of spaces one."""
+    line = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    if len(line) <= _NAME_MOST:
+        return line
+    start = (_NAME_MOST - 1) // 2
+    return line[:start] + "…" + line[len(line) - (_NAME_MOST - 1 - start):]
+
+
 # ---------------------------------------------------------------- wire format
 def _string(b: bytes) -> bytes:
     return struct.pack(">I", len(b)) + b
@@ -329,9 +348,9 @@ def verify(armored: str, message: bytes, namespace: str = "git") -> bytes:
     sigwrap = _Reader(r.string())
     r.end()
     if ns != namespace:
-        raise SshSigError(f"signature namespace is {ns!r}, expected {namespace!r}")
+        raise SshSigError(f"signature namespace is '{_name(ns)}', expected '{namespace}'")
     if halg not in ("sha256", "sha512"):
-        raise SshSigError(f"unsupported hash {halg}")
+        raise SshSigError(f"unsupported hash {_name(halg)}")
     signed = MAGIC + _string(ns.encode()) + _string(reserved) + _string(halg.encode()) + \
         _string(hashlib.new(halg, message).digest())
     sig_alg = sigwrap.text()
@@ -349,7 +368,7 @@ def verify(armored: str, message: bytes, namespace: str = "git") -> bytes:
         sr.end()
         ok = _p256_verify(key[0], signed, *numbers)
     else:
-        raise SshSigError(f"unsupported key type {key_alg}")
+        raise SshSigError(f"unsupported key type {_name(key_alg)}")
     if not ok:
         raise SshSigError("the signature doesn't match")
     return pub

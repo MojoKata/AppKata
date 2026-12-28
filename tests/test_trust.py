@@ -1513,6 +1513,41 @@ def test_a_signature_by_an_ssh_key_of_a_type_that_is_not_checked_is_not_applied_
     assert p.error == f"The signature on {theirs[:7]}, which last changed AppKata.md, couldn't be verified: unsupported key type {key_type}." and not p.signers
 
 
+# CR1 #971 (#965's review, P2-7; latent). A reason quotes the signature's key type, hash and namespace, which are their
+# writer's: of any length, with any line breaks. `sshsig.verify` quoted them as read, and Add trust's error and a
+# Trust's sync detail (stored, shown on its row) wrote the reason whole: a key type of 3,000,000 characters made a
+# detail of 3,000,090, and one with a line break started a line of its own. #965 bounded the reason where an import
+# quotes it and nowhere else. How it slipped past: every test of a reason gave it a key type OpenSSH has, and P2-3's
+# test asked the one place it was written for. The class is "text of the signature's writer quoted into a message
+# with no bound", so it is bounded where the reason is made, and each of the three names is long and of several
+# lines here, in each place a reason goes: the check, Add trust's error and a sync's detail.
+LONG_NAMES = {"a key type": (dict(key_type=b"k" * 100_000, signature_type=b"k" * 100_000), "unsupported key type " + "k" * 31 + "…" + "k" * 32),
+              "a key type of several lines": (dict(key_type=b"k\nERROR forged\r\n\x1b[2Jx\xe2\x80\xa8y\xe2\x80\xaez"), "unsupported key type k ERROR forged [2Jx y z"),
+              "a hash": (dict(hash_name=b"sha\n512" + b"h" * 100_000), "unsupported hash sha 512" + "h" * 24 + "…" + "h" * 32),
+              "a namespace": (dict(namespace=b"git\n" + b"n" * 100_000), "signature namespace is 'git " + "n" * 27 + "…" + "n" * 32 + "', expected 'git'")}
+
+
+@pytest.mark.parametrize("what", list(LONG_NAMES))
+def test_a_signatures_reason_is_one_bounded_line_whatever_the_signature_names(env, what):
+    from appkata_core.install import one_line
+    repo, db, root = env
+    fields, reason = LONG_NAMES[what]
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "second")
+    theirs = with_signature(repo, armored(sshsig_blob(**fields)))
+    chk = gitsig.check_commit(repo, theirs)
+    assert (chk.status, chk.reason) == ("bad", reason) and len(reason) <= 120 and reason == one_line(reason)
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("bad", first)
+    assert t["problem_detail"] == f"Commit {theirs[:7]}, which last changed AppKata.md: {reason}. Nothing newer is applied."
+    p = sync.preview_trust(Http(), repo.url)
+    assert p.error == f"The signature on {theirs[:7]}, which last changed AppKata.md, couldn't be verified: {reason}." and not p.signers
+    r = " ".join(reqdocs.item("R7.6.1").split())
+    assert ("A key type, a hash or a namespace that a signature's reason quotes is 64 characters of it at most, its start and its end, on one "
+            "line, in Add trust's message and in a Trust's problem (R10.8).") in r
+
+
 def test_a_commit_signed_with_an_rsa_key_too_large_to_check_is_refused_with_its_reason(env):
     # CR1 #230: the key is the signature's own, and checking with one of this size took as long as its writer liked.
     # tests/test_sshsig.py has the sizes and the exponents; this is what the Trust's row says
@@ -7035,16 +7070,18 @@ def test_a_problem_of_an_import_keeps_the_commit_and_what_is_wrong_whatever_a_si
     devtools.commit(repo, "first", ssh_seed=A)
     name, auths = "N" * 176, {"authorities": exported(keys, 0)}
     assert (len(at), len(deep)) == (132, 498)
-    long = {"a key type": (dict(key_type=b"k" * 400, signature_type=b"k" * 400), "unsupported key type " + "k" * 78 + "…" + "k" * 100),
-            "a key type of several lines": (dict(key_type=b"k\nERROR forged\n" + b"k" * 100_000), "unsupported key type k ERROR forged " + "k" * 63 + "…" + "k" * 100),
-            "a hash": (dict(hash_name=b"h" * 3000), "unsupported hash " + "h" * 82 + "…" + "h" * 100),
-            "a namespace": (dict(namespace=b"n" * 3000), "signature namespace is '" + "n" * 75 + "…" + "n" * 83 + "', expected 'git'")}
+    # (each name a reason quotes is 64 characters of it at most, on one line, since CR1 #971 bounded them where the
+    # reason is made: the reason is then under an import's own bound of 200, which stays as the net it was)
+    long = {"a key type": (dict(key_type=b"k" * 400, signature_type=b"k" * 400), "unsupported key type " + "k" * 31 + "…" + "k" * 32),
+            "a key type of several lines": (dict(key_type=b"k\nERROR forged\n" + b"k" * 100_000), "unsupported key type k ERROR forged " + "k" * 16 + "…" + "k" * 32),
+            "a hash": (dict(hash_name=b"h" * 3000), "unsupported hash " + "h" * 31 + "…" + "h" * 32),
+            "a namespace": (dict(namespace=b"n" * 3000), "signature namespace is '" + "n" * 31 + "…" + "n" * 32 + "', expected 'git'")}
     for what, (fields, reason) in long.items():
         for path in (at, deep):
             write(repo, TABLE + row("Xz", 4) + f"\n{what}\n", path)
         devtools.commit(repo, "second")
         theirs = with_signature(repo, armored(sshsig_blob(**fields)))
-        assert len(gitsig.check_commit(repo, theirs).reason) > 400 and len(reason) == 200, what
+        assert gitsig.check_commit(repo, theirs).reason == reason and len(reason) < transfer._REASON_MOST, what
         out = transfer.apply(db, Http(), {"trusts": [{"url": repo.url, "name": name, "path": at, **auths}, {"url": repo.url, "name": name, "path": deep, **auths}]}, root)
         whole, cut = out["problems"]
         tail = f"({theirs[:7]}) couldn't be verified: {reason}"

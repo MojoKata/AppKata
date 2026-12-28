@@ -262,7 +262,9 @@ def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.Ke
                 # The reason quotes the signature, whose writer is whoever pushed the commit: an SSH signature's key
                 # type, hash and namespace, of any length ("unsupported key type <400 characters>"). It was written
                 # whole, last, where the bound of a problem (`_said`) keeps 350 characters: of a long one those were
-                # the key type alone, without the commit or a word of what is wrong (#965's review, P2-3).
+                # the key type alone, without the commit or a word of what is wrong (#965's review, P2-3). Each
+                # name is since bounded where the reason is made (sshsig._name, CR1 #971), for Add trust's
+                # message and a sync's detail too; this bound stays for a reason from anywhere else.
                 return f"the signature on {change} couldn't be verified: {_cut(one_line(adv.stopped.reason), _REASON_MOST)}"
             return f"{change} isn't signed by one of its authorities"
         for a, with_key in zip(auths, judged):

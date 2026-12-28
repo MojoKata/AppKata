@@ -341,6 +341,29 @@ def test_a_key_and_a_signature_of_types_that_do_not_go_together_are_refused(key_
         sshsig.verify(signature_of(string(key_type.encode()) + rest, signature_type.encode(), signature), MESSAGE)
 
 
+# CR1 #971: what a reason quotes of the signature is its writer's, so each name is one line of 64 characters at
+# most wherever a reason is made (tests/test_trust.py has how it slipped past, and where a reason goes). The class
+# here: every reason `verify` and `signer_blob` give for a field that is long, or of several lines, is short.
+@pytest.mark.parametrize("field", ["key type", "signature type", "namespace", "hash"])
+@pytest.mark.parametrize("text", ["x" * 3_000_000, "a\nb\r\nc", "a\x00b\x1b[31m", "a\u2028b\u2029c\u202ed\x85e", "\n" * 500, "é" * 65],
+                         ids=["3,000,000 characters", "line breaks", "control characters", "separators", "only line breaks", "65 letters"])
+def test_a_reason_quotes_a_name_of_the_signature_as_one_bounded_line(field, text):
+    key, _, _, _, kind, signature = fields(ED25519.signature())
+    name = text.encode()
+    made = {"key type": lambda: signature_of(string(name) + key[4 + len(ED25519.kind):], name, signature),
+            "signature type": lambda: signature_of(key, name, signature),
+            "namespace": lambda: signature_of(key, kind, signature, name),
+            "hash": lambda: signature_of(key, kind, signature, hash_name=text)}[field]()
+    with pytest.raises(sshsig.SshSigError) as e:
+        sshsig.verify(made, MESSAGE)
+    reason = str(e.value)
+    assert len(reason) <= 120 and reason.isprintable() and "  " not in reason, ascii(reason[:200])
+    assert reason.startswith({"key type": "unsupported key type", "signature type": "unsupported key type ssh-ed25519",
+                              "namespace": "signature namespace is '", "hash": "unsupported hash"}[field])
+    assert sshsig._name("ecdsa-sha2-nistp384") == "ecdsa-sha2-nistp384" and sshsig._name("k" * 64) == "k" * 64
+    assert sshsig._name("a" * 33 + "b" * 32) == "a" * 31 + "…" + "b" * 32
+
+
 # ---------------------------------------------------------------- a commit git signed with OpenSSH
 # `git -c gpg.format=ssh -c user.signingkey=<the P-256 key> commit -S` (git 2.52), as `git cat-file commit` prints it
 COMMIT = b"""tree d8784bd909689fbe210ab991317ac2117c55967c

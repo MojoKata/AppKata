@@ -117,7 +117,9 @@ for one that starts `https://`, what an https address is held to, or, when its h
 of a name's limits, what works for that limit and nothing else, as "Trust address unsupported:
 host name must be less than 254 characters": the host name less than 254 characters or each
 part of it less than 64, as it is written or "in its IDNA form", or each part with at least one
-character. Either message says that the
+character. A key type, a hash or a namespace that a signature's reason quotes is 64 characters
+of it at most, its start and its end, on one line, in Add trust's message and in a Trust's
+problem (R10.8). Either message says that the
 scheme is written in small letters, and an address whose scheme isn't is told the one for its
 form. A web address of a file on a forge is read as a browser shows it: the
 percent-encoded characters in its branch and its path (`%20` for a space, `%C3%A9` for é) stand
