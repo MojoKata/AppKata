@@ -454,7 +454,7 @@ _NONE_OF_A_PARAMETER = {            # the docstring says None of something it is
     "appkata.backend.Backend._updates_itself": "`sbx`",
 }
 # The same fault in a file another open unit holds (U57, gitsig.py): reported as a finding, and taken off here with its fix.
-_NONE_STILL_SAID = {"appkata_core.gitsig.Owned.built_on": "None for a commit that doesn't have the file as the tip has it"}
+_NONE_STILL_SAID: dict[str, str] = {}      # Owned.built_on, once here, went with #965 (U57, its P2-5)
 
 
 def _functions_and_methods(module):
