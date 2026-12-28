@@ -2329,8 +2329,7 @@ def test_restart_appkata_stays_open_when_windows_prompt_for_the_setup_is_decline
     be.restartSelf()
     assert wait(lambda: len(did.toasts) == 2 and not be._closing)
     assert len(did.started) == 1 and did.quits == []                        # asked once, told no: AppKata stays
-    assert did.toasts[1:] == [("error", "Windows' prompt for the AppKata setup was declined, so the update wasn't installed. "
-                                        "Restart AppKata to try again.")]
+    assert did.toasts[1:] == [("error", "Update not installed: Windows' prompt declined. Restart to try again")]
     assert own_install(be)[0] == "9.9.9" and own_install(be)[1]["pendingSetup"] == did.file and os.path.isfile(did.file)
     did.answer = None                                                       # ...and the next restart runs the same setup
     be.restartSelf()
@@ -2418,8 +2417,7 @@ def test_a_setup_that_has_ended_is_nothing_a_quit_asks_about_or_waits_for(be, sl
     be.quitConfirmed({})                                        # a Quit now (Main.qml quits without asking) goes at once
     assert did.quits == [1] and slow.hidden == []
     # ...before what the setup ended with was said, so that is kept for the next start (#845's walk thru, N2)
-    assert own_install(be)[1]["setupNote"] == ("The AppKata setup ended without installing the update: Windows' prompt for it was "
-                                               f"declined, or the setup failed (exit code {code}). Restart AppKata to try again.")
+    assert own_install(be)[1]["setupNote"] == _exit_says(code)
 
 
 def test_a_quit_that_waits_for_appkatas_setup_goes_when_the_setup_ends_and_not_after_the_wait_for_its_reason(be, slow, pending, monkeypatch):
@@ -2600,15 +2598,21 @@ def _open_elsewhere(did, monkeypatch):
     return "WARNING", "couldn't be checked and wasn't run", True, says
 
 
+def _exit_says(code, scope="everyone"):
+    """What AppKata says of a setup that ended with this exit code and installed nothing (R2.11.5; CR1, #910): written
+    out here, each code's own words, and not made by the backend's function."""
+    if code != 2:
+        return f"Update not installed: setup failed (exit code {code}). Restart to try again"
+    if scope == "everyone":
+        return "Update not installed: Windows' prompt declined or setup cancelled (exit code 2). Restart to try again"
+    return "Update not installed: setup cancelled (exit code 2). Restart to try again"
+
+
 # #845's review, U07-3 and P4-3 (the owner's decision A: decisions-walk-1224.md, item 27). How they slipped past:
 # N2's tests make a Quit before the setup ends or after it, each through quitConfirmed, and QApplication.quit is
 # stood in for, so no test went the road every real quit takes (aboutToQuit, finish_installs) and none made the
 # quit that never passes quitConfirmed. The class is a quit that goes before what the setup ended with was said,
 # so each such quit is made here and then taken down that road, as app.py does: what is in the record is asked.
-_EXIT_SAYS = ("The AppKata setup ended without installing the update: Windows' prompt for it was declined, or the setup failed "
-              "(exit code {}). Restart AppKata to try again.")
-
-
 @pytest.mark.parametrize("code", [5, 7])
 @pytest.mark.parametrize("quit_by", ["a Quit that asks nothing, or the session's end", "a Quit confirmed as the setup ends",
                                      "a Quit confirmed after it", "a Quit that waited for it"])
@@ -2645,7 +2649,7 @@ def test_whatever_quits_appkata_before_it_said_what_its_setup_ended_with_that_is
     if quit_by != "a Quit that asks nothing, or the session's end":     # that one is Qt.quit() itself (Main.qml, requestQuit)
         assert wait(lambda: did.quits == [1])
     be.finish_installs()                                        # every quit's road (app.py: aboutToQuit, closing)
-    assert own_install(be)[1]["setupNote"] == _EXIT_SAYS.format(code)
+    assert own_install(be)[1]["setupNote"] == _exit_says(code)
     be._setup_reason.set()
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "src", "appkata", "qml", "Main.qml"), encoding="utf-8") as f:
@@ -2687,14 +2691,13 @@ def _not_started(did, monkeypatch):
 def _prompt_declined(did, monkeypatch):
     did.answer = 1223
     return ("INFO", "Windows' prompt for AppKata's setup was declined; not restarting", True,
-            "Windows' prompt for the AppKata setup was declined, so the update wasn't installed. Restart AppKata to try again.")
+            "Update not installed: Windows' prompt declined. Restart to try again")
 
 
 def _ended_with_5(did, monkeypatch):
     did.answer = 5
     return ("INFO", "AppKata's setup ended with exit code 5 and this AppKata is still open", True,
-            "The AppKata setup ended without installing the update: Windows' prompt for it was declined, or the setup failed "
-            "(exit code 5). Restart AppKata to try again.")
+            "Update not installed: setup failed (exit code 5). Restart to try again")
 
 
 # #845's walk thru, N2 (B), and pass 3's P3-2. The App log was all a Quit that waited left, and for three ends
@@ -3172,17 +3175,22 @@ def test_the_requirements_say_what_a_quit_does_while_appkatas_setup_runs():
             "file stays held; the close the setup itself asks for is never kept waiting.") in said
 
 
-@pytest.mark.parametrize("scope, why", [("me", ""), ("everyone", ": Windows' prompt for it was declined, or the setup failed")])
+# CR1, #910: on the VM a declined UAC prompt for an Everyone update ended the setup with exit code 2, never 1223, so it
+# was said as "Windows' prompt for it was declined, or the setup failed", the one sentence every code had. How it
+# slipped past: the test made that sentence from the scope alone, as the code did, so no code's words were asked. The
+# class is an exit code said by less than it means, so each code's sentence is written out here (_exit_says).
+@pytest.mark.parametrize("scope", ["me", "everyone"])
 @pytest.mark.parametrize("code", [1, 2, 5, 7])
-def test_a_setup_that_ends_with_appkata_still_open_installed_nothing_and_appkata_says_so(be, slow, pending, scope, why, code, monkeypatch):
+def test_a_setup_that_ends_with_appkata_still_open_installed_nothing_and_appkata_says_so(be, slow, pending, scope, code, monkeypatch):
     monkeypatch.setattr(be, "SETUP_REASON_WAIT", 0.05), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 0.05)
     did = pending(scope)
     did.answer = code                                           # as a setup whose UAC prompt was declined: it ends, having closed nothing
     be.restartSelf()
     assert wait(lambda: len(did.toasts) == 2 and not be._closing)
     assert did.quits == [] and slow.quits == [] and len(did.started) == 1
-    assert did.toasts[1] == ("error", f"The AppKata setup ended without installing the update{why} (exit code {code}). "
-                                      "Restart AppKata to try again.")
+    assert did.toasts[1] == ("error", _exit_says(code, scope))
+    assert (code == 2) == ("cancelled" in did.toasts[1][1]) and (code != 2) == ("setup failed" in did.toasts[1][1])
+    assert ("Windows' prompt declined" in did.toasts[1][1]) == ((scope, code) == ("everyone", 2))
     # the update is as it was before the button, and so is AppKata: installs start again
     assert own_install(be)[0] == "9.9.9" and own_install(be)[1]["pendingSetup"] == did.file and os.path.isfile(did.file)
     assert next(a for a in be._apps if a.get("self"))["restartNeeded"]
@@ -4518,7 +4526,7 @@ def test_after_its_own_update_appkata_keeps_nothing_of_the_setup_that_installed_
 
 def test_after_its_own_update_appkata_says_nothing_of_an_earlier_try_that_installed_nothing(be, started_again):
     from appkata_core import __version__
-    started_again(__version__, setupNote="The AppKata setup ended without installing the update (exit code 5). Restart AppKata to try again.")
+    started_again(__version__, setupNote="Update not installed: setup failed (exit code 5). Restart to try again")
     assert "setupNote" not in own_install(be)[1]
 
 

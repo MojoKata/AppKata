@@ -752,7 +752,7 @@ class Backend(QObject):
                     # elevated by AppKata: for Everyone the setup asks Windows itself, so the new AppKata it starts
                     # runs as the user (CR1, #593)
                     end = install.start_own_setup(rec, f"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART {scope} /RELAUNCH=1")
-                    if end != 1223:
+                    if end != 1223:     # 1223: nothing was started (Windows' own warning for the file, declined: _say_setup_end)
                         # It has ended and its file is let go: Quit asks nothing for it from here, and a Quit
                         # that waited for it goes ahead now (_settle, queued to the main thread), with the exit
                         # code in the App log. Installs stay closed until _setup_ended has said the rest.
@@ -834,9 +834,15 @@ class Backend(QObject):
         elif end == 1223:
             # Windows asked about the setup before starting it and was told no: it started nothing, and says
             # so by its answer and not by an error (CR1, #638). Declining cancels the restart (R15.2).
+            # The one prompt that ends so is Windows' own for the file, before any process of the setup's
+            # exists: its warning for a downloaded file (the Mark of the Web, R15.7), which
+            # windows.shell_execute returns as 1223. It is not the prompt for administrator rights of an
+            # update for Everyone: the setup is started without them and asks Windows itself, so that
+            # prompt, declined, ends the setup's own process, with Inno Setup's exit code 2, which is said
+            # below (_exit_code_says). On the Windows 10 VM a declined UAC prompt gave 2 four times of
+            # four and never 1223 (CR1, #910).
             log.info("Windows' prompt for AppKata's setup was declined; not restarting")
-            self._tell("Windows' prompt for the AppKata setup was declined, so the update wasn't installed. "
-                       "Restart AppKata to try again.")
+            self._tell("Update not installed: Windows' prompt declined. Restart to try again")
         elif self._setup_said:
             log.info("AppKata's setup ended with exit code %s, having said why", end)
         elif end == 0:
@@ -847,10 +853,23 @@ class Backend(QObject):
             log.warning("AppKata's setup ended with exit code %s and installed nothing", end)
             self._tell(self._exit_code_says(end, rec))
 
-    @staticmethod
-    def _exit_code_says(end, rec: dict) -> str:
-        why = ": Windows' prompt for it was declined, or the setup failed" if rec.get("scope") == "everyone" else ""
-        return f"The AppKata setup ended without installing the update{why} (exit code {end}). Restart AppKata to try again."
+    # Inno Setup's exit code for a setup that was cancelled before it installed anything, which is how its
+    # own prompt for administrator rights ends when it is declined (an update for Everyone).
+    SETUP_CANCELLED = 2
+
+    @classmethod
+    def _exit_code_says(cls, end, rec: dict) -> str:
+        """What is said of a setup that ended with an exit code and installed nothing (R2.11.5), by what the
+        code means. Exit code 2 is Inno Setup's for a setup cancelled before it installed anything, and
+        for Everyone that is the setup's own UAC prompt, declined; any other is a failure of the setup's.
+        One sentence stood for all of them, for Everyone "Windows' prompt for it was declined, or the
+        setup failed", which is less than the code says, and the branch that said a declined prompt
+        outright (1223) was one a declined UAC prompt never reached (CR1, #910)."""
+        if end == cls.SETUP_CANCELLED:
+            why = "Windows' prompt declined or setup cancelled" if rec.get("scope") == "everyone" else "setup cancelled"
+        else:
+            why = "setup failed"
+        return f"Update not installed: {why} (exit code {end}). Restart to try again"
 
     def _keep_exit_code(self) -> None:
         """Keep, for the next start, what AppKata's setup ended with: for a quit that goes before

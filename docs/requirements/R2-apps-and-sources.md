@@ -290,9 +290,11 @@ run either, and is kept: AppKata stays open and says so, and the setup waits for
 signed at the download, or whose signature Windows couldn't check then, was verified by its SHA-256
 alone: a signature that checks at the restart changes nothing, and it is run. When Windows asks about the setup before starting it and
 is told no (R15.2), nothing is installed: AppKata stays open and says so, and the setup waits for
-the next restart. A setup that ends with AppKata still open has installed nothing, whatever stopped
+the next restart. That prompt is Windows' own for a downloaded file, before the setup runs; the UAC
+prompt of an update for Everyone is the setup's, below. A setup that ends with AppKata still open has installed nothing, whatever stopped
 it (for Everyone, its own UAC prompt declined; a failure of its own): AppKata stays open, says so
-with the setup's exit code, and the setup waits for the next restart. The setup changes nothing while AppKata is open in another
+with the setup's exit code and what that code means (2: the setup was cancelled before it installed
+anything, which for Everyone is its UAC prompt declined; any other: the setup failed), and the setup waits for the next restart. The setup changes nothing while AppKata is open in another
 account (R15.10), whose AppKata it can't close: it asks before it replaces or deletes a file, ends
 with the installed version as it was, and tells the AppKata that waits for it why (it starts `appkata.exe
 --setup-stopped=other-account` as the user who pressed the button, which hands the reason over), where it says "AppKata is open
