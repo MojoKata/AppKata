@@ -293,7 +293,8 @@ def _a_part(part: str) -> bool:
 
     The one part with "--" there that has a name is a part in its IDNA form already (`xn--mnchen-3ya`), which
     never comes here: `_a_host` gives this the name it reads back to (`_written_out`). (A host wholly in ASCII
-    is not read by any IDNA, and is taken as it is written: `_a_host`.)
+    is not read by any IDNA, and none of this is asked of it: it is taken as it is written, within a name's
+    limits, 253 characters in parts of 1 to 63: `_a_host`.)
 
     Nor has it a name for a part that starts with a mark, which is written on the letter before it and has none
     there. `\\w[\\w.-]*` refused one, a mark being no `\\w`, and the rule that took marks took them anywhere:

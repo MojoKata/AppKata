@@ -5082,7 +5082,8 @@ PARTS_OF_A_SHAPE_THAT_HAS_A_NAME = {"aǆ--x.example": "xn--ad--x-vib.example", "
 def test_an_https_host_outside_ascii_with_a_part_idna_2008_has_no_name_for_is_refused_and_git_is_asked_about_each():
     assert all(not host.isascii() for host in [*PARTS_IDNA_2008_HAS_NO_NAME_FOR, *PARTS_OF_A_SHAPE_THAT_HAS_A_NAME])
     nowhere = held_to_git(PARTS_IDNA_2008_HAS_NO_NAME_FOR, PARTS_OF_A_SHAPE_THAT_HAS_A_NAME)
-    # a host wholly in ASCII is read by no IDNA and taken as written, these shapes too: git connects to it as it is
+    # a host wholly in ASCII is read by no IDNA and taken as written, these shapes too, within a name's limits (253
+    # characters in parts of 1 to 63: #963 and P1-2 of #965's review, with their own tests): git connects to it as it is
     alone = ["ab--cd.example", "xn--abc.example", "a-.example"]
     assert all(gitsig.https_target(f"https://{host}/x") for host in alone)
     assert where_git_connects(alone) == {host: f"{host}:443" for host in alone}
