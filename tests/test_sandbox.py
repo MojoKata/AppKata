@@ -2585,7 +2585,7 @@ MOVED_PROTECTED = {
     "~/data/applications": "app-menu entries", "~/data/systemd": "systemd user units", "~/data/dbus-1/services": "D-Bus service activation",
     "~/data/flatpak": "Flatpak's user installation", "~/data/gnome-shell/extensions": "GNOME Shell extensions",
     "~/data/cinnamon/applets": "Cinnamon's applets, desklets, extensions and panel launchers", "~/data/nemo/actions": "file-manager actions",
-    "~/data/bash-completion": "your shell's completion scripts", "~/data/appkata": "app data and the apps' private homes",
+    "~/data/bash-completion": "your shell's completion scripts", "~/data/appkata": "AppKata's data and the apps' private homes",
     "~/keys/gnupg": "GPG keys", "~/keys/gnupg/private-keys-v1.d": "GPG keys", "~/keys": "a folder above GPG keys",
     "~/cfg/zsh/.zshrc": "your shell's startup files", "~/cfg/zsh/.zshenv": "your shell's startup files", "~/cfg/zsh/.zlogin": "your shell's startup files",
     # the default places, as before
@@ -2640,7 +2640,7 @@ def test_a_never_shared_or_secret_folder_is_refused_where_the_environment_moves_
         monkeypatch.setenv(var, where)
     assert (sb._protected_roots(), sb._secret_roots()) == before
     # (but AppKata's own data folder, which is where platform.data_dir() says, whatever it makes of the variable)
-    places = lambda roots: [r for r in roots if r[1] != "app data and the apps' private homes"]      # noqa: E731
+    places = lambda roots: [r for r in roots if r[1] != "AppKata's data and the apps' private homes"]      # noqa: E731
     for value in ("", "cfg", "./x"):
         for var in MOVED:
             monkeypatch.setenv(var, value)

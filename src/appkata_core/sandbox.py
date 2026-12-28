@@ -603,7 +603,9 @@ def _protected_roots(apps_root: str | None = None, own: Own | None = None) -> li
     commands = sorted({os.path.expanduser(c) for c in (*(own or Own()).commands, command_dir_default()) if c})
     roots += [(c, "the command links folder, which is on your PATH") for c in commands if not above_home(c)]
     areas = len(roots) + 1             # AppKata's own areas, the data folder the last of them
-    roots += [(data_dir(), "app data and the apps' private homes"),
+    # (the product's own thing, by its name, as R5.5.2 keeps it: "app data" read as the apps' data, and the folder
+    # holds AppKata's database, its tokens included; #1025's review, P1-2)
+    roots += [(data_dir(), "AppKata's data and the apps' private homes"),
              (h(".config", "autostart"), "autostart entries"),
              (h(".config", "autostart-scripts"), "autostart scripts"),
              (h(".config", "systemd"), "systemd user units"),
