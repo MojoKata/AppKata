@@ -406,17 +406,49 @@ BACKEND_NAMED_BY = ("QT_QUICK_BACKEND", "QMLSCENE_DEVICE")
 def draws_in_software(tour: bool, windows: bool = os.name == "nt", env=None) -> bool:
     """Whether this start draws with Qt Quick's software backend: the tour does, as ever, and on
     Windows every start (R15.13), unless the environment names a backend (`QT_QUICK_BACKEND`, or
-    Qt's older `QMLSCENE_DEVICE`), which is the way back to the graphics card's. On the Windows 10
-    VM AppKata crashed in Qt Quick's batch renderer after an install (CR1, #933), and with the
-    software backend, which has no such renderer, it didn't (hyperfine 0 of 3, ripgrep 0 of 1).
-    What sets the crash off isn't known yet, so until it is Windows draws without that renderer."""
+    Qt's older `QMLSCENE_DEVICE`), which is the way back to the graphics card's.
+
+    On the Windows 10 VM AppKata crashed in Qt Quick's batch renderer as an install started (CR1,
+    #933), and with the software backend, which has no such renderer, it didn't. What sets it off
+    is Qt's (6.12.0 and 6.12.1): a Text whose glyphs are drawn again keeps its glyph nodes to use
+    them again, and they are left in the renderer's batches in a state it can't use (draw_text_as_curves
+    has the two faults). Text drawn as curves isn't kept that way, so a start with the graphics
+    card's backend no longer crashes, but a long README then scrolls a few steps a second, where
+    the software backend scrolls it smoothly: Windows keeps the software backend until the Qt
+    AppKata carries draws text that holds."""
     env = os.environ if env is None else env
     return (tour or windows) and not any(name in env for name in BACKEND_NAMED_BY)
 
 
+def draw_text_as_curves() -> None:
+    """Have every Text, in a start that draws with the graphics card's backend, drawn by Qt's curve
+    renderer (R15.13). Before the first window is made, and for this process alone.
+
+    Qt 6.12 keeps a Text's glyph nodes when its glyphs are laid out again (the text, its colour or
+    its width changed, or a text of more than 10,000 characters moved: App Detail's README, when
+    the row above it appears as an install starts, and at every step of a scroll), and uses them
+    again. Each kept node is first emptied where it is, still in the scene graph and in the
+    renderer's batch (`QSGInternalTextNode::recycle`), and two things go wrong for the batch renderer:
+
+    - a distance-field glyph node's material is deleted and the node still points at it, so the
+      next node of that Text to be given its new material is compared with a deleted one
+      (`Batch::isMaterialCompatible`): a pure virtual call on Windows, which ends the process.
+      Qt 6.12.0 and 6.12.1, the default text rendering;
+    - its place in the renderer (its matrix) is forgotten and, where the Text became a batch root,
+      never set again: an access violation as its bounds are worked out. Qt 6.12.0, the default
+      and the native text rendering; 6.12.1 has the fix.
+
+    A curve-rendered glyph node has child nodes, which Qt deletes and makes again as it did before
+    6.12. The software backend has no batch renderer and no render types: the setting means
+    nothing to it."""
+    from PySide6.QtQuick import QQuickWindow
+    QQuickWindow.setTextRenderType(QQuickWindow.TextRenderType.CurveTextRendering)
+
+
 def draw_in_software(tour: bool, windows: bool = os.name == "nt", env=None) -> bool:
     """Choose Qt Quick's software backend where this start draws with it (draws_in_software), and
-    say whether it was chosen. Before the first window is made.
+    say whether it was chosen; a start that draws with the graphics card's draws its text as
+    curves (draw_text_as_curves). Before the first window is made.
 
     The choice is made in Qt, for this process alone, and nothing is written to the environment.
     It was `QT_QUICK_BACKEND=software` in AppKata's own environment, which every app AppKata
@@ -425,6 +457,7 @@ def draw_in_software(tour: bool, windows: bool = os.name == "nt", env=None) -> b
     was fine (PR #970's review, P2-3). Qt takes what is set here over the environment's names,
     so it is set only where neither is there."""
     if not draws_in_software(tour, windows, env):
+        draw_text_as_curves()
         return False
     from PySide6.QtQuick import QQuickWindow
     QQuickWindow.setSceneGraphBackend("software")

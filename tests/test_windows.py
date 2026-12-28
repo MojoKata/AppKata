@@ -5076,9 +5076,12 @@ def test_the_own_setups_record_keeps_what_another_process_wrote_while_it_was_dow
     assert stored["pendingSetup"] and stored["pendingSha256"] and stored["verified"] == "checksum" and row["asset"] == a.name
 
 
-# CR1, #933 (the owner's standing approval; the issue stays open for what sets the crash off). On the Windows 10 VM
-# AppKata crashed in Qt Quick's batch renderer after an install, and not with Qt Quick's software backend, which only
-# the tour used. The default is asked here for each kind of start on each platform, with the way back the environment is.
+# CR1, #933 (the owner's standing approval). On the Windows 10 VM AppKata crashed in Qt Quick's batch renderer as an
+# install started, and not with Qt Quick's software backend, which only the tour used. The default is asked here for
+# each kind of start on each platform, with the way back the environment is. What set the crash off is Qt 6.12's (U60):
+# a text laid out again after it was drawn, App Detail's README as the install's row appeared above it. A start that
+# draws with the graphics card's backend draws its text as curves, which hold (tests/test_backend.py draws one, and
+# has the class); Windows keeps the software backend, which scrolls a long README smoothly where curves don't.
 #
 # PR #970's review, P2-3 (a regression of that default): it was made by writing `QT_QUICK_BACKEND=software` into the
 # process's own environment, which every app started from it is given, so a Qt Quick app opened on Windows drew in
@@ -5106,7 +5109,12 @@ def test_on_windows_appkata_draws_with_qt_quicks_software_backend_unless_the_env
     assert main.count("QT_QUICK_BACKEND") == 0                  # ...and chosen nowhere else
     assert ("On Windows AppKata draws its window with Qt Quick's software backend, not the graphics card's, unless "
             "`QT_QUICK_BACKEND` is set in the environment. The choice is AppKata's alone: an app it starts is given no "
-            "backend the user didn't set.") in " ".join(reqdocs.item("R15.13").split())
+            "backend the user didn't set. With the graphics card's backend, on any system, AppKata draws its text as "
+            "curves (Qt's curve renderer): drawn Qt 6.12's other ways, a long text that moves or changes ends AppKata "
+            "(a fault of Qt's).") in " ".join(reqdocs.item("R15.13").split())
+    chooses = open(app.__file__, encoding="utf-8").read().split("def draw_in_software(")[1].split("\ndef ")[0]
+    assert chooses.count("draw_text_as_curves()") == 1         # ...made where the backend is chosen, for every start that isn't software's
+    assert chooses.index("draw_text_as_curves()") < chooses.index("return False") < chooses.index('setSceneGraphBackend("software")')
 
 
 # Every name the source writes to its own process's environment, which every app started later is given, and why that

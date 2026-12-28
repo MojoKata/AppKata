@@ -3770,6 +3770,98 @@ def test_the_software_backend_is_chosen_in_qt_and_an_app_started_on_windows_is_g
         assert said == {"chose": True, "qt": "software", "drawn in software": True, "given": {}, "own": {}}
 
 
+# CR1, #933 (U60): what ended AppKata on Windows about a second after Install, with the graphics card's backend. Qt
+# 6.12 keeps a Text's glyph nodes when its glyphs are laid out again and empties each where it is, still in the
+# renderer's batch (app.draw_text_as_curves has the two faults that follow, one still in 6.12.1). App Detail's README
+# is laid out again whenever it moves, being over 10,000 characters: the row that appears above it as an install
+# starts was enough, and so is a scroll. It is no fault of Windows': the same start, from the same sources, ended
+# with a segmentation fault here on Linux, and Linux draws with the graphics card's backend by default.
+#
+# How it slipped past: no test draws a window with Qt Quick's batch renderer. The offscreen platform has no graphics
+# card and falls back to the software backend, which is also all the tour draws with, so every screen the tests and
+# the tour ever drew was drawn without it; and a README of ten thousand characters is in no test's data. The class is
+# a text laid out again after it was drawn, under the batch renderer. Here a start that chooses the graphics card's
+# backend, as app.draw_in_software makes the choice, draws App Detail's shape with Qt's "null" graphics card, which
+# runs the whole batch renderer and draws nothing: a long README with what READMEs have (a table, code in a block
+# and in a line, a link), under a row that comes and goes, its colour changed as a change of theme does, and
+# scrolled. Before the fix this process ended with SIGSEGV at the row's first appearance, 3 of 3.
+_LAYS_A_LONG_README_OUT_AGAIN = r"""
+import json, sys
+from appkata import app
+software = app.draw_in_software(False)        # the environment names the graphics card's backend: Linux's default, and Windows' way back
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
+section = '''## A section
+
+A paragraph with `code` in it, **bold** words and a [link](https://example.org), long enough to wrap in the panel.
+
+```sh
+$ tool --one './a file' --two
+```
+
+| Option | What it does |
+|:---|---:|
+| `--one '.*[0-9]'` | the first |
+| `--two` | the second |
+
+'''
+qt = QGuiApplication([])
+engine = QQmlApplicationEngine()
+engine.rootContext().setContextProperty("readme", section * 45)
+engine.loadData(b'''
+import QtQuick
+
+Window {
+    width: 450; height: 700; visible: true
+    property int changes: 0
+    Flickable {
+        id: flick
+        anchors.fill: parent; contentHeight: col.height; clip: true
+        Column {
+            id: col
+            width: flick.width
+            Rectangle { id: progress; visible: false; width: parent.width; height: 5 }     // an install: its progress row
+            Text { id: text; width: parent.width; text: readme; textFormat: Text.MarkdownText; wrapMode: Text.WordWrap; color: "#555555" }
+        }
+    }
+    Timer {
+        interval: 60; running: true; repeat: true
+        onTriggered: {
+            if (changes % 3 === 0) progress.visible = !progress.visible     // the README moves
+            else if (changes % 3 === 1) text.color = progress.visible ? "#777777" : "#555555"    // a change of theme
+            else flick.contentY = progress.visible ? 400 : 0                // a scroll
+            if (++changes > 18) Qt.quit()
+        }
+    }
+}
+''')
+win = engine.rootObjects()[0]
+api = win.rendererInterface().graphicsApi()
+qt.exec()
+print(json.dumps({"software": software, "text": QQuickWindow.textRenderType().name, "characters": len(section * 45),
+                  "batch renderer": api != QSGRendererInterface.GraphicsApi.Software, "changes": win.property("changes")}))
+"""
+
+
+def test_a_long_readme_laid_out_again_under_the_graphics_cards_backend_doesnt_end_appkata(tmp_path, monkeypatch):
+    monkeypatch.delenv("QMLSCENE_DEVICE", raising=False)
+    monkeypatch.setenv("QT_QUICK_BACKEND", "rhi")           # the graphics card's backend, named: offscreen, Qt takes the software one
+    monkeypatch.setenv("QSG_RHI_BACKEND", "null")           # ...with Qt's graphics card that draws nothing
+    ran = _runs(tmp_path, _LAYS_A_LONG_README_OUT_AGAIN)
+    assert ran is not None and ran.returncode == 0, (ran and ran.returncode, ran and ran.stderr[-2000:])
+    said = json.loads(ran.stdout.strip().splitlines()[-1])
+    assert said.pop("characters") > 10_000                  # Qt lays a text out again as it moves only past that
+    assert said == {"software": False, "text": "CurveTextRendering", "batch renderer": True, "changes": 19}
+    # ...and no text of AppKata's asks for a rendering of its own, which Qt takes over the window's
+    qml = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "appkata", "qml")
+    files = [n for n in sorted(os.listdir(qml)) if n.endswith(".qml")]
+    assert len(files) > 40
+    for name in files:
+        with open(os.path.join(qml, name), encoding="utf-8") as f:
+            assert "renderType" not in f.read(), name
+
+
 # PR #970's Windows VM run, V1 (a regression of #912's fix): every start wrote a WARNING of Qt's to the App log,
 # 'Parameter "visibility" is not declared', from Main.qml's onVisibilityChanged, which read the signal's own parameter
 # by its name. How it slipped past: the tests that load Main.qml read what the window does, and nothing read what Qt
