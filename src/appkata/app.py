@@ -199,17 +199,27 @@ def main(argv: list[str] | None = None) -> int:
     link = parse_link(a.link)
     server = None
     if not a.tour:          # one AppKata at a time (R1.9)
-        from .single import TAKEN, hand_over, listen
-        handed = hand_over({"link": link, "tray": bool(a.tray), "setupStopped": a.setup_stopped or ""})
+        from .single import ASK_AGAIN_S, TAKEN, ask_again, hand_over, listen, start_id
+        msg = {"link": link, "tray": bool(a.tray), "setupStopped": a.setup_stopped or "", "start": start_id()}
+        handed = hand_over(msg)
         if handed == TAKEN:
             return 0
         # The setup's own start, and no AppKata that took its reason: none is running, or one is and gave no
         # answer (it is in its last moments, or held). Kept for the next start either way (R2.11.5; U07-2).
         if a.setup_stopped:
             return setup_stopped_unheard(a.setup_stopped, running=bool(handed))
-        if handed:              # an AppKata is there and didn't answer: no second one beside it (R1.9)
-            logging.getLogger("appkata").warning("an AppKata is running and didn't answer this start: not opening a second one")
-            return 0
+        if handed:
+            # A start of the user's, and an AppKata that is there and didn't answer: it is in the last moment
+            # of its quit, or held. This start asks again for a few seconds, and is the first AppKata once
+            # none is there. It ended here with nothing opened and nothing said, to be made again (CR1, #913).
+            handed = ask_again(msg)
+            if handed == TAKEN:
+                return 0
+            if handed:          # still there, and silent: no second one beside it (R1.9)
+                logging.getLogger("appkata").warning("an AppKata is running and didn't answer this start in %.0f s of asking: "
+                                                     "not opening a second one", ASK_AGAIN_S)
+                return 0
+            logging.getLogger("appkata").info("the AppKata that didn't answer this start has gone: this one opens")
         server = listen()
 
     backend = Backend(heal=not a.tour)

@@ -3,6 +3,7 @@ AppKata over a per-user local socket, is answered, then exits."""
 
 from __future__ import annotations
 
+import collections
 import getpass
 import hashlib
 import json
@@ -101,11 +102,53 @@ def _hand_over(msg: dict, timeout_ms: int, answer_ms: int) -> str:
     return TAKEN if bytes(answer) == _ANSWER else UNANSWERED
 
 
+# For how long a start of the user's that met an AppKata which didn't answer asks again (ask_again), and how
+# long it waits between two askings.
+ASK_AGAIN_S = 5.0
+_ASK_EVERY_S = 0.25
+
+
+def start_id() -> str:
+    """A name for this start, which its message carries (`start`): the running AppKata acts once on a
+    start's message, however often the start asks (Server)."""
+    return f"{os.getpid()}-{time.time_ns()}"
+
+
+def ask_again(msg: dict, seconds: float = ASK_AGAIN_S) -> str:
+    """Hand the same message over again, for `seconds`, after a hand-over that wasn't answered
+    (UNANSWERED), and say what it came to as hand_over does: TAKEN once the AppKata answers, "" once
+    none is there, and UNANSWERED when one is still there and silent at the end.
+
+    An AppKata that doesn't answer is in one of two states. In the last moment of its quit it reads
+    nothing any more and is gone within a second or so (hand_over has the measurements): the start
+    that met it then ended with nothing opened, said nothing outside the App log, and had to be made
+    again by the user. Or its main thread is held for longer than the first wait, and it answers
+    when it is free (CR1, #913, the owner's decision B). So the start asks until one of the two is
+    over, and only an AppKata that is there and silent after all that is left as it is, with no
+    second one beside it (R1.9).
+
+    Each asking is a new connection, and an AppKata that was held reads them all when it is free:
+    the message's `start` (start_id) lets it act on the first and only answer the rest. Each wait is
+    short, so that a quitting AppKata's end is seen soon after it."""
+    until = time.monotonic() + seconds
+    while True:
+        left = until - time.monotonic()
+        if left <= 0:
+            return UNANSWERED
+        time.sleep(min(_ASK_EVERY_S, left))
+        came = hand_over(msg, timeout_ms=300, answer_ms=max(1, int(min(1.0, until - time.monotonic()) * 1000)))
+        if came != UNANSWERED:
+            return came
+
+
 class Server(QObject):
     received = Signal(dict)
 
     def __init__(self):
         super().__init__()
+        # the starts whose message was acted on (its `start`): one that asks again (ask_again) is answered and
+        # not acted on twice. The last few are all that can still be asking.
+        self._acted = collections.deque(maxlen=64)
         self.server = QLocalServer(self)
         self.server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
         QLocalServer.removeServer(server_name())        # a stale socket from a crash
@@ -124,8 +167,12 @@ class Server(QObject):
                         msg = json.loads(buf.decode())
                     except ValueError:
                         msg = None
-                    if msg is not None:
-                        self.received.emit(msg)     # acted on here and now (app.py, from_other)...
+                    if isinstance(msg, dict):
+                        start = msg.pop("start", None)
+                        if start is None or start not in self._acted:
+                            self.received.emit(msg)     # acted on here and now (app.py, from_other)...
+                            if start is not None:
+                                self._acted.append(start)
                         sock.write(_ANSWER)         # ...and only then answered: the start that sent it knows it was taken
                         sock.flush()
                     sock.disconnectFromServer()

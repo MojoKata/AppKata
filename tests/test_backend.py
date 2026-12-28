@@ -2970,11 +2970,13 @@ def test_a_hand_over_counts_as_taken_only_when_the_running_appkata_has_answered_
         logs = "".join(open(f, encoding="utf-8").read() for f in glob.glob(str(tmp_path / "logs" / "*")))
         assert ("AppKata's setup installed nothing: other-account. The AppKata that is open didn't answer: "
                 "it is said at the next start") in logs
-        # ...and a start of the user's opens no second AppKata beside it (R1.9), as before
+        # ...and a start of the user's opens no second AppKata beside it (R1.9), as before: it asks again for a few
+        # seconds first (CR1, #913, below), and this one is there and silent to the end
+        began = time.monotonic()
         ran = _starts(tmp_path)
-        assert ran is not None and ran.returncode == 0, ran and ran.stderr
+        assert ran is not None and ran.returncode == 0 and single.ASK_AGAIN_S < time.monotonic() - began < 25, ran and ran.stderr
         logs = "".join(open(f, encoding="utf-8").read() for f in glob.glob(str(tmp_path / "logs" / "*")))
-        assert "an AppKata is running and didn't answer this start: not opening a second one" in logs
+        assert "an AppKata is running and didn't answer this start in 5 s of asking: not opening a second one" in logs
     finally:
         ending.close()
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -2982,7 +2984,10 @@ def test_a_hand_over_counts_as_taken_only_when_the_running_appkata_has_answered_
         req = f.read()
     assert ("The running AppKata answers a hand-over once it has acted on it, and only an answered one counts as taken. A start "
             "that reaches an AppKata and gets no answer (one in the last moment of its quit, which reads nothing any more, or one "
-            "held for seconds) opens no second AppKata; the setup's reason is then kept for the next start (R2.11.5)."
+            "held for seconds) opens no second AppKata; the setup's reason is then kept for the next start (R2.11.5). A start of "
+            "the user's asks again for a few seconds first: it ends once the AppKata answers, which acts on a start's message "
+            "once however often it was asked, and it opens as the first AppKata once none is there. Only an AppKata that is "
+            "still there and silent after that is left as it is, and the start ends with nothing opened."
             ) in " ".join(req[req.index("R1.9. "):].split())
     with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
         req = f.read()
@@ -3115,6 +3120,95 @@ def test_every_wait_of_a_hand_over_has_a_bound_whatever_the_other_end_does(be, p
                     "it is said at the next start") in logs
         finally:
             sends.kill()
+
+
+# CR1, #913 (the owner's decision B): a start of the user's that met an AppKata which didn't answer ended with nothing
+# opened and nothing said outside the App log, and had to be made again. That AppKata is in the last moment of its quit,
+# or its main thread is held. How it slipped past: U07-2's test above asks what such a start must not do (open a second
+# AppKata) against an AppKata that is silent for good, and neither state that ends was made. The class is a start that
+# gives up on an AppKata whose state passes, so each state is made here and left as it does end: the quitting AppKata
+# goes, and the held one comes free.
+def _a_start(tmp_path, *args):
+    """A start of AppKata as a process of its own on the test's data folder, left running: the test ends it."""
+    import subprocess
+    import sys
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p), "QT_QPA_PLATFORM": "offscreen"}
+    return subprocess.Popen([sys.executable, "-m", "appkata.app", *args, "--data-dir", str(tmp_path)], env=env, cwd=here,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+def _app_log(tmp_path):
+    return "".join(open(f, encoding="utf-8").read() for f in glob.glob(str(tmp_path / "logs" / "*")))
+
+
+def test_a_start_that_meets_an_appkata_in_the_last_moment_of_its_quit_opens_once_that_one_has_gone(be, tmp_path, monkeypatch):
+    from PySide6.QtNetwork import QLocalServer
+    from appkata import single
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    ending = QLocalServer()                                     # accepts, and reads nothing any more
+    assert ending.listen(single.server_name())
+    ran = _a_start(tmp_path, "--tray")
+    try:
+        assert wait(ending.hasPendingConnections, 30), "the start never reached the AppKata that is quitting"
+        ending.close()                                          # ...which is gone now, its socket with it
+        QLocalServer.removeServer(single.server_name())
+        # the start is the first AppKata: it is there, and answers a hand-over
+        opened = wait(lambda: ran.poll() is not None or single.hand_over({"link": "", "tray": True, "setupStopped": ""},
+                                                                         timeout_ms=200, answer_ms=1000) == single.TAKEN, 40)
+        assert opened and ran.poll() is None, f"the start ended with nothing opened: exit code {ran.poll()}, {_app_log(tmp_path)[-600:]}"
+        assert "the AppKata that didn't answer this start has gone: this one opens" in _app_log(tmp_path)
+    finally:
+        ran.kill()
+        ran.communicate()
+
+
+def test_a_start_that_meets_a_held_appkata_is_answered_when_that_one_is_free_and_its_message_is_acted_on_once(be, tmp_path, monkeypatch):
+    from appkata import single
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    server, got = single.listen(), []
+    ran = _a_start(tmp_path)
+    server.received.connect(lambda msg: got.append((msg, "the start still waits" if ran.poll() is None else "the start has gone")))
+    try:
+        time.sleep(5.5)                                         # this AppKata's main thread is held, past the start's first asking
+        assert got == []
+        assert wait(lambda: ran.poll() is not None, 20)         # ...and is free: it reads every asking that came meanwhile
+        assert ran.returncode == 0
+        # acted on once, however often the start asked, and while the start was still there to be told
+        assert got == [({"link": "", "tray": False, "setupStopped": ""}, "the start still waits")]
+        assert "didn't answer this start" not in _app_log(tmp_path)
+    finally:
+        ran.kill()
+        ran.communicate()
+        server.server.close()
+
+
+def test_the_running_appkata_acts_once_on_a_starts_message_however_often_it_is_asked_and_answers_each_asking(be, tmp_path, monkeypatch):
+    from PySide6.QtNetwork import QLocalSocket
+    from appkata import single
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    server, got, socks = single.listen(), [], []
+    server.received.connect(got.append)
+    try:
+        for start in ("7-1", "7-1", "7-1", "8-1", None, None):  # one start asking three times, another start, and two with no name
+            sock = QLocalSocket()
+            sock.connectToServer(single.server_name())
+            assert sock.waitForConnected(1000)
+            sock.write(json.dumps({"link": "", "tray": False, **({} if start is None else {"start": start})}).encode() + b"\n")
+            sock.flush()
+            socks.append(sock)
+        answers = [bytearray() for _ in socks]
+
+        def answered():
+            for sock, answer in zip(socks, answers):
+                answer.extend(bytes(sock.readAll()))
+            return all(answer == b"taken\n" for answer in answers)
+        assert wait(answered), answers                          # each asking is answered...
+        assert got == [{"link": "", "tray": False}] * 4         # ...and each start's message acted on once
+    finally:
+        for sock in socks:
+            sock.close()
+        server.server.close()
 
 
 # #845's review, U04b2-4. How it slipped past: the test above ends the setup in a way that is said without a
