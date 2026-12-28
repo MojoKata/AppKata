@@ -119,9 +119,12 @@ host name must be less than 254 characters": the host name less than 254 charact
 part of it less than 64, as it is written or "in its IDNA form", or each part with at least one
 character. A key type, a hash or a namespace that a signature's reason quotes is 64 characters
 of it at most, its start and its end, on one line, in Add trust's message and in a Trust's
-problem (R10.8). Either message says that the
-scheme is written in small letters, and an address whose scheme isn't is told the one for its
-form. A web address of a file on a forge is read as a browser shows it: the
+problem (R10.8). The SSH message and the https one say that the scheme is written in small
+letters, and an address whose scheme isn't is told the one for its form; a limit's message is
+given only to an address whose scheme is, and says nothing of it. An `https` host is told a
+limit only where it is refused for that limit: a part's 63 as it is written is counted between
+IDNA's other dots (`。`, `．`, `｡`) too, as the host's IDNA form is made. A web address of a
+file on a forge is read as a browser shows it: the
 percent-encoded characters in its branch and its path (`%20` for a space, `%C3%A9` for é) stand
 for the characters themselves. When the URL points to a file, that file must exist in the
 repository, its name matched without regard to case: AppKata never takes another `AppKata.md` in
