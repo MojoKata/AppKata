@@ -851,39 +851,6 @@
    "oversize": "Follow-ups to U56 left over by its review's stopping rule, plus #634 and #526, which its one child environment (#982) settles; one class, one set of files."
   },
   {
-   "id": "U58",
-   "name": "Messages without the app name, as the owner's message rule says",
-   "findings": [
-    961,
-    971,
-    980,
-    1009
-   ],
-   "files": [
-    "src/appkata/backend.py",
-    "src/appkata_core/install.py",
-    "src/appkata/app.py",
-    "src/appkata/single.py",
-    "src/appkata_core/autoupdate.py",
-    "src/appkata_core/selfinstall.py",
-    "src/appkata_core/sync.py",
-    "src/appkata/qml/Main.qml",
-    "tests/test_backend.py",
-    "tests/test_install_review.py",
-    "docs/requirements/R2-apps-and-sources.md",
-    "docs/requirements/R4-installing-updating-and-uninstalling.md",
-    "docs/requirements/R5-main-window.md",
-    "src/appkata_core/sshsig.py",
-    "src/appkata_core/transfer.py",
-    "src/appkata_core/gitsig.py",
-    "docs/requirements/R7-sources-perspective.md",
-    "tests/test_trust.py"
-   ],
-   "depends_on": [
-    "U56"
-   ]
-  },
-  {
    "id": "U54",
    "name": "Follow-ups to U08: a revocation across branches, and the cost of the merge rule",
    "findings": [
@@ -1035,6 +1002,51 @@
    ]
   },
   {
+   "id": "U58",
+   "name": "Messages without the app name, as the owner's message rule says",
+   "findings": [
+    961,
+    971,
+    980,
+    1009
+   ],
+   "files": [
+    "src/appkata/backend.py",
+    "src/appkata_core/install.py",
+    "src/appkata/app.py",
+    "src/appkata/single.py",
+    "src/appkata_core/autoupdate.py",
+    "src/appkata_core/selfinstall.py",
+    "src/appkata_core/sync.py",
+    "src/appkata/qml/Main.qml",
+    "tests/test_backend.py",
+    "tests/test_install_review.py",
+    "docs/requirements/R2-apps-and-sources.md",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md",
+    "docs/requirements/R5-main-window.md",
+    "src/appkata_core/sshsig.py",
+    "src/appkata_core/transfer.py",
+    "src/appkata_core/gitsig.py",
+    "docs/requirements/R7-sources-perspective.md",
+    "tests/test_trust.py",
+    "docs/requirements/R1-platform-and-architecture.md",
+    "src/appkata_core/assets.py",
+    "src/appkata_core/pkgbackend.py",
+    "src/appkata_core/windows.py",
+    "tests/test_core.py",
+    "tests/test_dialog_contract.py",
+    "tests/test_windows.py",
+    "tests/test_sshsig.py",
+    "src/appkata_core/http.py",
+    "src/appkata_core/sandbox.py",
+    "docs/requirements/R15-windows.md"
+   ],
+   "depends_on": [
+    "U56",
+    "U59"
+   ]
+  },
+  {
    "id": "U62",
    "name": "Follow-ups to U59 and U61: a limit's message, the Owned test, and what else a started program inherits",
    "findings": [
@@ -1043,7 +1055,10 @@
     1014,
     1015,
     1016,
-    1017
+    1017,
+    1010,
+    1019,
+    1020
    ],
    "files": [
     "src/appkata_core/http.py",
@@ -1056,7 +1071,9 @@
     "src/appkata/qml/AppDetail.qml",
     "scripts/appimage_trace.sh",
     "src/appkata_core/selfinstall.py",
-    "tests/test_backend.py"
+    "tests/test_backend.py",
+    "src/appkata/qml/Toast.qml",
+    "docs/requirements/R7-sources-perspective.md"
    ],
    "depends_on": [
     "U58",
@@ -1073,7 +1090,8 @@
    "files": [
     "src/appkata_core/windows.py",
     "src/appkata_core/install.py",
-    "tests/test_windows.py"
+    "tests/test_windows.py",
+    "docs/requirements/R15-windows.md"
    ],
    "depends_on": [
     "U61"
@@ -15664,6 +15682,39 @@
    "size": "small",
    "proof": "The finding's own test",
    "note": "Found by U61's implementer (Dec 28)."
+  },
+  {
+   "finding": 1010,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "docs/requirements/R7-sources-perspective.md"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "The owner's walk thru of Dec 28: A, a part ending in .git names the repository; an address without one is refused."
+  },
+  {
+   "finding": 1019,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/qml/Toast.qml",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "Found by U58's implementer (Dec 28)."
+  },
+  {
+   "finding": 1020,
+   "readiness": "ready",
+   "files": [
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "Found by U58's implementer (Dec 28)."
   }
  ],
  "shared_files": [
@@ -15782,10 +15833,6 @@
   {
    "finding": 944,
    "why": "The owner's walk thru of Dec 27 (#945's item 15): B, built with the branch model's rewrite of R10.8 (#962)."
-  },
-  {
-   "finding": 1010,
-   "why": "The owner's choice (U59, Dec 28): where a repository ends in an address of a file with no forge words (refine)."
   }
  ]
 }
