@@ -5247,10 +5247,11 @@ def test_an_https_host_in_ascii_longer_than_a_name_can_be_is_refused_and_git_is_
         with pytest.raises(gitsig.GitError) as e:
             gitsig.locate(f"https://{h}/jo/reviews.git")
         assert str(e.value) == gitsig.NOT_AN_HTTPS_ADDRESS and gitsig.https_target(f"https://git@{h}:8443") is None, h
-    # git reads no ASCII host by IDNA and measures none: it asks for each as it is written, the ones no name is as long as too
+    # git reads no ASCII host by IDNA and measures none: it asks for each as it is written, the ones no name is as long as too.
+    # (The assertion let git ask for one of those or for none, which is less than this says and than git does:
+    # #965's review, P1-5. What refuses them is the rule, above, whatever git does with them.)
     asked = where_git_connects([*fits, *too_long])
-    assert {h: asked[h] for h in fits} == {h: f"{h}:443" for h in fits}
-    assert all(asked[h] in (None, f"{h}:443") for h in too_long), {h: asked[h] for h in too_long}
+    assert asked == {h: f"{h}:443" for h in [*fits, *too_long]}
     # an address in brackets is no name, and is as it was
     assert gitsig.https_target("https://[2001:db8::1]/x") == ("", "2001:db8::1", "")
     r = " ".join(reqdocs.item("R7.6.1").split())
