@@ -3576,6 +3576,36 @@ def test_what_an_earlier_start_left_is_taken_up_by_the_appkata_that_takes_the_ne
         single.let_go()
 
 
+def test_what_an_earlier_start_left_is_kept_by_the_setups_own_start_no_appkata_takes_and_by_the_first_appkata(be, pending, tmp_path, monkeypatch):
+    from appkata import single
+    from appkata_core import install
+    pending("everyone")
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    reason = install.SETUP_STOPPED["other-account"]
+    left = _left_by_an_earlier_start(tmp_path)
+    ran = _starts(tmp_path, "--setup-stopped=other-account")    # no AppKata: it keeps what was left, then its own
+    assert ran is not None and ran.returncode == 0, ran and ran.stderr
+    assert own_install(be)[1]["setupNote"] == reason and not left.exists()
+    log_ = _app_log(tmp_path)
+    assert log_.index("The start that came to say so didn't end by itself") < log_.index("No AppKata is open: it is said at the next start")
+    assert single.be_first() and single.let_go() is None        # ...and its lock went with it
+    be.windowShown()                                            # said, and dropped
+    assert "setupNote" not in own_install(be)[1]
+    left = _left_by_an_earlier_start(tmp_path)
+    ran = _a_start(tmp_path, "--tray")                          # a start of the user's, and the first AppKata
+    try:
+        msg = {"link": "", "tray": True, "setupStopped": ""}
+        assert wait(lambda: ran.poll() is not None or single.hand_over(msg, timeout_ms=200, answer_ms=1000) == single.TAKEN, 40)
+        assert ran.poll() is None, ran.communicate()
+        # kept for its window to say when it opens, which with no tray to start in (this test's platform) is at once
+        said = _app_log(tmp_path).split("No AppKata is open: it is said at the next start")[1]
+        assert "The start that came to say so didn't end by itself: it is said when the window next opens" in said and not left.exists()
+        assert own_install(be)[1].get("setupNote") == reason or f"said as the window opens, why AppKata's setup installed nothing: {reason}" in said
+    finally:
+        ran.kill()
+        ran.communicate()
+
+
 # What a start's file says, and what the next start makes of it: #845's pass 6 found four faults in the first
 # deadline's files (P6-1, P6-2, P6-3 and P6-5, the findings that went with its revert), each a state of the file nobody
 # had made. So each state is made here, in a data folder with a `[` in its path.
