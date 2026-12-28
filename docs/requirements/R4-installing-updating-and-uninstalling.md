@@ -276,7 +276,7 @@ downloaded from like any other. A name that IDNA 2003 and IDNA 2008 read as two 
 install says so: written in its IDNA 2008 form (`xn--…`), it is one host. Nor is a name whose IDNA
 form changes when the name is written in lower case (`ȺB.example`), which is no host an image is
 asked from either (R3.1.1): the install says so, and written in lower case it is one host, and is
-downloaded from. Only an `https:` address is
+downloaded from. Nor is an `https:` address whose host part has a character that ends or divides it written as a `%` escape (`:`, `@`, `/`, `\`, `?`, `#`, `[` or `]`, as in `example.org%3A443`), which Http asks for nowhere either (R3.1.1): the install says so. Only an `https:` address is
 read so, and only a name: a host that IDNA would make an address of (full-width digits) is left as
 written, and plain `http:` is this computer's by its own words alone. A redirect names its
 host in the IDNA form already.

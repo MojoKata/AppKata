@@ -122,6 +122,16 @@ class TwoHosts(NotFetched):
     """...or one whose host name is two different hosts (:func:`_host_as_sent`)."""
 
 
+class EscapedHost(NotFetched):
+    """...or one whose host part has a character that ends or divides a host written as a `%` escape
+    (:func:`_host_as_sent`)."""
+
+
+# A character that ends an address's host part or divides it (`:` before a port, `@` after a user, `/`, `\`,
+# `?` and `#` where it ends, `[` and `]` around an IPv6 address), written as a `%` escape.
+_ESCAPED_IN_HOST = re.compile("%(3a|40|2f|5c|3f|23|5b|5d)", re.IGNORECASE)
+
+
 # The whole of an address's host part when it names this computer and nothing else: `localhost` or
 # an address written out (IPv4 as it is, IPv6 in brackets), then a port in digits or none.
 _ITSELF = re.compile(r"(?:(?P<name>localhost)|(?P<v4>[0-9.]+)|\[(?P<v6>[0-9a-f:.]+)\])(?::[0-9]+)?", re.ASCII | re.IGNORECASE)
@@ -194,6 +204,14 @@ def _host_as_sent(url: str) -> str:
     refused, and `https://ex%C3%A4mple.org/x` still went out under a Latin-1 Host header (#845's
     review, U07-1). The form written back has no `%` in it, so what is judged here is what is sent.
 
+    A host part with one of the characters that end or divide it written as an escape
+    (_ESCAPED_IN_HOST) is refused, as Http refuses it (`http._a_host_and_port`): the address is
+    split where those characters are written, and urllib splits the host part again after it has
+    decoded it. So `https://ex%C3%A4mple.org%3A443/x` was one name here, `exämple.org:443`, which
+    has no IDNA form and was left as written, and a host and its port to urllib, which connected
+    to `exämple.org` under a Latin-1 Host header, #858's fault, with a `%` still in what was sent
+    (#845's review, P5-3; CR1, #917). No such address is a host and a port to every reader.
+
     Only an `https:` address is rewritten, and only to a name. IDNA folds more than scripts: the
     full-width digits of `１２７.0.0.1` become `127.0.0.1`, and full-width letters `localhost`. Plain
     `http:` is allowed to this computer alone and by its own words (:func:`_loopback`), so such a
@@ -209,6 +227,9 @@ def _host_as_sent(url: str) -> str:
     if parts.scheme.lower() != "https" or not host or not slashes or not rest.startswith(parts.netloc):
         return url
     user, at, host_port = parts.netloc.rpartition("@")
+    if escaped := _ESCAPED_IN_HOST.search(host_port):
+        raise EscapedHost(f"Download address unsupported: host has an escaped '{urllib.parse.unquote(escaped[0])}' "
+                          f"({escaped[0]}; write the host without escapes)")
     written, colon, port = host_port.partition(":")
     name = urllib.parse.unquote(written)        # as urllib sends it: Request.host is the host part with its escapes decoded
     if name.isascii():
@@ -546,6 +567,9 @@ def expected_sha256(asset: Asset, assets: list[Asset]) -> tuple[frozenset[str], 
                 data = r.read(_SUMS_MAX + 1)
         except TwoHosts:
             why.append(f"couldn't read {name}: its address's host name is two different hosts")
+            continue
+        except EscapedHost:
+            why.append(f"couldn't read {name}: its address's host has an escaped character that ends or divides a host")
             continue
         except NotFetched:
             why.append(f"couldn't read {name}: it isn't at an https: address")

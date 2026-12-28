@@ -1732,7 +1732,9 @@ def test_an_address_that_is_no_name_in_another_script_is_sent_as_it_is_written(t
                 "2003 and IDNA 2008 read as two different hosts (one with `\u00df`, `\u03c2` or a zero-width joiner or non-joiner in it) is not "
                 "downloaded from, and the install says so: written in its IDNA 2008 form (`xn--\u2026`), it is one host. Nor is a name "
                 "whose IDNA form changes when the name is written in lower case (`\u023aB.example`), which is no host an image is asked "
-                "from either (R3.1.1): the install says so, and written in lower case it is one host, and is downloaded from. Only an `https:` "
+                "from either (R3.1.1): the install says so, and written in lower case it is one host, and is downloaded from. Nor is an "
+                "`https:` address whose host part has a character that ends or divides it written as a `%` escape (`:`, `@`, `/`, `\\`, "
+                "`?`, `#`, `[` or `]`, as in `example.org%3A443`), which Http asks for nowhere either (R3.1.1): the install says so. Only an `https:` "
                 "address is read so, and only a name: a host that IDNA would make an address of (full-width digits) is left as written, "
                 "and plain `http:` is this computer's by its own words alone. A redirect names its host in the IDNA form already."
                 ) in " ".join(f.read().split())
@@ -1841,6 +1843,58 @@ def test_a_host_written_with_escapes_is_the_host_it_is_without_them(no_network, 
     assert len(spelt) == 3
     for one in spelt:
         assert _ends(one) == raw, (ascii(one), raw)
+    assert no_network == []
+
+
+# #845's pass 5, P5-3 (CR1, #917). How it slipped past: U07-1's spellings above escape a host's name and never the
+# characters around it, so the one place where this module's split of an address and urllib's differ was never
+# written. The class is still a host judged in one spelling and sent in another: `https://ex%C3%A4mple.org%3A443/x`
+# was one name to _host_as_sent, which left it as written, and a host and a port to urllib, which sent it under
+# #858's Latin-1 Host header. So each character that ends or divides a host part is written as an escape here, in
+# each host of the tables and in a plain one: a download refuses every one, exactly as Http's own rule does, and
+# nothing is looked up.
+_DIVIDES = {":": ["{}%3A443", "{}%3a8443"], "@": ["{}%40evil.example", "user%40{}"], "/": ["{}%2Fx", "{}%2f.evil.example"],
+            "\\": ["{}%5Cevil.example"], "?": ["{}%3Fx"], "#": ["{}%23x"], "[": ["%5B{}"], "]": ["{}%5D", "x%5d{}"]}
+
+
+@pytest.mark.parametrize("char", list(_DIVIDES))
+def test_a_host_part_with_a_character_that_divides_it_written_as_an_escape_is_not_downloaded_from_as_http_asks_for_none(tmp_path, no_network, char):
+    from appkata_core import http
+    names = ["example.org", "ex\u00e4mple.org", "ex%C3%A4mple.org", "\u043f\u0440\u0438\u043c\u0435\u0440.example"]
+    for name in names:
+        for form in _DIVIDES[char]:
+            host_part = form.format(name)
+            address = f"https://{host_part}/x.AppImage"
+            assert not http._a_host_and_port(host_part), host_part                      # Http's rule (R3.1.1)
+            with pytest.raises(install.EscapedHost) as e:
+                install._request(address)
+            escape = re.search("%(3a|40|2f|5c|3f|23|5b|5d)", host_part, re.I)[0]
+            assert str(e.value) == f"Download address unsupported: host has an escaped '{char}' ({escape}; write the host without escapes)"
+            with pytest.raises(install.NotFetched):
+                install.download(address, str(tmp_path / "x.AppImage"), timeout=5)
+            assert os.listdir(tmp_path) == [] and install.head_bytes(address, timeout=5) == b""
+            a = Asset("App.AppImage", "https://example.org/App.AppImage")
+            assert install.expected_sha256(a, [a, Asset("SHA256SUMS", address)]) == (
+                set(), "", "couldn't read SHA256SUMS: its address's host has an escaped character that ends or divides a host")
+    assert no_network == []
+    # the same characters as they are written still divide the address, and it is asked for: a port, and a user part
+    assert install._request("https://ex%C3%A4mple.org:443/x").host == "xn--exmple-cua.org:443"
+    assert install._request("https://example.org:8443/x").host == "example.org:8443"
+    # ...and an escape elsewhere in the address is the path's own
+    assert install._request("https://example.org/a%3Ab%40c%2Fd").full_url == "https://example.org/a%3Ab%40c%2Fd"
+
+
+def test_what_a_download_sends_for_any_spelling_of_a_host_part_has_no_escape_left_in_its_host(no_network):
+    # the docstring's own words, as an invariant: "the form written back has no % in it, so what is judged here is what is sent"
+    for address in _HOSTS_RAW:
+        host_part = address.split("//")[1].split("/")[0]
+        for spelt in {address, *_spellings(address), address.replace(host_part, host_part.replace(":", "%3A")),
+                      address.replace(host_part, host_part + "%3A443")}:
+            try:
+                req = install._request(spelt)
+            except install.NotFetched:
+                continue
+            assert "%" not in req.host and req.host.isascii(), (ascii(spelt), req.host)
     assert no_network == []
 
 
