@@ -42,6 +42,9 @@ ROOT = Path(__file__).resolve().parent.parent
 COVERAGE = ROOT / "build" / "coverage"
 SITE = ROOT / "build" / "site"
 PR = re.compile(r"\(#(\d+)\)$")
+# GitHub's own subject for a merge commit, "Merge pull request #957 from owner/branch": the branch it
+# names is the head repository's, a fork's account among them, which the site doesn't publish.
+MERGED = re.compile(r"^Merge pull request #(\d+) from \S+$")
 VERSION = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+_-]*$")
 # Each chart's frame, in SVG units; the page's script places the crosshair from the same.
 W, H, LEFT, RIGHT, TOP, BOTTOM = 360, 150, 40, 12, 10, 24
@@ -122,10 +125,13 @@ def git(*args):
 
 def entry(by_area):
     """This commit's point in the history: its totals by area, and the pull request its subject names
-    (a squash merge ends with "(#19)")."""
+    (a squash merge ends with "(#19)"; a merge commit's subject is GitHub's own, kept without the branch
+    it names)."""
     r = git("log", "-1", "--format=%H%n%cI%n%s", "HEAD")
     commit, date, subject = [*r.stdout.splitlines(), "", "", ""][:3]
-    m = PR.search(subject)
+    if merged := MERGED.match(subject):
+        subject = f"Merge pull request #{merged[1]}"
+    m = PR.search(subject) or merged
     return {"commit": commit, "date": date, "pr": int(m[1]) if m else None, "subject": subject, "areas": by_area}
 
 

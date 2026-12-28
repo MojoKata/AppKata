@@ -89,6 +89,13 @@ def test_an_entry_names_its_pull_request(monkeypatch):
     assert cs.entry({})["pr"] is None
 
 
+def test_a_merge_commits_entry_names_its_pull_request_and_not_the_branch_it_came_from(monkeypatch):
+    out = "e" * 40 + "\n2026-12-28T04:07:00-06:00\nMerge pull request #957 from someone/demo-merge-commit\n"
+    monkeypatch.setattr(cs, "git", lambda *a: subprocess.CompletedProcess(a, 0, out, ""))
+    e = cs.entry({})
+    assert (e["pr"], e["subject"]) == (957, "Merge pull request #957")
+
+
 def test_the_sums_are_their_areas_summed_from_their_counts():
     h = point("e" * 40, {"trust": area(100.0, 50.0, count=300), "sandbox": area(50.0, None),
                          "scripts": area(20.0, 60.0, count=100)})
