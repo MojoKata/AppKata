@@ -3402,6 +3402,58 @@ def test_no_message_handler_in_python_is_ever_taken_out():
     assert _names_of('def f():\n    """qInstallMessageHandler(None) is the crash."""\n    # qInstallMessageHandler\n    return 1\n', "qInstallMessageHandler") == []
 
 
+# CR1, #997, #932's class on the side that answers: the running AppKata has the handler in for its life, and after
+# the answer's write it called the socket's flush() and disconnectFromServer() from Python, which wait for the pipe
+# writer's mutex with Python's lock held, while that writer, on Windows, warns under its mutex from a thread of the
+# system's pool when the other end has gone, and the warning waits for Python's lock. The VM met the warning 701
+# times in 2,800 such clients and no hang. How it slipped past: round 3 closed the class where the hang was seen, on
+# the side that hands over, and the other side's calls were the same as ever. So after the answer's write Python
+# calls nothing of the socket's: Qt disconnects it when the answer is written, signal to slot, and deletes it.
+def test_the_running_appkata_answers_and_then_calls_nothing_of_the_sockets_from_python(be, tmp_path, monkeypatch):
+    import inspect
+    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtNetwork import QLocalSocket
+    from appkata import single
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    server = single.listen()
+    try:
+        assert server.listening
+        got = []
+        server.received.connect(got.append)
+        gone = []                                               # starts that write and are gone before they are answered (the VM's road)
+        for n in range(20):
+            sock = QLocalSocket()
+            sock.connectToServer(single.server_name())
+            assert sock.waitForConnected(1000)
+            sock.write(json.dumps({"link": "", "tray": True, "setupStopped": "", "start": f"gone-{n}"}).encode() + b"\n")
+            sock.waitForBytesWritten(1000)
+            sock.abort() if n % 2 else sock.disconnectFromServer()
+            gone.append(sock)
+        theirs = lambda: server.server.findChildren(QLocalSocket)       # noqa: E731
+        assert wait(lambda: len(got) == 20 and not theirs(), 10), (len(got), len(theirs()))   # each acted on, and its socket deleted
+        # ...and it answers the next start as before
+        sock, answer = QLocalSocket(), bytearray()
+        sock.connectToServer(single.server_name())
+        assert sock.waitForConnected(1000)
+        sock.write(json.dumps({"link": "", "tray": False, "setupStopped": ""}).encode() + b"\n")
+        sock.flush()
+        assert wait(lambda: (answer.extend(bytes(sock.readAll())) or True) and bytes(answer) == b"taken\n"), answer
+        assert len(got) == 21
+        # ...and is disconnected by Qt once the answer is written, with its socket deleted
+        assert wait(lambda: sock.state() == QLocalSocket.LocalSocketState.UnconnectedState and not theirs(), 5)
+        QCoreApplication.processEvents()
+    finally:
+        server.server.close()
+        single.let_go()
+    # the rule itself: once the answer is written, the socket is Qt's alone
+    read = inspect.getsource(single.Server._accept)
+    answer = read[read.index("sock.write(_ANSWER)"):read.index("sock.disconnected.connect(sock.deleteLater)")]
+    assert "sock.bytesWritten.connect(sock.disconnectFromServer)" in read[:read.index("sock.write(_ANSWER)")]
+    calls = [line.strip() for line in answer.splitlines()[1:] if "sock." in line and not line.strip().startswith("#")]
+    assert calls == ["sock.disconnectFromServer()     # nothing to answer, and nothing written that a thread of Qt's could be at"]
+    assert "flush" not in read.replace("`flush()`", "")
+
+
 # CR1, #993. hand_over was safe for any caller while it took the handler out itself; round 3 removed that (taking one
 # out is the crash), and from then on a hand-over met no handler in Python only because both callers run before
 # main() installs it. The docstring said so and nothing checked it: a caller after the install would bring #932's

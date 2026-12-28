@@ -312,9 +312,22 @@ class Server(QObject):
                             self.received.emit(msg)     # acted on here and now (app.py, from_other)...
                             if start is not None:
                                 self._acted.append(start)
-                        sock.write(_ANSWER)         # ...and only then answered: the start that sent it knows it was taken
-                        sock.flush()
-                    sock.disconnectFromServer()
+                        # ...and only then answered: the start that sent it knows it was taken. The write is the last
+                        # call Python makes on this socket: Qt disconnects it once the answer is written (below)
+                        sock.bytesWritten.connect(sock.disconnectFromServer)
+                        sock.write(_ANSWER)
+                    else:
+                        sock.disconnectFromServer()     # nothing to answer, and nothing written that a thread of Qt's could be at
+            # What follows the answer's write is Qt's own, connected signal to slot, with no Python in it. It was
+            # `flush()` and `disconnectFromServer()` called from here, each of which waits for the pipe writer's mutex
+            # with Python's lock held; and on Windows that writer warns from a thread of the system's pool, under
+            # its mutex, when the start at the other end has gone ("QWindowsPipeWriter: write failed."), which with
+            # the handler in (this AppKata has it for its life) waits for Python's lock: each for the other, and an
+            # AppKata held for good, there and silent to every later start. #932's class, on the answering side
+            # (CR1, #997). PR #970's VM run 3 met the warning for every client that closed 1 to 7 ms after its
+            # write, 701 lines over 2,800 clients, and no hang: the moment is narrow, and nothing bounds it.
+            # The socket is deleted when it is disconnected: each one stayed, the server's, for the AppKata's life.
+            sock.disconnected.connect(sock.deleteLater)
             sock.readyRead.connect(read)
             if sock.bytesAvailable():
                 read()
