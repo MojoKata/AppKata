@@ -5081,7 +5081,8 @@ def test_the_own_setups_record_keeps_what_another_process_wrote_while_it_was_dow
 # each kind of start on each platform, with the way back the environment is. What set the crash off is Qt 6.12's (U60):
 # a text laid out again after it was drawn, App Detail's README as the install's row appeared above it. A start that
 # draws with the graphics card's backend draws its text as curves, which hold (tests/test_backend.py draws one, and
-# has the class); Windows keeps the software backend, which scrolls a long README smoothly where curves don't.
+# has the class); Windows keeps the software backend, which on the VM scrolled a long README faster than curves did
+# (app.draws_in_software has the figures).
 #
 # PR #970's review, P2-3 (a regression of that default): it was made by writing `QT_QUICK_BACKEND=software` into the
 # process's own environment, which every app started from it is given, so a Qt Quick app opened on Windows drew in

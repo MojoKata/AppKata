@@ -413,9 +413,13 @@ def draws_in_software(tour: bool, windows: bool = os.name == "nt", env=None) -> 
     is Qt's (6.12.0 and 6.12.1): a Text whose glyphs are drawn again keeps its glyph nodes to use
     them again, and they are left in the renderer's batches in a state it can't use (draw_text_as_curves
     has the two faults). Text drawn as curves isn't kept that way, so a start with the graphics
-    card's backend no longer crashes, but a long README then scrolls a few steps a second, where
-    the software backend scrolls it smoothly: Windows keeps the software backend until the Qt
-    AppKata carries draws text that holds."""
+    card's backend no longer crashes, but on that VM, which has no graphics card of its own, a
+    long README then scrolls slower than with the software backend: turning the wheel over App
+    Detail's README, the installed build drew 17 to 23 frames a second against 28 (all the
+    screen capture that counted them could see), and the first change after one notch came at a
+    median of 123 to 149 ms against 50 to 63 (PR #1022's VM run, 30 notches a run; a first note
+    here of "a few steps a second" didn't reproduce). Windows keeps the software backend until
+    the Qt AppKata carries draws text that holds."""
     env = os.environ if env is None else env
     return (tour or windows) and not any(name in env for name in BACKEND_NAMED_BY)
 
