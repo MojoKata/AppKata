@@ -5519,6 +5519,42 @@ def test_the_builds_own_libraries_are_in_the_process_before_the_first_start_thro
             "libraries are loaded before the first one, so none is looked for in the user's `PATH` meanwhile."
             ) in " ".join(reqdocs.item("R15.16").split())
 
+# PR #1018's review, P1-4: with every started program given the user's environment, AppKata's own setup lost
+# `--data-dir`'s folder, which had reached it as `APPKATA_DATA`, and so did the AppKatas the setup starts: the
+# reason of `--setup-stopped` went to the default folder, where no AppKata waited for it, and `--after-update`
+# opened the new version there. How it slipped past: #982's fix was asked what an app is given, and one started
+# program starts AppKata again. The class is something that reached a program by the environment alone, lost when
+# the environment is made the user's. What an AppKata is to keep goes by argument: AppKata tells its setup the
+# folder, and the setup gives it to each AppKata it starts. Setup's own part is the VM's (an update from an
+# AppKata on a folder of its own); here each half is held to the other's words.
+def test_appkatas_own_setup_is_told_data_dirs_folder_and_gives_it_to_each_appkata_it_starts(env, server, monkeypatch, tmp_path):
+    import re
+    import reqdocs
+    from appkata import app
+    from appkata_core import install, platform
+    rec = _own_setup_downloaded(env, server, monkeypatch)
+    started = []
+    monkeypatch.setattr(w, "authenticode", lambda path: ("NotSigned", ""))
+    monkeypatch.setattr(w, "shell_execute", lambda program, args="", **how: started.append(args) or 0)
+    folder = os.environ["APPKATA_DATA"]
+    monkeypatch.setattr(platform, "_own", {"APPKATA_DATA": None})       # this AppKata was started with `--data-dir`
+    assert platform.own_data_dir() == folder and "APPKATA_DATA" not in platform.child_env(frozen_home="")
+    assert install.start_own_setup(rec, "/VERYSILENT /RELAUNCH=1") == 0
+    monkeypatch.setattr(platform, "_own", {})                           # ...and with none: nothing is added
+    assert platform.own_data_dir() == "" and install.start_own_setup(rec, "/VERYSILENT /RELAUNCH=1") == 0
+    assert started == [f'/VERYSILENT /RELAUNCH=1 /DATADIR="{folder}"', "/VERYSILENT /RELAUNCH=1"]
+    # the setup's half: the name it reads is the one AppKata writes, and both of its starts of AppKata take the argument
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "packaging", "windows", "appkata.iss"), encoding="utf-8") as f:
+        iss = f.read()
+    assert "ExpandConstant('{param:DATADIR|}')" in iss and "Result := ' --data-dir \"' + Folder + '\"';" in iss
+    starts = [line.strip() for line in iss.splitlines() if re.search(r"^Filename:.*Check: WantRelaunch|ExecAsOriginalUser\(", line.strip())]
+    assert len(starts) == 2 and "--after-update{code:DataDirArgument}" in starts[0] and "'--setup-stopped=other-account' + DataDirArgument('')" in starts[1]
+    # ...which is one AppKata's own start knows beside each of the setup's words
+    for word in ("--after-update", "--setup-stopped=other-account"):
+        assert app.parser().parse_args([word, "--data-dir", folder]).data_dir == folder
+    assert ("AppKata's own setup is such a program too: an AppKata it starts is given `--data-dir`'s folder as that argument (R2.11.5)."
+            ) in " ".join(reqdocs.item("R1.3").split())
+
 # CR1, #958 (the owner's decision B, walk thru of Dec 27). AppKata's own update kept, and at Restart AppKata ran, a
 # setup nothing verified: no checksum in its release and no Authenticode signature, which is R4.4's rule for any app
 # ("Unverified downloads can still be installed") applied to the one file that replaces the program doing the

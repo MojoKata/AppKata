@@ -1904,7 +1904,24 @@ def start_own_setup(rec: dict, args: str) -> int:
                 raise SetupUnchecked("Couldn't check the downloaded AppKata setup's digital signature. Restart AppKata to try again.")
             raise SetupChanged("The downloaded AppKata setup's digital signature no longer checks as it did, "
                                "so it wasn't run; update again.")
-        return windows.shell_execute(setup, args, elevate=False, wait=True, timeout=float("inf"))
+        return windows.shell_execute(setup, own_setup_arguments(args), elevate=False, wait=True, timeout=float("inf"))
+
+
+def own_setup_arguments(args: str) -> str:
+    """The setup's arguments, with the data folder this AppKata was started with (`--data-dir`), if
+    any, as `/DATADIR="<folder>"`: the setup gives it, as `--data-dir`, to each AppKata it starts
+    (appkata.iss, DataDirArgument).
+
+    The setup is started as any program is, with the user's environment, which has nothing of
+    `--data-dir` (platform.child_env), and the AppKatas it starts are given the setup's. So from
+    an AppKata on a folder of its own, the setup's `--setup-stopped` start looked for the AppKata
+    of the default folder, found none, and kept the reason there, where the one waiting for it
+    never read it; and `--after-update` opened AppKata on the default folder (PR #1018's review,
+    P1-4). No folder's name holds a `"` on Windows, and Inno Setup reads a quoted value to its
+    closing quote, a backslash before it included."""
+    from .platform import own_data_dir
+    folder = own_data_dir()
+    return f'{args} /DATADIR="{folder}"' if folder else args
 
 
 # Why AppKata's own setup installed nothing, as the setup says it to the AppKata it starts again

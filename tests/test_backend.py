@@ -2563,7 +2563,8 @@ def test_the_setup_starts_the_version_it_installed_as_its_own_start_and_the_requ
     with open(os.path.join(here, "packaging", "windows", "appkata.iss"), encoding="utf-8") as f:
         iss = f.read().splitlines()
     relaunch = [line for line in iss if line.startswith("Filename:") and "Check: WantRelaunch" in line]
-    assert relaunch == ['Filename: "{app}\\appkata.exe"; Parameters: "--after-update"; Flags: nowait runasoriginaluser; Check: WantRelaunch']
+    # ...on the data folder of the AppKata that started the setup (DataDirArgument; tests/test_windows.py has that half)
+    assert relaunch == ['Filename: "{app}\\appkata.exe"; Parameters: "--after-update{code:DataDirArgument}"; Flags: nowait runasoriginaluser; Check: WantRelaunch']
     # a setup run by hand opens AppKata as a plain start, from its last page
     assert [line for line in iss if line.startswith("Filename:") and "--after-update" not in line] == [
         'Filename: "{app}\\appkata.exe"; Description: "Open AppKata"; Flags: postinstall nowait skipifsilent runasoriginaluser; Check: not WantRelaunch']

@@ -77,6 +77,14 @@ def set_own(name: str, value: str, unless_set: bool = False) -> None:
     os.environ[name] = value
 
 
+def own_data_dir() -> str:
+    """The data folder this start was given with `--data-dir`, "" where it was given none. It is
+    this process's own (set_own), so no program it starts is given it in its environment; an
+    AppKata it starts, or has its setup start, is given it as that argument again (PR #1018's
+    review, P1-4 and P1-5)."""
+    return os.environ.get("APPKATA_DATA", "") if "APPKATA_DATA" in _own else ""
+
+
 def _inside(path: str, folder: str) -> bool:
     path, folder = os.path.normcase(os.path.abspath(path)), os.path.normcase(os.path.abspath(folder))
     return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
