@@ -64,6 +64,9 @@ APPIMAGE_RUNTIME = ("APPIMAGE", "APPDIR", "ARGV0", "OWD")
 # bootloader's own names, and lists the start puts its own folder into.
 FROZEN_PREFIX = "_PYI_"
 FROZEN_LISTS = ("PATH",)
+# What a library AppKata imports writes into the environment by being imported, where the user's holds none or an
+# empty one, and the modules whose import does it: PySide6's own default for its enums (shiboken's support package).
+WRITTEN_AT_IMPORT = {"PYSIDE6_OPTION_PYTHON_ENUM": ("PySide6", "shiboken6")}
 
 
 def set_own(name: str, value: str, unless_set: bool = False) -> None:
@@ -75,6 +78,28 @@ def set_own(name: str, value: str, unless_set: bool = False) -> None:
         return
     _own.setdefault(name, os.environ.get(name))
     os.environ[name] = value
+
+
+def note_before_imports(env=None, imported=None) -> None:
+    """Remember what the user's environment holds under each name an import is about to write
+    (`WRITTEN_AT_IMPORT`), as set_own remembers what it writes over, so that child_env gives a
+    started program the user's. Called by the `appkata` package as it is first imported, which
+    every entry does before any of Qt: `python -m appkata` from source and in the AppImage, and
+    the Windows build's own script.
+
+    PySide6 writes `PYSIDE6_OPTION_PYTHON_ENUM=True` at its first import. The Windows build's
+    first hook records the name, but AppRun doesn't and a run from source records nothing, so
+    there every program AppKata started was given it where the user had none (PR #1018's review,
+    P2-7). A name the packaging's start recorded already is left to that record, and one whose
+    module is imported already can't be told from the user's own and is left as it is.
+
+    `env` and `imported` are this process's, given by a test."""
+    env = os.environ if env is None else env
+    imported = sys.modules if imported is None else imported
+    for name, modules in WRITTEN_AT_IMPORT.items():
+        if name in _own or name in env.get(SET_BY_START, "").split() or any(m in imported for m in modules):
+            continue
+        _own[name] = env.get(name)
 
 
 def own_data_dir() -> str:
@@ -107,7 +132,8 @@ def child_env(env=None, own: dict | None = None, frozen_home: str | None = None)
     And `--data-dir` reached every one as `APPKATA_DATA`.
 
     Four kinds, each taken out by what made it:
-    - what this process wrote (set_own): the name is as it was before;
+    - what this process wrote (set_own), or a library it imports wrote at its import
+      (note_before_imports): the name is as it was before;
     - what the packaging's start wrote (AppRun; the Windows build's first hook, for Qt's names
       that PyInstaller's hook then assigns): the names in `APPKATA_SET`, each as
       `APPKATA_WAS_<name>` kept it, and those names of AppKata's own;

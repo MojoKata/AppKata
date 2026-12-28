@@ -6040,6 +6040,52 @@ def _waits(done, seconds=20):
     return done()
 
 
+# PR #1018's review, P2-7: PySide6 writes `PYSIDE6_OPTION_PYTHON_ENUM=True` into the environment at its first import,
+# where the user's has none. The Windows build's first hook records the name (P1-6), but the AppImage's AppRun names
+# only its Python settings and a run from source records nothing, so there every program AppKata started was given
+# it. How it slipped past: P1-6 asked what the Windows build's start writes, and the audit of writes
+# (test_only_set_own_writes_to_the_environment) reads AppKata's source, where this write isn't. The class is a write
+# to the environment by a library, at its import. So the record is made where every entry passes before Qt, the
+# `appkata` package's own import, and is asked for here in a process that imports as AppKata does.
+@pytest.mark.parametrize("users", [None, "", "2", "true"], ids=["none", "empty", "the user's own", "the user's own, which PySide6 rewrites"])
+def test_what_pyside6_writes_at_its_import_is_as_the_user_had_it_in_a_started_programs_environment(monkeypatch, tmp_path, users):
+    import ast
+    import sys
+    from appkata_core import platform
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+    name = "PYSIDE6_OPTION_PYTHON_ENUM"
+    assert platform.WRITTEN_AT_IMPORT == {name: ("PySide6", "shiboken6")}
+    # a process that imports as every entry does: the package, then Qt, then an app is started
+    env = {k: v for k, v in os.environ.items() if k not in (name, "APPKATA_SET") and not k.startswith("APPKATA_WAS_")}
+    if users is not None:
+        env[name] = users
+    ran = subprocess.run([sys.executable, "-c", "import os, appkata, PySide6.QtCore\nfrom appkata_core import platform\n"
+                          f"print(repr((os.environ.get({name!r}), platform.child_env().get({name!r}))))"],
+                         env={**env, "PYTHONPATH": src}, capture_output=True, text=True, timeout=120)
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout.strip() == repr(("2" if users == "2" else "True", users))       # PySide6 writes it where there is none; the app has the user's
+    # the record itself: left to the packaging's where that has the name (the Windows build's first hook), and not
+    # made where the import has happened, when what is there can't be told from the user's own
+    monkeypatch.setattr(platform, "_own", {})
+    platform.note_before_imports({"APPKATA_SET": f"QT_PLUGIN_PATH {name}", "APPKATA_WAS_" + name: "2", name: "True"}, imported={})
+    platform.note_before_imports({name: "True"}, imported={"shiboken6": object()})
+    assert platform._own == {}
+    platform.note_before_imports({} if users is None else {name: users}, imported={"os": os})
+    platform.note_before_imports({name: "True"}, imported={})                            # asked again: the first record stays
+    assert platform._own == {name: users}
+    assert platform.child_env({"HOME": "/home/u", name: users or "True"}, frozen_home="") == {"HOME": "/home/u", **({} if users is None else {name: users})}
+    # every entry passes it before Qt: the package's own import is its first statements, and both entries import from the package
+    with open(os.path.join(src, "appkata", "__init__.py"), encoding="utf-8") as f:
+        first = [ast.unparse(n) for n in ast.parse(f.read()).body if not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant))]
+    assert first == ["from appkata_core.platform import note_before_imports", "note_before_imports()"]
+    for entry, imports in ((os.path.join(src, "appkata", "__main__.py"), "from .app import main"),
+                           (os.path.join(os.path.dirname(src), "packaging", "windows", "appkata_gui.py"), "from appkata.app import main")):
+        with open(entry, encoding="utf-8") as f:
+            assert imports in [ast.unparse(n) for n in ast.parse(f.read()).body], entry
+    with open(platform.__file__, encoding="utf-8") as f:                                    # ...and the record's own module imports nothing of Qt's
+        assert not [n for n in ast.walk(ast.parse(f.read())) if isinstance(n, (ast.Import, ast.ImportFrom)) and "PySide6" in ast.unparse(n)]
+
+
 # PR #1018's review, P1-5: the two roads that start AppKata again gave it this process's whole environment, and the
 # list below judged them "its own environment is its own". It isn't the next process's: what this one wrote for
 # itself arrives there as if the user had set it, nothing records it, and every app the new AppKata opens is given
