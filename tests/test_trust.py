@@ -5189,7 +5189,7 @@ def test_an_https_host_of_another_script_is_taken_when_it_is_one_name_and_git_co
             # (each is told what an https address is held to, but the one with an empty part, which is told that: P2-1)
             assert str(e.value) == (gitsig.EMPTY_PART if ".." in host else gitsig.NOT_AN_HTTPS_ADDRESS) and gitsig.https_target(form.format(host)) is None, host
     assert "one name in every reading of IDNA" in gitsig.NOT_AN_HTTPS_ADDRESS
-    assert sync.preview_trust(Http(), "https://ตัวอย่าง.ไทย:99999/x").error.startswith("That isn't an https address a Trust can have")
+    assert sync.preview_trust(Http(), "https://ตัวอย่าง.ไทย:99999/x").error.startswith("Trust address unsupported: an https address must be https://host/path")
     r = " ".join(reqdocs.item("R7.6.1").split())
     assert ("A host may be written in another script, in an `https` address alone: with letters, the marks they are written with, and "
             "digits, of any script") in r
@@ -5836,7 +5836,7 @@ def test_an_address_that_is_not_https_or_ssh_is_refused_before_anything_looks_at
         gitsig.locate(url)
     said = refusal(url)
     assert str(e.value) == said
-    assert gitsig.NOT_AN_ADDRESS == ("that isn't an address a Trust can have: it is an https or ssh URL of a git repository, or the short SSH form "
+    assert gitsig.NOT_AN_ADDRESS == ("Trust address unsupported: must be an https or ssh URL of a git repository, or the short SSH form "
                                      "with its user (git@host:path); for a short form without one (host:path), add the user or write an ssh:// URL")
     p = sync.preview_trust(Http(), url)                                # typed
     assert p.error == said[:1].upper() + said[1:] + "." and not p.signers and not p.repo_dir
@@ -5883,10 +5883,10 @@ def test_a_forge_address_names_its_file_and_branch_percent_encoded_as_a_browser_
 @pytest.mark.parametrize("rest", ["main/a%00b/AppKata.md", "main/a%0Ab/AppKata.md", "main/docs/AppKata%7F.md", "ma%1Fin/docs/AppKata.md",
                                   "main/%09/AppKata.md"])
 def test_an_address_whose_encoded_path_holds_a_control_character_is_refused(rest):
-    with pytest.raises(gitsig.GitError, match="isn't an address a Trust can have"):
+    with pytest.raises(gitsig.GitError, match="Trust address unsupported: must be an https or ssh URL"):
         gitsig.locate(WEB + rest)
     if rest.startswith("main/"):
-        with pytest.raises(gitsig.GitError, match="isn't an address a Trust can have"):
+        with pytest.raises(gitsig.GitError, match="Trust address unsupported: must be an https or ssh URL"):
             gitsig.locate("https://example.org/" + rest[5:])
 
 
@@ -6012,7 +6012,7 @@ def no_clone(monkeypatch):
 
 def test_adding_a_trust_says_that_its_address_is_refused(env, tmp_path, no_clone):
     p = sync.preview_trust(Http(), f"--upload-pack=touch {tmp_path / 'marker'};:")
-    assert p.error == ("That isn't an address a Trust can have: it is an https or ssh URL of a git repository, or the short SSH form "
+    assert p.error == ("Trust address unsupported: must be an https or ssh URL of a git repository, or the short SSH form "
                        "with its user (git@host:path); for a short form without one (host:path), add the user or write an ssh:// URL.")              # the Add trust dialog's message: what is accepted
     assert not p.signers and not p.repo_dir and not (tmp_path / "marker").exists()
 
@@ -6980,7 +6980,7 @@ def test_each_problem_of_an_import_is_one_line_of_the_app_log_whatever_of_the_fi
     for quoted in ("ERROR forged line [31m" + "z" * 178 + ": not a repository URL", "https://github.com/jo/xERROR forged line [31m" + "z" * 155 + ": its settings aren't an object; they're left out",
                    "https://github.com/jo/y: the download filter “(?ERROR forged line", "https://github.com/jo/z: the download filter (?ERROR forged line",
                    "ERROR forged line [31m" + "z" * 178 + ": no docs/ ERROR forged line [31mzzz", f"{repo.url}: no ERROR forged line [31mzzz",
-                   "ERROR forged line [31m" + "z" * 178 + ": that isn't an https address a Trust can have",
+                   "ERROR forged line [31m" + "z" * 178 + ": Trust address unsupported: an https address must be https://host/path",
                    "ERROR forged line [31m" + "z" * 178 + ": its authorities name one key twice",
                    f"{repo.url}: the latest change of docs/a WARNING forged.md ("):
         assert quoted in problems, quoted

@@ -252,7 +252,7 @@ def name_filter(pattern: str) -> Callable[[str], bool]:
     if not isinstance(pattern, str):    # a stored value of another type, as a file from outside can give one
         raise FilterError("not text")
     if len(pattern) > FILTER_LENGTH:    # before anything is done with its text, or kept of it
-        raise FilterError(f"longer than the {FILTER_LENGTH} characters a filter may have")
+        raise FilterError(f"must be {FILTER_LENGTH} characters or less")
     memory = FILTER_MEMORY
     # A filter RE2 had no memory to read isn't valid, as one it refuses isn't: a `MemoryError` went
     # past everything that checks a filter, each of which expects a FilterError, and ended the

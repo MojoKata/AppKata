@@ -919,7 +919,7 @@ def test_an_import_adds_a_source_without_its_filter_that_isnt_valid_and_says_so(
 def test_a_filter_too_long_is_refused_by_every_road_and_ends_no_thread(be, monkeypatch, tmp_path, caplog):
     import re2
     given, real = [], re2.compile
-    typed, why = r"\PL" * 43690, "longer than the 256 characters a filter may have"
+    typed, why = r"\PL" * 43690, "must be 256 characters or less"
     monkeypatch.setattr(re2, "compile", lambda pattern, options=None: (given.append(pattern), real(pattern, options))[1])
     said = f"the download filter isn't valid RE2 syntax ({why})"
     monkeypatch.setattr(sync, "sync_all", lambda db, http, progress=None: synced(db, release("1.0", APPIMAGE)))
@@ -5093,6 +5093,63 @@ def test_no_toast_and_no_error_names_the_app_but_where_it_names_the_product():
     r = " ".join(reqdocs.item("R5.5.2").split())
     assert "never names AppKata: its reader is in it." in r and 'tersely, as "<thing> <state>: <cause> (<action>)"' in r
     assert "Where a limit or a form is broken, it states what works, not what doesn't" in r
+
+
+# ...and the texts the QML shows, which said what AppKata does, can't do or will do ("AppKata keeps to it for
+# updates.", "If they sign again, AppKata asks again."): each text of a .qml file that names AppKata is one of these,
+# or fails. What stays is R5.5.2's: a button, title or label that acts on AppKata itself or names that choice, the
+# product where it is the thing shown or named, and its files by their names.
+_QML_NAMES_THE_PRODUCT = {
+    # buttons, titles and menu entries that act on AppKata itself
+    "Restart AppKata", "Quit AppKata", "Keep AppKata open", "About AppKata", "Install AppKata…", "Install AppKata?", "AppKata is quitting",
+    # its name as a title, and as the app shown: the window, the header, About, its own row in App Detail, the offer to install it
+    "AppKata", "AppKata ", "AppKata updates itself like any portable app and keeps older versions for a quick rollback.",
+    "This AppKata wasn't installed as an AppImage, so it only tells you about new versions; Update opens the release page.",
+    "Adds AppKata to the app menu with its icon, and points appkata:// links and starting at login at the installed copy.",
+    "/Downloads/AppKata-",
+    # labels that name a choice or a state by who does it (R4.5.3, R16.5)
+    "AppKata updates it", "Installed outside AppKata", "Outside AppKata",
+    # the badge a project shows, by its words
+    "A “Get it on AppKata” link opens Add source with the project filled in.",
+}
+# its files, by their names: AppKata.md, the two logs, an export
+_QML_FILES = ("AppKata.md", "AppKata.log", "AppKata-prev.log", "AppKata export")
+
+
+def _qml_texts(line):
+    """The string literals of a line of QML, without what follows a `//` outside them."""
+    out, i = [], 0
+    while i < len(line):
+        if line[i:i + 2] == "//":
+            break
+        if line[i] == '"':
+            j = i + 1
+            while j < len(line) and line[j] != '"':
+                j += 2 if line[j] == "\\" else 1
+            out.append(line[i + 1:j])
+            i = j
+        i += 1
+    return out
+
+
+def test_no_text_of_the_qml_names_the_app_but_where_it_names_the_product():
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    assert _qml_texts('text: "a // b" + "c\\"d" // "e"') == ["a // b", 'c\\"d']
+    named, kept = [], set()
+    for path in sorted(glob.glob(os.path.join(here, "src", "appkata", "qml", "*.qml"))):
+        with open(path, encoding="utf-8") as f:
+            for no, line in enumerate(f, 1):
+                for text in _qml_texts(line):
+                    rest = text.replace("restart AppKata", "")              # (where no Restart button is: see the test above)
+                    for name in _QML_FILES:
+                        rest = rest.replace(name, "")
+                    if "AppKata" not in rest:
+                        continue
+                    kept.add(text)
+                    if text not in _QML_NAMES_THE_PRODUCT:
+                        named.append(f"{os.path.basename(path)}:{no}: {text}")
+    assert named == [], "\n".join(named)
+    assert kept == _QML_NAMES_THE_PRODUCT                       # (and the list holds nothing the QML no longer says)
 
 
 def test_a_download_a_quit_stops_keeps_its_partial_file_where_a_cancel_deletes_it(tmp_path, monkeypatch):

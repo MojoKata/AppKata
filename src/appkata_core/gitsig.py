@@ -129,13 +129,13 @@ _HTTPS = re.compile(rf"^https://(?:({_USER})@)?({_HOST}|{_HOST6})(?::([0-9]+))?(
 # What stands in the brackets is an IPv6 address and nothing else (`ssh_target`): git also takes `[host:port]`
 # there, and any text at all.
 _SCP = re.compile(rf"^({_USER})@({_HOST}|{_HOST6}):(?!//|:)()({_TEXT}+)$")
-NOT_AN_ADDRESS = ("that isn't an address a Trust can have: it is an https or ssh URL of a git repository, "
+NOT_AN_ADDRESS = ("Trust address unsupported: must be an https or ssh URL of a git repository, "
                   "or the short SSH form with its user (git@host:path); for a short form without one (host:path), "
                   "add the user or write an ssh:// URL")
 # What an address in the form of an SSH one is told when it is refused: what such an address is held to (R7.6.1). It was
 # told the line above, an `ssh://` URL and a short form with its user too: to add the user it had, or to write the
 # URL it was, with no word of the "+" in its user, the port over 65535 or the "@[" after its host (CR1 #925).
-NOT_AN_SSH_ADDRESS = ("that isn't an SSH address a Trust can have: it is ssh://user@host:port/path or user@host:path, with ssh:// in small "
+NOT_AN_SSH_ADDRESS = ("Trust address unsupported: an SSH address must be ssh://user@host:port/path or user@host:path, with ssh:// in small "
                       "letters, where the user and "
                       'the host are spelled with letters, digits, ".", "-" and "_", the host in ASCII (or the host is an IPv6 address in brackets), the '
                       'port is a number up to 65535, nothing after the host holds "@[", and a short form\'s path neither starts with '
@@ -145,7 +145,7 @@ NOT_AN_SSH_ADDRESS = ("that isn't an SSH address a Trust can have: it is ssh://u
 _SSH_FORM = re.compile(r"^(?:(?i:ssh)://|[^\s@/:]+@[^\s/]*:)")
 _HTTPS_FORM = re.compile(r"^(?i:https)://")
 # and what one that starts `https://` is told (CR1 #923), for the same reason
-NOT_AN_HTTPS_ADDRESS = ("that isn't an https address a Trust can have: it is https://host/path, or https://user@host:port/path with a "
+NOT_AN_HTTPS_ADDRESS = ("Trust address unsupported: an https address must be https://host/path, or https://user@host:port/path with a "
                         'user or a port, with https:// in small letters, where the user and the host are spelled with letters, digits, ".", "-" and "_" (or the host '
                         "is an IPv6 address in brackets), a host in another script is one name in every reading of IDNA, the port is a "
                         "number up to 65535, and no password is written in it")

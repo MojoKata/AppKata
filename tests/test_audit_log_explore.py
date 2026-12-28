@@ -297,7 +297,7 @@ def test_an_import_leaves_out_each_download_filter_that_isnt_valid_and_says_whic
         "(missing ): " + "(" * 189 + "…); it's left out",
         # and one longer than a filter may be is never given to RE2 (PR #781's review, B2-2)
         "https://github.com/a/lines: the download filter (linux-arm64) “" + "(" * 80 + "…” isn't valid RE2 syntax "
-        "(longer than the 256 characters a filter may have); it's left out"]
+        "(must be 256 characters or less); it's left out"]
     kept = {r["url"].rsplit("/", 1)[1]: json.loads(r["settings"]) for r in db.all("SELECT url, settings FROM sources")}
     assert kept == {"valid": theirs["sources"][0]["settings"],
                     "some": {"track_only": True, "asset_filters": {"windows-x86_64": r"setup.*\.exe$"}},

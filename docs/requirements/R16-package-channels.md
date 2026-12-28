@@ -311,7 +311,7 @@ changes nothing of the one AppKata tracks.
 
 R16.4.2. **Adopting.** A foreign install (R4.5) that a channel link (R16.1.3) matches exactly (the
 Flatpak app ID, or the package name) is adoptable: the disabled **Installed outside AppKata**
-button (R4.5.3) becomes **Adopt**, with the tooltip "Track this copy with AppKata, without
+button (R4.5.3) becomes **Adopt**, with the tooltip "Track this copy, without
 reinstalling". Adopting records it as if AppKata had installed it, adds it to the Apps view, and
 is recorded in the Audit. A Flatpak installed for all users (`--system`) can be adopted too; changing
 it then needs the administrator password, which flatpak asks for itself. Matches by name only stay

@@ -1345,7 +1345,7 @@ def test_a_filter_longer_than_256_characters_is_not_valid_by_any_road_and_is_nev
     import time
     from appkata_core import transfer
     assert assets.FILTER_LENGTH == 256
-    why = "longer than the 256 characters a filter may have"
+    why = "must be 256 characters or less"
     longest = (fresh + r"-linux-x86_64\.AppImage$|").ljust(256, "x")
     assert len(longest) == 256 and _read_as_valid(longest, tmp_path) and compiles == [longest]
     assert not _read_as_valid(longest + "x", tmp_path) and assets.filter_fault(longest + "x") == why and compiles == [longest]

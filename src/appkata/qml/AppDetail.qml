@@ -298,7 +298,7 @@ Rectangle {
                               onClicked: backend.install(root.url) }
                     FButton { visible: !!root.d.foreign && !root.d.adoptable; text: "Installed outside AppKata"; icon: "ban"; enabledButton: false }
                     FButton { visible: !!root.d.foreign && !!root.d.adoptable; text: "Adopt"; icon: "check"; primary: true      // R16.4.2
-                              tip: "Track this copy with AppKata, without reinstalling"; onClicked: backend.adopt(root.url) }
+                              tip: "Track this copy, without reinstalling"; onClicked: backend.adopt(root.url) }
                     FButton { visible: root.d.state === "update"; text: root.busy ? Theme.busyLabel(root.busy) : "Update"; icon: "update"
                               primary: !root.d.updateAvoided; danger: !!root.d.updateAvoided
                               enabledButton: !root.busy; onClicked: backend.update(root.url) }
