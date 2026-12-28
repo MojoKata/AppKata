@@ -3823,6 +3823,16 @@ def test_a_starts_deadline_is_past_every_bound_of_its_hand_over_and_the_requirem
     assert (first, round(first + again, 1), round(first + again + 2 * qts - 0.3, 1)) == (4.6, 11.2, 20.9)
     assert app.LAST_RESORT_S == 30 > first + again + 2 * qts
     assert app._AFTER_THE_DUMP_S == 2                           # R1.9's "on Windows 2 seconds later" (PR #970's review, P1-6)
+    # ...and the comment that gives the sums says what else the deadline is over, which they don't count (P1-7): a start's
+    # writes of AppKata's record wait for the database's lock, up to sqlite3's own default
+    import sqlite3
+    from appkata_core import db
+    with open(app.__file__, encoding="utf-8") as f:
+        margin = f.read().split("LAST_RESORT_S = 30")[0].rsplit("# ----", 1)[1]
+    assert "the database's work is inside it too" in " ".join(margin.replace("#", " ").split())
+    assert "sqlite3.connect(path, check_same_thread=False, isolation_level=None)" in inspect.getsource(db.DB.__init__)
+    assert sqlite3.connect(":memory:").execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+    assert first + again + 2 * qts - 0.3 + 5.0 < app.LAST_RESORT_S
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
         req = f.read()

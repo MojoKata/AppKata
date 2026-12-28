@@ -110,6 +110,10 @@ def setup_stopped_unheard(why: str, running: bool = False) -> int:
 # asking again (single.ASK_AGAIN_S) and the last asking's own 1.6 s make 11.2 s; on Windows a busy pipe adds Qt's
 # own 5 s to a connect (CR1, #939), which is 8.8 s for the first asking and 20.9 s with such a connect in the last
 # asking too.
+# The deadline is over more than the hand-over: the database's work is inside it too, where a start keeps a reason in
+# AppKata's record (setup_stopped_unheard, starts_that_never_ended), each a transaction that waits up to SQLite's
+# 5 s for another process's write to end. The sums above count none of it; one such wait fits beside the 20.9 s, and
+# a start held longer by the database is ended like any other, its reason in its file for the next start.
 LAST_RESORT_S = 30
 # On Windows the process is ended this long after its deadline, which is when where it was is written.
 _AFTER_THE_DUMP_S = 2
