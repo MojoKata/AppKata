@@ -767,10 +767,15 @@ class Backend(QObject):
         """AppKata's downloaded setup can't be run (install.start_own_setup): AppKata is again the
         version that runs, with its update to install, so "update again" is there to press. The
         record went on naming the new version, whose only button was Restart AppKata, and that
-        one could only say the same again."""
+        one could only say the same again.
+
+        Only the setup's keys go, from the record as it is now and in one transaction
+        (db.change_record). `rec`, which the caller read before its own work, was written back
+        whole less the setup, and what another process had written meanwhile went with it
+        (CR1, #979; P1-3's class). It is read here for the log line alone."""
         log.warning("AppKata's downloaded setup %s is not run and is forgotten", rec.get("pendingSetup"))
-        kept = self._without_setup(rec)
-        self.db.x("UPDATE installs SET version=?, record=? WHERE url=?", (APPKATA_VERSION, json.dumps(kept), APPKATA_REPO))
+        self.db.change_record(APPKATA_REPO, self._without_setup)
+        self.db.x("UPDATE installs SET version=? WHERE url=?", (APPKATA_VERSION, APPKATA_REPO))
         self.reload()
 
     @Slot()

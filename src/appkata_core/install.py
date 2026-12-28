@@ -2226,11 +2226,19 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             shutil.move(file, pending)
             # ...which can be days later, from a folder any program of the user's can write in: the record
             # keeps what was verified, and the restart holds the file to it (start_own_setup; CR1, #326)
-            rec = {**prev, "pendingSetup": pending, "pendingSha256": got, "pendingSignature": status,
-                   "verified": verified, "signer": signer}
-            db.x("""INSERT OR REPLACE INTO installs(url, name, version, date, asset, kind, record, installed_at)
-                    VALUES(?,?,?,?,?,?,?,?)""",
-                 (app["url"], app["name"], rel_version, app.get("date", ""), asset.name, kind, json.dumps(rec), now()))
+            setup = {"pendingSetup": pending, "pendingSha256": got, "pendingSignature": status, "verified": verified, "signer": signer}
+            # Only the setup's own keys change, in the record as it is now and in one transaction (db.change_record):
+            # written whole from `prev`, the record as it was when this install began, it undid what another
+            # process had written during the download, a start's kept reason (CR1, #979; P1-3's class).
+            rec = db.change_record(app["url"], lambda now_: {**now_, **setup}) if prev_row and not moving_from else None
+            if rec is not None:
+                db.x("UPDATE installs SET name=?, version=?, date=?, asset=?, kind=?, installed_at=? WHERE url=?",
+                     (app["name"], rel_version, app.get("date", ""), asset.name, kind, now(), app["url"]))
+            else:               # no record yet, or one that is another installation's: this one's begins here
+                rec = {**prev, **setup}
+                db.x("""INSERT OR REPLACE INTO installs(url, name, version, date, asset, kind, record, installed_at)
+                        VALUES(?,?,?,?,?,?,?,?)""",
+                     (app["url"], app["name"], rel_version, app.get("date", ""), asset.name, kind, json.dumps(rec), now()))
             ok = True
             return rec
         if phase:

@@ -2987,6 +2987,21 @@ def test_each_rewrite_of_appkatas_record_is_one_transaction_that_another_process
             "take_quit_waited": "quitWaited" not in rec, "the window says what was kept": "setupNote" not in rec}[rewrite]
 
 
+# CR1, #979, the backend's half: _forget_pending_setup wrote back the record _say_setup_end had read before its work,
+# less the setup, so a note written meanwhile went with it. The record is read first here, as _say_setup_end reads it,
+# a note is kept, and the setup is then forgotten: the note stays, and only the setup's keys go.
+def test_forgetting_a_setup_that_cant_be_run_changes_only_the_setups_keys_of_the_record_as_it_is_now(be, pending):
+    from appkata import backend
+    from appkata_core import __version__
+    did = pending("everyone")
+    read_earlier = own_install(be)[1]
+    assert backend.keep_setup_note(be.db, "kept meanwhile") and backend.note_quit_waited(be.db, True)
+    be._forget_pending_setup(read_earlier)
+    version, rec = own_install(be)
+    assert version == __version__ and not any(k in rec for k in backend.PENDING_SETUP) and not os.path.exists(did.file)
+    assert rec["setupNote"] == "kept meanwhile" and rec["quitWaited"] is True and rec["scope"] == "everyone"
+
+
 # PR #970's review, P1-8 (on the Windows VM the window said "AppKata: Update not installed: download unverified (no
 # checksum, no signature)"). The refusal of #958 was an InstallError like any install's, which the worker says after the
 # app's name, and for AppKata's own update that app is AppKata. How it slipped past: #958's test reads the exception

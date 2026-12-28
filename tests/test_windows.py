@@ -5047,6 +5047,35 @@ def _own_setup_downloaded(env, server, monkeypatch, status="NotSigned", signer="
     return install.install(env, {**APP, "selfSetup": True}, a, "exe", assets)
 
 
+# CR1, #979 (found in #970's round 1, after P1-3). The own setup's record was written whole from `prev`, the record as
+# it was when the install began, so what another process wrote to it during the download, a start's kept reason, was
+# gone. How it slipped past: P1-3's test asks the rewrites of the record's notes, and this write is install()'s. The
+# class is still a record read at one time and written whole at another, so a note is written here while the download
+# is being verified, and must be there beside the setup afterwards.
+def test_the_own_setups_record_keeps_what_another_process_wrote_while_it_was_downloaded(env, server, monkeypatch):
+    import json
+    import sqlite3
+    from appkata_core import install
+    from appkata_core.db import now
+    env.x("INSERT INTO installs(url, name, version, date, asset, kind, record, installed_at) VALUES(?,?,?,?,?,?,?,?)",
+          (APP["url"], APP["name"], "1.0", "", "", "exe", json.dumps({"installer": "inno", "scope": "me", "selfSetup": True}), now()))
+
+    def meanwhile(path):        # as a start does from its own process (app.py, setup_stopped_unheard)
+        other = sqlite3.connect(env.path, timeout=5, isolation_level=None)
+        other.execute("UPDATE installs SET record=json_set(record, '$.setupNote', 'kept meanwhile') WHERE url=?", (APP["url"],))
+        other.close()
+        return "NotSigned", ""
+    rec = _own_setup_downloaded(env, server, monkeypatch)
+    assert rec["pendingSetup"] and "setupNote" not in rec       # nothing written meanwhile: as it was
+    monkeypatch.setattr(w, "authenticode", meanwhile)
+    a = Asset("AppKata-9.9.9-setup.exe", server[1] + "/AppKata-9.9.9-setup.exe")
+    rec = install.install(env, {**APP, "selfSetup": True}, a, "exe", [a, Asset(a.name + ".sha256", a.url + ".sha256")])
+    row = env.one("SELECT version, asset, record FROM installs WHERE url=?", (APP["url"],))
+    stored = json.loads(row["record"])
+    assert stored == rec and stored["setupNote"] == "kept meanwhile" and stored["scope"] == "me"
+    assert stored["pendingSetup"] and stored["pendingSha256"] and stored["verified"] == "checksum" and row["asset"] == a.name
+
+
 # CR1, #933 (the owner's standing approval; the issue stays open for what sets the crash off). On the Windows 10 VM
 # AppKata crashed in Qt Quick's batch renderer after an install, and not with Qt Quick's software backend, which only
 # the tour used. The default is asked here for each kind of start on each platform, with the way back the environment is.
