@@ -69,26 +69,32 @@ def apply(db: DB, http: Http, data: dict, root: str | None = None) -> dict:
     each ended the import where it stood, with nothing to show for the entries before it (CR1 #948; a port of
     thousands of digits was one more, #945's review, U01-1). And then only a Trust's: a Source that is a
     string, a pin without its url, and a list of the file that is no list still ended it (#945's review, U05-3
-    and F3-2; the owner's decision 31: A). Cancelled is no Exception, and still ends it."""
+    and F3-2; the owner's decision 31: A). Cancelled is no Exception, and still ends it.
+
+    Each problem is returned as one line of bounded length (`_said`), whatever wrote it and whatever of the file
+    it quotes: the App log gets a line for each."""
     out = {"sources": 0, "trusts": 0, "skipped": 0, "problems": []}
     for s in _entries(data, "sources", out):
         try:
             u = urls.try_normalize(s.get("url", ""))
             if not u:
-                out["problems"].append(f"not a repository URL: {s.get('url')}")
+                # (it wrote the url as it came after the words: `None` for no url, nothing for an empty one, and a
+                # url's own line breaks: CR1 #955)
+                out["problems"].append(f"{_named(s, 'a Source')}: not a repository URL")
                 continue
             if db.one("SELECT 1 FROM sources WHERE url=?", (u,)):
                 out["skipped"] += 1
                 continue
             settings = s.get("settings")
+            named = _named({"url": u}, "a Source")          # by its address as it is stored, which is as long as it came
             if settings is not None and not isinstance(settings, dict):
                 # A Source's settings are an object, read as one wherever a Source is read. Text, a list or a number
                 # was stored as it came, with nothing said, and the Sources list then failed on it
                 # (#945's review, F3-1)
-                out["problems"].append(f"{u}: its settings aren't an object; they're left out")
+                out["problems"].append(f"{named}: its settings aren't an object; they're left out")
                 settings = None
             db.x("INSERT INTO sources(url, input_url, settings, added_at) VALUES(?,?,?,?)",
-                 (u, s.get("input_url") or s["url"], json.dumps(_valid_filters(settings or {}, u, out["problems"])), now()))
+                 (u, s.get("input_url") or s["url"], json.dumps(_valid_filters(settings or {}, named, out["problems"])), now()))
             out["sources"] += 1
         except Exception as e:       # noqa: BLE001 — see above
             _couldnt(out, "a Source", s, e)
@@ -113,7 +119,25 @@ def apply(db: DB, http: Http, data: dict, root: str | None = None) -> dict:
             out["problems"].append(f"{_named(t, 'a Trust')}: {err}")
         else:
             out["trusts"] += 1
+    out["problems"] = [_said(problem) for problem in out["problems"]]
     return out
+
+
+# The most characters of an entry's name or address a problem names it by (as `_couldnt` has of an error's text), and
+# the most a whole problem has: room for the longest name and the longest of the refusals (an address's, 411)
+_NAME_MOST = 200
+_PROBLEM_MOST = 700
+
+
+def _said(problem: str) -> str:
+    """A problem of the import as it is returned: one line (`one_line`) of `_PROBLEM_MOST` characters at most.
+    The file is someone else's, and so is the repository a Trust of it names, and a problem quotes them: a
+    Source's url, a Trust's name and `path`, a file's name in the repository, what git said. Each place that
+    writes a problem took care of what it quotes, or didn't: a Source's url was written as it came, a Trust's
+    `path` came back in "no <path> in the repository" with its line breaks and 10,000 characters, and
+    `importFrom` writes each problem to the App log, where the file's own text then started a line (CR1 #955).
+    So it is done here, once, for every problem there is."""
+    return one_line(problem)[:_PROBLEM_MOST]
 
 
 def _entries(data: dict, key: str, out: dict) -> list:
@@ -130,11 +154,13 @@ def _named(entry, what: str) -> str:
     """How a problem names an entry of the file: a Trust by its name, any entry by its address, each only where it
     is text that isn't empty, else as `what` ("a Trust", "a Source", "a pin"). Either was taken as it came: a
     name that is an object or a number was written out in Python's form (`{'x': 1}: ...`, `5: ...`), which
-    says nothing of which entry it is, where the address beside it would (#945's review, G3-1)."""
+    says nothing of which entry it is, where the address beside it would (#945's review, G3-1). It is one line
+    of the text, and its first `_NAME_MOST` characters: a name of 5,000 was a problem of 5,219, and left no room
+    in a bounded one for what is wrong (CR1 #955)."""
     if isinstance(entry, dict):
         for key in ("name", "url") if what == "a Trust" else ("url",):
             if isinstance(entry.get(key), str) and one_line(entry[key]):
-                return one_line(entry[key])
+                return one_line(entry[key])[:_NAME_MOST]
     return what
 
 
@@ -146,7 +172,7 @@ def _couldnt(out: dict, what: str, entry, e: Exception) -> None:
 
 def _valid_filters(settings: dict, url: str, problems: list[str]) -> dict:
     """A Source's settings without the download filters that aren't valid RE2 syntax (R2.6.4), each
-    one said in `problems`: the Source is added, and AppKata chooses its file where a filter was left
+    one said in `problems`, which name the Source as `url`: the Source is added, and AppKata chooses its file where a filter was left
     out. The file may be someone else's, and a filter kept as it came stopped every reload, and every
     later start, once its Source had release files (CR1 #479). Every platform's filter is checked:
     what is kept here is exported again.

@@ -6521,6 +6521,64 @@ def test_an_imports_problem_names_an_entry_by_its_name_or_address_only_where_tha
     assert said == ["a Source", "a Source", "a pin", "https://github.com/jo/x", "https://example.org/a", "https://example.org/b", "https://example.org/c",
                     "Reviews of mine", "a Trust", "a Trust", "No address"], out["problems"]
     assert not any("{" in p.partition(": it couldn't")[0] for p in out["problems"])
+    # CR1 #955: a Source that is no repository's was the one entry still named by its url as it came, after the words:
+    # `None` for no url and for null, nothing for an empty one, and a url of several lines with its line breaks
+    out = transfer.apply(db, Http(), {"sources": [{}, {"url": None}, {"url": ""}, {"url": "x\nINFO forged line"}, {"url": "\n \t"}, {"url": "y" * 5000}],
+                                      "trusts": [{"url": "https://example.org/e", "name": "N" * 5000, **twice}]})
+    assert out["problems"] == ["a Source: not a repository URL"] * 3 + ["x INFO forged line: not a repository URL", "a Source: not a repository URL",
+                               "y" * 200 + ": not a repository URL", "N" * 200 + ": its authorities name one key twice"], out["problems"]
+
+
+# CR1 #955 (#945's pass 4; latent). An import's problem quotes the file, which is someone else's, and the repository a
+# Trust of it names, and `importFrom` writes each problem to the App log as a line: a Source's url with a line
+# break started a line of its own there (`x\nINFO forged line`), and a Trust's `path` of a line break and 10,000
+# characters came back whole in "no <path> in the repository". G3-1's fix made one line of an entry's name and
+# address, and left the url beside it and everything a problem says after the name. How it slipped past: each
+# place that writes a problem was left to take care of what it quotes, and the tests named entries by short text
+# of one line. The class is CR1.3-7's, someone else's text written into a file of lines, so it is held where
+# every problem passes, by what comes out: each text of an import that a problem can quote is several lines and
+# long here, in a Source, a pin and a Trust, one that is fetched too, and each problem is one line of the log.
+def test_each_problem_of_an_import_is_one_line_of_the_app_log_whatever_of_the_file_it_quotes(env):
+    import logging
+    from appkata_core import transfer
+    from appkata_core.install import one_line
+    repo, db, root = env
+    keys = SshKeys()
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", ssh_seed=A)
+    write(repo, TABLE + row("Xz", 4), "docs/a\nWARNING forged.md")                # a file of the repository, with a name of two lines
+    devtools.commit(repo, "second", author="Sam", email="sam@x.org")
+    long = "\nERROR forged line\r\u2028\x1b[31m" + "z" * 10000
+    auths = {"authorities": exported(keys, 0)}
+    out = transfer.apply(db, Http(), {
+        "sources": [{"url": long}, {"url": "https://github.com/jo/x" + long, "settings": "abc"}, {"url": "https://github.com/jo/y", "settings": {"asset_filter": "(" + long}},
+                    {"url": "https://github.com/jo/z", "settings": {"asset_filters": {long: "(", "linux": "(" + long}}}, {"url": [long]}, long],
+        "app_settings": [{"url": [long]}, {long: 1}, long],
+        "trusts": [{"url": repo.url, "name": long, "path": "docs/" + long, **auths}, {"url": repo.url, "path": long, **auths},
+                   {"url": repo.url + long, "name": long, **auths}, {"url": "https://example.org/x", "name": long, "authorities": exported(keys, 0) * 2},
+                   {"url": repo.url, "name": long, "authorities": [{"kind": long, "fingerprint": long}]},
+                   {"url": repo.url, "path": "docs/a\nWARNING forged.md", **auths}, {long: long}, long]}, root)
+    assert out["trusts"] == 0 and len(out["problems"]) == 18, [p[:300] for p in out["problems"]]
+    for p in out["problems"]:
+        assert p == one_line(p) and 0 < len(p) <= 700 and "\x1b" not in p and "\u2028" not in p, p[:300]
+    # what each quotes: a Source's url, as it came and as it is stored, a filter and its platform, a Trust's name, its
+    # address, its `path`, which git was asked for, and a file's name in the repository
+    problems = "\n".join(out["problems"])
+    for quoted in ("ERROR forged line [31m" + "z" * 178 + ": not a repository URL", "https://github.com/jo/xERROR forged line [31m" + "z" * 155 + ": its settings aren't an object; they're left out",
+                   "https://github.com/jo/y: the download filter “(?ERROR forged line", "https://github.com/jo/z: the download filter (?ERROR forged line",
+                   "ERROR forged line [31m" + "z" * 178 + ": no docs/ ERROR forged line [31mzzz", f"{repo.url}: no ERROR forged line [31mzzz",
+                   "ERROR forged line [31m" + "z" * 178 + ": that isn't an https address a Trust can have",
+                   "ERROR forged line [31m" + "z" * 178 + ": its authorities name one key twice",
+                   f"{repo.url}: the latest change of docs/a WARNING forged.md ("):
+        assert quoted in problems, quoted
+    # as the App log writes them (`applog.setup`'s format, `importFrom`'s line): a line for each, and no other
+    line = logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s", "%Y-%m-%d %H:%M:%S")
+    written = "".join(line.format(logging.LogRecord("appkata", logging.WARNING, "", 0, "import: %s", (p,), None)) + "\n" for p in out["problems"])
+    assert len(written.splitlines()) == len(out["problems"]) and all(" WARNING appkata: import: " in each for each in written.splitlines())
+    assert "forged" in written and not any(each.startswith(("ERROR", "WARNING", "INFO")) for each in written.splitlines())
+    r = " ".join(reqdocs.item("R11.2").split())
+    assert ("Each problem is one line there, of 700 characters at most, and names its entry by its name or address, 200 characters of it at most, "
+            "or where that is no text as what it is (`a Source`, `a pin`, `a Trust`).") in r
 
 
 # B2-2. The Windows tier has no gpg, so a test marked `needs_gpg` skips there, and a skip its list doesn't name
