@@ -213,8 +213,9 @@ class Backend(QObject):
         self._window_open: bool | None = None
         # what was to be said while nobody saw the window, kept for its next opening (_say): (kind, text),
         # `_KEPT_MOST` at most, and how many more there were
-        self._kept_said: list[tuple[str, str]] = []
-        self._kept_more = 0
+        # (each text once, with its kind, in the order they came; and the texts that went over the most)
+        self._kept_said: dict[str, str] = {}
+        self._kept_unsaid: set[str] = set()
         # AppKata's own setup is running, started by Restart AppKata, and closes this AppKata when it
         # installs (_restart_self); and whether it has said why it didn't (setupStopped)
         # AppKata's own setup (_restart_self): begun from Restart AppKata until what it ended with has been said
@@ -595,23 +596,30 @@ class Backend(QObject):
         4.5 s in a window nobody saw: "Demo 1.0 installed.", "Sync failed: ..." (CR1 #980).
 
         Both kinds are kept, an error and a confirmation, none dropped on purpose; the same message
-        once, at its latest place. `_KEPT_MOST` at most: over it an older confirmation goes before
-        any error, then the oldest error, and the count of those is said with the rest. Kept by this
-        AppKata alone, as what a Quit stopped is: the next start has nothing to say of them.
+        once, at its latest place, and as an error if it came as one: the message is its text, so
+        one text that came as both kinds was said twice ("A · A"). `_KEPT_MOST` at most: over it an
+        older confirmation goes before any error, then the oldest error, and how many texts the
+        opening then doesn't say is said with the rest. That is a count of texts, not of drops: one
+        that went and came again is kept again and said, and was still counted ("E2 · E3 · E4 · E5 ·
+        E0 · 2 more", of six messages; #1025's review, P1-6). The App log has each one that went,
+        as not said: the count sends the user there for those. Kept by this AppKata alone, as what
+        a Quit stopped is: the next start has nothing to say of them.
 
         A Backend no window has told anything (`_window_open` None) has no window whose opening
         would say what was kept, so its toast is said as it comes."""
         if self._window_open is not False:
             self.toast.emit(kind, text)
             return
-        if (kind, text) in self._kept_said:
-            self._kept_said.remove((kind, text))
-        self._kept_said.append((kind, text))
-        if len(self._kept_said) > _KEPT_MOST:
-            infos = [i for i, (k, _) in enumerate(self._kept_said) if k != "error"]
-            del self._kept_said[infos[0] if infos else 0]
-            self._kept_more += 1
+        if self._kept_said.pop(text, kind) == "error":
+            kind = "error"
+        self._kept_unsaid.discard(text)
+        self._kept_said[text] = kind
         log.info("AppKata's window is closed: said when it next opens, %s", text)
+        if len(self._kept_said) > _KEPT_MOST:
+            goes = next((t for t, k in self._kept_said.items() if k != "error"), next(iter(self._kept_said)))
+            del self._kept_said[goes]
+            self._kept_unsaid.add(goes)
+            log.info("over %d kept for the window: not said when it opens, %s", _KEPT_MOST, goes)
 
     def _say_stopped(self, text: str) -> None:
         """Say that a Quit stopped an install ("<app>: Cancelled by app quit"): in the window, or,
@@ -1076,13 +1084,13 @@ class Backend(QObject):
             stopped = [f"{', '.join(names)}: Cancelled by app quit"]
         # ...and every other message that came while nobody saw the window (_say): the errors before the
         # confirmations, then how many more there were than are kept
-        others, more, self._kept_said, self._kept_more = self._kept_said, self._kept_more, [], 0
-        stopped += [t for k, t in others if k == "error"] + [t for k, t in others if k != "error"]
+        others, more, self._kept_said, self._kept_unsaid = self._kept_said, len(self._kept_unsaid), {}, set()
+        stopped += [t for t, k in others.items() if k == "error"] + [t for t, k in others.items() if k != "error"]
         if more:
             stopped.append(f"{more} more in the App log")
         text = said.get("text")
         kind = said["kind"] if said.get("kind") in ("info", "error") else "error" if said else "info"
-        if any(k == "error" for k, _ in others):
+        if "error" in others.values():
             kind = "error"
         if text is not None:
             log.info("said as the window opens, %s: %s", "why AppKata's setup installed nothing" if kind == "error"

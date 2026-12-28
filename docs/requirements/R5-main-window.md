@@ -54,9 +54,10 @@ closed by a Quit that waits (R1.7.3). One rule holds for every message, of eithe
 finished action: it is kept by the running AppKata and said when the window next opens, in the
 one message that stays until it is closed (R2.11.5), after what was kept of AppKata's own setup
 and of what a Quit stopped, the errors before the confirmations. The window a second start
-brings back while a Quit waits says it only once that Quit is cancelled. The same message is kept once.
-At most 5 are kept, an older confirmation going before any error, and the message then ends
-with how many more the App log has. None is dropped on purpose, and none is kept past the
+brings back while a Quit waits says it only once that Quit is cancelled. The same message is kept once,
+as an error if it came as one. At most 5 are kept, an older confirmation going before any error, and
+the message then ends with how many more the App log has: the messages it doesn't say, each of which
+the App log has as not said. None is dropped on purpose, and none is kept past the
 running AppKata: only the setup's are in its record.
 
 R5.5.2. **What a message says.** A message (a toast, an error, a refusal, a dialog's text that

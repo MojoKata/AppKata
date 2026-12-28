@@ -4941,21 +4941,21 @@ def test_a_toast_of_each_kind_for_a_window_nobody_sees_is_kept_and_said_when_it_
         wait(lambda: toasts or be._kept_said, 2)
     be.windowShown()
     say()                                                       # in a window that is open: a toast of now
-    assert toasts == [(kind, text)] and kept == [] and be._kept_said == []
+    assert toasts == [(kind, text)] and kept == [] and be._kept_said == {}
     del toasts[:]
     if nobody_sees == "a Quit that waits":
         be._quitting = True                                     # (quitConfirmed, with something to wait for)
         be.windowHidden()
         say()
         be.windowShown()                                        # a second start brings the window back: it says only that AppKata is quitting
-        assert toasts == [] and kept == [] and be._kept_said == [(kind, text)]
+        assert toasts == [] and kept == [] and be._kept_said == {text: kind}
         be.keepOpen()                                           # Keep AppKata open: the window is a running AppKata's again
     else:
         be.windowHidden()
         say()
-        assert toasts == [] and kept == [] and be._kept_said == [(kind, text)]
+        assert toasts == [] and kept == [] and be._kept_said == {text: kind}
         be.windowShown()
-    assert toasts == [] and kept == [(kind, text)] and be._kept_said == []      # said once, as a message that stays
+    assert toasts == [] and kept == [(kind, text)] and be._kept_said == {}      # said once, as a message that stays
     be.windowHidden(), be.windowShown()
     assert kept == [(kind, text)]
 
@@ -5004,11 +5004,51 @@ def test_what_is_kept_for_the_window_is_one_message_errors_first_each_once_and_f
     del kept[:]
     be.windowHidden(), be._toast.emit("info", "App 1.0 installed."), be.windowShown()
     assert kept == [("info", "App 1.0 installed.")]             # the count starts again, and confirmations alone are an info
+    del kept[:]
+    # #1025's review, P1-6. The count was of drops, not of messages left unsaid: a dropped one that came again was
+    # kept and said, and still counted ("E2 · E3 · E4 · E5 · E0 · 2 more": six messages, five said, one unsaid).
+    # The test above never said a text again after its drop. The count is of the texts not said at the opening.
+    be.windowHidden()
+    for n in (0, 1, 2, 3, 4, 5, 0):
+        be._toast.emit("error", f"E{n}")
+    be.windowShown()
+    assert kept == [("error", "E2 · E3 · E4 · E5 · E0 · 1 more in the App log")]
+    del kept[:]
+    be.windowHidden()
+    for n in (0, 1, 2, 3, 4, 5, 0, 1, 5):                       # (dropped, back, and dropped again: each unsaid text counts once)
+        be._toast.emit("error", f"E{n}")
+    be._toast.emit("info", "E6"), be._toast.emit("info", "E6")  # the one that goes, twice: one text unsaid
+    be.windowShown()
+    assert kept == [("error", "E3 · E4 · E0 · E1 · E5 · 2 more in the App log")]
+    del kept[:]
+    # ...and one text as both kinds was kept twice ("A · A"): the same message is kept once, as an error if it was one
+    be.windowHidden()
+    for k, text in [("error", "A"), ("info", "B"), ("info", "A")]:
+        be._toast.emit(k, text)
+    be.windowShown()
+    assert kept == [("error", "A · B")]
+    del kept[:]
+    be.windowHidden(), be._toast.emit("info", "A"), be._toast.emit("error", "A"), be.windowShown()
+    assert kept == [("error", "A")]
     import reqdocs
     r = " ".join(reqdocs.item("R5.5.1").split())
     assert ("One rule holds for every message, of either kind, an error or a confirmation of a finished action: it is kept by the running AppKata "
             "and said when the window next opens") in r
     assert "At most 5 are kept" in r and "ends with how many more the App log has" in r and "None is dropped on purpose" in r
+    assert "The same message is kept once, as an error if it came as one" in r
+
+
+def test_the_app_log_says_which_kept_message_the_opening_does_not_say(be, caplog):
+    # (#1025's review, P1-6: every kept text was logged as "said when it next opens", a dropped one too, and the
+    # message's count sends the user to the App log for exactly those)
+    import logging
+    be.windowShown(), be.windowHidden()
+    with caplog.at_level(logging.INFO, logger="appkata"):
+        for n in range(6):
+            be._toast.emit("error", f"E{n}")
+    lines = [r.getMessage() for r in caplog.records]
+    assert [m for m in lines if "not said" in m] == ["over 5 kept for the window: not said when it opens, E0"]
+    assert sum("said when it next opens, E" in m for m in lines) == 6
 
 
 def test_a_backend_no_window_has_told_anything_says_a_toast_as_it_comes(be):
@@ -5017,7 +5057,7 @@ def test_a_backend_no_window_has_told_anything_says_a_toast_as_it_comes(be):
     be.toast.connect(lambda k, text: toasts.append((k, text)))
     assert be._window_open is None
     be._toast.emit("info", "Demo 1.0 installed.")
-    assert toasts == [("info", "Demo 1.0 installed.")] and be._kept_said == []
+    assert toasts == [("info", "Demo 1.0 installed.")] and be._kept_said == {}
 
 
 def test_a_window_made_and_not_shown_yet_is_one_nobody_sees_as_at_a_start_in_the_tray(be):
