@@ -375,7 +375,7 @@ like any other Windows window:
 - Its edges resize it, and it keeps its size when moved between monitors with different scaling.
 - Double-clicking the header bar maximizes or restores it, and Alt+Space opens the system menu.
 
-Closing still leaves AppKata in the tray (R1.7.1). On Windows AppKata draws its window with Qt Quick's software backend, not the graphics card's, unless `QT_QUICK_BACKEND` is set in the environment. The choice is AppKata's alone: an app it starts is given no backend the user didn't set. With the graphics card's backend, on any system, AppKata draws its text as curves (Qt's curve renderer): drawn Qt 6.12's other ways, a long text that moves or changes ends AppKata (a fault of Qt's).
+Closing still leaves AppKata in the tray (R1.7.1). On Windows AppKata draws its window with Qt Quick's software backend, not the graphics card's, unless `QT_QUICK_BACKEND` is set in the environment. The choice is AppKata's alone: an app it starts is given no backend the user didn't set. How text is drawn with the graphics card's backend, there as on any system, is R5.2.2's.
 
 R15.14. **Registering with Windows.** All of this is under HKCU and needs no UAC prompt.
 

@@ -3869,6 +3869,13 @@ def test_a_long_readme_laid_out_again_under_the_graphics_cards_backend_doesnt_en
     # (PR #1022's VM run, finding 1): 4 runs of code a section, once the text is made
     assert said.pop("runs of code in the window's font")[-1] == 4 * 45
     assert said == {"software": False, "text": "CurveTextRendering", "batch renderer": True, "changes": 19}
+    # the rule is the main window's, for every system (PR #1022's review, P1-3), with Windows' default beside it
+    import reqdocs
+    text = " ".join(reqdocs.item("R5.2.2").split())
+    assert ("With the graphics card's backend, on any system, AppKata draws its text as curves (Qt's curve renderer): "
+            "drawn Qt 6.12's other ways, a long text that moves or changes ends AppKata (a fault of Qt's). That backend "
+            "is every system's default but Windows' (R15.13).") in text
+    assert "R5.2.2" in reqdocs.item("R15.13") and "curve" not in reqdocs.item("R15.13")       # said once, with a pointer each way
     # ...and no text of AppKata's asks for a rendering of its own, which Qt takes over the window's
     files = [n for n in sorted(os.listdir(qml)) if n.endswith(".qml")]
     assert len(files) > 40

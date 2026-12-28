@@ -426,7 +426,7 @@ def draws_in_software(tour: bool, windows: bool = os.name == "nt", env=None) -> 
 
 def draw_text_as_curves() -> None:
     """Have every Text, in a start that draws with the graphics card's backend, drawn by Qt's curve
-    renderer (R15.13). Before the first window is made, and for this process alone.
+    renderer (R5.2.2). Before the first window is made, and for this process alone.
 
     Qt 6.12 keeps a Text's glyph nodes when its glyphs are laid out again (the text, its colour or
     its width changed, or a text of more than 10,000 characters moved: App Detail's README, when

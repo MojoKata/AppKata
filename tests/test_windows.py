@@ -5110,9 +5110,8 @@ def test_on_windows_appkata_draws_with_qt_quicks_software_backend_unless_the_env
     assert main.count("QT_QUICK_BACKEND") == 0                  # ...and chosen nowhere else
     assert ("On Windows AppKata draws its window with Qt Quick's software backend, not the graphics card's, unless "
             "`QT_QUICK_BACKEND` is set in the environment. The choice is AppKata's alone: an app it starts is given no "
-            "backend the user didn't set. With the graphics card's backend, on any system, AppKata draws its text as "
-            "curves (Qt's curve renderer): drawn Qt 6.12's other ways, a long text that moves or changes ends AppKata "
-            "(a fault of Qt's).") in " ".join(reqdocs.item("R15.13").split())
+            "backend the user didn't set. How text is drawn with the graphics card's backend, there as on any system, "
+            "is R5.2.2's.") in " ".join(reqdocs.item("R15.13").split())           # tests/test_backend.py holds that one
     chooses = open(app.__file__, encoding="utf-8").read().split("def draw_in_software(")[1].split("\ndef ")[0]
     assert chooses.count("draw_text_as_curves()") == 1         # ...made where the backend is chosen, for every start that isn't software's
     assert chooses.index("draw_text_as_curves()") < chooses.index("return False") < chooses.index('setSceneGraphBackend("software")')
