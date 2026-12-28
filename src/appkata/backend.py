@@ -187,6 +187,7 @@ class Backend(QObject):
     _refresh = Signal()
     _synced = Signal(object)                     # a sync's worker is done: what was to follow the sync (a callable, or None)
     _toast = Signal(str, str)
+    _quitStopped = Signal(str)                   # a worker's: its install ended as one a Quit stopped (_say_stopped)
     passwordServiceNoteChanged = Signal()
     _passwordServiceAnswered = Signal(int, str)  # an opening's number, and its ask's answer: from its worker (R17.5.1)
 
@@ -205,6 +206,7 @@ class Backend(QObject):
         self._install_lock = threading.Lock()      # one install at a time; the rest wait (R4.8.1)
         self._cancel: set[str] = set()
         self._stopped: set[str] = set()     # the downloads a Quit that waits has stopped (_unqueue): no cancel, the file stays
+        self._stopped_said: list[str] = []  # what such installs said with no window to say it in (_say_stopped)
         # Quitting, or restarting (R1.7.3): no install starts and none enters its Installing phase, and the
         # one that is in it runs to its end before AppKata goes (_close_then, finish_installs). The lock makes
         # "is anything installing?" and a worker's step into that phase one question (_to_installing).
@@ -240,6 +242,7 @@ class Backend(QObject):
         self._refresh.connect(self.reload)
         self._synced.connect(self._after_sync)
         self._toast.connect(self.toast)
+        self._quitStopped.connect(self._say_stopped)
         self._inUse.connect(self.inUse)
         self._msvcrtNeeded.connect(self.msvcrtNeeded)
         self._flathubNeeded.connect(self.flathubNeeded)
@@ -571,6 +574,28 @@ class Backend(QObject):
         pressed no Cancel for it; the installed app's name stays."""
         return f"{name}: Cancelled by app quit" if url in self._stopped else f"{name}: cancelled."
 
+    def _say_cancelled(self, url: str, name: str) -> None:
+        """A worker's: say that its install ended as a cancelled one, the Quit's own way when the
+        Quit stopped it (_say_stopped)."""
+        if url in self._stopped:
+            self._quitStopped.emit(self._cancelled_says(url, name))
+        else:
+            self._toast.emit("info", self._cancelled_says(url, name))
+
+    def _say_stopped(self, text: str) -> None:
+        """Say that a Quit stopped an install ("<app>: Cancelled by app quit"): in the window, or,
+        where there is none to say it in, kept until there is one (_say_kept). A Quit that waits
+        has closed the window, and the window a second start brings back says only that AppKata is
+        quitting: the toast ran its few seconds there, and after Keep AppKata open, pressed 14 s
+        later on the Windows VM, the window said nothing of the download that was stopped
+        (PR #970's VM run, V6). Kept by this AppKata alone, and not in its record: when the Quit
+        goes ahead, the next start has nothing to say of what the user quit."""
+        if self._quitting or not self._window_open:
+            self._stopped_said.append(text)
+            log.info("AppKata's window is closed: said when it next opens, %s", text)
+        else:
+            self.toast.emit("info", text)
+
     @Slot()
     def keepOpen(self) -> None:
         """Keep AppKata open, in the window of a Quit that waits (Main.qml): the Quit is cancelled.
@@ -593,6 +618,7 @@ class Backend(QObject):
             self._changed_owed = False
             self.changed.emit()
         self.showWindow.emit()
+        self.say_kept()                 # in the window that was open, saying only that AppKata is quitting: what that Quit stopped
 
     def quit_asked(self) -> bool:
         """Whether a Quit was confirmed with something to wait for: the window is closed from then until
@@ -978,21 +1004,30 @@ class Backend(QObject):
             self._say_kept()
 
     def _say_kept(self) -> None:
+        """Say what was kept for the window, once, as one message that stays (toastKept): what the
+        record has of AppKata's own setup, and what a Quit stopped while there was no window to say
+        it in (_say_stopped)."""
+        stopped, self._stopped_said = self._stopped_said, []
+        if stopped:
+            names = [text.rpartition(": Cancelled by app quit")[0] for text in stopped]
+            stopped = [f"{', '.join(names)}: Cancelled by app quit"]
+        kind, text = "info", None
         with self.db.lock:
             row = self.db.one("SELECT record FROM installs WHERE url=?", (APPKATA_REPO,))
             try:
                 rec = json.loads(row["record"] or "{}") if row else {}
             except ValueError:
-                return
+                rec = None
             text = rec.pop(SETUP_NOTE, None) if isinstance(rec, dict) else None
-            if text is None:
-                return
-            kind = rec.pop(SETUP_NOTE_KIND, None)
-            kind = kind if kind in ("info", "error") else "error"
-            self.db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(rec), APPKATA_REPO))
-        log.info("said as the window opens, %s: %s", "why AppKata's setup installed nothing" if kind == "error"
-                 else "what AppKata's setup ended with", text)
-        self.toastKept.emit(kind, str(text))
+            if text is not None:
+                kind = rec.pop(SETUP_NOTE_KIND, None)
+                kind = kind if kind in ("info", "error") else "error"
+                self.db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(rec), APPKATA_REPO))
+        if text is not None:
+            log.info("said as the window opens, %s: %s", "why AppKata's setup installed nothing" if kind == "error"
+                     else "what AppKata's setup ended with", text)
+        if text is not None or stopped:
+            self.toastKept.emit(kind, " · ".join(([str(text)] if text is not None else []) + stopped))
 
     @Slot()
     def windowHidden(self) -> None:
@@ -1838,7 +1873,7 @@ class Backend(QObject):
                 self._planConfirm.emit({"url": url, "name": a["name"], "action": "update" if update else "install",
                                         "lines": [str(e)], "refused": True})
             except install.Cancelled:
-                self._toast.emit("info", self._cancelled_says(url, a["name"]))
+                self._say_cancelled(url, a["name"])
             except (install.InstallError, PackageError, SourceError) as e:
                 log.warning("channel install %s failed: %s", a["name"], e)
                 self._toast.emit("error", f"{a['name']}: {e}")
@@ -2040,10 +2075,10 @@ class Backend(QObject):
                         "release": True, "version": version, "choice": dict(choice or {}), "pin": pin, "refusal": str(e)}})
             except install.Stopped:
                 log.info("install %s %s stopped by the Quit; what it downloaded is kept", a["name"], target)
-                self._toast.emit("info", f"{a['name']}: Cancelled by app quit")
+                self._quitStopped.emit(f"{a['name']}: Cancelled by app quit")
             except install.Cancelled:
                 log.info("install %s %s cancelled", a["name"], target)
-                self._toast.emit("info", self._cancelled_says(url, a["name"]))
+                self._say_cancelled(url, a["name"])
             except install.InUse as e:
                 log.info("install %s %s waits: running from %s", a["name"], target, e.programs)
                 self._inUse.emit({"url": url, "name": a["name"], "action": "install", "version": version,

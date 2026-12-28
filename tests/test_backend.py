@@ -2890,6 +2890,11 @@ def test_what_was_kept_is_said_as_a_toast_that_stays_until_it_is_closed_and_a_mi
         win.showNormal()
         assert wait(lambda: len(slow.kept) == 2 and kept.property("opacity") == 1) and "setupNote" not in own_install(be)[1]
         assert kept.property("text") == "Update not installed: Windows' prompt declined. Restart to try again" and not kept.property("hiding")
+        # ...with what a Quit stopped while nobody saw the window, in the one message (PR #970's VM run, V6)
+        be.windowHidden()
+        be._tell(says), be._say_stopped("Demo: Cancelled by app quit")
+        be.windowShown()
+        assert slow.kept[2:] == [("error", says + " · Demo: Cancelled by app quit")] and kept.property("text") == slow.kept[2][1]
     finally:
         _close_main_window(engine, win)
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -4459,6 +4464,7 @@ def test_keep_appkata_open_leaves_the_installs_a_quit_took_out_of_the_queue_out_
     assert be.busy[OTHER]["phase"] == "Waiting"
     be.quitConfirmed({})                                        # Quit AppKata, in "Quit while installing?"
     assert slow.hidden == [1] and be.busy[OTHER]["phase"] == "Cancelling" and be.busy[URL]["phase"] == "Installing"
+    be.windowShown()                                            # a second start brought the window back, which says it is quitting
     be.keepOpen()                                               # ...and Keep AppKata open, while the install still runs
     assert not be._closing and not be.quit_asked() and slow.quits == []
     del slow.toasts[:]
@@ -4494,6 +4500,13 @@ def test_a_quit_takes_out_of_the_queue_only_what_still_waits_its_turn(be, slow):
 # one that is installing, the only state of an install the Quit was taught, and the unit test beside it held the
 # other phases to being left alone. The class is again a thing a Quit stops only by AppKata's going, so each phase
 # before Installing is held here under a Quit that waits for other work, and Keep AppKata open pressed.
+#
+# PR #970's VM run, V6: "Cancelled by app quit" was a toast into the window the Quit had closed, and with Keep AppKata
+# open pressed 14 s after the stop the window said nothing of the stopped download. How it slipped past: this test
+# had no window, so a toast emitted was a toast seen. The class is a telling into a window nobody sees, which the
+# setup's own tellings were taught one by one (#845's N2, U07-7; #912, #916), so the window's states are made here
+# as Main.qml reports them: closed by the Quit, brought back by a second start to say only that AppKata is quitting,
+# and a running AppKata's again after Keep AppKata open. What is said while it can't be seen must come when it can.
 @pytest.mark.parametrize("phase", ["downloading", "verifying"])
 def test_keep_appkata_open_leaves_a_download_a_quit_stopped_stopped_and_its_file_kept(be, slow, phase, monkeypatch, tmp_path):
     from appkata_core import install
@@ -4531,14 +4544,34 @@ def test_keep_appkata_open_leaves_a_download_a_quit_stopped_stopped_and_its_file
             assert wait(lambda: got.get("verified"))
         be.quitConfirmed({})                                    # Quit AppKata: it waits for the setup, with the window closed
         assert slow.hidden == [1] and slow.quits == []
+        be.windowHidden()                                       # as Main.qml reports it
+        if phase == "downloading":                              # stopped at once, and says so while nobody can see it
+            assert wait(lambda: not be.busy) and not wait(lambda: slow.toasts or slow.kept, 0.3)
+        be.windowShown()                                        # a second start brings the window back: it says it is quitting,
+        assert slow.toasts == [] and slow.kept == []            # and nothing else
         be.keepOpen()                                           # ...and Keep AppKata open
-        del slow.toasts[:]
+        if phase == "downloading":                              # said now, and it stays until it is closed
+            assert slow.kept == [("info", "Demo: Cancelled by app quit")] and slow.toasts == []
+        del slow.toasts[:], slow.kept[:]
         got["go"] = True                                        # the one that was verifying goes on to its next step
         if not wait(lambda: not be.busy, 1.0):
             gate.set()                                          # the download was left running: let it end, to say how
         assert wait(lambda: not be.busy)
         assert got["at"] == phase and got["ended"] == "Stopped", got       # it didn't go on; a quit's stop, which keeps the file
-        assert slow.toasts == [("info", "Demo: Cancelled by app quit")] and be._stopped == set()
+        # the one stopped after Keep AppKata open says so in a window that is open, as a toast of now
+        assert slow.toasts == ([("info", "Demo: Cancelled by app quit")] if phase == "verifying" else []) and slow.kept == []
+        assert be._stopped == set() and be._stopped_said == []
+        be.windowHidden()                                       # closed to the tray: kept for it too, and said as one message
+        be._say_stopped("Other: Cancelled by app quit"), be._say_stopped("Demo: Cancelled by app quit")
+        assert slow.toasts == ([("info", "Demo: Cancelled by app quit")] if phase == "verifying" else []) and slow.kept == []
+        be.windowShown()
+        assert slow.kept == [("info", "Other, Demo: Cancelled by app quit")] and be._stopped_said == []
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
+            req = f.read()
+        assert ('Each says "Cancelled by app quit" after the app\'s name; said while the Quit waits, or with the window closed, it is kept '
+                "and said when the window is a running AppKata's again, as a message that stays until it is closed (R2.11.5)."
+                ) in " ".join(req[req.index("R1.7.3. "):req.index("R1.8. ")].split())
     finally:
         gate.set(), held.set()
         got["go"] = True
