@@ -17,6 +17,11 @@ AppKata maximized on it: whatever that leaves the window, which is 1920 × 1040 
 taskbar or Linux Mint's panel at 100% scaling. The screenshots and the tour's layout check are made
 at that size, and smaller windows aren't tested.
 
+R5.2.2. **Text.** Code in rendered Markdown (a README, release notes, a review, a review's preview)
+is drawn in the window's own monospace font, `Theme.qml`'s, with the system's default fixed font
+only where that one isn't installed: Windows' default, Courier New, is too thin to read where text
+is drawn as curves (R15.13).
+
 R5.3. **Header bar.** The window draws its own header bar instead of a system title bar. Dragging
 it moves the window, and double-clicking maximizes or restores. It holds:
 

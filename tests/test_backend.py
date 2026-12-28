@@ -3789,6 +3789,8 @@ _LAYS_A_LONG_README_OUT_AGAIN = r"""
 import json, sys
 from appkata import app
 software = app.draw_in_software(False)        # the environment names the graphics card's backend: Linux's default, and Windows' way back
+from appkata.backend import markdown_code_font
+from PySide6.QtCore import QObject, QUrl, Slot
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
@@ -3809,8 +3811,17 @@ $ tool --one './a file' --two
 qt = QGuiApplication([])
 engine = QQmlApplicationEngine()
 engine.rootContext().setContextProperty("readme", section * 45)
+class Backend(QObject):         # what MarkdownText.qml asks of the backend: its code in the window's own font
+    runs = []
+    @Slot(QObject, str, result=int)
+    def markdownCodeFont(self, text, family):
+        self.runs.append(markdown_code_font(text, family))
+        return self.runs[-1]
+backend = Backend()
+engine.rootContext().setContextProperty("backend", backend)
 engine.loadData(b'''
 import QtQuick
+import "."
 
 Window {
     width: 450; height: 700; visible: true
@@ -3822,7 +3833,7 @@ Window {
             id: col
             width: flick.width
             Rectangle { id: progress; visible: false; width: parent.width; height: 5 }     // an install: its progress row
-            Text { id: text; width: parent.width; text: readme; textFormat: Text.MarkdownText; wrapMode: Text.WordWrap; color: "#555555" }
+            MarkdownText { id: text; width: parent.width; text: readme; wrapMode: Text.WordWrap; color: "#555555" }      // as App Detail has it
         }
     }
     Timer {
@@ -3835,12 +3846,13 @@ Window {
         }
     }
 }
-''')
+''', QUrl.fromLocalFile(sys.argv[1]))
 win = engine.rootObjects()[0]
 api = win.rendererInterface().graphicsApi()
 qt.exec()
 print(json.dumps({"software": software, "text": QQuickWindow.textRenderType().name, "characters": len(section * 45),
-                  "batch renderer": api != QSGRendererInterface.GraphicsApi.Software, "changes": win.property("changes")}))
+                  "batch renderer": api != QSGRendererInterface.GraphicsApi.Software, "changes": win.property("changes"),
+                  "runs of code in the window's font": backend.runs}))
 """
 
 
@@ -3848,13 +3860,16 @@ def test_a_long_readme_laid_out_again_under_the_graphics_cards_backend_doesnt_en
     monkeypatch.delenv("QMLSCENE_DEVICE", raising=False)
     monkeypatch.setenv("QT_QUICK_BACKEND", "rhi")           # the graphics card's backend, named: offscreen, Qt takes the software one
     monkeypatch.setenv("QSG_RHI_BACKEND", "null")           # ...with Qt's graphics card that draws nothing
-    ran = _runs(tmp_path, _LAYS_A_LONG_README_OUT_AGAIN)
+    qml = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "appkata", "qml")
+    ran = _runs(tmp_path, _LAYS_A_LONG_README_OUT_AGAIN, os.path.join(qml, "readme.qml"))      # beside AppKata's QML: its MarkdownText
     assert ran is not None and ran.returncode == 0, (ran and ran.returncode, ran and ran.stderr[-2000:])
     said = json.loads(ran.stdout.strip().splitlines()[-1])
     assert said.pop("characters") > 10_000                  # Qt lays a text out again as it moves only past that
+    # the README is App Detail's own kind of text, which lays it out once more to put its code in the window's font
+    # (PR #1022's VM run, finding 1): 4 runs of code a section, once the text is made
+    assert said.pop("runs of code in the window's font")[-1] == 4 * 45
     assert said == {"software": False, "text": "CurveTextRendering", "batch renderer": True, "changes": 19}
     # ...and no text of AppKata's asks for a rendering of its own, which Qt takes over the window's
-    qml = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "appkata", "qml")
     files = [n for n in sorted(os.listdir(qml)) if n.endswith(".qml")]
     assert len(files) > 40
     for name in files:
