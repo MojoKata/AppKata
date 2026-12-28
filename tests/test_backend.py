@@ -3112,6 +3112,15 @@ def test_every_wait_of_a_hand_over_has_a_bound_whatever_the_other_end_does(be, p
     from PySide6.QtNetwork import QLocalServer
     from appkata import single
     from appkata_core import install
+    # what the docstring says of the bounds is what the defaults are, and it names the one wait that is Qt's own on
+    # Windows (#845's review, P6-4; CR1, #939): it said each wait had a bound here, and gave 4.6 s for all of them
+    import inspect
+    defaults = {name: p.default for name, p in inspect.signature(single.hand_over).parameters.items() if name != "msg"}
+    assert defaults == {"timeout_ms": 800, "answer_ms": 3000}
+    says = " ".join(single.hand_over.__doc__.split())
+    assert "0.8 s to be connected, 0.8 s for the write and 3 s for the answer: 4.6 s" in says
+    assert "On Windows one wait is Qt's own, which `timeout_ms` doesn't reach" in says and "5 + 0.8 + 3 = 8.8 s" in says
+    assert "Each wait has a bound" not in says
     did = pending("everyone")
     monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
     msg = {"link": "", "tray": False, "setupStopped": "other-account"}

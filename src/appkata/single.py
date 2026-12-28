@@ -71,8 +71,19 @@ def hand_over(msg: dict, timeout_ms: int = 800, answer_ms: int = 3000) -> str:
     how the two dumps read, without symbols). What Qt says meanwhile goes to stderr, as it does
     with no handler.
 
-    Each wait has a bound, and the answer has one for all of it, however it comes: a wait for
-    `answer_ms` after every byte had none, for an other end that sends and never ends its line."""
+    Each wait this function makes has a bound, and the answer has one for all of it, however it
+    comes: a wait for `answer_ms` after every byte had none, for an other end that sends and never
+    ends its line. With both at their defaults that is 0.8 s to be connected, 0.8 s for the write
+    and 3 s for the answer: 4.6 s.
+
+    On Windows one wait is Qt's own, which `timeout_ms` doesn't reach: `connectToServer` connects
+    there before it returns (qlocalsocket_win.cpp, Qt 6.10 and 6.12), and when the pipe is busy,
+    which is every listening instance of the server's holding a connection nobody has read, it
+    waits in `WaitNamedPipe` for up to 5 s, then tries once more. `waitForConnected` waits for
+    nothing there and only says whether that connected. So a hand-over to a busy pipe can take
+    5 + 0.8 + 3 = 8.8 s, and longer when the pipe keeps being taken by other starts. It is rare,
+    and it is Qt's wait: this text said every wait had a bound of this function's, which on
+    Windows that one hasn't (#845's review, P6-4; CR1, #939)."""
     theirs = qInstallMessageHandler(None)
     try:
         return _hand_over(msg, timeout_ms, answer_ms)       # the socket is gone when this returns: it is its own
