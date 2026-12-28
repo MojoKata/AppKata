@@ -105,6 +105,32 @@ def test_finding_the_entry_an_installer_made():
     assert w.entry_id(entry("HKLM", "{X}", "n", wow32=True)) == "HKLM32\\{X}"
 
 
+def test_an_installer_that_puts_back_the_same_version_still_has_its_entry():
+    """CR1, #999: Git's setup run where Git already is at that version changes no Uninstall entry,
+    and with no record of that install nothing was recorded: the app couldn't be uninstalled."""
+    git = entry("HKLM", "Git_is1", "Git", "2.47.1", Publisher="The Git Development Community")
+    there = {"HKCU\\a": entry("HKCU", "a", "Other App"), "HKLM\\Git_is1": git}
+    assert w.changed_entry(there, dict(there), ["Git", "git"]) == git
+    # known by the app's name, whole or without the version or architecture it ends in; nothing looser
+    for display in ("Git version 2.47.1", "Git 2.47.1 (x64)", "git (64-bit)"):
+        named = {"HKLM\\Git_is1": entry("HKLM", "Git_is1", display, "2.47.1")}
+        assert w.changed_entry(named, dict(named), ["Git", "git"]) == named["HKLM\\Git_is1"], display
+    for display in ("GitHub Desktop", "Git LFS", "TortoiseGit", ""):
+        named = {"HKCU\\x": entry("HKCU", "x", display)}
+        assert w.changed_entry(named, dict(named), ["Git", "git"]) is None, display
+    assert w.changed_entry(there, dict(there), ["", "-"]) is None
+    # two entries by that name: which is the installer's isn't known; a hidden one isn't the app's
+    twice = {**there, "HKCU\\Git_is1": entry("HKCU", "Git_is1", "Git", "2.47.1")}
+    assert w.changed_entry(twice, dict(twice), ["Git", "git"]) is None
+    hidden = {**there, "HKLM\\{G}": entry("HKLM", "{G}", "Git", "2.47.1", SystemComponent=1)}
+    assert w.changed_entry(hidden, dict(hidden), ["Git", "git"]) == git
+    only_hidden = {"HKLM\\{G}": hidden["HKLM\\{G}"]}
+    assert w.changed_entry(only_hidden, dict(only_hidden), ["Git"]) == only_hidden["HKLM\\{G}"]
+    # an entry the installer did change comes first, as before
+    new = entry("HKCU", "kpx", "Git Extras", "1.0")
+    assert w.changed_entry(there, {**there, "HKCU\\kpx": new}, ["Git", "git"]) == new
+
+
 def test_uninstall_commands():
     assert w.split_command('"C:\\P F\\unins000.exe" /SILENT') == ("C:\\P F\\unins000.exe", "/SILENT")
     assert w.split_command("C:\\Apps\\x\\uninst.exe") == ("C:\\Apps\\x\\uninst.exe", "")

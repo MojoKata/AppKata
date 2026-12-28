@@ -1789,7 +1789,7 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
         rec["scope"] = "everyone" if entry["hive"] == "HKLM" else "me"
         rec["reported"] = str(entry.get("DisplayVersion") or "")
     else:
-        log.warning("%s: no Uninstall entry appeared; AppKata can't uninstall it", app["name"])
+        log.warning("%s can't be uninstalled here: no Uninstall entry found (uninstall it from Windows Settings → Apps)", app["name"])
     return rec
 
 class SetupChanged(InstallError):

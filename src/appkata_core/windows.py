@@ -261,14 +261,30 @@ def _norm(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 
+def _name_forms(display: str) -> set[str]:
+    """An Uninstall entry's display name as an app is known by it: whole, and without the
+    architecture or version it ends in ("WinMerge 2.16.58.2 x64", and Inno Setup's own form when
+    a setup names none, "Git version 2.47.1")."""
+    return {_norm(display), _norm(re.sub(r"\s+(version\s+)?\(?(x64|64-bit|\d[\d.]*)\)?.*$", "", display or "", flags=re.I))} - {""}
+
+
 def changed_entry(before: dict[str, dict], after: dict[str, dict], names: list[str]) -> dict | None:
-    """The Uninstall entry an installer made or changed: new, or with a new version; the one whose
-    name matches the app when there are several."""
+    """The Uninstall entry of the app an installer installed. It is the one the installer made or
+    changed: new, or with a new version; the one whose name matches the app when there are several.
+
+    An installer that puts back the version already there changes no entry, so an app that was
+    installed before AppKata had a record of it got none, and couldn't be uninstalled (CR1, #999).
+    The entry is then the one that was there, known by the app's name alone: its display name is
+    one of `names`, whole or without the version it ends in, as an installed app is known
+    (:func:`inventory`). That is a closer match than among the changed ones, since nothing else
+    says the installer wrote it. Several such entries: unknown."""
+    wants = [_norm(n) for n in names if _norm(n)]
     changes = [e for k, e in after.items() if k not in before or before[k].get("DisplayVersion") != e.get("DisplayVersion")]
     changes = [e for e in changes if not e.get("SystemComponent")] or changes
     if not changes:
-        return None
-    wants = [_norm(n) for n in names if _norm(n)]
+        same = [e for e in after.values() if _name_forms(e.get("DisplayName", "")) & set(wants)]
+        same = [e for e in same if not e.get("SystemComponent")] or same
+        return same[0] if len(same) == 1 else None
     for e in changes:
         dn = _norm(e.get("DisplayName", ""))
         if dn and any(w in dn or dn in w for w in wants):
@@ -2030,9 +2046,8 @@ def inventory() -> dict[str, tuple[str, str]]:
     for e in uninstall_entries().values():
         if e.get("SystemComponent") or not e.get("DisplayName") or e.get("key") == APPKATA_UNINSTALL_KEY:
             continue
-        found.setdefault(_norm(e["DisplayName"]), (f"Windows apps ({e['DisplayName']})", str(e.get("DisplayVersion") or "")))
-        found.setdefault(_norm(re.sub(r"\s+\(?(x64|64-bit|\d[\d.]*)\)?.*$", "", e["DisplayName"])), (f"Windows apps ({e['DisplayName']})",
-                                                                                              str(e.get("DisplayVersion") or "")))
+        for form in _name_forms(e["DisplayName"]):
+            found.setdefault(form, (f"Windows apps ({e['DisplayName']})", str(e.get("DisplayVersion") or "")))
     home = os.path.expanduser("~")
     for base, label in ((os.path.join(home, "scoop", "apps"), "Scoop"),
                         (os.path.join(os.environ.get("ProgramData") or "C:\\ProgramData", "chocolatey", "lib"), "Chocolatey")):
