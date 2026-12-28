@@ -110,12 +110,44 @@ def own_data_dir() -> str:
     return os.environ.get("APPKATA_DATA", "") if "APPKATA_DATA" in _own else ""
 
 
+def _environment_block(address: int) -> dict[str, str]:
+    """The names and values of an environment as Windows keeps one, at that address: UTF-16
+    texts `name=value`, each ended by a zero and the last by one more. A name may begin with `=`
+    (Windows' own, the folder each drive is at), so its `=` is looked for from the second
+    character, as Python does for `os.environ`."""
+    units, count = ctypes.cast(address, ctypes.POINTER(ctypes.c_uint16)), 0
+    while units[count] or units[count + 1]:
+        count += 1
+    names = {}
+    for entry in ctypes.string_at(address, count * 2).decode("utf-16-le", "surrogatepass").split("\0"):
+        name, equals, value = entry[1:].partition("=")
+        if entry and equals:
+            names[entry[0] + name] = value
+    return names
+
+
+def windows_environment() -> dict[str, str]:
+    """Windows' own copy of this process's environment, each name in the case it was set in
+    (`Path`, `SystemRoot`, `windir`): what a program started through the shell is given, and
+    what one from Explorer has. Python's `os.environ` holds the same names in capitals."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetEnvironmentStringsW.argtypes, kernel32.GetEnvironmentStringsW.restype = [], ctypes.c_void_p
+    kernel32.FreeEnvironmentStringsW.argtypes, kernel32.FreeEnvironmentStringsW.restype = [ctypes.c_void_p], ctypes.c_int
+    block = kernel32.GetEnvironmentStringsW()
+    if not block:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return _environment_block(block)
+    finally:
+        kernel32.FreeEnvironmentStringsW(block)
+
+
 def _inside(path: str, folder: str) -> bool:
     path, folder = os.path.normcase(os.path.abspath(path)), os.path.normcase(os.path.abspath(folder))
     return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
 
 
-def child_env(env=None, own: dict | None = None, frozen_home: str | None = None) -> dict[str, str]:
+def child_env(env=None, own: dict | None = None, frozen_home: str | None = None, no_case: bool | None = None) -> dict[str, str]:
     """The environment for a program AppKata starts that isn't AppKata: this process's, less what
     AppKata's packaging and its start added for AppKata alone, each name as the user's environment
     had it (CR1, #982). An app opened from AppKata is given what the same app is given from the
@@ -147,20 +179,47 @@ def child_env(env=None, own: dict | None = None, frozen_home: str | None = None)
     P1-6). They are recorded before that hook now, and given back as AppRun's are: one way for
     both builds.
 
-    `env`, `own` and `frozen_home` are this process's, given by a test."""
-    theirs = dict(os.environ if env is None else env)       # a copy: this process's own is never changed here
+    On Windows it is made from Windows' own copy of the environment, which has each name in
+    the case it was set in, and a name is found in it whatever its case, as Windows finds one.
+    It was made from `os.environ`, where Python keeps Windows' names in capitals: an app opened
+    by Open had `PATH`, `SYSTEMROOT` and `WINDIR` where Explorer, and a start through the shell,
+    give it `Path`, `SystemRoot` and `windir` (PR #1018's Windows VM run at 0a24ee4, item 2).
+    Windows itself reads them alike, but a program that lists its environment, or passes it on
+    to one that tells them apart, saw other names by the road it was opened.
+
+    `env`, `own` and `frozen_home` are this process's, and `no_case` whether its names have no
+    case, given by a test."""
+    no_case = OS == "windows" if no_case is None else no_case
+    if env is None:
+        env = os.environ
+        if OS == "windows":
+            try:
+                env = windows_environment()
+            except Exception:       # noqa: BLE001 — Python's copy then: the same names and values, in capitals
+                pass
+    theirs = dict(env)              # a copy: this process's own is never changed here
+    cased = {name.upper(): name for name in theirs} if no_case else {}
+
+    def at(name: str) -> str:
+        """The name as this environment has it."""
+        return cased.get(name.upper(), name) if no_case else name
+
+    def put(name: str, value: str | None) -> str | None:
+        """Set the name, or (None) take it out; what it held."""
+        held = theirs.get(at(name))
+        if value is None:
+            theirs.pop(at(name), None)
+        else:
+            theirs[at(name)] = value            # in its place, where it is there
+            if no_case:
+                cased.setdefault(name.upper(), name)
+        return held
+
     for name, was in (_own if own is None else own).items():
-        if was is None:
-            theirs.pop(name, None)
-        else:
-            theirs[name] = was
-    for name in theirs.pop(SET_BY_START, "").split():
-        was = theirs.pop(WAS + name, None)
-        if was is None:
-            theirs.pop(name, None)
-        else:
-            theirs[name] = was
-    for name in [n for n in theirs if n.startswith(WAS)]:
+        put(name, was)
+    for name in (put(SET_BY_START, None) or "").split():
+        put(name, put(WAS + name, None))
+    for name in [n for n in theirs if (n.upper() if no_case else n).startswith(WAS)]:
         del theirs[name]
     appdir = theirs.get("APPDIR") or ""
     if appdir and _inside(os.path.realpath(__file__), os.path.realpath(appdir)):

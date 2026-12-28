@@ -5318,6 +5318,8 @@ def _as_the_windows_build(monkeypatch, tmp_path):
     appkata = the_windows_builds_start(user, home)
     assert appkata["QT_PLUGIN_PATH"] == os.path.join(home, "PySide6", "plugins")
     monkeypatch.setattr(os, "environ", dict(appkata))
+    from appkata_core import platform
+    monkeypatch.setattr(platform, "windows_environment", lambda: dict(os.environ))      # on Windows: its own copy is this stand-in too
     return user, appkata
 
 
@@ -5332,6 +5334,63 @@ def test_an_app_opened_on_windows_by_its_program_is_given_the_users_environment(
     windows.launch(os.path.join(str(tmp_path), "apps", "app.exe"), ["--new"])
     assert given == [([os.path.join(str(tmp_path), "apps", "app.exe"), "--new"], user)]
     assert os.environ == {**appkata, "APPKATA_DATA": str(tmp_path / "demo")}       # AppKata's own is as it was
+
+
+# PR #1018's Windows VM run at 0a24ee4, item 2: an app opened by Open had 16 of its names in capitals (`PATH`,
+# `SYSTEMROOT`, `WINDIR`) where Explorer, and a start through the shell, give it `Path`, `SystemRoot`, `windir`:
+# child_env copied `os.environ`, where Python keeps Windows' names in capitals, and the start by its program passes
+# that copy. How it slipped past: every test of child_env gives it an environment written in the test, in one case,
+# and compares names as Python has them; the first VM run compared values by name without case. The class is a copy
+# of the system's own table taken from a library's view of it. So the environment is made here from Windows' own
+# copy, stood in for with names as Windows has them, each kind of AppKata's own in a case other than the one it was
+# written in; the reader of that copy is given a block as Windows lays one out; and on Windows the real one is read.
+def test_an_app_opened_on_windows_has_its_names_in_the_case_windows_has_them(monkeypatch, tmp_path):
+    import ctypes
+    import subprocess
+    from appkata_core import platform, windows
+    home = str(tmp_path / "AppKata" / "_internal")
+    bin_, mine = str(tmp_path / "bin"), str(tmp_path / "Qt" / "plugins")
+    users = {"=C:": "C:\\Users\\u", "Path": bin_, "SystemRoot": "C:\\WINDOWS", "windir": "C:\\WINDOWS", "ComSpec": "C:\\WINDOWS\\system32\\cmd.exe",
+             "USERNAME": "u", "Qt_Plugin_Path": mine, "qt_qpa_platform": "windows"}
+    # ...and AppKata's: the build's folders first in `Path`, Qt's name assigned by PyInstaller's hook over the user's
+    # (kept by the first hook, which Python gave the name in capitals), the bootloader's own, `--data-dir`'s, a write
+    # of this start over a name the user had in small letters
+    windows_copy = {**users, "Path": os.pathsep.join([os.path.join(home, "PySide6"), home, bin_]), "Qt_Plugin_Path": os.path.join(home, "PySide6", "plugins"),
+                    "APPKATA_SET": "QT_PLUGIN_PATH QML2_IMPORT_PATH", "APPKATA_WAS_QT_PLUGIN_PATH": mine,
+                    "QML2_IMPORT_PATH": os.path.join(home, "PySide6", "qml"), "_PYI_ARCHIVE_FILE": "x", "_pyi_parent_process_level": "1",
+                    "APPKATA_DATA": "D:\\demo", "qt_qpa_platform": "offscreen"}
+    monkeypatch.setattr(platform, "OS", "windows")
+    monkeypatch.setattr(platform, "windows_environment", lambda: dict(windows_copy))
+    monkeypatch.setattr(os, "environ", {name.upper(): value for name, value in windows_copy.items()})      # as Python has it
+    monkeypatch.setattr(platform, "_own", {"APPKATA_DATA": None, "QT_QPA_PLATFORM": "windows"})
+    assert list(platform.child_env(frozen_home=home).items()) == list(users.items())       # each name as Windows has it, in its order
+    given = []
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: given.append(kw.get("env")))
+    monkeypatch.setattr(__import__("sys"), "_MEIPASS", home, raising=False)
+    windows.launch(os.path.join(str(tmp_path), "apps", "app.exe"))
+    assert given == [users]                                                                 # Open, by its program
+    # a name of AppKata's own that the user's environment has none of is taken out whatever its case, and one put back
+    # that isn't there is put back as it was written
+    assert platform.child_env({"Path": "a", "appkata_data": "x", "APPKATA_Set": "LANG tz", "appkata_was_lang": "C", "TZ": "UTC"},
+                              own={"APPKATA_DATA": None, "Shell": "cmd"}, frozen_home="") == {"Path": "a", "Shell": "cmd", "LANG": "C"}
+    # where Windows' copy can't be read, Python's is what there is: the same names and values, in capitals
+    monkeypatch.setattr(platform, "windows_environment", lambda: (_ for _ in ()).throw(OSError("kernel32")))
+    assert platform.child_env(frozen_home=home) == {name.upper(): value for name, value in users.items()}
+    # off Windows a name's case is part of it
+    monkeypatch.setattr(platform, "OS", "linux")
+    assert platform.child_env({"Path": "a", "PATH": "b", "lang": "C"}, own={"path": None, "LANG": None}, frozen_home="") == {"Path": "a", "PATH": "b", "lang": "C"}
+    # the reader: a block as Windows lays it out (UTF-16, each text ended by a zero, the last by two)
+    entries = ["=C:=C:\\Users\\u", "Path=C:\\bin;D:\\b", "windir=C:\\WINDOWS", "Empty=", "A=b=c", "Name=caf\u00e9 \U0001f600", "novalue"]
+    block = ctypes.create_string_buffer("".join(e + "\0" for e in entries).encode("utf-16-le") + b"\0\0")
+    assert platform._environment_block(ctypes.addressof(block)) == {"=C:": "C:\\Users\\u", "Path": "C:\\bin;D:\\b", "windir": "C:\\WINDOWS", "Empty": "",
+                                                                   "A": "b=c", "Name": "caf\u00e9 \U0001f600"}
+    assert platform._environment_block(ctypes.addressof(ctypes.create_string_buffer(b"\0\0\0\0"))) == {}
+    if os.name == "nt":         # Windows' own: Python's names and values, and a name that isn't in capitals
+        monkeypatch.undo()
+        real = platform.windows_environment()
+        assert {name.upper(): value for name, value in real.items() if not name.startswith("=")} == \
+            {name: value for name, value in os.environ.items() if not name.startswith("=")}
+        assert any(name != name.upper() for name in real), sorted(real)
 
 
 def test_an_msix_app_opened_on_windows_is_started_by_a_powershell_given_the_users_environment(monkeypatch, tmp_path):
@@ -6596,6 +6655,7 @@ def test_a_windows_start_puts_the_console_on_every_output_it_has_none_of_and_qt_
     monkeypatch.setattr(sys, "stderr", stderr)
     monkeypatch.setattr(platform, "_own", {})
     monkeypatch.setattr(os, "environ", {"USERNAME": "u"})
+    monkeypatch.setattr(platform, "windows_environment", lambda: dict(os.environ))      # on Windows: its own copy is this stand-in too
     asked, reopened = [], []
     said = app.use_the_console(attach=lambda: asked.append(1) or console, c_stderr_to_console=lambda: reopened.append(1) or True,
                                opens=lambda name, mode: (name, mode))

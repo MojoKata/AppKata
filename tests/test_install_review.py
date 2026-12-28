@@ -5908,6 +5908,7 @@ def test_what_a_start_sets_for_itself_is_as_the_user_had_it_in_a_started_apps_en
     from appkata_core import platform
     monkeypatch.setattr(platform, "_own", {})
     monkeypatch.setattr(os, "environ", dict(_USERS))
+    monkeypatch.setattr(platform, "windows_environment", lambda: dict(os.environ))      # on Windows: its own copy is this stand-in too
     platform.set_own("APPKATA_DATA", "/tmp/demo")                       # `--data-dir`
     platform.set_own("QT_QPA_PLATFORM", "offscreen", unless_set=True)   # the tour's, where the user set none
     platform.set_own("LANG", "C")
@@ -6099,6 +6100,7 @@ def test_an_appkata_started_by_appkata_begins_from_the_users_environment_and_kee
     from appkata_core import platform, selfinstall
     monkeypatch.setattr(platform, "_own", {})
     monkeypatch.setattr(os, "environ", dict(_USERS))
+    monkeypatch.setattr(platform, "windows_environment", lambda: dict(os.environ))      # on Windows: its own copy is this stand-in too
     platform.set_own("APPKATA_DATA", "/tmp/demo")                               # `--data-dir /tmp/demo`
     platform.set_own("QT_FORCE_STDERR_LOGGING", "1", unless_set=True)           # the start's own, where it has a standard error
     started = []
