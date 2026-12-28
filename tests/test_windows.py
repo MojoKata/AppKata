@@ -6194,7 +6194,7 @@ def test_a_line_the_app_log_cant_write_while_another_program_has_the_file_is_kep
             lg.info("line %d", i)
         held[0] = False
         h.flush()                               # as logging does when the process ends
-        assert cur.read_text().endswith("line 6\n3 lines lost: another program had the log file open\n" + "".join(f"line {i}\n" for i in range(10, 15)))
+        assert cur.read_text().endswith("line 6\n3 lines lost: the log file couldn't be written\n" + "".join(f"line {i}\n" for i in range(10, 15)))
         lg.info("line 15")
         assert cur.read_text().endswith("line 14\nline 15\n") and cur.read_text().count("lines lost") == 1 and lost == []
         held[0] = True                          # ...and a close writes what it can, and leaves no wait behind
@@ -6208,6 +6208,93 @@ def test_a_line_the_app_log_cant_write_while_another_program_has_the_file_is_kep
             "has the file is kept and written once the file is let go (the newest 2,000; past that, a line says how many were lost)."
             ) in " ".join(reqdocs.item("R14.4").split())
     assert applog.KEPT == 5 and "KEPT = 2000 " in open(applog.__file__, encoding="utf-8").read()
+
+
+# PR #1018's review, P2-1: the backlog took every error of the file for another program's hold. With the disk full,
+# or the log's folder gone or on a mount that takes no write, no line reached logging's own report any more, a timer
+# tried the file four times a second for the process's life, and the line of how many were lost named another
+# program. How it slipped past: P1-7's test refused the open in the one way a hold does, and its timer was a
+# stand-in that never ran out. The class is a retry that asks neither why it failed nor how often. So each error a
+# write can meet is given here, for one line and for good, and the timer is counted.
+@pytest.mark.parametrize("error, kept", [
+    (PermissionError(13, "The process cannot access the file because it is being used by another process"), True),
+    (OSError(28, "No space left on device"), False), (FileNotFoundError(2, "No such file or directory"), False),
+    (OSError(30, "Read-only file system"), False), (OSError(5, "Input/output error"), False)], ids=lambda v: getattr(v, "strerror", None))
+def test_only_another_programs_hold_keeps_a_line_of_the_app_log_and_the_wait_for_it_ends(tmp_path, monkeypatch, error, kept):
+    import builtins
+    import logging
+    from appkata_core import applog
+    fails, timers = [False], []
+
+    def opens(path, *a, **k):
+        if fails[0] and os.path.basename(path) == "AppKata.log" and a[:1] in (("a",), ("ab",)):
+            raise error
+        return builtins.open(path, *a, **k)
+
+    class Timer:
+        def __init__(self, seconds, what):
+            self.what = what
+            timers.append(self)
+
+        def start(self):
+            pass
+
+        def cancel(self):
+            pass
+    monkeypatch.setattr(applog, "open", opens, raising=False)
+    monkeypatch.setattr(applog.threading, "Timer", Timer)
+    monkeypatch.setattr(applog, "KEPT", 3)
+    monkeypatch.setattr(applog, "AGAIN_TRIES", 4)
+    h, lost = applog.TwoFileHandler(str(tmp_path), limit=100000), []
+    h.handleError = lambda record: lost.append(record.getMessage())
+    h.setFormatter(logging.Formatter("%(message)s"))
+    lg = logging.getLogger("test.which-error")
+    lg.addHandler(h); lg.setLevel(logging.INFO); lg.propagate = False
+    cur = tmp_path / "AppKata.log"
+    try:
+        lg.info("line 1")
+        fails[0] = True
+        lg.info("line 2"), lg.info("line 3")
+        if not kept:            # each is lost as a line was before there was a backlog: logging says so, nothing waits
+            assert lost == ["line 2", "line 3"] and timers == [] and h._kept == []
+            fails[0] = False
+            lg.info("line 4")
+            assert cur.read_text() == "line 1\nline 4\n" and "lines lost" not in cur.read_text()
+            # ...and lines another program's hold had kept stay kept through it, in order
+            hold = PermissionError(13, "being used by another process")
+            monkeypatch.setattr(applog, "open", lambda path, *a, **k: (_ for _ in ()).throw(hold) if fails[0] == "held" and a[:1] in (("a",), ("ab",))
+                                else opens(path, *a, **k), raising=False)
+            fails[0] = "held"
+            lg.info("line 5")
+            fails[0] = True
+            lg.info("line 6")
+            timers.pop().what()                                 # the wait's end meets the other error too: nothing raised, nothing lost
+            assert lost == ["line 2", "line 3", "line 6"] and timers == []
+            fails[0] = False
+            lg.info("line 7")
+            assert cur.read_text() == "line 1\nline 4\nline 5\nline 7\n"
+            return
+        assert lost == [] and len(timers) == 1
+        for tried in range(1, 5):                               # held for good: the wait runs out after AGAIN_TRIES in a row
+            assert len(timers) == 1, tried
+            timers.pop().what()
+        assert timers == [] and h._timer is None
+        lg.info("line 4")                                       # a line tries by itself, and starts no wait again
+        assert timers == [] and lost == []
+        for i in range(5, 8):
+            lg.info("line %d", i)
+        fails[0] = False                                        # let go: the next line brings the newest KEPT, and the lost line names no program
+        lg.info("line 8")
+        assert cur.read_text() == "line 1\n4 lines lost: the log file couldn't be written\nline 6\nline 7\nline 8\n"
+        fails[0] = True                                         # ...and after a write that went through, a hold is waited for anew
+        lg.info("line 9")
+        assert len(timers) == 1
+        fails[0] = False
+    finally:
+        lg.removeHandler(h)
+        h.close()
+    assert cur.read_text().endswith("line 8\nline 9\n")
+    assert "AGAIN_TRIES = 240 " in open(applog.__file__, encoding="utf-8").read()
 
 # PR #1018's review, P1-8: the rotation deleted the previous log and then renamed the current one, neither step
 # guarded. A program holding either file (`Get-Content -Wait`, an archiver) made one of them fail at the 2 MB mark,

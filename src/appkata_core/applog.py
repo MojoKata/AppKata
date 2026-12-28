@@ -3,6 +3,7 @@ files of at most 2 MB each: AppKata.log (current) and AppKata-prev.log (previous
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import subprocess
@@ -16,7 +17,16 @@ from .platform import OS, child_env
 LIMIT = 2 * 1024 * 1024
 KEPT = 2000             # the lines kept while another program has the file, the newest (TwoFileHandler)
 AGAIN = 0.25            # seconds until kept lines are tried again with no new line to bring them
+AGAIN_TRIES = 240       # ...and how often in a row (a minute): past that they wait for the next line
 CURRENT, PREVIOUS = "AppKata.log", "AppKata-prev.log"
+
+
+def _held(error: OSError) -> bool:
+    """Whether the log file refused an open or a write because another program has it: Windows'
+    sharing and lock violations (32 and 33), which Python gives as a PermissionError. A folder or
+    a file made read-only gives the same error and is taken the same way; a full disk, a folder
+    that is gone or a mount that takes no write is not."""
+    return isinstance(error, PermissionError) or getattr(error, "winerror", None) in (32, 33)
 
 
 def log_dir() -> str:
@@ -46,7 +56,15 @@ class TwoFileHandler(logging.Handler):
     handler's own open, and the line of that moment was dropped (PR #1018's review, P1-7). So a
     line the file doesn't take is kept, in order and with its own time, and written with the
     next line, or `AGAIN` seconds on where none comes, and at the handler's flush and close:
-    the newest `KEPT` of them, and past that a line of how many were lost."""
+    the newest `KEPT` of them, and past that a line of how many were lost.
+
+    Only that refusal keeps a line (`_held`). Every error did: with the disk full, or the log's
+    folder gone or on a mount that takes no write, no line reached logging's own report of a
+    lost line any more, a timer tried the file four times a second for the process's life, and
+    the line of how many were lost gave another program as the cause (PR #1018's review, P2-1).
+    Any other error drops its line through `handleError`, as before there was a backlog; the
+    timer gives up after `AGAIN_TRIES` in a row and leaves what is kept to the next line; and
+    the lost line names no program."""
 
     def __init__(self, folder: str, limit: int = LIMIT):
         super().__init__()
@@ -58,6 +76,7 @@ class TwoFileHandler(logging.Handler):
         self._kept: list[str] = []             # lines the file didn't take yet, oldest first
         self._lost = 0                         # ...and how many more there were than KEPT
         self._timer: threading.Timer | None = None
+        self._tries = 0                        # the timer's tries in a row that the file refused
         if os.path.exists(self.prev):
             private_file(self.prev)
         private_file(self.path)                # made here, the user's alone, and opened by each line
@@ -76,16 +95,21 @@ class TwoFileHandler(logging.Handler):
                 if len(self._kept) > KEPT:
                     self._lost += len(self._kept) - KEPT
                     del self._kept[:-KEPT]
-                self._write_kept()
+                try:
+                    self._write_kept()
+                except OSError:                 # not another program's hold: this line is lost, and logging says so
+                    if self._kept and self._kept[-1] is line:
+                        del self._kept[-1]
+                    raise
         except Exception:      # noqa: BLE001 — logging must never break the app
             self.handleError(record)
 
     def _write_kept(self) -> bool:
-        """Write every kept line, with the handler's lock held; False when the file didn't take
-        them (another program has it, or the disk refused), and they stay kept."""
+        """Write every kept line, with the handler's lock held; False when another program has
+        the file (`_held`), and they stay kept. Any other error of the file is raised."""
         lines = list(self._kept)
         if self._lost:
-            lost = logging.LogRecord("appkata.log", logging.WARNING, "", 0, "%d lines lost: another program had the log file open",
+            lost = logging.LogRecord("appkata.log", logging.WARNING, "", 0, "%d lines lost: the log file couldn't be written",
                                      (self._lost,), None)
             lines.insert(0, self.format(lost) + "\n")
         text = "".join(lines)
@@ -104,27 +128,33 @@ class TwoFileHandler(logging.Handler):
             # line was dropped for it, with a logging error (PR #1018's review, P1-9)
             with open(self.path, "a", encoding="utf-8", errors="backslashreplace") as f:
                 f.write(text)
-        except OSError:
-            if self._timer is None:                 # with no line to come, they are tried again from here
+        except OSError as e:
+            if not _held(e):
+                raise
+            if self._timer is None and self._tries < AGAIN_TRIES:   # with no line to come, they are tried again from here
                 self._timer = threading.Timer(AGAIN, self._again)
                 self._timer.daemon = True
                 self._timer.start()
             return False
         del self._kept[:]
         self._lost = 0
+        self._tries = 0
         return True
 
     def _again(self) -> None:
         with self._lock:
             self._timer = None
+            self._tries += 1
             if self._kept:
-                self._write_kept()
+                with contextlib.suppress(OSError):      # what is kept stays so, for the next line to bring
+                    self._write_kept()
 
     def flush(self) -> None:
         """Write what is kept, if the file takes it now (logging calls this as the process ends)."""
         with self._lock:
             if self._kept:
-                self._write_kept()
+                with contextlib.suppress(OSError):
+                    self._write_kept()
 
     def close(self) -> None:
         self.flush()
