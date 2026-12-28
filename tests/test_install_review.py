@@ -438,30 +438,74 @@ json.dump(out, sys.stdout)
 # file's SHA-256 is in it: every file refused. The class is a docstring that promises a value the function's own
 # return type has no room for, so every function of appkata_core is read: one whose return type has no None in it
 # doesn't say "None when".
+# ...which read only the words "None when", and only a module's own functions: "None for", "or None", "returns None"
+# and every method went unread, and pkgbackend.apt_installed_sources, typed a list, still said "None for a version only
+# `/var/lib/dpkg/status` has" where it gives an empty list (#845's pass 5, P5-5 and P5-6; CR1, #919 and #920). How
+# that slipped past: the check was written from the two docstrings it was made for, by their words. The class is a
+# check that knows a fault by one of its spellings, so every way a docstring says None is read, in functions and
+# methods of both packages, and what is left is named below, each with why it is no promise of a return value.
+_SAYS_NONE = re.compile(r"\bNone (when|for|if|where|unless|on)\b|\bor None\b|\b[Rr]eturns? None\b|\bgives? None\b|\bNone otherwise\b|\belse None\b")
+_NONE_OF_A_PARAMETER = {            # the docstring says None of something it is given, not of what it gives
+    "appkata_core.install.rewrite_launcher": '`app["sandbox"]`',
+    "appkata_core.sandbox.build_launcher": "`appimage_path`",
+    "appkata_core.sandbox.resolve": "`user`",
+    "appkata_core.trustfile.reviews_over_versions": "table:",
+    "appkata.backend.Backend._updates_itself": "`sbx`",
+}
+# The same fault in a file another open unit holds (U57, gitsig.py): reported as a finding, and taken off here with its fix.
+_NONE_STILL_SAID = {"appkata_core.gitsig.Owned.built_on": "None for a commit that doesn't have the file as the tip has it"}
+
+
+def _functions_and_methods(module):
+    import inspect
+    for name, fn in inspect.getmembers(module, inspect.isfunction):
+        yield name, fn
+    for cls_name, cls in inspect.getmembers(module, inspect.isclass):
+        if cls.__module__ == module.__name__:
+            for name, member in vars(cls).items():
+                member = getattr(member, "__func__", None) or getattr(member, "fget", None) or member
+                if inspect.isfunction(member):
+                    yield f"{cls_name}.{name}", member
+
+
 def test_no_function_says_it_gives_none_when_its_return_type_has_no_none():
     import importlib
-    import inspect
     import pkgutil
+    import appkata
     import appkata_core
     nothing = install._sha256_in("", "App.AppImage"), install._sha256_in("no checksum here\n", "App.AppImage", own=True)
     a = Asset("App.AppImage", "https://example.org/App.AppImage")
     assert all(isinstance(n, frozenset) and not n for n in (*nothing, install.expected_sha256(a, [a])[0]))
     assert "An empty set when" in install._sha256_in.__doc__ and "An empty set when" in install.expected_sha256.__doc__
-    read, wrong = 0, []
-    for found in pkgutil.iter_modules(appkata_core.__path__):
-        try:
-            module = importlib.import_module(f"appkata_core.{found.name}")
-        except ImportError:                     # another platform's
-            continue
-        for name, fn in inspect.getmembers(module, inspect.isfunction):
-            returns = fn.__annotations__.get("return")
-            if fn.__module__ != module.__name__ or not isinstance(returns, str) or "None" in returns or "Optional" in returns:
+    from appkata_core import pkgbackend
+    assert pkgbackend.apt_installed_sources("demo:\n  Installed: 1.0\n *** 1.0 100\n        100 /var/lib/dpkg/status\n") == []
+    assert "An empty list for a version only `/var/lib/dpkg/status` has" in " ".join(pkgbackend.apt_installed_sources.__doc__.split())
+    read, methods, says, unread = 0, 0, {}, set()
+    for package in (appkata_core, appkata):
+        for found in pkgutil.iter_modules(package.__path__):
+            if found.name == "__main__":        # the program itself: importing it starts AppKata
                 continue
-            read += 1
-            if re.search(r"\bNone when\b", " ".join((fn.__doc__ or "").split())):
-                wrong.append(f"{module.__name__}.{name} -> {returns}")
-    assert read > 200 and wrong == []
-
+            try:
+                module = importlib.import_module(f"{package.__name__}.{found.name}")
+            except ImportError:                 # another platform's, or no PySide6 here
+                unread.add(f"{package.__name__}.{found.name}")
+                continue
+            for name, fn in _functions_and_methods(module):
+                returns = getattr(fn, "__annotations__", {}).get("return")
+                if fn.__module__ != module.__name__ or not isinstance(returns, str) or "None" in returns or "Optional" in returns:
+                    continue
+                read, methods = read + 1, methods + ("." in name)
+                doc = " ".join((fn.__doc__ or "").split())
+                if found_in := _SAYS_NONE.search(doc):
+                    says[f"{module.__name__}.{name}"] = doc[max(0, found_in.start() - 40):found_in.end() + 60]
+    assert read > 600 and methods > 150
+    allowed = {**_NONE_OF_A_PARAMETER, **_NONE_STILL_SAID}
+    wrong = {name: text for name, text in says.items() if name not in allowed}
+    assert wrong == {}, "says it gives None, and its return type has no None"
+    # ...and each name set aside is still there to be set aside, for the reason given: a list that only grows hides the next one
+    for name, what in allowed.items():
+        if not any(name.startswith(module + ".") for module in unread):
+            assert name in says and what in says[name], (name, says.get(name))
 
 
 def test_a_checksum_file_of_1_mb_is_read_at_once_whatever_its_lines_hold():
