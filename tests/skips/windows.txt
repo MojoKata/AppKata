@@ -43,6 +43,7 @@ tests/test_install_review.py::test_a_package_swapped_after_its_check_is_refused_
 tests/test_install_review.py::test_a_package_this_computer_has_no_tools_for_is_refused_before_it_is_downloaded  # the Linux install layout
 tests/test_install_review.py::test_a_package_whose_name_cant_be_read_is_never_handed_to_the_package_manager  # the Linux install layout
 tests/test_install_review.py::test_a_package_whose_plan_needs_the_users_ok_is_copied_nowhere_before_it_is_given  # the Linux install layout
+tests/test_install_review.py::test_an_install_that_ends_before_it_installs_keeps_only_a_download_the_next_one_resumes  # the Linux install layout (an AppImage); what install() keeps of a download is the same code on Windows
 tests/test_install_review.py::test_a_program_started_from_its_menu_entry_is_started_by_its_own_path  # the Linux install layout
 tests/test_install_review.py::test_a_projects_name_and_summary_cannot_add_a_line_to_the_menu_entry  # the Linux install layout
 tests/test_install_review.py::test_a_refused_install_leaves_everything_as_it_was  # the Linux install layout

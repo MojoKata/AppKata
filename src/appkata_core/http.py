@@ -215,6 +215,9 @@ _AN_IPV6_ADDRESS = re.compile(r"\[[0-9a-f:.]+\]")
 # most 253 characters in the form it is sent, an IPv6 address 47 with its brackets, and a port 6
 # with its `:` (the review's pass 8, P8-B1).
 _LONGEST_HOST_PART = 300
+# The most characters a name has in the form it is sent, its final dot apart: 255 bytes on the wire, each part
+# with its length before it and the root's empty part after the last.
+_LONGEST_NAME = 253
 # Where Python's idna codec ends a name's parts: at a `.` and at IDNA's own dots (the review's pass 6, P6-1).
 _IDNA_DOTS = re.compile("[.\u3002\uff0e\uff61]")
 
@@ -249,13 +252,21 @@ def _a_name_as_sent(name: str) -> bool:
     none: the codec looks for empty parts before it makes the form, which makes dots of `‥` and `㏇`,
     so `a‥b` is sent as `a..b` and `㏇.example` as `co..example` (the review's pass 6, P6-1). Nor is
     a name whose IDNA form changes with its case: with a letter Unicode 3.2 hadn't, such as `Ⱥ`, the
-    name written and the one sent are two names, with two addresses."""
+    name written and the one sent are two names, with two addresses.
+
+    Nor is a name of more than 253 characters, its final dot apart (_LONGEST_NAME), in the form it
+    is sent or as it is written, in ASCII too. Each part was held to its 63 and the host part to a
+    bound of Http's own, 300, so a name of 254 to 300 was asked for, which is no name the lookup
+    can send; and a Trust's https host is held to 253 (#953), so the one rule for a host differed
+    between a Trust's address and every other request (CR1, #964). As written too, since what
+    makes the form elsewhere (libidn2) measures what it is given before it makes it."""
     try:
         sent = _idna(name).lower()
         looked_up = _idna(name.lower()).lower()
     except UnicodeError:                     # an empty part, one longer than 63, or what IDNA has no form for
         return False
-    return sent == looked_up and re.fullmatch(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*\.?", sent) is not None
+    return (sent == looked_up and re.fullmatch(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*\.?", sent) is not None
+            and max(len(sent) - sent.endswith("."), len(name) - name.endswith(".")) <= _LONGEST_NAME)
 
 
 # The four characters IDNA 2003, by which Python's idna codec makes a name's IDNA form, and IDNA 2008,
@@ -276,6 +287,29 @@ def two_hosts(name: str) -> str:
     held = [_TWO_HOSTS[c] for c in dict.fromkeys(name.lower()) if c in _TWO_HOSTS]
     return (f"a name with {' and '.join(held)} in it is two different hosts, one by IDNA 2003, by which AppKata "
             "writes a name in ASCII, and another by IDNA 2008, by which browsers and registries write it") if held else ""
+
+
+def one_name(name: str) -> bool:
+    """Whether a host that is a name, its escapes decoded, is one name to every program that makes
+    its IDNA form: the rule a Trust's https address is held to (gitsig._a_host, R7.6.1), which is
+    the one function for a Trust's address, for every request of Http's and for a download's host
+    (R3.1.1, R4.4). A name in ASCII is, as it is written. One outside ASCII is when each of its
+    characters is a letter, a mark or a digit that IDNA 2003, by which Python's codec makes the
+    form that is sent, maps as today's tables do, and each of its parts has a shape every reading
+    has a name for.
+
+    Http and a download had the four characters IDNA 2003 and IDNA 2008 read apart (two_hosts)
+    and the case rule (_a_name_as_sent), and not this: `aꮀb.example`, with a letter Unicode 3.2
+    hadn't, was sent as `xn--ab-jh1i.example`, the form the codec makes of the letter as written,
+    where git and a browser, by IDNA 2008, connect to `xn--ab-cbm.example`, another name, which
+    may be anyone's (CR1, #950; found by asking git about 9,157 hosts for a Trust's address).
+
+    The rule's home is gitsig, whose module reads this one's names, so it is brought in here and
+    not at the top."""
+    if name.isascii():
+        return True
+    from .gitsig import _a_host
+    return _a_host(name, True)
 
 
 def _a_host_and_port(text: str) -> bool:
@@ -362,6 +396,10 @@ def _http_address(url: str):
     except ValueError:
         parts = None
     written = url.partition("//")[2].partition("/")[0]        # the host part: up to the first `/`, as a proxy may read it
+    if parts is None and re.match("https?://", re.sub(r"[\t\r\n]", "", url), re.IGNORECASE):
+        # An http or https address whose host part urlsplit can't read: a port past 65535 or that is no number,
+        # a bracket with no end. It was said to be no http or https address, which it is (PR #970's review, P1-18).
+        raise _refused("an address whose host part is more than a host and its port", url)
     if parts is None or parts.scheme not in ("http", "https") or not parts.hostname:
         raise _refused("an address that isn't an http or https one", url)
     if re.split(r"[?#]", written, maxsplit=1)[0] != parts.netloc:      # and urlsplit's, up to a `?` or `#` (P5-B1)
@@ -374,6 +412,9 @@ def _http_address(url: str):
     if reason:
         raise Unreachable(f"{_named(url) or 'an address'} isn't asked for: {reason}; in its IDNA 2008 form (xn--…), it is",
                           no_answer=True)
+    if not one_name(unquote(parts.hostname)):       # ...nor one that is another name, or none, by another reading of IDNA
+        raise Unreachable(f"{_named(url) or 'an address'} isn't asked for: its name is not one name in every reading of IDNA; "
+                          "in its IDNA 2008 form (xn--…), it is", no_answer=True)
     return parts
 
 

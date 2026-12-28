@@ -83,8 +83,11 @@ buttons, **Keep AppKata open** and **Close window**. Keep AppKata open cancels t
 stays, the tray icon is back, and what the Quit waited for goes on (an install to its end; AppKata's
 own setup, its file still held, R2.11.5); installs the Quit stopped stay stopped: those still queued
 when the Quit was confirmed were taken out of the queue by it, as Cancel takes one out (R4.8.3), and
-none of them starts when its turn comes. The wait has no
-time limit, so this is the way out of a Quit that waits for a setup left at Windows' prompt. An uninstall that runs an uninstaller or a package manager
+none of them starts when its turn comes. One that was downloading, or past its download and not yet
+in its Installing phase, was stopped there and doesn't go on: a partial download is kept (R4.8.2), and one that was whole is downloaded again. The wait has no
+time limit, so this is the way out of a Quit that waits for a setup left at Windows' prompt. Each says "Cancelled by app quit" after the app's name; said while the Quit waits, or with the window closed, it is kept and said when the window is a running AppKata's again, as a message that stays until it is closed (R2.11.5). A sync that
+runs when a quit begins is stopped where it is, as Cancel stops one (R9.2.1), none starts while a Quit
+waits, and Keep AppKata open starts none again: **Sync** does. An uninstall that runs an uninstaller or a package manager
 (R15.8.2, R16.4.3), the install of the Visual C++ run-time (R15.18.3), the sandbox's one-time
 setup or repair (R17.10), an import while it writes what it brings (R11.2; the sync after it is
 stopped like any other) and the saving of a review, with its commit and its push (R8.5), can't be
@@ -115,11 +118,20 @@ R1.9. **One AppKata at a time.** Starting AppKata while it's already running (fr
 at login, or by an `appkata://` link, R11.3) hands its arguments to the running AppKata over a
 local socket (`QLocalServer`), one per user and data folder, and exits. It is one per data folder so that the tests and the demo can run beside a real copy. The user is told by name, or by the
 system's number for the user where it has no name for it (a container run as a bare user id), so
-AppKata starts there too. The running AppKata shows its window, and for a
+AppKata starts there too. The first start on a data folder takes the folder's lock and holds it until
+its process ends, and only the start that holds it opens: starts made at the same moment leave one
+AppKata, and while a process holds the lock an AppKata is there, whatever its socket says. The lock is the system's own, on a file the process keeps open (`appkata.lock`): it ends with the process, however that ends, and what the file holds says nothing. The lock stops no other program reading or copying that file while AppKata runs, so a copy of the data folder made then is whole. The running AppKata shows its window, and for a
 link the Add source dialog; while a Quit waits for what can't be stopped, its window says only that
 it is quitting, and nothing is taken on (R1.7.3). AppKata's own Windows setup hands over the same
 way why it installed nothing, which the running AppKata says (R2.11.5). The running AppKata answers
 a hand-over once it has acted on it, and only an answered one counts as taken. A start that reaches
 an AppKata and gets no answer (one in the last moment of its quit, which reads nothing any more, or
-one held for seconds) opens no second AppKata; the setup's reason is then kept for the next start
-(R2.11.5).
+one held for seconds, whose socket may take no more connections) opens no second AppKata; the setup's reason is then kept for the next start
+(R2.11.5). A start of the user's asks again for a few seconds first: it ends once the AppKata
+answers, which acts on a start's message once however often it was asked, and it opens as the first
+AppKata once none is there. Only an AppKata that is still there and silent after that is left as
+it is, and the start ends with nothing opened. Every wait of a hand-over has a bound, and a start
+has one deadline over all of it as a last resort: a start that is neither the first AppKata nor
+ended 30 seconds after it began its hand-over, whatever holds it, is ended there (on Windows 2 seconds
+later, once where it was held is written), by the system and with an exit code that isn't 0. The App log of the next start says where it was held, and the
+setup's reason it carried is kept by that start (R2.11.5).

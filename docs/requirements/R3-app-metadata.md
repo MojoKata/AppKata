@@ -14,7 +14,7 @@ comes between the `//` and the first `/` after it, is a host and its port and no
 Source's own host's too: a name, with its escapes decoded, whose IDNA form, the one its lookup and a
 proxy are sent, is ASCII letters, digits, `-`, `_` and dots, and doesn't change when the name is
 written in lower case, so a name in any script is asked for, and one with no IDNA form (an empty
-part, as in `a..b`, or a part of more than 63 characters), or whose IDNA form has an empty part
+part, as in `a..b`, or a part of more than 63 characters), or of more than 253 characters, a final dot apart, in its IDNA form or as it is written, or whose IDNA form has an empty part
 (`a‥b`'s is `a..b`), isn't, though a name's one final dot is its own; or an IPv6 address in brackets, as
 they are written and not escaped; then a `:` and the port where it names one; all of it at most 300
 characters, its escapes decoded, which no host and its port is more than. So none with a user part
@@ -28,7 +28,7 @@ by which AppKata writes a name in its IDNA form, and IDNA 2008, by which registr
 write it, read apart: such a name is two hosts, and `straße.example` is `strasse.example` by IDNA
 2003 and `xn--strae-oqa.example` by IDNA 2008. It is refused, with a message that says so, wherever
 a host is judged: an address, a redirect, the Source's own host, and the host a token is typed for (R11.1.6).
-Written in its IDNA 2008 form, which is ASCII, it is asked for. None is asked for whose host stands for a
+Written in its IDNA 2008 form, which is ASCII, it is asked for. Nor is any other name that is not one name in every reading of IDNA, by the rule a Trust's https address has (R7.6.1): one with a character outside ASCII that is no letter, mark or digit IDNA 2003 maps as today's tables do (a letter it doesn't know, as in `aꮀb.example`; a symbol; another script's dot), or with a part IDNA 2008 has no name for. It is refused wherever an address or a redirect is judged, and in its IDNA form it is asked for. None is asked for whose host stands for a
 loopback, private or link-local address, or another address that isn't public, unless it is the
 Source's own host (a forge on the user's own network), on the Source's own port. The Source's own
 port is the one its host names, or https's 443 where it names none; an address is on the port it is

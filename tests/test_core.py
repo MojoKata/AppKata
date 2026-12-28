@@ -2174,3 +2174,62 @@ def test_r4_2s_first_step_is_the_filters_the_choice_takes_in_their_order(tools):
     assert chosen("", r"\.rpm$") == "Tool-1.0-x86_64.AppImage"                  # unless it matches no file here:
     assert chosen("", "") == "Tool-1.0-x86_64.AppImage"                         # then as with no filter at all
     assert chosen(r"\.rpm$", r"\.tar\.gz$") is None                            # and a Trust's never stands in for yours
+
+
+# PR #970's review, P2-2 (a regression of P1-3's fix). A transaction took the database's lock (one process's, for
+# its threads) and then began: when BEGIN IMMEDIATE met another process's write held past SQLite's wait, it raised
+# before the `with` was entered, so nothing gave the lock back, and every other thread's next call of the database
+# waited for good. Since P1-3 the record's rewrites are such transactions, and they meet another process by design.
+# How it slipped past: every test of a transaction had the database to itself. The class is a lock taken before a
+# step that can raise, with its release only on the road where the step succeeded. So each step of a transaction
+# that can raise is made to here (its begin, by a real writer beside it; its commit, by a stand-in), and after each
+# the lock is asked for from another thread, as a worker would.
+def test_a_transaction_that_cant_begin_or_cant_commit_gives_the_databases_lock_back(tmp_path):
+    import sqlite3
+    import threading
+    from appkata_core.db import DB
+    db = DB(str(tmp_path / "appkata.db"))
+    db.x("INSERT INTO installs(url, version, asset, record) VALUES('u', '1', 'a', '{}')")
+    db.c.execute("PRAGMA busy_timeout = 100")                   # SQLite's wait for a busy database: 5 s as AppKata runs
+
+    def from_another_thread():
+        got = []
+        t = threading.Thread(target=lambda: got.append(db.one("SELECT record FROM installs WHERE url='u'")), daemon=True)
+        t.start()
+        t.join(5)
+        return got
+    other = sqlite3.connect(str(tmp_path / "appkata.db"), isolation_level=None)
+    try:
+        other.execute("BEGIN IMMEDIATE")                        # another process's write, held past the wait
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            db.change_record("u", lambda rec: {**rec, "n": 1})
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            with db.tx():
+                raise AssertionError("it began")
+        assert from_another_thread() == [{"record": "{}"}]      # ...while it is still held, and once it isn't
+        other.execute("ROLLBACK")
+        assert from_another_thread() == [{"record": "{}"}]
+    finally:
+        other.close()
+    assert db.change_record("u", lambda rec: {**rec, "n": 1}) == {"n": 1}       # and the next rewrite is made
+
+    class CantCommit:           # the connection, but for one COMMIT (a full disk, an I/O error)
+        def __init__(self, c):
+            self.c, self.failed = c, 0
+
+        def __getattr__(self, name):
+            return getattr(self.c, name)
+
+        def execute(self, sql, *args):
+            if sql == "COMMIT" and not self.failed:
+                self.failed += 1
+                raise sqlite3.OperationalError("disk I/O error")
+            return self.c.execute(sql, *args)
+    real = db.c
+    db.c = CantCommit(real)
+    with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
+        db.change_record("u", lambda rec: {**rec, "n": 2})
+    assert db.c.failed == 1 and not real.in_transaction         # rolled back: no transaction is left open on the connection
+    assert from_another_thread() == [{"record": '{"n": 1}'}]
+    db.c = real
+    assert db.change_record("u", lambda rec: {**rec, "n": 3}) == {"n": 3}

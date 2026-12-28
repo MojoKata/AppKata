@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import platform as _p
 import shutil
@@ -47,6 +48,81 @@ def data_dir() -> str:
     if OS == "macos":
         return os.path.expanduser("~/Library/Application Support/AppKata")
     return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "appkata")
+
+
+# ---------------------------------------------------------------- the data folder's lock (R1.9)
+# The byte Windows' lock is on: far past anything the file will hold, and past what a read can ask for. A read is
+# refused when the bytes it asks for meet a locked one, and it asks for its buffer's size, at most 4 GB from where
+# it is in the file, whatever the file holds.
+LOCK_AT = 0x7FFFFFFF00000000
+
+
+def _lock_far_byte(fd: int) -> None:
+    """Windows' lock on the one byte at LOCK_AT of an open file, for this handle alone and without
+    waiting (LockFileEx; `msvcrt.locking` reaches no byte past 2 GB). An OSError when it isn't had:
+    EACCES when another handle has it."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    class Overlapped(ctypes.Structure):
+        _fields_ = [("Internal", ctypes.c_void_p), ("InternalHigh", ctypes.c_void_p), ("Offset", wintypes.DWORD),
+                    ("OffsetHigh", wintypes.DWORD), ("hEvent", wintypes.HANDLE)]
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.LockFileEx.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(Overlapped)]
+    kernel32.LockFileEx.restype = wintypes.BOOL
+    at = Overlapped(Offset=LOCK_AT & 0xFFFFFFFF, OffsetHigh=LOCK_AT >> 32)
+    exclusive_at_once = 0x2 | 0x1               # LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY
+    if not kernel32.LockFileEx(msvcrt.get_osfhandle(fd), exclusive_at_once, 0, 1, 0, ctypes.byref(at)):
+        code = ctypes.get_last_error()
+        raise OSError(errno.EACCES if code == 33 else errno.EIO, f"LockFileEx: Windows' error {code}")      # 33: ERROR_LOCK_VIOLATION
+
+
+def _lock(fd: int, windows: bool = os.name == "nt") -> bool | None:
+    """Take the system's own lock on an open file, without waiting: True when this process has it,
+    False when another open file has (a live process's, always), None when the file takes no lock
+    (a file system without them)."""
+    try:
+        if windows:
+            _lock_far_byte(fd)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError as e:
+        # held by another: EWOULDBLOCK from flock (EACCES on some file systems), EACCES from Windows
+        return False if e.errno in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES) else None
+
+
+def hold_lock(path: str, windows: bool = os.name == "nt") -> tuple[bool | None, int]:
+    """Open a lock file, making it when it isn't there, and take the system's lock on it without
+    waiting: (True, the open file) when this process has it, for as long as that file is open;
+    (False, -1) when another process has; (None, -1) when no lock can be made there (a folder that
+    can't be written, a file system without locks). Nothing is written to the file, and it is never
+    removed (single.be_first has why).
+
+    The lock stops nobody reading or copying the file, which a backup of the data folder does while
+    AppKata runs. On Linux and macOS no lock does (`flock` is a word between those who ask for it).
+    Windows' lock on bytes is kept by the system against every read that asks for them, and a handle
+    open for writing refuses whoever opens the file for readers only. The lock was on the file's
+    first byte, on a handle open for writing: while AppKata ran no other program read the file
+    (`Get-Content`, `Get-FileHash`, Python's `read_bytes()`, `cmd /c copy`, even of an empty one),
+    and one that held any bytes, an older AppKata's lines or a restored file's, which it keeps
+    since it is never emptied, stopped every copy: Explorer with "Error 0x80070021", robocopy with
+    ERROR 33, 48 of the data folder's 49 files copied (PR #970's VM run 3, finding 1; #987). So on
+    Windows the file is opened for reading only and the lock is on one byte no read reaches
+    (LOCK_AT), which locks as well: a lock needn't be on bytes that are there. `flock` keeps its
+    handle open for writing, which a file system that makes it from a lock on bytes asks of an
+    exclusive one (NFS)."""
+    try:
+        fd = os.open(path, (os.O_RDONLY if windows else os.O_RDWR) | os.O_CREAT, 0o600)     # not inherited by what this process starts (PEP 446)
+    except OSError:
+        return None, -1
+    got = _lock(fd, windows)
+    if got:
+        return True, fd
+    os.close(fd)
+    return got, -1
 
 
 def apps_dir(scope: str = "me") -> str:

@@ -4,7 +4,12 @@ R14.1. A fixed-size text history of background activity: syncs, downloads, insta
 checks, and anything that went wrong.
 
 R14.2. Error messages, Qt and QML warnings, and the output of commands AppKata runs (git,
-package managers, flatpak, pkexec) go here for diagnostics. Secrets (API tokens) never do.
+package managers, flatpak, pkexec) go here for diagnostics. Secrets (API tokens) never do. Qt's
+warnings go here from the moment a start is the one AppKata (R1.9). What Qt says before that, while
+the start asks whether another is running, isn't in the App log. On Linux it goes to stderr. On
+Windows, where `appkata.exe` is a windowed program with no stderr of its own, it goes to the
+debugger output (what DebugView shows) when AppKata was started with no console (the Start menu,
+Explorer), and nowhere when it was started from a console.
 
 R14.2.1. An app AppKata launches (R4.3.1.1) writes its own output to `logs/apps/<id>.log` in the
 same folder, keyed by the install's own id (R17.6), so two apps with one name each have their own

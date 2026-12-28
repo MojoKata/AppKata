@@ -44,9 +44,21 @@ class InstallError(Exception):
     pass
 
 
+class OwnSetupRefused(InstallError):
+    """AppKata's own update, refused (R2.11.5). Its words are the whole of what the user reads: every
+    other install's error is said after the app's name, and here that app is AppKata, which a message
+    never names (CR1, #960)."""
+
+
 class Cancelled(InstallError):
     def __init__(self):
         super().__init__("cancelled")
+
+
+class Stopped(Cancelled):
+    """Stopped by a quit and not by Cancel (R1.7.3): nothing is installed, as for a cancel, and a
+    partial download is kept to be resumed (R4.8.2), where a cancel deletes it (R4.8.3). The `cancel`
+    an install is given raises it, in place of answering, where it is asked."""
 
 
 class InUse(InstallError):
@@ -114,6 +126,22 @@ class NotFetched(InstallError):
 
 class TwoHosts(NotFetched):
     """...or one whose host name is two different hosts (:func:`_host_as_sent`)."""
+
+
+class EscapedHost(NotFetched):
+    """...or one whose host part has a character that ends or divides a host written as a `%` escape
+    (:func:`_host_as_sent`)."""
+
+
+class UnsupportedHost(NotFetched):
+    """...or one whose host part is more than a host and its port, or no host Http asks for: a user
+    part before it, a name of more than 253 characters, or what is no name and no address
+    (:func:`_host_as_sent`)."""
+
+
+# A character that ends an address's host part or divides it (`:` before a port, `@` after a user, `/`, `\`,
+# `?` and `#` where it ends, `[` and `]` around an IPv6 address), written as a `%` escape.
+_ESCAPED_IN_HOST = re.compile("%(3a|40|2f|5c|3f|23|5b|5d)", re.IGNORECASE)
 
 
 # The whole of an address's host part when it names this computer and nothing else: `localhost` or
@@ -188,12 +216,20 @@ def _host_as_sent(url: str) -> str:
     refused, and `https://ex%C3%A4mple.org/x` still went out under a Latin-1 Host header (#845's
     review, U07-1). The form written back has no `%` in it, so what is judged here is what is sent.
 
+    A host part with one of the characters that end or divide it written as an escape
+    (_ESCAPED_IN_HOST) is refused, as Http refuses it (`http._a_host_and_port`): the address is
+    split where those characters are written, and urllib splits the host part again after it has
+    decoded it. So `https://ex%C3%A4mple.org%3A443/x` was one name here, `exämple.org:443`, which
+    has no IDNA form and was left as written, and a host and its port to urllib, which connected
+    to `exämple.org` under a Latin-1 Host header, #858's fault, with a `%` still in what was sent
+    (#845's review, P5-3; CR1, #917). No such address is a host and a port to every reader.
+
     Only an `https:` address is rewritten, and only to a name. IDNA folds more than scripts: the
     full-width digits of `１２７.0.0.1` become `127.0.0.1`, and full-width letters `localhost`. Plain
     `http:` is allowed to this computer alone and by its own words (:func:`_loopback`), so such a
     host, rewritten, would have passed as this computer's own; and a name that becomes an address
     is no name. Both are left as written, and are refused or fail as they did."""
-    from .http import _a_name, _idna, _sent, two_hosts
+    from .http import _LONGEST_NAME, _a_host_and_port, _a_name, _a_name_as_sent, _idna, _sent, one_name, two_hosts
     try:
         parts = urllib.parse.urlsplit(url)
         host = parts.hostname
@@ -203,9 +239,30 @@ def _host_as_sent(url: str) -> str:
     if parts.scheme.lower() != "https" or not host or not slashes or not rest.startswith(parts.netloc):
         return url
     user, at, host_port = parts.netloc.rpartition("@")
+    if at:
+        # A user part, which Http refuses in every address (R3.1.1). urllib makes it part of the host it looks
+        # up (`user@example.org`), so no such address was ever downloaded from, and an escaped divider before
+        # the `@` passed the check below, which reads what follows it: `https://good.example%2f@evil.example/x`
+        # (PR #970's review, P1-13). Not said back: it may be a password.
+        raise UnsupportedHost("Download address unsupported: user name before the host (remove it)")
+    if escaped := _ESCAPED_IN_HOST.search(host_port):
+        raise EscapedHost(f"Download address unsupported: host has an escaped '{urllib.parse.unquote(escaped[0])}' "
+                          f"({escaped[0]}; write the host without escapes)")
     written, colon, port = host_port.partition(":")
     name = urllib.parse.unquote(written)        # as urllib sends it: Request.host is the host part with its escapes decoded
+    too_long = UnsupportedHost(f"Download address unsupported: host name longer than {_LONGEST_NAME} characters")
+    if len(name) - name.endswith(".") > _LONGEST_NAME:
+        raise too_long
     if name.isascii():
+        # A host in ASCII that a request would be sent for is held to Http's rule as well
+        # (http._a_host_and_port): an address in brackets, or a name in letters, digits, `-` and `_` between
+        # dots, then a port in digits or none. It was passed over as written, so a download took
+        # `a+b.example`, `exa%25mple.org`, a port in escapes and a name of 254 characters, each of which Http
+        # refuses (P1-12; the one host rule of #945 and #964). What no request is sent for is left as written,
+        # and fails as an address that isn't a valid one, with that failure's own words (_UNSENDABLE): a name
+        # with no IDNA form, a port that is no number, a space or a control character.
+        if not _a_host_and_port(host_port) and _is_sent(name, port):
+            raise UnsupportedHost("Download address unsupported: host is not a host name or an address with its port")
         return url
     if why := two_hosts(name):
         raise TwoHosts(f"AppKata doesn't download from this address ({one_line(url)[:200]}): {why}; "
@@ -221,10 +278,38 @@ def _host_as_sent(url: str) -> str:
     except UnicodeError:
         as_written = ""
     if as_written != sent.lower():
-        raise TwoHosts(f"AppKata doesn't download from this address ({one_line(url)[:200]}): its host name's IDNA form "
-                       "changes with its case, so the name as it is written and the name in lower case, which is the one "
-                       "looked up, are two different hosts; written in lower case, or in its IDNA form (xn--…), it is one host")
+        # the owner's words for it (CR1, #960): the name as it is written and the name in lower case, which is the
+        # one looked up, are two different hosts
+        raise TwoHosts("Download address unsupported: host name capitalization matches two hosts (use lower case or xn-- form)")
+    # ...and only a name that Http's own test takes as it was written. _a_name reads the form that is sent, and
+    # lets every final dot go; Python's codec makes dots of `‥`, `…` and `︰` after it has looked for empty parts,
+    # so `https://b‥/x` was rewritten to `https://b../x` and sent, where Http refuses the host and the docstring
+    # says a name with an empty part is left as written (#845's review, P5-4; CR1, #918). _a_name stays beside it:
+    # alone, Http's test would have full-width `１２７.0.0.1` rewritten to an address.
+    if not _a_name_as_sent(name):
+        if len(sent) - sent.endswith(".") > _LONGEST_NAME:      # in the form it is sent: it failed at sending, with no words
+            raise too_long
+        return url
+    # A name that is sent is one name in every reading of IDNA, as a Trust's https host and every host of Http's
+    # is (http.one_name): `aꮀb.example` was sent as `xn--ab-jh1i.example`, where git and a browser connect to
+    # `xn--ab-cbm.example` (CR1, #950).
+    if not one_name(name):
+        raise TwoHosts("Download address unsupported: host name is read as another host, or none, by other programs "
+                       "(use its xn-- form)")
     return before + slashes + user + at + sent + colon + port + rest[len(parts.netloc):]
+
+
+def _is_sent(name: str, port: str) -> bool:
+    """Whether urllib sends a request for a host part in ASCII, its name's escapes decoded: not for
+    one http.client or the name's encoding refuses first (:func:`_host_as_sent`)."""
+    from .http import _idna
+    if re.search(r"[\x00-\x20\x7f\[\]]", name + port) or not re.fullmatch("[0-9]*", urllib.parse.unquote(port)):
+        return False
+    try:
+        _idna(name)
+    except UnicodeError:
+        return False
+    return True
 
 
 def _request(url: str, headers: dict | None = None) -> urllib.request.Request:
@@ -247,9 +332,19 @@ def _request(url: str, headers: dict | None = None) -> urllib.request.Request:
 
 class _Redirects(urllib.request.HTTPRedirectHandler):
     """A redirect is followed only to an address :func:`_refusal` allows after the one that sent it
-    there: from https: to https:, never down to http:."""
+    there: from https: to https:, never down to http:. And its host is read by the one host rule, as
+    a first address's is (:func:`_host_as_sent`): refused with the same words, or asked for in its
+    IDNA form. Only the scheme was judged, so a server could send a download on to every host part
+    a first address is refused for (an escaped divider, a user part, a name that is two hosts, one
+    of 254 characters), and a name in another script went out as it was written (PR #970's review,
+    P1-17)."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            newurl = _host_as_sent(newurl)
+        except NotFetched:
+            fp.close()
+            raise
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new is not None and (why := _refusal(new, sent_on_by=req)):
             fp.close()
@@ -371,7 +466,8 @@ def downloads_dir() -> str:
 def download(url: str, dest: str, progress=None, cancel=None, timeout: float = 60, retries: int = 3) -> str:
     """Download to dest through dest + ".part", resuming a broken or earlier download with a Range
     request when the server still has the same file (R4.8.2). Returns the SHA-256 hex
-    digest of the whole file. Cancelling deletes the partial file; other failures keep it. A
+    digest of the whole file. Cancelling deletes the partial file; other failures keep it, and so
+    does a stop that is a quit's (:class:`Stopped`, which `cancel` raises). A
     failure to write, read or remove one of its own files is this computer's and no broken
     connection (:func:`_keeping`): it isn't tried again, and the install error names the folder
     and the system's reason. Only
@@ -446,6 +542,8 @@ def _download(url: str, dest: str, part: str, meta_path: str, meta: dict, progre
                 if total and got < total:
                     raise OSError(f"the connection closed after {got} of {total} bytes")
             break
+        except Stopped:                         # a quit's stop: the partial file stays, to be resumed (R4.8.2)
+            raise
         except Cancelled:
             for f in (part, meta_path):         # a file that can't be deleted makes it no less a cancel: it is said in the log
                 try:
@@ -537,6 +635,12 @@ def expected_sha256(asset: Asset, assets: list[Asset]) -> tuple[frozenset[str], 
                 data = r.read(_SUMS_MAX + 1)
         except TwoHosts:
             why.append(f"couldn't read {name}: its address's host name is two different hosts")
+            continue
+        except EscapedHost:
+            why.append(f"couldn't read {name}: its address's host has an escaped character that ends or divides a host")
+            continue
+        except UnsupportedHost:
+            why.append(f"couldn't read {name}: its address's host part is no host and its port")
             continue
         except NotFetched:
             why.append(f"couldn't read {name}: it isn't at an https: address")
@@ -2071,7 +2175,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
     file = _in_folder(tmpdir, name)
     os.makedirs(tmpdir, exist_ok=True)
     check_not_running(prev.get("target", ""), app["name"])
-    ok = keep = False
+    ok = False
     signer = status = ""
     undo = None             # takes a portable install back, from its first change until its record is stored
     retired: list[dict] = []        # the versions the new record no longer names: removed once it is stored (R4.6)
@@ -2103,6 +2207,16 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             raise Cancelled()
         if app.get("selfSetup") and OS == "windows" and kind == "exe":
             # AppKata's own setup runs when the user restarts AppKata (R2.11.5)
+            if verified == "unverified":
+                # ...but not one that nothing verifies: no checksum of its release's and no Authenticode signature.
+                # Any other app's Unverified download can still be installed (R4.4); this file replaces the program
+                # that checks every other download, and runs with administrator rights for Everyone. Every release
+                # of AppKata has a checksum beside each file, so an honest one is never Unverified: only one made
+                # wrongly, or tampered with. It was kept with the hash of whatever came, and run at the restart
+                # (CR1, #958, the owner's decision B). It is not kept: the file is deleted on the way out.
+                log.warning("%s is AppKata's own setup and nothing verifies it (%s): not kept, and not run", name,
+                            why_not or "its release has no checksum for it, and it has no valid signature")
+                raise OwnSetupRefused("Update not installed: download unverified (no checksum, no signature)")
             from .platform import data_dir
             updates = os.path.join(data_dir(), "updates")
             os.makedirs(updates, exist_ok=True)
@@ -2112,11 +2226,19 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             shutil.move(file, pending)
             # ...which can be days later, from a folder any program of the user's can write in: the record
             # keeps what was verified, and the restart holds the file to it (start_own_setup; CR1, #326)
-            rec = {**prev, "pendingSetup": pending, "pendingSha256": got, "pendingSignature": status,
-                   "verified": verified, "signer": signer}
-            db.x("""INSERT OR REPLACE INTO installs(url, name, version, date, asset, kind, record, installed_at)
-                    VALUES(?,?,?,?,?,?,?,?)""",
-                 (app["url"], app["name"], rel_version, app.get("date", ""), asset.name, kind, json.dumps(rec), now()))
+            setup = {"pendingSetup": pending, "pendingSha256": got, "pendingSignature": status, "verified": verified, "signer": signer}
+            # Only the setup's own keys change, in the record as it is now and in one transaction (db.change_record):
+            # written whole from `prev`, the record as it was when this install began, it undid what another
+            # process had written during the download, a start's kept reason (CR1, #979; P1-3's class).
+            rec = db.change_record(app["url"], lambda now_: {**now_, **setup}) if prev_row and not moving_from else None
+            if rec is not None:
+                db.x("UPDATE installs SET name=?, version=?, date=?, asset=?, kind=?, installed_at=? WHERE url=?",
+                     (app["name"], rel_version, app.get("date", ""), asset.name, kind, now(), app["url"]))
+            else:               # no record yet, or one that is another installation's: this one's begins here
+                rec = {**prev, **setup}
+                db.x("""INSERT OR REPLACE INTO installs(url, name, version, date, asset, kind, record, installed_at)
+                        VALUES(?,?,?,?,?,?,?,?)""",
+                     (app["url"], app["name"], rel_version, app.get("date", ""), asset.name, kind, json.dumps(rec), now()))
             ok = True
             return rec
         if phase:
@@ -2246,21 +2368,26 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
         ok = True
         _forget(retired + ([{"path": _aside(rec["current"]["path"])}] if rec.get("current") else []))
         return rec
+    except Stopped:
+        # A quit's stop: a partial download stays, to be resumed (R1.7.3, R4.8.2), which is download()'s own
+        # doing: the `.part` and its validator are still there. A stop past the download finds a whole file,
+        # which goes with the rest below.
+        raise
     except Cancelled:
         ok = True                               # download() already removed the partial file
-        raise
-    except NeedsConfirmation:
-        keep = True                             # the user is asked; Install again uses the same file
         raise
     finally:
         if undo:
             undo()                              # it failed before its record was stored (R4.6)
         if ok:
             shutil.rmtree(tmpdir, ignore_errors=True)
-        elif keep:
-            pass
         elif os.path.exists(file):
-            _drop(file)                         # complete but bad (checksum, install): don't resume it
+            # Complete, and not installed: bad (checksum, install), or a Quit's stop or a question came after
+            # the download. No download reads a whole file, only a `.part` with its validator (download), so
+            # it is never "resumed" or used "by Install again", as two branches here kept it for: the next
+            # install downloaded it all again, and until one succeeded the file stayed in the downloads
+            # folder (PR #970's review, P1-9 and P1-15).
+            _drop(file)
 
 
 def _install_bundle(file: str, add_flathub: bool = False, had_it: bool = False) -> tuple[str, str]:

@@ -22,6 +22,7 @@ import urllib.response
 import pytest
 
 import devtools
+import reqdocs
 from appkata_core import assets, forges, install, review
 from appkata_core.db import DB
 from appkata_core.forges import Asset
@@ -438,30 +439,74 @@ json.dump(out, sys.stdout)
 # file's SHA-256 is in it: every file refused. The class is a docstring that promises a value the function's own
 # return type has no room for, so every function of appkata_core is read: one whose return type has no None in it
 # doesn't say "None when".
+# ...which read only the words "None when", and only a module's own functions: "None for", "or None", "returns None"
+# and every method went unread, and pkgbackend.apt_installed_sources, typed a list, still said "None for a version only
+# `/var/lib/dpkg/status` has" where it gives an empty list (#845's pass 5, P5-5 and P5-6; CR1, #919 and #920). How
+# that slipped past: the check was written from the two docstrings it was made for, by their words. The class is a
+# check that knows a fault by one of its spellings, so every way a docstring says None is read, in functions and
+# methods of both packages, and what is left is named below, each with why it is no promise of a return value.
+_SAYS_NONE = re.compile(r"\bNone (when|for|if|where|unless|on)\b|\bor None\b|\b[Rr]eturns? None\b|\bgives? None\b|\bNone otherwise\b|\belse None\b")
+_NONE_OF_A_PARAMETER = {            # the docstring says None of something it is given, not of what it gives
+    "appkata_core.install.rewrite_launcher": '`app["sandbox"]`',
+    "appkata_core.sandbox.build_launcher": "`appimage_path`",
+    "appkata_core.sandbox.resolve": "`user`",
+    "appkata_core.trustfile.reviews_over_versions": "table:",
+    "appkata.backend.Backend._updates_itself": "`sbx`",
+}
+# The same fault in a file another open unit holds (U57, gitsig.py): reported as a finding, and taken off here with its fix.
+_NONE_STILL_SAID: dict[str, str] = {}      # Owned.built_on, once here, went with #965 (U57, its P2-5)
+
+
+def _functions_and_methods(module):
+    import inspect
+    for name, fn in inspect.getmembers(module, inspect.isfunction):
+        yield name, fn
+    for cls_name, cls in inspect.getmembers(module, inspect.isclass):
+        if cls.__module__ == module.__name__:
+            for name, member in vars(cls).items():
+                member = getattr(member, "__func__", None) or getattr(member, "fget", None) or member
+                if inspect.isfunction(member):
+                    yield f"{cls_name}.{name}", member
+
+
 def test_no_function_says_it_gives_none_when_its_return_type_has_no_none():
     import importlib
-    import inspect
     import pkgutil
+    import appkata
     import appkata_core
     nothing = install._sha256_in("", "App.AppImage"), install._sha256_in("no checksum here\n", "App.AppImage", own=True)
     a = Asset("App.AppImage", "https://example.org/App.AppImage")
     assert all(isinstance(n, frozenset) and not n for n in (*nothing, install.expected_sha256(a, [a])[0]))
     assert "An empty set when" in install._sha256_in.__doc__ and "An empty set when" in install.expected_sha256.__doc__
-    read, wrong = 0, []
-    for found in pkgutil.iter_modules(appkata_core.__path__):
-        try:
-            module = importlib.import_module(f"appkata_core.{found.name}")
-        except ImportError:                     # another platform's
-            continue
-        for name, fn in inspect.getmembers(module, inspect.isfunction):
-            returns = fn.__annotations__.get("return")
-            if fn.__module__ != module.__name__ or not isinstance(returns, str) or "None" in returns or "Optional" in returns:
+    from appkata_core import pkgbackend
+    assert pkgbackend.apt_installed_sources("demo:\n  Installed: 1.0\n *** 1.0 100\n        100 /var/lib/dpkg/status\n") == []
+    assert "An empty list for a version only `/var/lib/dpkg/status` has" in " ".join(pkgbackend.apt_installed_sources.__doc__.split())
+    read, methods, says, unread = 0, 0, {}, set()
+    for package in (appkata_core, appkata):
+        for found in pkgutil.iter_modules(package.__path__):
+            if found.name == "__main__":        # the program itself: importing it starts AppKata
                 continue
-            read += 1
-            if re.search(r"\bNone when\b", " ".join((fn.__doc__ or "").split())):
-                wrong.append(f"{module.__name__}.{name} -> {returns}")
-    assert read > 200 and wrong == []
-
+            try:
+                module = importlib.import_module(f"{package.__name__}.{found.name}")
+            except ImportError:                 # another platform's, or no PySide6 here
+                unread.add(f"{package.__name__}.{found.name}")
+                continue
+            for name, fn in _functions_and_methods(module):
+                returns = getattr(fn, "__annotations__", {}).get("return")
+                if fn.__module__ != module.__name__ or not isinstance(returns, str) or "None" in returns or "Optional" in returns:
+                    continue
+                read, methods = read + 1, methods + ("." in name)
+                doc = " ".join((fn.__doc__ or "").split())
+                if found_in := _SAYS_NONE.search(doc):
+                    says[f"{module.__name__}.{name}"] = doc[max(0, found_in.start() - 90):found_in.end() + 60]
+    assert read > 600 and methods > 150
+    allowed = {**_NONE_OF_A_PARAMETER, **_NONE_STILL_SAID}
+    wrong = {name: text for name, text in says.items() if name not in allowed}
+    assert wrong == {}, "says it gives None, and its return type has no None"
+    # ...and each name set aside is still there to be set aside, for the reason given: a list that only grows hides the next one
+    for name, what in allowed.items():
+        if not any(name.startswith(module + ".") for module in unread):
+            assert name in says and what in says[name], (name, says.get(name))
 
 
 def test_a_checksum_file_of_1_mb_is_read_at_once_whatever_its_lines_hold():
@@ -1633,7 +1678,7 @@ _NO_SUCH_NAME = {
     "a-label-of-64-characters": "https://" + "a" * 64 + ".example.org/x.AppImage",
     "half-a-character-as-percents": "https://%FF.example.org/x.AppImage",       # another script written so has an IDNA form, and is asked for (U07-1)
     "half-a-character": "https://\udcff.example.org/x.AppImage", "another-scripts-dot-alone": "https://\u3002/x.AppImage",
-    "with-a-port": "https://a..b:8443/x.AppImage", "with-a-user": "https://user@a..b/x.AppImage",
+    "with-a-port": "https://a..b:8443/x.AppImage",
 }
 
 
@@ -1678,22 +1723,24 @@ def test_a_redirect_to_a_host_name_that_cant_be_encoded_fails_the_same_way(tmp_p
 # the request is made as far as a test can take it: the name that is looked up.
 _IN_ANOTHER_SCRIPT = {
     "https://ex\u00e4mple.org/x.AppImage": "https://xn--exmple-cua.org/x.AppImage",                # inside Latin-1: it was sent, as a Host header no server knows
-    "https://exa\u2603mple.org/x.AppImage": "https://xn--example-cz6d.org/x.AppImage",             # outside it: "can't be encoded"
+    "https://\u043f\u0440\u0438\u043c\u0435\u0440.example/x.AppImage": "https://xn--e1afmkfd.example/x.AppImage",   # outside it: "can't be encoded"
     "https://EX\u00c4MPLE.Org/x.AppImage": "https://xn--exmple-cua.org/x.AppImage",
     "https://\u0917\u093f\u091f.example:8443/dir/x.AppImage?a=1#f": "https://xn--31bq9g.example:8443/dir/x.AppImage?a=1#f",
-    "https://user:pw@\u65e5\u672c\u8a9e.jp/x": "https://user:pw@xn--wgv71a119e.jp/x",
-    "https://\u65e5\u672c\u8a9e\u3002jp/x": "https://xn--wgv71a119e.jp/x",                              # IDNA's own dot
+    "https://\u65e5\u672c\u8a9e.jp/x": "https://xn--wgv71a119e.jp/x",
     # written with % escapes, which urllib decodes before it sends the host (#845's review, U07-1)
-    "https://%E2%98%83.example.org/x": "https://xn--n3h.example.org/x",
+    "https://%E6%97%A5%E6%9C%AC%E8%AA%9E.jp/x": "https://xn--wgv71a119e.jp/x",
     "https://ex%C3%A4mple.org/x.AppImage": "https://xn--exmple-cua.org/x.AppImage",                 # it went out as `Host: ex\xe4mple.org`
     "https://ex%c3%a4mple.org:8443/x%C3%A4?a=%C3%A4": "https://xn--exmple-cua.org:8443/x%C3%A4?a=%C3%A4",
     "https://EX%C3%84MPLE.Org/x": "https://xn--exmple-cua.org/x",
-    "https://user:pw@%65x\u00e4mple%2Eorg/x": "https://user:pw@xn--exmple-cua.org/x",                 # some of it escaped, an ASCII letter and a dot too
+    "https://%65x\u00e4mple%2Eorg/x": "https://xn--exmple-cua.org/x",                               # some of it escaped, an ASCII letter and a dot too
 }
 # ...and what is no name in another script is sent as it is written
 _AS_WRITTEN = ["https://example.org/x.AppImage", "https://xn--exmple-cua.org/x", "https://example.org/\u00e4?\u00e4#\u00e4", "https://[::1]:8443/\u00e4",
                "https://%65xample.org/x", "https://a..b/x", "https://a%2E%2Eb/x", "https://%FF.example.org/x", "https://example.org/%C3%9F", "https://\udcff.example.org/x", "https://" + "\u00e4" * 64 + ".example.org/x",
                "https://\u3002/x", "https://[\u00e4]/x", "http://localhost:8000/\u00e4", "x\u00e4",
+               # a name whose IDNA form ends in an empty part: Python's codec makes dots of these three after it has looked for
+               # one, and `b..` was sent (#845's review, P5-4; CR1, #918)
+               "https://b\u2025/x", "https://b\u2026/x", "https://b\ufe30/x", "https://a\u2025b/x",
                # IDNA folds more than scripts, and what it makes of these is this computer, or an address: none is rewritten.
                # Rewritten, the first two passed as plain http: to this computer by its own words (R4.4's one exception).
                "http://\uff11\uff12\uff17.0.0.1/x.AppImage", "http://\uff4c\uff4f\uff43\uff41\uff4c\uff48\uff4f\uff53\uff54:8000/x", "http://ex\u00e4mple.org/x",
@@ -1705,7 +1752,7 @@ def test_a_host_name_written_in_another_script_is_asked_for_in_its_idna_form(tmp
     sent = _IN_ANOTHER_SCRIPT[address]
     host = sent.split("//")[1].split("/")[0].split("@")[-1]
     written = urllib.parse.unquote(address.split("//")[1].split("/")[0].split("@")[-1].split(":")[0])
-    assert "xn--" in host and "%" not in host and host.split(":")[0] == written.replace("\u3002", ".").lower().encode("idna").decode()
+    assert "xn--" in host and "%" not in host and host.split(":")[0] == written.lower().encode("idna").decode()
     req = install._request(address)
     assert (req.full_url, req.host) == (sent, sent.split("//")[1].split("/")[0])        # urllib's Host header and connection are req.host's
     with pytest.raises(install.InstallError) as e:              # the test reaches no network: the name it would have reached
@@ -1732,9 +1779,17 @@ def test_an_address_that_is_no_name_in_another_script_is_sent_as_it_is_written(t
                 "2003 and IDNA 2008 read as two different hosts (one with `\u00df`, `\u03c2` or a zero-width joiner or non-joiner in it) is not "
                 "downloaded from, and the install says so: written in its IDNA 2008 form (`xn--\u2026`), it is one host. Nor is a name "
                 "whose IDNA form changes when the name is written in lower case (`\u023aB.example`), which is no host an image is asked "
-                "from either (R3.1.1): the install says so, and written in lower case it is one host, and is downloaded from. Only an `https:` "
+                "from either (R3.1.1): the install says so, and written in lower case it is one host, and is downloaded from, where its "
+                "small letter is one every reading of IDNA maps alike (`\u0250.example` for `\u2c6f.example`). Nor is a name with a "
+                "character that is no letter, mark or digit every "
+                "reading of IDNA maps alike (a letter IDNA 2003 doesn't know, as in `a\uab80b.example`; a symbol; another script's dot), "
+                "the one rule a Trust's address has too (R7.6.1): written in its IDNA form (`xn--\u2026`) each is one host, and is "
+                "downloaded from. Nor is an "
+                "`https:` address whose host part has a character that ends or divides it written as a `%` escape (`:`, `@`, `/`, `\\`, "
+                "`?`, `#`, `[` or `]`, as in `example.org%3A443`), which Http asks for nowhere either (R3.1.1): the install says so. Only an `https:` "
                 "address is read so, and only a name: a host that IDNA would make an address of (full-width digits) is left as written, "
-                "and plain `http:` is this computer's by its own words alone. A redirect names its host in the IDNA form already."
+                "and plain `http:` is this computer's by its own words alone. The address a redirect names is read the same way, and "
+                "refused or rewritten as a first address is."
                 ) in " ".join(f.read().split())
 
 
@@ -1777,7 +1832,7 @@ def _ends(address):
     try:
         req = install._request(address)
     except install.NotFetched as e:
-        return type(e).__name__, str(e).split("): ")[1]         # the refusal, less the address as it was written
+        return type(e).__name__, str(e).split("): ")[-1]        # the refusal, less the address as it was written where it names it
     return req.full_url, req.host
 
 
@@ -1795,17 +1850,24 @@ def test_a_host_name_whose_idna_form_changes_with_its_case_is_not_downloaded_fro
     assert not http._a_name_as_sent(host) and http._a_name_as_sent(host.lower())          # Http's rule (R3.1.1)
     with pytest.raises(install.NotFetched) as e:
         install.download(address, str(tmp_path / "x.AppImage"), timeout=5)
-    assert str(e.value) == (f"AppKata doesn't download from this address ({address}): its host name's IDNA form changes with its case, "
-                            "so the name as it is written and the name in lower case, which is the one looked up, are two different "
-                            "hosts; written in lower case, or in its IDNA form (xn--\u2026), it is one host")
+    assert str(e.value) == "Download address unsupported: host name capitalization matches two hosts (use lower case or xn-- form)"
     assert os.listdir(tmp_path) == [] and install.head_bytes(address, timeout=5) == b""
     a = Asset("App.AppImage", "https://example.org/App.AppImage")
     assert install.expected_sha256(a, [a, Asset("SHA256SUMS", address)]) == (
         set(), "", "couldn't read SHA256SUMS: its address's host name is two different hosts")
     assert no_network == []                                     # no name looked up, and no one connected to
-    lower = f"https://{host.lower()}{name[len(name.split(':')[0]):]}/x.AppImage"          # in lower case it is one host, and is asked for
-    req = install._request(lower)
-    assert req.host.split(":")[0] == host.lower().encode("idna").decode() and "xn--" in req.host
+    # In lower case its IDNA form is one, whichever case it is read in, and it is asked for where its small letter is one
+    # every reading of IDNA maps alike (`\u0250`, for `\u2c6f`). Where the small letter is one Unicode 3.2 hadn't either
+    # (`\u2c65`, for `\u023a`), it is no name in every reading (CR1, #950, below), and only its IDNA form is asked for.
+    lower = f"https://{host.lower()}{name[len(name.split(':')[0]):]}/x.AppImage"
+    assert http._a_name_as_sent(host.lower()) and http.one_name(host.lower()) == ("\u2c6f" in host)
+    if http.one_name(host.lower()):
+        assert install._request(lower).host.split(":")[0] == host.lower().encode("idna").decode()
+    else:
+        with pytest.raises(install.TwoHosts, match="use its xn-- form"):
+            install._request(lower)
+    in_idna = f"https://{host.lower().encode('idna').decode()}{name[len(name.split(':')[0]):]}/x.AppImage"
+    assert install._request(in_idna).full_url == in_idna
 
 
 def test_every_name_a_download_rewrites_is_one_http_asks_for():
@@ -1820,12 +1882,62 @@ def test_every_name_a_download_rewrites_is_one_http_asks_for():
         try:
             sent = install._host_as_sent(f"https://{name}/x")
         except install.TwoHosts:
-            assert not http._a_name_as_sent(name.split(":")[0]) or http.two_hosts(name), ascii(name)
+            assert not http._a_name_as_sent(name.split(":")[0]) or http.two_hosts(name) or not http.one_name(name.split(":")[0]), ascii(name)
             continue
         if sent != f"https://{name}/x":
             rewritten += 1
-            assert http._a_name_as_sent(name.split(":")[0]), ascii(name)
+            assert http._a_name_as_sent(name.split(":")[0]) and http.one_name(name.split(":")[0]), ascii(name)
     assert rewritten >= 8
+
+
+# CR1, #950: a download's host is held to the rule a Trust's https address has (http.one_name), as Http's hosts are
+# (tests/test_forges.py). How it slipped past, and the class, are said there: one rule kept in several places. Here
+# the three are asked about the same hosts, a Trust's own tables of them (tests/test_trust.py), and git is asked
+# where it connects: what a download and Http send for a host is the name git connects to, and a host no Trust can
+# have is one neither sends anything for.
+def test_a_download_and_http_send_for_a_host_what_git_connects_to_and_refuse_what_no_trust_can_have(no_network):
+    import test_trust
+    from appkata_core import gitsig, http
+    for host, name in test_trust.HOSTS_OF_OTHER_SCRIPTS.items():
+        assert gitsig._a_host(host, True) and http.one_name(host), host
+        assert install._request(f"https://{host}/x").host == name, host
+        assert http._host_part_as_sent(http._http_address(f"https://{host}:8443/x")) == name + ":8443", host
+    asked = test_trust.where_git_connects(list(test_trust.HOSTS_OF_OTHER_SCRIPTS))
+    assert asked == {host: name + ":443" for host, name in test_trust.HOSTS_OF_OTHER_SCRIPTS.items()}
+    for host in test_trust.HOSTS_NO_TRUST_CAN_HAVE:
+        assert not gitsig._a_host(host, True), host
+        with pytest.raises(http.Unreachable):
+            http._http_address(f"https://{host}/x")
+        try:                                                    # refused, or left as written for what is no name at all: never rewritten
+            assert install._host_as_sent(f"https://{host}/x") == f"https://{host}/x", host
+        except install.NotFetched:
+            pass
+    for host in ("a\uab80b.example", "\u2603.example", "\u65e5\u672c\u8a9e\u3002jp", "exa\u2603mple.org", "%E2%98%83.example.org"):
+        with pytest.raises(install.TwoHosts) as e:
+            install._request(f"https://{host}/x.AppImage")
+        assert str(e.value) == "Download address unsupported: host name is read as another host, or none, by other programs (use its xn-- form)"
+    assert install._request("https://xn--ab-cbm.example/x").host == "xn--ab-cbm.example"      # in that form it is asked for
+    assert no_network == []
+
+
+def test_no_character_makes_a_download_rewrite_a_host_that_http_refuses():
+    # #845's review, P5-4 (CR1, #918). How it slipped past: the invariant above held on a list of names, none of which
+    # ended as these do, and it was the second run's scan of every code point that found the three. The class is two
+    # tests of one thing that agree on the names someone thought of, so a part of that scan is kept: every character
+    # of the first plane, at the end of a host and inside one, through a download's rule against Http's.
+    from appkata_core import http
+    differ = []
+    for point in range(0x80, 0x10000):
+        if 0xd800 <= point < 0xe000:
+            continue
+        for name in ("b" + chr(point), "a" + chr(point) + "b"):
+            try:
+                sent = install._host_as_sent(f"https://{name}/x")
+            except install.NotFetched:
+                continue
+            if sent != f"https://{name}/x" and not http._a_name_as_sent(name):
+                differ.append((ascii(name), sent))
+    assert differ == []
 
 
 _HOSTS_RAW = [a for a in _IN_ANOTHER_SCRIPT if "%" not in a.split("//")[1].split("/")[0].rpartition("@")[2]] + [f"https://{name}/x.AppImage" for name in _TWO_HOSTS + _CASED]
@@ -1841,6 +1953,143 @@ def test_a_host_written_with_escapes_is_the_host_it_is_without_them(no_network, 
     assert len(spelt) == 3
     for one in spelt:
         assert _ends(one) == raw, (ascii(one), raw)
+    assert no_network == []
+
+
+# PR #970's review, P1-12 and P1-13. A download's host in ASCII was passed over as written, so `a+b.example`,
+# `exa%25mple.org`, a port in escapes and a name of 254 characters were each asked for, where Http refuses them; and a
+# user part was taken at all, which urllib makes part of the host it looks up, so an escaped divider before the `@`
+# passed the check of what follows it. How it slipped past: the host tables above are names in other scripts, and a
+# user part was in them as something carried along. The class is still the one host rule kept in several places, so
+# the table here is held to Http's own answer for each address: what Http refuses, a download refuses, with words.
+_HOSTS_HTTP_REFUSES = {
+    "a character no name has": ["https://a+b.example/x", "https://exa%25mple.org/x", "https://a(1)b.example/x", "https://*.example.org/x"],
+    "a port in escapes": ["https://example.org:%34%34%33/x"],
+    "longer than 253": ["https://" + ".".join(["a" * 61] * 4) + ".example/x",                    # 255 characters
+                        "https://" + ".".join(["a" * 60] * 4) + "." + "b" * 10 + "/x",          # 254
+                        "https://" + ".".join(["\u00e4" * 50] * 5) + "/x"],                      # 254 in another script
+    "a user part": ["https://user@example.org/x", "https://user:pw@example.org/x", "https://good.example%2f@evil.example/x",
+                    "https://good.example%2F:pw@evil.example/x", "https://user:pw@\u65e5\u672c\u8a9e.jp/x", "https://user@a..b/x",
+                    "https://a%40b@example.org/x", "https://@example.org/x"],
+}
+_SAYS = {"a character no name has": "Download address unsupported: host is not a host name or an address with its port",
+         "a port in escapes": "Download address unsupported: host is not a host name or an address with its port",
+         "longer than 253": "Download address unsupported: host name longer than 253 characters",
+         "a user part": "Download address unsupported: user name before the host (remove it)"}
+
+
+@pytest.mark.parametrize("what", list(_HOSTS_HTTP_REFUSES))
+def test_a_download_refuses_the_host_parts_http_refuses_in_ascii_too_and_any_user_part(tmp_path, no_network, what):
+    from appkata_core import http
+    for address in _HOSTS_HTTP_REFUSES[what]:
+        with pytest.raises(http.Unreachable):                   # Http's rule (R3.1.1)
+            http._http_address(address)
+        with pytest.raises(install.UnsupportedHost) as e:
+            install._request(address)
+        assert str(e.value) == _SAYS[what], ascii(address)
+        with pytest.raises(install.NotFetched):
+            install.download(address, str(tmp_path / "x.AppImage"), timeout=5)
+        assert os.listdir(tmp_path) == [] and install.head_bytes(address, timeout=5) == b""
+        a = Asset("App.AppImage", "https://example.org/App.AppImage")
+        assert install.expected_sha256(a, [a, Asset("SHA256SUMS", address)]) == (
+            set(), "", "couldn't read SHA256SUMS: its address's host part is no host and its port")
+    assert no_network == []
+    # at the bound and inside the rule, each is asked for as written
+    longest = ".".join(["a" * 60] * 4) + "." + "b" * 9          # 253
+    for host in (longest, longest + ".", "a_b.example", "A-b.Example:8443", "127.0.0.1:8443", "[::1]:8443", "localhost"):
+        assert install._request(f"https://{host}/x").full_url == f"https://{host}/x" and http._http_address(f"https://{host}/x")
+    r44 = " ".join(reqdocs.item("R4.4").split())
+    assert ("Nor is an `https:` address with a user part before its host, a host name of more than 253 characters, or a host part "
+            "in ASCII that is no host name or address and its port (`a+b.example`), none of which Http asks for either (R3.1.1): "
+            "the install says so.") in r44
+
+
+# PR #970's review, P1-17 (latent: the same at the base). A download's first address goes through the one host rule
+# (_host_as_sent), and the address a server sends it on to went through none of it: only its scheme was judged, and
+# R4.4's "a redirect names its host in the IDNA form already" was a premise nobody checked. How it slipped past: every
+# table of hosts above is asked of a first address. The class is a rule held at one of the two places an address
+# comes from, so a server here sends the download on to each kind of address, and the redirect must end as the
+# first address does: refused with the same words, or asked for under the name that is sent.
+_SENT_ON_TO = {
+    "https://ex%C3%A4mple.org%3A443/x": "Download address unsupported: host has an escaped ':' (%3A; write the host without escapes)",
+    "https://a%40b.example/x": "Download address unsupported: host has an escaped '@' (%40; write the host without escapes)",
+    "https://" + ".".join(["a" * 60] * 4) + "." + "b" * 10 + "/x": "Download address unsupported: host name longer than 253 characters",
+    "https://user@example.org/x": "Download address unsupported: user name before the host (remove it)",
+    "https://a+b.example/x": "Download address unsupported: host is not a host name or an address with its port",
+    "https://a\uab80b.example/x": "Download address unsupported: host name is read as another host, or none, by other programs (use its xn-- form)",
+    "https://\u023aB.example/x": "Download address unsupported: host name capitalization matches two hosts (use lower case or xn-- form)",
+    "https://ex\u00e4mple.org/x": "", "https://ex%C3%A4mple.org:8443/x": "", "https://example.org/x": "",      # asked for
+}
+
+
+@pytest.mark.parametrize("to", list(_SENT_ON_TO), ids=[ascii(a)[:40] for a in _SENT_ON_TO])
+def test_the_address_a_download_is_sent_on_to_is_held_to_the_rule_its_first_address_is(tmp_path, no_network, sends_on, to):
+    _SendsOn.to = to.encode("utf-8").decode("latin-1")          # as a server writes it: the bytes of UTF-8
+    says = _SENT_ON_TO[to]
+    with pytest.raises(install.InstallError) as e:
+        install.download(sends_on + "/go", str(tmp_path / "x.AppImage"), timeout=5, retries=0)
+    if says:
+        assert isinstance(e.value, install.NotFetched) and str(e.value) == says and no_network == []
+        with pytest.raises(install.NotFetched) as first:        # ...which is what the same address says as a first one
+            install._request(to)
+        assert str(first.value) == says
+    else:                                                       # the test reaches no network: the name it would have reached
+        assert set(no_network) == {"xn--exmple-cua.org" if "mple" in to and "example" not in to else "example.org"}
+    assert os.listdir(tmp_path) == []
+    r44 = " ".join(reqdocs.item("R4.4").split())
+    assert "The address a redirect names is read the same way, and refused or rewritten as a first address is." in r44
+    assert "A redirect names its host in the IDNA form already." not in r44
+
+
+# #845's pass 5, P5-3 (CR1, #917). How it slipped past: U07-1's spellings above escape a host's name and never the
+# characters around it, so the one place where this module's split of an address and urllib's differ was never
+# written. The class is still a host judged in one spelling and sent in another: `https://ex%C3%A4mple.org%3A443/x`
+# was one name to _host_as_sent, which left it as written, and a host and a port to urllib, which sent it under
+# #858's Latin-1 Host header. So each character that ends or divides a host part is written as an escape here, in
+# each host of the tables and in a plain one: a download refuses every one, exactly as Http's own rule does, and
+# nothing is looked up.
+_DIVIDES = {":": ["{}%3A443", "{}%3a8443"], "@": ["{}%40evil.example", "user%40{}"], "/": ["{}%2Fx", "{}%2f.evil.example"],
+            "\\": ["{}%5Cevil.example"], "?": ["{}%3Fx"], "#": ["{}%23x"], "[": ["%5B{}"], "]": ["{}%5D", "x%5d{}"]}
+
+
+@pytest.mark.parametrize("char", list(_DIVIDES))
+def test_a_host_part_with_a_character_that_divides_it_written_as_an_escape_is_not_downloaded_from_as_http_asks_for_none(tmp_path, no_network, char):
+    from appkata_core import http
+    names = ["example.org", "ex\u00e4mple.org", "ex%C3%A4mple.org", "\u043f\u0440\u0438\u043c\u0435\u0440.example"]
+    for name in names:
+        for form in _DIVIDES[char]:
+            host_part = form.format(name)
+            address = f"https://{host_part}/x.AppImage"
+            assert not http._a_host_and_port(host_part), host_part                      # Http's rule (R3.1.1)
+            with pytest.raises(install.EscapedHost) as e:
+                install._request(address)
+            escape = re.search("%(3a|40|2f|5c|3f|23|5b|5d)", host_part, re.I)[0]
+            assert str(e.value) == f"Download address unsupported: host has an escaped '{char}' ({escape}; write the host without escapes)"
+            with pytest.raises(install.NotFetched):
+                install.download(address, str(tmp_path / "x.AppImage"), timeout=5)
+            assert os.listdir(tmp_path) == [] and install.head_bytes(address, timeout=5) == b""
+            a = Asset("App.AppImage", "https://example.org/App.AppImage")
+            assert install.expected_sha256(a, [a, Asset("SHA256SUMS", address)]) == (
+                set(), "", "couldn't read SHA256SUMS: its address's host has an escaped character that ends or divides a host")
+    assert no_network == []
+    # the same characters as they are written still divide the address, and it is asked for: a port, and a user part
+    assert install._request("https://ex%C3%A4mple.org:443/x").host == "xn--exmple-cua.org:443"
+    assert install._request("https://example.org:8443/x").host == "example.org:8443"
+    # ...and an escape elsewhere in the address is the path's own
+    assert install._request("https://example.org/a%3Ab%40c%2Fd").full_url == "https://example.org/a%3Ab%40c%2Fd"
+
+
+def test_what_a_download_sends_for_any_spelling_of_a_host_part_has_no_escape_left_in_its_host(no_network):
+    # the docstring's own words, as an invariant: "the form written back has no % in it, so what is judged here is what is sent"
+    for address in _HOSTS_RAW:
+        host_part = address.split("//")[1].split("/")[0]
+        for spelt in {address, *_spellings(address), address.replace(host_part, host_part.replace(":", "%3A")),
+                      address.replace(host_part, host_part + "%3A443")}:
+            try:
+                req = install._request(spelt)
+            except install.NotFetched:
+                continue
+            assert "%" not in req.host and req.host.isascii(), (ascii(spelt), req.host)
     assert no_network == []
 
 
@@ -2908,6 +3157,41 @@ def test_a_flatpak_bundle_isnt_installed_where_flatpak_cant_list_the_remotes(env
         install.install(env, APP, a, "flatpak", [a])
     assert not any(c[0] == "install" for c in state()["calls"]) and state()["installed"] == []
     assert env.one("SELECT * FROM installs") is None and _downloads() == []
+
+
+# PR #970's review, P1-9 and P1-15. A Quit's stop past the download (at Verifying) kept the whole file "to be resumed",
+# and so did an install that asks first, "for Install again": download() resumes only a `.part` with its validator, so
+# the next install downloaded the whole file again, and until one succeeded the file, of any size, stayed in the
+# downloads folder. How it slipped past: #914's test of the stop stands install.install in with a double, and the
+# test of the kept partial file calls download() alone, so nothing saw what install() leaves. The class is a file kept
+# for a reader that doesn't exist, so install() itself is ended here at each point with the real download, and what
+# is left must be what the next download reads: a `.part` with its validator, or nothing.
+@linux_only
+@pytest.mark.parametrize("ended", ["a Quit's stop inside the download", "a Quit's stop past the download", "asked first, past the download"])
+def test_an_install_that_ends_before_it_installs_keeps_only_a_download_the_next_one_resumes(env, server, monkeypatch, ended):
+    from appkata_core.pkgbackend import NeedsConfirmation
+    a = _appimage(server, data=b"\x7fELF" + b"x" * 300_000)
+    at = []
+
+    def cancel():
+        if ended == "a Quit's stop inside the download" or (ended == "a Quit's stop past the download" and at):
+            raise install.Stopped()
+        return False
+    if ended == "asked first, past the download":
+        monkeypatch.setattr(install, "expected_sha256", lambda *asked: (_ for _ in ()).throw(NeedsConfirmation(["removes: other"], None)))
+    with pytest.raises(install.Stopped if "stop" in ended else NeedsConfirmation):
+        install.install(env, APP, a, "appimage", [a], cancel=cancel, phase=at.append)
+    left = [os.path.basename(f) for f in _downloads()]
+    if ended == "a Quit's stop inside the download":
+        assert at == [] and left and all(name.startswith("t.AppImage.part") for name in left), left     # kept, and resumed (R4.8.2)
+    else:
+        assert left == [], left                                 # a whole file no download reads: not kept
+    assert env.one("SELECT 1 FROM installs WHERE url=?", (APP["url"],)) is None
+    r1 = " ".join(reqdocs.item("R1.7.3").split())
+    assert ("One that was downloading, or past its download and not yet in its Installing phase, was stopped there and doesn't go "
+            "on: a partial download is kept (R4.8.2), and one that was whole is downloaded again.") in r1
+    assert ("A complete file that isn't installed (its checksum or its install failed, a quit stopped the install after it, or the "
+            "install asked first) is deleted: only a partial download is resumed.") in " ".join(reqdocs.item("R4.8.2").split())
 
 
 def _appimage(server, name="t.AppImage", data=b"\x7fELF"):
@@ -4859,7 +5143,7 @@ def test_a_release_file_named_as_a_path_is_kept_under_its_last_part_in_the_apps_
 
 @pytest.mark.parametrize("named", list(_PATH_NAMES) + ["three folders up, by backslashes"])
 def test_a_download_named_as_a_path_that_fails_its_checksum_is_deleted_where_it_was_downloaded(env, server, tmp_path, named):
-    # CR1.3-8, the failure's side (R4.8.2: "A complete file that fails its checksum or its install
+    # CR1.3-8, the failure's side (R4.8.2, as it read then: "A complete file that fails its checksum or its install
     # is deleted"): the file deleted was the one the release's name led to. On every system, so
     # Windows' run shows it with its own separator; the backslashes are one file's name on Linux.
     root, base = server
@@ -4891,7 +5175,8 @@ def test_appkatas_own_setup_named_as_a_path_waits_in_the_updates_folder(env, ser
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text("theirs")
     a = Asset("../../AppKata-Setup.exe", base + "/served.exe")
-    rec = install.install(env, {**APP, "selfSetup": True}, a, "exe", [a])
+    (root / "sums").write_text(hashlib.sha256(b"MZ the new setup").hexdigest() + "  ../../AppKata-Setup.exe\n")     # verified, as R2.11.5 asks of it
+    rec = install.install(env, {**APP, "selfSetup": True}, a, "exe", [a, Asset("SHA256SUMS", base + "/sums")])
     assert rec["pendingSetup"] == str(tmp_path / "data" / "updates" / "AppKata-Setup.exe")
     assert open(rec["pendingSetup"], "rb").read() == b"MZ the new setup" and [f.read_text() for f in theirs] == ["theirs"] * 2
     assert os.listdir(tmp_path / "data" / "updates") == ["AppKata-Setup.exe"] and _downloads() == []
@@ -5557,6 +5842,7 @@ def test_a_package_whose_plan_needs_the_users_ok_is_copied_nowhere_before_it_is_
     a, data = _package_file(server, "deb")
     with pytest.raises(pkgbackend.NeedsConfirmation):
         install.install(env, {**APP, "installVersion": "1.0"}, a, "deb", [a])
-    assert os.listdir(out) == [] and os.listdir(staging) == [] and len(_downloads()) == 1       # kept for Install again
+    # nothing kept "for Install again", which downloads the file anew: no download reads a whole file (PR #970's review, P1-15)
+    assert os.listdir(out) == [] and os.listdir(staging) == [] and _downloads() == []
     install.install(env, {**APP, "installVersion": "1.0", "confirmed": True}, a, "deb", [a])
     assert (out / "file").read_bytes() == data and os.listdir(staging) == []

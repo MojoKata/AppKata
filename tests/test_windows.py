@@ -456,6 +456,62 @@ def test_portable_zip_for_everyone(winenv, server, tmp_path, monkeypatch):
     assert not os.path.exists(lnk) and not os.path.exists(rec["target"]) and not os.path.exists(marker)
 
 
+def test_the_testing_guide_says_what_a_proof_at_a_uac_prompt_needs():
+    # CR1, #959 (the owner's decision B, walk thru of Dec 27): #882's and #883's "Quit while the prompt is up" proofs were
+    # run with the secure desktop off, which only #845's description said. The next run looks in docs/testing.md.
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "testing.md"), encoding="utf-8") as f:
+        guide = " ".join(f.read().split())
+    assert ("A proof on the Windows VM that presses something while a UAC prompt is up, such as Quit at the prompt of AppKata's own "
+            "setup, needs the secure desktop off for its run (`PromptOnSecureDesktop` 0): with it on, which is Windows' default, "
+            "nothing else can be pressed while the prompt is up. The run switches it off itself and puts it back after, as it does "
+            "every UAC setting it changes.") in guide
+    assert guide.index("the Windows VM in `build.md` (\"Windows\").") < guide.index("A proof on the Windows VM that presses something")
+
+
+# CR1, #946: a start's last resort (app.last_resort), on the platform it is for. #845's first one ended the process by
+# faulthandler's exit, which on Windows never ended it (shiboken's exit code waits for Python's lock), and its one test
+# ran on Linux, where that exit works: the class is a last resort proven where it isn't needed. So here the process is
+# held as a call of Qt's that never returns holds it, with Python's lock kept, and Windows' own timer must end it. No
+# Qt is in it: the deadline needs none, and the VM's test Python has none.
+def _a_python(tmp_path, script, seconds=60):
+    import subprocess
+    import sys
+    import appkata_core
+    src = os.path.dirname(os.path.dirname(os.path.abspath(appkata_core.__file__)))
+    env = {**os.environ, "PYTHONPATH": src, "APPKATA_DATA": str(tmp_path)}
+    return subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=seconds)
+
+
+@on_windows
+def test_on_windows_a_start_held_with_pythons_lock_kept_is_ended_at_its_deadline_and_leaves_its_reason(tmp_path, monkeypatch):
+    import glob
+    import time
+    from appkata import app
+    began = time.monotonic()
+    ran = _a_python(tmp_path, "import ctypes\nfrom appkata import app\nwith app.last_resort('other-account', 2):\n"
+                              "    ctypes.PyDLL('kernel32').Sleep(60000)\n")       # PyDLL keeps Python's lock for the call
+    lasted = time.monotonic() - began
+    # ended by TerminateProcess from the timer, a moment after the deadline: TRUE in the exit code's lowest byte, and never 0
+    assert ran.returncode != 0 and ran.returncode & 0xFF == 1 and 2 + app._AFTER_THE_DUMP_S <= lasted < 30, (ran.returncode, lasted, ran.stderr)
+    left = glob.glob(os.path.join(glob.escape(str(tmp_path)), "start-*.hung"))
+    assert len(left) == 1
+    with open(left[0], encoding="utf-8") as f:
+        why, how = f.read().split("\n", 1)
+    assert why == "other-account" and how.startswith("Timeout (0:00:02)!") and "Ended by itself" not in how
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    assert app.ended_starts() == [("other-account", how.strip(), left[0])]
+
+
+@on_windows
+def test_on_windows_a_start_that_ends_in_time_calls_its_timer_off(tmp_path):
+    import glob
+    ran = _a_python(tmp_path, "import time\nfrom appkata import app\nwith app.last_resort('other-account', 1):\n    pass\n"
+                              "time.sleep(1 + app._AFTER_THE_DUMP_S + 2)\nprint('still here')\n")
+    assert (ran.returncode, ran.stdout.strip()) == (0, "still here"), ran.stderr
+    assert glob.glob(os.path.join(glob.escape(str(tmp_path)), "start-*.hung")) == []
+
+
 @on_windows
 def test_registering_with_windows():
     from appkata_core import desktop
@@ -4974,17 +5030,164 @@ def test_a_scan_for_foreign_installs_goes_on_without_the_stores_apps_when_window
 # any program of the user's can write in. The record kept its path and not what had been verified,
 # so the restart had nothing to hold the file to.
 
-def _own_setup_downloaded(env, server, monkeypatch, status="NotSigned", signer=""):
+def _own_setup_downloaded(env, server, monkeypatch, status="NotSigned", signer="", checksum=True):
+    """AppKata's own setup, downloaded as an update: with its `.sha256` beside it, as every release of AppKata has
+    (docs/RELEASE.md), unless `checksum` is False."""
+    import hashlib
     from appkata_core import install
     monkeypatch.setattr(install, "OS", "windows")
     monkeypatch.setattr(w, "authenticode", lambda path: (status, signer))
     root, base = server
     (root / "AppKata-9.9.9-setup.exe").write_bytes(b"MZ the new setup")
     a = Asset("AppKata-9.9.9-setup.exe", base + "/AppKata-9.9.9-setup.exe")
-    return install.install(env, {**APP, "selfSetup": True}, a, "exe", [a])
+    assets = [a]
+    if checksum:
+        (root / "AppKata-9.9.9-setup.exe.sha256").write_text(hashlib.sha256(b"MZ the new setup").hexdigest() + "  AppKata-9.9.9-setup.exe\n")
+        assets.append(Asset("AppKata-9.9.9-setup.exe.sha256", base + "/AppKata-9.9.9-setup.exe.sha256"))
+    return install.install(env, {**APP, "selfSetup": True}, a, "exe", assets)
 
 
-@pytest.mark.parametrize("status, signer, verified", [("NotSigned", "", "unverified"), ("Valid", "AppKata", "signed"), ("", "", "unverified")])
+# CR1, #979 (found in #970's round 1, after P1-3). The own setup's record was written whole from `prev`, the record as
+# it was when the install began, so what another process wrote to it during the download, a start's kept reason, was
+# gone. How it slipped past: P1-3's test asks the rewrites of the record's notes, and this write is install()'s. The
+# class is still a record read at one time and written whole at another, so a note is written here while the download
+# is being verified, and must be there beside the setup afterwards.
+def test_the_own_setups_record_keeps_what_another_process_wrote_while_it_was_downloaded(env, server, monkeypatch):
+    import json
+    import sqlite3
+    from appkata_core import install
+    from appkata_core.db import now
+    env.x("INSERT INTO installs(url, name, version, date, asset, kind, record, installed_at) VALUES(?,?,?,?,?,?,?,?)",
+          (APP["url"], APP["name"], "1.0", "", "", "exe", json.dumps({"installer": "inno", "scope": "me", "selfSetup": True}), now()))
+
+    def meanwhile(path):        # as a start does from its own process (app.py, setup_stopped_unheard)
+        other = sqlite3.connect(env.path, timeout=5, isolation_level=None)
+        other.execute("UPDATE installs SET record=json_set(record, '$.setupNote', 'kept meanwhile') WHERE url=?", (APP["url"],))
+        other.close()
+        return "NotSigned", ""
+    rec = _own_setup_downloaded(env, server, monkeypatch)
+    assert rec["pendingSetup"] and "setupNote" not in rec       # nothing written meanwhile: as it was
+    monkeypatch.setattr(w, "authenticode", meanwhile)
+    a = Asset("AppKata-9.9.9-setup.exe", server[1] + "/AppKata-9.9.9-setup.exe")
+    rec = install.install(env, {**APP, "selfSetup": True}, a, "exe", [a, Asset(a.name + ".sha256", a.url + ".sha256")])
+    row = env.one("SELECT version, asset, record FROM installs WHERE url=?", (APP["url"],))
+    stored = json.loads(row["record"])
+    assert stored == rec and stored["setupNote"] == "kept meanwhile" and stored["scope"] == "me"
+    assert stored["pendingSetup"] and stored["pendingSha256"] and stored["verified"] == "checksum" and row["asset"] == a.name
+
+
+# CR1, #933 (the owner's standing approval; the issue stays open for what sets the crash off). On the Windows 10 VM
+# AppKata crashed in Qt Quick's batch renderer after an install, and not with Qt Quick's software backend, which only
+# the tour used. The default is asked here for each kind of start on each platform, with the way back the environment is.
+#
+# PR #970's review, P2-3 (a regression of that default): it was made by writing `QT_QUICK_BACKEND=software` into the
+# process's own environment, which every app started from it is given, so a Qt Quick app opened on Windows drew in
+# software too. How it slipped past: the test asked what the start's environment held, the fault itself, and nothing
+# asked what a started app is given. The class is a setting meant for this process alone, written where what it
+# starts inherits it. So the choice is asked as a decision that writes nothing (here), as what Qt was told and what a
+# started app's environment holds (tests/test_backend.py, a process of its own), and for the class every write to the
+# environment in the source is listed below with what it means for a started app: a new one fails until it is judged.
+def test_on_windows_appkata_draws_with_qt_quicks_software_backend_unless_the_environment_names_one():
+    import reqdocs
+    from appkata import app
+    said = {}
+    for windows in (True, False):
+        for tour in (True, False):
+            for given in (None, {"QT_QUICK_BACKEND": "rhi"}, {"QMLSCENE_DEVICE": "rhi"}, {"QT_QUICK_BACKEND": ""}):
+                env = dict(given or {})
+                said[windows, tour, given and next(iter(given.items()))] = app.draws_in_software(tour, windows=windows, env=env)
+                assert env == (given or {})                     # a decision: nothing is written
+    assert not any(v for k, v in said.items() if k[2])          # the user's name for a backend wins, even an empty one
+    assert [said[True, False, None], said[True, True, None], said[False, True, None], said[False, False, None]] == [True] * 3 + [False]
+    with open(app.__file__, encoding="utf-8") as f:
+        main = f.read().split("def main(")[1]
+    assert main.count("draw_in_software(bool(a.tour))") == 1
+    assert main.index("draw_in_software(") < main.index("QApplication(") < main.index("QQmlApplicationEngine()")   # before any window
+    assert main.count("QT_QUICK_BACKEND") == 0                  # ...and chosen nowhere else
+    assert ("On Windows AppKata draws its window with Qt Quick's software backend, not the graphics card's, unless "
+            "`QT_QUICK_BACKEND` is set in the environment. The choice is AppKata's alone: an app it starts is given no "
+            "backend the user didn't set.") in " ".join(reqdocs.item("R15.13").split())
+
+
+# Every name the source writes to its own process's environment, which every app started later is given, and why that
+# one may be: (file, name). Anything else is a setting for this process alone, to be made some other way (P2-3).
+_WRITTEN_TO_THE_ENVIRONMENT = {
+    ("appkata/app.py", "APPKATA_DATA"),             # `--data-dir`: the tests' and the demo's copies; it names a folder and changes no other program
+    ("appkata/app.py", "QT_QPA_PLATFORM"),          # the tour alone, which starts no app
+    ("appkata_core/selfinstall.py", "QT_QPA_PLATFORM"),     # `--install-self` alone, with no display: it starts AppKata, which the tour's rule covers
+    ("appkata/app.py", "QT_QUICK_CONTROLS_STYLE"),  # known, and wrong for a started Qt Quick app: #982 (PR #970's review, P2-5)
+}
+
+
+def test_no_setting_for_appkata_alone_is_written_to_the_environment_its_started_apps_are_given():
+    import ast
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+    found = set()
+
+    def is_environ(node, also=()):
+        return (isinstance(node, ast.Attribute) and node.attr == "environ") or (isinstance(node, ast.Name) and node.id in also)
+
+    def may_be_environ(value):          # `os.environ`, or it on one side of an `if` or an `or`: not a copy of it
+        sides = [value.body, value.orelse] if isinstance(value, ast.IfExp) else value.values if isinstance(value, ast.BoolOp) else [value]
+        return any(is_environ(side) for side in sides)
+
+    def name(node):
+        return node.value if isinstance(node, ast.Constant) else "(a name made at run time)"
+    for folder, _dirs, files in os.walk(src):
+        for file in (f for f in files if f.endswith(".py")):
+            path = os.path.join(folder, file)
+            rel = os.path.relpath(path, src).replace(os.sep, "/")
+            with open(path, encoding="utf-8") as f:
+                tree = ast.parse(f.read())
+            # the environment under another name (`env = os.environ if env is None else env`, as the fault had it)
+            also = {t.id for node in ast.walk(tree) if isinstance(node, ast.Assign) and may_be_environ(node.value)
+                    for t in node.targets if isinstance(t, ast.Name)}
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Assign, ast.AugAssign, ast.Delete)):
+                    for t in (node.targets if hasattr(node, "targets") else [node.target]):
+                        if isinstance(t, ast.Subscript) and is_environ(t.value, also):
+                            found.add((rel, name(t.slice)))
+                elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                    f_ = node.func
+                    if is_environ(f_.value, also) and f_.attr in ("setdefault", "update", "pop", "popitem", "clear", "__setitem__"):
+                        found.add((rel, name(node.args[0]) if node.args else "(all of it)"))
+                    elif f_.attr in ("putenv", "unsetenv"):
+                        found.add((rel, name(node.args[0]) if node.args else "(all of it)"))
+    assert found == _WRITTEN_TO_THE_ENVIRONMENT
+
+
+# CR1, #958 (the owner's decision B, walk thru of Dec 27). AppKata's own update kept, and at Restart AppKata ran, a
+# setup nothing verified: no checksum in its release and no Authenticode signature, which is R4.4's rule for any app
+# ("Unverified downloads can still be installed") applied to the one file that replaces the program doing the
+# checking, with administrator rights for Everyone. How it slipped past: the test below held exactly that, an
+# unsigned setup with no checksum recorded as "unverified" and kept. The class is a rule for every app applied to
+# AppKata's own, so each way a setup is or isn't verified is made here: kept with a checksum or a valid signature,
+# refused with neither, whatever the signature's state is short of valid.
+@pytest.mark.parametrize("status", ["NotSigned", "", "UnknownError", "NotTrusted"])
+def test_appkatas_own_setup_that_nothing_verifies_is_refused_and_not_kept(env, server, monkeypatch, tmp_path, status):
+    import re
+    import reqdocs
+    from appkata_core import install
+    from appkata_core.platform import data_dir
+    with pytest.raises(install.OwnSetupRefused) as e:       # the error the window says as it is (test_backend.py, P1-8)
+        _own_setup_downloaded(env, server, monkeypatch, status, checksum=False)
+    assert str(e.value) == "Update not installed: download unverified (no checksum, no signature)"
+    assert env.one("SELECT record FROM installs WHERE url=?", (APP["url"],)) is None        # nothing recorded: no setup waits
+    kept = [os.path.join(folder, f) for folder, _, files in os.walk(data_dir()) for f in files if f.lower().endswith((".exe", ".part"))]
+    assert kept == []                                           # ...and nothing of it is kept, to be run or resumed
+    r = re.sub(r"\s+", " ", reqdocs.item("R2.11.5"))
+    assert ("But a setup of its own that nothing verifies, with no checksum in its release and no valid Authenticode signature "
+            "(R4.4's Unverified), is refused, where any other app's can still be installed: AppKata says \"Update not installed: "
+            "download unverified (no checksum, no signature)\", keeps nothing of it and runs nothing.") in r
+    assert "Unverified downloads can still be installed, but for AppKata's own Windows setup (R2.11.5)." in re.sub(r"\s+", " ", reqdocs.item("R4.4"))
+
+
+def test_appkatas_own_setup_with_a_valid_signature_and_no_checksum_is_verified_and_kept(env, server, monkeypatch):
+    rec = _own_setup_downloaded(env, server, monkeypatch, "Valid", "AppKata", checksum=False)
+    assert (rec["verified"], rec["signer"], rec["pendingSignature"]) == ("signed", "AppKata", "Valid") and os.path.isfile(rec["pendingSetup"])
+
+
+@pytest.mark.parametrize("status, signer, verified", [("NotSigned", "", "checksum"), ("Valid", "AppKata", "signed"), ("", "", "checksum")])
 def test_appkatas_own_setup_is_recorded_with_the_checksum_and_the_signature_it_was_verified_with(env, server, monkeypatch, status, signer, verified):
     import hashlib
     import json
@@ -5098,3 +5301,197 @@ def test_a_signature_check_that_gives_no_answer_is_no_changed_setup(env, server,
     assert ("A setup that wasn't signed at the download, or whose signature Windows couldn't check then, was verified by its SHA-256 "
             "alone: a signature that checks at the restart changes nothing, and it is run."
             ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+
+
+# ---------------------------------------------------------------- the data folder's lock (R1.9)
+# PR #970's VM run 3, finding 1 (pass 3's P3-3, #987). The lock was Windows' on the file's first byte, on a handle
+# open for writing. A lock of Windows' on bytes is no word to the others as `flock` is: it refuses every read that
+# asks for those bytes, and a handle open for writing refuses whoever opens the file for readers only. So while
+# AppKata ran, no program read `appkata.lock`, and one that held any bytes (it is never emptied) couldn't be copied:
+# Explorer, robocopy and Copy-Item stopped at it, and a backup of the data folder broke.
+# How it slipped past: the lock's tests were made on Linux, whose lock stops no read, with a stand-in for Windows
+# that only wrote down that it was called, and they are in tests/test_backend.py, which the Windows suite skips
+# whole (no PySide6 in its Python, #981): no test of the lock ever ran where the lock is Windows'. The class is a
+# lock that also locks what others read. So the lock is in a module the Windows suite loads, and it is asked two
+# ways: by processes, on whichever system the suite runs (on Windows that is the lock itself), and on every system
+# with a stand-in that keeps Windows' two rules, as the VM showed them, and refuses what Windows refused.
+_OLD_LINES = b"4364\nappkata\nTESTERW-O0QD1QP\n3c9d15eb-724e-4004-a5d6-8738468b0f44\n"     # an older AppKata's (Qt's lock file)
+_HOLDS_THE_LOCK = "import sys, time; from appkata_core import platform; print(platform.hold_lock(sys.argv[1])[0], flush=True); time.sleep(120)"
+
+
+@pytest.mark.parametrize("holds, ended", [(b"", "kill"), (_OLD_LINES, "terminate")], ids=["empty, killed", "an older AppKata's lines, terminated"])     # on Windows both are TerminateProcess
+def test_the_data_folders_lock_is_one_processs_and_its_file_stays_readable_and_copyable(tmp_path, holds, ended):
+    import shutil
+    import subprocess
+    import sys
+    from appkata_core import platform
+    path = tmp_path / "data" / "appkata.lock"
+    path.parent.mkdir()
+    path.write_bytes(holds)
+    (path.parent / "appkata.db").write_bytes(b"beside it")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
+    holder = subprocess.Popen([sys.executable, "-c", _HOLDS_THE_LOCK, str(path)], env=env, stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "True"
+        assert platform.hold_lock(str(path)) == (False, -1)     # a second taker is refused while the first lives
+        assert path.read_bytes() == holds                       # ...and the file is anyone's to read
+        with open(path, "rb") as f:
+            assert f.read(1 << 20) == holds
+        assert shutil.copyfile(path, tmp_path / "one") and (tmp_path / "one").read_bytes() == holds
+        shutil.copytree(path.parent, tmp_path / "backup")       # ...and to copy, alone and with its folder
+        assert sorted(os.listdir(tmp_path / "backup")) == ["appkata.db", "appkata.lock"] and (tmp_path / "backup" / "appkata.lock").read_bytes() == holds
+        if os.name == "nt":                                     # Windows' own copy, which stopped at the file even when it was empty
+            ran = subprocess.run(["cmd", "/c", "copy", "/y", str(path), str(tmp_path / "cmd.lock")], capture_output=True, text=True)
+            assert ran.returncode == 0 and (tmp_path / "cmd.lock").read_bytes() == holds, ran.stdout + ran.stderr
+        assert platform.hold_lock(str(path)) == (False, -1)     # none of which took anything from its holder
+        getattr(holder, ended)()
+        holder.wait(30)
+        got, fd = platform.hold_lock(str(path))                 # the lock went when its holder ended, with nothing cleaned up
+        assert got is True and fd >= 0
+        assert platform.hold_lock(str(path)) == (False, -1)     # ...and is this process's now, on that one open file
+        os.close(fd)
+        got, fd = platform.hold_lock(str(path))
+        assert got is True
+        os.close(fd)
+    finally:
+        holder.kill()
+        holder.communicate()
+    assert path.read_bytes() == holds                           # never written, never removed
+    import reqdocs
+    assert ("The lock stops no other program reading or copying that file while AppKata runs, so a copy of the data folder "
+            "made then is whole.") in " ".join(reqdocs.item("R1.9").split())
+
+
+class _WindowsFiles:
+    """Windows' two rules for a file others have open, as VM run 3 showed them on `appkata.lock`
+    (09-item9-P3-3-*): a program that opens a file for readers only (`ReadAllBytes`, `Get-FileHash`) is
+    refused while any handle is open for writing (a sharing violation, 0x80070020); and a read is
+    refused when the bytes it asks for, which is the size of its buffer and not what the file holds,
+    meet a locked byte of another handle's (a lock violation, 0x80070021). A copy reads the whole
+    file, and nothing of an empty one. It stands in for what the lock calls on Windows: kernel32's
+    `LockFileEx` and `msvcrt.get_osfhandle`, and `msvcrt.locking`, which the lock was before."""
+    SHARING, LOCKED = 32, 33
+
+    def __init__(self, monkeypatch):
+        import ctypes
+        import sys
+        import types
+        self.handles, self.error = {}, 0        # fd: [path, open for writing, [(first byte, bytes) locked]]
+        opens, closes = os.open, os.close
+
+        def opened(path, flags, *a, **k):
+            fd = opens(path, flags, *a, **k)
+            if os.fspath(path).endswith("appkata.lock"):
+                self.handles[fd] = [os.fspath(path), bool(flags & (os.O_RDWR | os.O_WRONLY)), []]
+            return fd
+
+        def closed(fd):
+            self.handles.pop(fd, None)          # a handle's locks go with it
+            closes(fd)
+        monkeypatch.setattr(os, "open", opened)
+        monkeypatch.setattr(os, "close", closed)
+        monkeypatch.setitem(sys.modules, "msvcrt", types.SimpleNamespace(get_osfhandle=lambda fd: fd, locking=self.locking, LK_NBLCK=2))
+        monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=False: types.SimpleNamespace(LockFileEx=lambda *a: self.lock_file_ex(*a)), raising=False)
+        monkeypatch.setattr(ctypes, "get_last_error", lambda: self.error, raising=False)
+
+    def _met(self, path, first, n, but=None):
+        return any(first < at + m and at < first + n for fd, h in self.handles.items() if h[0] == path and fd != but for at, m in h[2])
+
+    def lock_file_ex(self, handle, flags, reserved, low, high, overlapped):
+        at = overlapped._obj                    # ctypes.byref's
+        first, n = at.Offset | at.OffsetHigh << 32, low | high << 32
+        assert flags == 3 and reserved == 0 and n > 0           # for this handle alone, and without waiting
+        if self.error not in (0, self.LOCKED):                  # the system's other refusals (set by the test)
+            return 0
+        if self._met(self.handles[handle][0], first, n, but=handle):
+            self.error = self.LOCKED
+            return 0
+        self.handles[handle][2].append((first, n))
+        self.error = 0
+        return 1
+
+    def locking(self, fd, mode, n):             # LockFile at the handle's own position: the lock as it was
+        import errno
+        first = os.lseek(fd, 0, os.SEEK_CUR)
+        if self._met(self.handles[fd][0], first, n, but=fd):
+            raise OSError(errno.EACCES, "Permission denied")
+        self.handles[fd][2].append((first, n))
+
+    def reads(self, path, for_readers_only=False, buffer=4096):
+        """Another program's read of the whole file, `buffer` bytes asked for at a time."""
+        path = os.fspath(path)
+        if for_readers_only and any(h[1] for h in self.handles.values() if h[0] == path):
+            raise PermissionError(self.SHARING, "being used by another process")
+        size, at = os.path.getsize(path), 0
+        while True:
+            if self._met(path, at, buffer):
+                raise PermissionError(self.LOCKED, "another process has locked a portion of the file")
+            if at >= size:
+                return size
+            at += min(buffer, size - at)
+
+    def copies(self, path, buffer=1 << 20):
+        return self.reads(path, buffer=buffer) if os.path.getsize(path) else 0
+
+
+@pytest.mark.parametrize("holds", [b"", _OLD_LINES], ids=["empty", "an older AppKata's lines"])
+def test_windows_lock_on_the_data_folder_is_on_no_byte_a_read_can_ask_for_and_on_a_handle_for_reading(tmp_path, monkeypatch, holds):
+    import errno
+    from appkata_core import platform
+    win = _WindowsFiles(monkeypatch)
+    path = str(tmp_path / "appkata.lock")
+    with open(path, "wb") as f:
+        f.write(holds)
+    # the stand-in says of the lock as it was what the VM said: no read at all, and no copy of a file that holds bytes
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    win.locking(fd, 2, 1)
+    for reader in ({"for_readers_only": True}, {}):
+        with pytest.raises(PermissionError) as e:
+            win.reads(path, **reader)
+        assert e.value.errno == (win.SHARING if reader else win.LOCKED)
+    if holds:
+        with pytest.raises(PermissionError):
+            win.copies(path)
+    else:
+        assert win.copies(path) == 0
+    os.close(fd)
+    # the lock as it is
+    got, fd = platform.hold_lock(path, windows=True)
+    assert got is True and platform.hold_lock(path, windows=True) == (False, -1)        # one holder, asked without waiting
+    (opened, writes, locked), = win.handles.values()
+    assert not writes and locked == [(platform.LOCK_AT, 1)]
+    for buffer in (1, 4096, 1 << 20, 0x7FFFFFFF, 0xFFFFFFFF):   # up to the most one ReadFile can ask for
+        assert win.reads(path, for_readers_only=True, buffer=buffer) == len(holds)
+        assert win.reads(path, buffer=buffer) == len(holds) and win.copies(path, buffer=buffer) == len(holds)
+    assert platform.LOCK_AT >= 1 << 62          # ...whatever the file comes to hold: no read from inside it reaches the byte
+    with open(path, "rb") as f:
+        assert f.read() == holds                # nothing is written to take it, and the far byte makes the file no longer
+    os.close(fd)
+    assert win.handles == {}
+    got, fd = platform.hold_lock(path, windows=True)            # the handle's end is the lock's
+    assert got is True
+    os.close(fd)
+    win.error = 5                               # any other refusal of the system's: no lock can be made here (the socket alone says who is there)
+    assert platform.hold_lock(path, windows=True) == (None, -1) and win.handles == {}
+    if os.name != "nt":
+        import fcntl
+        fd = os.open(tmp_path / "f", os.O_RDWR | os.O_CREAT)    # ...as on a file system that has none, on Linux
+        try:
+            monkeypatch.setattr(fcntl, "flock", lambda *a: (_ for _ in ()).throw(OSError(errno.ENOLCK, "no locks")))
+            assert platform._lock(fd, windows=False) is None
+        finally:
+            os.close(fd)
+    assert platform.hold_lock(str(tmp_path / "no such folder" / "appkata.lock")) == (None, -1)
+
+
+def test_the_app_log_item_says_where_qts_first_messages_go_on_each_system():
+    # PR #970's VM run 3, finding 3: R14.2 said "goes to stderr alone" of what Qt says before a start is the one
+    # AppKata, which was read from Linux. The windowed appkata.exe has no stderr: the VM found the line in the
+    # debugger output when Explorer started it, and nowhere when cmd did. No test can ask a windowed program's
+    # output here, so this holds the sentence to what the VM saw.
+    import reqdocs
+    said = " ".join(reqdocs.item("R14.2").split())
+    assert ("isn't in the App log. On Linux it goes to stderr. On Windows, where `appkata.exe` is a windowed program with no stderr "
+            "of its own, it goes to the debugger output (what DebugView shows) when AppKata was started with no console (the Start "
+            "menu, Explorer), and nowhere when it was started from a console.") in said
+    assert "stderr alone" not in said

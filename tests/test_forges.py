@@ -1103,22 +1103,28 @@ def unnamed(said):
     return said.replace(" ({})", "")
 
 
+# PR #970's review, P1-18 (latent): an http or https address whose host part urlsplit can't read (a port past 65535 or
+# that is no number, an `@` in another spelling) was said to be "an address that isn't an http or https one", which it
+# is. It is said as what it is, a host part that is more than a host and its port; what has another scheme, or no host
+# part, keeps the other words. The rows below held the old words for ten such addresses.
 @pytest.mark.parametrize("url, said", [
-    ("https://user:pw@images.example.com:99999/x", NOT_HTTP.format("images.example.com:99999")),
+    ("https://user:pw@images.example.com:99999/x", MORE.format("images.example.com:99999")),
     ("ftp://user:pw@images.example.com/x", NOT_HTTP.format("images.example.com")),
     ("ftp://user:SECRET%40images.example.com/x", NOT_HTTP.format("images.example.com")),    # a user part spelled with %40 (P6-B2)
-    ("https:/\n/user:SECRET%40images.example.com/x", NOT_HTTP.format("images.example.com")),  # a line break in its `//` too
-    ("https://user:SECRET%40images.example.com:8x/x", unnamed(NOT_HTTP)),     # what follows the `@` isn't a host and its port
-    ("https://user:pw@images.example.com:8x/x", unnamed(NOT_HTTP)),
-    ("https://images.example.com:8x/x?u=a", unnamed(NOT_HTTP)),
-    ("http://user:p/w@images.example.com/x", unnamed(NOT_HTTP)),             # urlsplit's port: "p", and the rest a path
+    ("https:/\n/user:SECRET%40images.example.com/x", MORE.format("images.example.com")),  # a line break in its `//` too
+    ("https://user:SECRET%40images.example.com:8x/x", unnamed(MORE)),     # what follows the `@` isn't a host and its port
+    ("https://user:pw@images.example.com:8x/x", unnamed(MORE)),
+    ("https://images.example.com:8x/x?u=a", unnamed(MORE)),
+    ("http://user:p/w@images.example.com/x", unnamed(MORE)),             # urlsplit's port: "p", and the rest a path
     ("http://user:pw@/x", unnamed(NOT_HTTP)),
     # a user part in another spelling (P7-B4)
-    ("https://user:SECRET＠images.example.com/x", unnamed(NOT_HTTP)),         # a full-width @, which urlsplit refuses
-    ("https://SECRET＠images.example.com/x", unnamed(NOT_HTTP)),
-    ("https://user:SECRET%EF%BC%A0images.example.com/x", unnamed(NOT_HTTP)),  # the same, escaped
-    ("https://user:SECRET%2540images.example.com/x", unnamed(NOT_HTTP)),      # %40, escaped once more
+    ("https://user:SECRET＠images.example.com/x", unnamed(MORE)),         # a full-width @, which urlsplit refuses
+    ("https://SECRET＠images.example.com/x", unnamed(MORE)),
+    ("https://user:SECRET%EF%BC%A0images.example.com/x", unnamed(MORE)),  # the same, escaped
+    ("https://user:SECRET%2540images.example.com/x", unnamed(MORE)),      # %40, escaped once more
     # no host part: nothing of the address (P7-B4)
+    ("https://images.example.com:99999/x", MORE.format("images.example.com:99999")),
+    ("https://images.example.com:%34%34%33/x", unnamed(MORE)), ("https://[::1/x", unnamed(MORE)), ("HTTP://images.example.com:8x/x", unnamed(MORE)),
     ("file:///home/me/SECRET/path@x.png", unnamed(NOT_HTTP)),
     ("data:image/png;base64,SECRET@AAAA", unnamed(NOT_HTTP)),
     ("file:C:\\Users\\me\\SECRET.png", unnamed(NOT_HTTP)),
@@ -1277,13 +1283,44 @@ def test_behind_a_proxy_a_redirect_to_an_address_whose_host_part_is_more_than_a_
     ("https://İstanbul.example/shot.png", "https://xn--istanbul-o0e.example/shot.png"),  # a capital İ, which lower() makes an i and a mark
     ("https://%E0%A4%AD%E0%A4%BE%E0%A4%B0%E0%A4%A4.example/shot.png", "https://xn--h2brj9c.example/shot.png"),  # भारत, escaped
     ("https://Images.Example.COM:8443/Shot.png?A=B", "https://images.example.com:8443/Shot.png?A=B"),         # the host in lower case, and only it
-    ("https://a。b.example/shot.png", "https://a.b.example/shot.png"),             # IDNA's own dots (review pass 6, P6-1)
-    ("https://⒈x.example./shot.png", "https://1.x.example./shot.png"),             # a dot its IDNA form makes, and a name's final dot
+    ("https://bücher.example./shot.png", "https://xn--bcher-kva.example./shot.png"),     # ...with a name's final dot
 ])
 def test_an_address_whose_host_part_is_a_host_alone_is_asked_for(url, sent):
     seen = []
     _ask(names(Http(opener=recording({}, seen))), url, token_host="git.example.org")
     assert [u for u, _ in seen] == [sent]
+
+
+# CR1, #950. Http sent a host by the form Python's codec makes of it, IDNA 2003's, whatever it was spelled with: for
+# a letter that codec doesn't know, `aꮀb.example`, that is `xn--ab-jh1i.example`, where git and a browser, by IDNA
+# 2008, connect to `xn--ab-cbm.example`, which is another name. #945 held a Trust's https host to the characters
+# every reading agrees on, and Http's hosts and a download's weren't. How it slipped past: the rule was written
+# where it was found, for a Trust's address, with Http's own two points of it (two_hosts, the case rule) left as
+# they were. The class is one rule kept in several places, so it is one function now (http.one_name, which is the
+# Trust's), and what it refuses is refused here whoever asks: the letter, IDNA's other dots and a dot its form
+# makes (which were asked for: pass 6's P6-1 held only their empty parts), a symbol, a part of no shape.
+@pytest.mark.parametrize("host", ["aꮀb.example", "a。b.example", "a．b.example", "a｡b.example", "⒈x.example.", "☃.example", "exa¼mple.org",
+                                  "mü-.example", "mü--n.example", "한\u3164국.example", "a%EA%AE%80b.example", "%E2%98%83.example"])
+def test_a_host_that_is_not_one_name_in_every_reading_of_idna_is_asked_for_nowhere(host):
+    from urllib.parse import unquote
+    from appkata_core import gitsig, http as http_module
+    seen = []
+    http = names(Http(opener=recording({}, seen)))
+    for url in (f"https://{host}/shot.png", f"https://{host}:8443/shot.png", f"http://{host}/shot.png"):
+        with pytest.raises(Unreachable) as e:
+            http.bytes(url, token_host="git.example.org")
+        assert str(e.value).endswith(" isn't asked for: its name is not one name in every reading of IDNA; in its IDNA 2008 form "
+                                     "(xn--…), it is") or "more than a host and its port" in str(e.value), str(e.value)
+    assert seen == []
+    assert not http_module.one_name(unquote(host)) and not gitsig._a_host(unquote(host), True)     # the Trust's rule: one function
+    # ...and in that form, which is ASCII, it is asked for as it is written
+    _ask(http, "https://xn--ab-cbm.example/shot.png", token_host="git.example.org")
+    assert [u for u, _ in seen] == ["https://xn--ab-cbm.example/shot.png"]
+    assert ("Nor is any other name that is not one name in every reading of IDNA, by the rule a Trust's https address has (R7.6.1): "
+            "one with a character outside ASCII that is no letter, mark or digit IDNA 2003 maps as today's tables do (a letter it "
+            "doesn't know, as in `aꮀb.example`; a symbol; another script's dot), or with a part IDNA 2008 has no name for. It is "
+            "refused wherever an address or a redirect is judged, and in its IDNA form it is asked for."
+            ) in " ".join(reqdocs.item("R3.1.1").split())
 
 
 # The review's pass 5, P5-1 and P5-2: the rule above judged a name by Python's \w, after .lower(),
@@ -1374,6 +1411,27 @@ def test_a_redirect_to_a_host_longer_than_any_is_refused_at_once(pair):
     assert time.monotonic() - started < 1 and [p for p, _ in a.seen] == ["/o/r/avatar"]
 
 
+# PR #970's review, P1-14: R3.1.1 holds the one-name rule and the 253 characters "wherever an address or a redirect is
+# judged", and only first addresses were asked: the redirect test above uses the older bound of 300. A redirect goes
+# through the same _http_address today, so these pass on the parent; they hold the redirect to it.
+@pytest.mark.parametrize("to, says", [
+    ("https://a\uab80b.example/avatar.png", "isn't asked for: its name is not one name in every reading of IDNA"),
+    ("https://stra\u00dfe.example/avatar.png", "is two different hosts"),
+    ("https://" + ".".join(["a" * 60] * 4) + "." + "b" * 10 + "/avatar.png", "^an address whose host part is more than a host and its port isn't asked for$"),
+], ids=["not one name", "two hosts", "254 characters"])
+def test_a_redirect_to_a_host_that_is_not_one_name_or_is_longer_than_253_is_refused(pair, to, says):
+    a, b = pair
+    a.redirects["/o/r/avatar"] = to.encode().decode("latin-1")  # the bytes a forge sends
+    with pytest.raises(Unreachable, match=says):
+        names(Http(timeout=5)).bytes(f"https://{a.at}/o/r/avatar")
+    assert [p for p, _ in a.seen] == ["/o/r/avatar"] and b.seen == []
+    longest = ".".join(["a" * 60] * 4) + "." + "b" * 9          # 253: a name, and asked for (it reaches no one here)
+    a.redirects["/o/r/avatar"] = f"https://{longest}/avatar.png"
+    with pytest.raises(Unreachable) as e:
+        names(Http(timeout=5)).bytes(f"https://{a.at}/o/r/avatar")
+    assert "isn't asked for" not in str(e.value)
+
+
 def test_a_token_typed_for_a_host_longer_than_any_is_kept_at_once():
     # the tokens are read when Http is made, at the application's start, and each Forge names its
     # Source's host when it is made (set_forge): both are kept as every rule compares hosts (_one_host)
@@ -1408,19 +1466,35 @@ def test_a_source_on_a_host_of_short_parts_longer_than_any_is_made_and_refused_a
 # one part of 81, passed every test. The class is "a bound tested only far from its edge", so each
 # is asked for at its edge and one past it.
 NAME_253 = ".".join(["a" * 63, "b" * 63, "c" * 63, "d" * 61])     # the longest name there is, as it is sent
+NAME_254 = ".".join(["a" * 63, "b" * 63, "c" * 63, "d" * 62])
+SENT_253, SENT_254 = (".".join(["ü" * 50] * 4 + ["a" * n]) for n in (25, 26))            # each part of 50 `ü` is 57 as it is sent
+# written with its marks apart, a name is longer written than sent: each `u` and its two dots are one `ü` to IDNA
+WRITTEN_253, WRITTEN_254 = (".".join(["u\u0308" * 25] * 4 + ["u\u0308" * 24 + "a" * n]) for n in (1, 2))
 BOUNDS = [                       # a host part, and the form it is sent in, or None where it is refused
     pytest.param("a" * 63 + ".example", "a" * 63 + ".example", id="a-part-of-63"),
     pytest.param("a" * 63 + "­.example", None, id="a-part-of-64-the-codec-would-make-63"),     # a soft hyphen, which it maps to nothing
     pytest.param(NAME_253 + ".:65535", NAME_253 + ".:65535", id="the-longest-host-and-port"),       # 260 characters
     pytest.param(NAME_253 + ":" + "65535".zfill(46), NAME_253 + ":" + "65535".zfill(46), id="300-characters"),
+    # CR1, #964: a name is at most 253 characters, its final dot apart, as it is sent and as it is written, in ASCII too.
+    # The edge above was asked for and one past it never was, in a name: 254 to 300 passed, under the host part's bound.
+    pytest.param(NAME_253, NAME_253, id="a-name-of-253"),
+    pytest.param(NAME_253 + ".", NAME_253 + ".", id="a-name-of-253-and-its-final-dot"),
+    pytest.param(NAME_254, None, id="a-name-of-254"),
+    pytest.param(NAME_254 + ".", None, id="a-name-of-254-and-its-final-dot"),
+    pytest.param(SENT_253, SENT_253.encode("idna").decode(), id="another-script-253-as-sent"),
+    pytest.param(SENT_254, None, id="another-script-254-as-sent"),            # 230 characters as it is written
+    pytest.param(WRITTEN_253, WRITTEN_253.encode("idna").decode(), id="another-script-253-as-written"),
+    pytest.param(WRITTEN_254, None, id="another-script-254-as-written"),      # 161 characters as it is sent
     pytest.param(NAME_253 + ":" + "65535".zfill(47), None, id="301-characters"),
     *(pytest.param("a" * 40 + dot + "b" * 40 + ".example", "a" * 40 + "." + "b" * 40 + ".example", id=f"a-name-with-{name}")
-      for dot, name in ((".", "a-dot"), ("。", "an-ideographic-dot"), ("．", "a-full-width-dot"), ("｡", "a-half-width-ideographic-dot"))),
+      for dot, name in ((".", "a-dot"),)),       # IDNA's other dots are no part of a name Http asks for (CR1, #950, above)
 ]
 
 
 @pytest.mark.parametrize("host, sent", BOUNDS)
 def test_a_host_part_at_a_bound_is_asked_for_and_one_past_it_isnt(host, sent):
+    assert ("or a part of more than 63 characters), or of more than 253 characters, a final dot apart, in its IDNA form or as it is "
+            "written, or whose IDNA form has an empty part") in " ".join(reqdocs.item("R3.1.1").split())
     seen = []
     http = names(Http(opener=recording({}, seen)))
     if sent is None:
