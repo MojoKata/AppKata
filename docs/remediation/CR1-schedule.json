@@ -859,7 +859,19 @@
     "src/appkata_core/transfer.py",
     "docs/requirements/R7-sources-perspective.md",
     "docs/requirements/R11-settings.md",
-    "docs/remediation/CR1-schedule.json"
+    "docs/remediation/CR1-schedule.json",
+    "tests/durations/channels.json",
+    "tests/durations/docs.json",
+    "tests/durations/install.json",
+    "tests/durations/qml.json",
+    "tests/durations/sandbox.json",
+    "tests/durations/scripts.json",
+    "tests/durations/sources.json",
+    "tests/durations/store.json",
+    "tests/durations/tooling.json",
+    "tests/durations/trust.json",
+    "tests/durations/ui-backend.json",
+    "tests/durations/windows.json"
    ],
    "depends_on": [
     "U55"
