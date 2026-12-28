@@ -136,8 +136,18 @@ def _said(problem: str) -> str:
     writes a problem took care of what it quotes, or didn't: a Source's url was written as it came, a Trust's
     `path` came back in "no <path> in the repository" with its line breaks and 10,000 characters, and
     `importFrom` writes each problem to the App log, where the file's own text then started a line (CR1 #955).
-    So it is done here, once, for every problem there is."""
-    return one_line(problem)[:_PROBLEM_MOST]
+    So it is done here, once, for every problem there is.
+
+    One over the bound keeps its start and its end, with `…` for its middle. A problem names its entry first, then
+    quotes what it is about (a path, a file's name, git's line with the whole address in it), and says what is
+    wrong last, with the commit: this kept the first 700 characters, so a long path left "the latest change of
+    <path> (84511", the commit cut and "isn't signed by one of its authorities" gone, and git's line about a long
+    address ended in the address (#965's review, P1-4). What is cut is what is quoted, which is in the middle."""
+    line = one_line(problem)
+    if len(line) <= _PROBLEM_MOST:
+        return line
+    start = (_PROBLEM_MOST - 1) // 2
+    return line[:start] + "…" + line[len(line) - (_PROBLEM_MOST - 1 - start):]
 
 
 def _entries(data: dict, key: str, out: dict) -> list:

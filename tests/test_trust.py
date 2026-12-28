@@ -6729,6 +6729,60 @@ def test_each_problem_of_an_import_is_one_line_of_the_app_log_whatever_of_the_fi
             "or where that is no text as what it is (`a Source`, `a pin`, `a Trust`).") in r
 
 
+# P1-4 (#965's review, pass 1; a regression of #955's fix). `_said` made each problem 700 characters at most by keeping its
+# first 700, and a problem quotes the file's and the repository's text before the words that say what is wrong: a
+# Trust named with 176 characters whose `AppKata.md` is at a path of 494 had "the latest change of <path> (84511"
+# for its problem, the commit cut and "isn't signed by one of its authorities" gone, where the whole 742
+# characters were returned before; git's line about an address of 900 characters ended in the address, its
+# reason gone. How it slipped past: #955's test asked what each problem starts with, and that it is one bounded
+# line, never what it ends with. The class is "a bound that keeps one end of a text whose point is at the other",
+# so the bound is held here for what it keeps at both ends, of any problem (the first 349 characters and the
+# last 350), and an import is given a long name with a long path, a long `path` there is no file at, and a long
+# address, whose problems are held to their ends: the commit and the reason.
+def test_a_problem_of_an_import_longer_than_its_bound_keeps_its_end_where_what_is_wrong_is_said(env):
+    from appkata_core import transfer
+    from appkata_core.install import one_line
+    repo, db, root = env
+    keys = SshKeys()
+    deep = "/".join(["d" * 60] * 8) + "/AppKata.md"
+    write(repo, TABLE + row("Xz", 5), deep)
+    devtools.commit(repo, "first", ssh_seed=A)
+    write(repo, TABLE + row("Xz", 4), deep)
+    theirs = devtools.commit(repo, "second", author="Sam", email="sam@x.org")           # the latest change, which nobody signed
+    name, auths = "N" * 176, {"authorities": exported(keys, 0)}
+    far = "https://127.0.0.1:1/" + "a" * 900 + "/reviews.git"
+    assert len(deep) == 498 and gitsig.locate(far).clone_url == far
+    out = transfer.apply(db, Http(), {"trusts": [{"url": repo.url, "name": name, "path": deep, **auths}, {"url": repo.url, "name": name, "path": "x" * 900, **auths},
+                                                 {"url": far, "name": name, **auths}, {"url": repo.url, "name": "Short", "path": deep, **auths}]}, root)
+    unsigned, no_file, unreached, short = out["problems"]
+    assert out["trusts"] == 0 and db.all("SELECT 1 FROM trusts") == []
+    for p in (unsigned, no_file, unreached):
+        assert len(p) == 700 and p == one_line(p) and p.count("…") == 1 and p.startswith(f"{name}: ") and p.index("…") == 349, p
+    assert unsigned.startswith(f"{name}: the latest change of dddd") and unsigned.endswith(f"/AppKata.md ({theirs[:7]}) isn't signed by one of its authorities")
+    assert no_file.startswith(f"{name}: no xxxx") and no_file.endswith("xxxx in the repository")
+    # git's line quotes the whole address and then says why it wasn't reached, in words that are curl's: what follows
+    # the address is kept, whatever it says
+    after = unreached.split("…")[1]
+    assert "aaaa/reviews.git" in after and len(after.split("/reviews.git", 1)[1].strip("'/: ")) > 10, after
+    # one within the bound is as it was written, whole
+    assert short == f"Short: the latest change of {deep} ({theirs[:7]}) isn't signed by one of its authorities" and len(short) < 700
+    # the bound itself, of any problem: one line, its first 349 characters and its last 350 around one `…`
+    said = transfer._said
+    assert [said("a" * n) for n in (0, 1, 699, 700)] == ["a" * n for n in (0, 1, 699, 700)]
+    for n in (701, 702, 1400, 50_000):
+        long = "".join(chr(0x4E00 + i) for i in range(n))                           # no character of it twice
+        assert said(long) == long[:349] + "…" + long[-350:] and len(said(long)) == 700, n
+    reason = "the signature on the latest change of " + "p" * 900 + "/AppKata.md (abc1234) couldn't be verified: the signing key was revoked"
+    assert said("Reviews: " + reason).endswith("/AppKata.md (abc1234) couldn't be verified: the signing key was revoked")
+    # and it is one line whatever the cut leaves at its sides: line breaks, and spaces in runs
+    hostile = "A Trust: " + "\nERROR forged " * 30 + " " * 300 + "\r\u2028 x" * 200 + ": the reason"
+    assert said(hostile) == one_line(said(hostile)) and len(said(hostile)) <= 700 and said(hostile).endswith(": the reason")
+    r = " ".join(reqdocs.item("R11.2").split())
+    assert ("Each problem is one line there, of 700 characters at most, and names its entry by its name or address, 200 characters of it at most, "
+            "or where that is no text as what it is (`a Source`, `a pin`, `a Trust`). A longer problem keeps its start and its end, with `…` for "
+            "its middle: the entry it names, and what is wrong with it.") in r
+
+
 # B2-2. The Windows tier has no gpg, so a test marked `needs_gpg` skips there, and a skip its list doesn't name
 # fails the run (tests/conftest.py). Three such tests were added without their lines. How it slipped past: the list
 # is held to the tests only where it is used, on the Windows VM, which no pull request's CI runs. The class is "a
