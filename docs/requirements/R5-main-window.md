@@ -20,8 +20,10 @@ at that size, and smaller windows aren't tested.
 R5.2.2. **Text.** With the graphics card's backend, on any system, AppKata asks Qt to draw its text
 as curves (Qt's curve renderer). Qt 6.12's other text rendering (distance field, its default, and
 native on 6.12.0) ends AppKata when a text is laid out again after it was drawn: its text, colour or
-width changed, or a text of more than 10,000 characters moved (a fault of Qt's). That backend is
-every system's default but Windows' (R15.13).
+width changed, or a text of more than 10,000 characters moved (a fault of Qt's). Curves are what
+AppKata asks for, not all Qt draws: colour glyphs (emoji) and fonts that don't scale smoothly
+(bitmap fonts) Qt still draws natively. That backend is every system's default but Windows'
+(R15.13).
 
 Code in rendered Markdown (a README, release notes, a review, a review's preview) is drawn in the
 window's own monospace font, `Theme.qml`'s, with the system's default fixed font only where that one

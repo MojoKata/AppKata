@@ -425,8 +425,9 @@ def draws_in_software(tour: bool, windows: bool = os.name == "nt", env=None) -> 
 
 
 def draw_text_as_curves() -> None:
-    """Have every Text, in a start that draws with the graphics card's backend, drawn by Qt's curve
-    renderer (R5.2.2). Before the first window is made, and for this process alone.
+    """Ask Qt to draw every Text as curves (its curve renderer), in a start that draws with the
+    graphics card's backend (R5.2.2). Before the first window is made, and for this process alone.
+    It is a preference, and Qt keeps two kinds of glyphs out of it (the last paragraph).
 
     Qt 6.12 keeps a Text's glyph nodes when its glyphs are laid out again (the text, its colour or
     its width changed, or a text of more than 10,000 characters moved: App Detail's README, when
@@ -444,7 +445,18 @@ def draw_text_as_curves() -> None:
 
     A curve-rendered glyph node has child nodes, which Qt deletes and makes again as it did before
     6.12. The software backend has no batch renderer and no render types: the setting means
-    nothing to it."""
+    nothing to it.
+
+    Not every glyph becomes a curve. Qt draws a run natively, whatever is asked, where its font's
+    outlines can't be relied on, which is every colour font (an emoji in a README, from Noto
+    Color Emoji, Apple Color Emoji or Segoe UI Emoji), or where the font doesn't scale smoothly
+    (a bitmap font) (`QSGInternalTextNode::addGlyphs`). Those native nodes have no children and
+    are kept and used again as before. The first fault doesn't reach them: they keep their
+    material. The second does, on Qt 6.12.0 alone, and only where nothing makes the renderer
+    visit the Text's nodes again: in a Text that also has glyphs drawn as curves, their nodes,
+    new at every layout, do. What is left is a Text of colour or bitmap glyphs alone, which
+    didn't end the process in any shape tried (PR #1022's review, P1-1), and Qt 6.12.1 has that
+    fault's fix (#1023)."""
     from PySide6.QtQuick import QQuickWindow
     QQuickWindow.setTextRenderType(QQuickWindow.TextRenderType.CurveTextRendering)
 

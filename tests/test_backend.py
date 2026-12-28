@@ -3876,8 +3876,17 @@ def test_a_long_readme_laid_out_again_under_the_graphics_cards_backend_doesnt_en
     assert ("With the graphics card's backend, on any system, AppKata asks Qt to draw its text as curves (Qt's curve "
             "renderer). Qt 6.12's other text rendering (distance field, its default, and native on 6.12.0) ends AppKata "
             "when a text is laid out again after it was drawn: its text, colour or width changed, or a text of more "
-            "than 10,000 characters moved (a fault of Qt's). That backend is every system's default but Windows' "
-            "(R15.13).") in text
+            "than 10,000 characters moved (a fault of Qt's). Curves are what AppKata asks for, not all Qt draws: colour "
+            "glyphs (emoji) and fonts that don't scale smoothly (bitmap fonts) Qt still draws natively. That backend is "
+            "every system's default but Windows' (R15.13).") in text
+    # P1-1: "every Text is drawn as curves" claimed more than Qt does. The function's own words say what is asked, which
+    # glyphs Qt keeps native and uses again, and how far each fault reaches them
+    from appkata import app
+    says = " ".join(app.draw_text_as_curves.__doc__.split())
+    assert says.startswith("Ask Qt to draw every Text as curves") and "It is a preference" in says
+    for words in ("every colour font (an emoji in a README", "kept and used again as before", "on Qt 6.12.0 alone",
+                  "a Text of colour or bitmap glyphs alone"):
+        assert words in says, words
     assert "R5.2.2" in reqdocs.item("R15.13") and "curve" not in reqdocs.item("R15.13")       # said once, with a pointer each way
     # ...and no text of AppKata's asks for a rendering of its own, which Qt takes over the window's
     files = [n for n in sorted(os.listdir(qml)) if n.endswith(".qml")]
