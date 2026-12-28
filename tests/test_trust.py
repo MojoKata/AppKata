@@ -5125,6 +5125,29 @@ def test_an_https_host_over_a_limit_of_a_name_is_told_that_limit_and_nothing_els
             "nothing else: the name's 253 characters or a part's 63, as it is written or in its IDNA form, or a part with nothing in it.") in r
 
 
+# CR1 #975 (#965's pass 3). R7.6.1 named three messages, the SSH one, the https one and a limit's, "that limit and
+# nothing else", and went on "Either message says that the scheme is written in small letters": read together, a
+# limit's message said only the limit and said the scheme too. How it slipped past: the sentence was written when
+# there were two messages, and the third was added before it (7c47251) with no test reading the two together.
+# The class is a sentence of a requirement that counts what another has since added to, so the sentence names its
+# two messages, and each message is held here to what it says of them and of a limit's.
+def test_a_limits_message_says_nothing_of_the_scheme_and_is_told_only_where_it_is_in_small_letters():
+    for said in (gitsig.NOT_AN_SSH_ADDRESS, gitsig.NOT_AN_HTTPS_ADDRESS):
+        assert ":// in small letters" in said
+    for said in (gitsig.HOST_TOO_LONG, gitsig.HOST_TOO_LONG_AS_SENT, gitsig.PART_TOO_LONG, gitsig.PART_TOO_LONG_AS_SENT, gitsig.EMPTY_PART):
+        assert "small letters" not in said and "://" not in said and "scheme" not in said
+    for host, _ in OVER_A_LIMIT.values():
+        assert gitsig._over_a_limit(host)
+        for scheme in ("HTTPS", "Https", "httpS"):
+            with pytest.raises(gitsig.GitError) as e:
+                gitsig.locate(f"{scheme}://{host}/jo/reviews.git")
+            assert str(e.value) == gitsig.NOT_AN_HTTPS_ADDRESS
+    r = " ".join(reqdocs.item("R7.6.1").split())
+    assert ("or a part with nothing in it. The SSH message and the https one say that the scheme is written in small letters, and an address "
+            "whose scheme isn't is told the one for its form; a limit's message is given only to an address whose scheme is, and says "
+            "nothing of it.") in r and "Either message" not in r
+
+
 # CR1 #972 (#965's pass 3). The message's rule made a part's IDNA form by nameprep and Punycode, and the codec that
 # refuses the host has two more steps (`ToASCII`): a part that starts `xn--` and isn't in ASCII has no form, and
 # neither has one nameprep maps to nothing. Each was measured by a form made up for it, so a host over no limit,
@@ -5832,7 +5855,7 @@ def test_an_address_whose_scheme_isnt_in_small_letters_is_refused_as_git_has_no_
     assert said.returncode != 0 and f"remote-{url[:url.index(':')]}" in said.stderr, said.stderr
     r = " ".join(reqdocs.item("R7.6.1").split())
     assert "written in small letters" in r
-    assert "Either message says that the scheme is written in small letters, and an address whose scheme isn't is told the one for its form." in r
+    assert "The SSH message and the https one say that the scheme is written in small letters, and an address whose scheme isn't is told the one for its form;" in r
 
 
 def test_the_addresses_a_trust_may_have():
