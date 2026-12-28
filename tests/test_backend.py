@@ -4721,6 +4721,31 @@ def test_a_package_install_taken_out_of_the_queue_isnt_run_when_its_turn_comes(b
 # second start's hand-over is in app.py, which no test ran. The class is a way back into an AppKata that
 # is going: each way the user has of reaching it (the tray, a second start, a link) is asked here.
 
+# CR1, #1002 (PR #970's VM run 3): the running AppKata wrote nothing to the App log when it took a start, 20 of 20,
+# so a log read after the fact couldn't say a start was handed over, or with what. How it slipped past: the tests of
+# a hand-over ask what the window does, and the App log's item named no such line. Each thing a start brings is a
+# line here, by its kind and never by its content.
+@pytest.mark.parametrize("msg, line", [
+    ({"link": "https://example.org/private/repo", "tray": False, "setupStopped": ""}, "a start was handed over: a link"),
+    ({"link": "", "tray": True, "setupStopped": ""}, "a start was handed over: a start in the tray"),
+    ({"link": "", "tray": False, "setupStopped": ""}, "a start was handed over: a start"),
+    ({}, "a start was handed over: a start"),
+    ({"link": "", "tray": False, "setupStopped": "other-account"}, "a start was handed over: the setup's reason (other-account)"),
+    ({"setupStopped": "https://example.org/private/repo"}, "a start was handed over: a setup's reason this version doesn't know"),
+    ({"setupStopped": ["other-account"]}, "a start was handed over: a setup's reason this version doesn't know"),
+], ids=["a link", "the tray", "the window", "nothing", "the setup's reason", "a reason unknown", "a reason that is no text"])
+def test_a_start_the_running_appkata_takes_is_a_line_in_the_app_log_that_says_what_it_brought(be, caplog, msg, line):
+    import logging
+    import reqdocs
+    from appkata import app
+    with caplog.at_level(logging.INFO, logger="appkata"):
+        app.from_other(dict(msg), be, lambda view="": None, lambda link: None)
+    said = [r.getMessage() for r in caplog.records if r.name == "appkata" and "handed over" in r.getMessage()]
+    assert said == [line] and "example.org" not in caplog.text
+    assert ("A start that the running AppKata takes (R1.9) is a line here that says what the start brought (a link, a start in the "
+            "tray, the setup's reason), and never the link itself.") in " ".join(reqdocs.item("R14.2").split())
+
+
 @pytest.mark.parametrize("waits_for", ["an install", "AppKata's own setup"])
 def test_while_a_quit_waits_a_second_start_is_shown_that_appkata_is_quitting_and_nothing_is_taken_on(be, slow, pending, waits_for, monkeypatch):
     from appkata import app

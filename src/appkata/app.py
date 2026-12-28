@@ -63,6 +63,20 @@ def qt_options(argv: list[str]) -> tuple[list[str], list[str]]:
     return ours, qts
 
 
+def brought(msg: dict) -> str:
+    """What a start handed over, for the App log's line of it (from_other): what kind of thing,
+    never the thing itself. A link names a Source the user may not want in a log, and what the
+    message holds is whatever the other end wrote. The setup's reason is said by its name only
+    where it is one this version knows."""
+    from appkata_core.install import SETUP_STOPPED
+    why = msg.get("setupStopped")
+    if why:
+        return f"the setup's reason ({why})" if isinstance(why, str) and why in SETUP_STOPPED else "a setup's reason this version doesn't know"
+    if msg.get("link"):
+        return "a link"
+    return "a start in the tray" if msg.get("tray") else "a start"
+
+
 def from_other(msg: dict, backend, show_window, open_link) -> None:
     """What the running AppKata does with what a second start hands over (R1.9): its window, and for a
     link the Add source dialog. While a Quit waits for an install to end (R1.7.3) the window says so and
@@ -90,7 +104,13 @@ def from_other(msg: dict, backend, show_window, open_link) -> None:
     open, and kept for one that is closed to the tray or minimized, which says it when the user
     opens it, as a message that stays (backend._tell; R2.11.5). The window was shown for it first:
     a minimized AppKata came up over whatever the user was doing, and the one telling of why the
-    update didn't install was a toast that went after 4.5 s (PR #970's VM run, V5)."""
+    update didn't install was a toast that went after 4.5 s (PR #970's VM run, V5).
+
+    Each hand-over that is acted on is a line in the App log, saying what it brought (brought).
+    There was none: of 20 hand-overs taken on the VM none was logged, so a log read after the
+    fact couldn't say that a start was handed over, or with what (CR1, #1002). A start that asks
+    again is acted on once (single.Server), and is one line."""
+    logging.getLogger("appkata").info("a start was handed over: %s", brought(msg))
     starts_that_never_ended(backend.db)
     if msg.get("setupStopped"):
         backend.setupStopped(str(msg["setupStopped"]))
