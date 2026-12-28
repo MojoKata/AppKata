@@ -1405,6 +1405,27 @@ def test_a_redirect_to_a_host_longer_than_any_is_refused_at_once(pair):
     assert time.monotonic() - started < 1 and [p for p, _ in a.seen] == ["/o/r/avatar"]
 
 
+# PR #970's review, P1-14: R3.1.1 holds the one-name rule and the 253 characters "wherever an address or a redirect is
+# judged", and only first addresses were asked: the redirect test above uses the older bound of 300. A redirect goes
+# through the same _http_address today, so these pass on the parent; they hold the redirect to it.
+@pytest.mark.parametrize("to, says", [
+    ("https://a\uab80b.example/avatar.png", "isn't asked for: its name is not one name in every reading of IDNA"),
+    ("https://stra\u00dfe.example/avatar.png", "is two different hosts"),
+    ("https://" + ".".join(["a" * 60] * 4) + "." + "b" * 10 + "/avatar.png", "^an address whose host part is more than a host and its port isn't asked for$"),
+], ids=["not one name", "two hosts", "254 characters"])
+def test_a_redirect_to_a_host_that_is_not_one_name_or_is_longer_than_253_is_refused(pair, to, says):
+    a, b = pair
+    a.redirects["/o/r/avatar"] = to.encode().decode("latin-1")  # the bytes a forge sends
+    with pytest.raises(Unreachable, match=says):
+        names(Http(timeout=5)).bytes(f"https://{a.at}/o/r/avatar")
+    assert [p for p, _ in a.seen] == ["/o/r/avatar"] and b.seen == []
+    longest = ".".join(["a" * 60] * 4) + "." + "b" * 9          # 253: a name, and asked for (it reaches no one here)
+    a.redirects["/o/r/avatar"] = f"https://{longest}/avatar.png"
+    with pytest.raises(Unreachable) as e:
+        names(Http(timeout=5)).bytes(f"https://{a.at}/o/r/avatar")
+    assert "isn't asked for" not in str(e.value)
+
+
 def test_a_token_typed_for_a_host_longer_than_any_is_kept_at_once():
     # the tokens are read when Http is made, at the application's start, and each Forge names its
     # Source's host when it is made (set_forge): both are kept as every rule compares hosts (_one_host)
