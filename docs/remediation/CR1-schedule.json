@@ -775,7 +775,8 @@
     "tests/durations/tooling.json",
     "tests/durations/trust.json",
     "tests/durations/ui-backend.json",
-    "tests/durations/windows.json"
+    "tests/durations/windows.json",
+    "src/appkata_core/platform.py"
    ],
    "depends_on": [
     "U12"
@@ -814,7 +815,10 @@
     993,
     995,
     996,
-    997
+    997,
+    1002,
+    1004,
+    1005
    ],
    "files": [
     "src/appkata_core/install.py",
@@ -828,7 +832,9 @@
     "docs/requirements/R15-windows.md",
     "tests/test_windows.py",
     "docs/requirements/R14-app-log.md",
-    "src/appkata/qml/Main.qml"
+    "src/appkata/qml/Main.qml",
+    "src/appkata_core/applog.py",
+    "src/appkata_core/db.py"
    ],
    "depends_on": [
     "U56"
@@ -1118,7 +1124,8 @@
     977,
     998,
     999,
-    1001
+    1001,
+    1003
    ],
    "files": [
     "docs/build.md",
@@ -15420,6 +15427,52 @@
    "size": "small",
    "proof": "The finding's own test",
    "note": "#970's pass 4, the stopping pass (Dec 28): left over under the owner's stopping rule."
+  },
+  {
+   "finding": 1002,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/app.py",
+    "src/appkata/single.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "A test of the line",
+   "note": "Found by #970's VM run 3 (Dec 28)."
+  },
+  {
+   "finding": 1003,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "src/appkata_core/windows.py"
+   ],
+   "size": "small",
+   "proof": "WinMerge's archive layout",
+   "note": "Found by #970's VM run 3 (Dec 28)."
+  },
+  {
+   "finding": 1004,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/app.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "A test of the option",
+   "note": "Found by #970's VM run 3 (Dec 28)."
+  },
+  {
+   "finding": 1005,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/applog.py",
+    "src/appkata_core/db.py",
+    "docs/requirements/R1-platform-and-architecture.md"
+   ],
+   "size": "small",
+   "proof": "A VM check of reads and a backup while AppKata runs",
+   "note": "Found by #970's round 4 (Dec 28), P3-3's class."
   }
  ],
  "shared_files": [
