@@ -14,7 +14,7 @@ comes between the `//` and the first `/` after it, is a host and its port and no
 Source's own host's too: a name, with its escapes decoded, whose IDNA form, the one its lookup and a
 proxy are sent, is ASCII letters, digits, `-`, `_` and dots, and doesn't change when the name is
 written in lower case, so a name in any script is asked for, and one with no IDNA form (an empty
-part, as in `a..b`, or a part of more than 63 characters), or whose IDNA form has an empty part
+part, as in `a..b`, or a part of more than 63 characters), or of more than 253 characters, a final dot apart, in its IDNA form or as it is written, or whose IDNA form has an empty part
 (`a‥b`'s is `a..b`), isn't, though a name's one final dot is its own; or an IPv6 address in brackets, as
 they are written and not escaped; then a `:` and the port where it names one; all of it at most 300
 characters, its escapes decoded, which no host and its port is more than. So none with a user part

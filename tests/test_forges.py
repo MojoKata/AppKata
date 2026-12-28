@@ -1439,11 +1439,25 @@ def test_a_source_on_a_host_of_short_parts_longer_than_any_is_made_and_refused_a
 # one part of 81, passed every test. The class is "a bound tested only far from its edge", so each
 # is asked for at its edge and one past it.
 NAME_253 = ".".join(["a" * 63, "b" * 63, "c" * 63, "d" * 61])     # the longest name there is, as it is sent
+NAME_254 = ".".join(["a" * 63, "b" * 63, "c" * 63, "d" * 62])
+SENT_253, SENT_254 = (".".join(["ü" * 50] * 4 + ["a" * n]) for n in (25, 26))            # each part of 50 `ü` is 57 as it is sent
+# written with its marks apart, a name is longer written than sent: each `u` and its two dots are one `ü` to IDNA
+WRITTEN_253, WRITTEN_254 = (".".join(["u\u0308" * 25] * 4 + ["u\u0308" * 24 + "a" * n]) for n in (1, 2))
 BOUNDS = [                       # a host part, and the form it is sent in, or None where it is refused
     pytest.param("a" * 63 + ".example", "a" * 63 + ".example", id="a-part-of-63"),
     pytest.param("a" * 63 + "­.example", None, id="a-part-of-64-the-codec-would-make-63"),     # a soft hyphen, which it maps to nothing
     pytest.param(NAME_253 + ".:65535", NAME_253 + ".:65535", id="the-longest-host-and-port"),       # 260 characters
     pytest.param(NAME_253 + ":" + "65535".zfill(46), NAME_253 + ":" + "65535".zfill(46), id="300-characters"),
+    # CR1, #964: a name is at most 253 characters, its final dot apart, as it is sent and as it is written, in ASCII too.
+    # The edge above was asked for and one past it never was, in a name: 254 to 300 passed, under the host part's bound.
+    pytest.param(NAME_253, NAME_253, id="a-name-of-253"),
+    pytest.param(NAME_253 + ".", NAME_253 + ".", id="a-name-of-253-and-its-final-dot"),
+    pytest.param(NAME_254, None, id="a-name-of-254"),
+    pytest.param(NAME_254 + ".", None, id="a-name-of-254-and-its-final-dot"),
+    pytest.param(SENT_253, SENT_253.encode("idna").decode(), id="another-script-253-as-sent"),
+    pytest.param(SENT_254, None, id="another-script-254-as-sent"),            # 230 characters as it is written
+    pytest.param(WRITTEN_253, WRITTEN_253.encode("idna").decode(), id="another-script-253-as-written"),
+    pytest.param(WRITTEN_254, None, id="another-script-254-as-written"),      # 161 characters as it is sent
     pytest.param(NAME_253 + ":" + "65535".zfill(47), None, id="301-characters"),
     *(pytest.param("a" * 40 + dot + "b" * 40 + ".example", "a" * 40 + "." + "b" * 40 + ".example", id=f"a-name-with-{name}")
       for dot, name in ((".", "a-dot"),)),       # IDNA's other dots are no part of a name Http asks for (CR1, #950, above)
@@ -1452,6 +1466,8 @@ BOUNDS = [                       # a host part, and the form it is sent in, or N
 
 @pytest.mark.parametrize("host, sent", BOUNDS)
 def test_a_host_part_at_a_bound_is_asked_for_and_one_past_it_isnt(host, sent):
+    assert ("or a part of more than 63 characters), or of more than 253 characters, a final dot apart, in its IDNA form or as it is "
+            "written, or whose IDNA form has an empty part") in " ".join(reqdocs.item("R3.1.1").split())
     seen = []
     http = names(Http(opener=recording({}, seen)))
     if sent is None:

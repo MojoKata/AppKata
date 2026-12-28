@@ -215,6 +215,9 @@ _AN_IPV6_ADDRESS = re.compile(r"\[[0-9a-f:.]+\]")
 # most 253 characters in the form it is sent, an IPv6 address 47 with its brackets, and a port 6
 # with its `:` (the review's pass 8, P8-B1).
 _LONGEST_HOST_PART = 300
+# The most characters a name has in the form it is sent, its final dot apart: 255 bytes on the wire, each part
+# with its length before it and the root's empty part after the last.
+_LONGEST_NAME = 253
 # Where Python's idna codec ends a name's parts: at a `.` and at IDNA's own dots (the review's pass 6, P6-1).
 _IDNA_DOTS = re.compile("[.\u3002\uff0e\uff61]")
 
@@ -249,13 +252,21 @@ def _a_name_as_sent(name: str) -> bool:
     none: the codec looks for empty parts before it makes the form, which makes dots of `‥` and `㏇`,
     so `a‥b` is sent as `a..b` and `㏇.example` as `co..example` (the review's pass 6, P6-1). Nor is
     a name whose IDNA form changes with its case: with a letter Unicode 3.2 hadn't, such as `Ⱥ`, the
-    name written and the one sent are two names, with two addresses."""
+    name written and the one sent are two names, with two addresses.
+
+    Nor is a name of more than 253 characters, its final dot apart (_LONGEST_NAME), in the form it
+    is sent or as it is written, in ASCII too. Each part was held to its 63 and the host part to a
+    bound of Http's own, 300, so a name of 254 to 300 was asked for, which is no name the lookup
+    can send; and a Trust's https host is held to 253 (#953), so the one rule for a host differed
+    between a Trust's address and every other request (CR1, #964). As written too, since what
+    makes the form elsewhere (libidn2) measures what it is given before it makes it."""
     try:
         sent = _idna(name).lower()
         looked_up = _idna(name.lower()).lower()
     except UnicodeError:                     # an empty part, one longer than 63, or what IDNA has no form for
         return False
-    return sent == looked_up and re.fullmatch(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*\.?", sent) is not None
+    return (sent == looked_up and re.fullmatch(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*\.?", sent) is not None
+            and max(len(sent) - sent.endswith("."), len(name) - name.endswith(".")) <= _LONGEST_NAME)
 
 
 # The four characters IDNA 2003, by which Python's idna codec makes a name's IDNA form, and IDNA 2008,
