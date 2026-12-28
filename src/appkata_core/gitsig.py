@@ -18,7 +18,7 @@ import urllib.parse
 from dataclasses import dataclass, field
 
 from . import sshsig
-from .http import _a_name_as_sent, _idna, two_hosts
+from .http import _LONGEST_HOST_PART, _a_name_as_sent, _idna, two_hosts
 
 GIT_TIMEOUT = 120
 GPG_TIMEOUT = 60                # one gpg run, and git's one run of gpg for a commit (verify-commit)
@@ -201,14 +201,18 @@ def _a_host(host: str, idna: bool) -> bool:
     taken (CR1 #949; asked of git and of OpenSSH 9.9: "Could not resolve hostname m\\303\\274nchen.example")."""
     if host.isascii():
         return not idna or len(host) - host.endswith(".") <= _LONGEST_NAME
-    written = _written_out(host) if idna else None
-    return (written is not None and _a_name_as_sent(host) and _letters(written) and _a_name_as_sent(written) and not two_hosts(written)
+    # (a name as it is sent first: that refuses a host over 300 characters and a part over 63 before any codec reads
+    # it, and nothing is read back of a host it refuses: #965's review, P1-1)
+    written = _written_out(host) if idna and _a_name_as_sent(host) else None
+    return (written is not None and _letters(written) and _a_name_as_sent(written) and not two_hosts(written)
             and all(_a_part(part) for part in written.split(".")) and _fits(host))
 
 
 # The most characters a name has in the form it is sent, its final dot apart: 255 bytes on the wire, each part with
 # its length before it and the root's empty part after the last
 _LONGEST_NAME = 253
+# and the most one part of it has, between two dots
+_LONGEST_PART = 63
 
 
 def _fits(host: str) -> bool:
@@ -237,10 +241,22 @@ def _written_out(host: str) -> str | None:
     in its IDNA form was written out a second time beside the rule for a name, with one point of it missing:
     that the name's IDNA form is the same in either case. `ü.xn--d5a.example` was taken where `Ӏ.ü.example`
     (U+04C0), the same name written out, is refused, and so were 125 more capitals Unicode 3.2 has no small
-    letter for; git connects nowhere for 41 of them (CR1 #952)."""
+    letter for; git connects nowhere for 41 of them (CR1 #952).
+
+    None too for a host longer than any (`http._LONGEST_HOST_PART`, 300) or with such a part of more than a part's
+    63 characters, of which nothing is read back: no name is as long, and Python's Punycode decoder takes a time
+    that grows as the square of what it is given. `_a_host` asked this before it asked whether the host is a name
+    as it is sent, where those two limits are, so `ü.xn--<a million characters>.example` held Add trust's check,
+    or an import for each such Trust of its file, for 10 seconds before it was refused, and a host of 400,000
+    short parts for 2 (#965's review, P1-1). The limits are here, where the decoding is, and `_a_host` asks for
+    the name as it is sent first."""
+    if len(host) > _LONGEST_HOST_PART:
+        return None
     parts = []
     for part in host.split("."):
         if part[:4].lower() == "xn--" and part.isascii():
+            if len(part) > _LONGEST_PART:
+                return None
             try:
                 name = part[4:].lower().encode("ascii").decode("punycode")
                 if name.isascii() or encodings.idna.ToASCII(name).decode("ascii") != part.lower():

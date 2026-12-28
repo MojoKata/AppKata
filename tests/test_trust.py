@@ -5245,6 +5245,66 @@ def test_an_https_host_in_ascii_longer_than_a_name_can_be_is_refused_and_git_is_
     assert "Every host that is a name is at most 253 characters, a final dot apart, as no name is longer" in r
 
 
+# P1-1 (#965's review, pass 1; a regression of #952's fix). `_a_host` read a host's `xn--` parts back (`_written_out`)
+# before it asked whether the host is a name as it is sent, which is where a host over 300 characters and a part
+# over 63 are refused before any codec runs (Http's P8-B1 and P9-B2), and Python's Punycode decoder takes a time
+# that grows as the square of the part's length: `https://ü.xn--<a million characters>.example/x` was refused in
+# 0.14 s before #952's fix and in 10 s after it (a host of 400,000 short `xn--` parts in 2.6 s), at Add trust's check and for each such Trust of an imported
+# file, on the import's thread, where Quit waits. How it slipped past: #952's test read back 25,000 parts, each
+# the form of a few characters, and no test of a Trust's host timed a refusal, as Http's do since P8-B1. The class
+# is P8-B1's, "work that grows faster than what it is given, done before any bound", so every way a Trust's
+# address reaches a codec is given a host of one long part and a long host of short parts here, written out,
+# in its IDNA form, in ASCII alone and as an SSH address's, and each refusal is timed: at the rule itself, at
+# Add trust's check and at an import.
+LONG_HOSTS = {"an-xn-part": "ü.xn--" + "a1b2c9z" * 60_000 + ".example", "xn-parts": "ü." + "xn--tda." * 150_000 + "example",
+              "a-part-written-out": "ü" * 200_000 + ".example", "parts-written-out": "ü." * 150_000 + "example",
+              "an-xn-part-in-ascii": "xn--" + "a1b2c9z" * 60_000 + ".example", "xn-parts-in-ascii": "xn--tda." * 150_000 + "example",
+              "an-xn-part-capitals": "ü.XN--" + "A1B2C9Z" * 60_000 + ".example"}
+
+
+@pytest.mark.parametrize("host", [pytest.param(host, id=name) for name, host in LONG_HOSTS.items()])
+def test_a_trusts_address_on_a_host_longer_than_any_is_refused_at_once(tmp_path, host):
+    from appkata_core import transfer
+    url = f"https://{host}/jo/reviews.git"
+    started = time.monotonic()
+    assert gitsig.https_target(url) is None and gitsig.https_target(f"https://git@{host}:8443/x") is None
+    with pytest.raises(gitsig.GitError):
+        gitsig.locate(url)
+    assert time.monotonic() - started < 1
+    # an SSH address's host is read by no codec, and is refused or taken as fast
+    started = time.monotonic()
+    gitsig.ssh_target(f"ssh://git@{host}/x"), gitsig.ssh_target(f"git@{host}:jo/reviews.git")
+    assert time.monotonic() - started < 1
+    started = time.monotonic()
+    assert sync.preview_trust(Http(), url).error.startswith("That isn't an https address a Trust can have")
+    assert time.monotonic() - started < 1
+    # an import, of a file someone else wrote: each such Trust of it is a problem, as fast
+    db = DB(str(tmp_path / "appkata.db"))
+    started = time.monotonic()
+    out = transfer.apply(db, Http(), {"trusts": [{"url": url, "name": "One"}, {"url": url + "/AppKata.md", "name": "Two"}]}, str(tmp_path))
+    assert time.monotonic() - started < 1
+    assert out["trusts"] == 0 and len(out["problems"]) == 2
+    assert all(p.startswith(f"{name}: that isn't an https address a Trust can have: ") for p, name in zip(out["problems"], ("One", "Two")))
+    assert db.all("SELECT 1 FROM trusts") == []
+
+
+def test_no_xn_part_is_read_back_before_the_limits_of_a_name_are_asked():
+    """The bound where the decoding is (`_written_out`), whoever calls it: a host over Http's longest host part, or
+    with an `xn--` part over a part's 63 characters, has no name written out, and none is looked for."""
+    started = time.monotonic()
+    for host in LONG_HOSTS.values():
+        assert gitsig._written_out(host) is None
+    assert time.monotonic() - started < 1
+    # at the limits themselves: a part of 63 is read back, and one of 64 isn't; a host of 300 is, and one of 301 isn't
+    part = "ü" * 57
+    form = part.encode("idna").decode("ascii")
+    assert len(form) == 63 and gitsig._written_out(f"ü.{form}.example") == f"ü.{part}.example"
+    assert gitsig._written_out("ü.xn--" + "a" * 60 + ".example") is None
+    short = "xn--tda."
+    assert gitsig._written_out("ü." + short * 36 + "exampl" + "e" * 4) == "ü." + "ü." * 36 + "exampl" + "e" * 4
+    assert len("ü." + short * 36 + "exampl" + "e" * 4) == 300 and gitsig._written_out("ü." + short * 36 + "exampl" + "e" * 5) is None
+
+
 # B6-3 (#945's review, pass 3; latent). Five CJK compatibility ideographs are mapped to one character by Unicode 3.2, which is
 # IDNA 2003's and Python's codec's, and to another by Unicode since (a correction of the tables), which is what git's
 # curl maps by: `a\U0002F868b.example` was taken, AppKata read its host as one name, and git refused the URL. How it
