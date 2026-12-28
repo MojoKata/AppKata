@@ -1,4 +1,7 @@
 {
- "short": 0.201,
- "tests": {}
+ "short": 0.187,
+ "tests": {
+  "tests/test_windows.py::test_appkatas_own_setup_is_held_from_its_check_until_it_has_ended": 1.1,
+  "tests/test_windows.py::test_no_setting_for_appkata_alone_is_written_to_the_environment_its_started_apps_are_given": 1.6
+ }
 }
