@@ -850,7 +850,8 @@
    "findings": [
     961,
     971,
-    980
+    980,
+    1009
    ],
    "files": [
     "src/appkata/backend.py",
@@ -867,7 +868,9 @@
     "docs/requirements/R4-installing-updating-and-uninstalling.md",
     "docs/requirements/R5-main-window.md",
     "src/appkata_core/sshsig.py",
-    "src/appkata_core/transfer.py"
+    "src/appkata_core/transfer.py",
+    "src/appkata_core/gitsig.py",
+    "docs/requirements/R7-sources-perspective.md"
    ],
    "depends_on": [
     "U56"
@@ -15519,6 +15522,21 @@
    "size": "small",
    "proof": "The finding's own test",
    "note": "#970's pass 5, the review's last cycle (Dec 28): left over under the owner's stopping rule."
+  },
+  {
+   "finding": 1009,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "src/appkata_core/install.py",
+    "docs/requirements/R7-sources-perspective.md",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md",
+    "tests/test_trust.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "The text tests of each message",
+   "note": "The owner's walk thru of Dec 28 (item 9): the owner's wording."
   }
  ],
  "shared_files": [
