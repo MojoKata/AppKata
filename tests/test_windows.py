@@ -5079,24 +5079,81 @@ def test_the_own_setups_record_keeps_what_another_process_wrote_while_it_was_dow
 # CR1, #933 (the owner's standing approval; the issue stays open for what sets the crash off). On the Windows 10 VM
 # AppKata crashed in Qt Quick's batch renderer after an install, and not with Qt Quick's software backend, which only
 # the tour used. The default is asked here for each kind of start on each platform, with the way back the environment is.
+#
+# PR #970's review, P2-3 (a regression of that default): it was made by writing `QT_QUICK_BACKEND=software` into the
+# process's own environment, which every app started from it is given, so a Qt Quick app opened on Windows drew in
+# software too. How it slipped past: the test asked what the start's environment held, the fault itself, and nothing
+# asked what a started app is given. The class is a setting meant for this process alone, written where what it
+# starts inherits it. So the choice is asked as a decision that writes nothing (here), as what Qt was told and what a
+# started app's environment holds (tests/test_backend.py, a process of its own), and for the class every write to the
+# environment in the source is listed below with what it means for a started app: a new one fails until it is judged.
 def test_on_windows_appkata_draws_with_qt_quicks_software_backend_unless_the_environment_names_one():
     import reqdocs
     from appkata import app
     said = {}
     for windows in (True, False):
         for tour in (True, False):
-            for given in (None, "rhi"):
-                env = {} if given is None else {"QT_QUICK_BACKEND": given}
-                app.draw_in_software(tour, windows=windows, env=env)
-                said[windows, tour, given] = env.get("QT_QUICK_BACKEND")
-    assert {k: v for k, v in said.items() if k[2] == "rhi"} == {(w, t, "rhi"): "rhi" for w in (True, False) for t in (True, False)}
-    assert [said[True, False, None], said[True, True, None], said[False, True, None], said[False, False, None]] == ["software"] * 3 + [None]
+            for given in (None, {"QT_QUICK_BACKEND": "rhi"}, {"QMLSCENE_DEVICE": "rhi"}, {"QT_QUICK_BACKEND": ""}):
+                env = dict(given or {})
+                said[windows, tour, given and next(iter(given.items()))] = app.draws_in_software(tour, windows=windows, env=env)
+                assert env == (given or {})                     # a decision: nothing is written
+    assert not any(v for k, v in said.items() if k[2])          # the user's name for a backend wins, even an empty one
+    assert [said[True, False, None], said[True, True, None], said[False, True, None], said[False, False, None]] == [True] * 3 + [False]
     with open(app.__file__, encoding="utf-8") as f:
         main = f.read().split("def main(")[1]
-    assert "draw_in_software(bool(a.tour))" in main and main.index("draw_in_software(") < main.index("from PySide6")       # before Qt reads it
-    assert main.count("QT_QUICK_BACKEND") == 0                  # ...and set nowhere else
+    assert main.count("draw_in_software(bool(a.tour))") == 1
+    assert main.index("draw_in_software(") < main.index("QApplication(") < main.index("QQmlApplicationEngine()")   # before any window
+    assert main.count("QT_QUICK_BACKEND") == 0                  # ...and chosen nowhere else
     assert ("On Windows AppKata draws its window with Qt Quick's software backend, not the graphics card's, unless "
-            "`QT_QUICK_BACKEND` is set in the environment.") in " ".join(reqdocs.item("R15.13").split())
+            "`QT_QUICK_BACKEND` is set in the environment. The choice is AppKata's alone: an app it starts is given no "
+            "backend the user didn't set.") in " ".join(reqdocs.item("R15.13").split())
+
+
+# Every name the source writes to its own process's environment, which every app started later is given, and why that
+# one may be: (file, name). Anything else is a setting for this process alone, to be made some other way (P2-3).
+_WRITTEN_TO_THE_ENVIRONMENT = {
+    ("appkata/app.py", "APPKATA_DATA"),             # `--data-dir`: the tests' and the demo's copies; it names a folder and changes no other program
+    ("appkata/app.py", "QT_QPA_PLATFORM"),          # the tour alone, which starts no app
+    ("appkata_core/selfinstall.py", "QT_QPA_PLATFORM"),     # `--install-self` alone, with no display: it starts AppKata, which the tour's rule covers
+    ("appkata/app.py", "QT_QUICK_CONTROLS_STYLE"),  # known, and wrong for a started Qt Quick app: #982 (PR #970's review, P2-5)
+}
+
+
+def test_no_setting_for_appkata_alone_is_written_to_the_environment_its_started_apps_are_given():
+    import ast
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+    found = set()
+
+    def is_environ(node, also=()):
+        return (isinstance(node, ast.Attribute) and node.attr == "environ") or (isinstance(node, ast.Name) and node.id in also)
+
+    def may_be_environ(value):          # `os.environ`, or it on one side of an `if` or an `or`: not a copy of it
+        sides = [value.body, value.orelse] if isinstance(value, ast.IfExp) else value.values if isinstance(value, ast.BoolOp) else [value]
+        return any(is_environ(side) for side in sides)
+
+    def name(node):
+        return node.value if isinstance(node, ast.Constant) else "(a name made at run time)"
+    for folder, _dirs, files in os.walk(src):
+        for file in (f for f in files if f.endswith(".py")):
+            path = os.path.join(folder, file)
+            rel = os.path.relpath(path, src).replace(os.sep, "/")
+            with open(path, encoding="utf-8") as f:
+                tree = ast.parse(f.read())
+            # the environment under another name (`env = os.environ if env is None else env`, as the fault had it)
+            also = {t.id for node in ast.walk(tree) if isinstance(node, ast.Assign) and may_be_environ(node.value)
+                    for t in node.targets if isinstance(t, ast.Name)}
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Assign, ast.AugAssign, ast.Delete)):
+                    for t in (node.targets if hasattr(node, "targets") else [node.target]):
+                        if isinstance(t, ast.Subscript) and is_environ(t.value, also):
+                            found.add((rel, name(t.slice)))
+                elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                    f_ = node.func
+                    if is_environ(f_.value, also) and f_.attr in ("setdefault", "update", "pop", "popitem", "clear", "__setitem__"):
+                        found.add((rel, name(node.args[0]) if node.args else "(all of it)"))
+                    elif f_.attr in ("putenv", "unsetenv"):
+                        found.add((rel, name(node.args[0]) if node.args else "(all of it)"))
+    assert found == _WRITTEN_TO_THE_ENVIRONMENT
 
 
 # CR1, #958 (the owner's decision B, walk thru of Dec 27). AppKata's own update kept, and at Restart AppKata ran, a

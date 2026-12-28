@@ -399,16 +399,36 @@ def make_tray(app, backend, icon, show_window, request_quit):
     return tray
 
 
-def draw_in_software(tour: bool, windows: bool = os.name == "nt", env=None) -> None:
-    """Qt Quick's software backend for the tour, as ever, and on Windows for every start (R15.13),
-    unless the environment names a backend (`QT_QUICK_BACKEND`), which is the way back to the
-    graphics card's. On the Windows 10 VM AppKata crashed in Qt Quick's batch renderer after an
-    install (CR1, #933), and with the software backend, which has no such renderer, it didn't
-    (hyperfine 0 of 3, ripgrep 0 of 1). What sets the crash off isn't known yet, so until it is
-    Windows draws without that renderer. Before Qt is imported."""
+# Qt's own names for a backend the user chose: where either is in the environment, the choice is the user's.
+BACKEND_NAMED_BY = ("QT_QUICK_BACKEND", "QMLSCENE_DEVICE")
+
+
+def draws_in_software(tour: bool, windows: bool = os.name == "nt", env=None) -> bool:
+    """Whether this start draws with Qt Quick's software backend: the tour does, as ever, and on
+    Windows every start (R15.13), unless the environment names a backend (`QT_QUICK_BACKEND`, or
+    Qt's older `QMLSCENE_DEVICE`), which is the way back to the graphics card's. On the Windows 10
+    VM AppKata crashed in Qt Quick's batch renderer after an install (CR1, #933), and with the
+    software backend, which has no such renderer, it didn't (hyperfine 0 of 3, ripgrep 0 of 1).
+    What sets the crash off isn't known yet, so until it is Windows draws without that renderer."""
     env = os.environ if env is None else env
-    if tour or windows:
-        env.setdefault("QT_QUICK_BACKEND", "software")
+    return (tour or windows) and not any(name in env for name in BACKEND_NAMED_BY)
+
+
+def draw_in_software(tour: bool, windows: bool = os.name == "nt", env=None) -> bool:
+    """Choose Qt Quick's software backend where this start draws with it (draws_in_software), and
+    say whether it was chosen. Before the first window is made.
+
+    The choice is made in Qt, for this process alone, and nothing is written to the environment.
+    It was `QT_QUICK_BACKEND=software` in AppKata's own environment, which every app AppKata
+    starts is given: a Qt Quick app opened from AppKata on Windows drew in software too, slower
+    and with the parts that need the graphics card blank, while the same app from the Start menu
+    was fine (PR #970's review, P2-3). Qt takes what is set here over the environment's names,
+    so it is set only where neither is there."""
+    if not draws_in_software(tour, windows, env):
+        return False
+    from PySide6.QtQuick import QQuickWindow
+    QQuickWindow.setSceneGraphBackend("software")
+    return True
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -427,7 +447,6 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.tour and os.name != "nt":
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    draw_in_software(bool(a.tour))
     os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
 
     from PySide6.QtCore import QMetaObject, Q_ARG, QTimer, QUrl
@@ -435,6 +454,7 @@ def main(argv: list[str] | None = None) -> int:
     from PySide6.QtQml import QQmlApplicationEngine
     from PySide6.QtWidgets import QApplication, QSystemTrayIcon
     from PySide6 import QtQuick  # noqa: F401  (registers QQuickWindow for rootObjects())
+    draw_in_software(bool(a.tour))          # in Qt, never in the environment: that is every started app's too
 
     from .backend import Backend
     from appkata_core import applog

@@ -3685,6 +3685,47 @@ def test_a_first_start_that_cant_listen_for_the_starts_after_it_ends_and_says_so
         os.rmdir(at)
 
 
+# PR #970's review, P2-3: what Qt is told and what a started app is given, by a start's own choice of its backend
+# (tests/test_windows.py has the decision, and the class). In a process of its own: the choice is the process's.
+_CHOOSES_ITS_BACKEND = '''
+import json, os, subprocess, sys
+from appkata import app
+from appkata_core import windows
+names = ("QT_QUICK_BACKEND", "QMLSCENE_DEVICE")
+chose = app.draw_in_software(False, windows=True)
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
+given = []
+subprocess.Popen = lambda cmd, **kw: given.append(dict(os.environ if kw.get("env") is None else kw["env"]))
+windows.launch(os.path.join(os.sep, "apps", "app.exe"))         # as Open starts an installed app on Windows
+qt = QGuiApplication([])
+drawn = None
+if chose:
+    w = QQuickWindow()
+    w.show()
+    qt.processEvents()
+    drawn = w.rendererInterface().graphicsApi() == QSGRendererInterface.GraphicsApi.Software
+print(json.dumps({"chose": chose, "qt": QQuickWindow.sceneGraphBackend(), "drawn in software": drawn,
+                  "given": {k: v for k, v in given[0].items() if k in names},
+                  "own": {k: v for k, v in os.environ.items() if k in names}}))
+'''
+
+
+@pytest.mark.parametrize("users", [{}, {"QT_QUICK_BACKEND": "rhi"}, {"QMLSCENE_DEVICE": "rhi"}])
+def test_the_software_backend_is_chosen_in_qt_and_an_app_started_on_windows_is_given_only_the_users_own_choice(tmp_path, monkeypatch, users):
+    for name in ("QT_QUICK_BACKEND", "QMLSCENE_DEVICE"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in users.items():
+        monkeypatch.setenv(name, value)
+    ran = _runs(tmp_path, _CHOOSES_ITS_BACKEND)
+    assert ran is not None and ran.returncode == 0, ran and ran.stderr
+    said = json.loads(ran.stdout.strip().splitlines()[-1])
+    if users:           # the user's choice is the way back, and it is the started app's too, as the user set it
+        assert said == {"chose": False, "qt": "", "drawn in software": None, "given": users, "own": users}
+    else:               # Windows' default: software, for this process alone
+        assert said == {"chose": True, "qt": "software", "drawn in software": True, "given": {}, "own": {}}
+
+
 # PR #970's Windows VM run, V1 (a regression of #912's fix): every start wrote a WARNING of Qt's to the App log,
 # 'Parameter "visibility" is not declared', from Main.qml's onVisibilityChanged, which read the signal's own parameter
 # by its name. How it slipped past: the tests that load Main.qml read what the window does, and nothing read what Qt
