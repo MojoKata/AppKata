@@ -1,4 +1,6 @@
 {
- "short": 0.021,
- "tests": {}
+ "short": 0.03,
+ "tests": {
+  "tests/test_channels.py::test_a_flatpaks_manifest_matches_only_by_a_source_of_the_apps_own_module[YAML with a quoted scalar that runs over lines, after a tag]": 1.2
+ }
 }
