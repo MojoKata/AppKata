@@ -6009,6 +6009,85 @@ def test_the_app_log_is_open_only_while_a_line_is_written(tmp_path, monkeypatch)
             "hold a database that isn't the one AppKata had.") in " ".join(reqdocs.item("R1.9").split())
 
 
+# PR #1018's review, P1-7 and P1-10: the same sharing rule from the other side. While a readers-only program has
+# AppKata.log (`Get-FileHash`, an archiver), Windows refuses the open each line makes, and the line was dropped;
+# and R14.4 read as if such a reader were never refused, which holds only between two lines. How it slipped past:
+# #1005's test asked what a reader is refused, on a system where nothing refuses anyone, and never what the writer
+# is. The class is a file two programs open, tested from one side. So the open is refused here as Windows refuses
+# it, for one line, for many, and for good, and every line is asked for afterwards, in order.
+def test_a_line_the_app_log_cant_write_while_another_program_has_the_file_is_kept_and_written_after(tmp_path, monkeypatch):
+    import builtins
+    import logging
+    import reqdocs
+    from appkata_core import applog
+    held, timers = [False], []
+
+    def opens(path, *a, **k):
+        if held[0] and os.path.basename(path) == "AppKata.log" and a[:1] == ("a",):
+            raise PermissionError(13, "The process cannot access the file because it is being used by another process", path)
+        return builtins.open(path, *a, **k)
+
+    class Timer:        # the handler's own, stood in for: started, and run when the test says so
+        def __init__(self, seconds, what):
+            self.seconds, self.what, self.started, self.cancelled = seconds, what, False, False
+            timers.append(self)
+
+        def start(self):
+            self.started = True
+
+        def cancel(self):
+            self.cancelled = True
+    monkeypatch.setattr(applog, "open", opens, raising=False)
+    monkeypatch.setattr(applog.threading, "Timer", Timer)
+    monkeypatch.setattr(applog, "KEPT", 5)
+    h, lost = applog.TwoFileHandler(str(tmp_path), limit=100000), []
+    h.handleError = lost.append
+    h.setFormatter(logging.Formatter("%(message)s"))
+    lg = logging.getLogger("test.held")
+    lg.addHandler(h); lg.setLevel(logging.INFO); lg.propagate = False
+    cur = tmp_path / "AppKata.log"
+    try:
+        lg.info("line 1")
+        held[0] = True                          # a reader has the file: one line, then two more
+        lg.info("line 2")
+        assert cur.read_text() == "line 1\n" and lost == []                     # not in the file, and not dropped
+        assert len(timers) == 1 and timers[0].started and timers[0].seconds == applog.AGAIN
+        lg.info("line 3"), lg.info("line 4")
+        assert len(timers) == 1                 # one wait for them all
+        held[0] = False                         # the reader lets go: the next line brings them, in order
+        lg.info("line 5")
+        assert cur.read_text() == "".join(f"line {i}\n" for i in range(1, 6)) and lost == []
+        timers.pop().what()                     # the wait's end finds nothing kept, and starts no other
+        assert timers == [] and cur.read_text().count("\n") == 5
+        # with no line to come, the wait's end writes them; while the file is still held it waits again
+        held[0] = True
+        lg.info("line 6")
+        timers.pop().what()
+        assert len(timers) == 1 and "line 6" not in cur.read_text()
+        held[0] = False
+        timers.pop().what()
+        assert cur.read_text().endswith("line 5\nline 6\n") and timers == []
+        # held for longer than the newest KEPT lines: those are written, after a line of how many were lost
+        held[0] = True
+        for i in range(7, 15):
+            lg.info("line %d", i)
+        held[0] = False
+        h.flush()                               # as logging does when the process ends
+        assert cur.read_text().endswith("line 6\n3 lines lost: another program had the log file open\n" + "".join(f"line {i}\n" for i in range(10, 15)))
+        lg.info("line 15")
+        assert cur.read_text().endswith("line 14\nline 15\n") and cur.read_text().count("lines lost") == 1 and lost == []
+        held[0] = True                          # ...and a close writes what it can, and leaves no wait behind
+        lg.info("line 16")
+        held[0] = False
+    finally:
+        lg.removeHandler(h)
+        h.close()
+    assert cur.read_text().endswith("line 15\nline 16\n") and timers[-1].cancelled
+    assert ("Such a program can find a file refused for the moment a line is written. A line AppKata can't write while a program "
+            "has the file is kept and written once the file is let go (the newest 2,000; past that, a line says how many were lost)."
+            ) in " ".join(reqdocs.item("R14.4").split())
+    assert applog.KEPT == 5 and "KEPT = 2000 " in open(applog.__file__, encoding="utf-8").read()
+
 def test_the_app_log_item_says_where_qts_first_messages_go_on_each_system():
     # PR #970's VM run 3, finding 3: R14.2 said "goes to stderr alone" of what Qt says before a start is the one
     # AppKata, which was read from Linux. The windowed appkata.exe has no stderr: the VM found the line in the

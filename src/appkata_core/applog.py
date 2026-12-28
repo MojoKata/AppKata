@@ -14,6 +14,8 @@ from .db import private_dir, private_file
 from .platform import OS, child_env
 
 LIMIT = 2 * 1024 * 1024
+KEPT = 2000             # the lines kept while another program has the file, the newest (TwoFileHandler)
+AGAIN = 0.25            # seconds until kept lines are tried again with no new line to bring them
 CURRENT, PREVIOUS = "AppKata.log", "AppKata-prev.log"
 
 
@@ -38,7 +40,13 @@ class TwoFileHandler(logging.Handler):
     a file for readers only (`Get-FileHash`, .NET's `ReadAllBytes`, an archiver) is refused for as
     long as any handle is open for writing, whatever sharing that handle allows: such a program
     read neither log while AppKata ran, and `Compress-Archive` of the folder stopped at them
-    (CR1, #1005; PR #970's VM run 4)."""
+    (CR1, #1005; PR #970's VM run 4).
+
+    The same rule from the other side: while such a program has the file, Windows refuses this
+    handler's own open, and the line of that moment was dropped (PR #1018's review, P1-7). So a
+    line the file doesn't take is kept, in order and with its own time, and written with the
+    next line, or `AGAIN` seconds on where none comes, and at the handler's flush and close:
+    the newest `KEPT` of them, and past that a line of how many were lost."""
 
     def __init__(self, folder: str, limit: int = LIMIT):
         super().__init__()
@@ -47,6 +55,9 @@ class TwoFileHandler(logging.Handler):
         self.path = os.path.join(folder, CURRENT)
         self.prev = os.path.join(folder, PREVIOUS)
         self._lock = threading.Lock()
+        self._kept: list[str] = []             # lines the file didn't take yet, oldest first
+        self._lost = 0                         # ...and how many more there were than KEPT
+        self._timer: threading.Timer | None = None
         if os.path.exists(self.prev):
             private_file(self.prev)
         private_file(self.path)                # made here, the user's alone, and opened by each line
@@ -61,15 +72,60 @@ class TwoFileHandler(logging.Handler):
         try:
             line = self.format(record) + "\n"
             with self._lock:
-                size = self._size()
-                if size + len(line.encode("utf-8")) > self.limit and size > 0:
-                    self._rotate()
-                if not os.path.exists(self.path):       # a new one after a rotation, or one removed meanwhile: the user's alone
-                    private_file(self.path)
-                with open(self.path, "a", encoding="utf-8") as f:
-                    f.write(line)
+                self._kept.append(line)
+                if len(self._kept) > KEPT:
+                    self._lost += len(self._kept) - KEPT
+                    del self._kept[:-KEPT]
+                self._write_kept()
         except Exception:      # noqa: BLE001 — logging must never break the app
             self.handleError(record)
+
+    def _write_kept(self) -> bool:
+        """Write every kept line, with the handler's lock held; False when the file didn't take
+        them (another program has it, or the disk refused), and they stay kept."""
+        lines = list(self._kept)
+        if self._lost:
+            lost = logging.LogRecord("appkata.log", logging.WARNING, "", 0, "%d lines lost: another program had the log file open",
+                                     (self._lost,), None)
+            lines.insert(0, self.format(lost) + "\n")
+        text = "".join(lines)
+        try:
+            size = self._size()
+            if size + len(text.encode("utf-8")) > self.limit and size > 0:
+                self._rotate()
+            if not os.path.exists(self.path):       # a new one after a rotation, or one removed meanwhile: the user's alone
+                private_file(self.path)
+            with open(self.path, "a", encoding="utf-8") as f:
+                f.write(text)
+        except OSError:
+            if self._timer is None:                 # with no line to come, they are tried again from here
+                self._timer = threading.Timer(AGAIN, self._again)
+                self._timer.daemon = True
+                self._timer.start()
+            return False
+        del self._kept[:]
+        self._lost = 0
+        return True
+
+    def _again(self) -> None:
+        with self._lock:
+            self._timer = None
+            if self._kept:
+                self._write_kept()
+
+    def flush(self) -> None:
+        """Write what is kept, if the file takes it now (logging calls this as the process ends)."""
+        with self._lock:
+            if self._kept:
+                self._write_kept()
+
+    def close(self) -> None:
+        self.flush()
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+        super().close()
 
     def _rotate(self) -> None:
         if os.path.exists(self.prev):          # 14.4.1.1

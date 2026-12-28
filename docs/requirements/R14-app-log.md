@@ -34,7 +34,9 @@ R14.3. The files are in the platform's log folder (R1.8): `~/.local/state/appkat
 R14.4. There are two files: **AppKata.log** (current) and **AppKata-prev.log** (previous).
 AppKata keeps neither open between two lines, so another program can read or copy them while
 AppKata runs, also one that opens a file for readers only (on Windows `Get-FileHash`, or an
-archiver), which a file kept open for writing refuses.
+archiver), which a file kept open for writing refuses. Such a program can find a file refused for
+the moment a line is written. A line AppKata can't write while a program has the file is kept
+and written once the file is let go (the newest 2,000; past that, a line says how many were lost).
 
 R14.4.1. When AppKata.log would pass 2 MB:
 
