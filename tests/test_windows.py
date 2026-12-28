@@ -5429,8 +5429,11 @@ def test_the_data_folders_lock_is_one_processs_and_its_file_stays_readable_and_c
         holder.communicate()
     assert path.read_bytes() == holds                           # never written, never removed
     import reqdocs
-    assert ("The lock stops no other program reading or copying that file while AppKata runs, so a copy of the data folder "
-            "made then is whole.") in " ".join(reqdocs.item("R1.9").split())
+    # CR1, #1006: the sentence went on "so a copy of the data folder made then is whole", which the lock can't give:
+    # the folder holds a database that is being written (#1005). It says what the lock gives, of the lock's file alone.
+    said = " ".join(reqdocs.item("R1.9").split())
+    assert "The lock stops no other program reading or copying that file while AppKata runs. " in said
+    assert "is whole" not in said
 
 
 class _WindowsFiles:
