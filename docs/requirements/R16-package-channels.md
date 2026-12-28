@@ -364,8 +364,8 @@ since app releases don't arrive that way.
 
 R16.5.3. **Choosing.** By default AppKata goes with what it detects, to stay out of the system's
 way. **Install options…** (R4.9.5) has **Updates**: **Let the system update it** or **AppKata
-updates it**. Choosing AppKata while the system also updates it says so ("GNOME Software also
-updates this app automatically; AppKata can't turn that off"): like an app's own updater (R4.10.3),
+updates it**. Choosing AppKata while the system also updates it says so ("GNOME Software
+keeps updating it too; that can't be turned off"): like an app's own updater (R4.10.3),
 AppKata can step back but can't stop another updater.
 
 R16.5.4. **Updates made elsewhere.** When a sync finds a channel install at a version AppKata didn't

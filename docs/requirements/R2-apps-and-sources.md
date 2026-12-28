@@ -149,7 +149,7 @@ before the Source is saved (R7.2). It holds, as label-and-hint rows like Setting
 - **Track only** (R2.6.1), a switch.
 - **Include pre-releases**: Default (Settings' value, as On or Off), Yes, No.
 - **Download filter for <OS> <arch>** (R2.6.4): a regex field and a live preview of the file it
-  picks from the latest release ("AppKata's choice" when empty), or why nothing matches; a
+  picks from the latest release ("The default choice" when empty), or why nothing matches; a
   filter that isn't valid RE2 syntax shows "Not valid RE2 syntax" with RE2's reason, and disables
   **Save**. One AppKata had no memory to read (R2.6.4) shows "Not read" with that reason, and
   disables **Save** only when it isn't the filter the Source already has: that one stays as it

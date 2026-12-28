@@ -86,14 +86,14 @@ Dialog {
         readonly property var words: ["", "", "two", "three", "four", "five", "six"]
         text: (root.plan.reasons || []).indexOf("channels") >= 0
               ? (root.plan.name || "It") + " can be installed " + (words[root.cands.length] || root.cands.length) + " ways on "
-                + (root.plan.os || "this computer") + ". Choose one; AppKata keeps to it for updates."
+                + (root.plan.os || "this computer") + ". Choose one; updates keep to it."
               : (root.plan.reasons || []).indexOf("both") >= 0
-              ? "This release can be installed " + (words[root.cands.length] || root.cands.length) + " ways on " + (root.plan.os || "this computer") + ". Choose one; AppKata keeps to it for updates."
+              ? "This release can be installed " + (words[root.cands.length] || root.cands.length) + " ways on " + (root.plan.os || "this computer") + ". Choose one; updates keep to it."
               // a close call (R4.9.1): files of one kind that rank the same, each on a card
               : (root.plan.reasons || []).indexOf("close") >= 0
-              ? "AppKata can't tell by their names which of this release's files for " + (root.plan.os || "this computer") + " is the one to install. Choose one; AppKata keeps to it for updates."
+              ? "Their names don't tell which of this release's files for " + (root.plan.os || "this computer") + " is the one to install. Choose one; updates keep to it."
               : (root.plan.reasons || []).indexOf("exe") >= 0
-              ? "AppKata couldn't tell whether this download is a portable program or an installer."
+              ? "Whether this download is a portable program or an installer couldn't be told."
               : ""
     }
     Column {
@@ -201,7 +201,7 @@ Dialog {
             Text { text: "Updates"; color: Theme.text; font.bold: true; font.pixelSize: 13 }
             Repeater {
                 model: root.cur.updater ? [["system", "Let " + root.cur.updater + " update it", "detected: it updates " + (root.cur.channel === "flatpak" ? "Flatpaks" : "packages") + " automatically"],
-                                           ["appkata", "AppKata updates it", root.cur.updater + " keeps updating it too; AppKata can't turn that off"]]
+                                           ["appkata", "AppKata updates it", root.cur.updater + " keeps updating it too; that can't be turned off"]]
                                         : [["appkata", "AppKata updates it", "nothing on this computer updates it automatically"]]
                 Row {
                     spacing: 10; width: parent.width
@@ -412,8 +412,8 @@ Dialog {
                     Icon { anchors.centerIn: parent; visible: cbAuto.checked; name: "check"; size: 13; lineWidth: 2.2; color: "#ffffff" } }
                 contentItem: Text { leftPadding: 26; text: "This app updates itself"; color: Theme.text; font.pixelSize: 13; font.bold: true; verticalAlignment: Text.AlignVCenter } }
             Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
-                   text: "AppKata installs it and shows new releases, but leaves updating to the app. AppKata can't turn an app's own updater off."
-                         + (root.sbx && root.sandboxTpl !== "off" ? " While it runs sandboxed it can't update itself, so AppKata updates it." : "") }
+                   text: "It is installed and its new releases are shown, but updating is left to the app. An app's own updater can't be turned off."
+                         + (root.sbx && root.sandboxTpl !== "off" ? " While it runs sandboxed it can't update itself, so its updates are installed for it." : "") }
             Text { visible: !!root.plan.autoUpdateBy && root.plan.autoUpdateBy !== "you"; color: Theme.accent; font.pixelSize: 12
                    text: (root.plan.autoUpdateBy || "") + " says it updates itself" }
         }

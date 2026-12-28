@@ -254,7 +254,7 @@ Dialog {
                 SbxToggle { label: "Play sound"; ic: "wave"; hint: "Send audio to the speakers. Not yet separable from recording: an app that can play sound can also record."
                             on: root.has(root.gs.sound, "play"); onToggled: on => root.toggleIn("sound", "play", on) }
                 SbxToggle { label: "Microphone / recording"; ic: "wave"; on: root.has(root.gs.sound, "record")
-                            hint: "Record audio from the microphone. Today any sound access allows this; AppKata can't block it separately yet."
+                            hint: "Record audio from the microphone. Today any sound access allows this; it can't be blocked separately yet."
                             onToggled: on => root.toggleIn("sound", "record", on) }
                 SbxToggle { label: "Camera"; ic: "camera"; on: root.has(root.gs.devices, "camera")
                             hint: "The camera devices themselves. Without this the app has no camera: the camera portal is not open to sandboxed apps."
@@ -289,7 +289,7 @@ Dialog {
                 SbxToggle { label: "Block running programs it writes"; ic: "shield"; badge: "Later"; disabled: true; on: !!root.gs.exec_deny
                             hint: "A second lock (Landlock) so the app can write its data but not execute what it drops. Coming later." }
                 SbxToggle { label: "Let it change its own files"; ic: "warn"; warn: true; on: !!root.gs.write_app
-                            hint: "Only for apps that keep settings or data beside the program; it could then change its own code. An AppImage's own file stays read-only, and AppKata updates a sandboxed app itself."
+                            hint: "Only for apps that keep settings or data beside the program; it could then change its own code. An AppImage's own file stays read-only, and a sandboxed app's updates are installed for it."
                             onToggled: on => root.setField("write_app", on) }
             }
 

@@ -324,7 +324,7 @@ AppKata, unless the user adopts one that a package channel matches exactly (R16.
 
 R4.5.3. AppKata does not install on top of a foreign install. The Install button is replaced
 by a disabled **Installed outside AppKata** button with the note "Uninstall the existing copy
-first to manage it with AppKata." When a package channel matches it exactly, the button is
+first to manage it here." When a package channel matches it exactly, the button is
 **Adopt** instead (R16.4.2).
 
 R4.5.4. Adding a Source for a foreign-installed app is allowed, and the row is flagged
@@ -392,8 +392,8 @@ R4.9.2. **The dialog**, titled "Install <App> <version>":
   a portable `.exe` and an installer `.exe` are two kinds (R15.3). When the call is close
   (R4.9.1), each file that ranks the same as the first card's has a card of its own, right after
   it, and none of those cards is Recommended; where the dialog isn't asking about a channel or
-  about R4.2.1's kinds too, it says "AppKata can't tell by their names which of this release's
-  files for <OS> <arch> is the one to install. Choose one; AppKata keeps to it for updates."
+  about R4.2.1's kinds too, it says "Their names don't tell which of this release's
+  files for <OS> <arch> is the one to install. Choose one; updates keep to it."
   On Linux,
   one card per package channel too (R16.3.1). Each
   shows the kind (AppImage, `.rpm` package…), a **Portable**, **Per-user package** or **System
@@ -416,9 +416,9 @@ R4.9.2. **The dialog**, titled "Install <App> <version>":
   and its summary chips, **Change…** (the Sandbox dialog, R17.3), the reviewers' suggestion with
   **Use theirs** when it differs (R17.3.2, R17.11), and for an AppImage the cost of unpacking it (R17.7).
 - **This app updates itself** (R4.10), checked when a Trust says so, with "<Trust> says it updates
-  itself", and the hint "AppKata installs it and shows new releases, but leaves updating to the
-  app. AppKata can't turn an app's own updater off." — with, when it will run sandboxed, "While it
-  runs sandboxed it can't update itself, so AppKata updates it." (R4.10.5)
+  itself", and the hint "It is installed and its new releases are shown, but updating is left to
+  the app. An app's own updater can't be turned off." — with, when it will run sandboxed, "While it
+  runs sandboxed it can't update itself, so its updates are installed for it." (R4.10.5)
 - "You can change this later from the app's ⋯ menu.", **Cancel** and **Install**.
 
 R4.9.3. **The answer is saved** with the app (the kind of file and the file's name, what an `.exe`

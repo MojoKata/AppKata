@@ -39,26 +39,26 @@ Dialog {
         trustSigner: ["Trust " + (args.name || "this signer") + "?", "Trust signer", "shieldCheck", false,
                       "Their signed changes to " + (args.trustName || "this Trust") + " will be accepted, including the ones waiting now."],
         ignoreSigner: ["Ignore " + (args.name || "this signer") + "?", "Ignore", "ban", true,
-                       "The changes they signed stay unapplied. If they sign again, AppKata asks again."],
+                       "The changes they signed stay unapplied. If they sign again, you are asked again."],
         removeToken: ["Remove the token for " + (args.host || "") + "?", "Remove token", "trash", true,
-                      "AppKata will use " + (args.host || "the host") + " without a token, with its lower rate limit."],
+                      (args.host || "The host") + " will be used without a token, with its lower rate limit."],
         removeRelay: ["Remove " + (args.relay || "") + "?", "Remove relay", "trash", true,
                       "Explore will stop searching this relay for ngit repositories."],
         inUse: ["Close " + (args.name || "the app") + " to continue", "Try again", "refresh", false,
                 (args.name || "The app") + " is running" + ((args.programs || []).length ? " (" + args.programs.join(", ") + ")" : "")
                 + ". Windows can't replace or remove a running program's files. Close it, then try again."],
         msvcrt: ["Install the Visual C++ run-time?", "Install run-time", "download", false,
-                 (args.name || "This app") + " needs the Microsoft Visual C++ Run-time, which isn't on this computer. AppKata downloads it"
-                 + " from Microsoft and installs it for every account on this computer, so Windows asks for administrator rights once."],
+                 (args.name || "This app") + " needs the Microsoft Visual C++ Run-time, which isn't on this computer. It is downloaded"
+                 + " from Microsoft and installed for every account on this computer, so Windows asks for administrator rights once."],
         perms: ["Update " + (a.name || "") + "?", "Update", "update", false,
                 (a.name || "The app") + " " + (a.updateTo || "") + " asks for more than the version you have: "
                 + (a.ch ? (a.ch.addedPerms || []).join(", ") : "") + ". Reviews were given for what it could do before."],
         flathub: ["Add Flathub?", "Add Flathub", "download", false,
-                  (args.name || "This app") + " comes from Flathub, which isn't set up for your account yet. AppKata adds it for you only"
-                  + " (flatpak remote-add --user flathub), then installs. No admin password is needed."],
+                  (args.name || "This app") + " comes from Flathub, which isn't set up for your account yet. It is added for you only"
+                  + " (flatpak remote-add --user flathub), then the app is installed. No admin password is needed."],
         plan: args.refused
               ? ["Can't " + (args.action === "uninstall" ? "uninstall " : "install ") + (args.name || "the app"), "", "", false,
-                 "AppKata never changes what this computer needs to run:"]
+                 "What this computer needs to run is never changed:"]
               : [(args.action === "uninstall" ? "Uninstall " : args.action === "update" ? "Update " : "Install ") + (args.name || "") + "?",
                  args.action === "uninstall" ? "Uninstall" : args.action === "update" ? "Update" : "Install",
                  args.action === "uninstall" ? "trash" : "download", true,
@@ -66,14 +66,14 @@ Dialog {
         sandboxSetup: ["Set up the sandbox?", "Set up now", "shieldCheck", false,
                        (args.name || "This app") + " runs in a sandbox, but this system blocks it until a one-time setup, which asks for"
                        + " your password once. The setup lets programs use bubblewrap to create user namespaces again, which this system"
-                       + " otherwise restricts. Not now installs it to run unsandboxed, and AppKata won't ask again; Settings → Sandbox"
+                       + " otherwise restricts. Not now installs it to run unsandboxed, and this isn't asked again; Settings → Sandbox"
                        + " can set it up later." + (args.waitingNote ? " " + args.waitingNote : "")],
         // asked by Quit, and by what quits AppKata on its way: Restart AppKata, Install AppKata (args.then; R1.7.3)
         quit: ["Quit while installing?", args.then === "restart" ? "Restart AppKata" : args.then === "installSelf" ? "Install and restart" : "Quit AppKata",
                args.then ? "refresh" : "power", true,
                "A download is stopped, and picks up where it left off the next time you install or update. An install that has"
-               + " already started can't be stopped: it is finished first" + (args.then ? "" : ", with the window closed") + ", and AppKata "
-               + (args.then ? "restarts" : "quits") + " when it ends."] })
+               + " already started can't be stopped: it is finished first" + (args.then ? "" : ", with the window closed") + ", and the "
+               + (args.then ? "restart" : "quit") + " follows when it ends."] })
     readonly property var cur: texts[kind] || ["", "", "", false, ""]
     title: cur[0]
     app: ["uninstall", "removeVersion", "inUse", "msvcrt", "flathub", "plan", "perms", "sandboxSetup"].indexOf(kind) >= 0 ? a : null
