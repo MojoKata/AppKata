@@ -763,7 +763,19 @@
     "src/appkata_core/db.py",
     "tests/skips/windows.txt",
     "tests/test_core.py",
-    "docs/requirements/R14-app-log.md"
+    "docs/requirements/R14-app-log.md",
+    "tests/durations/channels.json",
+    "tests/durations/docs.json",
+    "tests/durations/install.json",
+    "tests/durations/qml.json",
+    "tests/durations/sandbox.json",
+    "tests/durations/scripts.json",
+    "tests/durations/sources.json",
+    "tests/durations/store.json",
+    "tests/durations/tooling.json",
+    "tests/durations/trust.json",
+    "tests/durations/ui-backend.json",
+    "tests/durations/windows.json"
    ],
    "depends_on": [
     "U12"
