@@ -318,7 +318,7 @@ class Backend(QObject):
             rec = selfinstall.install_self(self.db, p.root, delete_download=delete_download,
                                            options={"appMenu": True, "commandLink": False, "stableName": True})
         except OSError as e:
-            self._toast.emit("error", f"Couldn't install AppKata: {e}")
+            self._toast.emit("error", f"Not installed: {e}")
             return False
         self.auditChanged.emit()
         log.info("installed itself to %s", rec["exec"])
@@ -502,8 +502,8 @@ class Backend(QObject):
         waits = self._quit_waits()
         if how.get("then") in ("restart", "installSelf"):
             if waits:
-                what = "the install that is running" if waits[0] in self._busy else waits[0]
-                self._toast.emit("info", f"AppKata restarts as soon as {what} has finished.")
+                what = "the install that is running" if waits[0] in self._busy else "the update" if waits[0] in self._OWN_SETUP else waits[0]
+                self._toast.emit("info", f"Restarting as soon as {what} has finished.")
             delete = bool(how.get("deleteDownload"))
             self._close_then(self._restart_self if how["then"] == "restart" else lambda: self._install_self(delete))
             return
@@ -881,13 +881,13 @@ class Backend(QObject):
                     end = e
                 self._setupEnded.emit(end)
             threading.Thread(target=work, daemon=True, name="own-setup").start()
-            self._toast.emit("info", "Starting the AppKata setup: AppKata closes when it installs the update, and opens again.")
+            self._toast.emit("info", "Update starting: the app closes while it installs, and opens again.")
             return True
         # ...or the one this AppKata is, installed by its setup with no setup waiting: the setup installed and
         # left this AppKata open (_say_setup_end, exit code 0), and the new version is at the same path
         exe = rec.get("exec", "") or (sys.executable if rec.get("selfSetup") and getattr(sys, "frozen", False) else "")
         if not exe or not os.path.exists(exe):
-            self._toast.emit("error", "Couldn't find the new AppKata to start.")
+            self._toast.emit("error", "Restart failed: new version not found")
             return False
         import subprocess
         log.info("restarting into %s", exe)
@@ -943,7 +943,7 @@ class Backend(QObject):
                 log.warning("Windows couldn't start AppKata's setup: %s", end)
             else:
                 log.error("starting AppKata's setup: %r", end)
-            self._tell(f"Couldn't start the AppKata setup: {end}")
+            self._tell(f"Update not installed: setup not started ({end}). Restart to try again")
         elif end == 1223:
             # Windows asked about the setup before starting it and was told no: it started nothing, and says
             # so by its answer and not by an error (CR1, #638). Declining cancels the restart (R15.2).
@@ -1105,7 +1105,7 @@ class Backend(QObject):
             self._setup_said = True
         self._setup_reason.set()
         log.warning("AppKata's setup installed nothing: %s", why)
-        self._tell(install.SETUP_STOPPED.get(why) or "The AppKata setup didn't install the update. Restart AppKata to try again.")
+        self._tell(install.SETUP_STOPPED.get(why) or "Update not installed: setup ended without installing. Restart to try again")
 
     @Property(str, constant=True)
     def selfUrl(self):
@@ -1356,7 +1356,7 @@ class Backend(QObject):
             elif verify == "checksum" and how:
                 verify_tip = "Checked against " + ("the forge's digest" if how == "forge digest" else how)
             elif irec.get("verified") == "adopted":
-                verify_tip = "AppKata adopted this copy as it found it and didn't download it, so it checked nothing"
+                verify_tip = "This copy was adopted as it was found, not downloaded, so nothing was checked"
             elif verify == "unverified" and irec.get("checksum_reason"):
                 # its release has a checksum file that gave no checksum: said, not passed over (CR1, #328)
                 verify_tip = "Its release has a checksum file, but this download was checked against none: " + irec["checksum_reason"]
@@ -1965,7 +1965,7 @@ class Backend(QObject):
             return
         self._audit("you", "app", "adopted", a["name"] if a else url, url,
                     {"channel": rec.get("flatpak") and "Flatpak " + rec["flatpak"] or f"{rec.get('manager')} {rec.get('package')}"})
-        self._toast.emit("info", f"{a['name'] if a else 'The app'} is now tracked by AppKata.")
+        self._toast.emit("info", f"{a['name'] if a else 'The app'} is now tracked.")
         self.reload()
 
     @Slot(str)
@@ -2110,7 +2110,7 @@ class Backend(QObject):
                                                                     "pinned": bool(version and pin),
                                                                     **({"launcher": h} if (h := self._launcher_hash(url)) else {})})
                 if a.get("self"):
-                    self._toast.emit("info", f"AppKata {target} installed. Restart AppKata to use it.")
+                    self._toast.emit("info", f"AppKata {target} installed. Restart to use it.")
                 else:
                     # with what the install has to say besides: an update through a Flatpak bundle that set up
                     # a remote, which is kept and recorded while the remote is taken out (R4.3.2)
@@ -2228,7 +2228,7 @@ class Backend(QObject):
         from appkata_core.pkgbackend import NeedsConfirmation, Refused
         a = self._app(url)
         if url == APPKATA_REPO:
-            self._toast.emit("error", "AppKata can't uninstall itself.")
+            self._toast.emit("error", "Uninstall unsupported: this is the running app")
             return
         if self._taken(url):        # its uninstall already runs, or an install of it does (CR1, #862)
             return
@@ -2466,7 +2466,7 @@ class Backend(QObject):
     @Slot(str, bool)
     def removeSource(self, url: str, and_uninstall: bool) -> None:
         if url == APPKATA_REPO:
-            self._toast.emit("error", "AppKata's own Source is built in.")
+            self._toast.emit("error", "Source not removed: built in")
             return
         left = []
         if and_uninstall:
@@ -3116,8 +3116,8 @@ class Backend(QObject):
         why = {"unsupported": st.get("toolsHint") or "bubblewrap isn't installed, so apps run without a sandbox.",
                "setup-needed": "this system needs a one-time setup before the sandbox can run (Set up… in Settings → Sandbox; "
                                "it asks for your password once).",
-               "conflict": "AppKata's AppArmor profile from before this system's upgrade conflicts with the system's own "
-                           "(Repair… in its App Detail removes AppKata's)."}.get(st.get("status"))
+               "conflict": "the AppArmor profile set up before this system's upgrade conflicts with the system's own "
+                           "(Repair… in its App Detail removes the old one)."}.get(st.get("status"))
         if not why:
             return ""
         return f"This choice takes effect once the sandbox can run for {a.get('name', 'it')}, which runs unsandboxed until then: {why}"
@@ -3432,7 +3432,7 @@ class Backend(QObject):
             if refused:
                 cfg["custom"] = sandbox.to_json(kept)
                 self._toast.emit("error", "Not shared: " + "; ".join(f"{p} ({why})" for p, why in refused)
-                                 + ". AppKata never gives an app these folders.")
+                                 + ". No app is ever given these folders.")
         if cfg and cfg.get("custom") is not None and cfg.get("template") in sandbox.TEMPLATES:
             # a template customized in the dialog: saved as it plus the changes, so it keeps its name
             # and Reset to template (review 2, F10: it became "Custom")
@@ -3752,7 +3752,7 @@ class Backend(QObject):
                 self._heal_launchers("you")     # apps that couldn't start get today's launcher, under the system's profile
                 self._audit("you", "setting", "removed AppKata's AppArmor profile", "AppArmor", "",
                             {"profile": sandbox.PROFILE_PATH, "system profile": ", ".join(others)})
-                self._toast.emit("info", "AppKata's old AppArmor profile is removed; sandboxes run under the system's own.")
+                self._toast.emit("info", "Old AppArmor profile removed: sandboxes run under the system's own.")
             except sandbox.SandboxError as e:
                 self._toast.emit("error", f"Sandbox repair: {e}")
             self.prefsChanged.emit()
@@ -3971,11 +3971,11 @@ def _channel_check(rec: dict) -> tuple[str, str]:
     if rec.get("channel") == "flatpak":
         if rec.get("remote"):
             return "unverified", f"No key checked this copy: flatpak doesn't check its remote, {rec['remote']}, against one"
-        return "unverified", "Its remote isn't known, so AppKata can't tell that a key checked this copy"
+        return "unverified", "Its remote isn't known, so no key is known to have checked this copy"
     if rec.get("repository"):
         return "unverified", f"No key checked this package: it is from {rec['repository']}, which isn't checked against one"
     version = f" ({rec['pkgVersion']})" if rec.get("pkgVersion") else ""
-    return "unverified", f"No repository offers the installed version{version}, so AppKata can't tell that a repository's key checked it"
+    return "unverified", f"No repository offers the installed version{version}, so no repository's key is known to have checked it"
 
 
 def _release_of(releases: list[dict], asset: dict) -> dict:

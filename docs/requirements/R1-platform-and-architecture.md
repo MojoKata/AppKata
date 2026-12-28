@@ -75,7 +75,7 @@ the installs; so do **Restart AppKata** (R2.11.3) and **Install** in AppKata's o
 (R4.8.2). An install that has reached its Installing phase can't be stopped (R4.8.3): that install
 runs to its end, and only then does AppKata exit, or restart; no queued install starts in the
 meantime. Quit closes the window while it waits; Restart AppKata and Install leave it open and say
-what they wait for ("AppKata restarts as soon as the install that is running has finished."). While a Quit waits so, the tray icon is closed with the window, and
+what they wait for ("Restarting as soon as the install that is running has finished."). While a Quit waits so, the tray icon is closed with the window, and
 starting AppKata again (R1.9) shows the window only to say that AppKata is quitting and what it
 waits for: nothing is taken on, a link included. The reason AppKata's own setup hands over
 (R2.11.5) is no such start, and is still taken. The window that says AppKata is quitting has two

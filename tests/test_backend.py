@@ -1516,7 +1516,7 @@ def installed_as(be, version, record):
     ({"verified": "checksum", "checksum_source": "forge digest"}, "", "checksum", "Checked against the forge's digest"),    # case 2
     ({"verified": "checksum", "checksum_source": "SHA256SUMS"}, "", "checksum", "Checked against SHA256SUMS"),
     ({"verified": "signed", "signer": "Demo Ltd", "checksum_source": ""}, "", "signed", ""),
-    ({"verified": "adopted"}, SHA, "unverified", "AppKata adopted this copy as it found it and didn't download it, so it checked nothing"),
+    ({"verified": "adopted"}, SHA, "unverified", "This copy was adopted as it was found, not downloaded, so nothing was checked"),
     ({}, SHA, "unverified", ""),                                                                  # a record that names no check
     # its release had a checksum file that gave no checksum: the chip says so (CR1, #328)
     ({"verified": "unverified", "checksum_source": "", "checksum_reason": "couldn't read SHA256SUMS (HTTP 404)"}, SHA, "unverified",
@@ -1550,16 +1550,16 @@ PACKAGE = {"channel": "package", "package": "demo", "manager": "apt", "pkgVersio
     ({**FLATPAK, "remote": "aktest", "verified": "unverified", "signer": ""}, "unverified",
      "No key checked this copy: flatpak doesn't check its remote, aktest, against one"),
     ({**FLATPAK, "remote": "", "verified": "unverified", "signer": ""}, "unverified",
-     "Its remote isn't known, so AppKata can't tell that a key checked this copy"),
+     "Its remote isn't known, so no key is known to have checked this copy"),
     ({**PACKAGE, "verified": "signed", "signer": "Ubuntu", "repository": "Ubuntu"}, "signed", "Signed by Ubuntu"),
     ({**PACKAGE, "verified": "signed", "signer": "LP-PPA-mozillateam", "repository": "LP-PPA-mozillateam"}, "signed", "Signed by LP-PPA-mozillateam"),
     ({**PACKAGE, "verified": "signed", "signer": "", "repository": "https://deb.example.org/apt"}, "signed", "Signed by its repository"),
     ({**PACKAGE, "verified": "unverified", "signer": "", "repository": ""}, "unverified",
-     "No repository offers the installed version (1.0-1), so AppKata can't tell that a repository's key checked it"),
+     "No repository offers the installed version (1.0-1), so no repository's key is known to have checked it"),
     ({**PACKAGE, "verified": "unverified", "signer": "", "repository": "file:/tmp/akrepo"}, "unverified",
      "No key checked this package: it is from file:/tmp/akrepo, which isn't checked against one"),
     ({**PACKAGE, "adopted": True}, "unverified",
-     "No repository offers the installed version (1.0-1), so AppKata can't tell that a repository's key checked it"),     # names no check
+     "No repository offers the installed version (1.0-1), so no repository's key is known to have checked it"),     # names no check
 ], ids=["flathub", "a-vendors-remote", "a-remote-not-checked", "no-remote", "the-distribution", "a-ppa", "a-repository-with-no-name",
         "a-package-put-in-by-hand", "a-repository-trusted-without-a-key", "no-result"])
 def test_a_channels_copy_has_the_chip_its_record_says_and_none_for_being_from_a_channel(be, record, chip, tip):
@@ -1832,7 +1832,7 @@ def test_the_sandbox_is_told_the_command_links_folder_of_settings_and_of_every_i
     said = []
     be.toast.connect(lambda kind, text: said.append((kind, text)))
     be.setSandbox(URL, {"custom": sandbox.to_json(sandbox.apply_overrides(sandbox.resolve_template("standard"), {"folders": {"+~/tools": "rw", "+~/Notes": "rw"}}))})
-    assert [t for k, t in said if k == "error"] == [f"Not shared: ~/tools ({LINKS}). AppKata never gives an app these folders."]
+    assert [t for k, t in said if k == "error"] == [f"Not shared: ~/tools ({LINKS}). No app is ever given these folders."]
     assert set(be.sandboxInfo(URL)["grants"]["folders"]) == {"~/Notes"}
 
 
@@ -1871,7 +1871,7 @@ def test_the_sandbox_is_told_every_install_folder_apps_are_in_and_the_one_settin
     said = []
     be.toast.connect(lambda kind, text: said.append((kind, text)))
     be.setSandbox(URL, {"custom": sandbox.to_json(sandbox.apply_overrides(sandbox.resolve_template("standard"), {"folders": {"+~/Apps": "rw", "+~/Notes": "rw"}}))})
-    assert [t for k, t in said if k == "error"] == [f"Not shared: ~/Apps ({APPS}). AppKata never gives an app these folders."]
+    assert [t for k, t in said if k == "error"] == [f"Not shared: ~/Apps ({APPS}). No app is ever given these folders."]
 
 
 # ---------------------------------------------------------------- a refused folder is nothing a review adds (R17.11, R17.16; CR1, #745)
@@ -2245,7 +2245,7 @@ def _vm_saw():
     (lambda: _windows_error(33, "The process cannot access the file because another process has locked a portion of the file"), True, ""),
     (lambda: _windows_error(32, "The process cannot access the file because it is being used by another process"), True, ""),
     (lambda: _windows_error(5, "Access is denied"), True, ""),
-    (lambda: OSError(5, "Input/output error"), True, "Couldn't start the AppKata setup: [Errno 5] Input/output error"),
+    (lambda: OSError(5, "Input/output error"), True, "Update not installed: setup not started ([Errno 5] Input/output error). Restart to try again"),
 ], ids=["errno 13 and no Windows code, as the VM saw", "a lock violation", "a sharing violation", "access denied on a read", "another error of the read"])
 def test_a_read_of_the_held_setup_that_windows_refuses_is_a_file_open_in_another_program_and_the_setup_is_kept(be, pending, error, kept, says,
                                                                                                                 monkeypatch, caplog):
@@ -2292,7 +2292,7 @@ def test_restart_appkata_keeps_a_setup_windows_couldnt_start(be, pending, error)
     did.answer = error
     be.restartSelf()
     assert wait(lambda: len(did.toasts) == 2 and not be._closing)
-    assert len(did.started) == 1 and did.quits == [] and did.toasts[1:] == [("error", f"Couldn't start the AppKata setup: {error}")]
+    assert len(did.started) == 1 and did.quits == [] and did.toasts[1:] == [("error", f"Update not installed: setup not started ({error}). Restart to try again")]
     assert str(OSError(5, "Access is denied")) == "[Errno 5] Access is denied"
     assert own_install(be)[0] == "9.9.9" and own_install(be)[1]["pendingSetup"] == did.file and os.path.isfile(did.file)
 
@@ -2355,7 +2355,7 @@ def test_restart_appkata_stays_open_for_its_setup_to_close_it_and_starts_nothing
     # the setup's first process is waited for (it lives until the whole setup has ended), however long
     assert [(s["wait"], s["timeout"]) for s in did.started] == [(True, float("inf"))]
     assert did.quits == [] and slow.quits == []                 # AppKata doesn't quit: the setup closes it
-    assert did.toasts == [("info", "Starting the AppKata setup: AppKata closes when it installs the update, and opens again.")]
+    assert did.toasts == [("info", "Update starting: the app closes while it installs, and opens again.")]
     be._install(URL, "")                                        # nothing starts under a setup that is about to close AppKata
     assert not wait(lambda: slow.at(URL), 0.3) and be._closing
     be.restartSelf()                                            # and no second setup beside the first
@@ -2706,7 +2706,7 @@ def test_a_quit_that_waited_for_a_setup_that_installed_keeps_nothing_and_says_no
     assert wait(did.runs.is_set)
     be.quitConfirmed({})                                        # Quit AppKata: it waits for the setup, with the window closed
     be.windowHidden()
-    del slow.toasts[:]                                          # "Starting the AppKata setup…"
+    del slow.toasts[:]                                          # "Update starting…"
     did.over.set()                                              # the setup ends with exit code 0, and the Quit goes ahead
     assert wait(lambda: did.quits == [1] and not be._setup_begun)      # ...and the worker has said what it had to: nothing,
     assert not wait(lambda: slow.toasts or slow.kept, 0.2)      # since the next start is the restart "Restart to finish update" asks for
@@ -2716,7 +2716,7 @@ def test_a_quit_that_waited_for_a_setup_that_installed_keeps_nothing_and_says_no
 def _not_started(did, monkeypatch):
     did.answer = OSError(5, "Access is denied")
     return ("WARNING", "Windows couldn't start AppKata's setup: [Errno 5] Access is denied", True,
-            "Couldn't start the AppKata setup: [Errno 5] Access is denied")
+            "Update not installed: setup not started ([Errno 5] Access is denied). Restart to try again")
 
 
 def _prompt_declined(did, monkeypatch):
@@ -4524,7 +4524,7 @@ def test_restart_appkata_asks_quit_while_installing_and_restarts_once_the_instal
     if phase == "installing":
         # the setup replaces AppKata's files: it isn't started under an install that is still running
         assert did.started == [] and did.quits == [] and slow.hidden == []
-        assert slow.toasts == [("info", "AppKata restarts as soon as the install that is running has finished.")]
+        assert slow.toasts == [("info", "Restarting as soon as the install that is running has finished.")]
         assert not wait(lambda: did.started, 0.3)
         slow.let(URL, "placed")
         assert wait(did.runs.is_set)
@@ -5271,11 +5271,11 @@ def test_the_requirement_and_the_dialog_say_what_quitting_finishes():
     # #845's review, B7: "the window closes" was said of all three, and only Quit closes it (quitConfirmed, ConfirmDialog)
     assert ("An install that has reached its Installing phase can't be stopped (R4.8.3): that install runs to its end, and only "
             "then does AppKata exit, or restart; no queued install starts in the meantime. Quit closes the window while it waits; "
-            "Restart AppKata and Install leave it open and say what they wait for (\"AppKata restarts as soon as the install that "
+            "Restart AppKata and Install leave it open and say what they wait for (\"Restarting as soon as the install that "
             "is running has finished.\").") in said
     assert "the window closes" not in said
     with open(os.path.join(here, "src", "appkata", "backend.py"), encoding="utf-8") as f:
-        assert 'self._toast.emit("info", f"AppKata restarts as soon as {what} has finished.")' in f.read()
+        assert 'self._toast.emit("info", f"Restarting as soon as {what} has finished.")' in f.read()
     with open(os.path.join(here, "src", "appkata", "qml", "ConfirmDialog.qml"), encoding="utf-8") as f:
         dialog = f.read()
     assert 'else if (root.kind === "quit") backend.quitConfirmed(x)' in dialog and "Qt.quit()" not in dialog
@@ -5398,7 +5398,7 @@ def test_a_restart_waits_for_work_that_is_no_install_and_says_which(be, slow, he
     held.start()
     assert wait(lambda: held.at == ["running"])
     be.quitConfirmed({"then": "restart"})                   # Restart AppKata, in "Quit while installing?"
-    assert slow.toasts == [("info", f"AppKata restarts as soon as {held.what} has finished.")]
+    assert slow.toasts == [("info", f"Restarting as soon as {held.what} has finished.")]
     assert slow.hidden == [] and not wait(lambda: done, 0.3)
     held.go()
     assert wait(lambda: done) and done == [["running", "ended"]]

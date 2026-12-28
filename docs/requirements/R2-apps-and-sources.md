@@ -217,7 +217,7 @@ version. It has no Uninstall or Open button; the App Detail panel explains why.
 R2.11.3. **Run as an AppImage**, AppKata adopts its own file on first start: it records it as the
 current version (marked as adopted, so it is never deleted by version retention, R4.3.1.5).
 Updates install into the install folder (R4.3.1) like any portable app. After an update AppKata
-shows "AppKata X installed. Restart AppKata to use it." and a **Restart AppKata** button in its
+shows "AppKata X installed. Restart to use it." and a **Restart AppKata** button in its
 App Detail panel, which starts the new version and quits.
 
 R2.11.3.1. **First start of a downloaded AppImage.** When the AppImage runs from outside the install
