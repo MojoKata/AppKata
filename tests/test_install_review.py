@@ -5057,7 +5057,7 @@ def test_a_release_file_named_as_a_path_is_kept_under_its_last_part_in_the_apps_
 
 @pytest.mark.parametrize("named", list(_PATH_NAMES) + ["three folders up, by backslashes"])
 def test_a_download_named_as_a_path_that_fails_its_checksum_is_deleted_where_it_was_downloaded(env, server, tmp_path, named):
-    # CR1.3-8, the failure's side (R4.8.2: "A complete file that fails its checksum or its install
+    # CR1.3-8, the failure's side (R4.8.2, as it read then: "A complete file that fails its checksum or its install
     # is deleted"): the file deleted was the one the release's name led to. On every system, so
     # Windows' run shows it with its own separator; the backslashes are one file's name on Linux.
     root, base = server
@@ -5756,6 +5756,7 @@ def test_a_package_whose_plan_needs_the_users_ok_is_copied_nowhere_before_it_is_
     a, data = _package_file(server, "deb")
     with pytest.raises(pkgbackend.NeedsConfirmation):
         install.install(env, {**APP, "installVersion": "1.0"}, a, "deb", [a])
-    assert os.listdir(out) == [] and os.listdir(staging) == [] and len(_downloads()) == 1       # kept for Install again
+    # nothing kept "for Install again", which downloads the file anew: no download reads a whole file (PR #970's review, P1-15)
+    assert os.listdir(out) == [] and os.listdir(staging) == [] and _downloads() == []
     install.install(env, {**APP, "installVersion": "1.0", "confirmed": True}, a, "deb", [a])
     assert (out / "file").read_bytes() == data and os.listdir(staging) == []
