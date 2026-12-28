@@ -543,17 +543,77 @@ def built_on(got, f, commit):
     return {c for n, c in enumerate(got.owners[f]) if on >> n & 1}
 
 
-def test_each_method_of_owned_is_asked_by_the_product():
+def product_sources() -> dict[str, str]:
     src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
-    text = ""
+    sources = {}
     for folder, _, files in os.walk(src):
         for name in files:
             if name.endswith(".py"):
                 with open(os.path.join(folder, name), encoding="utf-8") as f:
-                    text += f.read()
+                    sources[os.path.relpath(os.path.join(folder, name), src)] = f.read()
+    return sources
+
+
+def methods_of_owned_nothing_asks(sources: dict[str, str]) -> list[str]:
+    """The methods of `Owned` that no code of the product reaches, read from its syntax: a method is asked where a
+    function outside the class calls it on a value that is an `Owned` there, one it made (`owned = Owned(...)`) or
+    was given as one (`owned: Owned`), and a method only the class calls is reached when one that calls it is
+    (making one reaches `__init__`)."""
+    import ast
+    asked, calls = set(), {}
+    for text in sources.values():
+        tree = ast.parse(text)
+        own = set()
+        for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == "Owned"):
+            own |= set(ast.walk(cls))
+            for m in (n for n in cls.body if isinstance(n, ast.FunctionDef)):
+                calls[m.name] = {n.func.attr for n in ast.walk(m) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                                 and isinstance(n.func.value, ast.Name) and n.func.value.id == "self"}
+        for f in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n not in own):
+            a = f.args
+            is_one = {arg.arg for arg in a.posonlyargs + a.args + a.kwonlyargs if arg.annotation is not None
+                      and re.search(r"\bOwned\b", ast.unparse(arg.annotation))}
+            for n in ast.walk(f):
+                if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call) and re.fullmatch(r"(\w+\.)?Owned", ast.unparse(n.value.func)):
+                    is_one |= {t.id for t in n.targets if isinstance(t, ast.Name)}
+                    asked.add("__init__")
+            asked |= {n.func.attr for n in ast.walk(f) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                      and isinstance(n.func.value, ast.Name) and n.func.value.id in is_one}
+    reached, more = set(), asked & set(calls)
+    while more:
+        reached |= more
+        more = {name for m in more for name in calls[m] if name in calls} - reached
+    return sorted(set(calls) - reached)
+
+
+def test_each_method_of_owned_is_asked_by_the_product():
+    """P2-5's class test, by the syntax of src. It looked for the text `.<name>(` anywhere in src, which is there for
+    `start` 23 times apart from `Owned`'s (`t.start()`, `m.start(4)`, `tour.start()`), and for `way` only in
+    `Owned`'s own body: with both callers of `Owned.start` taken out it passed, and it would pass a method that
+    only the class calls from a method nothing calls (CR1 #974). How it slipped past: the search was written for
+    the one method it was made for, `built_on`, whose name is nowhere else. The class is "a check by a name's
+    text, where the name is a common word", so the check reads calls on an `Owned` value, and is itself held, below,
+    to naming a method whose callers are taken out."""
+    sources = product_sources()
     methods = [name for name, value in vars(gitsig.Owned).items() if callable(value) and not name.startswith("__")]
-    assert {"built", "way", "start"} <= set(methods) and "built_on" not in methods
-    assert [name for name in methods if not re.search(rf"\.{name}\(", text)] == []
+    assert {"built", "way", "start", "above", "_order", "_find", "_differs", "_down"} == set(methods)
+    assert methods_of_owned_nothing_asks(sources) == []
+    # with the two callers of `start` taken out, `start` is named, though `.start(` is still written in src
+    core = os.path.join("appkata_core", "")
+    assert sources[core + "sync.py"].count("owned.start()") == sources[core + "gitsig.py"].count("owned.start()") == 1
+    without = {name: text.replace("owned.start()", '""') for name, text in sources.items()}
+    assert methods_of_owned_nothing_asks(without) == ["start"] and re.search(r"\.start\(", "".join(without.values()))
+    # and with those of `built` and `above`, so is `way`, which only the two of them call: `self.way(` is still there
+    without = {name: re.sub(r"\bowned\.(built|above)\(f\)", "{}", text) for name, text in sources.items()}
+    assert methods_of_owned_nothing_asks(without) == ["above", "built", "way"] and re.search(r"\.way\(", "".join(without.values()))
+    # a method of another class by the same name, or a call on a value that is no `Owned`, asks nothing of it
+    made_up = {"a.py": "class Owned:\n    def __init__(self):\n        self.go()\n    def go(self): pass\n    def start(self): pass\n    def idle(self): self.idle()\n",
+               "b.py": "import a\nclass Other:\n    def run(self, t, owned: 'a.Owned'):\n        t.start()\n        self.start()\n"}
+    assert methods_of_owned_nothing_asks(made_up) == ["__init__", "go", "idle", "start"]
+    made_up["b.py"] += "def make():\n    owned = a.Owned()\n    return owned\n"
+    assert methods_of_owned_nothing_asks(made_up) == ["idle", "start"]
+    made_up["b.py"] += "def use(owned: a.Owned):\n    return owned.start()\n"
+    assert methods_of_owned_nothing_asks(made_up) == ["idle"]
 
 
 def test_a_files_owners_are_the_requirements_rule_on_generated_histories(tmp_path, monkeypatch):
