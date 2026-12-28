@@ -5084,9 +5084,16 @@ def test_an_https_host_outside_ascii_with_a_part_idna_2008_has_no_name_for_is_re
     nowhere = held_to_git(PARTS_IDNA_2008_HAS_NO_NAME_FOR, PARTS_OF_A_SHAPE_THAT_HAS_A_NAME)
     # a host wholly in ASCII is read by no IDNA and taken as written, these shapes too, within a name's limits (253
     # characters in parts of 1 to 63: #963 and P1-2 of #965's review, with their own tests): git connects to it as it is
-    alone = ["ab--cd.example", "xn--abc.example", "a-.example"]
-    assert all(gitsig.https_target(f"https://{host}/x") for host in alone)
+    # An `xn--` part of it too, which nothing reads back: `xn--abc` is the form of no name and `xn--d5a` of one that is
+    # refused written out (`Ӏ`, CR1 #952), and each is taken in a host in ASCII and refused beside a part of another
+    # script. That is #945's item 35 as the owner decided it, asked again by #965's review (P1-8; the answer: A,
+    # as decided), and R7.6.1 now says it in so many words.
+    alone = ["ab--cd.example", "xn--abc.example", "a-.example", "xn--tda.xn--d5a.example", "xn--d5a.example", "XN--ABC.example"]
+    assert all(gitsig.https_target(f"https://{host}/x") == ("", host, "") for host in alone)
     assert where_git_connects(alone) == {host: f"{host}:443" for host in alone}
+    assert not any(gitsig.https_target(f"https://ü.{host}/x") for host in ("xn--abc.example", "xn--d5a.example", "XN--ABC.example"))
+    assert ("A host written wholly in ASCII is taken as it is written, within a name's limits, a part of it that starts `xn--` too: no part of "
+            "it is read back (`xn--abc.example`).") in " ".join(reqdocs.item("R7.6.1").split())
     if asked_to_connect("https://straße.example/x") == "xn--strae-oqa.example:443":         # this git reads hosts by IDNA 2008
         assert nowhere == PARTS_IDNA_2008_HAS_NO_NAME_FOR
     r = " ".join(reqdocs.item("R7.6.1").split())
