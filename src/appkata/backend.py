@@ -1857,8 +1857,8 @@ class Backend(QObject):
 
         def work():
             self._install_lock.acquire()
-            was = a["installed"]
-            try:
+            try:        # at once: whatever is raised after the lock is taken gives it back (CR1, #983)
+                was = a["installed"]
                 # taken out of the queue while it waited its turn (R4.8.3), or AppKata is quitting (R1.7.3). The
                 # package manager isn't interrupted once it runs, so a queued install that was cancelled went on
                 # and installed: nothing asked here, as _install does

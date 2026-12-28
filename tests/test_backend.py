@@ -4405,6 +4405,47 @@ def settled(be):
     return not be.busy and not be._install_lock.locked()
 
 
+# CR1, #983, P2-2's class (a lock taken before the `try` that gives it back): a channel install's worker read the
+# app's record between taking the install lock and its `try`, so a raise there kept the lock, and every later
+# install waited for it for good. Nothing raises there today, which is how it slipped past: the fault needs a
+# record without the key. So the read is made to raise here, and for the class every lock the source takes by
+# hand is followed at once by the `try` that gives it back.
+def test_an_install_worker_that_raises_right_after_taking_the_install_lock_gives_it_back(be, monkeypatch):
+    source(be, published("1.0"))
+    whole = be._app(URL)
+    monkeypatch.setattr(be, "_app", lambda url: {k: v for k, v in whole.items() if k != "installed"})
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    be._install_channel(URL, {"channel": "package", "value": "demo"}, "")
+    assert wait(lambda: toasts and settled(be)), "the install lock was kept: every later install waits for it"
+    assert toasts == [("error", "Demo: 'installed'")]
+
+
+def test_every_lock_the_source_takes_by_hand_is_followed_at_once_by_the_try_that_gives_it_back():
+    import ast
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    taken, bare = 0, []
+    for folder, _, files in os.walk(os.path.join(here, "src")):
+        for name in (f for f in files if f.endswith(".py")):
+            path = os.path.join(folder, name)
+            tree = ast.parse(open(path, encoding="utf-8").read())
+            for node in ast.walk(tree):
+                for body in (getattr(node, field, None) for field in ("body", "orelse", "finalbody")):
+                    if not isinstance(body, list):
+                        continue
+                    for at, stmt in enumerate(body):
+                        call = stmt.value if isinstance(stmt, ast.Expr) else None
+                        if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == "acquire":
+                            taken += 1
+                            after = body[at + 1] if at + 1 < len(body) else None
+                            # a `finally`, or a handler for everything (which releases and raises again: a context manager's __enter__)
+                            gives_back = isinstance(after, ast.Try) and (after.finalbody or any(
+                                h.type is None or getattr(h.type, "id", "") == "BaseException" for h in after.handlers))
+                            if not gives_back:
+                                bare.append(f"{os.path.relpath(path, here)}:{stmt.lineno}")
+    assert taken >= 4 and bare == [], bare
+
+
 def test_quitting_lets_the_install_that_cant_be_stopped_end_with_the_window_closed_and_starts_none(be, slow):
     be._install(URL, "")
     assert wait(lambda: slow.at(URL) == "downloading")
