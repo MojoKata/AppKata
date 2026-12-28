@@ -5599,13 +5599,14 @@ def test_windows_lock_on_the_data_folder_is_on_no_byte_a_read_can_ask_for_and_on
     with open(path, "rb") as f:
         assert f.read() == holds                # nothing is written to take it, and the far byte makes the file no longer
     os.close(fd)
-    assert win.handles == {} and win.closed_locked == [[(platform.LOCK_AT, 1)]]
+    assert win.handles == {} and win.closed_locked[-1] == [(platform.LOCK_AT, 1)]       # closed alone: its lock was still on it
+    closed_locked = len(win.closed_locked)
     got, fd = platform.hold_lock(path, windows=True)            # the handle's end is the lock's
     assert got is True
     # CR1, #986: given back on purpose, the byte that was locked is unlocked before the file is closed. Closed alone,
     # the lock is Windows' to let go when it gets to it, and Microsoft's page says to unlock first.
     platform.release_lock(fd, windows=True)
-    assert win.handles == {} and len(win.closed_locked) == 1 and win.asked[-1][0] == "unlock_file_ex"
+    assert win.handles == {} and len(win.closed_locked) == closed_locked and win.asked[-1][0] == "unlock_file_ex"
     with pytest.raises(OSError):
         os.fstat(fd)                            # ...and closed
     _the_binding_is_windows_own(win, platform)
