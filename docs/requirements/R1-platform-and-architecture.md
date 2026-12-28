@@ -41,6 +41,9 @@ Windows build's Qt and PyInstaller names, and its own folder in `PATH` and as th
 Windows looks for a program's libraries; `--data-dir`'s folder), and a name the user had set is as
 the user set it. AppKata's own setup is such a program too: an
 AppKata it starts is given `--data-dir`'s folder as that argument (R2.11.5).
+An AppKata that AppKata starts itself (**Restart AppKata** to a new version, and the installed
+copy's first start) begins from the user's environment as well, and is given `--data-dir`'s folder
+as that argument.
 
 R1.4. Git operations use the system `git`, which must be 2.34 or newer for SSH signature
 verification. If `git` is missing, AppKata explains how to install it.

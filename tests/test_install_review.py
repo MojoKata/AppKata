@@ -6079,6 +6079,33 @@ def test_an_appkata_started_by_appkata_begins_from_the_users_environment_and_kee
     selfinstall.start_again("/x/AppKata")
     assert started[1] == (["/x/AppKata"], {**_USERS, "APPKATA_DATA": "/home/u/data", "QT_FORCE_STDERR_LOGGING": "1"})
 
+
+# PR #1018's review, P2-5: P1-5's fix made a rule of its own (an AppKata that AppKata starts begins from the user's
+# environment and is told `--data-dir`'s folder by argument) and wrote it nowhere. R1.3 speaks of programs that
+# aren't AppKata and, since P1-4, of the AppKatas its setup starts, so nothing held this start to a text and a later
+# change could drop it unseen. How it slipped past: the fix's test asks what the code does and no requirement what
+# it should. The class is behaviour a fix adds with no sentence to trace it to. So R1.3 says it, and this holds the
+# sentence to the one function both roads call.
+def test_r1_3_says_an_appkata_that_appkata_starts_begins_from_the_users_environment_with_data_dir_as_an_argument():
+    import ast
+    import inspect
+    import reqdocs
+    from appkata_core import selfinstall
+    said = " ".join(reqdocs.item("R1.3").split())
+    assert ("AppKata's own setup is such a program too: an AppKata it starts is given `--data-dir`'s folder as that argument "
+            "(R2.11.5). An AppKata that AppKata starts itself (**Restart AppKata** to a new version, and the installed copy's first "
+            "start) begins from the user's environment as well, and is given `--data-dir`'s folder as that argument.") in said
+    # the two roads the sentence names are the one function, which is what does both halves of it
+    again = ast.parse(inspect.getsource(selfinstall.start_again)).body[0]
+    start = next(n for n in ast.walk(again) if isinstance(n, ast.Call) and ast.unparse(n.func) == "subprocess.Popen")
+    assert ast.unparse(next(k.value for k in start.keywords if k.arg == "env")) == "child_env()"
+    assert "'--data-dir', own_data_dir()" in ast.unparse(again) and "*kept" in ast.unparse(start.args[0])
+    assert "start_again(" in inspect.getsource(selfinstall.launch)
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "appkata", "backend.py"), encoding="utf-8") as f:
+        restart = next(n for n in ast.walk(ast.parse(f.read())) if isinstance(n, ast.FunctionDef) and n.name == "_restart_self")
+    assert "selfinstall.start_again" in [ast.unparse(n.func) for n in ast.walk(restart) if isinstance(n, ast.Call)]
+
+
 # Every start of a program in the source, by its kind and the environment it is given (CR1, #982).
 #
 # PR #1018's review, P1-12: this counted calls named `Popen` alone. A start by `subprocess.run`, a wrapper of the
