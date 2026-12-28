@@ -22,6 +22,7 @@ import urllib.response
 import pytest
 
 import devtools
+import reqdocs
 from appkata_core import assets, forges, install, review
 from appkata_core.db import DB
 from appkata_core.forges import Asset
@@ -1677,7 +1678,7 @@ _NO_SUCH_NAME = {
     "a-label-of-64-characters": "https://" + "a" * 64 + ".example.org/x.AppImage",
     "half-a-character-as-percents": "https://%FF.example.org/x.AppImage",       # another script written so has an IDNA form, and is asked for (U07-1)
     "half-a-character": "https://\udcff.example.org/x.AppImage", "another-scripts-dot-alone": "https://\u3002/x.AppImage",
-    "with-a-port": "https://a..b:8443/x.AppImage", "with-a-user": "https://user@a..b/x.AppImage",
+    "with-a-port": "https://a..b:8443/x.AppImage",
 }
 
 
@@ -1725,13 +1726,13 @@ _IN_ANOTHER_SCRIPT = {
     "https://\u043f\u0440\u0438\u043c\u0435\u0440.example/x.AppImage": "https://xn--e1afmkfd.example/x.AppImage",   # outside it: "can't be encoded"
     "https://EX\u00c4MPLE.Org/x.AppImage": "https://xn--exmple-cua.org/x.AppImage",
     "https://\u0917\u093f\u091f.example:8443/dir/x.AppImage?a=1#f": "https://xn--31bq9g.example:8443/dir/x.AppImage?a=1#f",
-    "https://user:pw@\u65e5\u672c\u8a9e.jp/x": "https://user:pw@xn--wgv71a119e.jp/x",
+    "https://\u65e5\u672c\u8a9e.jp/x": "https://xn--wgv71a119e.jp/x",
     # written with % escapes, which urllib decodes before it sends the host (#845's review, U07-1)
     "https://%E6%97%A5%E6%9C%AC%E8%AA%9E.jp/x": "https://xn--wgv71a119e.jp/x",
     "https://ex%C3%A4mple.org/x.AppImage": "https://xn--exmple-cua.org/x.AppImage",                 # it went out as `Host: ex\xe4mple.org`
     "https://ex%c3%a4mple.org:8443/x%C3%A4?a=%C3%A4": "https://xn--exmple-cua.org:8443/x%C3%A4?a=%C3%A4",
     "https://EX%C3%84MPLE.Org/x": "https://xn--exmple-cua.org/x",
-    "https://user:pw@%65x\u00e4mple%2Eorg/x": "https://user:pw@xn--exmple-cua.org/x",                 # some of it escaped, an ASCII letter and a dot too
+    "https://%65x\u00e4mple%2Eorg/x": "https://xn--exmple-cua.org/x",                               # some of it escaped, an ASCII letter and a dot too
 }
 # ...and what is no name in another script is sent as it is written
 _AS_WRITTEN = ["https://example.org/x.AppImage", "https://xn--exmple-cua.org/x", "https://example.org/\u00e4?\u00e4#\u00e4", "https://[::1]:8443/\u00e4",
@@ -1952,6 +1953,54 @@ def test_a_host_written_with_escapes_is_the_host_it_is_without_them(no_network, 
     for one in spelt:
         assert _ends(one) == raw, (ascii(one), raw)
     assert no_network == []
+
+
+# PR #970's review, P1-12 and P1-13. A download's host in ASCII was passed over as written, so `a+b.example`,
+# `exa%25mple.org`, a port in escapes and a name of 254 characters were each asked for, where Http refuses them; and a
+# user part was taken at all, which urllib makes part of the host it looks up, so an escaped divider before the `@`
+# passed the check of what follows it. How it slipped past: the host tables above are names in other scripts, and a
+# user part was in them as something carried along. The class is still the one host rule kept in several places, so
+# the table here is held to Http's own answer for each address: what Http refuses, a download refuses, with words.
+_HOSTS_HTTP_REFUSES = {
+    "a character no name has": ["https://a+b.example/x", "https://exa%25mple.org/x", "https://a(1)b.example/x", "https://*.example.org/x"],
+    "a port in escapes": ["https://example.org:%34%34%33/x"],
+    "longer than 253": ["https://" + ".".join(["a" * 61] * 4) + ".example/x",                    # 255 characters
+                        "https://" + ".".join(["a" * 60] * 4) + "." + "b" * 10 + "/x",          # 254
+                        "https://" + ".".join(["\u00e4" * 50] * 5) + "/x"],                      # 254 in another script
+    "a user part": ["https://user@example.org/x", "https://user:pw@example.org/x", "https://good.example%2f@evil.example/x",
+                    "https://good.example%2F:pw@evil.example/x", "https://user:pw@\u65e5\u672c\u8a9e.jp/x", "https://user@a..b/x",
+                    "https://a%40b@example.org/x", "https://@example.org/x"],
+}
+_SAYS = {"a character no name has": "Download address unsupported: host is not a host name or an address with its port",
+         "a port in escapes": "Download address unsupported: host is not a host name or an address with its port",
+         "longer than 253": "Download address unsupported: host name longer than 253 characters",
+         "a user part": "Download address unsupported: user name before the host (remove it)"}
+
+
+@pytest.mark.parametrize("what", list(_HOSTS_HTTP_REFUSES))
+def test_a_download_refuses_the_host_parts_http_refuses_in_ascii_too_and_any_user_part(tmp_path, no_network, what):
+    from appkata_core import http
+    for address in _HOSTS_HTTP_REFUSES[what]:
+        with pytest.raises(http.Unreachable):                   # Http's rule (R3.1.1)
+            http._http_address(address)
+        with pytest.raises(install.UnsupportedHost) as e:
+            install._request(address)
+        assert str(e.value) == _SAYS[what], ascii(address)
+        with pytest.raises(install.NotFetched):
+            install.download(address, str(tmp_path / "x.AppImage"), timeout=5)
+        assert os.listdir(tmp_path) == [] and install.head_bytes(address, timeout=5) == b""
+        a = Asset("App.AppImage", "https://example.org/App.AppImage")
+        assert install.expected_sha256(a, [a, Asset("SHA256SUMS", address)]) == (
+            set(), "", "couldn't read SHA256SUMS: its address's host part is no host and its port")
+    assert no_network == []
+    # at the bound and inside the rule, each is asked for as written
+    longest = ".".join(["a" * 60] * 4) + "." + "b" * 9          # 253
+    for host in (longest, longest + ".", "a_b.example", "A-b.Example:8443", "127.0.0.1:8443", "[::1]:8443", "localhost"):
+        assert install._request(f"https://{host}/x").full_url == f"https://{host}/x" and http._http_address(f"https://{host}/x")
+    r44 = " ".join(reqdocs.item("R4.4").split())
+    assert ("Nor is an `https:` address with a user part before its host, a host name of more than 253 characters, or a host part "
+            "in ASCII that is no host name or address and its port (`a+b.example`), none of which Http asks for either (R3.1.1): "
+            "the install says so.") in r44
 
 
 # #845's pass 5, P5-3 (CR1, #917). How it slipped past: U07-1's spellings above escape a host's name and never the
@@ -3100,7 +3149,6 @@ def test_an_install_that_ends_before_it_installs_keeps_only_a_download_the_next_
     else:
         assert left == [], left                                 # a whole file no download reads: not kept
     assert env.one("SELECT 1 FROM installs WHERE url=?", (APP["url"],)) is None
-    import reqdocs
     r1 = " ".join(reqdocs.item("R1.7.3").split())
     assert ("One that was downloading, or past its download and not yet in its Installing phase, was stopped there and doesn't go "
             "on: a partial download is kept (R4.8.2), and one that was whole is downloaded again.") in r1

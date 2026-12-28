@@ -133,6 +133,12 @@ class EscapedHost(NotFetched):
     (:func:`_host_as_sent`)."""
 
 
+class UnsupportedHost(NotFetched):
+    """...or one whose host part is more than a host and its port, or no host Http asks for: a user
+    part before it, a name of more than 253 characters, or what is no name and no address
+    (:func:`_host_as_sent`)."""
+
+
 # A character that ends an address's host part or divides it (`:` before a port, `@` after a user, `/`, `\`,
 # `?` and `#` where it ends, `[` and `]` around an IPv6 address), written as a `%` escape.
 _ESCAPED_IN_HOST = re.compile("%(3a|40|2f|5c|3f|23|5b|5d)", re.IGNORECASE)
@@ -223,7 +229,7 @@ def _host_as_sent(url: str) -> str:
     `http:` is allowed to this computer alone and by its own words (:func:`_loopback`), so such a
     host, rewritten, would have passed as this computer's own; and a name that becomes an address
     is no name. Both are left as written, and are refused or fail as they did."""
-    from .http import _a_name, _a_name_as_sent, _idna, _sent, one_name, two_hosts
+    from .http import _LONGEST_NAME, _a_host_and_port, _a_name, _a_name_as_sent, _idna, _sent, one_name, two_hosts
     try:
         parts = urllib.parse.urlsplit(url)
         host = parts.hostname
@@ -233,12 +239,30 @@ def _host_as_sent(url: str) -> str:
     if parts.scheme.lower() != "https" or not host or not slashes or not rest.startswith(parts.netloc):
         return url
     user, at, host_port = parts.netloc.rpartition("@")
+    if at:
+        # A user part, which Http refuses in every address (R3.1.1). urllib makes it part of the host it looks
+        # up (`user@example.org`), so no such address was ever downloaded from, and an escaped divider before
+        # the `@` passed the check below, which reads what follows it: `https://good.example%2f@evil.example/x`
+        # (PR #970's review, P1-13). Not said back: it may be a password.
+        raise UnsupportedHost("Download address unsupported: user name before the host (remove it)")
     if escaped := _ESCAPED_IN_HOST.search(host_port):
         raise EscapedHost(f"Download address unsupported: host has an escaped '{urllib.parse.unquote(escaped[0])}' "
                           f"({escaped[0]}; write the host without escapes)")
     written, colon, port = host_port.partition(":")
     name = urllib.parse.unquote(written)        # as urllib sends it: Request.host is the host part with its escapes decoded
+    too_long = UnsupportedHost(f"Download address unsupported: host name longer than {_LONGEST_NAME} characters")
+    if len(name) - name.endswith(".") > _LONGEST_NAME:
+        raise too_long
     if name.isascii():
+        # A host in ASCII that a request would be sent for is held to Http's rule as well
+        # (http._a_host_and_port): an address in brackets, or a name in letters, digits, `-` and `_` between
+        # dots, then a port in digits or none. It was passed over as written, so a download took
+        # `a+b.example`, `exa%25mple.org`, a port in escapes and a name of 254 characters, each of which Http
+        # refuses (P1-12; the one host rule of #945 and #964). What no request is sent for is left as written,
+        # and fails as an address that isn't a valid one, with that failure's own words (_UNSENDABLE): a name
+        # with no IDNA form, a port that is no number, a space or a control character.
+        if not _a_host_and_port(host_port) and _is_sent(name, port):
+            raise UnsupportedHost("Download address unsupported: host is not a host name or an address with its port")
         return url
     if why := two_hosts(name):
         raise TwoHosts(f"AppKata doesn't download from this address ({one_line(url)[:200]}): {why}; "
@@ -263,6 +287,8 @@ def _host_as_sent(url: str) -> str:
     # says a name with an empty part is left as written (#845's review, P5-4; CR1, #918). _a_name stays beside it:
     # alone, Http's test would have full-width `１２７.0.0.1` rewritten to an address.
     if not _a_name_as_sent(name):
+        if len(sent) - sent.endswith(".") > _LONGEST_NAME:      # in the form it is sent: it failed at sending, with no words
+            raise too_long
         return url
     # A name that is sent is one name in every reading of IDNA, as a Trust's https host and every host of Http's
     # is (http.one_name): `aꮀb.example` was sent as `xn--ab-jh1i.example`, where git and a browser connect to
@@ -271,6 +297,19 @@ def _host_as_sent(url: str) -> str:
         raise TwoHosts("Download address unsupported: host name is read as another host, or none, by other programs "
                        "(use its xn-- form)")
     return before + slashes + user + at + sent + colon + port + rest[len(parts.netloc):]
+
+
+def _is_sent(name: str, port: str) -> bool:
+    """Whether urllib sends a request for a host part in ASCII, its name's escapes decoded: not for
+    one http.client or the name's encoding refuses first (:func:`_host_as_sent`)."""
+    from .http import _idna
+    if re.search(r"[\x00-\x20\x7f\[\]]", name + port) or not re.fullmatch("[0-9]*", urllib.parse.unquote(port)):
+        return False
+    try:
+        _idna(name)
+    except UnicodeError:
+        return False
+    return True
 
 
 def _request(url: str, headers: dict | None = None) -> urllib.request.Request:
@@ -589,6 +628,9 @@ def expected_sha256(asset: Asset, assets: list[Asset]) -> tuple[frozenset[str], 
             continue
         except EscapedHost:
             why.append(f"couldn't read {name}: its address's host has an escaped character that ends or divides a host")
+            continue
+        except UnsupportedHost:
+            why.append(f"couldn't read {name}: its address's host part is no host and its port")
             continue
         except NotFetched:
             why.append(f"couldn't read {name}: it isn't at an https: address")
