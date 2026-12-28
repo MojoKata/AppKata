@@ -3758,6 +3758,7 @@ if chose:
     qt.processEvents()
     drawn = w.rendererInterface().graphicsApi() == QSGRendererInterface.GraphicsApi.Software
 print(json.dumps({"chose": chose, "qt": QQuickWindow.sceneGraphBackend(), "drawn in software": drawn,
+                  "text": QQuickWindow.textRenderType().name,
                   "given": {k: v for k, v in given[0].items() if k in names},
                   "own": {k: v for k, v in os.environ.items() if k in names}}))
 '''
@@ -3772,10 +3773,140 @@ def test_the_software_backend_is_chosen_in_qt_and_an_app_started_on_windows_is_g
     ran = _runs(tmp_path, _CHOOSES_ITS_BACKEND)
     assert ran is not None and ran.returncode == 0, ran and ran.stderr
     said = json.loads(ran.stdout.strip().splitlines()[-1])
+    # PR #1022's review, P1-4: a Windows start with a backend named was held to curve text (R5.2.2) only by where the
+    # call sits in draw_in_software's source, which a condition on `windows` around it would still pass. This is that
+    # start, run: the text rendering Qt was told is asked too. The software start leaves Qt's default, which the
+    # software backend never reads.
     if users:           # the user's choice is the way back, and it is the started app's too, as the user set it
-        assert said == {"chose": False, "qt": "", "drawn in software": None, "given": users, "own": users}
+        assert said == {"chose": False, "qt": "", "drawn in software": None, "text": "CurveTextRendering", "given": users, "own": users}
     else:               # Windows' default: software, for this process alone
-        assert said == {"chose": True, "qt": "software", "drawn in software": True, "given": {}, "own": {}}
+        assert said == {"chose": True, "qt": "software", "drawn in software": True, "text": "QtTextRendering", "given": {}, "own": {}}
+
+
+# CR1, #933 (U60): what ended AppKata on Windows about a second after Install, with the graphics card's backend. Qt
+# 6.12 keeps a Text's glyph nodes when its glyphs are laid out again and empties each where it is, still in the
+# renderer's batch (app.draw_text_as_curves has the two faults that follow, one still in 6.12.1). App Detail's README
+# is laid out again whenever it moves, being over 10,000 characters: the row that appears above it as an install
+# starts was enough, and so is a scroll. It is no fault of Windows': the same start, from the same sources, ended
+# with a segmentation fault here on Linux, and Linux draws with the graphics card's backend by default.
+#
+# How it slipped past: no test draws a window with Qt Quick's batch renderer. The offscreen platform has no graphics
+# card and falls back to the software backend, which is also all the tour draws with, so every screen the tests and
+# the tour ever drew was drawn without it; and a README of ten thousand characters is in no test's data. The class is
+# a text laid out again after it was drawn, under the batch renderer. Here a start that chooses the graphics card's
+# backend, as app.draw_in_software makes the choice, draws App Detail's shape with Qt's "null" graphics card, which
+# runs the whole batch renderer and draws nothing: a long README with what READMEs have (a table, code in a block
+# and in a line, a link), under a row that comes and goes, its colour changed as a change of theme does, and
+# scrolled. Before the fix this process ended with SIGSEGV at the row's first appearance, 3 of 3.
+_LAYS_A_LONG_README_OUT_AGAIN = r"""
+import json, sys
+from appkata import app
+software = app.draw_in_software(False)        # the environment names the graphics card's backend: Linux's default, and Windows' way back
+from appkata.backend import markdown_code_font
+from PySide6.QtCore import QObject, QUrl, Slot
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
+section = '''## A section
+
+A paragraph with `code` in it, **bold** words and a [link](https://example.org), long enough to wrap in the panel.
+
+```sh
+$ tool --one './a file' --two
+```
+
+| Option | What it does |
+|:---|---:|
+| `--one '.*[0-9]'` | the first |
+| `--two` | the second |
+
+'''
+qt = QGuiApplication([])
+engine = QQmlApplicationEngine()
+engine.rootContext().setContextProperty("readme", section * 45)
+class Backend(QObject):         # what MarkdownText.qml asks of the backend: its code in the window's own font
+    runs = []
+    @Slot(QObject, str, result=int)
+    def markdownCodeFont(self, text, family):
+        self.runs.append(markdown_code_font(text, family))
+        return self.runs[-1]
+backend = Backend()
+engine.rootContext().setContextProperty("backend", backend)
+engine.loadData(b'''
+import QtQuick
+import "."
+
+Window {
+    width: 450; height: 700; visible: true
+    property int changes: 0
+    Flickable {
+        id: flick
+        anchors.fill: parent; contentHeight: col.height; clip: true
+        Column {
+            id: col
+            width: flick.width
+            Rectangle { id: progress; visible: false; width: parent.width; height: 5 }     // an install: its progress row
+            MarkdownText { id: text; width: parent.width; text: readme; wrapMode: Text.WordWrap; color: "#555555" }      // as App Detail has it
+        }
+    }
+    Timer {
+        interval: 60; running: true; repeat: true
+        onTriggered: {
+            if (changes % 3 === 0) progress.visible = !progress.visible     // the README moves
+            else if (changes % 3 === 1) text.color = progress.visible ? "#777777" : "#555555"    // a change of theme
+            else flick.contentY = progress.visible ? 400 : 0                // a scroll
+            if (++changes > 18) Qt.quit()
+        }
+    }
+}
+''', QUrl.fromLocalFile(sys.argv[1]))
+win = engine.rootObjects()[0]
+api = win.rendererInterface().graphicsApi()
+qt.exec()
+print(json.dumps({"software": software, "text": QQuickWindow.textRenderType().name, "characters": len(section * 45),
+                  "batch renderer": api != QSGRendererInterface.GraphicsApi.Software, "changes": win.property("changes"),
+                  "runs of code in the window's font": backend.runs}))
+"""
+
+
+def test_a_long_readme_laid_out_again_under_the_graphics_cards_backend_doesnt_end_appkata(tmp_path, monkeypatch):
+    monkeypatch.delenv("QMLSCENE_DEVICE", raising=False)
+    monkeypatch.setenv("QT_QUICK_BACKEND", "rhi")           # the graphics card's backend, named: offscreen, Qt takes the software one
+    monkeypatch.setenv("QSG_RHI_BACKEND", "null")           # ...with Qt's graphics card that draws nothing
+    qml = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "appkata", "qml")
+    ran = _runs(tmp_path, _LAYS_A_LONG_README_OUT_AGAIN, os.path.join(qml, "readme.qml"))      # beside AppKata's QML: its MarkdownText
+    assert ran is not None and ran.returncode == 0, (ran and ran.returncode, ran and ran.stderr[-2000:])
+    said = json.loads(ran.stdout.strip().splitlines()[-1])
+    assert said.pop("characters") > 10_000                  # Qt lays a text out again as it moves only past that
+    # the README is App Detail's own kind of text, which lays it out once more to put its code in the window's font
+    # (PR #1022's VM run, finding 1): 4 runs of code a section, once the text is made
+    assert said.pop("runs of code in the window's font")[-1] == 4 * 45
+    assert said == {"software": False, "text": "CurveTextRendering", "batch renderer": True, "changes": 19}
+    # the rule is the main window's, for every system (PR #1022's review, P1-3), with Windows' default beside it
+    import reqdocs
+    text = " ".join(reqdocs.item("R5.2.2").split())
+    # ...naming the renderings that have the fault, and every change that sets it off: only a move needs a long text (P1-2)
+    assert ("With the graphics card's backend, on any system, AppKata asks Qt to draw its text as curves (Qt's curve "
+            "renderer). Qt 6.12's other text rendering (distance field, its default, and native on 6.12.0) ends AppKata "
+            "when a text is laid out again after it was drawn: its text, colour or width changed, or a text of more "
+            "than 10,000 characters moved (a fault of Qt's). Curves are what AppKata asks for, not all Qt draws: colour "
+            "glyphs (emoji) and fonts that don't scale smoothly (bitmap fonts) Qt still draws natively. That backend is "
+            "every system's default but Windows' (R15.13).") in text
+    # P1-1: "every Text is drawn as curves" claimed more than Qt does. The function's own words say what is asked, which
+    # glyphs Qt keeps native and uses again, and how far each fault reaches them
+    from appkata import app
+    says = " ".join(app.draw_text_as_curves.__doc__.split())
+    assert says.startswith("Ask Qt to draw every Text as curves") and "It is a preference" in says
+    for words in ("every colour font (an emoji in a README", "kept and used again as before", "on Qt 6.12.0 alone",
+                  "a Text of colour or bitmap glyphs alone"):
+        assert words in says, words
+    assert "R5.2.2" in reqdocs.item("R15.13") and "curve" not in reqdocs.item("R15.13")       # said once, with a pointer each way
+    # ...and no text of AppKata's asks for a rendering of its own, which Qt takes over the window's
+    files = [n for n in sorted(os.listdir(qml)) if n.endswith(".qml")]
+    assert len(files) > 40
+    for name in files:
+        with open(os.path.join(qml, name), encoding="utf-8") as f:
+            assert "renderType" not in f.read(), name
 
 
 # PR #970's Windows VM run, V1 (a regression of #912's fix): every start wrote a WARNING of Qt's to the App log,

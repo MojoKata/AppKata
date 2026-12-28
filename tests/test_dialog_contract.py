@@ -12,6 +12,7 @@ the dialog showed.
 
 import json
 import os
+import re
 import time
 
 import pytest
@@ -1057,6 +1058,91 @@ def test_app_detail_says_a_flatpak_bundle_is_a_per_user_package(ui, be, d, says)
         assert note == (says if "asset" in d else "")
     finally:
         detail.deleteLater()
+
+
+# PR #1022's Windows VM run, finding 1 (a regression of U60's curve text): with the graphics card's backend, the code
+# in App Detail's README, its release notes and a review's preview was drawn faint, with strokes missing ("default"
+# read "defaulL", "shell" read "she11"). Qt gives Markdown's code the system's default fixed font, on Windows Courier
+# New, whose thin strokes don't survive being drawn as curves; every other text is in the window's own fonts. How it
+# slipped past: the null graphics card the crash's test draws with draws nothing, so no test and no screen made off
+# Windows ever showed text as curves, and nothing asked which font Markdown's code is in. The class is a text whose
+# font Qt chooses, not the window. So every place that shows Markdown is one component (asked of the source), which
+# sets its code's font after every change of the text, and the document Qt lays out is asked for the font: in App
+# Detail's README, notes and review, at first and after the app changes, and for a text of its own with a font that
+# is installed, that its width is that font's.
+MARKDOWN = "Use `--shell=default`, as said.\n\n```sh\nhyperfine 'sleep 1'\n```\n\n    indented --too\n\n| a | b |\n|---|---|\n| `c` | d |\n"
+
+
+def _code_fonts(text_item) -> list:
+    """The font families of each run of code in a Text's rendered Markdown, as the document Qt lays out has them."""
+    from PySide6.QtGui import QFontDatabase, QTextDocument
+    fixed = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).families()
+    doc, out = text_item.findChild(QTextDocument), []
+    assert doc is not None, "Qt keeps no document for this Text: the code's font can't be set (backend.markdown_code_font)"
+    block = doc.begin()
+    while block.isValid():
+        out += [r.format.fontFamilies() for r in block.textFormats() if r.format.fontFixedPitch() or fixed[0] in (r.format.fontFamilies() or [])]
+        block = block.next()
+    return out
+
+
+def test_markdowns_code_is_drawn_in_the_windows_own_monospace_font_wherever_markdown_is_shown(ui, be):
+    import reqdocs
+    from PySide6.QtCore import QUrl
+    from PySide6.QtGui import QFont, QFontDatabase, QFontMetricsF
+    from PySide6.QtQml import QQmlComponent, qmlEngine
+    from PySide6.QtQuick import QQuickItem
+    from test_sandbox_ui_surfaces import _items
+    qml = os.path.join(os.path.dirname(HARNESS), "..", "..", "src", "appkata", "qml")
+    fixed = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).families()
+    made = QQmlComponent(qmlEngine(ui), QUrl.fromLocalFile(os.path.join(qml, "AppDetail.qml")))
+    d = {"name": "Demo", "url": URL, "version": "1.0", "readme": MARKDOWN, "notes": MARKDOWN,
+         "reviews": [{"name": "A Trust", "avatars": [], "tags": [], "section": MARKDOWN, "others": [{"version": "0.9", "text": MARKDOWN}]}]}
+    detail = made.createWithInitialProperties({"d": d, "width": 560, "height": 880})
+    assert detail is not None, made.errorString()
+    try:
+        def shown():
+            return [o for o in _items(detail) if isinstance(o, QQuickItem) and o.property("codeFamily") is not None and o.property("text")]
+        mono = shown()[0].property("codeFamily")
+        assert mono in ("Consolas", "DejaVu Sans Mono")                 # Theme.qml's
+        assert len(shown()) == 3                                        # the README, the notes, the open review
+        for item in shown():
+            assert _code_fonts(item) == [[mono, *fixed]] * 4, item.property("text")     # the span, the block, the indented block, the table's span
+        detail.setProperty("d", {**d, "readme": "Now `other` code", "notes": "", "summary": "a `summary` is plain text"})
+        assert [_code_fonts(i) for i in shown() if "other" in i.property("text")] == [[[mono, *fixed]]]       # ...and after a change
+        detail.setProperty("d", {**d, "readme": ""})                    # no README: the summary, as plain text
+        detail.setProperty("d", d)
+        assert all(_code_fonts(i) == [[mono, *fixed]] * 4 for i in shown()) and len(shown()) == 3    # ...and of the format
+    finally:
+        detail.deleteLater()
+    # the text is laid out in it: a font that is installed and narrower than the fixed one gives the line its width
+    family = next(f for f in QFontDatabase.families()
+                  if QFontMetricsF(QFont([f])).horizontalAdvance("iiiiiiiiii") < 0.8 * QFontMetricsF(QFont(fixed)).horizontalAdvance("iiiiiiiiii"))
+    one = QQmlComponent(qmlEngine(ui))
+    one.setData(b'import QtQuick\nText { text: "`iiiiiiiiii`"; textFormat: Text.MarkdownText }', QUrl.fromLocalFile(HARNESS))
+    text = one.create()
+    try:
+        before = text.property("implicitWidth")
+        assert be.markdownCodeFont(text, family) == 1 and text.property("implicitWidth") < 0.9 * before
+        assert be.markdownCodeFont(text, family) == 1 and be.markdownCodeFont(None, family) == 0      # again: nothing to change
+        text.setProperty("text", "no code")
+        assert be.markdownCodeFont(text, family) == 0
+    finally:
+        text.deleteLater()
+    # the class: Markdown is shown by MarkdownText alone, which sets the font at each change
+    for name in sorted(os.listdir(qml)):
+        if name.endswith(".qml"):
+            with open(os.path.join(qml, name), encoding="utf-8") as f:
+                source = f.read()
+            if name == "MarkdownText.qml":
+                for when in ("onTextChanged: setCodeFont()", "onTextFormatChanged: setCodeFont()", "Component.onCompleted: setCodeFont()"):
+                    assert when in source
+                assert "backend.markdownCodeFont(root, codeFamily)" in source and "codeFamily: Theme.mono" in source
+            else:       # a text of another kind names its format; only the README, which may be a plain summary, names Markdown's
+                uses = re.findall(r"^.*Text\.MarkdownText.*$", source, re.M)
+                assert all("root.d.readme ? Text.MarkdownText : Text.PlainText" in u for u in uses), (name, uses)
+                assert not uses or "MarkdownText {      // README (R3.4)\n" in source, name
+    assert "Code in rendered Markdown" in reqdocs.item("R5.2.2") and "`Theme.qml`'s" in reqdocs.item("R5.2.2")
 
 
 # ---------------------------------------------------------------- "Add Flathub?" for a release's Flatpak bundle (R4.3.2, R16.3.4; B1-1's follow-on)

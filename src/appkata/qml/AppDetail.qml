@@ -618,10 +618,10 @@ Rectangle {
                     Column {
                         id: extra
                         visible: rv.open; x: 14; y: 60; width: parent.width - 28; spacing: 10
-                        Text {
+                        MarkdownText {
                             id: body
                             visible: modelData.section !== ""; width: parent.width
-                            text: modelData.section; textFormat: Text.MarkdownText; wrapMode: Text.WordWrap
+                            text: modelData.section; wrapMode: Text.WordWrap
                             color: Theme.text; font.pixelSize: 13; linkColor: Theme.accent
                             onLinkActivated: l => Qt.openUrlExternally(l)
                         }
@@ -642,7 +642,7 @@ Rectangle {
                                            color: modelData.trust === 0 ? Theme.err : Theme.muted; font.pixelSize: 12; font.bold: modelData.trust === 0 }
                                     Stars { visible: modelData.rating !== null && modelData.rating !== undefined; value: modelData.rating || 0; r: 4; anchors.verticalCenter: parent.verticalCenter }
                                 }
-                                Text { visible: !!modelData.text; width: parent.width; text: modelData.text || ""; textFormat: Text.MarkdownText; wrapMode: Text.WordWrap
+                                MarkdownText { visible: !!modelData.text; width: parent.width; text: modelData.text || ""; wrapMode: Text.WordWrap
                                        color: Theme.muted; font.pixelSize: 13; linkColor: Theme.accent; onLinkActivated: l => Qt.openUrlExternally(l) }
                             }
                         }
@@ -655,8 +655,8 @@ Rectangle {
                 width: parent.width; spacing: 6
                 property bool more: false
                 Text { text: "What's new in " + (root.d.version || ""); color: Theme.text; font.bold: true; font.pixelSize: 14 }
-                Text {
-                    width: parent.width; text: root.d.notes || ""; textFormat: Text.MarkdownText; wrapMode: Text.WordWrap
+                MarkdownText {
+                    width: parent.width; text: root.d.notes || ""; wrapMode: Text.WordWrap
                     maximumLineCount: parent.more ? 400 : 6; elide: Text.ElideRight; clip: true
                     color: Theme.muted; font.pixelSize: 13; linkColor: Theme.accent; onLinkActivated: l => Qt.openUrlExternally(l)
                 }
@@ -664,10 +664,10 @@ Rectangle {
                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: parent.parent.more = !parent.parent.more } }
             }
             Text { text: "About"; color: Theme.text; font.bold: true; font.pixelSize: 14 }
-            Text {      // README (R3.4)
+            MarkdownText {      // README (R3.4)
                 width: parent.width
                 text: root.d.readme || root.d.summary || ""
-                textFormat: root.d.readme ? Text.MarkdownText : Text.PlainText
+                textFormat: root.d.readme ? Text.MarkdownText : Text.PlainText        // a summary is plain text
                 wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 13; linkColor: Theme.accent
                 onLinkActivated: l => Qt.openUrlExternally(l)
             }

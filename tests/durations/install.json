@@ -27,6 +27,8 @@
   "tests/test_install_review.py::test_a_flatpak_bundle_whose_app_flatpak_doesnt_name_or_have_is_not_recorded[a runtime alone]": 1.0,
   "tests/test_install_review.py::test_a_flatpak_bundle_whose_app_flatpak_doesnt_name_or_have_is_not_recorded[a runtime under an app's ref]": 1.0,
   "tests/test_install_review.py::test_a_flatpak_bundle_whose_app_flatpak_doesnt_name_or_have_is_not_recorded[an app flatpak doesn't have]": 1.0,
+  "tests/test_install_review.py::test_a_flatpak_bundle_whose_app_flatpak_doesnt_name_or_have_is_not_recorded[no ref of an app]": 1.0,
+  "tests/test_install_review.py::test_a_flatpak_bundle_whose_app_flatpak_doesnt_name_or_have_is_not_recorded[nothing printed]": 1.0,
   "tests/test_install_review.py::test_a_package_swapped_after_its_check_is_refused_on_the_administrators_side[_a_fifo-deb]": 1.1,
   "tests/test_install_review.py::test_a_package_swapped_after_its_check_is_refused_on_the_administrators_side[_a_link_to_a_device-deb]": 1.0,
   "tests/test_install_review.py::test_a_package_swapped_after_its_check_is_refused_on_the_administrators_side[_a_link_to_another-deb]": 1.0,

@@ -106,6 +106,47 @@ def _plain_readme(md: str) -> str:
     return "\n".join(out).strip()[:60000]
 
 
+def markdown_code_font(text_item, family: str) -> int:
+    """Have the code in a Qt Quick Text's rendered Markdown (a code span, a code block) drawn in
+    `family`, and say how many runs of code it has (R5.2.2). Qt gives Markdown's code the system's
+    default fixed font, which on Windows is Courier New whatever the user set (qwindowstheme.cpp),
+    a font of thin strokes: text drawn as curves (app.draw_text_as_curves) fills a glyph's outline
+    as it is, with no hinting to bring a stroke up to a pixel, and at the README's size it was
+    drawn faint with strokes missing, "default" read as "defaulL" (PR #1022's Windows VM run,
+    finding 1). The system's font stays the fallback where `family` isn't installed.
+
+    A Text has no property for it: the font is set in the document Qt keeps for a rich text, a
+    QTextDocument that is a child of the item, which Qt makes again from the Markdown at every
+    change of the text. So MarkdownText.qml calls this after each one, and the text is laid out
+    once more. Where Qt keeps no such document the code stays in the system's font, and 0 says so."""
+    from PySide6.QtCore import QMetaObject
+    from PySide6.QtGui import QFontDatabase, QTextCharFormat, QTextCursor, QTextDocument
+    doc = text_item.findChild(QTextDocument) if text_item is not None else None
+    if doc is None or not family:
+        return 0
+    fixed = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).families()
+    ours = [family] + [f for f in fixed if f != family]
+    to = QTextCharFormat()
+    to.setFontFamilies(ours)
+    cursor, runs, changed = QTextCursor(doc), 0, False
+    block = doc.begin()
+    while block.isValid():
+        for r in block.textFormats():
+            has = r.format.fontFamilies() or []
+            if has not in (fixed, ours):        # Qt marks a code span as fixed pitch and a code block not: both have the font
+                continue
+            runs += 1
+            if has != ours:
+                cursor.setPosition(block.position() + r.start)
+                cursor.setPosition(block.position() + r.start + r.length, QTextCursor.MoveMode.KeepAnchor)
+                cursor.mergeCharFormat(to)
+                changed = True
+        block = block.next()
+    if changed:
+        QMetaObject.invokeMethod(text_item, "forceLayout")
+    return runs
+
+
 _TONES: dict[str, str] = {}
 
 
@@ -3440,6 +3481,11 @@ class Backend(QObject):
         """The generated launcher text, for "Show the launch command" (R17.4): a byte of a path that
         isn't UTF-8 is shown as the replacement character."""
         return self._launcher_bytes(url).decode("utf-8", "replace")
+
+    @Slot(QObject, str, result=int)
+    def markdownCodeFont(self, text_item, family: str) -> int:
+        """Markdown's code in the window's own monospace font (markdown_code_font; R5.2.2)."""
+        return markdown_code_font(text_item, family)
 
     @Slot(str, "QVariant")
     def setSandbox(self, url: str, config) -> None:
