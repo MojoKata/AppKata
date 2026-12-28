@@ -850,14 +850,16 @@
     953,
     954,
     955,
-    963
+    963,
+    967
    ],
    "files": [
     "src/appkata_core/gitsig.py",
     "tests/test_trust.py",
     "src/appkata_core/transfer.py",
     "docs/requirements/R7-sources-perspective.md",
-    "docs/requirements/R11-settings.md"
+    "docs/requirements/R11-settings.md",
+    "docs/remediation/CR1-schedule.json"
    ],
    "depends_on": [
     "U55"
@@ -14742,6 +14744,17 @@
    "size": "small",
    "proof": "A test at 253 and 254 that asks git",
    "note": "Found by U57's implementer while fixing #953 (same class); fixed in U57 as small and in its own files."
+  },
+  {
+   "finding": 967,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py"
+   ],
+   "size": "small",
+   "proof": "An assertion in the vouching test",
+   "note": "Found by U56's implementer (Dec 28); a docstring in U57's file, fixed in #965's round 1."
   },
   {
    "finding": 956,
