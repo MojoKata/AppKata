@@ -808,7 +808,13 @@
     987,
     988,
     989,
-    990
+    990,
+    991,
+    992,
+    993,
+    995,
+    996,
+    997
    ],
    "files": [
     "src/appkata_core/install.py",
@@ -820,7 +826,9 @@
     "src/appkata/single.py",
     "docs/requirements/R1-platform-and-architecture.md",
     "docs/requirements/R15-windows.md",
-    "tests/test_windows.py"
+    "tests/test_windows.py",
+    "docs/requirements/R14-app-log.md",
+    "src/appkata/qml/Main.qml"
    ],
    "depends_on": [
     "U56"
@@ -1107,7 +1115,10 @@
     947,
     978,
     981,
-    977
+    977,
+    998,
+    999,
+    1001
    ],
    "files": [
     "docs/build.md",
@@ -1131,7 +1142,8 @@
     "tests/test_backend.py",
     "tests/skips/windows.txt",
     "docs/testing.md",
-    "tests/test_trust.py"
+    "tests/test_trust.py",
+    "scripts/test-windows-vm.sh"
    ],
    "oversize": "Its last finding, #947 (the command-link tests' PATH entry on the VM), is in the same tests as its own command-link findings; a unit of one would change the same file."
   },
@@ -1657,7 +1669,8 @@
     460,
     657,
     755,
-    969
+    969,
+    1000
    ],
    "files": [
     "docs/requirements/R1-platform-and-architecture.md",
@@ -15287,6 +15300,126 @@
    "size": "small",
    "proof": "The finding's own test",
    "note": "#970's pass 3, the stopping pass (Dec 28): left over under the owner's stopping rule."
+  },
+  {
+   "finding": 998,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "docs/requirements/R15-windows.md"
+   ],
+   "size": "medium",
+   "proof": "On the Windows VM: a login with start at login on keeps AppKata",
+   "note": "Found by #970's VM run 2 (Dec 28); Med."
+  },
+  {
+   "finding": 999,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "src/appkata_core/install.py"
+   ],
+   "size": "small",
+   "proof": "An Uninstall entry present before at the same version",
+   "note": "Found by #970's VM run 2 (Dec 28)."
+  },
+  {
+   "finding": 1000,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/applog.py"
+   ],
+   "size": "small",
+   "proof": "Two processes on a new log",
+   "note": "Found by #970's VM run 2 (Dec 28)."
+  },
+  {
+   "finding": 1001,
+   "readiness": "ready",
+   "files": [
+    "scripts/test-windows-vm.sh"
+   ],
+   "size": "small",
+   "proof": "The script run in a checkout with no build/",
+   "note": "Found by #970's VM run 2 (Dec 28)."
+  },
+  {
+   "finding": 991,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/app.py",
+    "src/appkata/single.py",
+    "tests/test_backend.py",
+    "docs/requirements/R14-app-log.md"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "#970's pass 4, the stopping pass (Dec 28): left over under the owner's stopping rule."
+  },
+  {
+   "finding": 992,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/app.py",
+    "src/appkata/single.py",
+    "tests/test_backend.py",
+    "docs/requirements/R14-app-log.md"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "#970's pass 4, the stopping pass (Dec 28): left over under the owner's stopping rule."
+  },
+  {
+   "finding": 993,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/app.py",
+    "src/appkata/single.py",
+    "tests/test_backend.py",
+    "docs/requirements/R14-app-log.md"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "#970's pass 4, the stopping pass (Dec 28): left over under the owner's stopping rule."
+  },
+  {
+   "finding": 995,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/app.py",
+    "src/appkata/single.py",
+    "tests/test_backend.py",
+    "docs/requirements/R14-app-log.md"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "#970's pass 4, the stopping pass (Dec 28): left over under the owner's stopping rule."
+  },
+  {
+   "finding": 996,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/app.py",
+    "src/appkata/single.py",
+    "tests/test_backend.py",
+    "docs/requirements/R14-app-log.md"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "#970's pass 4, the stopping pass (Dec 28): left over under the owner's stopping rule."
+  },
+  {
+   "finding": 997,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/app.py",
+    "src/appkata/single.py",
+    "tests/test_backend.py",
+    "docs/requirements/R14-app-log.md"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "#970's pass 4, the stopping pass (Dec 28): left over under the owner's stopping rule."
   }
  ],
  "shared_files": [
