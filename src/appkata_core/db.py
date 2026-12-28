@@ -168,6 +168,28 @@ class DB:
     def tx(self):
         return _Tx(self)
 
+    def change_record(self, url: str, change) -> dict | None:
+        """Rewrite an install's record as one transaction: read it, hand it to `change`, and write
+        back what that returns, or nothing when it returns None. The record written, or None (no
+        install, a record that isn't one, nothing to change).
+
+        A record is JSON rewritten whole, and more than one process rewrites AppKata's own: the
+        running AppKata, and a start that keeps something for it. This database's lock is one
+        process's, and a read and a write that each commit by themselves let another process
+        write between them, which the write then undid (PR #970's review, P1-3). The transaction
+        takes the database's write lock before it reads, so the other process waits its turn. Not
+        to be called inside another transaction."""
+        with self.tx():
+            row = self.c.execute("SELECT record FROM installs WHERE url=?", (url,)).fetchone()
+            try:
+                rec = json.loads(row[0] or "{}") if row else None
+            except ValueError:
+                rec = None
+            new = change(rec) if isinstance(rec, dict) else None
+            if new is not None:
+                self.c.execute("UPDATE installs SET record=? WHERE url=?", (json.dumps(new), url))
+            return new
+
     # settings (JSON values)
     def get(self, key: str, default=None):
         r = self.one("SELECT value FROM settings WHERE key=?", (key,))

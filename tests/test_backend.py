@@ -2916,6 +2916,47 @@ def test_every_end_of_the_setup_that_says_something_says_it_through_the_one_road
     assert "self._tell(" in inspect.getsource(Backend.setupStopped) and "toast.emit" not in inspect.getsource(Backend.setupStopped)
 
 
+# PR #970's review, P1-3. AppKata's record is rewritten whole (read, change one key, write the JSON back), by the
+# running AppKata and by a start that keeps something for it, which is another process: `db.lock` is one process's,
+# and each statement committed by itself, so a write of either between the other's read and its write was lost (the
+# start's note, or the running AppKata's change). How it slipped past: every test has one process and one connection.
+# The class is a read-modify-write that isn't one transaction, so each rewrite of the record's notes is run here with
+# a second connection, as another process has, that tries to write each time the first has read: what it writes must
+# still be there afterwards, and at the read the rewrite goes by it must be made to wait.
+@pytest.mark.parametrize("rewrite", ["keep_setup_note", "note_quit_waited", "take_quit_waited", "the window says what was kept"])
+def test_each_rewrite_of_appkatas_record_is_one_transaction_that_another_process_cant_write_into(be, pending, tmp_path, rewrite):
+    import sqlite3
+    from appkata import backend
+    from appkata_core import APPKATA_REPO
+    pending("everyone")
+    backend.keep_setup_note(be.db, "an earlier note")
+    backend.note_quit_waited(be.db, rewrite == "take_quit_waited")
+    other = sqlite3.connect(be.db.path, timeout=0.05, isolation_level=None)        # another process's connection
+    tried = []
+
+    def meanwhile(statement):
+        if statement.startswith("SELECT record FROM installs"):
+            try:
+                other.execute("UPDATE installs SET record=json_set(record, '$.pendingSha256', ?) WHERE url=?", (f"write {len(tried)}", APPKATA_REPO))
+                tried.append(f"write {len(tried)}")
+            except sqlite3.OperationalError as e:
+                tried.append(str(e))
+    be.db.c.set_trace_callback(meanwhile)
+    try:
+        {"keep_setup_note": lambda: backend.keep_setup_note(be.db, "a later note"),
+         "note_quit_waited": lambda: backend.note_quit_waited(be.db, True),
+         "take_quit_waited": lambda: backend.take_quit_waited(be.db),
+         "the window says what was kept": be.windowShown}[rewrite]()
+    finally:
+        be.db.c.set_trace_callback(None)
+    other.close()
+    rec, written = own_install(be)[1], [t for t in tried if t.startswith("write ")]
+    assert tried and tried[-1] == "database is locked", tried    # the read the rewrite goes by is inside its transaction
+    assert not written or rec["pendingSha256"] == written[-1], "another process's write, made between a read and the rewrite, was lost"
+    assert {"keep_setup_note": rec.get("setupNote") == "a later note", "note_quit_waited": rec.get("quitWaited") is True,
+            "take_quit_waited": "quitWaited" not in rec, "the window says what was kept": "setupNote" not in rec}[rewrite]
+
+
 # PR #970's review, P1-8 (on the Windows VM the window said "AppKata: Update not installed: download unverified (no
 # checksum, no signature)"). The refusal of #958 was an InstallError like any install's, which the worker says after the
 # app's name, and for AppKata's own update that app is AppKata. How it slipped past: #958's test reads the exception

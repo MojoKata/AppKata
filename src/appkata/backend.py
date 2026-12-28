@@ -43,33 +43,28 @@ QUIT_WAITED = "quitWaited"
 
 
 def note_quit_waited(db, waited: bool) -> None:
-    """Write, or take back, in AppKata's record that a confirmed Quit waits for AppKata's own setup."""
-    with db.lock:
-        row = db.one("SELECT record FROM installs WHERE url=?", (APPKATA_REPO,))
-        try:
-            rec = json.loads(row["record"] or "{}") if row else None
-        except ValueError:
-            rec = None
-        if not isinstance(rec, dict) or bool(rec.get(QUIT_WAITED)) == waited:
-            return
-        rec = {**rec, QUIT_WAITED: True} if waited else {k: v for k, v in rec.items() if k != QUIT_WAITED}
-        db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(rec), APPKATA_REPO))
+    """Write, or take back, in AppKata's record that a confirmed Quit waits for AppKata's own setup.
+    Whether it changed the record. One transaction, as every rewrite of that record is
+    (db.change_record): a start writes it too, from another process."""
+    def change(rec):
+        if bool(rec.get(QUIT_WAITED)) == waited:
+            return None
+        return {**rec, QUIT_WAITED: True} if waited else {k: v for k, v in rec.items() if k != QUIT_WAITED}
+    return db.change_record(APPKATA_REPO, change) is not None
 
 
 def take_quit_waited(db) -> bool:
     """Whether AppKata's record says a confirmed Quit waited for its own setup, which every start
     asks and no start leaves there: the note is dropped. It is for one start alone, the one the
     setup makes of the version it installed (app.py, quit_kept_over_update), and any other start
-    finds it only when that setup installed nothing, where it means nothing any more."""
-    with db.lock:
-        row = db.one("SELECT record FROM installs WHERE url=?", (APPKATA_REPO,))
-        try:
-            waited = bool(row and json.loads(row["record"] or "{}").get(QUIT_WAITED))
-        except (ValueError, AttributeError):
-            return False
-        if waited:
-            note_quit_waited(db, False)
-    return waited
+    finds it only when that setup installed nothing, where it means nothing any more. The start that
+    takes the note out is the one that found it."""
+    row = db.one("SELECT record FROM installs WHERE url=?", (APPKATA_REPO,))
+    try:
+        waited = bool(row and json.loads(row["record"] or "{}").get(QUIT_WAITED))
+    except (ValueError, AttributeError):
+        return False
+    return waited and note_quit_waited(db, False)
 
 
 def keep_setup_note(db, text: str, kind: str = "error") -> bool:
@@ -78,17 +73,13 @@ def keep_setup_note(db, text: str, kind: str = "error") -> bool:
     said in: a Quit waited for the setup with the window closed, the window was closed to the tray,
     or the setup's reason found no AppKata running (app.py, setup_stopped_unheard). The latest one
     is the one kept, with the kind of toast it is (`kind`). False when AppKata has no record."""
-    with db.lock:
-        row = db.one("SELECT record FROM installs WHERE url=?", (APPKATA_REPO,))
-        if not row:
-            return False
-        rec = json.loads(row["record"] or "{}")
+    def change(rec):
         rec[SETUP_NOTE] = text
         rec.pop(SETUP_NOTE_KIND, None)
         if kind != "error":
             rec[SETUP_NOTE_KIND] = kind
-        db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(rec), APPKATA_REPO))
-    return True
+        return rec
+    return db.change_record(APPKATA_REPO, change) is not None
 
 
 def _plain_readme(md: str) -> str:
@@ -719,8 +710,7 @@ class Backend(QObject):
         # HKLM's entry, so the next update's setup would have been run with /ALLUSERS (CR1, #887).
         if row and old.get("entry") and (old.get("scope"), old["entry"].get("hive")) != (scope, e["hive"]):
             log.info("AppKata is installed for %s now (its record said %s): the record follows", scope, old.get("scope"))
-            old = {**old, "entry": e, "scope": scope}
-            self.db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(old), APPKATA_REPO))
+            old = self.db.change_record(APPKATA_REPO, lambda rec: {**rec, "entry": e, "scope": scope}) or old
         # A downloaded setup of AppKata's own (pendingSetup, with what it was verified by) is one of three
         # things at a start, and each start says which (CR1, #846):
         # - the one that installed the version now running: done with. Its fields stayed in the record for
@@ -734,11 +724,12 @@ class Backend(QObject):
         if row and old.get("entry"):
             if row["version"] == APPKATA_VERSION:
                 if waiting:
-                    kept = self._without_setup(old)
-                    kept.pop(SETUP_NOTE, None)      # why an earlier try installed nothing: it is installed now
-                    kept.pop(SETUP_NOTE_KIND, None)
-                    if kept != old:
-                        self.db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(kept), APPKATA_REPO))
+                    def done_with(rec):
+                        kept = self._without_setup(rec)
+                        kept.pop(SETUP_NOTE, None)      # why an earlier try installed nothing: it is installed now
+                        kept.pop(SETUP_NOTE_KIND, None)
+                        return kept if kept != rec else None
+                    kept = self.db.change_record(APPKATA_REPO, done_with) or old
                     if "pendingSetup" not in kept:
                         log.info("AppKata %s is installed: its downloaded setup %s is deleted", APPKATA_VERSION, waiting)
                 return
@@ -1011,18 +1002,18 @@ class Backend(QObject):
         if stopped:
             names = [text.rpartition(": Cancelled by app quit")[0] for text in stopped]
             stopped = [f"{', '.join(names)}: Cancelled by app quit"]
-        kind, text = "info", None
-        with self.db.lock:
-            row = self.db.one("SELECT record FROM installs WHERE url=?", (APPKATA_REPO,))
-            try:
-                rec = json.loads(row["record"] or "{}") if row else {}
-            except ValueError:
-                rec = None
-            text = rec.pop(SETUP_NOTE, None) if isinstance(rec, dict) else None
-            if text is not None:
-                kind = rec.pop(SETUP_NOTE_KIND, None)
-                kind = kind if kind in ("info", "error") else "error"
-                self.db.x("UPDATE installs SET record=? WHERE url=?", (json.dumps(rec), APPKATA_REPO))
+        said = {}
+
+        def take(rec):
+            if SETUP_NOTE not in rec:
+                return None
+            said["text"], said["kind"] = rec.pop(SETUP_NOTE), rec.pop(SETUP_NOTE_KIND, None)
+            return rec
+        row = self.db.one("SELECT record FROM installs WHERE url=?", (APPKATA_REPO,))
+        if row and SETUP_NOTE in (row["record"] or ""):         # no transaction for the window's every opening
+            self.db.change_record(APPKATA_REPO, take)
+        text = said.get("text")
+        kind = said["kind"] if said.get("kind") in ("info", "error") else "error" if said else "info"
         if text is not None:
             log.info("said as the window opens, %s: %s", "why AppKata's setup installed nothing" if kind == "error"
                      else "what AppKata's setup ended with", text)
