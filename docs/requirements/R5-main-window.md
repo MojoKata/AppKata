@@ -48,6 +48,17 @@ and **Check for updates** (which starts a sync, R9.2) and
 R5.5. Errors and confirmations of finished actions are shown in a short-lived message at the
 bottom of the window.
 
+R5.5.1. **A window nobody sees.** No message is shown in a window that isn't on screen: one
+closed to the tray (R1.7.1), minimized, made and not opened yet after a start in the tray, or
+closed by a Quit that waits (R1.7.3). One rule holds for every message, of either kind, an error or a confirmation of a
+finished action: it is kept by the running AppKata and said when the window next opens, in the
+one message that stays until it is closed (R2.11.5), after what was kept of AppKata's own setup
+and of what a Quit stopped, the errors before the confirmations. The window a second start
+brings back while a Quit waits says it only once that Quit is cancelled. The same message is kept once.
+At most 5 are kept, an older confirmation going before any error, and the message then ends
+with how many more the App log has. None is dropped on purpose, and none is kept past the
+running AppKata: only the setup's are in its record.
+
 R5.6. **App Detail panel.** Clicking an app in Apps or Catalog opens a closable App Detail
 panel docked to the right. It is the same panel in both perspectives (R5.7).
 

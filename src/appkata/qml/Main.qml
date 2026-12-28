@@ -33,7 +33,8 @@ ApplicationWindow {
     property alias exploreDlg: exploreDialog
     property alias audit: auditView
 
-    Component.onCompleted: Theme.mode = themeOverride || backend.prefs.theme || "system"
+    // (a window made and not shown yet is one nobody sees, as at a start in the tray: what comes then is kept too, R5.5.1)
+    Component.onCompleted: { Theme.mode = themeOverride || backend.prefs.theme || "system"; if (!win.visible) backend.windowHidden() }
     // what was kept for the window to say is said as it opens, and what comes while it is closed is kept (R2.11.5)
     onVisibleChanged: { if (visible) backend.windowShown(); else backend.windowHidden() }
     // ...and a minimized window is one nobody sees either: what comes then is kept, and said when it is back

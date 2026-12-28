@@ -35,6 +35,8 @@ log = logging.getLogger("appkata.gui")
 PENDING_SETUP = ("pendingSetup", "pendingSha256", "pendingSignature")
 # ...and, beside it, why that setup installed nothing when no window was there to say it in: one
 # sentence, said once when AppKata's window next opens, then dropped (R2.11.5; keep_setup_note)
+# The most messages kept for a window nobody sees (Backend._say), beside the setup's and a Quit's own
+_KEPT_MOST = 5
 SETUP_NOTE = "setupNote"
 SETUP_NOTE_KIND = "setupNoteKind"       # the kind of toast it is said as, where that isn't an error's
 # ...and that a Quit the user confirmed waited for that setup: when the setup then installs and starts
@@ -205,7 +207,14 @@ class Backend(QObject):
         self._closing_lock = threading.Lock()
         self._then = None           # what follows the install that is finishing: quit, restart, install AppKata
         self._quitting = False      # a Quit waits for it, with the window and the tray icon closed (says_quitting)
-        self._window_open = False   # the window is on screen (windowShown, windowHidden): not at a start in the tray
+        # The window is on screen (windowShown, windowHidden): not at a start in the tray, where it is made and
+        # not shown (Main.qml says so as it is made). None until a window has said either: a Backend with no
+        # window at all, which has nothing to keep a message for (_say).
+        self._window_open: bool | None = None
+        # what was to be said while nobody saw the window, kept for its next opening (_say): (kind, text),
+        # `_KEPT_MOST` at most, and how many more there were
+        self._kept_said: list[tuple[str, str]] = []
+        self._kept_more = 0
         # AppKata's own setup is running, started by Restart AppKata, and closes this AppKata when it
         # installs (_restart_self); and whether it has said why it didn't (setupStopped)
         # AppKata's own setup (_restart_self): begun from Restart AppKata until what it ended with has been said
@@ -232,7 +241,7 @@ class Backend(QObject):
         self._passwordServiceAnswered.connect(self._password_service_answered)
         self._refresh.connect(self.reload)
         self._synced.connect(self._after_sync)
-        self._toast.connect(self.toast)
+        self._toast.connect(self._say)
         self._quitStopped.connect(self._say_stopped)
         self._inUse.connect(self.inUse)
         self._msvcrtNeeded.connect(self.msvcrtNeeded)
@@ -309,7 +318,7 @@ class Backend(QObject):
             rec = selfinstall.install_self(self.db, p.root, delete_download=delete_download,
                                            options={"appMenu": True, "commandLink": False, "stableName": True})
         except OSError as e:
-            self.toast.emit("error", f"Couldn't install AppKata: {e}")
+            self._toast.emit("error", f"Couldn't install AppKata: {e}")
             return False
         self.auditChanged.emit()
         log.info("installed itself to %s", rec["exec"])
@@ -442,11 +451,11 @@ class Backend(QObject):
         a = self._app(url)
         name = a["name"] if a else "The app"
         if url in self._uninstalling:
-            self.toast.emit("info", f"{name} is being uninstalled.")
+            self._toast.emit("info", f"{name} is being uninstalled.")
             return True
         if url in self._busy:
             if say_install:
-                self.toast.emit("info", f"{name} has an install running or waiting: cancel it, or wait for it to end.")
+                self._toast.emit("info", f"{name} has an install running or waiting: cancel it, or wait for it to end.")
             return True
         return False
 
@@ -494,7 +503,7 @@ class Backend(QObject):
         if how.get("then") in ("restart", "installSelf"):
             if waits:
                 what = "the install that is running" if waits[0] in self._busy else waits[0]
-                self.toast.emit("info", f"AppKata restarts as soon as {what} has finished.")
+                self._toast.emit("info", f"AppKata restarts as soon as {what} has finished.")
             delete = bool(how.get("deleteDownload"))
             self._close_then(self._restart_self if how["then"] == "restart" else lambda: self._install_self(delete))
             return
@@ -574,6 +583,36 @@ class Backend(QObject):
         else:
             self._toast.emit("info", self._cancelled_says(url, name))
 
+    def _say(self, kind: str, text: str) -> None:
+        """Say a message of the backend's, the one rule for every toast (R5.5.1): in the window, or,
+        while nobody sees the window, kept and said when it next opens (_say_kept), as one message
+        that stays. Nobody sees a window that is closed to the tray, minimized, made and not shown
+        yet (a start in the tray), or closed by a Quit that waits; what was kept is then said once
+        that Quit is cancelled (keepOpen), not in the window a second start brings back to say that
+        AppKata is quitting (windowShown). Every toast comes here, a worker's and a slot's alike
+        (`_toast`, which runs this on the backend's thread); the setup's notes and what a Quit
+        stopped were kept by paths of their own (_tell, _say_stopped), and every other toast ran its
+        4.5 s in a window nobody saw: "Demo 1.0 installed.", "Sync failed: ..." (CR1 #980).
+
+        Both kinds are kept, an error and a confirmation, none dropped on purpose; the same message
+        once, at its latest place. `_KEPT_MOST` at most: over it an older confirmation goes before
+        any error, then the oldest error, and the count of those is said with the rest. Kept by this
+        AppKata alone, as what a Quit stopped is: the next start has nothing to say of them.
+
+        A Backend no window has told anything (`_window_open` None) has no window whose opening
+        would say what was kept, so its toast is said as it comes."""
+        if self._window_open is not False:
+            self.toast.emit(kind, text)
+            return
+        if (kind, text) in self._kept_said:
+            self._kept_said.remove((kind, text))
+        self._kept_said.append((kind, text))
+        if len(self._kept_said) > _KEPT_MOST:
+            infos = [i for i, (k, _) in enumerate(self._kept_said) if k != "error"]
+            del self._kept_said[infos[0] if infos else 0]
+            self._kept_more += 1
+        log.info("AppKata's window is closed: said when it next opens, %s", text)
+
     def _say_stopped(self, text: str) -> None:
         """Say that a Quit stopped an install ("<app>: Cancelled by app quit"): in the window, or,
         where there is none to say it in, kept until there is one (_say_kept). A Quit that waits
@@ -586,7 +625,7 @@ class Backend(QObject):
             self._stopped_said.append(text)
             log.info("AppKata's window is closed: said when it next opens, %s", text)
         else:
-            self.toast.emit("info", text)
+            self._toast.emit("info", text)
 
     @Slot()
     def keepOpen(self) -> None:
@@ -842,13 +881,13 @@ class Backend(QObject):
                     end = e
                 self._setupEnded.emit(end)
             threading.Thread(target=work, daemon=True, name="own-setup").start()
-            self.toast.emit("info", "Starting the AppKata setup: AppKata closes when it installs the update, and opens again.")
+            self._toast.emit("info", "Starting the AppKata setup: AppKata closes when it installs the update, and opens again.")
             return True
         # ...or the one this AppKata is, installed by its setup with no setup waiting: the setup installed and
         # left this AppKata open (_say_setup_end, exit code 0), and the new version is at the same path
         exe = rec.get("exec", "") or (sys.executable if rec.get("selfSetup") and getattr(sys, "frozen", False) else "")
         if not exe or not os.path.exists(exe):
-            self.toast.emit("error", "Couldn't find the new AppKata to start.")
+            self._toast.emit("error", "Couldn't find the new AppKata to start.")
             return False
         import subprocess
         log.info("restarting into %s", exe)
@@ -981,7 +1020,7 @@ class Backend(QObject):
             log.info("AppKata's window is closed: said when it next opens, %s",
                      "why its setup installed nothing" if kind == "error" else "what its setup ended with")
         else:
-            self.toast.emit(kind, text)
+            self._toast.emit(kind, text)
 
     @Slot()
     def windowShown(self) -> None:
@@ -1035,8 +1074,16 @@ class Backend(QObject):
         if stopped:
             names = [text.rpartition(": Cancelled by app quit")[0] for text in stopped]
             stopped = [f"{', '.join(names)}: Cancelled by app quit"]
+        # ...and every other message that came while nobody saw the window (_say): the errors before the
+        # confirmations, then how many more there were than are kept
+        others, more, self._kept_said, self._kept_more = self._kept_said, self._kept_more, [], 0
+        stopped += [t for k, t in others if k == "error"] + [t for k, t in others if k != "error"]
+        if more:
+            stopped.append(f"{more} more in the App log")
         text = said.get("text")
         kind = said["kind"] if said.get("kind") in ("info", "error") else "error" if said else "info"
+        if any(k == "error" for k, _ in others):
+            kind = "error"
         if text is not None:
             log.info("said as the window opens, %s: %s", "why AppKata's setup installed nothing" if kind == "error"
                      else "what AppKata's setup ended with", text)
@@ -1412,7 +1459,7 @@ class Backend(QObject):
             try:
                 desktop.set_autostart(bool(value))
             except OSError as e:
-                self.toast.emit("error", f"Couldn't change start at login: {e}")
+                self._toast.emit("error", f"Couldn't change start at login: {e}")
         if key in ("installDir", "installDirEveryone", "installFor", "appMenu", "stableName", "commandLinks", "commandDir", "relays", "startInTray",
                    "prereleases", "minAgeDefault", "syncHours", "notifications"):
             log.info("setting %s = %r", key, value)
@@ -1432,7 +1479,7 @@ class Backend(QObject):
         host = token_key(host)
         reason = token and two_hosts(host)
         if reason:
-            self.toast.emit("error", f"No token kept for {host}: {reason}; typed in its IDNA 2008 form (xn--…), it is")
+            self._toast.emit("error", f"No token kept for {host}: {reason}; typed in its IDNA 2008 form (xn--…), it is")
             return False
         t = self.db.get("tokens", {})
         if token:
@@ -1822,7 +1869,7 @@ class Backend(QObject):
         if option.get("release") and option.get("refusal"):
             name = (self._app(url) or {}).get("name") or url
             log.info("install %s: \"Add Flathub?\" was not answered with Add Flathub", name)
-            self.toast.emit("error", f"{name}: {option['refusal']}")
+            self._toast.emit("error", f"{name}: {option['refusal']}")
 
     @Slot(str, "QVariant", str)
     def installChannelConfirmed(self, url: str, option, updates: str) -> None:
@@ -1914,11 +1961,11 @@ class Backend(QObject):
         try:
             rec = foreign.adopt(self.db, url)
         except (ValueError, install.InstallError) as e:
-            self.toast.emit("error", str(e))
+            self._toast.emit("error", str(e))
             return
         self._audit("you", "app", "adopted", a["name"] if a else url, url,
                     {"channel": rec.get("flatpak") and "Flatpak " + rec["flatpak"] or f"{rec.get('manager')} {rec.get('package')}"})
-        self.toast.emit("info", f"{a['name'] if a else 'The app'} is now tracked by AppKata.")
+        self._toast.emit("info", f"{a['name'] if a else 'The app'} is now tracked by AppKata.")
         self.reload()
 
     @Slot(str)
@@ -1955,7 +2002,7 @@ class Backend(QObject):
             Qt_open.openUrl(QUrl(url + "/releases"))
             return
         if a["foreign"]:
-            self.toast.emit("error", f"{a['name']} is installed outside AppKata; uninstall that copy first.")
+            self._toast.emit("error", f"{a['name']} is installed outside AppKata; uninstall that copy first.")
             return
         if a.get("ch"):                    # installed from a package channel: update through it (R16.5.5)
             self._install_channel(url, {}, "", update=True)
@@ -2150,10 +2197,10 @@ class Backend(QObject):
     def update(self, url: str) -> None:
         a = self._app(url)
         if a and a["state"] == "selfupdating":
-            self.toast.emit("info", f"{a['name']} updates itself.")
+            self._toast.emit("info", f"{a['name']} updates itself.")
             return
         if a and a["state"] == "system":
-            self.toast.emit("info", f"{a['name']} is updated by {a['ch'].get('updatesBy') or 'the system'}.")
+            self._toast.emit("info", f"{a['name']} is updated by {a['ch'].get('updatesBy') or 'the system'}.")
             return
         if a and a.get("permsGrow"):           # asks first (R16.6.3)
             self.permsNeeded.emit(url)
@@ -2181,7 +2228,7 @@ class Backend(QObject):
         from appkata_core.pkgbackend import NeedsConfirmation, Refused
         a = self._app(url)
         if url == APPKATA_REPO:
-            self.toast.emit("error", "AppKata can't uninstall itself.")
+            self._toast.emit("error", "AppKata can't uninstall itself.")
             return
         if self._taken(url):        # its uninstall already runs, or an install of it does (CR1, #862)
             return
@@ -2228,7 +2275,7 @@ class Backend(QObject):
         try:
             install.launch(self.db, url, on_failed=failed)
         except install.InstallError as e:
-            self.toast.emit("error", str(e))
+            self._toast.emit("error", str(e))
 
     @Slot(str, bool)
     def setPinned(self, url: str, on: bool) -> None:
@@ -2238,7 +2285,7 @@ class Backend(QObject):
             try:
                 install.set_pinned(self.db, url, on)
             except install.InstallError as e:
-                self.toast.emit("error", str(e))
+                self._toast.emit("error", str(e))
                 return
         self.db.x("INSERT INTO app_settings(url, pinned) VALUES(?,?) ON CONFLICT(url) DO UPDATE SET pinned=excluded.pinned",
                   (url, ver if on else None))
@@ -2289,12 +2336,12 @@ class Backend(QObject):
         try:
             repo = urls.parse(text)
         except ValueError as e:
-            self.toast.emit("error", str(e))
+            self._toast.emit("error", str(e))
             return
         given = dict(_plain(settings) or {})
         why = _filter_fault(given)
         if why:
-            self.toast.emit("error", f"Not added: {why}.")
+            self._toast.emit("error", f"Not added: {why}.")
             return
         self.db.x("INSERT OR IGNORE INTO sources(url, input_url, releases_page, settings, added_at) VALUES(?,?,?,?,?)",
                   (repo.url, text, int(repo.releases_page), json.dumps(_clean_source_settings(given)), now()))
@@ -2402,7 +2449,7 @@ class Backend(QObject):
         given = dict(_plain(settings))
         why = _filter_fault(given, self._kept_filter(url))
         if why:
-            self.toast.emit("error", f"Not saved: {why}.")
+            self._toast.emit("error", f"Not saved: {why}.")
             return
         cur = json.loads(src["settings"] or "{}")
         new = _clean_source_settings({**cur, **given})
@@ -2419,7 +2466,7 @@ class Backend(QObject):
     @Slot(str, bool)
     def removeSource(self, url: str, and_uninstall: bool) -> None:
         if url == APPKATA_REPO:
-            self.toast.emit("error", "AppKata's own Source is built in.")
+            self._toast.emit("error", "AppKata's own Source is built in.")
             return
         left = []
         if and_uninstall:
@@ -2428,11 +2475,11 @@ class Backend(QObject):
             try:
                 left = install.uninstall(self.db, url)
             except (install.InstallError, PackageRefused) as e:     # a refused plan is said here as it was: no dialog on this road
-                self.toast.emit("error", str(e))
+                self._toast.emit("error", str(e))
                 return
         a = self._app(url)
         if left:                                    # what the uninstall didn't remove is said here too (R4.7)
-            self.toast.emit("info", f"{a['name'] if a else 'The app'} uninstalled.{self._left_note(left)}")
+            self._toast.emit("info", f"{a['name'] if a else 'The app'} uninstalled.{self._left_note(left)}")
         self.db.x("DELETE FROM sources WHERE url=?", (url,))
         self._audit("you", "source", "removed", a["name"] if a else url, url, {"uninstalled": True} if and_uninstall else None)
         if and_uninstall:
@@ -2465,7 +2512,7 @@ class Backend(QObject):
         if not p or p.error:
             return
         if self.db.one("SELECT 1 FROM trusts WHERE url=?", (p.url,)):
-            self.toast.emit("error", "That Trust is already added.")
+            self._toast.emit("error", "That Trust is already added.")
             return
         tid = sync.add_trust(self.db, p)
         self.db.x("UPDATE trusts SET score=? WHERE id=?", (max(1, min(5, int(score))), tid))
@@ -3755,7 +3802,7 @@ class Backend(QObject):
         try:
             desktop.open_folder(os.path.dirname(path) if os.path.isfile(path) else path)
         except OSError as e:
-            self.toast.emit("error", str(e))
+            self._toast.emit("error", str(e))
 
     @Slot(bool)
     def registerLinks(self, on: bool) -> None:
@@ -3769,9 +3816,9 @@ class Backend(QObject):
             data = transfer.export(self.db, self._prefs)
             transfer.write(path, data)
             self._audit("you", "setting", "exported settings to", path, "", {"sources": len(data["sources"]), "trusts": len(data["trusts"])})
-            self.toast.emit("info", f"Exported {len(data['sources'])} sources and {len(data['trusts'])} trusts.")
+            self._toast.emit("info", f"Exported {len(data['sources'])} sources and {len(data['trusts'])} trusts.")
         except OSError as e:
-            self.toast.emit("error", f"Export failed: {e}")
+            self._toast.emit("error", f"Export failed: {e}")
 
     @Slot(str)
     def importFrom(self, path: str) -> None:
@@ -3817,7 +3864,7 @@ class Backend(QObject):
                     self._import_syncs.remove(progress)
             self._refresh.emit()
         if not self._start_held("the import", "Import (Importing…)", work):
-            self.toast.emit("info", self._refused_says("Import not started", "import"))
+            self._toast.emit("info", self._refused_says("Import not started", "import"))
 
     # ---------------------------------------------------------------- audit, explore, log
     @Slot(int, str, str, result="QVariant")
@@ -3871,7 +3918,7 @@ class Backend(QObject):
         try:
             applog.open_in_editor(applog.combined())
         except OSError as e:
-            self.toast.emit("error", f"Couldn't open the log: {e}")
+            self._toast.emit("error", f"Couldn't open the log: {e}")
 
     # ---------------------------------------------------------------- tour hooks
     @Slot(bool)

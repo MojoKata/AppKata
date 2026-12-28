@@ -4917,6 +4917,144 @@ def test_keep_appkata_open_leaves_a_download_a_quit_stopped_stopped_and_its_file
     assert wait(lambda: be.finishing == [])
 
 
+# CR1 #980 (#970's round 1). #845 and #970 kept two tellings for a window nobody sees, the setup's notes and what a Quit
+# stopped, each by a path of its own (_tell, _say_stopped), and every other toast still went into the window as it was:
+# closed to the tray, minimized, never opened after a start in the tray, or covered by a Quit that waits. "Demo 1.0
+# installed." and "Sync failed: ..." ran their 4.5 s there and were kept nowhere. How it slipped past: each fix asked
+# the question of the one message its finding named. The class is "a telling that doesn't ask whether there is a
+# window to say it in", so there is one rule now, held where every toast goes through (_say), and it is asked here
+# of each kind, from a worker and from a slot, in each state of the window, and of the backend's source: nothing in
+# it emits `toast` but the rule.
+@pytest.mark.parametrize("kind", ["error", "info"])
+@pytest.mark.parametrize("by", ["a worker", "a slot"])
+@pytest.mark.parametrize("nobody_sees", ["closed to the tray, or minimized", "a Quit that waits"])
+def test_a_toast_of_each_kind_for_a_window_nobody_sees_is_kept_and_said_when_it_opens(be, kind, by, nobody_sees):
+    toasts, kept = [], []
+    be.toast.connect(lambda k, text: toasts.append((k, text)))
+    be.toastKept.connect(lambda k, text: kept.append((k, text)))
+    text = "Demo: no checksum" if kind == "error" else "Demo 1.0 installed."
+
+    def say():
+        if by == "a worker":
+            t = threading.Thread(target=lambda: be._toast.emit(kind, text))
+            t.start(), t.join()
+        else:
+            be._toast.emit(kind, text)                          # as every slot says it: on the main thread, at once
+        wait(lambda: toasts or be._kept_said, 2)
+    be.windowShown()
+    say()                                                       # in a window that is open: a toast of now
+    assert toasts == [(kind, text)] and kept == [] and be._kept_said == []
+    del toasts[:]
+    if nobody_sees == "a Quit that waits":
+        be._quitting = True                                     # (quitConfirmed, with something to wait for)
+        be.windowHidden()
+        say()
+        be.windowShown()                                        # a second start brings the window back: it says only that AppKata is quitting
+        assert toasts == [] and kept == [] and be._kept_said == [(kind, text)]
+        be.keepOpen()                                           # Keep AppKata open: the window is a running AppKata's again
+    else:
+        be.windowHidden()
+        say()
+        assert toasts == [] and kept == [] and be._kept_said == [(kind, text)]
+        be.windowShown()
+    assert toasts == [] and kept == [(kind, text)] and be._kept_said == []      # said once, as a message that stays
+    be.windowHidden(), be.windowShown()
+    assert kept == [(kind, text)]
+
+
+def test_an_install_that_ends_while_the_window_is_closed_says_how_when_it_opens(be, slow):
+    be.windowShown()
+    be._install(URL, "")
+    assert wait(lambda: slow.at(URL) == "downloading")
+    be.windowHidden()                                           # closed to the tray while it downloads
+    slow.let(URL, "downloaded"), slow.let(URL, "placed")
+    assert wait(lambda: not be.busy and be._kept_said) and slow.toasts == [] and slow.kept == []
+    be.windowShown()
+    assert slow.kept == [("error", "Demo: ended by the test")] and slow.toasts == []
+
+
+def test_what_is_kept_for_the_window_is_one_message_errors_first_each_once_and_five_at_most(be, pending):
+    from appkata import backend
+    pending("everyone")
+    kept = []
+    be.toastKept.connect(lambda k, text: kept.append((k, text)))
+    be.windowShown(), be.windowHidden()
+    for k, text in [("info", "A 1.0 installed."), ("error", "Sync failed: no network"), ("info", "B 2.0 updated."), ("error", "Sync failed: no network"),
+                    ("info", "A 1.0 installed.")]:
+        be._toast.emit(k, text)
+    # with what the record kept of the setup and what a Quit stopped, which come first
+    assert backend.keep_setup_note(be.db, "Update installed", "info")
+    be._say_stopped("Demo: Cancelled by app quit")
+    be.windowShown()
+    assert kept == [("error", "Update installed · Demo: Cancelled by app quit · Sync failed: no network · B 2.0 updated. · A 1.0 installed.")]
+    del kept[:]
+    # five at most: an older confirmation goes before any error, then the oldest error, and the message says how many more
+    be.windowHidden()
+    for n in range(4):
+        be._toast.emit("info", f"App{n} 1.0 installed.")
+    for n in range(4):
+        be._toast.emit("error", f"App{n}: no checksum")
+    be.windowShown()
+    assert kept == [("error", "App0: no checksum · App1: no checksum · App2: no checksum · App3: no checksum · App3 1.0 installed. · 3 more in the App log")]
+    del kept[:]
+    be.windowHidden()
+    for n in range(7):
+        be._toast.emit("error", f"App{n}: no checksum")
+    be._toast.emit("info", "App 1.0 installed.")                # (a confirmation with five errors kept: it is the one that goes)
+    be.windowShown()
+    assert kept == [("error", " · ".join(f"App{n}: no checksum" for n in range(2, 7)) + " · 3 more in the App log")]
+    del kept[:]
+    be.windowHidden(), be._toast.emit("info", "App 1.0 installed."), be.windowShown()
+    assert kept == [("info", "App 1.0 installed.")]             # the count starts again, and confirmations alone are an info
+    import reqdocs
+    r = " ".join(reqdocs.item("R5.5.1").split())
+    assert ("One rule holds for every message, of either kind, an error or a confirmation of a finished action: it is kept by the running AppKata "
+            "and said when the window next opens") in r
+    assert "At most 5 are kept" in r and "ends with how many more the App log has" in r and "None is dropped on purpose" in r
+
+
+def test_a_backend_no_window_has_told_anything_says_a_toast_as_it_comes(be):
+    # (a Backend with no window at all, as these tests' and a tool's: nothing to keep a message for)
+    toasts = []
+    be.toast.connect(lambda k, text: toasts.append((k, text)))
+    assert be._window_open is None
+    be._toast.emit("info", "Demo 1.0 installed.")
+    assert toasts == [("info", "Demo 1.0 installed.")] and be._kept_said == []
+
+
+def test_a_window_made_and_not_shown_yet_is_one_nobody_sees_as_at_a_start_in_the_tray(be):
+    from PySide6.QtCore import QObject
+    toasts, kept = [], []
+    be.toast.connect(lambda k, text: toasts.append((k, text)))
+    be.toastKept.connect(lambda k, text: kept.append((k, text)))
+    engine, win = _main_window(be)                              # `appkata --tray`: the window is made, and not shown
+    try:
+        assert be._window_open is False and not win.isVisible()
+        be._toast.emit("info", "Demo 1.1 updated.")
+        assert toasts == [] and kept == []
+        win.show()                                              # opened from the tray
+        shown = win.findChild(QObject, "keptToast")
+        assert wait(lambda: kept and shown.property("opacity") == 1) and kept == [("info", "Demo 1.1 updated.")] and toasts == []
+        assert shown.property("text") == "Demo 1.1 updated." and not shown.property("hiding")
+    finally:
+        _close_main_window(engine, win)
+
+
+def test_nothing_in_the_backend_says_a_toast_but_the_one_rule():
+    """The class, at the source: every toast of the backend's goes through `_say` (by `_toast`, from any thread), which
+    asks whether there is a window to say it in. A line that emits `toast` itself says it into whatever window there is."""
+    import re
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "src", "appkata", "backend.py"), encoding="utf-8") as f:
+        src = f.read()
+    emits = [line.strip() for line in src.splitlines() if re.search(r"\bself\.toast\.emit\(", line)]
+    assert emits == ["self.toast.emit(kind, text)"], emits
+    assert "self._toast.connect(self._say)" in src and "_toast.connect(self.toast)" not in src
+    for name in ("app.py", "single.py"):
+        with open(os.path.join(here, "src", "appkata", name), encoding="utf-8") as f:
+            assert not re.search(r"\btoast\.emit\(", f.read()), name
+
+
 def test_a_download_a_quit_stops_keeps_its_partial_file_where_a_cancel_deletes_it(tmp_path, monkeypatch):
     from appkata_core import install
     sent = [b"x" * 1000] * 3
@@ -5139,7 +5277,7 @@ def test_the_requirement_and_the_dialog_say_what_quitting_finishes():
             "is running has finished.\").") in said
     assert "the window closes" not in said
     with open(os.path.join(here, "src", "appkata", "backend.py"), encoding="utf-8") as f:
-        assert 'self.toast.emit("info", f"AppKata restarts as soon as {what} has finished.")' in f.read()
+        assert 'self._toast.emit("info", f"AppKata restarts as soon as {what} has finished.")' in f.read()
     with open(os.path.join(here, "src", "appkata", "qml", "ConfirmDialog.qml"), encoding="utf-8") as f:
         dialog = f.read()
     assert 'else if (root.kind === "quit") backend.quitConfirmed(x)' in dialog and "Qt.quit()" not in dialog
