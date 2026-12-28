@@ -44,6 +44,9 @@ R14.4.1. When AppKata.log would pass 2 MB:
 2. AppKata.log is renamed to AppKata-prev.log.
 3. The next line starts a new AppKata.log.
 
+While another program has either file so that it can't be renamed, nothing is deleted: lines go
+on into AppKata.log, past 2 MB, and each line tries again.
+
 R14.5. **Show app log** in the ⋮ menu (R5.4):
 
 R14.5.1. Joins the two files, previous first, into `AppKata-log.txt` in the system's temp folder.

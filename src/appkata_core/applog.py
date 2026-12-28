@@ -92,7 +92,12 @@ class TwoFileHandler(logging.Handler):
         try:
             size = self._size()
             if size + len(text.encode("utf-8")) > self.limit and size > 0:
-                self._rotate()
+                try:
+                    self._rotate()
+                except FileNotFoundError:       # another AppKata's rotation took the file first: these lines start the new one
+                    pass
+                except OSError:                 # a program has one of the two files: the lines go on in this one, past its
+                    pass                        # limit, and the next line tries again
             if not os.path.exists(self.path):       # a new one after a rotation, or one removed meanwhile: the user's alone
                 private_file(self.path)
             with open(self.path, "a", encoding="utf-8") as f:
@@ -128,10 +133,17 @@ class TwoFileHandler(logging.Handler):
         super().close()
 
     def _rotate(self) -> None:
-        if os.path.exists(self.prev):          # 14.4.1.1
-            os.remove(self.prev)
-        os.replace(self.path, self.prev)       # 14.4.1.2: nothing to close, the file is open only while a line is written
-                                               # 14.4.1.3: the next line opens the new one (emit)
+        """AppKata.log becomes AppKata-prev.log, in one step that takes the old one's place
+        (14.4.1.1 and 14.4.1.2); the next line opens the new one (14.4.1.3). Nothing is closed for
+        it: the file is open only while a line is written.
+
+        The previous log was deleted first, and then the rename tried. A program that has either
+        file without letting it be renamed or deleted (`Get-Content -Wait`, an archiver) made one
+        of the two fail, with the line lost and every line after it; and of two AppKatas that both
+        found the file full, the second deleted the full log the first had just made the previous
+        one, and then found nothing to rename (PR #1018's review, P1-8). Now a rename that fails
+        has deleted nothing, and the caller keeps writing."""
+        os.replace(self.path, self.prev)
 
 
 _handler: TwoFileHandler | None = None

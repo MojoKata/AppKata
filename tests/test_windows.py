@@ -6088,6 +6088,65 @@ def test_a_line_the_app_log_cant_write_while_another_program_has_the_file_is_kep
             ) in " ".join(reqdocs.item("R14.4").split())
     assert applog.KEPT == 5 and "KEPT = 2000 " in open(applog.__file__, encoding="utf-8").read()
 
+# PR #1018's review, P1-8: the rotation deleted the previous log and then renamed the current one, neither step
+# guarded. A program holding either file (`Get-Content -Wait`, an archiver) made one of them fail at the 2 MB mark,
+# and the line was lost, and each line after it the same way, until the program let go; and the delete had already
+# happened where it was the rename that failed. Of two AppKatas that both found the file full, the second deleted
+# the full log the first had just made the previous one. How it slipped past: the rotation's tests rotate a file
+# nothing else has, in one process. The class is two steps on a file others hold, the first one undoing what the
+# second was to replace. So the rename is refused here as Windows refuses it, and as another's rotation leaves it,
+# and every line and the previous log are asked for afterwards.
+def test_a_rotation_of_the_app_log_that_is_refused_deletes_nothing_and_loses_no_line(tmp_path, monkeypatch):
+    import logging
+    import reqdocs
+    from appkata_core import applog
+    replace, refuse, tried = os.replace, [None], []
+
+    def replaces(src, dst):
+        if os.path.basename(str(src)) == "AppKata.log":
+            tried.append(os.path.basename(str(dst)))
+            if refuse[0] == "held":
+                raise PermissionError(13, "The process cannot access the file because it is being used by another process", str(dst))
+            if refuse[0] == "another's rotation":       # the other AppKata's rename, a moment before this one's
+                replace(src, dst)
+                raise FileNotFoundError(2, "No such file or directory", str(src))
+        return replace(src, dst)
+    monkeypatch.setattr(applog.os, "replace", replaces)
+    monkeypatch.setattr(applog.os, "remove", lambda path: pytest.fail(f"deleted {path}"))
+    h, lost = applog.TwoFileHandler(str(tmp_path), limit=290), []           # five lines of 50, and the sixth would pass it
+    h.handleError = lost.append
+    h.setFormatter(logging.Formatter("%(message)s"))
+    lg = logging.getLogger("test.rotation-refused")
+    lg.addHandler(h); lg.setLevel(logging.INFO); lg.propagate = False
+    cur, prev = tmp_path / "AppKata.log", tmp_path / "AppKata-prev.log"
+    line = lambda i: f"line {i:03d} {'x' * 40}\n"
+    try:
+        for i in range(8):                      # one rotation, as ever: the previous log is the first five lines
+            lg.info(line(i)[:-1])
+        assert tried == ["AppKata-prev.log"] and prev.read_text() == "".join(map(line, range(5))) and cur.read_text() == "".join(map(line, range(5, 8)))
+        refuse[0] = "held"                      # a program has one of the two: the rename is refused at each line from here
+        for i in range(8, 14):
+            lg.info(line(i)[:-1])
+        assert len(tried) == 5 and lost == []                                   # tried again at each line past the limit
+        assert prev.read_text() == "".join(map(line, range(5)))                 # nothing deleted
+        assert cur.read_text() == "".join(map(line, range(5, 14))) and os.path.getsize(cur) > 290      # ...and no line lost: it goes on, past the limit
+        refuse[0] = None                        # let go: the next line rotates, and the previous log is the whole of that one
+        lg.info(line(14)[:-1])
+        assert prev.read_text() == "".join(map(line, range(5, 14))) and cur.read_text() == line(14) and lost == []
+        for i in range(15, 19):                 # full again, and another AppKata rotates it first
+            lg.info(line(i)[:-1])
+        refuse[0] = "another's rotation"
+        before = cur.read_text()
+        lg.info(line(19)[:-1])
+        assert before == "".join(map(line, range(14, 19))) and prev.read_text() == before and cur.read_text() == line(19) and lost == []   # this line starts the new one
+        if os.name != "nt":
+            assert os.stat(cur).st_mode & 0o777 == 0o600
+    finally:
+        lg.removeHandler(h)
+        h.close()
+    assert ("While another program has either file so that it can't be renamed, nothing is deleted: lines go on into AppKata.log, "
+            "past 2 MB, and each line tries again.") in " ".join(reqdocs.item("R14.4.1").split())
+
 def test_the_app_log_item_says_where_qts_first_messages_go_on_each_system():
     # PR #970's VM run 3, finding 3: R14.2 said "goes to stderr alone" of what Qt says before a start is the one
     # AppKata, which was read from Linux. The windowed appkata.exe has no stderr: the VM found the line in the
