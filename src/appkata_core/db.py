@@ -205,17 +205,32 @@ class DB:
 
 
 class _Tx:
+    """One transaction, under the database's lock: the lock is given back on every road out, the
+    ones where a step raises too. It was kept when BEGIN IMMEDIATE raised (another process's write,
+    held past SQLite's wait): `__exit__` runs only for a `with` that was entered, so every other
+    thread's next call waited for good (PR #970's review, P2-2). And a COMMIT that raises leaves
+    its transaction open on the connection, which is every later call's: it is rolled back."""
+
     def __init__(self, db: DB):
         self.db = db
 
     def __enter__(self):
         self.db.lock.acquire()
-        self.db.c.execute("BEGIN IMMEDIATE")
+        try:
+            self.db.c.execute("BEGIN IMMEDIATE")
+        except BaseException:
+            self.db.lock.release()
+            raise
         return self.db
 
     def __exit__(self, et, ev, tb):
         try:
-            self.db.c.execute("COMMIT" if et is None else "ROLLBACK")
+            try:
+                self.db.c.execute("COMMIT" if et is None else "ROLLBACK")
+            except BaseException:
+                if et is None and self.db.c.in_transaction:
+                    self.db.c.execute("ROLLBACK")
+                raise
         finally:
             self.db.lock.release()
         return False
