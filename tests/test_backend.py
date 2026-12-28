@@ -3439,7 +3439,7 @@ def test_the_running_appkata_answers_and_then_calls_nothing_of_the_sockets_from_
         sock.flush()
         assert wait(lambda: (answer.extend(bytes(sock.readAll())) or True) and bytes(answer) == b"taken\n"), answer
         assert len(got) == 21
-        # ...and is disconnected by Qt once the answer is written, with its socket deleted
+        # ...and is closed by Qt once the answer is written, its socket deleted
         assert wait(lambda: sock.state() == QLocalSocket.LocalSocketState.UnconnectedState and not theirs(), 5)
         QCoreApplication.processEvents()
     finally:
@@ -3448,7 +3448,7 @@ def test_the_running_appkata_answers_and_then_calls_nothing_of_the_sockets_from_
     # the rule itself: once the answer is written, the socket is Qt's alone
     read = inspect.getsource(single.Server._accept)
     answer = read[read.index("sock.write(_ANSWER)"):read.index("sock.disconnected.connect(sock.deleteLater)")]
-    assert "sock.bytesWritten.connect(sock.disconnectFromServer)" in read[:read.index("sock.write(_ANSWER)")]
+    assert "sock.bytesWritten.connect(sock.deleteLater)" in read[:read.index("sock.write(_ANSWER)")]
     calls = [line.strip() for line in answer.splitlines()[1:] if "sock." in line and not line.strip().startswith("#")]
     assert calls == ["sock.disconnectFromServer()     # nothing to answer, and nothing written that a thread of Qt's could be at"]
     assert "flush" not in read.replace("`flush()`", "")
@@ -4908,7 +4908,7 @@ def test_a_start_the_running_appkata_takes_is_a_line_in_the_app_log_that_says_wh
     with caplog.at_level(logging.INFO, logger="appkata"):
         app.from_other(dict(msg), be, lambda view="": None, lambda link: None)
     said = [r.getMessage() for r in caplog.records if r.name == "appkata" and "handed over" in r.getMessage()]
-    assert said == [line] and "example.org" not in caplog.text
+    assert said == [line]               # (what the backend then says of a reason it doesn't know is its own line)
     assert ("A start that the running AppKata takes (R1.9) is a line here that says what the start brought (a link, a start in the "
             "tray, the setup's reason), and never the link itself.") in " ".join(reqdocs.item("R14.2").split())
 

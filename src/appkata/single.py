@@ -313,12 +313,14 @@ class Server(QObject):
                             if start is not None:
                                 self._acted.append(start)
                         # ...and only then answered: the start that sent it knows it was taken. The write is the last
-                        # call Python makes on this socket: Qt disconnects it once the answer is written (below)
-                        sock.bytesWritten.connect(sock.disconnectFromServer)
+                        # call Python makes on this socket: Qt deletes it, which closes it, once the answer is written
+                        sock.bytesWritten.connect(sock.deleteLater)
                         sock.write(_ANSWER)
                     else:
                         sock.disconnectFromServer()     # nothing to answer, and nothing written that a thread of Qt's could be at
-            # What follows the answer's write is Qt's own, connected signal to slot, with no Python in it. It was
+            # What follows the answer's write is Qt's own, connected signal to slot, with no Python in it: to
+            # `deleteLater`, which is a slot of Qt's (`disconnectFromServer` is none, and PySide makes one of it in
+            # Python, or for a socket Qt made, as these are, makes none and warns). It was
             # `flush()` and `disconnectFromServer()` called from here, each of which waits for the pipe writer's mutex
             # with Python's lock held; and on Windows that writer warns from a thread of the system's pool, under
             # its mutex, when the start at the other end has gone ("QWindowsPipeWriter: write failed."), which with
