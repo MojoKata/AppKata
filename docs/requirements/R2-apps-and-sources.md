@@ -300,7 +300,7 @@ and AppKata says "Restart to finish update". The setup changes nothing while App
 account (R15.10), whose AppKata it can't close: it asks before it replaces or deletes a file, ends
 with the installed version as it was, and tells the AppKata that waits for it why (it starts `appkata.exe
 --setup-stopped=other-account` as the user who pressed the button, which hands the reason over), where it says "AppKata is open
-in another account" and the setup waits for the next restart. AppKata gives that reason half a minute to
+in another account" and the setup waits for the next restart. That reason opens no window and brings none to the front: a window that is closed or minimized says it when the user opens it, as above. AppKata gives that reason half a minute to
 arrive after the setup has ended, and says the setup's exit code only when none came. When no
 AppKata is open to take the reason (a Quit that waited for the setup goes ahead when the setup ends,
 which is before that start arrives), that start opens no window: it keeps the reason in AppKata's

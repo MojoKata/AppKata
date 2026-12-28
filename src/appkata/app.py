@@ -57,11 +57,15 @@ def from_other(msg: dict, backend, show_window, open_link) -> None:
     window was open already, which reads the record when its window opens, so it was said only after
     a minimize and restore (PR #970's VM run, V4); and it was a second process writing that record
     (P1-3). Kept here, it is said at once in a window that is open (backend.say_kept), and when the
-    window next opens otherwise."""
+    window next opens otherwise.
+
+    The setup's reason opens no window and brings none to the front: it is said in a window that is
+    open, and kept for one that is closed to the tray or minimized, which says it when the user
+    opens it, as a message that stays (backend._tell; R2.11.5). The window was shown for it first:
+    a minimized AppKata came up over whatever the user was doing, and the one telling of why the
+    update didn't install was a toast that went after 4.5 s (PR #970's VM run, V5)."""
     starts_that_never_ended(backend.db)
     if msg.get("setupStopped"):
-        if not backend.quit_asked():
-            show_window()
         backend.setupStopped(str(msg["setupStopped"]))
     elif backend.says_quitting():
         show_window()

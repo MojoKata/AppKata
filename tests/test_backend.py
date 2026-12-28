@@ -2911,7 +2911,14 @@ def test_every_end_of_the_setup_that_says_something_says_it_through_the_one_road
     assert "self._tell(" in inspect.getsource(Backend.setupStopped) and "toast.emit" not in inspect.getsource(Backend.setupStopped)
 
 
-def test_a_window_that_was_never_opened_is_one_that_is_closed_and_the_setups_own_hand_over_opens_it_to_say_its_reason(be, pending, tmp_path, monkeypatch):
+# PR #970's VM run, V5: the setup's reason, handed to a minimized AppKata, restored the window and was an ordinary
+# toast, gone in 4.5 s. from_other showed the window before it told, so _tell always found one open. How it slipped
+# past: #912's test of a minimized window calls _tell itself, and the one test of the hand-over (this one, before) held
+# that the window is opened for it. The class is a telling whose caller opens the window first, so the hand-over is
+# made here through from_other with the window in each state nobody sees, and what the window does is asked too.
+def test_a_window_that_was_never_opened_is_one_that_is_closed_and_the_setups_own_hand_over_opens_none_to_say_its_reason(be, pending, tmp_path, monkeypatch):
+    from PySide6.QtCore import QObject
+    from PySide6.QtQuick import QQuickWindow
     from appkata import app
     from appkata.backend import Backend
     from appkata_core import install
@@ -2921,16 +2928,39 @@ def test_a_window_that_was_never_opened_is_one_that_is_closed_and_the_setups_own
     finally:
         started_in_the_tray._timer.stop()
     did = pending("everyone")
+    reason, kept = install.SETUP_STOPPED["other-account"], []
+    be.toastKept.connect(lambda kind, text: kept.append((kind, text)))
     engine, win = _main_window(be)
+
+    def show_window(view=""):       # as main()'s
+        win.show(), win.raise_(), win.requestActivate()
     try:
-        win.show(), win.hide()
-        assert wait(lambda: not be._window_open)
-        # the reason the setup hands over (R1.9) opens the window to say it, as it did: said there, and nothing kept
-        app.from_other({"setupStopped": "other-account"}, be, lambda view="": win.show(), lambda link: None)
-        assert wait(lambda: did.toasts) and did.toasts == [("error", install.SETUP_STOPPED["other-account"])]
-        assert win.isVisible() and "setupNote" not in own_install(be)[1]
+        toast = win.findChild(QObject, "keptToast")
+        for nobody_sees_it, opened in ((win.hide, win.show), (win.showMinimized, win.showNormal)):
+            win.show()
+            assert wait(lambda: be._window_open)
+            nobody_sees_it()
+            assert wait(lambda: not be._window_open)
+            state = (win.isVisible(), win.visibility())
+            app.from_other({"setupStopped": "other-account"}, be, show_window, lambda link: None)
+            wait(lambda: False, 0.3)
+            # no window is opened or brought back for it: it is kept, and nothing is said into a window nobody sees
+            assert (win.isVisible(), win.visibility()) == state and state[1] != QQuickWindow.Visibility.Windowed
+            assert did.toasts == [] and own_install(be)[1]["setupNote"] == reason
+            opened()                                            # the user opens it: said, as a message that stays
+            assert wait(lambda: kept and toast.property("opacity") == 1) and kept == [("error", reason)] and not toast.property("hiding")
+            assert did.toasts == [] and "setupNote" not in own_install(be)[1]
+            kept.clear()
+        # ...and in a window that is open it is said there, at once
+        app.from_other({"setupStopped": "other-account"}, be, show_window, lambda link: None)
+        assert wait(lambda: did.toasts) and did.toasts == [("error", reason)] and kept == [] and "setupNote" not in own_install(be)[1]
     finally:
         _close_main_window(engine, win)
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("That reason opens no window and brings none to the front: a window that is closed or minimized says it when the user "
+            "opens it, as above.") in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
 
 
 def test_a_note_is_kept_only_in_a_record_appkata_has(be):
