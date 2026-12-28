@@ -529,6 +529,33 @@ def test_the_merge_button_for_a_branch_begun_before_the_last_change_costs_only_t
     # (they were [8, 13, 8, 13] and [8, 70, 8, 70]: the whole history again for each)
 
 
+def built_on(got, f, commit):
+    """The owners of `f` that `commit` is built on with no change to the file between, as a set: what `Owned.built`
+    gives as the bits of a number, read for the tests, which name owners. An empty set for a commit that doesn't
+    have the file as the tip has it (CR1 #967).
+
+    It was a method of `Owned`, in the product, with no caller there: Add trust and a sync read `built`'s bits
+    (#965's review, P2-5). How it slipped past: it came with #945, whose own code reads the bits, and the tests
+    asked the set, ten times, which kept the method looking used; one test counted its calls, always none.
+    The class is "code of the product that only its tests run", so
+    `test_each_method_of_owned_is_asked_by_the_product` holds each of `Owned`'s methods to a caller in src."""
+    on = got.built(f).get(commit, 0)
+    return {c for n, c in enumerate(got.owners[f]) if on >> n & 1}
+
+
+def test_each_method_of_owned_is_asked_by_the_product():
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+    text = ""
+    for folder, _, files in os.walk(src):
+        for name in files:
+            if name.endswith(".py"):
+                with open(os.path.join(folder, name), encoding="utf-8") as f:
+                    text += f.read()
+    methods = [name for name, value in vars(gitsig.Owned).items() if callable(value) and not name.startswith("__")]
+    assert {"built", "way", "start"} <= set(methods) and "built_on" not in methods
+    assert [name for name in methods if not re.search(rf"\.{name}\(", text)] == []
+
+
 def test_a_files_owners_are_the_requirements_rule_on_generated_histories(tmp_path, monkeypatch):
     # R10.7.3, word for word, on the histories' own record of what each commit has, for the file and for a key file
     # each by itself: a commit changed a file when its file differs from each parent's, a merge when it differs
@@ -608,9 +635,9 @@ def test_a_files_owners_are_the_requirements_rule_on_generated_histories(tmp_pat
                 # the ones the rule finds from that commit down (`Owned.built`, one pass for all of them)
                 for c in got.way(f):
                     assert commits[names.index(c)][1].get(f) == commits[top][1].get(f)
-                    assert got.built_on(f, c) <= set(got.owners[f]) & {names[k] for k in under[names.index(c)]}
+                    assert built_on(got, f, c) <= set(got.owners[f]) & {names[k] for k in under[names.index(c)]}
                     below = owned(names.index(c), f, under[since] if since is not None else set())
-                    assert got.built_on(f, c) == {names[k] for k in below}, (case, top, since, f, c)
+                    assert built_on(got, f, c) == {names[k] for k in below}, (case, top, since, f, c)
             asked += 1
     assert asked > 24 * (8 + 15) and min(told.values()) > 50 and several > 5, (asked, told, several)       # both ways, against the same record
 
@@ -6139,7 +6166,7 @@ def test_no_commit_is_checked_that_is_built_on_no_owner_that_waits_however_many_
         file = "AppKata.md"
     got = gitsig.Owned(repo, tip(repo), "AppKata.md", first)
     assert set(got.owners[file]) == {waits, *passes} and set(signed) <= set(got.above(file))
-    assert all(got.built_on(file, c) == set(passes) for c in signed)
+    assert all(built_on(got, file, c) == set(passes) for c in signed)
     real, checked = gitsig.check_commit, []
     monkeypatch.setattr(gitsig, "check_commit", lambda repo, commit, keys=None: (checked.append(commit), real(repo, commit, keys))[1])
     auths = sync.authorities_for(db, tid)
@@ -6213,10 +6240,10 @@ def test_a_commit_built_on_an_owner_only_by_way_of_a_change_to_the_file_vouches_
     m = joined(repo, ["side"], "its own first", **FORGE)
     got = gitsig.Owned(repo, m, "AppKata.md", first)
     assert set(got.owners["AppKata.md"]) == {o, y} and gitsig.is_ancestor(repo, o, q)
-    assert got.built_on("AppKata.md", q) == {y}                 # built on both, on `o` only by way of a change to the file
+    assert built_on(got, "AppKata.md", q) == {y}                 # built on both, on `o` only by way of a change to the file
     # and on none, an empty set, for a commit that hasn't the file as the tip has it, or that it doesn't know (CR1 #967:
     # the docstring said None)
-    assert got.built_on("AppKata.md", first) == set() == got.built_on("AppKata.md", "0" * 40)
+    assert built_on(got, "AppKata.md", first) == set() == built_on(got, "AppKata.md", "0" * 40)
     adv = gitsig.judge(repo, m, "AppKata.md", first, sync.authorities_for(db, tid))
     assert (adv.problem, adv.stopped.commit, adv.verified) == ("unsigned", o, first)
     p = sync.preview_trust(Http(), repo.url)                    # and no signed commit covers it for Add trust
@@ -6345,9 +6372,9 @@ def test_add_trust_looks_for_a_vouching_commit_only_among_those_built_on_an_owne
 def test_add_trust_finds_what_covers_each_owner_in_work_that_grows_with_the_owners_and_not_their_square(env, monkeypatch):
     repo = env[0]
     asked = []
-    for name in ("built", "built_on"):
-        real = getattr(gitsig.Owned, name)
-        monkeypatch.setattr(gitsig.Owned, name, lambda self, *args, real=real: (asked.append(args), real(self, *args))[1])
+    # (it counted `built_on` too, a method of `Owned` nothing but the tests asked, so its calls were always none: P2-5)
+    real = gitsig.Owned.built
+    monkeypatch.setattr(gitsig.Owned, "built", lambda self, *args: (asked.append(args), real(self, *args))[1])
     work = {}
     for lines in (4, 8):
         write(repo, TABLE + row("Xz", 5))
@@ -6478,7 +6505,7 @@ def test_a_file_with_many_owners_that_dont_pass_costs_a_bounded_number_of_checks
     adv = gitsig.judge(repo, tip(repo), "AppKata.md", first, auths)
     # the verdict is what it was: a halt at the first of the owners, in the history's order, that nothing vouches for
     assert (adv.problem, adv.file, adv.stopped.commit, adv.verified, adv.applied) == ("unsigned", "AppKata.md", got.owners["AppKata.md"][0], first, [])
-    spoiled_over_it = [c for c in spoiled_ones if adv.stopped.commit in got.built_on("AppKata.md", c)]
+    spoiled_over_it = [c for c in spoiled_ones if adv.stopped.commit in built_on(got, "AppKata.md", c)]
     assert set(checked) == {adv.stopped.commit, *spoiled_over_it} and len(checked) <= 1 + gitsig.VOUCH_TRIES, len(checked)     # it was all 12 owners
     assert (adv.vouching.commit if adv.vouching else None) == (max(spoiled_over_it, key=got.order.__getitem__) if spoiled_over_it else None)
     # an Authority's commit on top vouches for every one of them: each is checked, once, and the tip is applied
@@ -6523,7 +6550,7 @@ def test_a_commit_that_vouches_is_reached_or_not_by_the_history_alone_whichever_
         devtools.commit(repo, f"notes {n}")
     m = joined(repo, ["work"], parents, **FORGE)
     got = gitsig.Owned(repo, m, "AppKata.md", first)
-    assert got.owners["AppKata.md"] == [theirs] and got.built_on("AppKata.md", vouch) == {theirs}
+    assert got.owners["AppKata.md"] == [theirs] and built_on(got, "AppKata.md", vouch) == {theirs}
     # the search goes by the steps from the tip, so the commit that vouches is reached when fewer than 16 of the
     # others are nearer the tip than it is: always where it ends its line, and under 16 commits only with 15 of them
     reached = not over_it or dont_verify < gitsig.VOUCH_TRIES
@@ -6606,7 +6633,7 @@ def test_the_limit_of_signatures_that_dont_verify_is_the_files_across_its_owners
     git_(repo, "checkout", "-q", "main")
     m = joined(repo, ["line-0", "line-1"], "its own first", **FORGE)
     got = gitsig.Owned(repo, m, "AppKata.md", first)
-    assert sorted(got.owners["AppKata.md"]) == sorted(made) and [got.built_on("AppKata.md", c) for c in vouches] == [{made[0]}, {made[1]}]
+    assert sorted(got.owners["AppKata.md"]) == sorted(made) and [built_on(got, "AppKata.md", c) for c in vouches] == [{made[0]}, {made[1]}]
     real, checked = gitsig.check_commit, []
     monkeypatch.setattr(gitsig, "check_commit", lambda repo, commit, keys=None: (checked.append(commit), real(repo, commit, keys))[1])
     adv = gitsig.judge(repo, m, "AppKata.md", first, sync.authorities_for(db, tid))
@@ -7165,7 +7192,7 @@ def test_other_files_owners_that_dont_verify_under_a_signed_tip_refuse_no_trust_
     write(repo, "read\n", "NOTES.md")
     top = devtools.commit(repo, "read and agreed", ssh_seed=A)
     got = gitsig.Owned(repo, top, "AppKata.md")
-    assert got.owners["AppKata.md"] == [theirs] and all(theirs in got.built_on("AppKata.md", c) for c in wrong)
+    assert got.owners["AppKata.md"] == [theirs] and all(theirs in built_on(got, "AppKata.md", c) for c in wrong)
     p, t, (out, added) = at_all_three(env, tid, tmp_path, exported(SshKeys(), 0))
     # the Authority's commit at the tip is the first the search comes to, for every file (R10.7.5: always found)
     assert not p.error and [s["commit"] for s in p.signers] == [top], p.error          # it was refused from 16 on

@@ -824,13 +824,6 @@ class Owned:
             self._built = (f, on)
         return self._built[1]
 
-    def built_on(self, f: str, commit: str) -> set[str]:
-        """The owners of `f` that `commit` is built on with no change to the file between (`built`), as a set.
-        An empty set for a commit that doesn't have the file as the tip has it. (This said None, which it never
-        gave: CR1 #967.)"""
-        on = self.built(f).get(commit, 0)
-        return {c for n, c in enumerate(self.owners[f]) if on >> n & 1}
-
     def start(self) -> str:
         """The commit to record for this version once it is applied (R10.7.2): the owner of the files, and for
         several owners the oldest commit that has all of them, and `since`, in its history: the merge that
