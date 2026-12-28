@@ -5047,6 +5047,29 @@ def _own_setup_downloaded(env, server, monkeypatch, status="NotSigned", signer="
     return install.install(env, {**APP, "selfSetup": True}, a, "exe", assets)
 
 
+# CR1, #933 (the owner's standing approval; the issue stays open for what sets the crash off). On the Windows 10 VM
+# AppKata crashed in Qt Quick's batch renderer after an install, and not with Qt Quick's software backend, which only
+# the tour used. The default is asked here for each kind of start on each platform, with the way back the environment is.
+def test_on_windows_appkata_draws_with_qt_quicks_software_backend_unless_the_environment_names_one():
+    import reqdocs
+    from appkata import app
+    said = {}
+    for windows in (True, False):
+        for tour in (True, False):
+            for given in (None, "rhi"):
+                env = {} if given is None else {"QT_QUICK_BACKEND": given}
+                app.draw_in_software(tour, windows=windows, env=env)
+                said[windows, tour, given] = env.get("QT_QUICK_BACKEND")
+    assert {k: v for k, v in said.items() if k[2] == "rhi"} == {(w, t, "rhi"): "rhi" for w in (True, False) for t in (True, False)}
+    assert [said[True, False, None], said[True, True, None], said[False, True, None], said[False, False, None]] == ["software"] * 3 + [None]
+    with open(app.__file__, encoding="utf-8") as f:
+        main = f.read().split("def main(")[1]
+    assert "draw_in_software(bool(a.tour))" in main and main.index("draw_in_software(") < main.index("from PySide6")       # before Qt reads it
+    assert main.count("QT_QUICK_BACKEND") == 0                  # ...and set nowhere else
+    assert ("On Windows AppKata draws its window with Qt Quick's software backend, not the graphics card's, unless "
+            "`QT_QUICK_BACKEND` is set in the environment.") in " ".join(reqdocs.item("R15.13").split())
+
+
 # CR1, #958 (the owner's decision B, walk thru of Dec 27). AppKata's own update kept, and at Restart AppKata ran, a
 # setup nothing verified: no checksum in its release and no Authenticode signature, which is R4.4's rule for any app
 # ("Unverified downloads can still be installed") applied to the one file that replaces the program doing the

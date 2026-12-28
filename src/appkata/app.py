@@ -385,6 +385,18 @@ def make_tray(app, backend, icon, show_window, request_quit):
     return tray
 
 
+def draw_in_software(tour: bool, windows: bool = os.name == "nt", env=None) -> None:
+    """Qt Quick's software backend for the tour, as ever, and on Windows for every start (R15.13),
+    unless the environment names a backend (`QT_QUICK_BACKEND`), which is the way back to the
+    graphics card's. On the Windows 10 VM AppKata crashed in Qt Quick's batch renderer after an
+    install (CR1, #933), and with the software backend, which has no such renderer, it didn't
+    (hyperfine 0 of 3, ripgrep 0 of 1). What sets the crash off isn't known yet, so until it is
+    Windows draws without that renderer. Before Qt is imported."""
+    env = os.environ if env is None else env
+    if tour or windows:
+        env.setdefault("QT_QUICK_BACKEND", "software")
+
+
 def main(argv: list[str] | None = None) -> int:
     if os.name == "nt" and sys.stdout is None:      # the windowed appkata.exe: print to the console it was started from
         import ctypes
@@ -399,10 +411,9 @@ def main(argv: list[str] | None = None) -> int:
     if a.install_self:          # before the one-AppKata hand-off (R1.9): it never reaches a running AppKata
         return install_self()
 
-    if a.tour:
-        if os.name != "nt":
-            os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        os.environ.setdefault("QT_QUICK_BACKEND", "software")
+    if a.tour and os.name != "nt":
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    draw_in_software(bool(a.tour))
     os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
 
     from PySide6.QtCore import QMetaObject, Q_ARG, QTimer, QUrl
