@@ -849,12 +849,15 @@
     952,
     953,
     954,
-    955
+    955,
+    963
    ],
    "files": [
     "src/appkata_core/gitsig.py",
     "tests/test_trust.py",
-    "src/appkata_core/transfer.py"
+    "src/appkata_core/transfer.py",
+    "docs/requirements/R7-sources-perspective.md",
+    "docs/requirements/R11-settings.md"
    ],
    "depends_on": [
     "U55"
@@ -14727,6 +14730,18 @@
    "size": "small",
    "proof": "A test of the case",
    "note": "Left over from #945's pass 4 (Dec 25), the stopping pass."
+  },
+  {
+   "finding": 963,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "docs/requirements/R7-sources-perspective.md"
+   ],
+   "size": "small",
+   "proof": "A test at 253 and 254 that asks git",
+   "note": "Found by U57's implementer while fixing #953 (same class); fixed in U57 as small and in its own files."
   },
   {
    "finding": 956,
