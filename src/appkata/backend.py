@@ -1010,11 +1010,13 @@ class Backend(QObject):
     def _say_kept(self) -> None:
         """Say what was kept for the window, once, as one message that stays (toastKept): what the
         record has of AppKata's own setup, and what a Quit stopped while there was no window to say
-        it in (_say_stopped)."""
-        stopped, self._stopped_said = self._stopped_said, []
-        if stopped:
-            names = [text.rpartition(": Cancelled by app quit")[0] for text in stopped]
-            stopped = [f"{', '.join(names)}: Cancelled by app quit"]
+        it in (_say_stopped).
+
+        What a Quit stopped is in no record, only in this AppKata's list, so the list is emptied
+        only once the record's work is over, and that work's failing ends neither: the list was
+        emptied first, and a record that couldn't be read or rewritten then (a busy database, an
+        I/O error) raised with the names in no variable, said at no opening (PR #970's review,
+        P2-4). The record's note stays where it is then, for the next opening."""
         said = {}
 
         def take(rec):
@@ -1022,9 +1024,17 @@ class Backend(QObject):
                 return None
             said["text"], said["kind"] = rec.pop(SETUP_NOTE), rec.pop(SETUP_NOTE_KIND, None)
             return rec
-        row = self.db.one("SELECT record FROM installs WHERE url=?", (APPKATA_REPO,))
-        if row and SETUP_NOTE in (row["record"] or ""):         # no transaction for the window's every opening
-            self.db.change_record(APPKATA_REPO, take)
+        try:
+            row = self.db.one("SELECT record FROM installs WHERE url=?", (APPKATA_REPO,))
+            if row and SETUP_NOTE in (row["record"] or ""):     # no transaction for the window's every opening
+                self.db.change_record(APPKATA_REPO, take)
+        except Exception:       # noqa: BLE001
+            log.exception("reading what the record kept for the window: it stays there for the next opening")
+            said = {}           # nothing was taken from the record: a rewrite that raised wrote nothing
+        stopped, self._stopped_said = self._stopped_said, []
+        if stopped:
+            names = [text.rpartition(": Cancelled by app quit")[0] for text in stopped]
+            stopped = [f"{', '.join(names)}: Cancelled by app quit"]
         text = said.get("text")
         kind = said["kind"] if said.get("kind") in ("info", "error") else "error" if said else "info"
         if text is not None:

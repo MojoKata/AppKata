@@ -2884,6 +2884,34 @@ def test_why_a_setup_installed_nothing_while_the_window_is_closed_to_the_tray_is
             ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
 
 
+# PR #970's review, P2-4 (a regression of V6's fix). What a Quit stopped was taken out of its list before the
+# record's note was read and rewritten, so when that raised (a busy database, an I/O error) the names were in no
+# variable any more and "<app>: Cancelled by app quit" was said at no opening. How it slipped past: the test of the
+# one message had a database that always answered. The class is something kept to be said once, given up before the
+# step that can fail. So each call of the database's on that road is made to raise here: what the Quit stopped is
+# said all the same, the record's note stays for the next opening, and nothing raises into the window's slot.
+@pytest.mark.parametrize("fails", ["one", "change_record"])
+def test_what_a_quit_stopped_is_said_as_the_window_opens_though_the_records_note_cant_be_taken(be, pending, slow, monkeypatch, fails):
+    import sqlite3
+    from appkata import backend
+    pending("everyone")
+    says = "Update not installed: setup failed (exit code 5). Restart to try again"
+    assert backend.keep_setup_note(be.db, says)
+    be.windowHidden()
+    be._say_stopped("Demo: Cancelled by app quit")
+    assert be._stopped_said == ["Demo: Cancelled by app quit"] and slow.kept == []
+
+    def busy(*a, **kw):
+        raise sqlite3.OperationalError("database is locked")
+    with monkeypatch.context() as m:
+        m.setattr(be.db, fails, busy)
+        be.windowShown()
+    assert slow.kept == [("info", "Demo: Cancelled by app quit")] and be._stopped_said == []
+    assert own_install(be)[1]["setupNote"] == says              # not said, so not taken: the next opening says it
+    be.windowHidden(), be.windowShown()
+    assert slow.kept[1:] == [("error", says)] and "setupNote" not in own_install(be)[1]
+
+
 # CR1, #912 (the owner's decision A, walk thru of Dec 27). On the VM the reason kept for the next start was a toast like
 # any other: gone 4.5 s after a window that was still opening, the only telling of why the update didn't install, and
 # dropped from the record by then. And a minimized window counted as open, so a reason that came then was a toast
