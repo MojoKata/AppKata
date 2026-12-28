@@ -118,7 +118,9 @@ of a name's limits, that limit and nothing else: the name's 253 characters or a 
 is written or in its IDNA form, or a part with nothing in it. The SSH message and the https
 one say that the scheme is written in small letters, and an address whose scheme isn't is told
 the one for its form; a limit's message is given only to an address whose scheme is, and says
-nothing of it. A web address of a file on a forge is read as a browser shows it: the
+nothing of it. An `https` host is told a limit only where it is refused for that limit: a part's
+63 as it is written is counted between IDNA's other dots (`。`, `．`, `｡`) too, as the host's IDNA
+form is made. A web address of a file on a forge is read as a browser shows it: the
 percent-encoded characters in its branch and its path (`%20` for a space, `%C3%A9` for é) stand
 for the characters themselves. When the URL points to a file, that file must exist in the
 repository, its name matched without regard to case: AppKata never takes another `AppKata.md` in

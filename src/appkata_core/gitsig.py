@@ -184,8 +184,8 @@ def _over_a_limit(host: str) -> str:
     for the refusal's message alone, and takes or refuses nothing. A host in ASCII that the pattern took is
     refused for nothing else, so it always has one.
 
-    Each limit as it is written is asked before any form is made, so no codec reads a host or a part longer than
-    a name's (P1-1).
+    Each limit as it is written is asked before any form is made, so no codec makes the form of a host longer
+    than a name or of a part longer than a part of one (P1-1).
 
     A part's IDNA form is made by the steps Python's codec takes (`encodings.idna.ToASCII`), which is what refuses
     the host (`http._a_name_as_sent`), and a host with a part that has no form by them is over no limit in its
@@ -198,13 +198,20 @@ def _over_a_limit(host: str) -> str:
     IDNA's other dots (`。`, `．`, `｡`) are characters no host is spelled with. The host was split at all four here,
     as the codec splits it, so `。example.org` was told it has two dots with nothing between them: it has one such
     dot, and by the rule none. A part that holds one has no IDNA form as one part, and the host is told no limit
-    in that form (CR1 #973)."""
+    in that form (CR1 #973).
+
+    A part's 63 as it is written is the one limit counted between all four dots, since that is where the rule
+    that refuses counts it (`http._idna`), so every limit told is one the host is refused for. It was counted
+    between `.` alone, with the rest: 40 `a`, `。` and 23 `a` was told a part is over 63 characters, and the rule
+    refuses that host for its `。` alone, as it does with one `a` fewer, and takes it with `.` in its place. Such
+    a host is told no limit (#1011's review, P1-4; the owner's answer, B). The name's 253 as it is written stays
+    as the rule counts it: a final `.` apart, and any other dot a character."""
     if len(host) - host.endswith(".") > _LONGEST_NAME:
         return HOST_TOO_LONG
     parts = host.split(".")
     if "" in parts[:-1]:                                    # (what follows a final dot is no part)
         return EMPTY_PART
-    if any(len(part) > _LONGEST_PART for part in parts):
+    if any(len(part) > _LONGEST_PART for part in _IDNA_DOTS.split(host)):
         return PART_TOO_LONG
     sent = []
     for part in parts:

@@ -5178,12 +5178,22 @@ def test_an_https_host_with_a_part_that_has_no_idna_form_is_told_no_limit_in_tha
 # rule that refuses reads `.` alone as a dot: `。`, `．` and `｡` are characters to it, of no host. So a host that
 # starts with one was told "two dots with nothing between them", of one dot with nothing before it, where what is
 # wrong is the character. How it slipped past: #972's, from the other side: the test split a host as the message's
-# rule did. The class is the same, and the count below splits at `.` as the refusing rule does. A host told a limit
+# rule did. The class is the same, and the count below splits at `.` as the refusing rule does. A host told the 253
 # as it is written is over it with those characters counted as the characters they are.
+#
+# #1011's review, P1-4 (the owner's answer, B). That left one limit told by a count the refusing rule doesn't make:
+# a part's 63 as it is written was counted between `.` alone, and the rule's own 63 (`http._idna`) is counted between
+# all four dots. So 40 `a`, `。` and 23 `a` was told "a part ... is over 63 characters", and the rule refuses it for
+# its `。` alone: with `.` in its place the host is taken. A part's 63 as written is told where the rule counts it,
+# and that host is told what an https address is held to. How it slipped past: each test of a limit's message has
+# a count of its own beside the message's, and #973 moved both to `.` together; none asked the rule. The class is
+# "a message's reason that isn't the refusal's", and its test is the invariant after the count's, which asks the
+# rule itself, piece by piece, whether it refuses a host for the limit the host is told.
 IDNA_DOTS = {"first": ("。example.org", ""), "first-full-width": ("．example.org", ""), "first-half-width": ("｡example.org", ""),
              "first-in-a-part": ("a.。b.example", ""), "two-together": ("a。。b.example", ""), "last": ("example.org。", ""),
              "after-a-name-of-253": (".".join(["a" * 50] * 4 + ["a" * 49]) + "。", "HOST_TOO_LONG"),
-             "in-a-part-of-64": ("a" * 40 + "。" + "a" * 23 + ".example", "PART_TOO_LONG"),
+             "in-a-part-of-64": ("a" * 40 + "。" + "a" * 23 + ".example", ""),
+             "beside-a-part-of-64": ("a" * 64 + "。b.example", "PART_TOO_LONG"),
              "in-a-part-of-63-that-would-be-64-as-sent": ("ü" * 57 + "。.example", ""),
              "a-real-empty-part-beside-one": ("a..。b.example", "EMPTY_PART")}
 
@@ -5198,19 +5208,26 @@ def test_an_https_host_with_another_of_idnas_dots_is_told_a_limit_only_as_the_ru
         assert str(e.value) == (said or gitsig.NOT_AN_HTTPS_ADDRESS)
 
 
+def hosts_the_count_draws():
+    """The hosts the two tests below ask: each part alone and each pair of parts, each part four times before a last
+    one that brings the whole to either side of 253, and the hosts of every other test of an https host's limits,
+    all with and without a final dot where the pattern takes them."""
+    parts = ["a", "a" * 63, "a" * 64, "A" * 64, "", "xn--tda", "ü", "ü" * 57, "ü" * 58, "u\u0308" * 31, "u\u0308" * 32, "ａ" * 60, "a" * 50, "ü" * 50, "ß", "a-",
+             "\u0301a", "exa⒈", "xn--abc", "\u00ad", "‥", "xn--" + "ü" * 59, "xn--" + "ü" * 40, "XN--ü", "ü" + "a" * 55, "a" * 61, "a\u00ad",
+             "\u00ad" * 63, "ß" * 40, "。example", "a。", "。", "a．b", "a｡b", "ü" * 56 + "。", "a" * 60 + "。" + "a" * 60, "a" * 64 + "｡a", "a．" + "a" * 64]
+    hosts = {".".join(c) + end for k in (1, 2) for c in __import__("itertools").product(parts, repeat=k) for end in ("", ".")}
+    hosts |= {".".join([p] * 4 + [last]) + end for p in parts for last in ("a" * 25, "a" * 26, "a" * 49, "a" * 50, "aaa", "a" * 9) for end in ("", ".")}
+    hosts |= {h for case in OVER_A_LIMIT.values() for h in case[:1]} | set(HOSTS_OF_OTHER_SCRIPTS) | set(HOSTS_NO_TRUST_CAN_HAVE)
+    hosts |= {h for case in NO_IDNA_FORM.values() for h in case[:1]} | {h for case in IDNA_DOTS.values() for h in case[:1]}
+    return sorted(h for h in hosts if gitsig._HTTPS.match(f"https://{h}/x"))
+
+
 def test_a_host_is_told_a_limit_only_when_it_is_over_it_and_a_refused_host_in_ascii_always_is():
     """The message's rule beside the rule that refuses (`_a_host`): each host that is told a limit is refused, and is
     over that limit by a count made here; a host that is taken is told none; and a host in ASCII, which is refused
     for a limit and nothing else, is told one whenever it is refused."""
     from appkata_core import http
-    parts = ["a", "a" * 63, "a" * 64, "A" * 64, "", "xn--tda", "ü", "ü" * 57, "ü" * 58, "u\u0308" * 31, "u\u0308" * 32, "ａ" * 60, "a" * 50, "ü" * 50, "ß", "a-",
-             "\u0301a", "exa⒈", "xn--abc", "\u00ad", "‥", "xn--" + "ü" * 59, "xn--" + "ü" * 40, "XN--ü", "ü" + "a" * 55, "a" * 61, "a\u00ad",
-             "\u00ad" * 63, "ß" * 40, "。example", "a。", "。", "a．b", "a｡b", "ü" * 56 + "。", "a" * 60 + "。" + "a" * 60]
-    hosts = {".".join(c) + end for k in (1, 2) for c in __import__("itertools").product(parts, repeat=k) for end in ("", ".")}
-    hosts |= {".".join([p] * 4 + [last]) + end for p in parts for last in ("a" * 25, "a" * 26, "a" * 49, "a" * 50, "aaa", "a" * 9) for end in ("", ".")}
-    hosts |= {h for case in OVER_A_LIMIT.values() for h in case[:1]} | set(HOSTS_OF_OTHER_SCRIPTS) | set(HOSTS_NO_TRUST_CAN_HAVE)
-    hosts |= {h for case in NO_IDNA_FORM.values() for h in case[:1]} | {h for case in IDNA_DOTS.values() for h in case[:1]}
-    hosts = sorted(h for h in hosts if gitsig._HTTPS.match(f"https://{h}/x"))
+    hosts = hosts_the_count_draws()
     told = {h: gitsig._over_a_limit(h) for h in hosts}
     assert len(hosts) > 1000 and {gitsig.HOST_TOO_LONG, gitsig.HOST_TOO_LONG_AS_SENT, gitsig.PART_TOO_LONG, gitsig.PART_TOO_LONG_AS_SENT, gitsig.EMPTY_PART, ""} == set(told.values())
 
@@ -5218,13 +5235,14 @@ def test_a_host_is_told_a_limit_only_when_it_is_over_it_and_a_refused_host_in_as
         """The limit a host is over, counted here: as it is written, and then by the form the codec itself makes of
         each part, one part at a time, and by why it makes none ("label too long" is a part's 63 in that form, and
         any other reason is no limit: CR1 #972). A part is what stands between two `.`, and one that holds another
-        of IDNA's dots has no form as one part: the codec makes two of it (CR1 #973)."""
+        of IDNA's dots has no form as one part: the codec makes two of it (CR1 #973). A part's 63 as it is written
+        is the one count made between all four dots, as the rule that refuses makes it (#1011's review, P1-4)."""
         written = (h[:-1] if h.endswith(".") else h).split(".")
         if len(h) - h.endswith(".") > 253:
             return gitsig.HOST_TOO_LONG
         if "" in written:
             return gitsig.EMPTY_PART
-        if max(map(len, written)) > 63:
+        if max(map(len, re.split("[.\u3002\uff0e\uff61]", h))) > 63:
             return gitsig.PART_TOO_LONG
         forms, why = [], set()
         for part in written:
@@ -5245,6 +5263,43 @@ def test_a_host_is_told_a_limit_only_when_it_is_over_it_and_a_refused_host_in_as
         # (a host told a limit in its IDNA form has that form but for its length, part by part)
         if said in (gitsig.PART_TOO_LONG_AS_SENT, gitsig.HOST_TOO_LONG_AS_SENT):
             assert not http._a_name_as_sent(h), h
+
+
+def test_a_limit_a_host_is_told_is_a_limit_the_rule_refuses_it_for():
+    """An invariant of every host the count above draws: the limit a host is told is one the rule that refuses
+    (`http._a_name_as_sent`) refuses it for, asked of the rule's own pieces and never counted here (#1011's review,
+    P1-4). The name's 253 as it is written is the count the rule makes, a final `.` apart and no other dot; a
+    part's 63 as it is written is `_idna`'s own refusal of the host; an empty part is the rule's refusal of the
+    host's dots alone, each part between them made `a`; a part's 63 in its IDNA form is the codec's "label too
+    long" of a part the rule reads; and the name's 253 in that form is the rule's count of the form `_idna` makes."""
+    from appkata_core import http
+
+    def why_not(name):
+        """Why `_idna` makes no form of a name, "" where it makes one: its own reason, or the codec's."""
+        try:
+            http._idna(name)
+        except UnicodeError as e:
+            return getattr(e, "reason", "") or str(e)
+        return ""
+
+    def as_sent(name):
+        return "" if why_not(name) else http._idna(name)
+    refused_for = {
+        gitsig.HOST_TOO_LONG: lambda h: len(h) - h.endswith(".") > http._LONGEST_NAME,
+        gitsig.EMPTY_PART: lambda h: not http._a_name_as_sent(".".join(p and "a" for p in http._IDNA_DOTS.split(h))),
+        gitsig.PART_TOO_LONG: lambda h: why_not(h) == "a part of the name is more than 63 characters",
+        gitsig.PART_TOO_LONG_AS_SENT: lambda h: "label too long" in {why_not(p) for p in http._IDNA_DOTS.split(h)},
+        gitsig.HOST_TOO_LONG_AS_SENT: lambda h: len(as_sent(h)) - as_sent(h).endswith(".") > http._LONGEST_NAME}
+    told = {h: gitsig._over_a_limit(h) for h in hosts_the_count_draws()}
+    assert set(told.values()) == {*refused_for, ""}
+    assert ("An `https` host is told a limit only where it is refused for that limit: a part's 63 as it is written is counted between IDNA's other "
+            "dots (`。`, `．`, `｡`) too, as the host's IDNA form is made.") in " ".join(reqdocs.item("R7.6.1").split())
+    assert {h: said for h, said in told.items() if said and not refused_for[said](h)} == {}
+    # and the host of the finding, with its neighbours: `.` for the `。` is a name, and one `a` more on either side is a part of 64
+    host = "a" * 40 + "。" + "a" * 23 + ".example"
+    assert gitsig._over_a_limit(host) == "" and gitsig.https_target(f"https://{host}/x") is None
+    assert gitsig.https_target(f"https://{host.replace('。', '.')}/x") == ("", host.replace("。", "."), "")
+    assert gitsig._over_a_limit("a" * 64 + host[40:]) == gitsig._over_a_limit(host[:41] + "a" * 64 + ".example") == gitsig.PART_TOO_LONG
 
 
 # B4-3 (#945's review, pass 2) and CR1 #949. R7.6.1 said an https host's letters are those of any script, and the pattern
@@ -5361,7 +5416,7 @@ def test_an_https_host_outside_ascii_with_a_part_idna_2008_has_no_name_for_is_re
     # these shapes, and over each limit, to being taken.
     limits = [s for s in re.split(r"(?<=[.)]) (?=[A-Z(])", " ".join(reqdocs.item("R7.6.1").split()))
               if re.search(r"\bhost\b", s) and re.search(r"limit|\b253\b|\b63\b|any length", s)]
-    assert len(limits) == 4 and all(("`https`" in s or "https://" in s) != ("An SSH address's host" in s) for s in limits), limits
+    assert len(limits) == 5 and all(("`https`" in s or "https://" in s) != ("An SSH address's host" in s) for s in limits), limits
     for host in [*alone, "a" * 64 + ".example", "a..example", ".".join(["a" * 50] * 6), "xn--" + "a" * 70 + ".example"]:
         assert gitsig.ssh_target(f"ssh://git@{host}/x") == ("git", host, "") == gitsig.ssh_target(f"git@{host}:jo/reviews.git"), host
     if asked_to_connect("https://straße.example/x") == "xn--strae-oqa.example:443":         # this git reads hosts by IDNA 2008
