@@ -69,7 +69,9 @@ https: address (…)". Where a limit or a form is broken, it states what works, 
 or an address:port". The name stays on a button or a title that acts on AppKata itself
 (**Restart AppKata**, **Keep AppKata open**, "AppKata is quitting"), where it names the product
 and not the speaker (its row among the apps, "AppKata 1.2 installed.", `AppKata.md`, an AppKata
-export, `AppKata.log`), and in the App log (R14) and the Audit (R13). An installed app's own
+export, `AppKata.log`), and in the App log (R14) and the Audit (R13). The rule stops at the
+window: a launcher's text on a terminal (R17.4) and the command line's keep naming AppKata, since
+their reader isn't in it and has to be told whose text it is. An installed app's own
 name before a message ("<App>: Cancelled by app quit") is not the name this rule means.
 
 R5.6. **App Detail panel.** Clicking an app in Apps or Catalog opens a closable App Detail

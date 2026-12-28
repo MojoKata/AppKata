@@ -5149,6 +5149,21 @@ def test_no_toast_and_no_error_names_the_app_but_where_it_names_the_product():
     assert "Where a limit or a form is broken, it states what works, not what doesn't" in r
 
 
+def test_the_rule_for_a_message_stops_at_the_window_and_a_launchers_terminal_text_names_the_app():
+    # The owner's answer to #1025's P1-13 (B): R5.5.2's reason is that a message's reader is in the app, which a
+    # terminal's reader isn't. So the requirement says where the rule stops, and the launcher's text stays as it is.
+    import reqdocs
+    from appkata_core import sandbox
+    r = " ".join(reqdocs.item("R5.5.2").split())
+    assert ("The rule stops at the window: a launcher's text on a terminal (R17.4) and the command line's keep naming AppKata, since their "
+            "reader isn't in it and has to be told whose text it is.") in r
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "src", "appkata_core", "sandbox.py"), encoding="utf-8") as f:
+        src = f.read()
+    assert "AppKata keeps to where it led: if the change is yours, take the folder out in the app's Sandbox dialog" in src
+    assert sandbox.__name__ and 'printf "AppKata: bubblewrap (bwrap) isn\'t installed' in src
+
+
 # ...and the texts the QML shows, which said what AppKata does, can't do or will do ("AppKata keeps to it for
 # updates.", "If they sign again, AppKata asks again."): each text of a .qml file that names AppKata is one of these,
 # or fails. What stays is R5.5.2's: a button, title or label that acts on AppKata itself or names that choice, the
