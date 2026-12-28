@@ -192,10 +192,16 @@ def _over_a_limit(host: str) -> str:
     IDNA form: it has none. The form was made by nameprep and Punycode alone, which make one of two kinds of part
     the codec has none for: one that starts `xn--` and isn't in ASCII, and one nameprep maps to nothing (a soft
     hyphen). So `xn--` and 59 `ü`, 63 characters and no part of any name, was told its part is over 63
-    characters in its IDNA form, and shortened to the limit it was refused as before (CR1 #972)."""
+    characters in its IDNA form, and shortened to the limit it was refused as before (CR1 #972).
+
+    A host's parts are what stands between its `.`, as the rule that refuses reads them (`http._a_host`), for which
+    IDNA's other dots (`。`, `．`, `｡`) are characters no host is spelled with. The host was split at all four here,
+    as the codec splits it, so `。example.org` was told it has two dots with nothing between them: it has one such
+    dot, and by the rule none. A part that holds one has no IDNA form as one part, and the host is told no limit
+    in that form (CR1 #973)."""
     if len(host) - host.endswith(".") > _LONGEST_NAME:
         return HOST_TOO_LONG
-    parts = _IDNA_DOTS.split(host)
+    parts = host.split(".")
     if "" in parts[:-1]:                                    # (what follows a final dot is no part)
         return EMPTY_PART
     if any(len(part) > _LONGEST_PART for part in parts):
@@ -208,8 +214,8 @@ def _over_a_limit(host: str) -> str:
                 form = encodings.idna.nameprep(part)
             except UnicodeError:                            # no part of a name at all: that is what is wrong with it, and no limit
                 return ""
-            if not form or not form.isascii() and form.lower().startswith("xn--"):
-                return ""                                   # (nor is one mapped to nothing, or one outside ASCII that starts as a form does)
+            if not form or not form.isascii() and form.lower().startswith("xn--") or _IDNA_DOTS.search(part):
+                return ""                                   # (nor is one mapped to nothing, one outside ASCII that starts as a form does, or one the codec reads as two)
             if not form.isascii():
                 form = "xn--" + form.encode("punycode").decode("ascii")
         sent.append(form)
