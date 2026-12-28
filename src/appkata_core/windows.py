@@ -808,10 +808,14 @@ def run_hidden(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True, text=True, creationflags=CREATE_NO_WINDOW if IS_WINDOWS else 0, **kw)
 
 
-def powershell(script: str, env: dict | None = None, timeout: float = 120) -> str:
-    """Run a PowerShell script (values passed in environment variables, never pasted into it)."""
+def powershell(script: str, env: dict | None = None, timeout: float = 120, started: bool = False) -> str:
+    """Run a PowerShell script (values passed in environment variables, never pasted into it).
+    `started`: the script starts a program that goes on after it (an MSIX app's Open), so it is
+    given what a started program is, the user's environment (platform.child_env), which is what
+    the program then has from it; otherwise this process's, as a command of AppKata's own."""
+    from .platform import child_env
     p = run_hidden(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
-                   env={**os.environ, **(env or {})}, timeout=timeout)
+                   env={**(child_env() if started else os.environ), **(env or {})}, timeout=timeout)
     if p.returncode:
         raise OSError(p.returncode, (p.stderr or p.stdout).strip().splitlines()[-1] if (p.stderr or p.stdout).strip() else "PowerShell failed")
     return p.stdout

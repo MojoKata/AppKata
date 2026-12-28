@@ -5334,6 +5334,22 @@ def test_an_app_opened_on_windows_by_its_program_is_given_the_users_environment(
     assert os.environ == {**appkata, "APPKATA_DATA": str(tmp_path / "demo")}       # AppKata's own is as it was
 
 
+def test_an_msix_app_opened_on_windows_is_started_by_a_powershell_given_the_users_environment(monkeypatch, tmp_path):
+    # PR #1018's review, P1-12: the third road, which the audit of starts didn't see (tests/test_install_review.py has
+    # the class). PowerShell's `Start-Process` starts the app, so what PowerShell is given is the app's to inherit.
+    import subprocess
+    from appkata_core import install, platform, windows
+    user, appkata = _as_the_windows_build(monkeypatch, tmp_path)
+    monkeypatch.setattr(platform, "_own", {})
+    platform.set_own("APPKATA_DATA", str(tmp_path / "demo"))
+    ran = []
+    monkeypatch.setattr(windows, "run_hidden", lambda cmd, **how: ran.append((cmd[0], cmd[-1], how["env"])) or subprocess.CompletedProcess(cmd, 0, "", ""))
+    install._launch_windows("Demo", {"msix": "Demo_1.0.0.0_x64__abc"})
+    assert len(ran) == 1 and ran[0][0] == "powershell.exe" and "Start-Process ('shell:AppsFolder" in ran[0][1]
+    assert ran[0][2] == {**user, "AK_N": "Demo_1.0.0.0_x64__abc"}               # the user's, and the one value the script reads
+    windows.powershell("Get-AppxPackage", {"AK_N": "x"})                        # a command of AppKata's own, read to its end: this process's
+    assert ran[1][2] == {**appkata, "APPKATA_DATA": str(tmp_path / "demo"), "AK_N": "x"}
+
 @pytest.mark.parametrize("ends", ["started", "refused", "raises"])
 def test_a_start_through_the_shell_gives_the_program_the_users_environment_and_this_process_keeps_its_own(monkeypatch, tmp_path, ends):
     import ctypes

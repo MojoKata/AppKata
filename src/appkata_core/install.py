@@ -3412,7 +3412,8 @@ def _launch_windows(name: str, rec: dict) -> None:
         if rec.get("msix"):
             windows.powershell("$p=Get-AppxPackage | ? PackageFullName -eq $env:AK_N | Select -First 1;"
                                "$id=@((Get-AppxPackageManifest $p).Package.Applications.Application)[0].Id;"
-                               "Start-Process ('shell:AppsFolder\\' + $p.PackageFamilyName + '!' + $id)", {"AK_N": rec["msix"]})
+                               "Start-Process ('shell:AppsFolder\\' + $p.PackageFamilyName + '!' + $id)", {"AK_N": rec["msix"]},
+                               started=True)        # the app's start: the user's environment, as every road's (CR1, #982)
             return
         icon = ((rec.get("entry") or {}).get("DisplayIcon") or "").split(",")[0].strip('"')
         if icon.lower().endswith(".exe") and os.path.isfile(icon) and not re.search(r"unins|uninstall", icon, re.I):

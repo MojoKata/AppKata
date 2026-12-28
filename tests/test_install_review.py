@@ -6079,44 +6079,152 @@ def test_an_appkata_started_by_appkata_begins_from_the_users_environment_and_kee
     selfinstall.start_again("/x/AppKata")
     assert started[1] == (["/x/AppKata"], {**_USERS, "APPKATA_DATA": "/home/u/data", "QT_FORCE_STDERR_LOGGING": "1"})
 
-# Every start of a program that outlives the call (Popen), by the environment it is given: the user's (child_env),
-# or, for the few judged here, another, with why. A new one fails until it is given the user's or judged.
+# Every start of a program in the source, by its kind and the environment it is given (CR1, #982).
+#
+# PR #1018's review, P1-12: this counted calls named `Popen` alone. A start by `subprocess.run`, a wrapper of the
+# source's own, `os.startfile`, Qt, or a script handed to PowerShell passed it unseen, and one such start of an app
+# was there: an MSIX app's Open ran PowerShell with AppKata's own environment, and its `Start-Process` started the
+# app. How it slipped past: the reader was written from the form #982's starts had (as #985's was, for writes). The
+# class is again a list kept by a reader that knows fewer forms than the language has. So every form is read, each
+# start is one of three kinds, and a form the reader doesn't know fails it:
+# - left running (Popen, os.startfile and its kin, Qt's openUrl and QProcess): the user's environment
+#   (`env=child_env()`), or judged below, by function, with why;
+# - through Windows' shell (shell_execute and what calls it): the user's, by the one swap around ShellExecuteEx
+#   (windows.as_a_started_program), which this holds to be around it;
+# - run to its end and read (subprocess.run and its kin, run_hidden, powershell, applog.run, flatpak.run): a command
+#   of AppKata's own, given this process's environment, as a kind (reported from this round for the owner: whether
+#   git, gpg, flatpak and the package manager are to be given the user's too). One whose words start a program
+#   that goes on after it (`Start-Process`, `gio launch`, `xdg-open`) is a start of that program, and is given the
+#   user's (`started=True`, or `env=child_env()`), or judged.
 _STARTS_GIVEN_ANOTHER_ENVIRONMENT = {
     ("appkata_core/flatpak.py", "_stream"): "a command of AppKata's, read to its end: `flatpak` with the environment flatpak.py makes for it",
     ("appkata_core/pkgbackend.py", "_stream"): "a command of AppKata's, read to its end: the package manager",
-    ("appkata_core/desktop.py", "open_folder"): "known, and the same fault: the file manager a folder opens in (reported with #982's fix)",
+    ("appkata_core/desktop.py", "open_folder"): "known, and the same fault (#1015): the file manager a folder opens in",
+    ("appkata/backend.py", "_install"): "known, and the same fault (#1015): the browser a link opens in (Qt's openUrl)",
 }
+# ...and QML's own way to open a link, by file: known, and the same fault (#1015)
+_QML_OPENS_LINKS = {"AppDetail.qml", "ExploreDialog.qml", "Main.qml", "ReviewDialog.qml", "SourcesView.qml"}
+_SUBPROCESS_USES = {"run", "Popen", "DEVNULL", "PIPE", "STDOUT", "CompletedProcess", "TimeoutExpired", "CalledProcessError", "SubprocessError",
+                    "list2cmdline"}
+_LEFT_RUNNING = re.compile(r"^(Popen|startfile|system|popen|exec[lv]p?e?|spawn[lv]p?e?|posix_spawnp?|openUrl|openUrlExternally|startDetached|QProcess)$")
+_RUN_TO_ITS_END = {"run", "call", "check_call", "check_output", "getoutput", "getstatusoutput"}       # of subprocess
+_OWN_RUNNERS = {"run_hidden", "powershell"}                                                           # of windows.py
+_THROUGH_THE_SHELL = {"shell_execute", "run_held", "run_script_elevated", "run_elevated"}
+_WINDOWS_OWN_STARTS = re.compile(r"^(ShellExecute\w*|CreateProcess\w*|WinExec)$")
+_STARTS_A_PROGRAM = re.compile(r"Start-Process|Invoke-Item|\bsaps\b|shell:AppsFolder|^(xdg-open|gtk-launch|open|explorer(\.exe)?|notepad(\.exe)?|start)\b"
+                               r"|^gio (launch|open)\b|^flatpak run\b|^cmd(\.exe)? /c start\b", re.I)
 
 
-def test_every_program_the_source_starts_and_leaves_running_is_given_the_users_environment_or_is_judged():
+def _starts_in(source: str, rel: str) -> dict:
+    """Each start of a program in a Python source: {"left running" | "run to its end" | "through the shell" |
+    "Windows' own": [(function, given the user's environment?, starts a program that goes on?)]}, and under
+    "unknown" each use of `subprocess` this reader has no kind for."""
     import ast
+    tree = ast.parse(source)
+    found = {"left running": [], "run to its end": [], "through the shell": [], "Windows' own": [], "unknown": []}
+    modules = {"subprocess"}                    # the names `subprocess` goes by here
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules |= {a.asname or a.name for a in node.names if a.name == "subprocess"}
+        if isinstance(node, ast.ImportFrom) and node.module in ("subprocess", "os"):
+            found["unknown"] += [f"from {node.module} import {a.name}" for a in node.names
+                                 if node.module == "subprocess" or _LEFT_RUNNING.match(a.name)]
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in modules and node.attr not in _SUBPROCESS_USES | _RUN_TO_ITS_END:
+            found["unknown"].append(f"subprocess.{node.attr}")
+
+    def users(call) -> bool:
+        env = next((k.value for k in call.keywords if k.arg == "env"), None)
+        started = next((k.value for k in call.keywords if k.arg == "started"), None)
+        return (isinstance(env, ast.Call) and getattr(env.func, "id", getattr(env.func, "attr", None)) == "child_env" and not env.args) or \
+            (isinstance(started, ast.Constant) and started.value is True)
+
+    def goes_on(call) -> bool:
+        words = [n.value for arg in call.args for n in ast.walk(arg) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+        lists = [" ".join(e.value for e in arg.elts if isinstance(e, ast.Constant) and isinstance(e.value, str))
+                 for arg in call.args for arg in [arg] if isinstance(arg, (ast.List, ast.Tuple))]
+        return any(_STARTS_A_PROGRAM.search(w) for w in words + lists)
+
+    def walk(node, inside, swapped):
+        for child in ast.iter_child_nodes(node):
+            here = child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and inside is None else inside
+            swap = swapped or (isinstance(child, ast.With) and any("as_a_started_program" in ast.unparse(i.context_expr) for i in child.items))
+            if isinstance(child, ast.Call):
+                name = getattr(child.func, "attr", None) or getattr(child.func, "id", None) or ""
+                of = getattr(getattr(child.func, "value", None), "id", None)
+                if _LEFT_RUNNING.match(name) and not (name in ("system", "popen") and of not in ("os", None)):
+                    found["left running"].append((here, users(child), True))
+                elif (name in _RUN_TO_ITS_END and (of in modules or of in ("applog", "flatpak") or (of is None and rel.endswith("flatpak.py") and name == "run"))) \
+                        or name in _OWN_RUNNERS:
+                    found["run to its end"].append((here, users(child), goes_on(child)))
+                elif name in _THROUGH_THE_SHELL:
+                    found["through the shell"].append((here, True, True))
+                elif _WINDOWS_OWN_STARTS.match(name):
+                    found["Windows' own"].append((here, swap, True))
+            walk(child, here, swap)
+    for top in tree.body:
+        if isinstance(top, ast.ClassDef):
+            walk(top, None, False)
+        else:
+            walk(ast.Module(body=[top], type_ignores=[]), None, False)
+    return found
+
+
+def test_the_reader_of_starts_knows_each_form_a_program_is_started_in():
+    # each form a start has been or could be written in, read as the kind it is; and a form it has no kind for is named
+    forms = {
+        "import subprocess\ndef f():\n    subprocess.Popen(['app'])": ("left running", [("f", False, True)]),
+        "import subprocess as sp\ndef f():\n    sp.Popen(['app'], env=child_env())": ("left running", [("f", True, True)]),
+        "import os\ndef f(p):\n    os.startfile(p)": ("left running", [("f", False, True)]),
+        "import os\ndef f(p):\n    os.execv(p, [p])\n    os.spawnlp(0, p)\n    os.system(p)": ("left running", [("f", False, True)] * 3),
+        "def f(u):\n    QDesktopServices.openUrl(u)\n    QProcess.startDetached('app')": ("left running", [("f", False, True)] * 2),
+        "import subprocess\ndef f():\n    subprocess.run(['git', 'status'])": ("run to its end", [("f", False, False)]),
+        "import subprocess\ndef f():\n    subprocess.check_output(['gio', 'launch', 'x.desktop'])": ("run to its end", [("f", False, True)]),
+        "import subprocess\ndef f():\n    subprocess.run(['xdg-open', p], env=child_env())": ("run to its end", [("f", True, True)]),
+        "def f(n):\n    windows.powershell('Start-Process (\"shell:AppsFolder\\\\\" + $env:N)', {'N': n})": ("run to its end", [("f", False, True)]),
+        "def f(n):\n    windows.powershell('saps $env:N', {'N': n}, started=True)": ("run to its end", [("f", True, True)]),
+        "def f(n):\n    powershell('Get-AppxPackage')\n    run_hidden(['icacls', n])\n    applog.run(['apt', 'list'])": ("run to its end", [("f", False, False)] * 3),
+        "def f():\n    windows.shell_execute('setup.exe', '/S')\n    run_held(f, s, p)": ("through the shell", [("f", True, True)] * 2),
+        "def f(i):\n    shell32.ShellExecuteExW(i)": ("Windows' own", [("f", False, True)]),
+        "def f(i):\n    with as_a_started_program():\n        ok = shell32.ShellExecuteExW(i)": ("Windows' own", [("f", True, True)]),
+        "def f(i):\n    kernel32.CreateProcessW(i)": ("Windows' own", [("f", False, True)]),
+        "from subprocess import Popen\ndef f():\n    Popen(['app'])": ("unknown", ["from subprocess import Popen"]),
+        "from os import startfile": ("unknown", ["from os import startfile"]),
+        "import subprocess\ndef f():\n    subprocess.getstatus('app')": ("unknown", ["subprocess.getstatus"]),
+    }
+    for source, (kind, starts) in forms.items():
+        found = _starts_in(source, "appkata_core/x.py")
+        assert found[kind] == starts, (source, found)
+        assert kind in ("unknown", "left running") or not found["unknown"], (source, found)
+    assert _starts_in("def f():\n    run(['remotes'])", "appkata_core/flatpak.py")["run to its end"] == [("f", False, False)]      # flatpak.py's own `run`
+    assert _starts_in("def f(c):\n    c.execute('SELECT 1')\n    bus.call('x')\n    app.exec()", "appkata_core/db.py") == \
+        {"left running": [], "run to its end": [], "through the shell": [], "Windows' own": [], "unknown": []}      # a database's, D-Bus's and Qt's own
+
+
+def test_every_program_the_source_starts_is_given_the_users_environment_or_is_judged():
     src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
-    judged, starts = set(), 0
+    judged, counted, qml = set(), {}, set()
     for folder, _dirs, files in os.walk(src):
-        for file in (f for f in files if f.endswith(".py")):
+        for file in files:
             path = os.path.join(folder, file)
             rel = os.path.relpath(path, src).replace(os.sep, "/")
+            if file.endswith(".qml"):
+                with open(path, encoding="utf-8") as f:
+                    if re.search(r"openUrlExternally|QProcess|startDetached", f.read()):
+                        qml.add(file)
+            if not file.endswith(".py"):
+                continue
             with open(path, encoding="utf-8") as f:
-                tree = ast.parse(f.read())
-
-            def walk(node, inside):
-                nonlocal starts
-                for child in ast.iter_child_nodes(node):
-                    here = child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and inside is None else inside
-                    called = child.func if isinstance(child, ast.Call) else None
-                    if called is not None and (getattr(called, "attr", None) == "Popen" or getattr(called, "id", None) == "Popen"):
-                        starts += 1
-                        env = next((k.value for k in child.keywords if k.arg == "env"), None)
-                        users = isinstance(env, ast.Call) and getattr(env.func, "id", getattr(env.func, "attr", None)) == "child_env" and not env.args
-                        if not users:
-                            judged.add((rel, here))
-                    walk(child, here)
-            for top in tree.body:
-                if isinstance(top, ast.ClassDef):
-                    walk(top, None)
-                else:
-                    walk(ast.Module(body=[top], type_ignores=[]), None)
-    assert starts >= 10 and judged == set(_STARTS_GIVEN_ANOTHER_ENVIRONMENT), judged ^ set(_STARTS_GIVEN_ANOTHER_ENVIRONMENT)
+                found = _starts_in(f.read(), rel)
+            assert not found["unknown"], (rel, found["unknown"])
+            for kind, starts in found.items():
+                counted[kind] = counted.get(kind, 0) + len(starts)
+                # the user's environment, or judged: every one left running, and one run to its end that starts a program
+                judged |= {(rel, function) for function, users, goes_on in starts if not users and (goes_on or kind == "left running")}
+    assert judged == set(_STARTS_GIVEN_ANOTHER_ENVIRONMENT), judged ^ set(_STARTS_GIVEN_ANOTHER_ENVIRONMENT)
+    assert qml == _QML_OPENS_LINKS, qml ^ _QML_OPENS_LINKS
+    # the reader reads: each kind is there in the numbers the source has it in, and Windows' own start is the one, in its swap
+    assert counted["left running"] >= 12 and counted["run to its end"] >= 60 and counted["through the shell"] >= 8, counted
+    assert counted["Windows' own"] == 1 and counted["unknown"] == 0, counted
     said = " ".join(reqdocs.item("R1.3").split())
     assert ("A program AppKata starts that isn't AppKata (an installed app by **Open**, a setup or an uninstaller, the editor a log "
             "opens in) is given the user's environment, as the app menu or the Start menu gives it: what AppKata's packaging and its "
