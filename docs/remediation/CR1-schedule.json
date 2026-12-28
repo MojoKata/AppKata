@@ -734,7 +734,8 @@
     912,
     958,
     959,
-    960
+    960,
+    964
    ],
    "files": [
     "src/appkata/backend.py",
@@ -752,7 +753,12 @@
     "docs/testing.md",
     "docs/requirements/R1-platform-and-architecture.md",
     "docs/requirements/R4-installing-updating-and-uninstalling.md",
-    "src/appkata/qml/Main.qml"
+    "src/appkata/qml/Main.qml",
+    "src/appkata/qml/Toast.qml",
+    "docs/requirements/R3-app-metadata.md",
+    "tests/skips/tier1.txt",
+    "tests/test_forges.py",
+    "docs/remediation/CR1-schedule.json"
    ],
    "depends_on": [
     "U12"
@@ -891,6 +897,24 @@
    ],
    "depends_on": [
     "U55"
+   ]
+  },
+  {
+   "id": "U59",
+   "name": "One host rule under http.py, with one length limit",
+   "findings": [
+    968
+   ],
+   "files": [
+    "src/appkata_core/http.py",
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "tests/test_forges.py",
+    "tests/test_backend.py"
+   ],
+   "depends_on": [
+    "U56",
+    "U57"
    ]
   },
   {
@@ -1537,7 +1561,8 @@
     458,
     460,
     657,
-    755
+    755,
+    969
    ],
    "files": [
     "docs/requirements/R1-platform-and-architecture.md",
@@ -1558,7 +1583,8 @@
     "tests/test_single.py",
     "tests/test_windows.py",
     "src/appkata_core/sandbox.py",
-    "tests/test_platform_matrix.py"
+    "tests/test_platform_matrix.py",
+    "src/appkata/__main__.py"
    ]
   },
   {
@@ -1585,7 +1611,8 @@
     615,
     709,
     725,
-    849
+    849,
+    966
    ],
    "files": [
     "docs/architecture/A1-app-sandboxing/A1.7-screens.md",
@@ -14825,6 +14852,53 @@
    "size": "small",
    "proof": "The text tests of each message",
    "note": "The owner's walk thru of Dec 27 (#845's items 33 and 34): the owner's wording."
+  },
+  {
+   "finding": 964,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/http.py",
+    "tests/test_forges.py",
+    "docs/requirements/R3-app-metadata.md"
+   ],
+   "size": "small",
+   "proof": "253 and 254 as written and as sent",
+   "note": "Found by U57's implementer (Dec 28); in U56, which holds http.py and #950."
+  },
+  {
+   "finding": 966,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/qml/CatalogView.qml"
+   ],
+   "size": "medium",
+   "proof": "A test that bounds the tiles made per change",
+   "note": "Found by U56's implementer checking #911 (Dec 28): the rest of #911 for an AppKata that stays open."
+  },
+  {
+   "finding": 968,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/http.py",
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "tests/test_forges.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "The host tests of both modules against the one rule",
+   "note": "Found by U56's implementer (Dec 28): after U56 and U57 merge."
+  },
+  {
+   "finding": 969,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/__main__.py",
+    "tests/test_core.py"
+   ],
+   "size": "small",
+   "proof": "A test that importing every module starts nothing",
+   "note": "Found by U56's implementer (Dec 28), whose scan ran a real AppKata."
   },
   {
    "finding": 961,
