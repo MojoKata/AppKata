@@ -761,7 +761,8 @@
     "docs/remediation/CR1-schedule.json",
     "docs/requirements/R15-windows.md",
     "src/appkata_core/db.py",
-    "tests/skips/windows.txt"
+    "tests/skips/windows.txt",
+    "tests/test_core.py"
    ],
    "depends_on": [
     "U12"
@@ -778,6 +779,25 @@
     "src/appkata/qml/AppDetail.qml",
     "docs/requirements/R15-windows.md",
     "tests/test_windows.py"
+   ],
+   "depends_on": [
+    "U56"
+   ]
+  },
+  {
+   "id": "U61",
+   "name": "Follow-ups to U56: what a started app inherits, and an install's lock",
+   "findings": [
+    982,
+    983
+   ],
+   "files": [
+    "src/appkata_core/install.py",
+    "scripts/build-appimage.sh",
+    "src/appkata/app.py",
+    "src/appkata/backend.py",
+    "tests/test_backend.py",
+    "tests/test_install_review.py"
    ],
    "depends_on": [
     "U56"
@@ -15091,6 +15111,29 @@
    "size": "medium",
    "proof": "test_backend.py run in the Windows suite",
    "note": "Found by #970's round 1 (Dec 28)."
+  },
+  {
+   "finding": 982,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "scripts/build-appimage.sh",
+    "src/appkata/app.py"
+   ],
+   "size": "medium",
+   "proof": "What a started app gets: a test of its environment",
+   "note": "#970's pass 2 P2-5 (Dec 28), with APPKATA_DATA and the Basic style as siblings."
+  },
+  {
+   "finding": 983,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "A raise after the lock is taken gives it back",
+   "note": "Found by #970's round 2 (Dec 28), P2-2's class."
   }
  ],
  "shared_files": [
