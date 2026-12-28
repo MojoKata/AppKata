@@ -5055,7 +5055,8 @@ def test_appkatas_own_setup_named_as_a_path_waits_in_the_updates_folder(env, ser
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text("theirs")
     a = Asset("../../AppKata-Setup.exe", base + "/served.exe")
-    rec = install.install(env, {**APP, "selfSetup": True}, a, "exe", [a])
+    (root / "sums").write_text(hashlib.sha256(b"MZ the new setup").hexdigest() + "  ../../AppKata-Setup.exe\n")     # verified, as R2.11.5 asks of it
+    rec = install.install(env, {**APP, "selfSetup": True}, a, "exe", [a, Asset("SHA256SUMS", base + "/sums")])
     assert rec["pendingSetup"] == str(tmp_path / "data" / "updates" / "AppKata-Setup.exe")
     assert open(rec["pendingSetup"], "rb").read() == b"MZ the new setup" and [f.read_text() for f in theirs] == ["theirs"] * 2
     assert os.listdir(tmp_path / "data" / "updates") == ["AppKata-Setup.exe"] and _downloads() == []

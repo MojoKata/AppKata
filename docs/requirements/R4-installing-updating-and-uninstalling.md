@@ -288,7 +288,7 @@ The App Detail panel shows the result as a chip: **Verified**, **Checksum** (a c
 or **Unverified**. **Verified** means a signature was checked, by one of three: Windows, for a
 file with a valid Authenticode signature (R15.11); flatpak, against the key of the remote a
 Flatpak came from; or the package manager, against the keys of the repository a package came
-from (R16.3.6). Unverified downloads can still be installed. A failed check blocks the install
+from (R16.3.6). Unverified downloads can still be installed, but for AppKata's own Windows setup (R2.11.5). A failed check blocks the install
 and explains why.
 
 A file that is installed with administrator rights (a `.deb` or `.rpm`, R16.8.5; a Windows

@@ -2149,6 +2149,16 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             raise Cancelled()
         if app.get("selfSetup") and OS == "windows" and kind == "exe":
             # AppKata's own setup runs when the user restarts AppKata (R2.11.5)
+            if verified == "unverified":
+                # ...but not one that nothing verifies: no checksum of its release's and no Authenticode signature.
+                # Any other app's Unverified download can still be installed (R4.4); this file replaces the program
+                # that checks every other download, and runs with administrator rights for Everyone. Every release
+                # of AppKata has a checksum beside each file, so an honest one is never Unverified: only one made
+                # wrongly, or tampered with. It was kept with the hash of whatever came, and run at the restart
+                # (CR1, #958, the owner's decision B). It is not kept: the file is deleted on the way out.
+                log.warning("%s is AppKata's own setup and nothing verifies it (%s): not kept, and not run", name,
+                            why_not or "its release has no checksum for it, and it has no valid signature")
+                raise InstallError("Update not installed: download unverified (no checksum, no signature)")
             from .platform import data_dir
             updates = os.path.join(data_dir(), "updates")
             os.makedirs(updates, exist_ok=True)

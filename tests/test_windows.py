@@ -5030,17 +5030,55 @@ def test_a_scan_for_foreign_installs_goes_on_without_the_stores_apps_when_window
 # any program of the user's can write in. The record kept its path and not what had been verified,
 # so the restart had nothing to hold the file to.
 
-def _own_setup_downloaded(env, server, monkeypatch, status="NotSigned", signer=""):
+def _own_setup_downloaded(env, server, monkeypatch, status="NotSigned", signer="", checksum=True):
+    """AppKata's own setup, downloaded as an update: with its `.sha256` beside it, as every release of AppKata has
+    (docs/RELEASE.md), unless `checksum` is False."""
+    import hashlib
     from appkata_core import install
     monkeypatch.setattr(install, "OS", "windows")
     monkeypatch.setattr(w, "authenticode", lambda path: (status, signer))
     root, base = server
     (root / "AppKata-9.9.9-setup.exe").write_bytes(b"MZ the new setup")
     a = Asset("AppKata-9.9.9-setup.exe", base + "/AppKata-9.9.9-setup.exe")
-    return install.install(env, {**APP, "selfSetup": True}, a, "exe", [a])
+    assets = [a]
+    if checksum:
+        (root / "AppKata-9.9.9-setup.exe.sha256").write_text(hashlib.sha256(b"MZ the new setup").hexdigest() + "  AppKata-9.9.9-setup.exe\n")
+        assets.append(Asset("AppKata-9.9.9-setup.exe.sha256", base + "/AppKata-9.9.9-setup.exe.sha256"))
+    return install.install(env, {**APP, "selfSetup": True}, a, "exe", assets)
 
 
-@pytest.mark.parametrize("status, signer, verified", [("NotSigned", "", "unverified"), ("Valid", "AppKata", "signed"), ("", "", "unverified")])
+# CR1, #958 (the owner's decision B, walk thru of Dec 27). AppKata's own update kept, and at Restart AppKata ran, a
+# setup nothing verified: no checksum in its release and no Authenticode signature, which is R4.4's rule for any app
+# ("Unverified downloads can still be installed") applied to the one file that replaces the program doing the
+# checking, with administrator rights for Everyone. How it slipped past: the test below held exactly that, an
+# unsigned setup with no checksum recorded as "unverified" and kept. The class is a rule for every app applied to
+# AppKata's own, so each way a setup is or isn't verified is made here: kept with a checksum or a valid signature,
+# refused with neither, whatever the signature's state is short of valid.
+@pytest.mark.parametrize("status", ["NotSigned", "", "UnknownError", "NotTrusted"])
+def test_appkatas_own_setup_that_nothing_verifies_is_refused_and_not_kept(env, server, monkeypatch, tmp_path, status):
+    import re
+    import reqdocs
+    from appkata_core import install
+    from appkata_core.platform import data_dir
+    with pytest.raises(install.InstallError) as e:
+        _own_setup_downloaded(env, server, monkeypatch, status, checksum=False)
+    assert str(e.value) == "Update not installed: download unverified (no checksum, no signature)"
+    assert env.one("SELECT record FROM installs WHERE url=?", (APP["url"],)) is None        # nothing recorded: no setup waits
+    kept = [os.path.join(folder, f) for folder, _, files in os.walk(data_dir()) for f in files if f.lower().endswith((".exe", ".part"))]
+    assert kept == []                                           # ...and nothing of it is kept, to be run or resumed
+    r = re.sub(r"\s+", " ", reqdocs.item("R2.11.5"))
+    assert ("But a setup of its own that nothing verifies, with no checksum in its release and no valid Authenticode signature "
+            "(R4.4's Unverified), is refused, where any other app's can still be installed: AppKata says \"Update not installed: "
+            "download unverified (no checksum, no signature)\", keeps nothing of it and runs nothing.") in r
+    assert "Unverified downloads can still be installed, but for AppKata's own Windows setup (R2.11.5)." in re.sub(r"\s+", " ", reqdocs.item("R4.4"))
+
+
+def test_appkatas_own_setup_with_a_valid_signature_and_no_checksum_is_verified_and_kept(env, server, monkeypatch):
+    rec = _own_setup_downloaded(env, server, monkeypatch, "Valid", "AppKata", checksum=False)
+    assert (rec["verified"], rec["signer"], rec["pendingSignature"]) == ("signed", "AppKata", "Valid") and os.path.isfile(rec["pendingSetup"])
+
+
+@pytest.mark.parametrize("status, signer, verified", [("NotSigned", "", "checksum"), ("Valid", "AppKata", "signed"), ("", "", "checksum")])
 def test_appkatas_own_setup_is_recorded_with_the_checksum_and_the_signature_it_was_verified_with(env, server, monkeypatch, status, signer, verified):
     import hashlib
     import json

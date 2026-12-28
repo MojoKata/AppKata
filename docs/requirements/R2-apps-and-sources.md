@@ -257,7 +257,7 @@ update shows as usual, and **Update** opens the project's releases page instead 
 R2.11.5. **Installed with its Windows setup** (R15.10; the path end to end is [G#61](https://github.com/MojoKata/AppKata/issues/61)), AppKata adopts its installation on first
 start, from its own Uninstall registry entry. The scope (R15.4) is read at every start, from the entry
 of the folder AppKata runs from, so after a reinstall in the other scope its updates are that scope's. It downloads and verifies the new
-`AppKata-<version>-setup.exe` like any update, then shows the same **Restart AppKata** button.
+`AppKata-<version>-setup.exe` like any update, then shows the same **Restart AppKata** button. But a setup of its own that nothing verifies, with no checksum in its release and no valid Authenticode signature (R4.4's Unverified), is refused, where any other app's can still be installed: AppKata says "Update not installed: download unverified (no checksum, no signature)", keeps nothing of it and runs nothing.
 Restarting runs the setup silently, for the same scope (R15.4), and the setup starts the new version
 when it finishes. AppKata doesn't quit for it: it stays open, starting no install, until the setup,
 once it is allowed to install, closes it just before it replaces its files (Windows' Restart Manager).
