@@ -5104,8 +5104,12 @@ def test_on_windows_appkata_draws_with_qt_quicks_software_backend_unless_the_env
     assert main.count("draw_in_software(bool(a.tour))") == 1
     assert main.index("draw_in_software(") < main.index("QApplication(") < main.index("QQmlApplicationEngine()")   # before any window
     assert main.count("QT_QUICK_BACKEND") == 0                  # ...and chosen nowhere else
+    # CR1, #990: Qt reads both names and what AppKata sets in Qt outranks both, so a start with either set must leave
+    # the choice alone, which the requirement can say only if it names both: each name the code takes is in its text
+    said = " ".join(reqdocs.item("R15.13").split())
+    assert app.BACKEND_NAMED_BY == ("QT_QUICK_BACKEND", "QMLSCENE_DEVICE") and all(f"`{name}`" in said for name in app.BACKEND_NAMED_BY)
     assert ("On Windows AppKata draws its window with Qt Quick's software backend, not the graphics card's, unless "
-            "`QT_QUICK_BACKEND` is set in the environment. The choice is AppKata's alone: an app it starts is given no "
+            "`QT_QUICK_BACKEND`, or Qt's older name for it, `QMLSCENE_DEVICE`, is set in the environment. The choice is AppKata's alone: an app it starts is given no "
             "backend the user didn't set.") in " ".join(reqdocs.item("R15.13").split())
 
 
