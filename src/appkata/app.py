@@ -92,7 +92,8 @@ def setup_stopped_unheard(why: str, running: bool = False) -> int:
 # How long a start may take, from before its hand-over until it is the first AppKata or has ended, before it is
 # ended (last_resort). Well past all a hand-over's waits: 4.6 s for the first asking (single.hand_over), 5 s of
 # asking again (single.ASK_AGAIN_S) and the last asking's own 1.6 s make 11.2 s; on Windows a busy pipe adds Qt's
-# own 5 s to a connect (CR1, #939), which is 8.8 s for the first asking and 20.1 s with one more such connect.
+# own 5 s to a connect (CR1, #939), which is 8.8 s for the first asking and 20.9 s with such a connect in the last
+# asking too.
 LAST_RESORT_S = 30
 # On Windows the process is ended this long after its deadline, which is when where it was is written.
 _AFTER_THE_DUMP_S = 2
