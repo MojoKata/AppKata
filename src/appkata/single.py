@@ -38,7 +38,8 @@ def server_name() -> str:
 
 
 # What a hand-over came to (hand_over): the running AppKata answered that it took the message, or
-# one accepted the connection and never answered. "" when no AppKata is there at all.
+# one is there and never answered (it accepted the connection, or its socket takes no more). "" when
+# no AppKata is there at all.
 TAKEN, UNANSWERED = "taken", "unanswered"
 _ANSWER = b"taken\n"
 
@@ -58,6 +59,15 @@ def hand_over(msg: dict, timeout_ms: int = 800, answer_ms: int = 3000) -> str:
     lost there, in no record and no log, and the next start said the exit code's sentence in its
     place (#845's review, U07-2). An AppKata whose main thread is held for longer than `answer_ms`
     gives no answer either, and reads the message when it is free.
+
+    UNANSWERED too when one is there and takes no connection: an AppKata that is held accepts none,
+    and each one made meanwhile keeps a place of its socket's after its start has gone (50, Qt's
+    `listenBacklog`: on Linux the listen backlog, on Windows the pipe's listening instances). Once
+    they are taken a connect fails, and every failed connect was read as "none is there": about the
+    eleventh start in the time an AppKata was held opened a second one beside it, on the same data
+    folder (PR #970's review, P1-1; on the Windows VM with 50 connections on the pipe). So "" is
+    said only of the two errors that mean nobody listens, no socket of that name or one nobody has
+    open, and any other failure to connect is an AppKata that is there.
 
     While the hand-over is made, Qt's messages go to no Python: the handler the caller installed
     (app.py, qt_messages) is taken out, and put back when the socket is gone. Every call of
@@ -79,11 +89,12 @@ def hand_over(msg: dict, timeout_ms: int = 800, answer_ms: int = 3000) -> str:
     On Windows one wait is Qt's own, which `timeout_ms` doesn't reach: `connectToServer` connects
     there before it returns (qlocalsocket_win.cpp, Qt 6.10 and 6.12), and when the pipe is busy,
     which is every listening instance of the server's holding a connection nobody has read, it
-    waits in `WaitNamedPipe` for up to 5 s, then tries once more. `waitForConnected` waits for
-    nothing there and only says whether that connected. So a hand-over to a busy pipe can take
-    5 + 0.8 + 3 = 8.8 s, and longer when the pipe keeps being taken by other starts. It is rare,
-    and it is Qt's wait: this text said every wait had a bound of this function's, which on
-    Windows that one hasn't (#845's review, P6-4; CR1, #939)."""
+    waits in `WaitNamedPipe` for up to 5 s, then tries once more, and only when an instance came
+    free in that time. `waitForConnected` waits for nothing there and only says whether that
+    connected. So a busy pipe has two outcomes: an instance came free, and the hand-over can take
+    5 + 0.8 + 3 = 8.8 s; or none did, and it is UNANSWERED after those 5 s. It is rare, and it is
+    Qt's wait: this text said every wait had a bound of this function's, which on Windows that one
+    hasn't (#845's review, P6-4; CR1, #939)."""
     theirs = qInstallMessageHandler(None)
     try:
         return _hand_over(msg, timeout_ms, answer_ms)       # the socket is gone when this returns: it is its own
@@ -92,11 +103,15 @@ def hand_over(msg: dict, timeout_ms: int = 800, answer_ms: int = 3000) -> str:
             qInstallMessageHandler(theirs)
 
 
+# How a connect fails when no AppKata is there: no socket of that name, or one nobody listens on (a crash's).
+_NOBODY_LISTENS = (QLocalSocket.LocalSocketError.ServerNotFoundError, QLocalSocket.LocalSocketError.ConnectionRefusedError)
+
+
 def _hand_over(msg: dict, timeout_ms: int, answer_ms: int) -> str:
     sock = QLocalSocket()
     sock.connectToServer(server_name())
     if not sock.waitForConnected(timeout_ms):
-        return ""
+        return "" if sock.error() in _NOBODY_LISTENS else UNANSWERED
     sock.write(json.dumps(msg).encode() + b"\n")
     sock.flush()
     sock.waitForBytesWritten(timeout_ms)

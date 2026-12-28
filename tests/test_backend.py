@@ -3057,7 +3057,7 @@ def test_a_hand_over_counts_as_taken_only_when_the_running_appkata_has_answered_
         req = f.read()
     assert ("The running AppKata answers a hand-over once it has acted on it, and only an answered one counts as taken. A start "
             "that reaches an AppKata and gets no answer (one in the last moment of its quit, which reads nothing any more, or one "
-            "held for seconds) opens no second AppKata; the setup's reason is then kept for the next start (R2.11.5). A start of "
+            "held for seconds, whose socket may take no more connections) opens no second AppKata; the setup's reason is then kept for the next start (R2.11.5). A start of "
             "the user's asks again for a few seconds first: it ends once the AppKata answers, which acts on a start's message "
             "once however often it was asked, and it opens as the first AppKata once none is there. Only an AppKata that is "
             "still there and silent after that is left as it is, and the start ends with nothing opened."
@@ -3291,6 +3291,62 @@ def test_the_running_appkata_acts_once_on_a_starts_message_however_often_it_is_a
         for sock in socks:
             sock.close()
         server.server.close()
+
+
+# PR #970's review, P1-1 (seen on the Windows VM too: with an AppKata held and 50 connections on its pipe, one more start
+# opened its own window after 6.3 s, and two ran on one data folder). A held AppKata accepts no connection, and each one
+# made meanwhile keeps a place of its socket's; once they are taken a connect fails, and the hand-over said of every
+# failed connect that no AppKata is there. Since #913 a start makes about five connections where it made one, so about
+# the eleventh start in the time an AppKata is held opened a second one. How it slipped past: the two other ends the
+# tests made were one that accepts and never answers and none at all, and a connect has a third outcome, a socket that
+# is there and takes no more. The class is one answer read as another's, so each way a connect fails is made here and
+# its answer asked: a socket that is full, one nobody listens on any more, and none.
+_ASKS_ONCE_AND_AGAIN = '''
+import json
+from PySide6.QtCore import QCoreApplication
+from appkata import single
+app = QCoreApplication([])
+msg = {"link": "", "tray": False, "setupStopped": "", "start": single.start_id()}
+print(json.dumps([single.hand_over(msg, answer_ms=300), single.ask_again(msg, seconds=1)]))
+'''
+
+
+def test_a_socket_that_takes_no_more_connections_is_an_appkata_that_is_there_and_only_none_listening_is_none(be, tmp_path, monkeypatch):
+    import socket
+    from PySide6.QtNetwork import QLocalSocket
+    from appkata import single
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    msg = {"link": "", "tray": False, "setupStopped": ""}
+    assert single.hand_over(msg, answer_ms=300) == ""           # no socket at all: none is there
+    server, held = single.listen(), []                          # an AppKata whose main thread is held: it accepts nothing
+    at = server.server.fullServerName()
+    try:
+        for _ in range(200):                                    # other starts' askings, until its socket takes no more
+            sock = QLocalSocket()
+            sock.connectToServer(single.server_name())
+            if not sock.waitForConnected(300):
+                break
+            held.append(sock)
+        else:
+            raise AssertionError("the socket took 200 connections nobody accepted")
+        ran = _runs(tmp_path, _ASKS_ONCE_AND_AGAIN)
+        assert ran is not None and ran.returncode == 0, ran and ran.stderr
+        # there, and not taking connections: no first start, however long it asks
+        assert json.loads(ran.stdout.strip().splitlines()[-1]) == [single.UNANSWERED, single.UNANSWERED]
+    finally:
+        for sock in held:
+            sock.close()
+        server.server.close()
+    if os.name != "nt":         # a socket's file with nobody listening on it, as a crash leaves one: none is there
+        left = socket.socket(socket.AF_UNIX)
+        left.bind(at)
+        left.close()
+        try:
+            assert single.hand_over(msg, answer_ms=300) == ""
+        finally:
+            os.remove(at)
+    says = " ".join(single.hand_over.__doc__.split())
+    assert "UNANSWERED too when one is there and takes no connection" in says
 
 
 # CR1, #946: no start stays for good, whatever holds it. The hand-over's own bounds end a wait that Qt ends; a call

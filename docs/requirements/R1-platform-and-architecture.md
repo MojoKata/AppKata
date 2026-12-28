@@ -124,7 +124,7 @@ it is quitting, and nothing is taken on (R1.7.3). AppKata's own Windows setup ha
 way why it installed nothing, which the running AppKata says (R2.11.5). The running AppKata answers
 a hand-over once it has acted on it, and only an answered one counts as taken. A start that reaches
 an AppKata and gets no answer (one in the last moment of its quit, which reads nothing any more, or
-one held for seconds) opens no second AppKata; the setup's reason is then kept for the next start
+one held for seconds, whose socket may take no more connections) opens no second AppKata; the setup's reason is then kept for the next start
 (R2.11.5). A start of the user's asks again for a few seconds first: it ends once the AppKata
 answers, which acts on a start's message once however often it was asked, and it opens as the first
 AppKata once none is there. Only an AppKata that is still there and silent after that is left as
