@@ -886,7 +886,8 @@
     "packaging/windows/appkata.iss",
     "src/appkata_core/selfinstall.py",
     "packaging/windows/appkata.spec",
-    "packaging/windows/rth_users_environment.py"
+    "packaging/windows/rth_users_environment.py",
+    "src/appkata/__init__.py"
    ],
    "depends_on": [
     "U56"
