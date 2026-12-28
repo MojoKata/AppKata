@@ -471,7 +471,6 @@ def main(argv: list[str] | None = None) -> int:
         qtlog.log(levels.get(mode, logging.INFO), "%s", message)
         if mode != QtMsgType.QtDebugMsg:
             print(message, file=sys.stderr)
-    qInstallMessageHandler(qt_messages)
 
     if os.name == "nt":
         import ctypes
@@ -499,6 +498,15 @@ def main(argv: list[str] | None = None) -> int:
         ended = one_at_a_time(a, link)
         if ended is not None:
             return ended
+    # Qt's messages come to Python only from here on, once every hand-over of this start is over, and the handler
+    # stays for the process's life: it is installed once and never taken out. A hand-over is made with none in
+    # Python (single.hand_over has why, CR1 #932), and it was installed before them and taken out around each
+    # one, which is no safe thing to do in PySide6 (6.12): a thread of Qt's that is on its way into the handler,
+    # waiting for Python's lock, calls the one PySide has just forgotten when it gets the lock, and the process
+    # ends with a segmentation fault (PR #970's round 3; CI's tier 1 met it, in a start it measures). So what Qt
+    # says while QApplication is made and the start asks who is there goes to stderr, as Qt writes it (R14.2).
+    qInstallMessageHandler(qt_messages)
+    if not a.tour:
         server = listen()
         if not server.listening:        # no later start could reach this AppKata, and it would never know
             logging.getLogger("appkata").error("this start can't listen for the starts after it (%s): it ends", server.server.errorString())

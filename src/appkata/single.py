@@ -12,7 +12,7 @@ import json
 import os
 import time
 
-from PySide6.QtCore import QObject, Signal, qInstallMessageHandler
+from PySide6.QtCore import QObject, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
 from appkata_core.db import private_dir
@@ -148,17 +148,25 @@ def hand_over(msg: dict, timeout_ms: int = 800, answer_ms: int = 3000) -> str:
     said only of the two errors that mean nobody listens, no socket of that name or one nobody has
     open, and any other failure to connect is an AppKata that is there.
 
-    While the hand-over is made, Qt's messages go to no Python: the handler the caller installed
-    (app.py, qt_messages) is taken out, and put back when the socket is gone. Every call of
-    QLocalSocket's holds Python's lock for as long as it takes (none of them releases it in PySide6
-    6.12, the three waits included: its typesystem releases it for QIODevice's and QAbstractSocket's
-    waits, and QLocalSocket's own aren't among them), and a message handler in Python needs that
-    lock on whichever thread Qt warns from. On Windows 12 of 13 of the setup's starts that met an
-    AppKata in its last moment stayed for good, with no window and nothing logged: the main thread
-    in a call of the socket's, and a thread of the system's pool, where Qt reads and writes the
-    pipe, waiting for the lock in the handler (CR1, #932; that the call waited for that thread is
-    how the two dumps read, without symbols). What Qt says meanwhile goes to stderr, as it does
-    with no handler.
+    A hand-over is made while Qt's messages go to no Python: the caller installs its handler for
+    them (app.py, qt_messages) only once its hand-overs are over. Every call of QLocalSocket's
+    holds Python's lock for as long as it takes (none of them releases it in PySide6 6.12, the three
+    waits included: its typesystem releases it for QIODevice's and QAbstractSocket's waits, and
+    QLocalSocket's own aren't among them), and a message handler in Python needs that lock on
+    whichever thread Qt warns from. On Windows 12 of 13 of the setup's starts that met an AppKata
+    in its last moment stayed for good, with no window and nothing logged: the main thread in a
+    call of the socket's, and a thread of the system's pool, where Qt reads and writes the pipe,
+    waiting for the lock in the handler (CR1, #932; that the call waited for that thread is how the
+    two dumps read, without symbols). What Qt says meanwhile goes to stderr, as it does with no
+    handler.
+
+    This function took the caller's handler out itself and put it back after, and that ended the
+    process now and then: installing None (`qInstallMessageHandler`) makes PySide forget the
+    handler at once, and a thread of Qt's that was already on its way into it, waiting for
+    Python's lock, called what was no longer there when it got the lock (a segmentation fault, with
+    nothing written; PR #970's round 3, met by CI's tier 1 in 2 to 4 of 60 starts that coverage.py
+    measured, and every time when the thread waits as the handler goes). A handler in Python can't
+    be taken out safely while any thread of Qt's may warn, so none is: it is installed late, once.
 
     Each wait this function makes has a bound, and the answer has one for all of it, however it
     comes: a wait for `answer_ms` after every byte had none, for an other end that sends and never
@@ -174,12 +182,7 @@ def hand_over(msg: dict, timeout_ms: int = 800, answer_ms: int = 3000) -> str:
     5 + 0.8 + 3 = 8.8 s; or none did, and it is UNANSWERED after those 5 s. It is rare, and it is
     Qt's wait: this text said every wait had a bound of this function's, which on Windows that one
     hasn't (#845's review, P6-4; CR1, #939)."""
-    theirs = qInstallMessageHandler(None)
-    try:
-        return _hand_over(msg, timeout_ms, answer_ms)       # the socket is gone when this returns: it is its own
-    finally:
-        if theirs is not None:
-            qInstallMessageHandler(theirs)
+    return _hand_over(msg, timeout_ms, answer_ms)       # the socket is gone when this returns: it is its own
 
 
 # How a connect fails when no AppKata is there: no socket of that name, or one nobody listens on (a crash's).

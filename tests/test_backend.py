@@ -3257,49 +3257,88 @@ def _runs(tmp_path, script, *args, seconds=60):
 # Qt's waiting for that lock in the message handler main() had installed, to log a warning. How it slipped past:
 # the other end of every hand-over the tests made either answered or was a QLocalServer of this process's on
 # Linux, where the socket has no thread of its own, and no test had Qt warn from a thread of its own at all. The
-# class is Python called on a thread of Qt's while a call of Qt's holds Python's lock, so here a thread of Qt's
-# warns every 10 ms with no Python on it (a timer that lives there starts one that lives here), a handler in
-# Python is installed as main() installs its own, and the hand-over is made to an AppKata that never answers:
-# the thread must go on warning all through it, held by nothing. On the source before the fix it warns once and
-# stays in the handler until the hand-over is over, as it did on Windows, where the hand-over waited for it too.
+# class is Python called on a thread of Qt's while a call of Qt's holds Python's lock.
+#
+# PR #970's round 3, the fix's own fault: hand_over took the handler out and put it back, and PySide6's
+# qInstallMessageHandler(None) forgets the handler while a thread of Qt's may be on its way into it, waiting for
+# Python's lock: it then calls nothing, and the process ends with a segmentation fault. CI's tier 1 met it twice
+# in a row in this test's child, and at master in 4 of 60 of them: coverage.py measures the child there, which
+# widens the moment between the test's sleep and the handler's going; the local runs, unmeasured, passed 36 of
+# 36. How it slipped past: the test asked whether the thread was held, on the one schedule the machine gave it,
+# and nothing asked what a thread already in the handler does. Its class is a handler in Python taken out while
+# a thread of Qt's can warn, which no moment makes safe, so the rule is that none is ever taken out, and that
+# main() installs its own only after its hand-overs: both are held below, the first of all the source.
+#
+# So here main() itself runs, to where it asks who is there (one_at_a_time) and to where it listens: at the first
+# no handler in Python is installed, and a thread of Qt's that warns every 10 ms with no Python on it (a timer
+# that lives there starts one that lives here) goes on warning all through a hand-over to an AppKata that never
+# answers, held by nothing; at the second main()'s own handler is there.
 _QT_WARNS_FROM_ITS_OWN_THREAD = '''
 import json, sys, time
-from PySide6.QtCore import QCoreApplication, QMetaObject, QThread, QTimer, Qt, qInstallMessageHandler
+from PySide6.QtCore import QMetaObject, QThread, QTimer, Qt, qInstallMessageHandler
 from PySide6.QtNetwork import QLocalServer
-from appkata import single
-app = QCoreApplication([])
-heard = []
-qInstallMessageHandler(lambda mode, context, message: heard.append(message))
-ending = QLocalServer()                 # an AppKata in the last moment of its quit: it accepts and reads nothing
-assert ending.listen(single.server_name())
-thread = QThread()
-thread.start()
-there, here = QTimer(), QTimer()
-there.setInterval(10)
-there.moveToThread(thread)
-there.timeout.connect(here.start, Qt.ConnectionType.DirectConnection)
-QMetaObject.invokeMethod(there, "start", Qt.ConnectionType.QueuedConnection)
-time.sleep(0.3)
-before = len(heard)
-came = single.hand_over({"link": "", "tray": False, "setupStopped": ""}, answer_ms=1000)
-during = len(heard) - before
-time.sleep(0.3)
-after = len(heard) - before - during
-QMetaObject.invokeMethod(there, "stop", Qt.ConnectionType.BlockingQueuedConnection)
-thread.quit()
-thread.wait()
-print(json.dumps({"came": came, "before": before, "during": during, "after": after}))
+from appkata import app, single
+said = {}
+def asks(a, link):                      # in one_at_a_time's place: where main() makes its hand-overs
+    # None is what was installed in Python, and it changes nothing when that is nothing (no thread of Qt's runs yet)
+    said["asking"] = repr(qInstallMessageHandler(None))
+    ending = QLocalServer()             # an AppKata in the last moment of its quit: it accepts and reads nothing
+    assert ending.listen(single.server_name())
+    thread = QThread()
+    thread.start()
+    there, here = QTimer(), QTimer()
+    there.setInterval(10)
+    there.moveToThread(thread)
+    there.timeout.connect(here.start, Qt.ConnectionType.DirectConnection)
+    QMetaObject.invokeMethod(there, "start", Qt.ConnectionType.QueuedConnection)
+    time.sleep(0.3)
+    began = time.monotonic()
+    said["came"] = single.hand_over({"link": "", "tray": False, "setupStopped": ""}, answer_ms=1000)
+    said["lasted"] = time.monotonic() - began
+    QMetaObject.invokeMethod(there, "stop", Qt.ConnectionType.BlockingQueuedConnection)
+    thread.quit()
+    thread.wait()
+    ending.close()
+    return None                         # none is there now: this start is the first, and goes on to listen
+def listens():
+    theirs = qInstallMessageHandler(None)       # no thread of Qt's is left to warn
+    said["listening"] = getattr(theirs, "__name__", repr(theirs))
+    print(json.dumps(said), flush=True)
+    sys.exit(0)
+app.one_at_a_time, single.listen = asks, listens
+sys.exit(app.main(["--data-dir", sys.argv[1]]))
 '''
 
 
 def test_a_warning_from_a_thread_of_qts_during_the_hand_over_waits_for_no_python(tmp_path):
-    ran = _runs(tmp_path, _QT_WARNS_FROM_ITS_OWN_THREAD)
-    assert ran is not None and ran.returncode == 0, ran and ran.stderr
+    ran = _runs(tmp_path, _QT_WARNS_FROM_ITS_OWN_THREAD, str(tmp_path))
+    assert ran is not None and ran.returncode == 0, ran and (ran.returncode, ran.stderr)
     said = json.loads(ran.stdout.strip().splitlines()[-1])
-    # the handler in Python heard the thread before the hand-over and again after it (it is put back), and not during it
-    assert said["came"] == "unanswered" and said["before"] > 5 and said["after"] > 5 and said["during"] == 0, said
-    # ...while the thread went on warning all through the hand-over's second, to Qt's own handler, which needs no Python
+    # no handler in Python while main() asks who is there, and its own from where it is the one AppKata
+    assert said["asking"] == "None" and said["listening"] == "qt_messages", said
+    assert said["came"] == "unanswered" and 0.9 < said["lasted"] < 3, said
+    # ...and the thread went on warning all through the hand-over's second, to Qt's own handler, which needs no Python
     assert ran.stderr.count("QObject::startTimer: Timers cannot be started from another thread") > 30, (said, ran.stderr[-2000:])
+
+
+def test_no_message_handler_in_python_is_ever_taken_out():
+    """PySide6 forgets a handler the moment another, or none, is installed, and a thread of Qt's that waits for
+    Python's lock on its way into it then calls what is gone (above). So the source installs one handler, once,
+    in main() after its hand-overs, and nothing else names the function at all."""
+    import re
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    calls = {}
+    for folder, _, files in os.walk(os.path.join(here, "src")):
+        for name in files:
+            if name.endswith(".py"):
+                text = open(os.path.join(folder, name), encoding="utf-8").read()
+                found = re.findall(r"qInstallMessageHandler\((.*?)\)", text)
+                if found:
+                    calls[os.path.relpath(os.path.join(folder, name), here).replace(os.sep, "/")] = found
+    assert calls == {"src/appkata/app.py": ["qt_messages"]}, calls
+    main = open(os.path.join(here, "src", "appkata", "app.py"), encoding="utf-8").read()
+    main = main[main.index("\ndef main("):]
+    assert main.index("one_at_a_time(a, link)") < main.index("qInstallMessageHandler(qt_messages)") < main.index("server = listen()")
 
 
 # CR1, #932, its class: a wait in a start with no bound. The answer was waited for `answer_ms` at a time, anew
