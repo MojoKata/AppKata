@@ -3822,12 +3822,13 @@ def test_a_starts_deadline_is_past_every_bound_of_its_hand_over_and_the_requirem
     qts = 5.0                                                   # Windows: a busy pipe's connect, which no bound of ours reaches (#939)
     assert (first, round(first + again, 1), round(first + again + 2 * qts - 0.3, 1)) == (4.6, 11.2, 20.9)
     assert app.LAST_RESORT_S == 30 > first + again + 2 * qts
+    assert app._AFTER_THE_DUMP_S == 2                           # R1.9's "on Windows 2 seconds later" (PR #970's review, P1-6)
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
         req = f.read()
     assert ("Every wait of a hand-over has a bound, and a start has one deadline over all of it as a last resort: a start that is "
-            "neither the first AppKata nor ended 30 seconds after it began its hand-over, whatever holds it, is ended there, by the "
-            "system and with an exit code that isn't 0. The App log of the next start says where it was held, and the setup's "
+            "neither the first AppKata nor ended 30 seconds after it began its hand-over, whatever holds it, is ended there (on "
+            "Windows 2 seconds later, once where it was held is written), by the system and with an exit code that isn't 0. The App log of the next start says where it was held, and the setup's "
             "reason it carried is kept by that start (R2.11.5).") in " ".join(req[req.index("R1.9. "):].split())
     with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
         req = f.read()

@@ -133,6 +133,6 @@ answers, which acts on a start's message once however often it was asked, and it
 AppKata once none is there. Only an AppKata that is still there and silent after that is left as
 it is, and the start ends with nothing opened. Every wait of a hand-over has a bound, and a start
 has one deadline over all of it as a last resort: a start that is neither the first AppKata nor
-ended 30 seconds after it began its hand-over, whatever holds it, is ended there, by the system and
-with an exit code that isn't 0. The App log of the next start says where it was held, and the
+ended 30 seconds after it began its hand-over, whatever holds it, is ended there (on Windows 2 seconds
+later, once where it was held is written), by the system and with an exit code that isn't 0. The App log of the next start says where it was held, and the
 setup's reason it carried is kept by that start (R2.11.5).
