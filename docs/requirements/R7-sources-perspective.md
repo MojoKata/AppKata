@@ -105,8 +105,8 @@ case; or when one of its parts, between two dots, starts with a mark, or has `-`
 that is the IDNA form of
 a name taken here (`xn--mnchen-3ya`) is taken beside one of another script, and no other part
 that starts `xn--`: such a part is read back, and the host is held to all it is held to with
-that name written out. A host written wholly in ASCII is taken as it is written, within a name's
-limits, a part of it that starts `xn--` too: no part of it is read back
+that name written out. A host of an `https` address written wholly in ASCII is taken as it is
+written, within a name's limits, a part of it that starts `xn--` too: no part of it is read back
 (`xn--abc.example`). An SSH address's host is written
 in ASCII: git gives ssh the host as it is written, and ssh looks that text up as it is, so a host
 of another script is written there in its IDNA form. An address is refused before git is run and

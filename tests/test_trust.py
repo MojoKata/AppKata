@@ -5173,7 +5173,7 @@ PARTS_OF_A_SHAPE_THAT_HAS_A_NAME = {"aǆ--x.example": "xn--ad--x-vib.example", "
 def test_an_https_host_outside_ascii_with_a_part_idna_2008_has_no_name_for_is_refused_and_git_is_asked_about_each():
     assert all(not host.isascii() for host in [*PARTS_IDNA_2008_HAS_NO_NAME_FOR, *PARTS_OF_A_SHAPE_THAT_HAS_A_NAME])
     nowhere = held_to_git(PARTS_IDNA_2008_HAS_NO_NAME_FOR, PARTS_OF_A_SHAPE_THAT_HAS_A_NAME)
-    # a host wholly in ASCII is read by no IDNA and taken as written, these shapes too, within a name's limits (253
+    # an https address's host wholly in ASCII is read by no IDNA and taken as written, these shapes too, within a name's limits (253
     # characters in parts of 1 to 63: #963 and P1-2 of #965's review, with their own tests): git connects to it as it is
     # An `xn--` part of it too, which nothing reads back: `xn--abc` is the form of no name and `xn--d5a` of one that is
     # refused written out (`Ӏ`, CR1 #952), and each is taken in a host in ASCII and refused beside a part of another
@@ -5183,8 +5183,20 @@ def test_an_https_host_outside_ascii_with_a_part_idna_2008_has_no_name_for_is_re
     assert all(gitsig.https_target(f"https://{host}/x") == ("", host, "") for host in alone)
     assert where_git_connects(alone) == {host: f"{host}:443" for host in alone}
     assert not any(gitsig.https_target(f"https://ü.{host}/x") for host in ("xn--abc.example", "xn--d5a.example", "XN--ABC.example"))
-    assert ("A host written wholly in ASCII is taken as it is written, within a name's limits, a part of it that starts `xn--` too: no part of "
-            "it is read back (`xn--abc.example`).") in " ".join(reqdocs.item("R7.6.1").split())
+    assert ("A host of an `https` address written wholly in ASCII is taken as it is written, within a name's limits, a part of it that starts `xn--` too: "
+            "no part of it is read back (`xn--abc.example`).") in " ".join(reqdocs.item("R7.6.1").split())
+    # The sentence read "A host written wholly in ASCII is taken ..., within a name's limits", and the next one says an
+    # SSH address's host is in ASCII: together they held an SSH host to 253 characters in parts of 1 to 63, against
+    # P1-7's sentence ("of any length") and the rule, which takes these (#965's review, P2-2). How it slipped past:
+    # P1-8's sentence was written for the `xn--` part it was about, two lines under the one P1-7 had just given its
+    # "https". The class is "a sentence about a host that doesn't say whose", so each sentence of R7.6.1 that gives
+    # a host a limit is held to naming the https address, or the IDNA form only one has, and an SSH host of each of
+    # these shapes, and over each limit, to being taken.
+    limits = [s for s in re.split(r"(?<=[.)]) (?=[A-Z(])", " ".join(reqdocs.item("R7.6.1").split()))
+              if re.search(r"\bhost\b", s) and re.search(r"limit|\b253\b|\b63\b|any length", s)]
+    assert len(limits) == 4 and all(("`https`" in s or "https://" in s) != ("An SSH address's host" in s) for s in limits), limits
+    for host in [*alone, "a" * 64 + ".example", "a..example", ".".join(["a" * 50] * 6), "xn--" + "a" * 70 + ".example"]:
+        assert gitsig.ssh_target(f"ssh://git@{host}/x") == ("git", host, "") == gitsig.ssh_target(f"git@{host}:jo/reviews.git"), host
     if asked_to_connect("https://straße.example/x") == "xn--strae-oqa.example:443":         # this git reads hosts by IDNA 2008
         assert nowhere == PARTS_IDNA_2008_HAS_NO_NAME_FOR
     r = " ".join(reqdocs.item("R7.6.1").split())
