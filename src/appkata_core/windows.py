@@ -1406,7 +1406,7 @@ def make_everyone_folder(path: str, who: list[str], deny_only: list[str] | tuple
 # what the refusal of a loosened app folder goes on to say (R15.4.3)
 NOT_SET_RIGHT = "setting it right would keep whatever was put in it meanwhile, so uninstall the app and install it again"
 # and that of a Programs folder for everyone's apps that is there and isn't as AppKata makes one (R15.4.3; CR1, #793)
-NEVER_CHANGED = "AppKata changes no folder that is already there, so remove it, or choose another folder for everyone's apps in Settings"
+NEVER_CHANGED = "a folder that is already there is never changed (remove it, or choose another folder for everyone's apps in Settings)"
 # and that of something at that folder's name that is no folder, before the same words (CR1, #821)
 NOT_A_FOLDER = "what is at its path is a file and no folder"
 
@@ -1493,8 +1493,8 @@ def above_refusal(path: str) -> str:
 
 
 # what the refusal of an Everyone folder that isn't there goes on to say, of the folder it would be made in (R15.4.3; #815's review, P1-1)
-NOT_YOURS_TO_MAKE_IN = ("doesn't let you make folders in it, and AppKata makes the folder for everyone's apps, with administrator rights, "
-                        "only where you could make a folder yourself, so choose another folder for everyone's apps in Settings")
+NOT_YOURS_TO_MAKE_IN = ("doesn't let you make folders in it, and the folder for everyone's apps is made, with administrator rights, "
+                        "only where you could make a folder yourself (choose another folder for everyone's apps in Settings)")
 # a denial of "create folders": the right itself, or one of the two wider words Windows keeps for it (GENERIC_WRITE, GENERIC_ALL)
 _DENIES_FOLDERS = APPEND_DATA | 0x40000000 | 0x10000000
 
@@ -1733,8 +1733,8 @@ def make_refusal(path: str) -> tuple[str, list[str], list[str]]:
 # It said only that the folder was there, which left the user who had followed #339's advice at
 # a second refusal with no way on. Another account's folder has no such advice: it may be that
 # account's app.
-ALREADY_THERE = ("it is already there, and no app AppKata installed is in it; remove it to install the app here, "
-                 "which needs administrator rights where an uninstall couldn't remove it")
+ALREADY_THERE = ("it is already there, and no installed app is in it (remove it to install the app here, "
+                 "which needs administrator rights where an uninstall couldn't remove it)")
 ANOTHERS_THERE = "it is already there and belongs to another account, which may have installed an app in it"
 
 

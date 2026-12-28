@@ -3143,8 +3143,8 @@ def test_an_app_folder_an_uninstall_couldnt_remove_is_still_refused_and_the_erro
     for version, a in (("2.0", a2), ("1.0", a1)):               # ... and install it again: refused, each time
         with pytest.raises(install.InstallError) as refused:
             install.install(env, {**app, "installVersion": version}, a, "zip", [a], portable=p)
-        assert str(refused.value) == (f"{target} isn't safe for apps for everyone: it is already there, and no app AppKata installed is in it; "
-                                      "remove it to install the app here, which needs administrator rights where an uninstall couldn't remove it")
+        assert str(refused.value) == (f"{target} isn't safe for apps for everyone: it is already there, and no installed app is in it "
+                                      "(remove it to install the app here, which needs administrator rights where an uninstall couldn't remove it)")
     assert w.ALREADY_THERE == ALREADY_THERE and str(refused.value) == f"{target} isn't safe for apps for everyone: {ALREADY_THERE}"
     assert folders["asked"] == [("read", str(programs)), ("read", target)] * 2 and len(folders["started"]) == started        # no prompt
     assert _tree(programs) == before and env.all("SELECT url FROM installs") == [] and not os.path.exists(lnk)
@@ -3164,14 +3164,14 @@ def test_an_app_folder_an_uninstall_couldnt_remove_is_still_refused_and_the_erro
 # no test: the table below is the whole decision, each answer with what was read and set for it,
 # and the test after it is each refusal through an install.
 OTHER = "S-1-5-21-9-9-9-1002"                # another account of this computer
-ALREADY_THERE = ("it is already there, and no app AppKata installed is in it; remove it to install the app here, "
-                 "which needs administrator rights where an uninstall couldn't remove it")
+ALREADY_THERE = ("it is already there, and no installed app is in it (remove it to install the app here, "
+                 "which needs administrator rights where an uninstall couldn't remove it)")
 ANOTHERS_THERE = "it is already there and belongs to another account, which may have installed an app in it"
 ANOTHERS = "it belongs to another account"
 MINE = "it belongs to your account and not to Administrators"
 LOOSE = f"another account ({w.AUTH_USERS}) can change it"
 # what the refusal of an Everyone folder that is there, and not as AppKata makes one, goes on to say (CR1, #793)
-NEVER_CHANGED = "AppKata changes no folder that is already there, so remove it, or choose another folder for everyone's apps in Settings"
+NEVER_CHANGED = "a folder that is already there is never changed (remove it, or choose another folder for everyone's apps in Settings)"
 
 
 @pytest.mark.parametrize("root, found, owner, loose, outcome", [
@@ -4174,8 +4174,8 @@ OPEN = {
     "a folder of the user's own": {"owner": ME, "protected": False, "rules": [rule(ME, FULL), rule(w.SYSTEM, FULL), rule(w.ADMINS, FULL)]},
     "a folder as Windows makes one at that root": _as_made(),
 }
-NOT_YOURS_TO_MAKE_IN = ("doesn't let you make folders in it, and AppKata makes the folder for everyone's apps, with administrator rights, only where "
-                        "you could make a folder yourself, so choose another folder for everyone's apps in Settings")
+NOT_YOURS_TO_MAKE_IN = ("doesn't let you make folders in it, and the folder for everyone's apps is made, with administrator rights, only where "
+                        "you could make a folder yourself (choose another folder for everyone's apps in Settings)")
 DENIED = "create folders is denied"
 
 
