@@ -727,7 +727,6 @@
     919,
     920,
     921,
-    933,
     939,
     946,
     950,
@@ -735,7 +734,8 @@
     958,
     959,
     960,
-    964
+    964,
+    979
    ],
    "files": [
     "src/appkata/backend.py",
@@ -758,17 +758,38 @@
     "docs/requirements/R3-app-metadata.md",
     "tests/skips/tier1.txt",
     "tests/test_forges.py",
-    "docs/remediation/CR1-schedule.json"
+    "docs/remediation/CR1-schedule.json",
+    "docs/requirements/R15-windows.md",
+    "src/appkata_core/db.py",
+    "tests/skips/windows.txt"
    ],
    "depends_on": [
     "U12"
    ]
   },
   {
+   "id": "U60",
+   "name": "The Qt Quick crash on Windows: find its trigger and lift the software backend's default",
+   "findings": [
+    933
+   ],
+   "files": [
+    "src/appkata/app.py",
+    "src/appkata/qml/AppDetail.qml",
+    "docs/requirements/R15-windows.md",
+    "tests/test_windows.py"
+   ],
+   "depends_on": [
+    "U56"
+   ]
+  },
+  {
    "id": "U58",
    "name": "Messages without the app name, as the owner's message rule says",
    "findings": [
-    961
+    961,
+    971,
+    980
    ],
    "files": [
     "src/appkata/backend.py",
@@ -783,7 +804,9 @@
     "tests/test_install_review.py",
     "docs/requirements/R2-apps-and-sources.md",
     "docs/requirements/R4-installing-updating-and-uninstalling.md",
-    "docs/requirements/R5-main-window.md"
+    "docs/requirements/R5-main-window.md",
+    "src/appkata_core/sshsig.py",
+    "src/appkata_core/transfer.py"
    ],
    "depends_on": [
     "U56"
@@ -901,16 +924,22 @@
   },
   {
    "id": "U59",
-   "name": "One host rule under http.py, with one length limit",
+   "name": "One host rule under http.py, with one length limit, and U57's leftovers",
    "findings": [
-    968
+    968,
+    972,
+    973,
+    974,
+    975,
+    976
    ],
    "files": [
     "src/appkata_core/http.py",
     "src/appkata_core/gitsig.py",
     "tests/test_trust.py",
     "tests/test_forges.py",
-    "tests/test_backend.py"
+    "tests/test_backend.py",
+    "docs/requirements/R7-sources-perspective.md"
    ],
    "depends_on": [
     "U56",
@@ -1015,7 +1044,10 @@
     892,
     895,
     901,
-    947
+    947,
+    978,
+    981,
+    977
    ],
    "files": [
     "docs/build.md",
@@ -1036,7 +1068,10 @@
     "src/appkata_core/applog.py",
     "tests/test_core.py",
     "tests/test_selfinstall.py",
-    "tests/test_backend.py"
+    "tests/test_backend.py",
+    "tests/skips/windows.txt",
+    "docs/testing.md",
+    "tests/test_trust.py"
    ],
    "oversize": "Its last finding, #947 (the command-link tests' PATH entry on the VM), is in the same tests as its own command-link findings; a unit of one would change the same file."
   },
@@ -14595,13 +14630,16 @@
   },
   {
    "finding": 933,
-   "readiness": "check",
+   "readiness": "ready",
    "files": [
-    "src/appkata/backend.py"
+    "src/appkata/app.py",
+    "src/appkata/qml/AppDetail.qml",
+    "docs/requirements/R15-windows.md",
+    "tests/test_windows.py"
    ],
    "size": "medium",
-   "proof": "Reproduce at master and the head on the VM; then a test of what the card shows",
-   "note": "Found by #845's VM run of round 4 (Dec 24): a crash, cause unknown."
+   "proof": "On the Windows VM: hyperfine and ripgrep installs with the hardware backend, then the default lifted",
+   "note": "Check settled by #970's VM run (Dec 28): Qt Quick's batch renderer; U56 makes the software backend Windows' default; this unit finds the trigger. Needs the VM."
   },
   {
    "finding": 934,
@@ -14921,6 +14959,138 @@
    "size": "large",
    "proof": "The text tests, and the document checks",
    "note": "The owner's walk thru of Dec 27 (#845's item 33, question 4): A, a unit of its own after U56."
+  },
+  {
+   "finding": 979,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/install.py",
+    "src/appkata/backend.py",
+    "tests/test_windows.py",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "A note written between the read and the write",
+   "note": "Found by #970's round 1 (Dec 28), P1-3's class; fixed in round 1 (4fb338d)."
+  },
+  {
+   "finding": 971,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/sshsig.py",
+    "src/appkata_core/sync.py",
+    "src/appkata_core/transfer.py"
+   ],
+   "size": "small",
+   "proof": "A long signature reason told as one bounded line",
+   "note": "#965's pass 2 P2-7 (Dec 28); with the message sweep."
+  },
+  {
+   "finding": 980,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/backend.py",
+    "src/appkata/qml/Main.qml",
+    "docs/requirements/R5-main-window.md",
+    "tests/test_backend.py"
+   ],
+   "size": "medium",
+   "proof": "A test per toast kind with the window closed",
+   "note": "Found by #970's round 1 (Dec 28)."
+  },
+  {
+   "finding": 972,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "docs/requirements/R7-sources-perspective.md"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "#965's pass 3, the stopping pass (Dec 28): left over under the owner's stopping rule."
+  },
+  {
+   "finding": 973,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "docs/requirements/R7-sources-perspective.md"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "#965's pass 3, the stopping pass (Dec 28): left over under the owner's stopping rule."
+  },
+  {
+   "finding": 974,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "docs/requirements/R7-sources-perspective.md"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "#965's pass 3, the stopping pass (Dec 28): left over under the owner's stopping rule."
+  },
+  {
+   "finding": 975,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "docs/requirements/R7-sources-perspective.md"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "#965's pass 3, the stopping pass (Dec 28): left over under the owner's stopping rule."
+  },
+  {
+   "finding": 976,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "docs/requirements/R7-sources-perspective.md"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "#965's pass 3, the stopping pass (Dec 28): left over under the owner's stopping rule."
+  },
+  {
+   "finding": 977,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/windows.py",
+    "src/appkata_core/install.py"
+   ],
+   "size": "small",
+   "proof": "On the Windows VM: WinMerge Just me stays per-user, or the dialog says it installs for everyone",
+   "note": "Found by #970's VM run (Dec 28)."
+  },
+  {
+   "finding": 978,
+   "readiness": "ready",
+   "files": [
+    "tests/test_trust.py",
+    "tests/test_install_review.py",
+    "tests/skips/windows.txt"
+   ],
+   "size": "medium",
+   "proof": "The Windows suite on the VM, against master's",
+   "note": "Found by #970's VM run (Dec 28): 17 failures, read as earlier work's."
+  },
+  {
+   "finding": 981,
+   "readiness": "ready",
+   "files": [
+    "tests/skips/windows.txt",
+    "docs/testing.md"
+   ],
+   "size": "medium",
+   "proof": "test_backend.py run in the Windows suite",
+   "note": "Found by #970's round 1 (Dec 28)."
   }
  ],
  "shared_files": [
