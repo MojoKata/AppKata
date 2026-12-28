@@ -398,10 +398,17 @@ def locate(url: str) -> Location:
     if not (https_target(u) or ssh_target(u)):
         raise GitError(NOT_AN_HTTPS_ADDRESS if _HTTPS_FORM.match(u) else NOT_AN_SSH_ADDRESS if _SSH_FORM.match(u) else NOT_AN_ADDRESS)
     # (a forge's words and the file's ending in either case; the scheme is in small letters by now)
-    m = re.match(r"^(https://[^/]+/.+?)/(?:-/)?(?:blob|raw|src/branch)/([^/]+)/(.+\.md)$", u, re.I)
+    # The ending is asked first, and neither pattern is run on an address without it. Both end in `(.+\.md)$` after
+    # a lazy `.+?`: on an address that doesn't end so, each `/` the lazy part stops at had the rest read to its end
+    # and given up, a time that grows as the square of the path, and nothing bounds a path's length. An https address
+    # with `/blob/b` 40,000 times in it (280,000 characters) held Add trust's check, or an import for each such Trust
+    # of its file, for 12 seconds, and one of a megabyte for minutes (#965's review, P2-6). On an address that
+    # ends `.md` the first place either pattern's words stand is the match, so each reads the address once.
+    a_file = u[-3:].lower() == ".md"
+    m = re.match(r"^(https://[^/]+/.+?)/(?:-/)?(?:blob|raw|src/branch)/([^/]+)/(.+\.md)$", u, re.I) if a_file else None
     if m:
         return Location(m.group(1) + ".git" if "github.com" in m.group(1) else m.group(1), _named(m.group(3)), _named(m.group(2)))
-    m = re.match(r"^(https://.+?)/(.+\.md)$", u, re.I)
+    m = re.match(r"^(https://.+?)/(.+\.md)$", u, re.I) if a_file else None
     if m and not u.endswith(".git"):
         return Location(m.group(1), _named(m.group(2)))
     return Location(u, "")

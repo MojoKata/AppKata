@@ -5377,6 +5377,56 @@ def test_no_xn_part_is_read_back_before_the_limits_of_a_name_are_asked():
     assert len("ü." + short * 36 + "exampl" + "e" * 4) == 300 and gitsig._written_out("ü." + short * 36 + "exampl" + "e" * 5) is None
 
 
+# P2-6 (#965's review, pass 2; latent, the same lines at cb8f9eb). `locate` ran its two file patterns on the whole
+# address once it was taken, and both end in `(.+\.md)$` after a lazy `.+?`: on an address that doesn't end `.md`,
+# each `/` the lazy part stops at had the rest of the address read to its end and given up. That is a time that
+# grows as the square of the path, and nothing bounds a path: `https://example.org/a` with `/blob/b` 40,000 times
+# took 12 s, at Add trust's check and for each such Trust of an imported file, someone else's, on the import's
+# thread, where Quit waits. How it slipped past: P1-1's test, of the same class a pass earlier, gave its long text to
+# the host alone, the part the finding named, and no test gave any other part of an address more than a few dozen
+# characters. The class is P1-1's, "work that grows faster than what it is given, done before any bound", so each
+# part of an address nothing bounds, an https path and an SSH one, is long here in the shapes each pattern stops
+# at, with and without the ending, and timed at the rule, at Add trust's check and at an import.
+#
+# The times: a case here takes under 0.2 s as it is, and the two that don't end `.md` took 23 s and more on the parent's
+# code at `locate` alone, so the 5 s they are held to is 25 times the one and a fifth of the other, and a
+# slow runner fails nothing (P2-4).
+LONG_PATHS = {"a-forges-words": ("https://example.org/a" + "/blob/b" * 60_000 + "/x", None),
+              "slashes": ("https://example.org/" + "/" * 300_000 + "x", None),
+              "a-forges-words-to-a-file": ("https://example.org/a" + "/blob/b" * 60_000 + "/x.md", ("https://example.org/a", "b")),
+              "slashes-to-a-file": ("https://example.org/" + "/" * 300_000 + "x.MD", ("https://example.org", "")),
+              "a-forges-words-ssh": ("ssh://git@example.org/a" + "/blob/b" * 60_000 + "/x.md", None),
+              "slashes-short-ssh": ("git@example.org:a" + "/" * 300_000 + "x", None)}
+
+
+@pytest.mark.parametrize("url, a_file", [pytest.param(*case, id=name) for name, case in LONG_PATHS.items()])
+def test_a_trusts_address_with_a_path_of_any_length_is_read_in_a_time_that_grows_with_it(tmp_path, monkeypatch, url, a_file):
+    from appkata_core import transfer
+    started = time.monotonic()
+    loc = gitsig.locate(url)
+    assert time.monotonic() - started < 5
+    # what it names is what it named: the repository and the branch before the first of a forge's words, or the
+    # repository before the first `/`, and the file after it; without the ending, or as an SSH address, itself
+    repository, ref = a_file or (url, "")
+    assert (loc.clone_url, loc.ref) == (repository, ref) and bool(loc.path) == bool(a_file) and len(loc.clone_url + loc.ref + loc.path) <= len(url)
+    asked = []
+
+    def fetch(loc, dest):
+        asked.append(loc)
+        raise gitsig.GitError("no such repository")
+    monkeypatch.setattr(gitsig, "fetch", fetch)
+    started = time.monotonic()
+    assert "no such repository" in sync.preview_trust(Http(), url).error
+    assert time.monotonic() - started < 5
+    # an import, of a file someone else wrote, for each such Trust of it
+    db = DB(str(tmp_path / "appkata.db"))
+    started = time.monotonic()
+    out = transfer.apply(db, Http(), {"trusts": [{"url": url, "name": "One"}, {"url": url, "name": "Two"}]}, str(tmp_path))
+    assert time.monotonic() - started < 5
+    assert out["trusts"] == 0 and len(out["problems"]) == 2 and asked == [loc] * 3
+    assert all(p.startswith(f"{name}: ") and "no such repository" in p for p, name in zip(out["problems"], ("One", "Two")))
+
+
 # B6-3 (#945's review, pass 3; latent). Five CJK compatibility ideographs are mapped to one character by Unicode 3.2, which is
 # IDNA 2003's and Python's codec's, and to another by Unicode since (a correction of the tables), which is what git's
 # curl maps by: `a\U0002F868b.example` was taken, AppKata read its host as one name, and git refused the URL. How it
