@@ -298,6 +298,11 @@ def parse_armor(armored: str) -> bytes:
         raise SshSigError(UNREADABLE) from None
 
 
+# The key types that are checked (R10.7), and the signature types that go with each
+SIGNATURE_TYPES = {"ssh-ed25519": ("ssh-ed25519",), "ssh-rsa": ("rsa-sha2-256", "rsa-sha2-512"),
+                   "ecdsa-sha2-nistp256": ("ecdsa-sha2-nistp256",)}
+
+
 def _key(pub: bytes) -> tuple[str, tuple]:
     """A key blob's type and its fields, read strictly; no fields for a type that isn't checked.
 
@@ -357,18 +362,23 @@ def verify(armored: str, message: bytes, namespace: str = "git") -> bytes:
     sig = sigwrap.string()
     sigwrap.end()
     key_alg, key = _key(pub)
-    ok = False
-    if key_alg == "ssh-ed25519" and sig_alg == "ssh-ed25519":
+    # Two causes, each said as itself: a key type that isn't checked, and a signature type that doesn't
+    # go with a key type that is. Both were "unsupported key type <the key's>", so an ssh-rsa key with
+    # an ssh-rsa (SHA-1) signature was refused for a key type that is read and accepted (#1025's
+    # review, P1-8).
+    if key_alg not in SIGNATURE_TYPES:
+        raise SshSigError(f"unsupported key type {_name(key_alg)}")
+    if sig_alg not in SIGNATURE_TYPES[key_alg]:
+        raise SshSigError(f"signature type unsupported for {key_alg}: must be {' or '.join(SIGNATURE_TYPES[key_alg])}")
+    if key_alg == "ssh-ed25519":
         ok = ed25519_verify(key[0], signed, sig)
-    elif key_alg == "ssh-rsa" and sig_alg in ("rsa-sha2-256", "rsa-sha2-512"):
+    elif key_alg == "ssh-rsa":
         ok = _rsa_verify(key[0], key[1], signed, sig, "sha256" if sig_alg.endswith("256") else "sha512")
-    elif key_alg == "ecdsa-sha2-nistp256" and sig_alg == key_alg:
+    else:
         sr = _Reader(sig)
         numbers = sr.mpint(), sr.mpint()
         sr.end()
         ok = _p256_verify(key[0], signed, *numbers)
-    else:
-        raise SshSigError(f"unsupported key type {_name(key_alg)}")
     if not ok:
         raise SshSigError("the signature doesn't match")
     return pub

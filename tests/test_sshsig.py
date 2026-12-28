@@ -337,8 +337,14 @@ def test_a_key_and_a_signature_of_types_that_do_not_go_together_are_refused(key_
     made = {"ssh-rsa": RSA_2048, "ssh-ed25519": ED25519, "ecdsa-sha2-nistp256": P256}.get(key_type, ED25519)
     rest = made.blob[4 + len(made.kind):]
     signature = fields(made.signature())[5]
-    with pytest.raises(sshsig.SshSigError, match=f"unsupported key type {key_type}"):
+    # #1025's review, P1-8: a key type that is checked, with a signature type that doesn't go with it, was refused as
+    # "unsupported key type ssh-rsa": the right verdict for the wrong cause, which this test held too. The cause is
+    # the signature's type, and the reason says which go with that key.
+    goes_with = {"ssh-rsa": "rsa-sha2-256 or rsa-sha2-512", "ssh-ed25519": "ssh-ed25519", "ecdsa-sha2-nistp256": "ecdsa-sha2-nistp256"}
+    with pytest.raises(sshsig.SshSigError) as e:
         sshsig.verify(signature_of(string(key_type.encode()) + rest, signature_type.encode(), signature), MESSAGE)
+    assert str(e.value) == (f"signature type unsupported for {key_type}: must be {goes_with[key_type]}" if key_type in goes_with
+                            else f"unsupported key type {key_type}")
 
 
 # CR1 #971: what a reason quotes of the signature is its writer's, so each name is one line of 64 characters at
@@ -358,7 +364,7 @@ def test_a_reason_quotes_a_name_of_the_signature_as_one_bounded_line(field, text
         sshsig.verify(made, MESSAGE)
     reason = str(e.value)
     assert len(reason) <= 120 and reason.isprintable() and "  " not in reason, ascii(reason[:200])
-    assert reason.startswith({"key type": "unsupported key type", "signature type": "unsupported key type ssh-ed25519",
+    assert reason.startswith({"key type": "unsupported key type", "signature type": "signature type ",
                               "namespace": "signature namespace is '", "hash": "unsupported hash"}[field])
     assert sshsig._name("ecdsa-sha2-nistp384") == "ecdsa-sha2-nistp384" and sshsig._name("k" * 64) == "k" * 64
     assert sshsig._name("a" * 33 + "b" * 32) == "a" * 31 + "…" + "b" * 32
