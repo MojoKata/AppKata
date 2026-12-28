@@ -5311,10 +5311,12 @@ def _as_the_windows_build(monkeypatch, tmp_path):
     import sys
     home = str(tmp_path / "AppKata" / "_internal")
     monkeypatch.setattr(sys, "_MEIPASS", home, raising=False)
-    user = {"USERNAME": "u", "PATH": os.pathsep.join([str(tmp_path / "bin"), str(tmp_path / "Qt" / "plugins")]), "QT_QUICK_BACKEND": "rhi"}
-    appkata = {**user, "PATH": os.pathsep.join([home, user["PATH"]]), "QT_PLUGIN_PATH": os.path.join(home, "PySide6", "plugins"),
-               "QML2_IMPORT_PATH": os.path.join(home, "PySide6", "qml"), "_PYI_ARCHIVE_FILE": os.path.join(home, "base_library.zip"),
-               "_PYI_PARENT_PROCESS_LEVEL": "1", "PYSIDE6_OPTION_PYTHON_ENUM": "1"}
+    from test_install_review import the_windows_builds_start
+    # a user with a Qt of their own: its plugin path is the user's, in AppKata's environment the build's, and a started app's the user's again
+    user = {"USERNAME": "u", "PATH": os.pathsep.join([str(tmp_path / "bin"), str(tmp_path / "Qt" / "plugins")]), "QT_QUICK_BACKEND": "rhi",
+            "QT_PLUGIN_PATH": str(tmp_path / "Qt" / "plugins")}
+    appkata = the_windows_builds_start(user, home)
+    assert appkata["QT_PLUGIN_PATH"] == os.path.join(home, "PySide6", "plugins")
     monkeypatch.setattr(os, "environ", dict(appkata))
     return user, appkata
 

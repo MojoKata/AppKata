@@ -5920,9 +5920,41 @@ def test_what_a_start_sets_for_itself_is_as_the_user_had_it_in_a_started_apps_en
     assert platform.child_env(frozen_home="") == {k: v for k, v in _USERS.items() if k != "QT_QPA_PLATFORM"}
 
 
+# The Windows build's first hook and its spec, by paths made as this system makes them (a test below reads another's).
+_FIRST_HOOK = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "packaging", "windows", "rth_users_environment.py")
+_SPEC = os.path.join(os.path.dirname(_FIRST_HOOK), "appkata.spec")
+
+
+def the_windows_builds_start(user: dict, home: str, sep: str = os.pathsep, join=os.path.join) -> dict:
+    """The environment AppKata's code finds in the Windows build, started with `user`'s: what the build's first hook
+    records (packaging/windows/rth_users_environment.py, run as PyInstaller runs it, as a script), then what
+    PyInstaller's bootloader, its PySide6 hook and PySide6 itself write, as PR #970's VM run 2 read them from a
+    started app."""
+    with open(_FIRST_HOOK, encoding="utf-8") as f:
+        hook = compile(f.read(), _FIRST_HOOK, "exec")
+    real, env = os.environ, dict(user)
+    os.environ = env
+    try:
+        exec(hook, {"__name__": "__main__"})        # as the bootloader runs a hook: a script, before any module of AppKata's
+    finally:
+        os.environ = real
+    path = next((name for name in env if name.upper() == "PATH"), "PATH")
+    env.update({"_PYI_ARCHIVE_FILE": join(home, "..", "appkata.exe"), "_PYI_PARENT_PROCESS_LEVEL": "1", "_PYI_APPLICATION_HOME_DIR": home,
+                "QT_PLUGIN_PATH": join(home, "PySide6", "plugins"), "QML2_IMPORT_PATH": join(home, "PySide6", "qml"),     # assigned outright
+                "PYSIDE6_OPTION_PYTHON_ENUM": "1", path: sep.join([join(home, "PySide6"), home, env.get(path, "")])})
+    return env
+
+
+# PR #1018's review, P1-6: R1.3 says a name the user had set is as the user set it, and in the Windows build
+# PyInstaller's hook assigns Qt's two paths outright before any of AppKata's code runs. child_env judged those names
+# by where they point, which can only drop them: the user's own value was gone, and an app opened from AppKata got
+# none where the Start menu gives it the user's. How it slipped past: the test of a user's own `QT_PLUGIN_PATH` built
+# that environment by hand, the user's value still in it, which no start of the build can present. The class is a
+# test of a state its subject can't be in. So the build's start is run here over the user's environment, the hook's
+# own file first, and the answer asked of what it leaves.
 @pytest.mark.parametrize("sep, home, other", [(";", "C:\\Program Files\\AppKata\\_internal", "D:\\Qt\\6.8\\plugins"), (":", "/opt/appkata/_internal", "/opt/qt/plugins")],
                          ids=["Windows' paths", "POSIX paths"])
-def test_an_app_started_from_the_windows_build_is_given_nothing_that_points_into_appkatas_own_folder(monkeypatch, sep, home, other):
+def test_an_app_started_from_the_windows_build_is_given_the_users_own_qt_names_and_none_of_the_builds(monkeypatch, sep, home, other):
     from appkata_core import platform
     if (sep == ";") != (os.name == "nt"):       # each system reads its own paths: the other's are asked with its path rules
         import ntpath
@@ -5933,16 +5965,27 @@ def test_an_app_started_from_the_windows_build_is_given_nothing_that_points_into
         monkeypatch.setattr(platform.os, "path", theirs)
     j = (lambda *parts: (home[:0] + ("\\" if sep == ";" else "/")).join(parts))
     user = {"USERNAME": "u", "Path": sep.join(["C:\\Windows" if sep == ";" else "/usr/bin", other]), "QT_QUICK_BACKEND": "rhi"}
-    # as PR #970's VM run 2 read it from an app opened with Open, with the names the build's start makes
-    appkata = {**user, "Path": sep.join([home, home.upper() if sep == ";" else home + "/", user["Path"]]),
-               "QT_PLUGIN_PATH": j(home, "PySide6", "plugins"), "QML2_IMPORT_PATH": j(home, "PySide6", "qml"),
-               "PYSIDE6_OPTION_PYTHON_ENUM": "1", "_PYI_ARCHIVE_FILE": j(home, "..", "appkata.exe"), "_PYI_PARENT_PROCESS_LEVEL": "1",
-               "_PYI_APPLICATION_HOME_DIR": home}
+    appkata = the_windows_builds_start(user, home, sep, j)
+    assert appkata["QT_PLUGIN_PATH"] == j(home, "PySide6", "plugins") and appkata["Path"].startswith(j(home, "PySide6") + sep + home + sep)
     assert platform.child_env(appkata, own={}, frozen_home=home) == user
-    # a name the user set, for another Qt's own folders, is the user's: only what points into AppKata's folder is AppKata's
-    users_qt = {**appkata, "QT_PLUGIN_PATH": other, "QML2_IMPORT_PATH": sep.join([j(home, "PySide6", "qml"), other])}
-    assert platform.child_env(users_qt, own={}, frozen_home=home) == {**user, "QT_PLUGIN_PATH": other, "QML2_IMPORT_PATH": users_qt["QML2_IMPORT_PATH"]}
-    # ...and where AppKata isn't the build (run from its source), none of those names is AppKata's
+    # a user who set Qt's names (another Qt's folders, an empty one, the enum option): each is given as it was set
+    for users in ({"QT_PLUGIN_PATH": other}, {"QML2_IMPORT_PATH": sep.join([other, other]), "PYSIDE6_OPTION_PYTHON_ENUM": "0"},
+                  {"QT_PLUGIN_PATH": "", "QML2_IMPORT_PATH": j(home, "PySide6", "qml")}):
+        appkata = the_windows_builds_start({**user, **users}, home, sep, j)
+        assert appkata["QT_PLUGIN_PATH"] == j(home, "PySide6", "plugins") and appkata["PYSIDE6_OPTION_PYTHON_ENUM"] == "1"    # the build's, for AppKata
+        assert platform.child_env(appkata, own={}, frozen_home=home) == {**user, **users}, users
+        # an AppKata started with that AppKata's whole environment keeps the first one's record
+        again = the_windows_builds_start(appkata, home, sep, j)
+        assert platform.child_env(again, own={}, frozen_home=home) == {**user, **users}, users
+    # the hook's words are the ones child_env reads, and the build runs it before PyInstaller's own
+    with open(_FIRST_HOOK, encoding="utf-8") as f:
+        hook = f.read()
+    assert f'"{platform.SET_BY_START}"' in hook and f'"{platform.WAS}"' in hook
+    assert 'NAMES = ("QT_PLUGIN_PATH", "QML2_IMPORT_PATH", "PYSIDE6_OPTION_PYTHON_ENUM")' in hook
+    with open(_SPEC, encoding="utf-8") as f:
+        assert 'runtime_hooks=[os.path.join(SPECPATH, "rth_users_environment.py")]' in f.read()
+    # where AppKata isn't the build (run from its source), nothing wrote those names but the user
+    users_qt = {**user, "QT_PLUGIN_PATH": other}
     assert platform.child_env(users_qt, own={}, frozen_home="") == users_qt
 
 

@@ -54,14 +54,14 @@ def data_dir() -> str:
 # ---------------------------------------------------------------- what a started app inherits (CR1, #982)
 # What this process wrote into its own environment after it began (set_own): each name, and what was there (None: nothing).
 _own: dict[str, str | None] = {}
-# What the packaging's start script wrote before Python began (the AppImage's AppRun): it names what it set in
-# APPKATA_SET, and keeps what the user's environment held under each name in APPKATA_WAS_<name>.
+# What the packaging's start wrote before any of AppKata's code ran (the AppImage's AppRun; the Windows build's
+# first hook, packaging/windows/rth_users_environment.py, for what PyInstaller's then write): it names what is set
+# in APPKATA_SET, and keeps what the user's environment held under each name in APPKATA_WAS_<name>.
 SET_BY_START, WAS = "APPKATA_SET", "APPKATA_WAS_"
 # What an AppImage's runtime gives the program in it, which is AppKata and no program AppKata starts.
 APPIMAGE_RUNTIME = ("APPIMAGE", "APPDIR", "ARGV0", "OWD")
-# What the Windows build's start (PyInstaller's bootloader and its Qt hook) writes for the program in it: names it
-# makes outright, and lists it puts its own folder into.
-FROZEN_NAMES = ("QT_PLUGIN_PATH", "QML2_IMPORT_PATH", "PYSIDE6_OPTION_PYTHON_ENUM")
+# What the Windows build's start writes for the program in it, beyond what its first hook records: PyInstaller's
+# bootloader's own names, and lists the start puts its own folder into.
 FROZEN_PREFIX = "_PYI_"
 FROZEN_LISTS = ("PATH",)
 
@@ -108,12 +108,18 @@ def child_env(env=None, own: dict | None = None, frozen_home: str | None = None)
 
     Four kinds, each taken out by what made it:
     - what this process wrote (set_own): the name is as it was before;
-    - what the start script wrote (AppRun): the names in `APPKATA_SET`, each as `APPKATA_WAS_<name>`
-      kept it, and those names of AppKata's own;
+    - what the packaging's start wrote (AppRun; the Windows build's first hook, for Qt's names
+      that PyInstaller's hook then assigns): the names in `APPKATA_SET`, each as
+      `APPKATA_WAS_<name>` kept it, and those names of AppKata's own;
     - the AppImage runtime's four, where this AppKata is the program of the AppImage they name;
-    - the Windows build's (`frozen_home`, PyInstaller's folder): its names where they point into
-      that folder or are the bootloader's own, and that folder's entries in `PATH`. A name the
-      user set elsewhere is the user's.
+    - the Windows build's (`frozen_home`, PyInstaller's folder): the bootloader's own names, and
+      that folder's entries in `PATH`.
+
+    The Windows build's Qt names were judged here by where they point: dropped when into
+    PyInstaller's folder. But PyInstaller's hook assigns them outright before AppKata runs, so
+    what a user had set was gone by then, and an app was given none of it (PR #1018's review,
+    P1-6). They are recorded before that hook now, and given back as AppRun's are: one way for
+    both builds.
 
     `env`, `own` and `frozen_home` are this process's, given by a test."""
     theirs = dict(os.environ if env is None else env)       # a copy: this process's own is never changed here
@@ -140,8 +146,6 @@ def child_env(env=None, own: dict | None = None, frozen_home: str | None = None)
         for name in list(theirs):
             upper = name.upper()
             if upper.startswith(FROZEN_PREFIX):
-                del theirs[name]
-            elif upper in FROZEN_NAMES and (upper == "PYSIDE6_OPTION_PYTHON_ENUM" or all(_inside(p, home) for p in theirs[name].split(os.pathsep) if p)):
                 del theirs[name]
             elif upper in FROZEN_LISTS:
                 theirs[name] = os.pathsep.join(p for p in theirs[name].split(os.pathsep) if not (p and _inside(p, home)))

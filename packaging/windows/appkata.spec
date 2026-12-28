@@ -20,6 +20,8 @@ a = Analysis([os.path.join(SPECPATH, "appkata_gui.py")], pathex=[SRC],
              datas=[(os.path.join(SRC, "appkata", "qml"), "appkata/qml")] + re2_datas,
              binaries=re2_binaries,
              hiddenimports=hidden,
+             # before PyInstaller's own hooks, which write Qt's names: what the user had under them (R1.3)
+             runtime_hooks=[os.path.join(SPECPATH, "rth_users_environment.py")],
              excludes=["tkinter", "unittest", "pydoc", "pytest", "PySide6.Qt3DCore", "PySide6.Qt3DRender",
                        "PySide6.QtPdf", "PySide6.QtCharts", "PySide6.QtDataVisualization", "PySide6.QtMultimedia"])
 exe = EXE(PYZ(a.pure), a.scripts, [], exclude_binaries=True, name="appkata",
