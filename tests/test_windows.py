@@ -5367,6 +5367,11 @@ def test_an_app_opened_on_windows_has_its_names_in_the_case_windows_has_them(mon
     given = []
     monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: given.append(kw.get("env")))
     monkeypatch.setattr(__import__("sys"), "_MEIPASS", home, raising=False)
+    # the swap's writes to the process's own Windows environment and DLL folder are stood in for: on Windows the real
+    # ones would leave this test's stand-in environment in the pytest process (#1018's VM recheck)
+    monkeypatch.setattr(windows, "_set_for_new_processes", lambda name, value: None)
+    monkeypatch.setattr(windows, "_set_dll_folder", lambda folder: None)
+    monkeypatch.setattr(windows, "_dll_folder", lambda: home)
     windows.launch(os.path.join(str(tmp_path), "apps", "app.exe"))
     assert given == [users]                                                                 # Open, by its program
     # a name of AppKata's own that the user's environment has none of is taken out whatever its case, and one put back
