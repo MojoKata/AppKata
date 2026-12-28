@@ -1,6 +1,7 @@
 {
  "short": 0.016,
  "tests": {
-  "tests/test_core.py::test_every_pattern_run_on_a_files_name_ends_at_once_on_a_name_of_64_000_characters": 4.9
+  "tests/test_core.py::test_every_pattern_run_on_a_files_name_ends_at_once_on_a_name_of_64_000_characters": 4.9,
+  "tests/test_core.py::test_a_filter_re2_runs_in_its_slow_way_costs_a_trusts_apps_once_and_not_at_every_build": 2.5
  }
 }

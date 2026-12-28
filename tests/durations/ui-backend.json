@@ -20,6 +20,9 @@
   "tests/test_backend.py::test_what_an_earlier_start_left_is_kept_by_the_setups_own_start_no_appkata_takes_and_by_the_first_appkata": 1.3,
   "tests/test_backend.py::test_what_an_earlier_start_left_is_taken_up_by_the_appkata_that_takes_the_next_start_and_said_in_its_open_window": 1.2,
   "tests/test_backend.py::test_what_was_kept_is_said_as_a_toast_that_stays_until_it_is_closed_and_a_minimized_window_is_no_window": 1.1,
-  "tests/test_backend.py::test_why_a_setup_installed_nothing_while_the_window_is_closed_to_the_tray_is_kept_and_said_when_it_is_next_opened[its own exit code]": 1.1
+  "tests/test_backend.py::test_why_a_setup_installed_nothing_while_the_window_is_closed_to_the_tray_is_kept_and_said_when_it_is_next_opened[its own exit code]": 1.1,
+  "tests/test_backend.py::test_why_a_setup_installed_nothing_is_said_once_when_the_window_next_opens_and_then_dropped": 1.2,
+  "tests/test_backend.py::test_why_a_setup_installed_nothing_while_the_window_is_closed_to_the_tray_is_kept_and_said_when_it_is_next_opened[open in another program]": 1.0,
+  "tests/test_demo_promises.py::test_the_audit_groups_by_day_the_same_at_any_hour_of_the_tour": 1.7
  }
 }

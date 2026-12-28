@@ -57,6 +57,11 @@
   "tests/test_launch.py::test_a_launchers_refusal_is_reported_after_any_delay_but_a_crash_later_is_not[crashed-later]": 2.0,
   "tests/test_launch.py::test_a_launchers_refusal_is_reported_after_any_delay_but_a_crash_later_is_not[died-at-start]": 1.0,
   "tests/test_launch.py::test_a_launchers_refusal_is_reported_after_any_delay_but_a_crash_later_is_not[refused]": 1.0,
-  "tests/test_launch.py::test_a_program_run_directly_is_only_reported_within_the_grace": 1.0
+  "tests/test_launch.py::test_a_program_run_directly_is_only_reported_within_the_grace": 1.0,
+  "tests/test_install_review.py::test_a_flatpak_bundle_whose_app_flatpak_doesnt_name_or_have_is_not_recorded[no ref of an app]": 1.1,
+  "tests/test_install_review.py::test_a_menu_file_whose_write_fails_is_left_as_it_was[the script]": 1.1,
+  "tests/test_install_review.py::test_a_program_started_from_its_menu_entry_is_started_by_its_own_path[no stable name]": 1.0,
+  "tests/test_install_review.py::test_a_sandbox_change_on_a_disk_that_stays_full_leaves_the_app_as_it_was[its sandbox turned on-the menu entry's once, then every write]": 1.3,
+  "tests/test_install_review.py::test_the_menu_entry_starts_the_app_through_its_script_whatever_the_install_folder_holds": 1.0
  }
 }
