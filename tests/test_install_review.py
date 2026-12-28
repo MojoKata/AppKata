@@ -3072,6 +3072,42 @@ def test_a_flatpak_bundle_isnt_installed_where_flatpak_cant_list_the_remotes(env
     assert env.one("SELECT * FROM installs") is None and _downloads() == []
 
 
+# PR #970's review, P1-9 and P1-15. A Quit's stop past the download (at Verifying) kept the whole file "to be resumed",
+# and so did an install that asks first, "for Install again": download() resumes only a `.part` with its validator, so
+# the next install downloaded the whole file again, and until one succeeded the file, of any size, stayed in the
+# downloads folder. How it slipped past: #914's test of the stop stands install.install in with a double, and the
+# test of the kept partial file calls download() alone, so nothing saw what install() leaves. The class is a file kept
+# for a reader that doesn't exist, so install() itself is ended here at each point with the real download, and what
+# is left must be what the next download reads: a `.part` with its validator, or nothing.
+@linux_only
+@pytest.mark.parametrize("ended", ["a Quit's stop inside the download", "a Quit's stop past the download", "asked first, past the download"])
+def test_an_install_that_ends_before_it_installs_keeps_only_a_download_the_next_one_resumes(env, server, monkeypatch, ended):
+    from appkata_core.pkgbackend import NeedsConfirmation
+    a = _appimage(server, data=b"\x7fELF" + b"x" * 300_000)
+    at = []
+
+    def cancel():
+        if ended == "a Quit's stop inside the download" or (ended == "a Quit's stop past the download" and at):
+            raise install.Stopped()
+        return False
+    if ended == "asked first, past the download":
+        monkeypatch.setattr(install, "expected_sha256", lambda *asked: (_ for _ in ()).throw(NeedsConfirmation(["removes: other"], None)))
+    with pytest.raises(install.Stopped if "stop" in ended else NeedsConfirmation):
+        install.install(env, APP, a, "appimage", [a], cancel=cancel, phase=at.append)
+    left = [os.path.basename(f) for f in _downloads()]
+    if ended == "a Quit's stop inside the download":
+        assert at == [] and left and all(name.startswith("t.AppImage.part") for name in left), left     # kept, and resumed (R4.8.2)
+    else:
+        assert left == [], left                                 # a whole file no download reads: not kept
+    assert env.one("SELECT 1 FROM installs WHERE url=?", (APP["url"],)) is None
+    import reqdocs
+    r1 = " ".join(reqdocs.item("R1.7.3").split())
+    assert ("One that was downloading, or past its download and not yet in its Installing phase, was stopped there and doesn't go "
+            "on: a partial download is kept (R4.8.2), and one that was whole is downloaded again.") in r1
+    assert ("A complete file that isn't installed (its checksum or its install failed, a quit stopped the install after it, or the "
+            "install asked first) is deleted: only a partial download is resumed.") in " ".join(reqdocs.item("R4.8.2").split())
+
+
 def _appimage(server, name="t.AppImage", data=b"\x7fELF"):
     root, base = server
     (root / name).write_bytes(data)

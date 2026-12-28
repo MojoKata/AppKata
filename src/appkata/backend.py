@@ -529,7 +529,8 @@ class Backend(QObject):
         too, where it is (_stopped): it was left to go on until AppKata ended, so under a Quit that
         waited for something else and was then cancelled, it went on and installed, one more install
         a Quit had stopped that didn't stay stopped (CR1, #914). Its stop is a quit's and no cancel:
-        what it has downloaded is kept and resumed by the next install of it (R1.7.3, R4.8.2).
+        a partial download is kept and resumed by the next install of it (R1.7.3, R4.8.2); a whole
+        one, stopped while it was verified, is not kept, since no download reads it again.
         Returns what was taken out of the queue."""
         busy = self._busy.copy().items()
         out = [url for url, b in busy if b.get("phase") == "Waiting" and not b.get("committed")]
@@ -543,7 +544,7 @@ class Backend(QObject):
             with self._closing_lock:        # as _to_installing reads it: stopped here, or already installing
                 under_way = [url for url in under_way if not self._busy.get(url, {}).get("committed")]
                 self._stopped.update(under_way)
-            log.info("stopped where they are, their downloads kept, as the Quit stops them: %s", ", ".join(under_way))
+            log.info("stopped where they are, a partial download kept, as the Quit stops them: %s", ", ".join(under_way))
         return out
 
     def _stop_syncs(self) -> None:
@@ -2065,7 +2066,7 @@ class Backend(QObject):
                     self._flathubNeeded.emit({"url": url, "name": a["name"], "updates": "", "option": {
                         "release": True, "version": version, "choice": dict(choice or {}), "pin": pin, "refusal": str(e)}})
             except install.Stopped:
-                log.info("install %s %s stopped by the Quit; what it downloaded is kept", a["name"], target)
+                log.info("install %s %s stopped by the Quit; a partial download is kept", a["name"], target)
                 self._quitStopped.emit(f"{a['name']}: Cancelled by app quit")
             except install.Cancelled:
                 log.info("install %s %s cancelled", a["name"], target)

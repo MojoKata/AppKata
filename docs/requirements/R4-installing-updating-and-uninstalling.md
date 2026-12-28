@@ -366,8 +366,8 @@ connection breaks, AppKata retries up to three times, continuing from where it s
 Range request, as long as the server still has the same file (`If-Range` with its ETag or
 Last-Modified date). Otherwise it starts over. A download that still fails, or that was
 interrupted by quitting, is kept and resumed the next time the app is installed or updated.
-The checksum (R4.4) is always checked over the whole file. A complete file that fails its
-checksum or its install is deleted.
+The checksum (R4.4) is always checked over the whole file. A complete file that isn't installed (its checksum or its
+install failed, a quit stopped the install after it, or the install asked first) is deleted: only a partial download is resumed.
 
 R4.8.3. **Cancelling** is possible until the Installing phase starts. It deletes the partial
 download and installs nothing.

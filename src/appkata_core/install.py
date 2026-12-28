@@ -56,9 +56,9 @@ class Cancelled(InstallError):
 
 
 class Stopped(Cancelled):
-    """Stopped by a quit and not by Cancel (R1.7.3): nothing is installed, as for a cancel, and what was
-    downloaded is kept to be resumed (R4.8.2), where a cancel deletes it (R4.8.3). The `cancel` an
-    install is given raises it, in place of answering, where it is asked."""
+    """Stopped by a quit and not by Cancel (R1.7.3): nothing is installed, as for a cancel, and a
+    partial download is kept to be resumed (R4.8.2), where a cancel deletes it (R4.8.3). The `cancel`
+    an install is given raises it, in place of answering, where it is asked."""
 
 
 class InUse(InstallError):
@@ -2123,7 +2123,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
     file = _in_folder(tmpdir, name)
     os.makedirs(tmpdir, exist_ok=True)
     check_not_running(prev.get("target", ""), app["name"])
-    ok = keep = False
+    ok = False
     signer = status = ""
     undo = None             # takes a portable install back, from its first change until its record is stored
     retired: list[dict] = []        # the versions the new record no longer names: removed once it is stored (R4.6)
@@ -2309,23 +2309,25 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
         _forget(retired + ([{"path": _aside(rec["current"]["path"])}] if rec.get("current") else []))
         return rec
     except Stopped:
-        keep = True                             # a quit's stop: what was downloaded stays, part or whole (R1.7.3, R4.8.2)
+        # A quit's stop: a partial download stays, to be resumed (R1.7.3, R4.8.2), which is download()'s own
+        # doing: the `.part` and its validator are still there. A stop past the download finds a whole file,
+        # which goes with the rest below.
         raise
     except Cancelled:
         ok = True                               # download() already removed the partial file
-        raise
-    except NeedsConfirmation:
-        keep = True                             # the user is asked; Install again uses the same file
         raise
     finally:
         if undo:
             undo()                              # it failed before its record was stored (R4.6)
         if ok:
             shutil.rmtree(tmpdir, ignore_errors=True)
-        elif keep:
-            pass
         elif os.path.exists(file):
-            _drop(file)                         # complete but bad (checksum, install): don't resume it
+            # Complete, and not installed: bad (checksum, install), or a Quit's stop or a question came after
+            # the download. No download reads a whole file, only a `.part` with its validator (download), so
+            # it is never "resumed" or used "by Install again", as two branches here kept it for: the next
+            # install downloaded it all again, and until one succeeded the file stayed in the downloads
+            # folder (PR #970's review, P1-9 and P1-15).
+            _drop(file)
 
 
 def _install_bundle(file: str, add_flathub: bool = False, had_it: bool = False) -> tuple[str, str]:

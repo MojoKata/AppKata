@@ -4540,8 +4540,8 @@ def test_keep_appkata_open_cancels_a_quit_that_waits_and_what_it_waited_for_goes
             "cancels the Quit: the window stays, the tray icon is back, and what the Quit waited for goes on (an install to its end; "
             "AppKata's own setup, its file still held, R2.11.5); installs the Quit stopped stay stopped: those still queued when the "
             "Quit was confirmed were taken out of the queue by it, as Cancel takes one out (R4.8.3), and none of them starts when its "
-            "turn comes. One that was downloading, or past its download and not yet in its Installing phase, was stopped there, its "
-            "download kept (R4.8.2), and doesn't go on. The wait has no time limit, so this is the way out of a Quit that waits for "
+            "turn comes. One that was downloading, or past its download and not yet in its Installing phase, was stopped there and "
+            "doesn't go on: a partial download is kept (R4.8.2), and one that was whole is downloaded again. The wait has no time limit, so this is the way out of a Quit that waits for "
             "a setup left at Windows' prompt."
             ) in " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
 
@@ -4710,8 +4710,8 @@ def test_the_requirement_says_a_download_a_quit_stopped_stays_stopped_with_its_f
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
         req = f.read()
-    assert ("One that was downloading, or past its download and not yet in its Installing phase, was stopped there, its download "
-            "kept (R4.8.2), and doesn't go on.") in " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
+    assert ("One that was downloading, or past its download and not yet in its Installing phase, was stopped there and doesn't go "
+            "on: a partial download is kept (R4.8.2), and one that was whole is downloaded again.") in " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
 
 
 # #845's review, FC-1 (a question of pass 2's, checked in round 3: real). How it slipped past: every test of Quit
