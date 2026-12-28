@@ -5065,46 +5065,76 @@ def test_an_https_host_over_a_limit_of_a_name_is_told_that_limit_and_nothing_els
             "nothing else: the name's 253 characters or a part's 63, as it is written or in its IDNA form, or a part with nothing in it.") in r
 
 
+# CR1 #972 (#965's pass 3). The message's rule made a part's IDNA form by nameprep and Punycode, and the codec that
+# refuses the host has two more steps (`ToASCII`): a part that starts `xn--` and isn't in ASCII has no form, and
+# neither has one nameprep maps to nothing. Each was measured by a form made up for it, so a host over no limit,
+# refused for having no IDNA form, was told a limit "in its IDNA form". How it slipped past: the test below held
+# the two "in its IDNA form" messages to the codec's refusing the host, which is so of every host with no form,
+# and none of its parts was one of these. The class is "the message's rule counts what the refusing rule doesn't",
+# so the test counts each limit by the codec's own form of each part and its own reason for having none, and
+# every host is told exactly what that count says: these, with the parts of them among the 1,000.
+NO_IDNA_FORM = {"an-xn-part-outside-ascii-of-63": ("xn--" + "ü" * 59 + ".example", 71),
+                "xn-parts-outside-ascii-of-224": (".".join(["xn--" + "ü" * 40] * 5), 224),
+                "a-part-mapped-to-nothing-of-234": (".".join(["ü" + "a" * 55] * 3 + ["\u00ad", "a" * 61]), 234),
+                "a-part-mapped-to-nothing-beside-a-long-one": ("\u00ad." + "ü" * 58 + ".example", 68)}
+
+
+@pytest.mark.parametrize("host, length", [pytest.param(*case, id=name) for name, case in NO_IDNA_FORM.items()])
+def test_an_https_host_with_a_part_that_has_no_idna_form_is_told_no_limit_in_that_form(host, length):
+    assert len(host) == length and max(map(len, host.split("."))) <= 63
+    with pytest.raises(UnicodeError) as e:
+        host.encode("idna")
+    assert e.value.reason in ("Label starts with ACE prefix", "label empty")
+    assert gitsig._over_a_limit(host) == ""
+    with pytest.raises(gitsig.GitError) as e:
+        gitsig.locate(f"https://{host}/jo/reviews.git")
+    assert str(e.value) == gitsig.NOT_AN_HTTPS_ADDRESS
+
+
 def test_a_host_is_told_a_limit_only_when_it_is_over_it_and_a_refused_host_in_ascii_always_is():
     """The message's rule beside the rule that refuses (`_a_host`): each host that is told a limit is refused, and is
     over that limit by a count made here; a host that is taken is told none; and a host in ASCII, which is refused
     for a limit and nothing else, is told one whenever it is refused."""
     from appkata_core import http
     parts = ["a", "a" * 63, "a" * 64, "A" * 64, "", "xn--tda", "ü", "ü" * 57, "ü" * 58, "u\u0308" * 31, "u\u0308" * 32, "ａ" * 60, "a" * 50, "ü" * 50, "ß", "a-",
-             "\u0301a", "exa⒈", "xn--abc", "\u00ad", "‥"]
+             "\u0301a", "exa⒈", "xn--abc", "\u00ad", "‥", "xn--" + "ü" * 59, "xn--" + "ü" * 40, "XN--ü", "ü" + "a" * 55, "a" * 61, "a\u00ad",
+             "\u00ad" * 63, "ß" * 40]
     hosts = {".".join(c) + end for k in (1, 2) for c in __import__("itertools").product(parts, repeat=k) for end in ("", ".")}
     hosts |= {".".join([p] * 4 + [last]) + end for p in parts for last in ("a" * 25, "a" * 26, "a" * 49, "a" * 50, "aaa", "a" * 9) for end in ("", ".")}
     hosts |= {h for case in OVER_A_LIMIT.values() for h in case[:1]} | set(HOSTS_OF_OTHER_SCRIPTS) | set(HOSTS_NO_TRUST_CAN_HAVE)
+    hosts |= {h for case in NO_IDNA_FORM.values() for h in case[:1]}
     hosts = sorted(h for h in hosts if gitsig._HTTPS.match(f"https://{h}/x"))
     told = {h: gitsig._over_a_limit(h) for h in hosts}
     assert len(hosts) > 1000 and {gitsig.HOST_TOO_LONG, gitsig.HOST_TOO_LONG_AS_SENT, gitsig.PART_TOO_LONG, gitsig.PART_TOO_LONG_AS_SENT, gitsig.EMPTY_PART, ""} == set(told.values())
 
-    def sent(part):                 # a part's IDNA form by Python's codec, with no bound of Http's; None where it has none
-        try:
-            return part.encode("idna").decode("ascii") if part else ""
-        except UnicodeError:
-            return None
+    def over(h):
+        """The limit a host is over, counted here: as it is written, and then by the form the codec itself makes of
+        each part, one part at a time, and by why it makes none ("label too long" is a part's 63 in that form, and
+        any other reason is no limit: CR1 #972)."""
+        written = re.split("[.\u3002\uff0e\uff61]", h[:-1] if h.endswith(".") else h)
+        if len(h) - h.endswith(".") > 253:
+            return gitsig.HOST_TOO_LONG
+        if "" in written:
+            return gitsig.EMPTY_PART
+        if max(map(len, written)) > 63:
+            return gitsig.PART_TOO_LONG
+        forms, why = [], set()
+        for part in written:
+            try:
+                forms.append(part.encode("idna").decode("ascii"))
+            except UnicodeError as e:
+                why.add(e.reason)
+        if why:
+            return gitsig.PART_TOO_LONG_AS_SENT if why == {"label too long"} else ""
+        return gitsig.HOST_TOO_LONG_AS_SENT if len(".".join(forms)) > 253 else ""
+    assert {h: said for h, said in told.items() if said != over(h)} == {}
     for h, said in told.items():
         taken = gitsig.https_target(f"https://{h}/x") is not None
-        written = re.split("[.\u3002\uff0e\uff61]", h[:-1] if h.endswith(".") else h)
         assert not (said and taken), h
         assert bool(said) == (not taken) or not h.isascii(), h
-        if said == gitsig.HOST_TOO_LONG:
-            assert len(h) - h.endswith(".") > 253, h
-        elif said == gitsig.EMPTY_PART:
-            assert "" in written and len(h) - h.endswith(".") <= 253, h
-        elif said == gitsig.PART_TOO_LONG:
-            assert max(map(len, written)) > 63 and "" not in written, h
-        elif said == gitsig.PART_TOO_LONG_AS_SENT:
-            # (the codec has no form for a part over 63 in it, and says so of nothing else these parts are)
-            assert max(map(len, written)) <= 63 and None in [sent(part) for part in written] and not http._a_name_as_sent(h), h
-        elif said == gitsig.HOST_TOO_LONG_AS_SENT:
-            assert len(h) - h.endswith(".") <= 253 < len(".".join(sent(part) for part in written)), h
-        else:
-            # told no limit: it is over none as it is written, and none in its IDNA form where it has one
-            assert len(h) - h.endswith(".") <= 253 and "" not in written and max(map(len, written)) <= 63, h
-            forms = [sent(part) for part in written]
-            assert None in forms or len(".".join(forms)) <= 253, h
+        # (a host told a limit in its IDNA form has that form but for its length, part by part)
+        if said in (gitsig.PART_TOO_LONG_AS_SENT, gitsig.HOST_TOO_LONG_AS_SENT):
+            assert not http._a_name_as_sent(h), h
 
 
 # B4-3 (#945's review, pass 2) and CR1 #949. R7.6.1 said an https host's letters are those of any script, and the pattern

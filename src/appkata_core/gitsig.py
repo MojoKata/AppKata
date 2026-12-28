@@ -185,7 +185,14 @@ def _over_a_limit(host: str) -> str:
     refused for nothing else, so it always has one.
 
     Each limit as it is written is asked before any form is made, so no codec reads a host or a part longer than
-    a name's (P1-1)."""
+    a name's (P1-1).
+
+    A part's IDNA form is made by the steps Python's codec takes (`encodings.idna.ToASCII`), which is what refuses
+    the host (`http._a_name_as_sent`), and a host with a part that has no form by them is over no limit in its
+    IDNA form: it has none. The form was made by nameprep and Punycode alone, which make one of two kinds of part
+    the codec has none for: one that starts `xn--` and isn't in ASCII, and one nameprep maps to nothing (a soft
+    hyphen). So `xn--` and 59 `ü`, 63 characters and no part of any name, was told its part is over 63
+    characters in its IDNA form, and shortened to the limit it was refused as before (CR1 #972)."""
     if len(host) - host.endswith(".") > _LONGEST_NAME:
         return HOST_TOO_LONG
     parts = _IDNA_DOTS.split(host)
@@ -195,11 +202,17 @@ def _over_a_limit(host: str) -> str:
         return PART_TOO_LONG
     sent = []
     for part in parts:
-        try:
-            form = encodings.idna.nameprep(part)
-            sent.append(form if form.isascii() else "xn--" + form.encode("punycode").decode("ascii"))
-        except UnicodeError:                                # no part of a name at all: that is what is wrong with it, and no limit
-            return ""
+        form = part                                         # (a part in ASCII is its own form, as it is written)
+        if not part.isascii():
+            try:
+                form = encodings.idna.nameprep(part)
+            except UnicodeError:                            # no part of a name at all: that is what is wrong with it, and no limit
+                return ""
+            if not form or not form.isascii() and form.lower().startswith("xn--"):
+                return ""                                   # (nor is one mapped to nothing, or one outside ASCII that starts as a form does)
+            if not form.isascii():
+                form = "xn--" + form.encode("punycode").decode("ascii")
+        sent.append(form)
     if any(len(form) > _LONGEST_PART for form in sent):
         return PART_TOO_LONG_AS_SENT
     return HOST_TOO_LONG_AS_SENT if len(".".join(sent)) - (not sent[-1]) > _LONGEST_NAME else ""
