@@ -5342,7 +5342,6 @@ def test_a_start_through_the_shell_gives_the_program_the_users_environment_and_t
     theirs, seen = dict(appkata), []            # Windows' own copy of this process's environment: what a new process is given
 
     def set_(name, value):
-        assert windows._one_shell_start.locked()                # one start at a time has it changed
         theirs.pop(name, None) if value is None else theirs.__setitem__(name, value)
 
     def shell_execute_ex(info):
@@ -5363,13 +5362,104 @@ def test_a_start_through_the_shell_gives_the_program_the_users_environment_and_t
         assert windows.shell_execute("setup.exe", "/S", wait=False) == (0 if ends == "started" else 1223)
     assert seen and all(given == user for given in seen)        # the program's: the user's, with nothing of AppKata's own
     assert theirs == appkata and os.environ == appkata          # ...and put back, however the start ended
-    assert not windows._one_shell_start.locked()
-    # where this process holds nothing of its own, nothing is changed and nothing is waited for
+    assert windows.as_a_started_program.in_flight == 0
+    # where this process holds nothing of its own, nothing is changed
     monkeypatch.setattr(os, "environ", dict(user))
     theirs.clear(), theirs.update(user)
     monkeypatch.setattr(windows, "_set_for_new_processes", lambda *a: pytest.fail("nothing to change"))
     with windows.as_a_started_program():
-        assert not windows._one_shell_start.locked()
+        pass
+
+
+# PR #1018's review, P1-1 and P1-2: the swap was one at a time, behind a lock held for the whole of ShellExecuteEx,
+# which lasts as long as Windows' own prompt for the start is open. Open runs on the window's thread, and the zone
+# warning for a marked file is a dialog on that thread whose message loop takes the window's clicks: a second Open
+# then ran inside the first, waited for a lock its own thread held, and AppKata hung for good. And while another
+# thread's start waited at its prompt (an install's setup at SmartScreen's), an Open waited with it, the window
+# frozen. How it slipped past: the swap's test ran one start to its end, and asserted the lock was held. The class is
+# a lock held across a call into the system that can wait for the user, taken on the thread that draws the window.
+# Every start through the shell wants the same environment, so the starts in flight are counted: the first makes
+# Windows' copy the started program's, the last puts it back, and none waits for another. Both ways in are run here,
+# each on a thread of its own so that a start that waits fails the test instead of hanging it.
+def _the_shell(monkeypatch, tmp_path, shell_execute_ex):
+    import ctypes
+    from appkata_core import platform, windows
+    user, appkata = _as_the_windows_build(monkeypatch, tmp_path)
+    monkeypatch.setattr(platform, "_own", {})
+    monkeypatch.setattr(windows, "IS_WINDOWS", True)
+    theirs = dict(appkata)                      # Windows' own copy of this process's environment
+    monkeypatch.setattr(windows, "_set_for_new_processes", lambda name, value: theirs.pop(name, None) if value is None else theirs.__setitem__(name, value))
+    shell32 = type("shell32", (), {"ShellExecuteExW": staticmethod(lambda info: shell_execute_ex(info, theirs))})
+    monkeypatch.setattr(ctypes, "windll", type("windll", (), {"shell32": shell32, "kernel32": object()}), raising=False)
+    monkeypatch.setattr(ctypes, "GetLastError", lambda: 0, raising=False)
+    return user, appkata, theirs
+
+
+def test_a_start_through_the_shell_made_inside_another_on_the_same_thread_goes_ahead(monkeypatch, tmp_path):
+    import threading
+    from appkata_core import windows
+    seen, depth = [], [0]
+
+    def shell_execute_ex(info, theirs):
+        depth[0] += 1
+        seen.append((depth[0], "given", dict(theirs)))
+        if depth[0] < 3:        # the prompt's own message loop runs the window's click: Open again, and once more inside that
+            windows.launch(os.path.join(str(tmp_path), "apps", f"other{depth[0]}.exe"), through_shell=True)
+            seen.append((depth[0], "after the one inside", dict(theirs)))      # this start's prompt is still open
+        depth[0] -= 1
+        return True
+    user, appkata, theirs = _the_shell(monkeypatch, tmp_path, shell_execute_ex)
+    click = threading.Thread(target=lambda: windows.launch(os.path.join(str(tmp_path), "apps", "app.exe"), through_shell=True), daemon=True)
+    click.start()
+    click.join(10)
+    assert not click.is_alive(), "the second Open waits for the first, on the thread the first runs on"
+    assert [(d, what) for d, what, _ in seen] == [(1, "given"), (2, "given"), (3, "given"), (2, "after the one inside"), (1, "after the one inside")]
+    assert all(given == user for _, _, given in seen)           # each is given the user's, and an inner one's end puts nothing back
+    assert theirs == appkata and windows.as_a_started_program.in_flight == 0       # the last one out does
+
+
+def test_a_start_through_the_shell_never_waits_for_another_threads_start_at_its_prompt(monkeypatch, tmp_path):
+    import threading
+    from appkata_core import windows
+    at_the_prompt, answered, seen = threading.Event(), threading.Event(), []
+
+    def shell_execute_ex(info, theirs):
+        file = info._obj.lpFile                 # the structure ShellExecuteEx is handed, by reference
+        seen.append((file, dict(theirs)))
+        if file == "setup.exe":          # an install's setup, on its worker, at SmartScreen's prompt
+            at_the_prompt.set()
+            assert answered.wait(20)
+            seen.append(("setup.exe, answered", dict(theirs)))
+        return True
+    user, appkata, theirs = _the_shell(monkeypatch, tmp_path, shell_execute_ex)
+    worker = threading.Thread(target=lambda: windows.shell_execute("setup.exe", "/S", wait=False), daemon=True)
+    worker.start()
+    try:
+        assert at_the_prompt.wait(10)
+        app = os.path.join(str(tmp_path), "apps", "app.exe")
+        click = threading.Thread(target=lambda: windows.launch(app, through_shell=True), daemon=True)      # Open, on the window's thread
+        click.start()
+        click.join(10)
+        assert not click.is_alive(), "Open waits, and the window with it, until the other start's prompt is answered"
+        assert seen == [("setup.exe", user), (app, user)]
+        assert theirs == user and windows.as_a_started_program.in_flight == 1      # the setup's start is still in flight: nothing is put back under it
+    finally:
+        answered.set()
+        worker.join(10)
+    assert not worker.is_alive() and seen[-1] == ("setup.exe, answered", user)
+    assert theirs == appkata and os.environ == appkata and windows.as_a_started_program.in_flight == 0
+    # a start whose swap fails changes nothing for the ones after it: what it wrote is put back, and it isn't counted
+    wrote = []
+
+    def refuses(name, value):
+        wrote.append((name, value))
+        if len(wrote) == 2:
+            raise OSError("SetEnvironmentVariableW")
+        theirs.pop(name, None) if value is None else theirs.__setitem__(name, value)
+    monkeypatch.setattr(windows, "_set_for_new_processes", refuses)
+    with pytest.raises(OSError, match="SetEnvironmentVariableW"):
+        windows.launch(app, through_shell=True)
+    assert theirs == appkata and windows.as_a_started_program.in_flight == 0 and len(seen) == 3
 
 
 # CR1, #958 (the owner's decision B, walk thru of Dec 27). AppKata's own update kept, and at Restart AppKata ran, a

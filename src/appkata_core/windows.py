@@ -337,44 +337,67 @@ def _set_for_new_processes(name: str, value: str | None) -> None:
     kernel32.SetEnvironmentVariableW(name, value)
 
 
-_one_shell_start = threading.Lock()
-
-
 class as_a_started_program:
     """For a start through the shell (ShellExecuteEx), which takes no environment for the program
     it starts and gives it this process's: while this is entered, Windows' environment of this
     process is what a started app is to be given (platform.child_env), and after it is as it was.
 
     Only Windows' own copy changes, the one a new process inherits. This process reads its
-    settings from Python's copy and the C runtime's, so nothing of AppKata's own, on any thread,
-    sees the change; a program another thread starts meanwhile is given the same environment,
-    which is right for it too. One at a time: a second entering waits for the first to put it
-    back. A start through the shell can take as long as Windows' own prompt is open."""
+    settings from Python's copy and the C runtime's, so no setting of AppKata's own, on any
+    thread, changes; a program another thread starts meanwhile is given the same environment,
+    which is right for it too.
+
+    The starts in flight are counted, and none waits for another: the first to enter makes the
+    change, a later one, on any thread and on the same one, only counts, and the last to leave
+    puts it back. Every one wants the same environment, so they overlap freely. A start through
+    the shell lasts as long as Windows' own prompt for it is open, and they were one at a time
+    behind a lock held that long: a second Open made from the zone warning's own message loop, on
+    the window's thread, waited for the lock that thread held, and AppKata hung for good; and an
+    Open waited, the window frozen, while another thread's start stood at its prompt (PR #1018's
+    review, P1-1 and P1-2). The lock here is held for the count and the writes alone, never
+    across a start, and nothing under it runs the window's events."""
+
+    _counting = threading.Lock()
+    in_flight = 0               # the starts between their entering and their leaving
+    _changed: list[str] = []    # the names the first of them changed in Windows' copy
 
     def __enter__(self):
         from .platform import child_env
-        mine = dict(os.environ)
-        theirs = child_env(mine)
-        self.changed = [(name, mine.get(name), theirs.get(name)) for name in sorted(mine.keys() | theirs.keys())
-                        if mine.get(name) != theirs.get(name)] if IS_WINDOWS else []
-        if self.changed:
-            _one_shell_start.acquire()
-            try:
-                for name, _mine, their in self.changed:
-                    _set_for_new_processes(name, their)
-            except BaseException:
-                self.__exit__()
-                raise
+        mine = as_a_started_program
+        if not IS_WINDOWS:
+            return self
+        with mine._counting:
+            if not mine.in_flight:
+                ours = dict(os.environ)
+                theirs = child_env(ours)
+                changed = [name for name in sorted(ours.keys() | theirs.keys()) if ours.get(name) != theirs.get(name)]
+                mine._changed = []
+                try:
+                    for name in changed:
+                        mine._changed.append(name)
+                        _set_for_new_processes(name, theirs.get(name))
+                except BaseException:
+                    mine._put_back()
+                    raise
+            mine.in_flight += 1
         return self
 
     def __exit__(self, *exc) -> None:
-        if self.changed:
-            try:
-                for name, mine_, _their in self.changed:
-                    with contextlib.suppress(Exception):
-                        _set_for_new_processes(name, mine_)
-            finally:
-                _one_shell_start.release()
+        mine = as_a_started_program
+        if not IS_WINDOWS:
+            return
+        with mine._counting:
+            mine.in_flight -= 1
+            if not mine.in_flight:
+                mine._put_back()
+
+    @staticmethod
+    def _put_back() -> None:
+        """Each changed name as Python's copy has it now, which is this process's own."""
+        changed, as_a_started_program._changed = as_a_started_program._changed, []
+        for name in changed:
+            with contextlib.suppress(Exception):
+                _set_for_new_processes(name, os.environ.get(name))
 
 
 def shell_execute(program: str, args: str = "", elevate: bool = False, wait: bool = True, cwd: str = "",
