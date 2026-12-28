@@ -1140,7 +1140,9 @@
     1029,
     1030,
     1031,
-    1032
+    1032,
+    1033,
+    1034
    ],
    "files": [
     "src/appkata_core/http.py",
@@ -1167,7 +1169,9 @@
     "tests/test_main.py",
     "docs/requirements/R3-app-metadata.md",
     "tests/test_sandbox.py",
-    "docs/hardening/mutation/survivors/windows.json"
+    "docs/hardening/mutation/survivors/windows.json",
+    "src/appkata/qml/ReviewDialog.qml",
+    "tests/test_dialog_contract.py"
    ],
    "depends_on": [
     "U58",
@@ -15913,6 +15917,28 @@
    "size": "small",
    "proof": "The finding's own test",
    "note": "Found by #1025's round 1 (Dec 28)."
+  },
+  {
+   "finding": 1033,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/qml/ReviewDialog.qml",
+    "tests/test_dialog_contract.py"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "Found by #1022's VM recheck (Dec 28)."
+  },
+  {
+   "finding": 1034,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/qml/AppDetail.qml",
+    "tests/test_dialog_contract.py"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "Found by #1022's VM recheck (Dec 28)."
   }
  ],
  "shared_files": [
