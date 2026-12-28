@@ -5997,11 +5997,48 @@ def _waits(done, seconds=20):
     return done()
 
 
+# PR #1018's review, P1-5: the two roads that start AppKata again gave it this process's whole environment, and the
+# list below judged them "its own environment is its own". It isn't the next process's: what this one wrote for
+# itself arrives there as if the user had set it, nothing records it, and every app the new AppKata opens is given
+# `QT_FORCE_STDERR_LOGGING` and `--data-dir`'s `APPKATA_DATA`. How it slipped past: child_env was asked in the
+# process that did the writing, never in one started by it. The class is a record kept in a process's memory about
+# an environment its children inherit. So an AppKata started by AppKata begins from the user's environment, with
+# what it is to keep as arguments, and here the second process is made as its start makes it and asked again.
+@pytest.mark.parametrize("road", ["the installed copy", "a restart"])
+def test_an_appkata_started_by_appkata_begins_from_the_users_environment_and_keeps_data_dir_as_an_argument(monkeypatch, road):
+    import ast
+    from appkata_core import platform, selfinstall
+    monkeypatch.setattr(platform, "_own", {})
+    monkeypatch.setattr(os, "environ", dict(_USERS))
+    platform.set_own("APPKATA_DATA", "/tmp/demo")                               # `--data-dir /tmp/demo`
+    platform.set_own("QT_FORCE_STDERR_LOGGING", "1", unless_set=True)           # the start's own, where it has a standard error
+    started = []
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **how: started.append((cmd, how.get("env"))))
+    if road == "the installed copy":
+        selfinstall.launch({"exec": "/home/u/Applications/AppKata.AppImage"})
+    else:       # the restart's own start is the same call, and its function makes no other
+        selfinstall.start_again("/home/u/Applications/AppKata.AppImage")
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "appkata", "backend.py"), encoding="utf-8") as f:
+            restart = next(n for n in ast.walk(ast.parse(f.read())) if isinstance(n, ast.FunctionDef) and n.name == "_restart_self")
+        calls = [ast.unparse(n.func) for n in ast.walk(restart) if isinstance(n, ast.Call)]
+        assert "selfinstall.start_again" in calls and not [c for c in calls if "Popen" in c or c.startswith("subprocess.")]
+    assert started == [(["/home/u/Applications/AppKata.AppImage", "--data-dir", "/tmp/demo"], _USERS)]
+    # the new process: it is given that environment, and its own start writes its own again (app.main, use_the_console)
+    monkeypatch.setattr(platform, "_own", {})
+    monkeypatch.setattr(os, "environ", dict(started[0][1]))
+    platform.set_own("APPKATA_DATA", "/tmp/demo")
+    platform.set_own("QT_FORCE_STDERR_LOGGING", "1", unless_set=True)
+    assert platform.child_env(frozen_home="") == _USERS                         # an app it opens is given the user's
+    # with no `--data-dir` nothing is added, and a name the user did set goes on as the user's
+    monkeypatch.setattr(platform, "_own", {})
+    monkeypatch.setattr(os, "environ", {**_USERS, "APPKATA_DATA": "/home/u/data", "QT_FORCE_STDERR_LOGGING": "1"})
+    platform.set_own("QT_FORCE_STDERR_LOGGING", "1", unless_set=True)
+    selfinstall.start_again("/x/AppKata")
+    assert started[1] == (["/x/AppKata"], {**_USERS, "APPKATA_DATA": "/home/u/data", "QT_FORCE_STDERR_LOGGING": "1"})
+
 # Every start of a program that outlives the call (Popen), by the environment it is given: the user's (child_env),
 # or, for the few judged here, another, with why. A new one fails until it is given the user's or judged.
 _STARTS_GIVEN_ANOTHER_ENVIRONMENT = {
-    ("appkata/backend.py", "_restart_self"): "AppKata itself, restarted: its own environment is its own",
-    ("appkata_core/selfinstall.py", "launch"): "AppKata itself, the installed copy: its own, less the AppImage runtime's four",
     ("appkata_core/flatpak.py", "_stream"): "a command of AppKata's, read to its end: `flatpak` with the environment flatpak.py makes for it",
     ("appkata_core/pkgbackend.py", "_stream"): "a command of AppKata's, read to its end: the package manager",
     ("appkata_core/desktop.py", "open_folder"): "known, and the same fault: the file manager a folder opens in (reported with #982's fix)",

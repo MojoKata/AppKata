@@ -850,9 +850,8 @@ class Backend(QObject):
         if not exe or not os.path.exists(exe):
             self.toast.emit("error", "Couldn't find the new AppKata to start.")
             return False
-        import subprocess
         log.info("restarting into %s", exe)
-        subprocess.Popen([exe], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        selfinstall.start_again(exe)            # as a start by the user: nothing this process set for itself goes with it
         return self._quit()
 
     def _setup_ended(self, end) -> None:
