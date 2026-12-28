@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 from .db import private_dir, private_file
 from .platform import OS, child_env
@@ -18,6 +19,7 @@ LIMIT = 2 * 1024 * 1024
 KEPT = 2000             # the lines kept while another program has the file, the newest (TwoFileHandler)
 AGAIN = 0.25            # seconds until kept lines are tried again with no new line to bring them
 AGAIN_TRIES = 240       # ...and how often in a row (a minute): past that they wait for the next line
+CLOSE_TRIES = 5         # the tries as the log closes, `AGAIN` apart (a second in all), while the file is still held
 CURRENT, PREVIOUS = "AppKata.log", "AppKata-prev.log"
 
 
@@ -71,7 +73,12 @@ class TwoFileHandler(logging.Handler):
     error after the first of them (the disk full; a lock on a part of the file) left that part
     in the file and every line still kept, and the next try wrote all of it again, the first
     part twice (P2-2 of the same review). The bytes now go to the file itself, which says how
-    many it took, and a line cut there is kept from where it was cut."""
+    many it took, and a line cut there is kept from where it was cut.
+
+    As the process ends, logging flushes and closes the handler once. Lines kept then went with
+    the process, and no line said so: often the ones looked for, why AppKata quit or what its
+    setup ended with (P2-3). The close now tries `CLOSE_TRIES` times, `AGAIN` apart, while the
+    file is held; what is refused after that is lost, as R14.4 says."""
 
     def __init__(self, folder: str, limit: int = LIMIT):
         super().__init__()
@@ -175,15 +182,23 @@ class TwoFileHandler(logging.Handler):
                 with contextlib.suppress(OSError):      # what is kept stays so, for the next line to bring
                     self._write_kept()
 
-    def flush(self) -> None:
-        """Write what is kept, if the file takes it now (logging calls this as the process ends)."""
+    def _flush(self) -> bool:
+        """Write what is kept, if the file takes it now; True where it is held, so a later try may do."""
         with self._lock:
             if self._kept:
                 with contextlib.suppress(OSError):
-                    self._write_kept()
+                    return not self._write_kept()
+            return False
+
+    def flush(self) -> None:
+        """Write what is kept, if the file takes it now (logging calls this as the process ends)."""
+        self._flush()
 
     def close(self) -> None:
-        self.flush()
+        """The last chance for what is kept: tried for a second while another program has the file."""
+        tries = CLOSE_TRIES
+        while self._flush() and (tries := tries - 1):
+            time.sleep(AGAIN)
         with self._lock:
             if self._timer is not None:
                 self._timer.cancel()

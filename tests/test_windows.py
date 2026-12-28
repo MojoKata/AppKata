@@ -6392,6 +6392,47 @@ def test_what_the_app_log_took_of_its_kept_lines_before_an_error_is_never_writte
         assert lost == ["gone"] and (tmp_path / "now" / "AppKata.log").read_text() == "cut here\nand after\n"
 
 
+# PR #1018's review, P2-3: logging flushes and closes the handler once, as the process ends. With another program
+# still at the file then, the one try failed, the timer was cancelled, and the kept lines went with the process
+# with nothing to say so, where R14.4 read as if they were always written: often the lines looked for, why AppKata
+# quit and what its setup ended with. How it slipped past: P1-7's test let the file go before it closed the handler.
+# The class is a retry whose last chance is its shortest. So the handler is closed here with the file held for a
+# part of the close's second, for all of it, and with an error no wait helps.
+@pytest.mark.parametrize("held_for, written, waits", [(0, True, 0), (1, True, 0), (2, True, 1), (5, True, 4), (99, False, 4), ("the disk is full", False, 0)])
+def test_lines_kept_when_the_app_log_closes_are_tried_for_a_second_and_r14_4_says_the_rest_is_lost(tmp_path, monkeypatch, held_for, written, waits):
+    import builtins
+    import logging
+    import reqdocs
+    from appkata_core import applog
+    held, slept = [0], []
+
+    def opens(path, *a, **k):
+        if held[0] and os.path.basename(path) == "AppKata.log" and a[:1] == ("ab",):
+            if held[0] == "the disk is full":
+                raise OSError(28, "No space left on device")
+            held[0] -= 1
+            raise PermissionError(13, "The process cannot access the file because it is being used by another process", path)
+        return builtins.open(path, *a, **k)
+    monkeypatch.setattr(applog, "open", opens, raising=False)
+    monkeypatch.setattr(applog.threading, "Timer", lambda *a: type("Timer", (), {"start": lambda self: None, "cancel": lambda self: None})())
+    monkeypatch.setattr(applog.time, "sleep", slept.append)
+    h = applog.TwoFileHandler(str(tmp_path), limit=100000)
+    h.setFormatter(logging.Formatter("%(message)s"))
+    lg = logging.getLogger("test.kept-at-the-end")
+    lg.addHandler(h); lg.setLevel(logging.INFO); lg.propagate = False
+    lg.info("started")
+    held[0] = 2
+    lg.info("update: the setup ended with 7"), lg.info("quit")       # a reader has the file as AppKata ends
+    held[0] = held_for                      # ...and for that many tries more
+    lg.removeHandler(h)
+    h.flush(), h.close()                    # as logging does at the process's end: one flush (a try), one close
+    assert (tmp_path / "AppKata.log").read_text() == "started\n" + ("update: the setup ended with 7\nquit\n" if written else "")
+    assert slept == [applog.AGAIN] * waits and applog.AGAIN * (applog.CLOSE_TRIES - 1) == 1.0       # a second at most, and none where it can't help
+    assert ("A line AppKata can't write while a program has the file is kept and written once the file is let go (the newest 2,000; "
+            "past that, a line says how many were lost). As AppKata ends it tries such lines for a second more; one the file still "
+            "refuses then is lost.") in " ".join(reqdocs.item("R14.4").split())
+
+
 # PR #1018's review, P1-8: the rotation deleted the previous log and then renamed the current one, neither step
 # guarded. A program holding either file (`Get-Content -Wait`, an archiver) made one of them fail at the 2 MB mark,
 # and the line was lost, and each line after it the same way, until the program let go; and the delete had already

@@ -37,6 +37,7 @@ AppKata runs, also one that opens a file for readers only (on Windows `Get-FileH
 archiver), which a file kept open for writing refuses. Such a program can find a file refused for
 the moment a line is written. A line AppKata can't write while a program has the file is kept
 and written once the file is let go (the newest 2,000; past that, a line says how many were lost).
+As AppKata ends it tries such lines for a second more; one the file still refuses then is lost.
 
 R14.4.1. When AppKata.log would pass 2 MB:
 
