@@ -2658,7 +2658,7 @@ def test_whatever_quits_appkata_before_it_said_what_its_setup_ended_with_that_is
         assert "if (backend.quitAsks) { win.show(); win.raise(); confirm.ask(\"quit\", {}) } else Qt.quit()" in f.read()
     with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
         req = f.read()
-    assert ("It keeps the setup's exit code the same way whenever it quits after the setup has ended and before it has said so, "
+    assert ("It keeps the setup's exit code, when it isn't 0, the same way whenever it quits after the setup has ended and before it has said so, "
             "whatever quit it (a Quit in the wait for the setup's reason, which asks nothing; the session's end)."
             ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
 

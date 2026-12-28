@@ -277,7 +277,7 @@ setup such a Quit waits for installs nothing, for any of the reasons below, the 
 quits, with why nothing was installed in the App log (R14.2) and said in no window, and what is
 said below of the setup's file holds, so a setup that still waits is there at the next start.
 AppKata keeps what it would have said in its record, beside the setup, and says it once when its
-window next opens after a start; then it is dropped. It keeps the setup's exit code the same way
+window next opens after a start; then it is dropped. It keeps the setup's exit code, when it isn't 0, the same way
 whenever it quits after the setup has ended and before it has said so, whatever quit it (a Quit in the
 wait for the setup's reason, which asks nothing; the session's end). A window closed to the tray
 (R1.7.1) is no window to say it in either: wherever AppKata stays open and says so, below, with its
