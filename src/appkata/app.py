@@ -431,6 +431,74 @@ def draw_in_software(tour: bool, windows: bool = os.name == "nt", env=None) -> b
     return True
 
 
+def _attach_console() -> bool:
+    import ctypes
+    return bool(ctypes.windll.kernel32.AttachConsole(-1))        # ATTACH_PARENT_PROCESS
+
+
+def _c_stderr_to_console() -> bool:
+    """Open the console as the C runtime's own standard error, unbuffered: `freopen("CONOUT$", "w",
+    stderr)` in the runtime Qt and Python share (ucrtbase). A windowed program starts with a
+    standard error that is no file at all, and Python's `sys.stderr` is another object."""
+    import ctypes
+    ucrt = ctypes.CDLL("ucrtbase")
+    ucrt.__acrt_iob_func.argtypes, ucrt.__acrt_iob_func.restype = [ctypes.c_uint], ctypes.c_void_p
+    ucrt.freopen.argtypes, ucrt.freopen.restype = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p], ctypes.c_void_p
+    ucrt.setvbuf.argtypes, ucrt.setvbuf.restype = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_size_t], ctypes.c_int
+    c_stderr = ucrt.__acrt_iob_func(2)
+    if not ucrt.freopen(b"CONOUT$", b"w", c_stderr):
+        return False
+    ucrt.setvbuf(c_stderr, None, 4, 0)          # _IONBF: a line is on the console when it is written
+    return True
+
+
+def use_the_console(attach=_attach_console, c_stderr_to_console=_c_stderr_to_console, opens=open) -> str:
+    """Windows, at the very start: give the windowed `appkata.exe`, which starts with no output of
+    its own, the console it was started from, for each of its two outputs that is none. Says what
+    it did, for a test: "" when nothing was to do.
+
+    - An output the start was given (`> file`, `2> file`, `Start-Process -RedirectStandard...`)
+      stays what it was given. Both were replaced by the console whenever standard output was
+      none, so with `2> file` everything after Qt's first line left the file for the console
+      (PR #970's VM run 4).
+    - Where standard error is none, the console is put on Python's `sys.stderr` and on the C
+      runtime's, which is where Qt's own handler writes what Qt says before AppKata's handler is
+      in (R14.2). Only Python's was: Qt saw a console, wrote to a standard error that was no
+      file, and the line was lost, on the console of all places (CR1, #1007; `-style=nosuch`
+      from cmd).
+    - Qt's own handler writes to standard error only where it sees a console, and otherwise to
+      the debugger output, whatever standard error is. So where this start has a standard error
+      (the console's, or one it was given) Qt is told to use it (`QT_FORCE_STDERR_LOGGING`, this
+      process's own: platform.set_own): a start with both outputs given and no console had its
+      first line in the debugger output and the rest in the file.
+
+    Nothing here stops a start: with no console to attach to, or a C runtime that won't reopen
+    its standard error, the start goes on as it was."""
+    from appkata_core.platform import set_own
+    did = []
+    if sys.stdout is None or sys.stderr is None:
+        try:
+            attached = attach()
+        except Exception:       # noqa: BLE001
+            attached = False
+        if attached:
+            if sys.stdout is None:
+                sys.stdout = opens("CONOUT$", "w")
+                did.append("stdout")
+            if sys.stderr is None:
+                sys.stderr = opens("CONOUT$", "w")
+                did.append("stderr")
+                try:
+                    if c_stderr_to_console():
+                        did.append("the C runtime's stderr")
+                except Exception:       # noqa: BLE001
+                    pass
+    if sys.stderr is not None:
+        set_own("QT_FORCE_STDERR_LOGGING", "1", unless_set=True)
+        did.append("Qt told")
+    return ", ".join(did)
+
+
 def names_a_style(qt_args: list[str]) -> bool:
     """Whether the arguments left to Qt name a style (`-style=fusion`, `-style fusion`; Qt takes
     two dashes as one)."""
@@ -456,11 +524,8 @@ def basic_style(qt_args: list[str], env=None) -> bool:
 
 
 def main(argv: list[str] | None = None) -> int:
-    if os.name == "nt" and sys.stdout is None:      # the windowed appkata.exe: print to the console it was started from
-        import ctypes
-        if ctypes.windll.kernel32.AttachConsole(-1):
-            sys.stdout = open("CONOUT$", "w")
-            sys.stderr = open("CONOUT$", "w")
+    if os.name == "nt":
+        use_the_console()
     ap = parser()
     a, qt_args = ap.parse_known_args(argv)
     from appkata_core.platform import set_own
@@ -530,10 +595,10 @@ def main(argv: list[str] | None = None) -> int:
     # waiting for Python's lock, calls the one PySide has just forgotten when it gets the lock, and the process
     # ends with a segmentation fault (PR #970's round 3; CI's tier 1 met it, in a start it measures). So what Qt
     # says while QApplication is made and the start asks who is there goes where Qt writes with no handler, and
-    # never to the App log (R14.2). On Linux that is stderr. On Windows it isn't, for the windowed appkata.exe
-    # (PR #970's VM run 3, finding 3: `-style=nosuch`, which QApplication warns of as it is made): started by
-    # Explorer, with no console, the line is in the debugger output alone (OutputDebugString, what DebugView
-    # shows); started from cmd it is nowhere, not on the console main() attaches to, not in the debugger output.
+    # never to the App log (R14.2). On Linux that is stderr. On Windows it is the start's standard error where it
+    # has one, the console it was started from or a file it was given (use_the_console), and for the windowed
+    # appkata.exe started with neither (Explorer, the Start menu) the debugger output alone (OutputDebugString,
+    # what DebugView shows; PR #970's VM run 3, finding 3: `-style=nosuch`, which QApplication warns of as it is made).
     qInstallMessageHandler(qt_messages)
     if not a.tour:
         server = listen()

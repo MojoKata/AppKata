@@ -5633,11 +5633,60 @@ def test_windows_lock_on_the_data_folder_is_on_no_byte_a_read_can_ask_for_and_on
 def test_the_app_log_item_says_where_qts_first_messages_go_on_each_system():
     # PR #970's VM run 3, finding 3: R14.2 said "goes to stderr alone" of what Qt says before a start is the one
     # AppKata, which was read from Linux. The windowed appkata.exe has no stderr: the VM found the line in the
-    # debugger output when Explorer started it, and nowhere when cmd did. No test can ask a windowed program's
-    # output here, so this holds the sentence to what the VM saw.
+    # debugger output when Explorer started it, and nowhere when cmd did, which the sentence then wrote down as
+    # the rule (CR1, #1007). No test can ask a windowed program's output here, so this holds the sentence to what
+    # the start does (below), and the VM's run to the sentence.
     import reqdocs
     said = " ".join(reqdocs.item("R14.2").split())
     assert ("isn't in the App log. On Linux it goes to stderr. On Windows, where `appkata.exe` is a windowed program with no stderr "
-            "of its own, it goes to the debugger output (what DebugView shows) when AppKata was started with no console (the Start "
-            "menu, Explorer), and nowhere when it was started from a console.") in said
-    assert "stderr alone" not in said
+            "of its own, it goes to the console AppKata was started from, or to where the start's standard error was redirected, and "
+            "to the debugger output (what DebugView shows) when AppKata was started with neither (the Start menu, Explorer). An "
+            "output the start was given (`> file`, `2> file`) stays the one it was given.") in said
+    assert "stderr alone" not in said and "nowhere" not in said
+
+
+# CR1, #1007: started from a console, the windowed appkata.exe put the console on Python's sys.stderr alone. Qt's own
+# handler, which has what Qt says until AppKata's is in, writes to the C runtime's standard error where it sees a
+# console, and that was no file: the line was lost (PR #970's VM run 3: not on the console, not in the debugger
+# output, not in the App log). And both of Python's outputs were replaced whenever standard output was none, one the
+# start was given among them (VM run 4's table: with `2> file` only the first line was in the file). How it slipped
+# past: main()'s first lines run on Windows alone, in a program with no console, which no test starts; the VM's run
+# was the first to read a console. The class is an output with more than one owner (Python's object, the C
+# runtime's stream, Qt's choice between it and the debugger), of which one was set. So the start's first lines are
+# a function, asked here for every start the VM's table has, with stand-ins for the three calls into Windows.
+@pytest.mark.parametrize("stdout, stderr, console, did", [
+    (None, None, True, "stdout, stderr, the C runtime's stderr, Qt told"),      # cmd, plain
+    (None, "a file", True, "stdout, Qt told"),                                  # cmd, `2> file`: the file stays standard error
+    ("a file", None, True, "stderr, the C runtime's stderr, Qt told"),          # cmd, `> file`
+    ("a file", "a file", True, "Qt told"),                                      # both given: no console is asked for
+    (None, None, False, ""),                                                    # Explorer, the Start menu: the debugger output, as before
+    (None, "a file", False, "Qt told"),                                         # Start-Process -RedirectStandardError
+], ids=["cmd", "cmd 2> file", "cmd > file", "both given", "no console", "stderr given, no console"])
+def test_a_windows_start_puts_the_console_on_every_output_it_has_none_of_and_qt_writes_where_python_does(monkeypatch, stdout, stderr, console,
+                                                                                                         did):
+    import sys
+    from appkata import app
+    from appkata_core import platform
+    monkeypatch.setattr(sys, "stdout", stdout)
+    monkeypatch.setattr(sys, "stderr", stderr)
+    monkeypatch.setattr(platform, "_own", {})
+    monkeypatch.setattr(os, "environ", {"USERNAME": "u"})
+    asked, reopened = [], []
+    said = app.use_the_console(attach=lambda: asked.append(1) or console, c_stderr_to_console=lambda: reopened.append(1) or True,
+                               opens=lambda name, mode: (name, mode))
+    assert said == did
+    assert len(asked) == (stdout is None or stderr is None)             # a console is asked for only for an output that is none
+    assert sys.stdout == (("CONOUT$", "w") if stdout is None and console else stdout)
+    assert sys.stderr == (("CONOUT$", "w") if stderr is None and console else stderr)
+    assert len(reopened) == (stderr is None and console)                # the C runtime's, where Qt writes: with Python's, never alone
+    # Qt is told to write to standard error wherever the start has one, and no app it starts is told so
+    assert os.environ.get("QT_FORCE_STDERR_LOGGING") == ("1" if sys.stderr is not None else None)
+    assert platform.child_env(frozen_home="") == {"USERNAME": "u"}
+    # nothing here stops a start
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+
+    def fails():
+        raise OSError("no such call")
+    assert app.use_the_console(attach=fails, c_stderr_to_console=fails, opens=lambda name, mode: (name, mode)) == ""
+    assert app.use_the_console(attach=lambda: True, c_stderr_to_console=fails, opens=lambda name, mode: (name, mode)) == "stdout, stderr, Qt told"
