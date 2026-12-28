@@ -5462,6 +5462,63 @@ def test_a_start_through_the_shell_never_waits_for_another_threads_start_at_its_
     assert theirs == appkata and windows.as_a_started_program.in_flight == 0 and len(seen) == 3
 
 
+# PR #1018's review, P1-3: the swap takes the build's own folders (PyInstaller's, and PySide6's in it) out of the
+# `PATH` of Windows' copy, and Windows' loader reads that copy: a Qt plugin loaded for the first time while a
+# start's prompt is open looks there for the Qt libraries it is linked to, and finds none. The swap's own text said
+# nothing of AppKata's sees the change. How it slipped past: the swap was judged by who reads the environment's
+# names, and the loader reads `PATH` without anyone's asking. The class is a change to a copy others read, judged
+# by this source's readers alone. A library whose name is in the process is looked for nowhere, so the build's own
+# are loaded before the first change, each once and none a second time. Windows' part is the VM's to show (a
+# plugin loaded with a prompt open); here the order and the choice are held with stand-ins.
+def test_the_builds_own_libraries_are_in_the_process_before_the_first_start_through_the_shell_changes_path(monkeypatch, tmp_path):
+    from appkata_core import windows
+    loads = []
+
+    def shell_execute_ex(info, theirs):
+        loads.append(("a start", theirs.get("PATH")))
+        return True
+    user, appkata, theirs = _the_shell(monkeypatch, tmp_path, shell_execute_ex)
+    home = tmp_path / "AppKata" / "_internal"
+    (home / "PySide6" / "plugins" / "tls").mkdir(parents=True)
+    for name in ("PySide6/Qt6Core.dll", "PySide6/Qt6Svg.DLL", "PySide6/Qt6Network.dll", "PySide6/msvcp140.dll", "PySide6/broken.dll",
+                 "PySide6/QtCore.pyd", "PySide6/plugins/tls/qopensslbackend.dll", "libssl-3-x64.dll", "python312.dll", "_ssl.pyd"):
+        (home / name).write_bytes(b"")
+    in_the_process = {"qt6core.dll", "msvcp140.dll", "python312.dll"}         # Windows' names have no case
+
+    def load(path):
+        loads.append(("loaded", os.path.relpath(path, home).replace(os.sep, "/"), theirs.get("PATH")))
+        if path.endswith("broken.dll"):
+            raise OSError("not a library")
+        return path
+    monkeypatch.setattr(windows, "_own_libraries", [])
+    monkeypatch.setattr(windows.as_a_started_program, "_own_loaded", False)
+    real = windows.load_own_libraries
+    monkeypatch.setattr(windows, "load_own_libraries", lambda: real(loaded=lambda name: name.lower() in in_the_process, load=load))
+    windows.launch(os.path.join(str(tmp_path), "apps", "app.exe"), through_shell=True)
+    windows.launch(os.path.join(str(tmp_path), "apps", "app.exe"), through_shell=True)
+    # each library of the two folders that no loaded module has the name of, by its full path, Qt's folder first;
+    # no plugin (it is loaded by its path when used), no Python module, and none twice
+    assert [l[1] for l in loads if l[0] == "loaded"] == ["PySide6/Qt6Network.dll", "PySide6/Qt6Svg.DLL", "PySide6/broken.dll", "libssl-3-x64.dll"]
+    # ...all of them while `PATH` still had the build's folders, before the first start, and once for the process
+    assert [l[0] for l in loads] == ["loaded"] * 4 + ["a start"] * 2
+    assert all(l[2] == appkata["PATH"] for l in loads if l[0] == "loaded") and all(l[1] == user["PATH"] for l in loads if l[0] == "a start")
+    assert str(home) in appkata["PATH"] and str(home) not in user["PATH"]
+    assert windows._own_libraries == [str(home / "PySide6" / "Qt6Network.dll"), str(home / "PySide6" / "Qt6Svg.DLL"), str(home / "libssl-3-x64.dll")]
+    # one that fails to load stops no start, nor does the loading itself
+    monkeypatch.setattr(windows.as_a_started_program, "_own_loaded", False)
+    monkeypatch.setattr(windows, "load_own_libraries", lambda: (_ for _ in ()).throw(RuntimeError("the loader")))
+    windows.launch(os.path.join(str(tmp_path), "apps", "app.exe"), through_shell=True)
+    assert [l[0] for l in loads].count("a start") == 3 and theirs == appkata
+    # where this isn't the build there is nothing to load, and off Windows nothing is asked of it
+    assert real(home="") == []
+    monkeypatch.setattr(windows, "IS_WINDOWS", False)
+    assert real(home=str(home)) == []
+    assert "Windows' loader" in windows.as_a_started_program.__doc__       # the swap's text names the one reader this process has
+    import reqdocs
+    assert ("Starts made at the same moment share that change and none waits for another's prompt from Windows; AppKata's own "
+            "libraries are loaded before the first one, so none is looked for in the user's `PATH` meanwhile."
+            ) in " ".join(reqdocs.item("R15.16").split())
+
 # CR1, #958 (the owner's decision B, walk thru of Dec 27). AppKata's own update kept, and at Restart AppKata ran, a
 # setup nothing verified: no checksum in its release and no Authenticode signature, which is R4.4's rule for any app
 # ("Unverified downloads can still be installed") applied to the one file that replaces the program doing the

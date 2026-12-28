@@ -337,6 +337,59 @@ def _set_for_new_processes(name: str, value: str | None) -> None:
     kernel32.SetEnvironmentVariableW(name, value)
 
 
+# Where the Windows build keeps the libraries its start puts in `PATH` for Windows' loader, under PyInstaller's
+# folder: Qt's own, which PySide6 adds because "plugins won't be able to find their required Qt libraries"
+# otherwise, and the folder itself, which PyInstaller's Qt hook adds for QtNetwork's OpenSSL.
+OWN_LIBRARY_FOLDERS = ("PySide6", "")
+_own_libraries: list = []       # each one loaded here, held for the process's life
+
+
+def load_own_libraries(home: str | None = None, loaded=None, load=None) -> list[str]:
+    """Load each library of the Windows build's own that isn't in this process yet, and return
+    their paths; nothing where this isn't the build. Before the first start through the shell
+    (as_a_started_program), whose change takes the build's folders out of the `PATH` Windows'
+    loader reads.
+
+    A Qt plugin is loaded late, at its first use (an image format, a QML module, QtNetwork's
+    TLS), by its full path, and the Qt libraries it is linked to are then looked for by name: in
+    the program's folder, Windows' own, and `PATH`. With a start's prompt open, which can be
+    minutes, `PATH` has neither folder, and such a load would fail (PR #1018's review, P1-3). A
+    library whose name is in the process already is looked for nowhere: Windows takes the loaded
+    one, whatever its folder. So each is loaded once, by its full path, and a later load by name
+    finds it there, whatever `PATH` holds then. One a module of the same name is loaded for
+    already is left alone (the C++ runtime, which Qt's folder has a copy of): a second copy of
+    it would be another library. One that doesn't load is none a plugin of this build can use.
+
+    `home`, `loaded` (whether a name is in the process) and `load` are Windows', given by a test."""
+    import sys
+    home = getattr(sys, "_MEIPASS", None) if home is None else home
+    if not home or not (IS_WINDOWS or load):
+        return []
+    if loaded is None or load is None:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetModuleHandleW.argtypes, kernel32.GetModuleHandleW.restype = [wintypes.LPCWSTR], wintypes.HMODULE
+        loaded = loaded or (lambda name: bool(kernel32.GetModuleHandleW(name)))
+        load = load or ctypes.WinDLL            # by its full path: what it is linked to is looked for beside it
+    did = []
+    for folder in (os.path.join(home, sub) if sub else home for sub in OWN_LIBRARY_FOLDERS):
+        try:
+            names = sorted(n for n in os.listdir(folder) if n.lower().endswith(".dll"))
+        except OSError:
+            continue
+        for name in names:
+            if loaded(name):
+                continue
+            try:
+                _own_libraries.append(load(os.path.join(folder, name)))
+                did.append(os.path.join(folder, name))
+            except OSError as e:
+                log.debug("not loaded ahead of a start through the shell: %s (%s)", name, e)
+    log.info("loaded %d of the build's own libraries ahead of the first start through the shell", len(did))
+    return did
+
+
 class as_a_started_program:
     """For a start through the shell (ShellExecuteEx), which takes no environment for the program
     it starts and gives it this process's: while this is entered, Windows' environment of this
@@ -346,6 +399,13 @@ class as_a_started_program:
     settings from Python's copy and the C runtime's, so no setting of AppKata's own, on any
     thread, changes; a program another thread starts meanwhile is given the same environment,
     which is right for it too.
+
+    One reader of Windows' copy is in this process all the same: Windows' loader, which looks
+    for a library asked for by its name alone in that copy's `PATH`, and the change takes the
+    build's own folders out of it. So a library loaded by name while a start is in flight is
+    looked for in the user's `PATH`, and the build's own are in the process before the first
+    change is made (load_own_libraries; P1-3 of the same review). This said nothing of AppKata's
+    own sees the change.
 
     The starts in flight are counted, and none waits for another: the first to enter makes the
     change, a later one, on any thread and on the same one, only counts, and the last to leave
@@ -358,6 +418,7 @@ class as_a_started_program:
     across a start, and nothing under it runs the window's events."""
 
     _counting = threading.Lock()
+    _own_loaded = False         # whether the build's own libraries were loaded, once, before the first change
     in_flight = 0               # the starts between their entering and their leaving
     _changed: list[str] = []    # the names the first of them changed in Windows' copy
 
@@ -371,6 +432,10 @@ class as_a_started_program:
                 ours = dict(os.environ)
                 theirs = child_env(ours)
                 changed = [name for name in sorted(ours.keys() | theirs.keys()) if ours.get(name) != theirs.get(name)]
+                if changed and not mine._own_loaded:
+                    mine._own_loaded = True
+                    with contextlib.suppress(Exception):        # a start is never stopped by it
+                        load_own_libraries()
                 mine._changed = []
                 try:
                     for name in changed:

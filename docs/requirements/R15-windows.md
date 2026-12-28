@@ -404,7 +404,9 @@ R15.16. **Files and processes.**
 - An app AppKata opens is started detached (`DETACHED_PROCESS`), so it keeps running when
   AppKata quits. It is given the user's environment (R1.3), also when Windows' shell starts it (a
   download Windows marked, a setup, an uninstaller): the shell gives a program the environment of
-  the process that asks, which for the moment of that start is the user's.
+  the process that asks, which for the moment of that start is the user's. Starts made at the
+  same moment share that change and none waits for another's prompt from Windows; AppKata's own
+  libraries are loaded before the first one, so none is looked for in the user's `PATH` meanwhile.
 
 R15.17. **TLS certificates** are checked by Windows itself (`truststore`). Python's own check sees
 only the root certificates already in Windows' store, while Windows fetches missing roots when
