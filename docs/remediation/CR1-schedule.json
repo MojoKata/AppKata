@@ -818,7 +818,10 @@
     997,
     1002,
     1004,
-    1005
+    1005,
+    1006,
+    1007,
+    1008
    ],
    "files": [
     "src/appkata_core/install.py",
@@ -834,7 +837,8 @@
     "docs/requirements/R14-app-log.md",
     "src/appkata/qml/Main.qml",
     "src/appkata_core/applog.py",
-    "src/appkata_core/db.py"
+    "src/appkata_core/db.py",
+    "src/appkata_core/platform.py"
    ],
    "depends_on": [
     "U56"
@@ -15473,6 +15477,48 @@
    "size": "small",
    "proof": "A VM check of reads and a backup while AppKata runs",
    "note": "Found by #970's round 4 (Dec 28), P3-3's class."
+  },
+  {
+   "finding": 1006,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/platform.py",
+    "src/appkata/app.py",
+    "tests/test_windows.py",
+    "docs/requirements/R1-platform-and-architecture.md",
+    "docs/requirements/R14-app-log.md"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "#970's pass 5, the review's last cycle (Dec 28): left over under the owner's stopping rule."
+  },
+  {
+   "finding": 1007,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/platform.py",
+    "src/appkata/app.py",
+    "tests/test_windows.py",
+    "docs/requirements/R1-platform-and-architecture.md",
+    "docs/requirements/R14-app-log.md"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "#970's pass 5, the review's last cycle (Dec 28): left over under the owner's stopping rule."
+  },
+  {
+   "finding": 1008,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/platform.py",
+    "src/appkata/app.py",
+    "tests/test_windows.py",
+    "docs/requirements/R1-platform-and-architecture.md",
+    "docs/requirements/R14-app-log.md"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "#970's pass 5, the review's last cycle (Dec 28): left over under the owner's stopping rule."
   }
  ],
  "shared_files": [
