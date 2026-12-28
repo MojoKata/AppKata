@@ -723,12 +723,22 @@ def is_junction(path: str) -> bool:
         return False
 
 
+def in_the_way(path: str) -> str:
+    """What the refusal of a link's place says when something that isn't the app's is there: a
+    command link's name, a `.cmd` file's, a junction's (R4.3.1.3; `install._link_refusal` says it
+    too). The cause is that it isn't one of the app's links, not that something is there: these are
+    names the app's own links take at every update, and of the user's own `~/bin/tool ->
+    /opt/tool` "exists already" read as if any link there stopped the install, with nothing to
+    do about it (#1025's review, P1-3)."""
+    return f"{path} is in the way: not one of this app's links (move it aside)"
+
+
 def make_junction(target: str, link: str) -> None:
     """A directory junction: like a symbolic link to a folder, but needs no extra rights."""
     if is_junction(link):
         os.rmdir(link)
     elif os.path.lexists(link):
-        raise FileExistsError(f"{link} exists already; not replacing it")
+        raise FileExistsError(in_the_way(link))
     import _winapi
     _winapi.CreateJunction(os.path.abspath(target), os.path.abspath(link))
 
@@ -990,7 +1000,7 @@ def write_shim(folder: str, name: str, program: str) -> str:
     if os.path.exists(path):
         with open(path, encoding="utf-8", errors="replace") as f:
             if not f.read().startswith(SHIM_MARK):
-                raise FileExistsError(f"{path} exists already; not replacing it")
+                raise FileExistsError(in_the_way(path))
     os.makedirs(folder, exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="") as f:
         f.write(shim_text(program))

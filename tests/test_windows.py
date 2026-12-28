@@ -135,8 +135,19 @@ def test_command_links(tmp_path):
     assert os.path.basename(p) == "localsend.cmd"
     w.write_shim(str(tmp_path), "localsend", "C:\\y.exe")         # its own: replaced
     (tmp_path / "mine.cmd").write_text("@echo hello\r\n")
-    with pytest.raises(FileExistsError):
+    # (#1025's review, P1-3: the refusal says why this file stops it, that it isn't the app's, and what to do; it said
+    # only "exists already; not replacing it", here, of a junction's place and of a command link's on Linux)
+    said = f"{tmp_path / 'mine.cmd'} is in the way: not one of this app's links (move it aside)"
+    with pytest.raises(FileExistsError) as e:
         w.write_shim(str(tmp_path), "mine", "C:\\z.exe")             # someone else's: never
+    assert str(e.value) == said == w.in_the_way(str(tmp_path / "mine.cmd"))
+    with pytest.raises(FileExistsError) as e:
+        w.make_junction(str(tmp_path), str(tmp_path / "mine.cmd"))  # nor a junction where something is
+    assert str(e.value) == said
+    from appkata_core import install
+    assert install._link_refusal(str(tmp_path / "mine.cmd")) == said
+    import reqdocs
+    assert '("… is in the way: not one of this app\'s links (move it aside)")' in " ".join(reqdocs.item("R4.3.1.3").split())
     w.remove_shim(p)
     assert not os.path.exists(p)
 
@@ -620,7 +631,7 @@ def test_a_refused_portable_install_leaves_everything_as_it_was(windows_road, en
     if refused == "the shortcut":
         windows_road["refuse"], match = OSError("Access is denied"), "couldn't add the Start-menu shortcut: Access is denied"
     elif refused == "the command link":
-        p, match = install.Portable(folder=str(apps), command_dir=str(theirs), keep=2), "exists already; not replacing it"
+        p, match = install.Portable(folder=str(apps), command_dir=str(theirs), keep=2), "is in the way: not one of this app's links"
     else:
         real, failed, match = w.write_shim, [], "appeared since"
 

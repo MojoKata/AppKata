@@ -618,7 +618,7 @@ def test_command_link_never_replaces_a_real_file(env, server, tmp_path):
     (tmp_path / "cmd").mkdir()
     (tmp_path / "cmd" / "demo-tool").write_text("mine")
     a = Asset("t.AppImage", base + "/t.AppImage")
-    with pytest.raises(install.InstallError, match="exists already; not replacing it"):
+    with pytest.raises(install.InstallError, match="is in the way: not one of this app's links"):
         install.install(env, APP, a, "appimage", [a], portable=install.Portable(folder=str(tmp_path / "f"), command_dir=str(tmp_path / "cmd")))
     assert (tmp_path / "cmd" / "demo-tool").read_text() == "mine"
 
@@ -3694,7 +3694,7 @@ def test_a_file_of_the_users_at_the_command_links_place_stops_the_install_whatev
     a = _appimage(server)
     p = install.Portable(folder=str(tmp_path / "apps"), command_dir=str(cmd))
     before = _left(tmp_path, env)
-    with pytest.raises(install.InstallError, match=re.escape(f"{cmd / slug} exists already; not replacing it")):
+    with pytest.raises(install.InstallError, match=re.escape(f"{cmd / slug} is in the way: not one of this app's links (move it aside)")):
         install.install(env, {**APP, "name": name}, a, "appimage", [a], portable=p)
     assert _changed(before, _left(tmp_path, env)) == {}                  # nothing of the install, nothing of theirs touched
     assert (os.readlink(cmd / slug) if theirs.startswith("a link") else (cmd / slug).read_text()) == mine
@@ -3781,7 +3781,7 @@ def _tarball(server, name, files):
     return Asset(name, f"{base}/{name}")
 
 
-_REFUSALS = {"the command link": "exists already; not replacing it", "an archive with no program": "couldn't find the program",
+_REFUSALS = {"the command link": "is in the way: not one of this app's links", "an archive with no program": "couldn't find the program",
              "a folder that can't be put in place": "Not a directory"}
 
 
@@ -3969,10 +3969,10 @@ def test_what_the_user_put_where_a_command_link_was_is_never_removed_or_replaced
         assert env.one("SELECT * FROM installs") is None and not os.path.lexists(tmp_path / "apps" / "demo-tool")
     elif then in ("a launcher rewrite", "the next start"):      # no install: made in full, without the command (CR1.3-46)
         rec = act()
-        assert rec["commandRefused"] == f"{link} exists already; not replacing it"
+        assert rec["commandRefused"] == f"{link} is in the way: not one of this app's links (move it aside)"
         assert str(link) not in rec["links"] and set(_changed(before, _left(tmp_path, env))) == {"<installs>"}
     else:
-        with pytest.raises(install.InstallError, match="exists already; not replacing it"):
+        with pytest.raises(install.InstallError, match="is in the way: not one of this app's links"):
             act()
         assert _changed(before, _left(tmp_path, env)) == {}
     assert (os.readlink(link) if link.is_symlink() else link.read_text()) == was
@@ -4627,7 +4627,7 @@ def test_a_sandbox_change_is_made_whole_when_the_user_has_taken_the_command_link
     assert os.access(rec["exec"], os.X_OK)                                                  # what AppKata's Open starts
     assert _menu_starts(_exec_words(_entry(entry)["Desktop Entry"]["Exec"])[1]) == rec["exec"]    # and what the menu starts
     assert (os.readlink(link) if link.is_symlink() else link.read_text()) == kept_as and str(link) not in rec["links"]
-    assert rec["options"]["commandLink"] is True and rec["commandRefused"] == f"{link} exists already; not replacing it"
+    assert rec["options"]["commandLink"] is True and rec["commandRefused"] == f"{link} is in the way: not one of this app's links (move it aside)"
     link.unlink()                                                                           # the place is free again
     rec = install.rewrite_launcher(env, {**APP, "sandbox": after}, p)
     assert "commandRefused" not in rec and os.readlink(link) == rec["exec"] and str(link) in rec["links"]

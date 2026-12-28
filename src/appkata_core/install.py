@@ -1079,7 +1079,8 @@ def _link_refusal(link: str, own: tuple[str, ...] | None = None) -> str:
     that leads into them: the user's own `~/bin/tool -> /opt/tool` was replaced like any link
     (CR1.5-31)."""
     if os.path.lexists(link) and (not os.path.islink(link) or (own is not None and not _points_into(link, own))):
-        return f"{link} exists already; not replacing it"
+        from .windows import in_the_way     # (one text for every link's place, a `.cmd` file's and a junction's too)
+        return in_the_way(link)
     return ""
 
 
@@ -2030,7 +2031,7 @@ def _check_before_placing(prev: dict, app: dict, portable: "Portable", app_id: s
         if shim and os.path.exists(shim):
             with open(shim, encoding="utf-8", errors="replace") as f:
                 if not f.read().startswith(windows.SHIM_MARK):
-                    raise InstallError(f"{shim} exists already; not replacing it")
+                    raise InstallError(windows.in_the_way(shim))
         return
     tool_maybe = bool(app.get("menuFromDefault")) and OS == "linux" and kind in ("appimage", "tarball")
     if portable.app_menu and not prev.get("selfInstalled") and not tool_maybe:
