@@ -15,6 +15,7 @@ import glob
 import io
 import json
 import os
+import re
 import threading
 import time
 import types
@@ -5113,37 +5114,118 @@ def test_nothing_in_the_backend_says_a_toast_but_the_one_rule():
 # test holds a message to its own words, and nothing held every message to the rule. The class is "a message that
 # names the app", so the rule is R5.5.2 now, and this reads every text the code says as a toast or raises as an
 # error: one that names AppKata is in the list here, with why it does, or fails.
-_NAMES_THE_PRODUCT = {
-    # the installed app's own name, as any app's before "installed" (R2.11)
-    'f"AppKata {target} installed. Restart to use it."', 'f"AppKata not installed: {e}"',
-    # the file a Trust is, and an export, by their names
-    '"no AppKata.md in the repository root or docs/ folder"', '"not an AppKata export"', '"neither an AppKata export nor a list of repository URLs"',
+# #1025's review, P1-7. That test read a text only where it was written at the raise or the emit: `raise X("...")`
+# and the last argument of an emit, `_tell` or `_say`. A message held in a constant, built into a name first, returned
+# by a helper or a property, or given as `_tell`'s first argument passed whatever it said: of seven such sources its
+# detector caught two, and one message of this PR got through (P1-9, a property's text). How it slipped past: the
+# test followed the roads a message takes, and each new road needed adding. The class is "a text that names the app,
+# by any road", so every string of the code is read, wherever it goes: one that names AppKata as a word is in the
+# list here, with why it does, or is a kind the rule leaves out (below), or fails. And the list holds nothing the
+# code no longer says.
+_FILES = ("AppKata.md", "AppKata.log", "AppKata-prev.log", "AppKata export")       # its files, by their names
+# the name as a word of a text: not a part of a longer name (AppKataOpen, AppKata-1.0.AppImage, X-AppKata, a folder of a path)
+_AS_A_WORD = re.compile(r"(?<![\w./\\-])AppKata(?![\w/\\*-]|\.\w)")
+_KEPT = {
+    # buttons and labels that act on AppKata itself, or name what a Quit waits for in its list (R1.7.3)
+    "Open AppKata", "Quit AppKata", "AppKata's update", "AppKata's update (Installing…)",
+    # the product as the thing a message is about: the installed app's own name (R2.11), its data folder (R17.3.1)
+    "AppKata {} installed. Restart to use it.", "AppKata not installed: {}", "AppKata's data and the apps' private homes",
+    # the App log's words for why nothing is taken on (_closing_says: logged, never shown), and its lines' marks
+    "AppKata is quitting", "AppKata is restarting", "AppKata's update is being installed, which closes AppKata", "AppKata's update has only just ended",
+    "AppKata: running", "--- {} AppKata: starting {}",
+    # what it writes into files and requests by its name: a reviews file's heading, a .cmd file's mark, its entries' names, a header
+    "# AppKata reviews", "@rem made by AppKata", "Name=AppKata", "User-Agent: AppKata", "URL:AppKata link",
+    # the tour's captions, which describe the product to a reader outside it
+    "AppKata updates it because it runs sandboxed, and it's shown not sandboxed (R17.12)", "installed through a package channel, and sandboxed by AppKata (R17.1)",
 }
 
 
-def test_no_toast_and_no_error_names_the_app_but_where_it_names_the_product():
+def _names_it(text):
+    rest = text.replace("restart AppKata", "")      # (where no Restart button is: kept, since "restart" alone could mean the computer)
+    for name in _FILES:
+        rest = rest.replace(name, "")
+    return bool(_AS_A_WORD.search(rest))
+
+
+def _said_with_the_name(src, launchers=False):
+    """[(line, text)]: each text of a Python source that names the app as a word, by whatever road it is said. Left
+    out, as R5.5.2 leaves them: a docstring; what is given to the App log, the Audit or the command line (`print`, an
+    argument's help); the name alone, as a value (a record's name, a folder, a tooltip), unless it is added to other
+    text, which is then read whole; and, of a launcher's script (`launchers`: sandbox.py), its comments and what it
+    writes to the terminal or its log. An f-string is read with `{}` for each value, a script line by line."""
+    tree = ast.parse(src)
+    parent = {c: p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
+    unread = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body \
+                and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant):
+            unread.add(node.body[0].value)
+        elif isinstance(node, ast.Call):
+            f = ast.unparse(node.func)
+            if f.split(".")[0] in ("log", "logging", "audit") or f.endswith(("._audit", ".add_argument", ".ArgumentParser")) or f == "print":
+                unread.update(ast.walk(node))
+        elif isinstance(node, ast.JoinedStr):
+            unread.update(n for n in ast.walk(node) if n is not node and isinstance(n, ast.Constant))
+    out = []
+    for node in ast.walk(tree):
+        if node in unread or not (isinstance(node, ast.JoinedStr) or (isinstance(node, ast.Constant) and isinstance(node.value, str))):
+            continue
+        value = node.value if isinstance(node, ast.Constant) else "".join(v.value if isinstance(v, ast.Constant) else "{}" for v in node.values)
+        if not _names_it(value):
+            continue
+        if value.strip() == "AppKata":
+            if isinstance(parent.get(node), ast.BinOp):         # "AppKata" + " can't ...": the text is the sum
+                whole = node
+                while isinstance(parent.get(whole), ast.BinOp):
+                    whole = parent[whole]
+                out.append((node.lineno, " ".join(ast.get_source_segment(src, whole).split())))
+            continue
+        for line in value.splitlines():
+            line = " ".join(line.split())
+            if _names_it(line) and not (launchers and (line.startswith("#") or ">&2" in line or '>> "$log"' in line or line.startswith('print("AppKata: '))):
+                out.append((node.lineno, line))
+    return out
+
+
+def test_the_reading_of_every_text_sees_a_message_by_each_road_it_can_take():
+    # the roads the review named, each with a message that names the app: all are read (the test before read the first two)
+    roads = {"a raise with its text": 'raise InstallError("AppKata can\'t install it")',
+             "an emit's last argument": 'self._toast.emit("error", "AppKata can\'t install it")',
+             "_tell's first argument": 'self._tell("AppKata can\'t install it", "info")',
+             "an exception built into a name": 'too_long = InstallError(f"AppKata can\'t install {name}")\nraise too_long',
+             "a constant raised by name": 'NOT_X = "AppKata can\'t install it"\nraise InstallError(NOT_X)',
+             "a helper's return": 'def _refusal(name):\n    """Why not."""\n    return "AppKata can\'t install it"',
+             "a property": '@Property(str)\ndef says(self):\n    return f"It closes as soon as AppKata\'s {what} has finished."',
+             "a text in parts": 'x = ("AppKata can\'t install it "\n     "this time")',
+             "the name added to a text": 'x = "AppKata" + " can\'t install it"',
+             "a line of a script": 'x = """set -eu\nzenity --error --text "AppKata can\'t start it"\n"""'}
+    assert {road: len(_said_with_the_name(src)) for road, src in roads.items()} == dict.fromkeys(roads, 1)
+    # ...and what the rule leaves out isn't: the name as a value, a longer name, its files, a log, an audit, a docstring, a terminal
+    for src in ('name = "AppKata"', 'tray.setToolTip("AppKata")', 'os.path.join(base, "AppKata", "Logs")', 'x = "AppKata-log.txt"', 'x = "X-AppKata=true"',
+                'x = "no AppKata.md in the repository root"', 'x = "not an AppKata export"', 'log.info("AppKata is quitting: %s", why)',
+                'self._audit("you", "setting", "removed AppKata\'s AppArmor profile")', 'def f():\n    """AppKata does it."""',
+                'print(f"appkata: couldn\'t install AppKata: {e}", file=sys.stderr)', 'x = "Install it and restart AppKata."'):
+        assert _said_with_the_name(src) == [], src
+    script = 'x = """# Written by AppKata\necho "AppKata: no bwrap" >&2\nzenity --text "AppKata can\'t"\n"""'
+    assert [text for _, text in _said_with_the_name(script, launchers=True)] == ['zenity --text "AppKata can\'t"']
+
+
+def test_no_text_of_the_code_names_the_app_but_where_it_is_kept():
     import reqdocs
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    named = []
-    for path in sorted(glob.glob(os.path.join(here, "src", "appkata", "*.py")) + glob.glob(os.path.join(here, "src", "appkata_core", "*.py"))):
+    named, kept = [], set()
+    paths = sorted(glob.glob(os.path.join(here, "src", "appkata*", "**", "*.py"), recursive=True))
+    assert len(paths) > 40 and any(p.endswith("sandbox.py") for p in paths)
+    for path in paths:
         with open(path, encoding="utf-8") as f:
             src = f.read()
         rel = os.path.relpath(path, here).replace(os.sep, "/")
-        for node in ast.walk(ast.parse(src)):
-            said = None
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (
-                    (node.func.attr == "emit" and ast.unparse(node.func.value) in ("self._toast", "self.toast")) or node.func.attr in ("_tell", "_say")):
-                said = node.args[-1] if node.args else None
-            elif isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and node.exc.args:
-                said = node.exc.args[0]
-            # ("restart AppKata" where no Restart button is: kept, since "restart" alone could mean the computer)
-            if said is None or not any(isinstance(n, ast.Constant) and isinstance(n.value, str) and "AppKata" in n.value.replace("restart AppKata", "")
-                                       for n in ast.walk(said)):
-                continue
-            text = " ".join(ast.get_source_segment(src, said).split())
-            if text not in _NAMES_THE_PRODUCT:
-                named.append(f"{rel}:{said.lineno}: {text}")
+        for line, text in _said_with_the_name(src, launchers=rel == "src/appkata_core/sandbox.py"):
+            kept.add(text)
+            if text not in _KEPT:
+                named.append(f"{rel}:{line}: {text}")
     assert named == [], "\n".join(named)
+    assert kept == _KEPT, _KEPT - kept                          # (and the list holds nothing the code no longer says)
     r = " ".join(reqdocs.item("R5.5.2").split())
     assert "never names AppKata: its reader is in it." in r and 'tersely, as "<thing> <state>: <cause> (<action>)"' in r
     assert "Where a limit or a form is broken, it states what works, not what doesn't" in r
@@ -5172,7 +5254,9 @@ _QML_NAMES_THE_PRODUCT = {
     # buttons, titles and menu entries that act on AppKata itself
     "Restart AppKata", "Quit AppKata", "Keep AppKata open", "About AppKata", "Install AppKata…", "Install AppKata?", "AppKata is quitting",
     # its name as a title, and as the app shown: the window, the header, About, its own row in App Detail, the offer to install it
-    "AppKata", "AppKata ", "AppKata updates itself like any portable app and keeps older versions for a quick rollback.",
+    "AppKata", "AppKata updates itself like any portable app and keeps older versions for a quick rollback.",
+    "AppKata {} is installed. Restart to finish updating; you're running {}.",
+    "AppKata {} is running from where it was downloaded. Install it to keep it in your app",
     "This AppKata wasn't installed as an AppImage, so it only tells you about new versions; Update opens the release page.",
     "Adds AppKata to the app menu with its icon, and points appkata:// links and starting at login at the installed copy.",
     "/Downloads/AppKata-",
@@ -5186,14 +5270,14 @@ _QML_FILES = ("AppKata.md", "AppKata.log", "AppKata-prev.log", "AppKata export")
 
 
 def _qml_texts(line):
-    """The string literals of a line of QML, without what follows a `//` outside them."""
+    """The string literals of a line of QML, in double or single quotes, without what follows a `//` outside them."""
     out, i = [], 0
     while i < len(line):
         if line[i:i + 2] == "//":
             break
-        if line[i] == '"':
+        if line[i] in "\"'":
             j = i + 1
-            while j < len(line) and line[j] != '"':
+            while j < len(line) and line[j] != line[i]:
                 j += 2 if line[j] == "\\" else 1
             out.append(line[i + 1:j])
             i = j
@@ -5204,21 +5288,27 @@ def _qml_texts(line):
 def test_no_text_of_the_qml_names_the_app_but_where_it_names_the_product():
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     assert _qml_texts('text: "a // b" + "c\\"d" // "e"') == ["a // b", 'c\\"d']
+    assert _qml_texts("text: 'AppKata can\\'t' + \"x 'y'\" // 'e'") == ["AppKata can\\'t", "x 'y'"]     # (single quotes were not read: #1025's review, P1-7)
     named, kept = [], set()
     for path in sorted(glob.glob(os.path.join(here, "src", "appkata", "qml", "*.qml"))):
         with open(path, encoding="utf-8") as f:
             for no, line in enumerate(f, 1):
-                for text in _qml_texts(line):
+                texts = _qml_texts(line)
+                for text in texts:
                     rest = text.replace("restart AppKata", "")              # (where no Restart button is: see the test above)
                     for name in _QML_FILES:
                         rest = rest.replace(name, "")
                     if "AppKata" not in rest:
                         continue
+                    # the name alone is a title; added to other text it is that text's start, read whole with `{}` for
+                    # what is between (the list had "AppKata " itself, so whatever followed it passed)
+                    if text.strip() == "AppKata" and re.search(r"""["']AppKata ?["']\s*\+|\+\s*["']AppKata ?["']""", line):
+                        text = "{}".join(t for t in texts[texts.index(text):] if t)
                     kept.add(text)
                     if text not in _QML_NAMES_THE_PRODUCT:
                         named.append(f"{os.path.basename(path)}:{no}: {text}")
     assert named == [], "\n".join(named)
-    assert kept == _QML_NAMES_THE_PRODUCT                       # (and the list holds nothing the QML no longer says)
+    assert kept == _QML_NAMES_THE_PRODUCT, _QML_NAMES_THE_PRODUCT ^ kept       # (and the list holds nothing the QML no longer says)
 
 
 def test_a_download_a_quit_stops_keeps_its_partial_file_where_a_cancel_deletes_it(tmp_path, monkeypatch):
