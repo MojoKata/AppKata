@@ -124,7 +124,7 @@ def apply(db: DB, http: Http, data: dict, root: str | None = None) -> dict:
 
 
 # The most characters of an entry's name or address a problem names it by (as `_couldnt` has of an error's text), and
-# the most a whole problem has: room for the longest name and the longest of the refusals (an address's, 480)
+# the most a whole problem has: room for the longest name and the longest of the refusals (an address's, 411)
 _NAME_MOST = 200
 _PROBLEM_MOST = 700
 

@@ -4967,27 +4967,117 @@ def test_git_connects_to_the_host_and_port_an_https_address_is_read_as(tmp_path)
 
 
 @pytest.mark.parametrize("url", ["https://example.org@evil.example:99999/x", "https://user:pw@example.org/x", "https://example.org%2eevil.example/x",
-                                 "https://%65vil.example/x", "https://example.org\\@evil.example/x", "https://example.org?@evil.example/x",
-                                 # P1-3 (#965's review, pass 1): #963 and #953 gave an https host a limit, and the message that says
-                                 # what an https address is held to had no word of it. An address that met every point of the
-                                 # message was refused with it, so its writer couldn't tell what to change (CR1 #925's class).
-                                 # How it slipped past: their tests held the refusal to the constant, whatever it said. The class
-                                 # is "a rule added without its word in the message that tells the rule", so a host over each
-                                 # limit is among the addresses here, and the message is held to naming each limit.
-                                 pytest.param("https://" + ".".join(["a" * 50] * 5) + "/jo/reviews.git", id="a-host-of-254"),
-                                 pytest.param("https://" + "a" * 64 + ".example/jo/reviews.git", id="a-part-of-64"),
-                                 pytest.param("https://a..example/jo/reviews.git", id="an-empty-part"),
-                                 pytest.param("https://" + ".".join(["ü" * 50] * 4 + ["a" * 26]) + "/jo/reviews.git", id="254-as-sent")])
+                                 "https://%65vil.example/x", "https://example.org\\@evil.example/x", "https://example.org?@evil.example/x"])
 def test_an_https_address_that_is_refused_is_told_what_an_https_address_is_held_to(url):
+    # (a host over one of a name's limits is told that limit, in a message of its own: the test below)
     said = gitsig.NOT_AN_HTTPS_ADDRESS
     for part in ("https://host/path", 'letters, digits, ".", "-" and "_"', "IPv6 address in brackets", "a number up to 65535", "no password",
-                 "a host that is a name is at most 253 characters in parts of 1 to 63", "one name in every reading of IDNA"):
+                 "one name in every reading of IDNA"):
         assert part in said, part
-    assert "AppKata" not in said and len(said) <= 490             # (it never names the app; an import's problem has room for it: `transfer._PROBLEM_MOST`)
+    assert "AppKata" not in said and "253" not in said and len(said) <= 420           # (it never names the app; an import's problem has room for it: `transfer._PROBLEM_MOST`)
     with pytest.raises(gitsig.GitError) as e:
         gitsig.locate(url)
     assert str(e.value) == said == refusal(url)
     assert sync.preview_trust(Http(), url).error == said[:1].upper() + said[1:] + "."
+
+
+# P1-3 and P2-1 (#965's review, passes 1 and 2). #953 and #963 gave an https host a name's limits, and the message that
+# says what an https address is held to had no word of them: an address that met every point of it was refused with
+# it (P1-3, CR1 #925's class). Round 1 added the limits to that one message, which made it 480 characters, shown
+# whole by Add trust and quoted by an import for each such Trust: its reader had every rule of an https address to
+# go through for the one broken, and of a host in another script it said what isn't so, "at most 253 characters" of
+# a host that is 230 as written and 254 in its IDNA form (P2-1). How it slipped past: P1-3's test held the message
+# to having each limit's words, and nothing held it to saying which one a given host is over, or to the owner's
+# rule for a message (what is wrong, tersely). The class is "a refusal that says a rule and not which part of it
+# the text broke", so each limit has a message of its own here, a host just over each one is told that one and
+# no other, at `locate`, at Add trust's check and at an import, and for the hosts of every other test's lists:
+# one that is told a limit is over it by a count made here, apart from the rule, and a host in ASCII that is
+# refused is always told one.
+OVER_A_LIMIT = {"253-written": (".".join(["a" * 50] * 5), "that address's host is over 253 characters, the most a name has"),
+                "253-written-and-a-final-dot": (".".join(["a" * 50] * 5) + ".", "that address's host is over 253 characters, the most a name has"),
+                "253-written-in-another-script": (".".join(["u\u0308" * 31] * 4 + ["aaa"]), "that address's host is over 253 characters, the most a name has"),
+                "253-as-sent": (".".join(["ü" * 50] * 4 + ["a" * 26]), "that address's host is over 253 characters in its IDNA form, the most a name has"),
+                "a-part-of-64": ("a" * 64 + ".example", "a part of that address's host, between two dots, is over 63 characters"),
+                "a-part-of-64-in-another-script": ("u\u0308" * 32 + ".example", "a part of that address's host, between two dots, is over 63 characters"),
+                "a-part-of-64-as-sent": ("ü" * 58 + ".example", "a part of that address's host, between two dots, is over 63 characters in its IDNA form"),
+                "an-empty-part": ("a..example", "that address's host has two dots with nothing between them"),
+                "an-empty-part-last": ("example.org..", "that address's host has two dots with nothing between them"),
+                "an-empty-part-in-another-script": ("münchen..example", "that address's host has two dots with nothing between them")}
+
+
+@pytest.mark.parametrize("host, said", [pytest.param(*case, id=name) for name, case in OVER_A_LIMIT.items()])
+def test_an_https_host_over_a_limit_of_a_name_is_told_that_limit_and_nothing_else(tmp_path, host, said):
+    from appkata_core import transfer
+    assert said in (gitsig.HOST_TOO_LONG, gitsig.HOST_TOO_LONG_AS_SENT, gitsig.PART_TOO_LONG, gitsig.PART_TOO_LONG_AS_SENT, gitsig.EMPTY_PART)
+    # the owner's rule for a message: what is wrong, tersely, and never the app's name
+    assert len(said) <= 90 and "AppKata" not in said and gitsig._over_a_limit(host) == said
+    for url in (f"https://{host}/jo/reviews.git", f"https://git@{host}:8443/jo/AppKata.md", f"https://{host}"):
+        with pytest.raises(gitsig.GitError) as e:
+            gitsig.locate(url)
+        assert str(e.value) == said and gitsig.https_target(url) is None
+        assert sync.preview_trust(Http(), url).error == said[:1].upper() + said[1:] + "."
+    db = DB(str(tmp_path / "appkata.db"))
+    out = transfer.apply(db, Http(), {"trusts": [{"url": f"https://{host}/jo/reviews.git", "name": "One"}]}, str(tmp_path))
+    assert out == {**out, "trusts": 0, "problems": [f"One: {said}"]}
+    # an address that is no https address but for its host is told what one is held to, as it was: the scheme in
+    # capitals, a password, and a host in brackets, which is no name
+    for url in (f"HTTPS://{host}/x", f"https://jo:pw@{host}/x", f"https://[{host}]/x"):
+        with pytest.raises(gitsig.GitError) as e:
+            gitsig.locate(url)
+        assert str(e.value) == gitsig.NOT_AN_HTTPS_ADDRESS
+    # and an SSH address's host has no such limit (P1-7): it is taken, or told what an SSH address is held to
+    for url in (f"ssh://git@{host}/x", f"git@{host}:jo/reviews.git"):
+        if host.isascii():
+            assert gitsig.locate(url).clone_url == url
+        else:
+            with pytest.raises(gitsig.GitError) as e:
+                gitsig.locate(url)
+            assert str(e.value) == gitsig.NOT_AN_SSH_ADDRESS
+    r = " ".join(reqdocs.item("R7.6.1").split())
+    assert ("for one that starts `https://`, what an https address is held to, or, when its host is over one of a name's limits, that limit and "
+            "nothing else: the name's 253 characters or a part's 63, as it is written or in its IDNA form, or a part with nothing in it.") in r
+
+
+def test_a_host_is_told_a_limit_only_when_it_is_over_it_and_a_refused_host_in_ascii_always_is():
+    """The message's rule beside the rule that refuses (`_a_host`): each host that is told a limit is refused, and is
+    over that limit by a count made here; a host that is taken is told none; and a host in ASCII, which is refused
+    for a limit and nothing else, is told one whenever it is refused."""
+    from appkata_core import http
+    parts = ["a", "a" * 63, "a" * 64, "A" * 64, "", "xn--tda", "ü", "ü" * 57, "ü" * 58, "u\u0308" * 31, "u\u0308" * 32, "ａ" * 60, "a" * 50, "ü" * 50, "ß", "a-",
+             "\u0301a", "exa⒈", "xn--abc", "\u00ad", "‥"]
+    hosts = {".".join(c) + end for k in (1, 2) for c in __import__("itertools").product(parts, repeat=k) for end in ("", ".")}
+    hosts |= {".".join([p] * 4 + [last]) + end for p in parts for last in ("a" * 25, "a" * 26, "a" * 49, "a" * 50, "aaa", "a" * 9) for end in ("", ".")}
+    hosts |= {h for case in OVER_A_LIMIT.values() for h in case[:1]} | set(HOSTS_OF_OTHER_SCRIPTS) | set(HOSTS_NO_TRUST_CAN_HAVE)
+    hosts = sorted(h for h in hosts if gitsig._HTTPS.match(f"https://{h}/x"))
+    told = {h: gitsig._over_a_limit(h) for h in hosts}
+    assert len(hosts) > 1000 and {gitsig.HOST_TOO_LONG, gitsig.HOST_TOO_LONG_AS_SENT, gitsig.PART_TOO_LONG, gitsig.PART_TOO_LONG_AS_SENT, gitsig.EMPTY_PART, ""} == set(told.values())
+
+    def sent(part):                 # a part's IDNA form by Python's codec, with no bound of Http's; None where it has none
+        try:
+            return part.encode("idna").decode("ascii") if part else ""
+        except UnicodeError:
+            return None
+    for h, said in told.items():
+        taken = gitsig.https_target(f"https://{h}/x") is not None
+        written = re.split("[.\u3002\uff0e\uff61]", h[:-1] if h.endswith(".") else h)
+        assert not (said and taken), h
+        assert bool(said) == (not taken) or not h.isascii(), h
+        if said == gitsig.HOST_TOO_LONG:
+            assert len(h) - h.endswith(".") > 253, h
+        elif said == gitsig.EMPTY_PART:
+            assert "" in written and len(h) - h.endswith(".") <= 253, h
+        elif said == gitsig.PART_TOO_LONG:
+            assert max(map(len, written)) > 63 and "" not in written, h
+        elif said == gitsig.PART_TOO_LONG_AS_SENT:
+            # (the codec has no form for a part over 63 in it, and says so of nothing else these parts are)
+            assert max(map(len, written)) <= 63 and None in [sent(part) for part in written] and not http._a_name_as_sent(h), h
+        elif said == gitsig.HOST_TOO_LONG_AS_SENT:
+            assert len(h) - h.endswith(".") <= 253 < len(".".join(sent(part) for part in written)), h
+        else:
+            # told no limit: it is over none as it is written, and none in its IDNA form where it has one
+            assert len(h) - h.endswith(".") <= 253 and "" not in written and max(map(len, written)) <= 63, h
+            forms = [sent(part) for part in written]
+            assert None in forms or len(".".join(forms)) <= 253, h
 
 
 # B4-3 (#945's review, pass 2) and CR1 #949. R7.6.1 said an https host's letters are those of any script, and the pattern
@@ -5030,7 +5120,8 @@ def test_an_https_host_of_another_script_is_taken_when_it_is_one_name_and_git_co
         for form in ("https://{}/jo/reviews.git", "https://git@{}:8443", "https://{}"):
             with pytest.raises(gitsig.GitError) as e:
                 gitsig.locate(form.format(host))
-            assert str(e.value) == gitsig.NOT_AN_HTTPS_ADDRESS and gitsig.https_target(form.format(host)) is None, host
+            # (each is told what an https address is held to, but the one with an empty part, which is told that: P2-1)
+            assert str(e.value) == (gitsig.EMPTY_PART if ".." in host else gitsig.NOT_AN_HTTPS_ADDRESS) and gitsig.https_target(form.format(host)) is None, host
     assert "one name in every reading of IDNA" in gitsig.NOT_AN_HTTPS_ADDRESS
     assert sync.preview_trust(Http(), "https://ตัวอย่าง.ไทย:99999/x").error.startswith("That isn't an https address a Trust can have")
     r = " ".join(reqdocs.item("R7.6.1").split())
@@ -5214,10 +5305,14 @@ def test_an_https_host_longer_than_a_name_can_be_as_written_or_as_sent_is_refuse
     # part is 64 written and 38 sent. Both are refused, and each is fetched from the name it is here too, no other.
     strict = {h: h.encode("idna").decode("ascii") for h in (host(apart, "aa"), "u\u0308" * 32 + ".example")}             # (the codec with no bound of Http's)
     assert [(len(h), len(name)) for h, name in strict.items()] == [(254, 154), (72, 46)]
-    for h in [*too_long, *strict]:
+    # each is told the limit it is over, and no other: the name's 253 in its IDNA form for the two that are 230 and 231
+    # as written, the name's 253 as written for the next five, and a part's 63 in its IDNA form for the last, which is
+    # 58 as written; of the two git fetches, the name's 253 and a part's 63 as written (#965's review, P2-1)
+    said = [gitsig.HOST_TOO_LONG_AS_SENT] * 2 + [gitsig.HOST_TOO_LONG] * 5 + [gitsig.PART_TOO_LONG_AS_SENT, gitsig.HOST_TOO_LONG, gitsig.PART_TOO_LONG]
+    for h, told in zip([*too_long, *strict], said, strict=True):
         with pytest.raises(gitsig.GitError) as e:
             gitsig.locate(f"https://{h}/jo/reviews.git")
-        assert str(e.value) == gitsig.NOT_AN_HTTPS_ADDRESS and gitsig.https_target(f"https://git@{h}:8443") is None, h
+        assert str(e.value) == told and gitsig.https_target(f"https://git@{h}:8443") is None, h
     for h in fits:
         assert gitsig.https_target(f"https://{h}/x") == ("", h, ""), h
     asked = where_git_connects([*fits, *too_long, *strict])
@@ -5254,7 +5349,7 @@ def test_an_https_host_in_ascii_longer_than_a_name_can_be_is_refused_and_git_is_
     for h in too_long:
         with pytest.raises(gitsig.GitError) as e:
             gitsig.locate(f"https://{h}/jo/reviews.git")
-        assert str(e.value) == gitsig.NOT_AN_HTTPS_ADDRESS and gitsig.https_target(f"https://git@{h}:8443") is None, h
+        assert str(e.value) == gitsig.HOST_TOO_LONG and gitsig.https_target(f"https://git@{h}:8443") is None, h
     # git reads no ASCII host by IDNA and measures none: it asks for each as it is written, the ones no name is as long as too.
     # (The assertion let git ask for one of those or for none, which is less than this says and than git does:
     # #965's review, P1-5. What refuses them is the rule, above, whatever git does with them.)
@@ -5289,10 +5384,10 @@ def test_an_https_host_in_ascii_with_a_part_no_name_has_is_refused_and_git_is_as
     for h in fits:
         assert gitsig.https_target(f"https://{h}/x") == ("", h, "") and gitsig.https_target(f"https://git@{h}:8443/x") == ("git", h, "8443"), h
         assert gitsig.locate(f"https://{h}/jo/reviews.git").clone_url == f"https://{h}/jo/reviews.git"
-    for h in no_name:
+    for h, told in zip(no_name, [gitsig.PART_TOO_LONG] * 6 + [gitsig.EMPTY_PART] * 4, strict=True):         # (each is told which: P2-1)
         with pytest.raises(gitsig.GitError) as e:
             gitsig.locate(f"https://{h}/jo/reviews.git")
-        assert str(e.value) == gitsig.NOT_AN_HTTPS_ADDRESS and gitsig.https_target(f"https://git@{h}:8443") is None, h
+        assert str(e.value) == told and gitsig.https_target(f"https://git@{h}:8443") is None, h
     # one rule for a host, Http's: what is refused here is no name as Http sends one, and what is taken is
     assert not any(http._a_name_as_sent(h) for h in no_name) and all(http._a_name_as_sent(h) for h in fits)
     # and the same beside a part of another script, where each limit was asked already (the shapes IDNA 2008 has no
@@ -5348,7 +5443,7 @@ def test_a_trusts_address_on_a_host_longer_than_any_is_refused_at_once(tmp_path,
     gitsig.ssh_target(f"ssh://git@{host}/x"), gitsig.ssh_target(f"git@{host}:jo/reviews.git")
     assert time.monotonic() - started < 1
     started = time.monotonic()
-    assert sync.preview_trust(Http(), url).error.startswith("That isn't an https address a Trust can have")
+    assert sync.preview_trust(Http(), url).error == "That address's host is over 253 characters, the most a name has."
     assert time.monotonic() - started < 1
     # an import, of a file someone else wrote: each such Trust of it is a problem, as fast
     db = DB(str(tmp_path / "appkata.db"))
@@ -5356,7 +5451,7 @@ def test_a_trusts_address_on_a_host_longer_than_any_is_refused_at_once(tmp_path,
     out = transfer.apply(db, Http(), {"trusts": [{"url": url, "name": "One"}, {"url": url + "/AppKata.md", "name": "Two"}]}, str(tmp_path))
     assert time.monotonic() - started < 1
     assert out["trusts"] == 0 and len(out["problems"]) == 2
-    assert all(p.startswith(f"{name}: that isn't an https address a Trust can have: ") for p, name in zip(out["problems"], ("One", "Two")))
+    assert out["problems"] == [f"{name}: {gitsig.HOST_TOO_LONG}" for name in ("One", "Two")]
     assert db.all("SELECT 1 FROM trusts") == []
 
 
