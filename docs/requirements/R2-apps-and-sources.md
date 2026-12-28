@@ -118,7 +118,8 @@ AppKata never gives to RE2. A filter RE2 had no memory to read isn't valid eithe
 is started again: AppKata doesn't have RE2 read it a second time, since RE2 ends the program
 after some 30 readings that failed for memory. That is the computer's state and no fault of the
 filter's, so AppKata says it as that wherever it says why ("not enough memory to read it (restart
-to have it read)"), and loses no filter for it: the one a Source already has
+AppKata to have it read)", named there since nothing but a restart of AppKata clears it, R5.5.2), and
+loses no filter for it: the one a Source already has
 stays, and the dialog saves the Source's other settings beside it (R2.6.7); an import keeps one
 as written (R11.2), and so does a Trust's file (R10.3.1); only a new one, typed into the dialog
 or given with Add source, isn't kept. Until the restart it chooses no file: an app with such a

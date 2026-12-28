@@ -1405,7 +1405,11 @@ def test_a_filter_re2_has_no_memory_to_read_is_not_valid_until_appkata_starts_ag
     import re2
     from appkata_core import catalog
     why, real, tried = assets.NO_MEMORY, re2.compile, []
-    assert why == "not enough memory to read it (restart to have it read)"
+    # ("restart AppKata", which R2.6.4 means and R5.5.2 keeps where no Restart button is: "restart" alone, of
+    # memory, reads as the computer; #1025's review, P1-4)
+    assert why == "not enough memory to read it (restart AppKata to have it read)"
+    import reqdocs
+    assert f'("{why}"' in " ".join(reqdocs.item("R2.6.4").split())
     assert assets.NOT_READ == "the download filter wasn't read: " + why and "RE2 syntax" not in assets.NOT_READ
 
     def no_memory(pattern, options=None):
