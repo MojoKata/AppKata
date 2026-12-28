@@ -1143,7 +1143,8 @@
     1031,
     1032,
     1033,
-    1034
+    1034,
+    1035
    ],
    "files": [
     "src/appkata_core/http.py",
@@ -1172,7 +1173,8 @@
     "tests/test_sandbox.py",
     "docs/hardening/mutation/survivors/windows.json",
     "src/appkata/qml/ReviewDialog.qml",
-    "tests/test_dialog_contract.py"
+    "tests/test_dialog_contract.py",
+    "tests/test_windows.py"
    ],
    "depends_on": [
     "U58",
@@ -15940,6 +15942,17 @@
    "size": "small",
    "proof": "The finding's own test",
    "note": "Found by #1022's VM recheck (Dec 28)."
+  },
+  {
+   "finding": 1035,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/applog.py",
+    "tests/test_windows.py"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "Found by #1018's round 2 (Dec 28)."
   }
  ],
  "shared_files": [
