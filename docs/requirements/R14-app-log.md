@@ -5,8 +5,9 @@ checks, and anything that went wrong.
 
 R14.2. Error messages, Qt and QML warnings, and the output of commands AppKata runs (git,
 package managers, flatpak, pkexec) go here for diagnostics. Secrets (API tokens) never do. Qt's
-warnings go here from the moment a start is the one AppKata (R1.9). What Qt says before that, while
-the start asks whether another is running, isn't in the App log. On Linux it goes to stderr. On
+warnings go here from the moment a start knows it is the one AppKata (R1.9), and in the tour, which
+asks nobody, from the moment its application is made. What Qt says before that, while the start
+makes its application and asks whether another is running, isn't in the App log. On Linux it goes to stderr. On
 Windows, where `appkata.exe` is a windowed program with no stderr of its own, it goes to the
 console AppKata was started from, or to where the start's standard error was redirected, and to the
 debugger output (what DebugView shows) when AppKata was started with neither (the Start menu,

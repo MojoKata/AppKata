@@ -5698,6 +5698,19 @@ def test_the_app_log_item_says_where_qts_first_messages_go_on_each_system():
             "to the debugger output (what DebugView shows) when AppKata was started with neither (the Start menu, Explorer). An "
             "output the start was given (`> file`, `2> file`) stays the one it was given.") in said
     assert "stderr alone" not in said and "nowhere" not in said
+    # CR1, #992: the sentence named only the asking as the time Qt's messages miss the App log, and "the one AppKata"
+    # as when they reach it. Qt's own handler has them from the making of QApplication, which is before the start
+    # asks; and the tour is never the one AppKata (it hands over to nobody), yet its warnings are logged from its
+    # application on. Both are in the sentence, and in main()'s order, which the sentence is read from.
+    assert ("Qt's warnings go here from the moment a start knows it is the one AppKata (R1.9), and in the tour, which asks nobody, "
+            "from the moment its application is made. What Qt says before that, while the start makes its application and asks "
+            "whether another is running, isn't in the App log.") in said
+    from appkata import app
+    with open(app.__file__, encoding="utf-8") as f:
+        main = f.read().split("\ndef main(")[1]
+    made, asks, installs = main.index("app = QApplication("), main.index("ended = one_at_a_time(a, link)"), main.index("install_message_handler(qt_messages)")
+    assert made < asks < installs
+    assert main[made:installs].count("if not a.tour:") == 1 and "if not a.tour:" in main[made:asks]     # the tour asks nobody, and is logged from here too
 
 
 # CR1, #1007: started from a console, the windowed appkata.exe put the console on Python's sys.stderr alone. Qt's own
