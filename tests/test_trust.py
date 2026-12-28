@@ -1567,10 +1567,10 @@ def test_a_signature_by_an_ssh_key_of_a_type_that_is_not_checked_is_not_applied_
     theirs = with_signature(repo, armored(sshsig_blob(key_type=key_type.encode(), signature_type=key_type.encode())))
     t = synced(env, tid)
     assert (t["problem"], t["verified_commit"]) == ("bad", first) and rows(db, tid)["Xz"]["trust"] == 5
-    assert t["problem_detail"] == f"Commit {theirs[:7]}, which last changed AppKata.md: unsupported key type {key_type}. Nothing newer is applied."
+    assert t["problem_detail"] == f"Commit {theirs[:7]}, which last changed AppKata.md: key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256. Nothing newer is applied."
     assert [a["pending"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))] == [0]     # the first one alone
     p = sync.preview_trust(Http(), repo.url)
-    assert p.error == f"The signature on {theirs[:7]}, which last changed AppKata.md, couldn't be verified: unsupported key type {key_type}." and not p.signers
+    assert p.error == f"The signature on {theirs[:7]}, which last changed AppKata.md, couldn't be verified: key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256." and not p.signers
 
 
 # CR1 #971 (#965's review, P2-7; latent). A reason quotes the signature's key type, hash and namespace, which are their
@@ -1581,9 +1581,12 @@ def test_a_signature_by_an_ssh_key_of_a_type_that_is_not_checked_is_not_applied_
 # test asked the one place it was written for. The class is "text of the signature's writer quoted into a message
 # with no bound", so it is bounded where the reason is made, and each of the three names is long and of several
 # lines here, in each place a reason goes: the check, Add trust's error and a sync's detail.
-LONG_NAMES = {"a key type": (dict(key_type=b"k" * 100_000, signature_type=b"k" * 100_000), "unsupported key type " + "k" * 31 + "…" + "k" * 32),
-              "a key type of several lines": (dict(key_type=b"k\nERROR forged\r\n\x1b[2Jx\xe2\x80\xa8y\xe2\x80\xaez"), "unsupported key type k ERROR forged [2Jx y z"),
-              "a hash": (dict(hash_name=b"sha\n512" + b"h" * 100_000), "unsupported hash sha 512" + "h" * 24 + "…" + "h" * 32),
+# (Since the owner's answer to #1025's P1-11 a reason says the key types and hashes that work and quotes neither: of
+# the three names only the namespace is still quoted, and bounded.)
+LONG_NAMES = {"a key type": (dict(key_type=b"k" * 100_000, signature_type=b"k" * 100_000), "key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256"),
+              "a key type of several lines": (dict(key_type=b"k\nERROR forged\r\n\x1b[2Jx\xe2\x80\xa8y\xe2\x80\xaez"), "key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256"),
+              "a signature type": (dict(signature_type=b"s\nERROR forged" + b"s" * 100_000), "signature type must be ssh-ed25519 for an ssh-ed25519 key"),
+              "a hash": (dict(hash_name=b"sha\n512" + b"h" * 100_000), "hash must be sha256 or sha512"),
               "a namespace": (dict(namespace=b"git\n" + b"n" * 100_000), "signature namespace is 'git " + "n" * 27 + "…" + "n" * 32 + "', expected 'git'")}
 
 
@@ -1604,8 +1607,10 @@ def test_a_signatures_reason_is_one_bounded_line_whatever_the_signature_names(en
     p = sync.preview_trust(Http(), repo.url)
     assert p.error == f"The signature on {theirs[:7]}, which last changed AppKata.md, couldn't be verified: {reason}." and not p.signers
     r = " ".join(reqdocs.item("R7.6.1").split())
-    assert ("A key type, a hash or a namespace that a signature's reason quotes is 64 characters of it at most, its start and its end, on one "
-            "line, in Add trust's message and in a Trust's problem (R10.8).") in r
+    assert ("A signature's reason says what works and quotes neither its key type, its signature type nor its hash (\"hash must be sha256 or sha512\", "
+            "\"key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256\", \"signature type must be rsa-sha2-256 or rsa-sha2-512 for an ssh-rsa "
+            "key\"); a namespace it quotes is 64 characters of it at most, its start and its end, on one line, in Add trust's message and in a "
+            "Trust's problem (R10.8).") in r
 
 
 def test_a_commit_signed_with_an_rsa_key_too_large_to_check_is_refused_with_its_reason(env):
@@ -7268,9 +7273,10 @@ def test_a_problem_of_an_import_keeps_the_commit_and_what_is_wrong_whatever_a_si
     assert (len(at), len(deep)) == (132, 498)
     # (each name a reason quotes is 64 characters of it at most, on one line, since CR1 #971 bounded them where the
     # reason is made: the reason is then under an import's own bound of 200, which stays as the net it was)
-    long = {"a key type": (dict(key_type=b"k" * 400, signature_type=b"k" * 400), "unsupported key type " + "k" * 31 + "…" + "k" * 32),
-            "a key type of several lines": (dict(key_type=b"k\nERROR forged\n" + b"k" * 100_000), "unsupported key type k ERROR forged " + "k" * 16 + "…" + "k" * 32),
-            "a hash": (dict(hash_name=b"h" * 3000), "unsupported hash " + "h" * 31 + "…" + "h" * 32),
+    # (...and since #1025's P1-11 only a namespace is quoted: a key type's and a hash's reason say what works)
+    long = {"a key type": (dict(key_type=b"k" * 400, signature_type=b"k" * 400), "key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256"),
+            "a key type of several lines": (dict(key_type=b"k\nERROR forged\n" + b"k" * 100_000), "key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256"),
+            "a hash": (dict(hash_name=b"h" * 3000), "hash must be sha256 or sha512"),
             "a namespace": (dict(namespace=b"n" * 3000), "signature namespace is '" + "n" * 31 + "…" + "n" * 32 + "', expected 'git'")}
     for what, (fields, reason) in long.items():
         for path in (at, deep):
@@ -7284,7 +7290,7 @@ def test_a_problem_of_an_import_keeps_the_commit_and_what_is_wrong_whatever_a_si
         # under the bound it is whole, with the reason's start and end; over it, it keeps the commit, the words and the reason
         assert whole == f"{name}: the signature on the latest change of {at} {tail}" and len(whole) < 700, (what, whole)
         assert cut.startswith(f"{name}: the signature on the latest change of eeee") and cut.endswith(f"/AppKata.md {tail}"), (what, cut)
-        assert len(cut) == 700 and cut.count("…") == 2 and all(p == one_line(p) for p in (whole, cut)), (what, cut)
+        assert len(cut) == 700 and cut.count("…") == 1 + reason.count("…") and all(p == one_line(p) for p in (whole, cut)), (what, cut)
     assert db.all("SELECT 1 FROM trusts") == []
     # the bound of a piece itself: within it as written, and over it its start and its end around one `…`
     assert [transfer._cut("a" * n, 200) for n in (0, 199, 200)] == ["a" * n for n in (0, 199, 200)]

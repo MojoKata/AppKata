@@ -117,9 +117,11 @@ for one that starts `https://`, what an https address is held to, or, when its h
 of a name's limits, what works for that limit and nothing else, as "Trust address unsupported:
 host name must be less than 254 characters": the host name less than 254 characters or each
 part of it less than 64, as it is written or "in its IDNA form", or each part with at least one
-character. A key type, a hash or a namespace that a signature's reason quotes is 64 characters
-of it at most, its start and its end, on one line, in Add trust's message and in a Trust's
-problem (R10.8). The SSH message and the https one say that the scheme is written in small
+character. A signature's reason says what works and quotes neither its key type, its signature
+type nor its hash ("hash must be sha256 or sha512", "key type must be ssh-ed25519, ssh-rsa or
+ecdsa-sha2-nistp256", "signature type must be rsa-sha2-256 or rsa-sha2-512 for an ssh-rsa key"); a
+namespace it quotes is 64 characters of it at most, its start and its end, on one line, in Add
+trust's message and in a Trust's problem (R10.8). The SSH message and the https one say that the scheme is written in small
 letters, and an address whose scheme isn't is told the one for its form; a limit's message is
 given only to an address whose scheme is, and says nothing of it. An `https` host is told a
 limit only where it is refused for that limit: a part's 63 as it is written is counted between

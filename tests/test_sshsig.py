@@ -315,14 +315,14 @@ def test_a_signature_is_of_the_hash_it_names(made):
     with pytest.raises(sshsig.SshSigError, match="the signature doesn't match"):
         sshsig.verify(signature_of(key, kind, signature, hash_name="sha256"), MESSAGE)
     for other in ("sha1", "md5", "sha384", "SHA512", ""):
-        with pytest.raises(sshsig.SshSigError, match="unsupported hash"):
+        with pytest.raises(sshsig.SshSigError, match="^hash must be sha256 or sha512$"):
             sshsig.verify(signature_of(key, kind, signature, hash_name=other), MESSAGE)
 
 
 @pytest.mark.parametrize("made", [P384, P521], ids=["ECDSA P-384", "ECDSA P-521"])
 def test_a_signature_openssh_made_with_a_key_type_appkata_does_not_check_is_refused(made):
     # R10.7 names the three it checks; any other is a signature that doesn't verify (R10.8), never an error
-    with pytest.raises(sshsig.SshSigError, match=f"unsupported key type {made.kind}"):
+    with pytest.raises(sshsig.SshSigError, match="^key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256$"):
         sshsig.verify(made.signature(), MESSAGE, "git")
     assert sshsig.signer_blob(made.signature()) == made.blob           # who it claims to be by is still read
 
@@ -343,8 +343,10 @@ def test_a_key_and_a_signature_of_types_that_do_not_go_together_are_refused(key_
     goes_with = {"ssh-rsa": "rsa-sha2-256 or rsa-sha2-512", "ssh-ed25519": "ssh-ed25519", "ecdsa-sha2-nistp256": "ecdsa-sha2-nistp256"}
     with pytest.raises(sshsig.SshSigError) as e:
         sshsig.verify(signature_of(string(key_type.encode()) + rest, signature_type.encode(), signature), MESSAGE)
-    assert str(e.value) == (f"signature type unsupported for {key_type}: must be {goes_with[key_type]}" if key_type in goes_with
-                            else f"unsupported key type {key_type}")
+    # (the owner's answer to P1-11: each says what works, and quotes nothing the signature names)
+    assert str(e.value) == (f"signature type must be {goes_with[key_type]} for an {key_type} key" if key_type in goes_with
+                            else "key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256")
+    assert sshsig.KEY_TYPE == "key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256" and sshsig.HASH == "hash must be sha256 or sha512"
 
 
 # CR1 #971: what a reason quotes of the signature is its writer's, so each name is one line of 64 characters at
@@ -364,8 +366,10 @@ def test_a_reason_quotes_a_name_of_the_signature_as_one_bounded_line(field, text
         sshsig.verify(made, MESSAGE)
     reason = str(e.value)
     assert len(reason) <= 120 and reason.isprintable() and "  " not in reason, ascii(reason[:200])
-    assert reason.startswith({"key type": "unsupported key type", "signature type": "signature type ",
-                              "namespace": "signature namespace is '", "hash": "unsupported hash"}[field])
+    # the key type, the signature type and the hash aren't quoted at all (the owner's answer to #1025's P1-11: a
+    # reason says what works, not the value refused), so only a namespace's reason has any of the signature's text
+    said = {"key type": "key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256", "signature type": "signature type must be ssh-ed25519 for an ssh-ed25519 key", "hash": "hash must be sha256 or sha512"}
+    assert reason == said[field] if field in said else reason.startswith("signature namespace is '") and reason.endswith("', expected 'git'")
     assert sshsig._name("ecdsa-sha2-nistp384") == "ecdsa-sha2-nistp384" and sshsig._name("k" * 64) == "k" * 64
     assert sshsig._name("a" * 33 + "b" * 32) == "a" * 31 + "…" + "b" * 32
 
@@ -870,20 +874,20 @@ def test_an_rsa_exponent_keys_have_is_verified(e, signature_type):
 @pytest.mark.parametrize("e", [2 ** 32 + 15, 2 ** 64 + 13, 2 ** 2202 + 3], ids=["33 bits", "65 bits", "2203 bits"])
 def test_an_rsa_exponent_longer_than_32_bits_is_refused_before_it_is_used(e):
     # the other half of the cost: these signatures verified too, each with its key
-    with pytest.raises(sshsig.SshSigError, match="the RSA key's exponent isn't accepted"):
+    with pytest.raises(sshsig.SshSigError, match="^the RSA key's exponent must be odd, 3 or more, and 32 bits at most$"):
         sshsig.verify(signed_with_exponent(e), MESSAGE, "git")
 
 
 def test_an_rsa_exponent_of_one_is_refused():
     # with it a "signature" is the padded hash itself: one that verified with any number as the key, no key held
     em = padded((PRIME.bit_length() + 7) // 8, signed_data(MESSAGE), "sha512")
-    with pytest.raises(sshsig.SshSigError, match="the RSA key's exponent isn't accepted"):
+    with pytest.raises(sshsig.SshSigError, match="^the RSA key's exponent must be odd, 3 or more, and 32 bits at most$"):
         sshsig.verify(rsa_signature(1, PRIME, em), MESSAGE, "git")
 
 
 @pytest.mark.parametrize("e", [0, 2, 4, 65536], ids=str)
 def test_an_rsa_exponent_no_key_has_is_refused(e):
-    with pytest.raises(sshsig.SshSigError, match="the RSA key's exponent isn't accepted"):
+    with pytest.raises(sshsig.SshSigError, match="^the RSA key's exponent must be odd, 3 or more, and 32 bits at most$"):
         sshsig.verify(rsa_signature(e, PRIME, 12345), MESSAGE, "git")
 
 
@@ -892,7 +896,7 @@ def test_the_findings_own_signature_is_refused_at_once(monkeypatch):
     # `pow` before it was said not to match, and seven times that for each doubling
     n, e = (1 << 16383) + 12345, (1 << 16383) + 1
     monkeypatch.setattr(sshsig, "pow", lambda *a: pytest.fail("the key was used"), raising=False)
-    with pytest.raises(sshsig.SshSigError, match="the RSA key's exponent isn't accepted"):
+    with pytest.raises(sshsig.SshSigError, match="^the RSA key's exponent must be odd, 3 or more, and 32 bits at most$"):
         sshsig.verify(rsa_signature(e, n, 12345), MESSAGE, "git")
 
 

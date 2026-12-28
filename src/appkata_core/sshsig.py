@@ -30,7 +30,8 @@ _NAME_MOST = 64
 
 
 def _name(text: str) -> str:
-    """A name the signature gives (its key type, hash or namespace) as a reason quotes it: one line of
+    """A name the signature gives as a reason quotes it (its namespace: no reason quotes its key
+    type, signature type or hash any more, each says what works instead): one line of
     `_NAME_MOST` characters at most, its start and its end with `…` for its middle. The name is its
     writer's, whoever pushed the commit, of any length and with any characters, and the reason goes
     into Add trust's message, a Trust's stored problem and an import's: quoted as read, a key type of
@@ -228,7 +229,7 @@ def _rsa_verify(e: int, n: int, msg: bytes, sig: bytes, hname: str) -> bool:
     if not RSA_MIN_BITS <= bits <= RSA_MAX_BITS:
         raise SshSigError(f"an RSA key of {bits} bits isn't accepted ({RSA_MIN_BITS} to {RSA_MAX_BITS} bits are)")
     if e < 3 or e % 2 == 0 or e.bit_length() > RSA_EXPONENT_BITS:
-        raise SshSigError("the RSA key's exponent isn't accepted")
+        raise SshSigError(f"the RSA key's exponent must be odd, 3 or more, and {RSA_EXPONENT_BITS} bits at most")
     k = (bits + 7) // 8
     s = int.from_bytes(sig, "big")
     if len(sig) != k or s >= n:        # one signature has one form: as long as the key, and a number below it
@@ -303,6 +304,13 @@ SIGNATURE_TYPES = {"ssh-ed25519": ("ssh-ed25519",), "ssh-rsa": ("rsa-sha2-256", 
                    "ecdsa-sha2-nistp256": ("ecdsa-sha2-nistp256",)}
 
 
+# What a signature with another key type, or another hash, is refused with: what works, and nothing
+# of the signature's own (R5.5.2; the owner's answer to #1025's review, P1-11). They quoted the
+# value refused ("unsupported key type <x>", "unsupported hash <x>"), which is its writer's text.
+KEY_TYPE = "key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256"
+HASH = "hash must be sha256 or sha512"
+
+
 def _key(pub: bytes) -> tuple[str, tuple]:
     """A key blob's type and its fields, read strictly; no fields for a type that isn't checked.
 
@@ -355,7 +363,7 @@ def verify(armored: str, message: bytes, namespace: str = "git") -> bytes:
     if ns != namespace:
         raise SshSigError(f"signature namespace is '{_name(ns)}', expected '{namespace}'")
     if halg not in ("sha256", "sha512"):
-        raise SshSigError(f"unsupported hash {_name(halg)}")
+        raise SshSigError(HASH)
     signed = MAGIC + _string(ns.encode()) + _string(reserved) + _string(halg.encode()) + \
         _string(hashlib.new(halg, message).digest())
     sig_alg = sigwrap.text()
@@ -367,9 +375,9 @@ def verify(armored: str, message: bytes, namespace: str = "git") -> bytes:
     # an ssh-rsa (SHA-1) signature was refused for a key type that is read and accepted (#1025's
     # review, P1-8).
     if key_alg not in SIGNATURE_TYPES:
-        raise SshSigError(f"unsupported key type {_name(key_alg)}")
+        raise SshSigError(KEY_TYPE)
     if sig_alg not in SIGNATURE_TYPES[key_alg]:
-        raise SshSigError(f"signature type unsupported for {key_alg}: must be {' or '.join(SIGNATURE_TYPES[key_alg])}")
+        raise SshSigError(f"signature type must be {' or '.join(SIGNATURE_TYPES[key_alg])} for an {key_alg} key")
     if key_alg == "ssh-ed25519":
         ok = ed25519_verify(key[0], signed, sig)
     elif key_alg == "ssh-rsa":
