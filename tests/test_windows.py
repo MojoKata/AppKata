@@ -3154,7 +3154,7 @@ def test_an_app_folder_an_uninstall_couldnt_remove_is_still_refused_and_the_erro
     for version, a in (("2.0", a2), ("1.0", a1)):               # ... and install it again: refused, each time
         with pytest.raises(install.InstallError) as refused:
             install.install(env, {**app, "installVersion": version}, a, "zip", [a], portable=p)
-        assert str(refused.value) == (f"{target} isn't safe for apps for everyone: it is already there, and no installed app is in it "
+        assert str(refused.value) == (f"{target} isn't safe for apps for everyone: it is already there, and none of your installs is in it "
                                       "(remove it to install the app here, which needs administrator rights where an uninstall couldn't remove it)")
     assert w.ALREADY_THERE == ALREADY_THERE and str(refused.value) == f"{target} isn't safe for apps for everyone: {ALREADY_THERE}"
     assert folders["asked"] == [("read", str(programs)), ("read", target)] * 2 and len(folders["started"]) == started        # no prompt
@@ -3175,7 +3175,7 @@ def test_an_app_folder_an_uninstall_couldnt_remove_is_still_refused_and_the_erro
 # no test: the table below is the whole decision, each answer with what was read and set for it,
 # and the test after it is each refusal through an install.
 OTHER = "S-1-5-21-9-9-9-1002"                # another account of this computer
-ALREADY_THERE = ("it is already there, and no installed app is in it (remove it to install the app here, "
+ALREADY_THERE = ("it is already there, and none of your installs is in it (remove it to install the app here, "
                  "which needs administrator rights where an uninstall couldn't remove it)")
 ANOTHERS_THERE = "it is already there and belongs to another account, which may have installed an app in it"
 ANOTHERS = "it belongs to another account"

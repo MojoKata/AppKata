@@ -1743,7 +1743,10 @@ def make_refusal(path: str) -> tuple[str, list[str], list[str]]:
 # It said only that the folder was there, which left the user who had followed #339's advice at
 # a second refusal with no way on. Another account's folder has no such advice: it may be that
 # account's app.
-ALREADY_THERE = ("it is already there, and no installed app is in it (remove it to install the app here, "
+# All that is known of it is that none of this account's installs is in it, and the words say no
+# more: "no installed app is in it" was said of a folder an elevated installer or an administrator
+# may have put a program in, with "remove it" after it (#1025's review, P1-1).
+ALREADY_THERE = ("it is already there, and none of your installs is in it (remove it to install the app here, "
                  "which needs administrator rights where an uninstall couldn't remove it)")
 ANOTHERS_THERE = "it is already there and belongs to another account, which may have installed an app in it"
 
