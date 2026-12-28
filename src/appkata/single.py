@@ -1,5 +1,6 @@
-"""One AppKata at a time (R1.9): a second start hands its arguments to the running
-AppKata over a per-user local socket, is answered, then exits."""
+"""One AppKata at a time (R1.9): the first start on a data folder takes its lock and keeps it for
+its life, and a second start hands its arguments to that AppKata over a per-user local socket, is
+answered, then exits."""
 
 from __future__ import annotations
 
@@ -10,9 +11,10 @@ import json
 import os
 import time
 
-from PySide6.QtCore import QObject, Signal, qInstallMessageHandler
+from PySide6.QtCore import QLockFile, QObject, Signal, qInstallMessageHandler
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
+from appkata_core.db import private_dir
 from appkata_core.platform import data_dir
 
 
@@ -35,6 +37,54 @@ def server_name() -> str:
     """Per user and per data folder, so test and demo copies run side by side."""
     key = f"{_user()}|{data_dir()}".encode()
     return "appkata-" + hashlib.sha1(key).hexdigest()[:12]
+
+
+# ---------------------------------------------------------------- which start is the first (R1.9)
+_first: tuple[str, QLockFile] | None = None         # the lock this process holds, and the file it is
+
+
+def be_first() -> bool | None:
+    """Make this process the one AppKata of its data folder, and say whether it is: True when it
+    holds the folder's lock (now, or since an earlier call), False when another process does, and
+    None when no lock can be made there (a folder that can't be written), which is logged by the
+    caller and leaves the socket as the only word on who is there.
+
+    The lock is what makes "none is there" and "I am the first" one step. The socket alone never
+    did: two starts that both found nobody listening both listened. On Linux the second removed
+    the first one's socket file and took every later hand-over, the first running on unreachable;
+    on Windows both served the one pipe, and each hand-over went to whichever Windows picked
+    (PR #970's review, P1-2; on the Windows VM two starts 16 to 48 ms apart left two AppKatas
+    running 14 times of 50). And a socket says less than who is there: one that is full, or closed
+    a moment before its process ends, is an AppKata still (P1-1).
+
+    It is Qt's lock file in the data folder, held until the process ends: the file names the
+    process, and a lock whose process is gone (a crash, a kill) is taken over by the next start,
+    whatever the file's age. So only a process that lives holds it."""
+    global _first
+    path = os.path.join(data_dir(), "appkata.lock")
+    if _first is not None:
+        if _first[0] == path:
+            return True
+        let_go()                # another data folder's (a test's): one process is one folder's AppKata
+    try:
+        private_dir(data_dir())
+    except OSError:
+        return None
+    lock = QLockFile(path)
+    lock.setStaleLockTime(0)    # never stale by its age (Qt's default is 30 s), only by its process being gone
+    if lock.tryLock(0):
+        _first = (path, lock)
+        return True
+    return False if lock.error() == QLockFile.LockError.LockFailedError else None
+
+
+def let_go() -> None:
+    """Give the data folder's lock back before the process ends: a start that held it to keep
+    something and opens no AppKata (app.py, the setup's own start)."""
+    global _first
+    if _first is not None:
+        _first[1].unlock()
+        _first = None
 
 
 # What a hand-over came to (hand_over): the running AppKata answered that it took the message, or
@@ -140,10 +190,15 @@ def start_id() -> str:
     return f"{os.getpid()}-{time.time_ns()}"
 
 
-def ask_again(msg: dict, seconds: float = ASK_AGAIN_S) -> str:
-    """Hand the same message over again, for `seconds`, after a hand-over that wasn't answered
-    (UNANSWERED), and say what it came to as hand_over does: TAKEN once the AppKata answers, "" once
-    none is there, and UNANSWERED when one is still there and silent at the end.
+def ask_again(msg: dict, seconds: float | None = None) -> str:
+    """Hand the same message over again, for `seconds` (ASK_AGAIN_S), after a hand-over that wasn't
+    taken while an AppKata is there, and say what it came to as hand_over does: TAKEN once the
+    AppKata answers, "" once none is there, and UNANSWERED when one is still there and silent at
+    the end.
+
+    "None is there" is the data folder's lock, which this start then holds (be_first): it is the
+    first AppKata from that moment, and no other start that asks meanwhile is. The socket's word
+    for it counts only where no lock can be made.
 
     An AppKata that doesn't answer is in one of two states. In the last moment of its quit it reads
     nothing any more and is gone within a second or so (hand_over has the measurements): the start
@@ -156,14 +211,17 @@ def ask_again(msg: dict, seconds: float = ASK_AGAIN_S) -> str:
     Each asking is a new connection, and an AppKata that was held reads them all when it is free:
     the message's `start` (start_id) lets it act on the first and only answer the rest. Each wait is
     short, so that a quitting AppKata's end is seen soon after it."""
-    until = time.monotonic() + seconds
+    until = time.monotonic() + (ASK_AGAIN_S if seconds is None else seconds)
     while True:
         left = until - time.monotonic()
         if left <= 0:
             return UNANSWERED
         time.sleep(min(_ASK_EVERY_S, left))
+        first = be_first()
+        if first:
+            return ""
         came = hand_over(msg, timeout_ms=300, answer_ms=max(1, int(min(1.0, until - time.monotonic()) * 1000)))
-        if came != UNANSWERED:
+        if came == TAKEN or (came == "" and first is None):
             return came
 
 
@@ -177,8 +235,14 @@ class Server(QObject):
         self._acted = collections.deque(maxlen=64)
         self.server = QLocalServer(self)
         self.server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
-        QLocalServer.removeServer(server_name())        # a stale socket from a crash
-        self.server.listen(server_name())
+        # Only the process that holds the data folder's lock listens, or one that could make no lock: never one
+        # beside the first AppKata. Its removal of "a stale socket from a crash" took the first one's live socket
+        # on Linux, where Qt's listen replaces the socket's file besides, and on Windows a pipe's name is served
+        # by as many as listen on it (P1-2). False: the caller ends (app.py), since no start could reach it.
+        self.listening = False
+        if be_first() is not False:
+            QLocalServer.removeServer(server_name())        # a stale socket from a crash
+            self.listening = self.server.listen(server_name())
         self.server.newConnection.connect(self._accept)
 
     def _accept(self) -> None:

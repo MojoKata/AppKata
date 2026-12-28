@@ -270,12 +270,22 @@ def starts_that_never_ended() -> None:
 def one_at_a_time(a, link: str):
     """R1.9, for every start but the tour's: hand this start over to the AppKata that is running.
     Its exit code when the start ends here, or None when it is the first AppKata, and opens. All
-    of it under the start's own deadline (last_resort)."""
+    of it under the start's own deadline (last_resort).
+
+    Which start is the first is the data folder's lock (single.be_first), taken before anything
+    is asked of the socket: the start that holds it is the one AppKata, and every other start
+    hands over, however close the two were made (PR #970's review, P1-2). While another process
+    holds it an AppKata is there, whatever its socket says: a start asks again until it is
+    answered or the lock is its own."""
     import logging
-    from .single import ASK_AGAIN_S, TAKEN, ask_again, hand_over, start_id
+    from .single import ASK_AGAIN_S, TAKEN, ask_again, be_first, hand_over, let_go, start_id
     msg = {"link": link, "tray": bool(a.tray), "setupStopped": a.setup_stopped or "", "start": start_id()}
     with last_resort(a.setup_stopped or ""):
-        handed = hand_over(msg)
+        first = be_first()
+        if first is None:
+            logging.getLogger("appkata").warning("no lock can be made in the data folder: the socket alone says whether an AppKata is there")
+        handed = "" if first else hand_over(msg)
+        there = handed or (first is False and "its lock is held")      # an AppKata is there
         # after the hand-over, so that nothing earlier starts left holds up a start meant for the running AppKata,
         # and before this start keeps a reason of its own, which is the later one
         starts_that_never_ended()
@@ -284,11 +294,15 @@ def one_at_a_time(a, link: str):
         # The setup's own start, and no AppKata that took its reason: none is running, or one is and gave no
         # answer (it is in its last moments, or held). Kept for the next start either way (R2.11.5; U07-2).
         if a.setup_stopped:
-            return setup_stopped_unheard(a.setup_stopped, running=bool(handed))
-        if handed:
+            try:
+                return setup_stopped_unheard(a.setup_stopped, running=bool(there))
+            finally:
+                let_go()        # it opens no AppKata: the lock it kept the reason under is the next start's
+        if there:
             # A start of the user's, and an AppKata that is there and didn't answer: it is in the last moment
-            # of its quit, or held. This start asks again for a few seconds, and is the first AppKata once
-            # none is there. It ended here with nothing opened and nothing said, to be made again (CR1, #913).
+            # of its quit, or held, or has the lock and doesn't listen yet. This start asks again for a few
+            # seconds, and is the first AppKata once none is there. It ended here with nothing opened and
+            # nothing said, to be made again (CR1, #913).
             handed = ask_again(msg)
             if handed == TAKEN:
                 return 0
@@ -421,6 +435,9 @@ def main(argv: list[str] | None = None) -> int:
         if ended is not None:
             return ended
         server = listen()
+        if not server.listening:        # no later start could reach this AppKata, and it would never know
+            logging.getLogger("appkata").error("this start can't listen for the starts after it (%s): it ends", server.server.errorString())
+            return 1
 
     backend = Backend(heal=not a.tour)
     engine = QQmlApplicationEngine()

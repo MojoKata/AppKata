@@ -118,7 +118,10 @@ R1.9. **One AppKata at a time.** Starting AppKata while it's already running (fr
 at login, or by an `appkata://` link, R11.3) hands its arguments to the running AppKata over a
 local socket (`QLocalServer`), one per user and data folder, and exits. It is one per data folder so that the tests and the demo can run beside a real copy. The user is told by name, or by the
 system's number for the user where it has no name for it (a container run as a bare user id), so
-AppKata starts there too. The running AppKata shows its window, and for a
+AppKata starts there too. The first start on a data folder takes the folder's lock and holds it until
+its process ends, and only the start that holds it opens: starts made at the same moment leave one
+AppKata, and while a process holds the lock an AppKata is there, whatever its socket says. A lock left
+by a process that is gone (a crash) is taken over by the next start. The running AppKata shows its window, and for a
 link the Add source dialog; while a Quit waits for what can't be stopped, its window says only that
 it is quitting, and nothing is taken on (R1.7.3). AppKata's own Windows setup hands over the same
 way why it installed nothing, which the running AppKata says (R2.11.5). The running AppKata answers

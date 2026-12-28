@@ -3187,6 +3187,7 @@ def test_every_wait_of_a_hand_over_has_a_bound_whatever_the_other_end_does(be, p
         ending.close()
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p), "QT_QPA_PLATFORM": "offscreen"}
+    assert single.be_first()                                    # the AppKata that is there holds its data folder's lock (P1-2)
     with subprocess.Popen([sys.executable, "-c", _SENDS_AND_NEVER_ENDS_ITS_LINE], env=env, cwd=here, stdout=subprocess.PIPE, text=True) as sends:
         try:
             assert sends.stdout.readline().strip() == "listening"
@@ -3229,12 +3230,14 @@ def test_a_start_that_meets_an_appkata_in_the_last_moment_of_its_quit_opens_once
     from appkata import single
     monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
     ending = QLocalServer()                                     # accepts, and reads nothing any more
-    assert ending.listen(single.server_name())
+    assert single.be_first() and ending.listen(single.server_name())
     ran = _a_start(tmp_path, "--tray")
     try:
         assert wait(ending.hasPendingConnections, 30), "the start never reached the AppKata that is quitting"
         ending.close()                                          # ...which is gone now, its socket with it
-        QLocalServer.removeServer(single.server_name())
+        time.sleep(0.6)                                         # its process still ends: the start asks, and opens nothing yet
+        assert ran.poll() is None and "this one opens" not in _app_log(tmp_path)
+        single.let_go()                                         # ...and its lock, as its process ends (P1-2)
         # the start is the first AppKata: it is there, and answers a hand-over
         opened = wait(lambda: ran.poll() is not None or single.hand_over({"link": "", "tray": True, "setupStopped": ""},
                                                                          timeout_ms=200, answer_ms=1000) == single.TAKEN, 40)
@@ -3337,6 +3340,7 @@ def test_a_socket_that_takes_no_more_connections_is_an_appkata_that_is_there_and
         for sock in held:
             sock.close()
         server.server.close()
+        single.let_go()
     if os.name != "nt":         # a socket's file with nobody listening on it, as a crash leaves one: none is there
         left = socket.socket(socket.AF_UNIX)
         left.bind(at)
@@ -3347,6 +3351,104 @@ def test_a_socket_that_takes_no_more_connections_is_an_appkata_that_is_there_and
             os.remove(at)
     says = " ".join(single.hand_over.__doc__.split())
     assert "UNANSWERED too when one is there and takes no connection" in says
+
+
+# PR #970's review, P1-2 (on the Windows VM two starts 16 to 48 ms apart on a fresh data folder left two AppKatas running
+# 14 times of 50). Nothing made "none is there" and "I am the first" one step: two starts that both found nobody
+# listening both listened, on Linux the second taking the first one's socket file, on Windows both serving the one
+# pipe. How it slipped past: every test made its starts one after the other, and the socket was the only word on who
+# is there, which the tests' own "AppKatas" were built to match. The class is an election that two can win, so the
+# lock that decides it is asked from processes of their own: beside a holder none is the first, whatever the socket
+# says and however long it asks; once the holder has gone exactly one is; and starts made at once leave one AppKata.
+_IS_IT_THE_FIRST = '''
+import json, logging, sys
+from PySide6.QtCore import QCoreApplication
+from appkata import app, single
+app_ = QCoreApplication([])
+logging.basicConfig(stream=sys.stderr, level=logging.INFO)
+single.ASK_AGAIN_S = 1.0
+if "listen" in sys.argv:
+    print(json.dumps([single.be_first(), single.listen().listening]))
+else:
+    print(json.dumps([single.be_first(), single.let_go(), app.one_at_a_time(app.parser().parse_args([]), "")]))
+'''
+
+
+def test_one_start_is_the_first_on_a_data_folder_and_no_start_beside_it_takes_its_socket_or_opens(be, tmp_path, monkeypatch):
+    from appkata import single
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    server, got = single.listen(), []                           # the first AppKata: the lock is its own, and it listens
+    server.received.connect(got.append)
+    try:
+        assert server.listening and os.path.isfile(tmp_path / "appkata.lock")
+        # a process beside it is not the first, and listens on nothing: this one's socket stays its own
+        ran = _runs(tmp_path, _IS_IT_THE_FIRST, "listen")
+        assert ran is not None and ran.returncode == 0, ran and ran.stderr
+        assert json.loads(ran.stdout.strip().splitlines()[-1]) == [False, False]
+        ran = _starts(tmp_path, "--tray", meanwhile=lambda start: None)        # a start is handed over to this one, still the one reached
+        assert ran is not None and ran.returncode == 0 and len(got) == 1 and server.server.isListening(), ran and ran.stderr
+        # Its socket gone and its process not: a moment of every quit, and of every start. Still no second AppKata.
+        server.server.close()
+        ran = _runs(tmp_path, _IS_IT_THE_FIRST)
+        assert ran is not None and ran.returncode == 0, ran and ran.stderr
+        assert json.loads(ran.stdout.strip().splitlines()[-1]) == [False, None, 0]
+        assert "an AppKata is running and didn't answer this start in 1 s of asking: not opening a second one" in ran.stderr
+    finally:
+        server.server.close()
+        single.let_go()
+    ran = _runs(tmp_path, _IS_IT_THE_FIRST)                     # the holder has gone: the next start is the first
+    assert ran is not None and ran.returncode == 0, ran and ran.stderr
+    assert json.loads(ran.stdout.strip().splitlines()[-1]) == [True, None, None]
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
+        req = f.read()
+    assert ("The first start on a data folder takes the folder's lock and holds it until its process ends, and only the start "
+            "that holds it opens: starts made at the same moment leave one AppKata, and while a process holds the lock an "
+            "AppKata is there, whatever its socket says. A lock left by a process that is gone (a crash) is taken over by the "
+            "next start.") in " ".join(req[req.index("R1.9. "):].split())
+
+
+def test_starts_made_at_the_same_moment_on_a_fresh_data_folder_leave_one_appkata(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from appkata import single
+    QApplication.instance() or QApplication([])
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    ran = [_a_start(tmp_path, "--tray") for _ in range(3)]
+    try:
+        assert wait(lambda: sum(r.poll() is None for r in ran) == 1, 40), [r.poll() for r in ran]
+        assert sorted(r.returncode for r in ran if r.poll() is not None) == [0, 0]      # each handed over to the one that opened
+        assert single.be_first() is False                       # which holds the lock, and answers
+        assert single.hand_over({"link": "", "tray": True, "setupStopped": ""}, timeout_ms=500, answer_ms=3000) == single.TAKEN
+        time.sleep(0.5)
+        assert sum(r.poll() is None for r in ran) == 1
+    finally:
+        for r in ran:
+            r.kill()
+            r.communicate()
+    # the one that opened was killed, and its lock is no live process's: the next start takes it over
+    assert single.be_first()
+    single.let_go()
+
+
+def test_a_first_start_that_cant_listen_for_the_starts_after_it_ends_and_says_so(tmp_path, monkeypatch):
+    from PySide6.QtNetwork import QLocalServer
+    from appkata import single
+    if os.name == "nt":
+        pytest.skip("a pipe's name is taken by nothing a test can put there")
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    probe = QLocalServer()
+    assert probe.listen(single.server_name())
+    at = probe.fullServerName()
+    probe.close()
+    os.mkdir(at)                                                # nothing a start removes, and nothing it can listen on
+    try:
+        ran = _starts(tmp_path, "--tray")
+        assert ran is not None and ran.returncode == 1, "it went on as an AppKata no later start could reach"
+        assert "this start can't listen for the starts after it" in _app_log(tmp_path)
+        assert single.be_first()                                # ...and its lock went with it
+    finally:
+        single.let_go()
+        os.rmdir(at)
 
 
 # CR1, #946: no start stays for good, whatever holds it. The hand-over's own bounds end a wait that Qt ends; a call
@@ -3376,6 +3478,7 @@ def test_a_start_that_is_held_for_good_is_ended_at_its_deadline_and_the_next_sta
     caplog.set_level(logging.INFO, logger="appkata")
     did = pending("everyone")
     monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    assert __import__("appkata.single", fromlist=["x"]).be_first()      # an AppKata is there: the start hands over to it
     began = time.monotonic()
     ran = _runs(tmp_path, _NEVER_RETURNS, "--setup-stopped=other-account", "--data-dir", str(tmp_path))
     lasted = time.monotonic() - began
