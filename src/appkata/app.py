@@ -49,7 +49,16 @@ def from_other(msg: dict, backend, show_window, open_link) -> None:
     goes ahead when the setup's process ends, without waiting for its reason (backend._restart_self),
     so the window stays closed; a reason that gets here before that is in the App log and is kept for
     the next start to say, and one that comes after AppKata has gone finds no AppKata to hand over to
-    (setup_stopped_unheard; #845's review, P3-1; CR1, #889)."""
+    (setup_stopped_unheard; #845's review, P3-1; CR1, #889).
+
+    What earlier starts left that didn't end by themselves is taken up here too, by the AppKata the
+    start was handed to, and first, so that a reason this start brings is the later one. The start
+    did it itself after its hand-over was taken: the reason went into the record of an AppKata whose
+    window was open already, which reads the record when its window opens, so it was said only after
+    a minimize and restore (PR #970's VM run, V4); and it was a second process writing that record
+    (P1-3). Kept here, it is said at once in a window that is open (backend.say_kept), and when the
+    window next opens otherwise."""
+    starts_that_never_ended(backend.db)
     if msg.get("setupStopped"):
         if not backend.quit_asked():
             show_window()
@@ -61,6 +70,8 @@ def from_other(msg: dict, backend, show_window, open_link) -> None:
         open_link(msg["link"])
     elif not msg.get("tray"):
         show_window()
+    if not msg.get("setupStopped"):         # its own reason is the later one, and is said by itself
+        backend.say_kept()
 
 
 def setup_stopped_unheard(why: str, running: bool = False) -> int:
@@ -238,12 +249,17 @@ def ended_starts(stale_s: float = _STALE_S) -> list[tuple[str, str, str]]:
     return found
 
 
-def starts_that_never_ended() -> None:
+def starts_that_never_ended(db=None) -> None:
     """Take up what earlier starts left that didn't end by themselves (ended_starts): the App log
     says how each ended, and the reason AppKata's own setup gave it is kept in AppKata's record
     for the window to say when it next opens, as setup_stopped_unheard keeps it. That start could
     do neither. Each file is removed once that is done, and whatever one of them raises is logged
-    and is that file's alone: nothing here ends the start that runs it (#845's pass 6, P6-5)."""
+    and is that file's alone: nothing here ends the start that runs it (#845's pass 6, P6-5).
+
+    Who does it: the start that is the first AppKata, before its window opens; the running AppKata
+    for a start it takes (from_other, with its own `db`); and the setup's own start that no AppKata
+    took, before it keeps its own reason. A start that is taken leaves them to the AppKata that
+    took it."""
     import logging
     from appkata_core.install import SETUP_STOPPED
     log = logging.getLogger("appkata")
@@ -259,7 +275,7 @@ def starts_that_never_ended() -> None:
                 from appkata_core.db import DB
                 from appkata_core.platform import data_dir
                 from .backend import keep_setup_note
-                kept = keep_setup_note(DB(os.path.join(data_dir(), "appkata.db")), SETUP_STOPPED[why])
+                kept = keep_setup_note(db or DB(os.path.join(data_dir(), "appkata.db")), SETUP_STOPPED[why])
                 log.warning("AppKata's setup installed nothing: %s. The start that came to say so didn't end by itself: %s", why,
                             "it is said when the window next opens" if kept else "AppKata has no record to keep it in")
             os.remove(path)
@@ -286,15 +302,14 @@ def one_at_a_time(a, link: str):
             logging.getLogger("appkata").warning("no lock can be made in the data folder: the socket alone says whether an AppKata is there")
         handed = "" if first else hand_over(msg)
         there = handed or (first is False and "its lock is held")      # an AppKata is there
-        # after the hand-over, so that nothing earlier starts left holds up a start meant for the running AppKata,
-        # and before this start keeps a reason of its own, which is the later one
-        starts_that_never_ended()
-        if handed == TAKEN:
+        if handed == TAKEN:     # ...which took up what earlier starts left as it took this one (from_other)
             return 0
         # The setup's own start, and no AppKata that took its reason: none is running, or one is and gave no
-        # answer (it is in its last moments, or held). Kept for the next start either way (R2.11.5; U07-2).
+        # answer (it is in its last moments, or held). Kept for the next start either way (R2.11.5; U07-2),
+        # after what earlier starts left: this start's reason is the later one.
         if a.setup_stopped:
             try:
+                starts_that_never_ended()
                 return setup_stopped_unheard(a.setup_stopped, running=bool(there))
             finally:
                 let_go()        # it opens no AppKata: the lock it kept the reason under is the next start's
@@ -311,6 +326,7 @@ def one_at_a_time(a, link: str):
                                                      "not opening a second one", ASK_AGAIN_S)
                 return 0
             logging.getLogger("appkata").info("the AppKata that didn't answer this start has gone: this one opens")
+        starts_that_never_ended()       # the first AppKata: what earlier starts left is said as its window opens
     return None
 
 

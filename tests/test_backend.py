@@ -3535,6 +3535,47 @@ def test_a_start_that_ends_in_time_leaves_nothing_and_is_ended_by_no_deadline(tm
     assert glob.glob(str(tmp_path / "start-*.hung")) == []
 
 
+# PR #970's VM run, V4, and its review's P1-5. A start that was taken kept an earlier start's reason itself, after its
+# hand-over: into the record of an AppKata whose window was open, which reads it when the window opens, so it was said
+# only after a minimize and restore. How it slipped past (P1-5): every test of what an earlier start left called
+# starts_that_never_ended directly, and no start was run with such a file there, so where a start takes it up, and what
+# the user then sees, was held by nothing. The class is a step tested apart from the start that makes it, so each kind
+# of start is run here as a process with a file an earlier start left: one that an AppKata takes (its window open, then
+# closed), the setup's own that no AppKata takes, and one that is the first AppKata.
+def _left_by_an_earlier_start(tmp_path):
+    left = tmp_path / "start-left.hung"
+    left.write_text("other-account\nRaised: RuntimeError: database is locked\n", encoding="utf-8")
+    return left
+
+
+def test_what_an_earlier_start_left_is_taken_up_by_the_appkata_that_takes_the_next_start_and_said_in_its_open_window(be, pending, tmp_path, monkeypatch):
+    from appkata import app, single
+    from appkata_core import install
+    pending("everyone")
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    reason, kept, shown = install.SETUP_STOPPED["other-account"], [], []
+    be.toastKept.connect(lambda kind, text: kept.append((kind, text)))
+    server = single.listen()
+    server.received.connect(lambda msg: app.from_other(msg, be, lambda view="": shown.append(view), lambda link: None))
+    try:
+        be.windowShown()                                        # the running AppKata, its window open
+        left = _left_by_an_earlier_start(tmp_path)
+        ran = _starts(tmp_path, meanwhile=lambda start: None)
+        assert ran is not None and ran.returncode == 0 and shown == [""], ran and ran.stderr
+        # said at once, in the window that is open, as what was kept is said; nothing waits in the record
+        assert kept == [("error", reason)] and "setupNote" not in own_install(be)[1] and not left.exists()
+        be.windowHidden()                                       # closed to the tray: kept, and said when it is opened
+        left = _left_by_an_earlier_start(tmp_path)
+        ran = _starts(tmp_path, "--tray", meanwhile=lambda start: None)
+        assert ran is not None and ran.returncode == 0 and shown == [""], ran and ran.stderr
+        assert len(kept) == 1 and own_install(be)[1]["setupNote"] == reason and not left.exists()
+        be.windowShown()
+        assert kept == [("error", reason)] * 2 and "setupNote" not in own_install(be)[1]
+    finally:
+        server.server.close()
+        single.let_go()
+
+
 # What a start's file says, and what the next start makes of it: #845's pass 6 found four faults in the first
 # deadline's files (P6-1, P6-2, P6-3 and P6-5, the findings that went with its revert), each a state of the file nobody
 # had made. So each state is made here, in a data folder with a `[` in its path.
@@ -3633,7 +3674,7 @@ def test_a_starts_deadline_is_past_every_bound_of_its_hand_over_and_the_requirem
     with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
         req = f.read()
     assert ("And when that start itself never ends and is ended at its deadline (R1.9), the next start of AppKata keeps the reason "
-            "it carried.") in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
+            "it carried; an AppKata that takes that start with its window open says it at once.") in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
 
 
 # #845's review, U04b2-4. How it slipped past: the test above ends the setup in a way that is said without a

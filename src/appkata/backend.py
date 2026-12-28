@@ -966,8 +966,18 @@ class Backend(QObject):
         ordinary toast it was gone in 4.5 s, the only telling of why the update didn't install, and
         the record had dropped it (CR1, #912, the owner's decision A)."""
         self._window_open = True
-        if self._quitting:
-            return
+        if not self._quitting:
+            self._say_kept()
+
+    def say_kept(self) -> None:
+        """Say what was kept for the window in a window that is open now: for what is kept while it
+        is open by something that isn't this AppKata's own telling, which is what an earlier start
+        left, taken up for a start this AppKata took (app.py, from_other). It stayed in the record
+        until the window was next opened, in front of a window that was open (PR #970's VM run, V4)."""
+        if self._window_open and not self._quitting:
+            self._say_kept()
+
+    def _say_kept(self) -> None:
         with self.db.lock:
             row = self.db.one("SELECT record FROM installs WHERE url=?", (APPKATA_REPO,))
             try:
