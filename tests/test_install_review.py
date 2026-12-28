@@ -1694,6 +1694,9 @@ _IN_ANOTHER_SCRIPT = {
 _AS_WRITTEN = ["https://example.org/x.AppImage", "https://xn--exmple-cua.org/x", "https://example.org/\u00e4?\u00e4#\u00e4", "https://[::1]:8443/\u00e4",
                "https://%65xample.org/x", "https://a..b/x", "https://a%2E%2Eb/x", "https://%FF.example.org/x", "https://example.org/%C3%9F", "https://\udcff.example.org/x", "https://" + "\u00e4" * 64 + ".example.org/x",
                "https://\u3002/x", "https://[\u00e4]/x", "http://localhost:8000/\u00e4", "x\u00e4",
+               # a name whose IDNA form ends in an empty part: Python's codec makes dots of these three after it has looked for
+               # one, and `b..` was sent (#845's review, P5-4; CR1, #918)
+               "https://b\u2025/x", "https://b\u2026/x", "https://b\ufe30/x", "https://a\u2025b/x",
                # IDNA folds more than scripts, and what it makes of these is this computer, or an address: none is rewritten.
                # Rewritten, the first two passed as plain http: to this computer by its own words (R4.4's one exception).
                "http://\uff11\uff12\uff17.0.0.1/x.AppImage", "http://\uff4c\uff4f\uff43\uff41\uff4c\uff48\uff4f\uff53\uff54:8000/x", "http://ex\u00e4mple.org/x",
@@ -1828,6 +1831,26 @@ def test_every_name_a_download_rewrites_is_one_http_asks_for():
             rewritten += 1
             assert http._a_name_as_sent(name.split(":")[0]), ascii(name)
     assert rewritten >= 8
+
+
+def test_no_character_makes_a_download_rewrite_a_host_that_http_refuses():
+    # #845's review, P5-4 (CR1, #918). How it slipped past: the invariant above held on a list of names, none of which
+    # ended as these do, and it was the second run's scan of every code point that found the three. The class is two
+    # tests of one thing that agree on the names someone thought of, so a part of that scan is kept: every character
+    # of the first plane, at the end of a host and inside one, through a download's rule against Http's.
+    from appkata_core import http
+    differ = []
+    for point in range(0x80, 0x10000):
+        if 0xd800 <= point < 0xe000:
+            continue
+        for name in ("b" + chr(point), "a" + chr(point) + "b"):
+            try:
+                sent = install._host_as_sent(f"https://{name}/x")
+            except install.NotFetched:
+                continue
+            if sent != f"https://{name}/x" and not http._a_name_as_sent(name):
+                differ.append((ascii(name), sent))
+    assert differ == []
 
 
 _HOSTS_RAW = [a for a in _IN_ANOTHER_SCRIPT if "%" not in a.split("//")[1].split("/")[0].rpartition("@")[2]] + [f"https://{name}/x.AppImage" for name in _TWO_HOSTS + _CASED]

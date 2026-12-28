@@ -217,7 +217,7 @@ def _host_as_sent(url: str) -> str:
     `http:` is allowed to this computer alone and by its own words (:func:`_loopback`), so such a
     host, rewritten, would have passed as this computer's own; and a name that becomes an address
     is no name. Both are left as written, and are refused or fail as they did."""
-    from .http import _a_name, _idna, _sent, two_hosts
+    from .http import _a_name, _a_name_as_sent, _idna, _sent, two_hosts
     try:
         parts = urllib.parse.urlsplit(url)
         host = parts.hostname
@@ -251,6 +251,13 @@ def _host_as_sent(url: str) -> str:
         raise TwoHosts(f"AppKata doesn't download from this address ({one_line(url)[:200]}): its host name's IDNA form "
                        "changes with its case, so the name as it is written and the name in lower case, which is the one "
                        "looked up, are two different hosts; written in lower case, or in its IDNA form (xn--…), it is one host")
+    # ...and only a name that Http's own test takes as it was written. _a_name reads the form that is sent, and
+    # lets every final dot go; Python's codec makes dots of `‥`, `…` and `︰` after it has looked for empty parts,
+    # so `https://b‥/x` was rewritten to `https://b../x` and sent, where Http refuses the host and the docstring
+    # says a name with an empty part is left as written (#845's review, P5-4; CR1, #918). _a_name stays beside it:
+    # alone, Http's test would have full-width `１２７.0.0.1` rewritten to an address.
+    if not _a_name_as_sent(name):
+        return url
     return before + slashes + user + at + sent + colon + port + rest[len(parts.netloc):]
 
 
