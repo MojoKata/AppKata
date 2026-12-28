@@ -5223,7 +5223,7 @@ def test_an_https_host_longer_than_a_name_can_be_as_written_or_as_sent_is_refuse
     part = http._idna(u)
     assert gitsig.https_target(f"https://{'.'.join([part] * 3 + [u, 'a' * 25])}/x") and not gitsig.https_target(f"https://{'.'.join([part] * 3 + [u, 'a' * 26])}/x")
     r = " ".join(reqdocs.item("R7.6.1").split())
-    assert ("Every host that is a name is at most 253 characters, a final dot apart, in parts of 1 to 63 between its dots, as no name is longer "
+    assert ("Every `https` host that is a name is at most 253 characters, a final dot apart, in parts of 1 to 63 between its dots, as no name is longer "
             "or has an empty part: as it is written, and for one of another script in its IDNA form too.") in r
 
 
@@ -5256,7 +5256,7 @@ def test_an_https_host_in_ascii_longer_than_a_name_can_be_is_refused_and_git_is_
     # an address in brackets is no name, and is as it was
     assert gitsig.https_target("https://[2001:db8::1]/x") == ("", "2001:db8::1", "")
     r = " ".join(reqdocs.item("R7.6.1").split())
-    assert "Every host that is a name is at most 253 characters, a final dot apart, in parts of 1 to 63 between its dots, as no name is longer or has an empty part" in r
+    assert "Every `https` host that is a name is at most 253 characters, a final dot apart, in parts of 1 to 63 between its dots, as no name is longer or has an empty part" in r
 
 
 # P1-2 (#965's review, pass 1; latent). #963's fix held an https host in ASCII to a name's 253 characters and to nothing else
@@ -5297,10 +5297,17 @@ def test_an_https_host_in_ascii_with_a_part_no_name_has_is_refused_and_git_is_as
     # git reads no ASCII host by IDNA and counts nothing of it: it asks for each as it is written
     asked = where_git_connects([*fits, *no_name])
     assert asked == {h: f"{h}:443" for h in [*fits, *no_name]}
-    # an SSH address's host is as it was (it may be an alias of the user's SSH configuration, of any shape)
+    # an SSH address's host is as it was (it may be an alias of the user's SSH configuration, of any shape and length:
+    # with `Host <262 characters>` and a `HostName` there, ssh connects, so the address fetches), and R7.6.1's limit
+    # says whose it is: it read "Every host that is a name", an SSH one too (#965's review, P1-7; the owner's answer: A)
+    long = ".".join(["a" * 50] * 5 + ["example"])
     assert gitsig.ssh_target(f"ssh://git@{a64}.example/x") and gitsig.ssh_target("git@a..example:jo/reviews.git")
+    assert gitsig.ssh_target(f"ssh://git@{long}/x") == ("git", long, "") and gitsig.ssh_target(f"git@{long}:jo/reviews.git") == ("git", long, "")
+    assert gitsig.locate(f"git@{long}:jo/reviews.git").clone_url == f"git@{long}:jo/reviews.git" and gitsig.https_target(f"https://{long}/x") is None
+    assert ("(An SSH address's host is as it is written, of any length: it may be an alias of the user's SSH configuration.)"
+            in " ".join(reqdocs.item("R7.6.1").split()))
     r = " ".join(reqdocs.item("R7.6.1").split())
-    assert ("Every host that is a name is at most 253 characters, a final dot apart, in parts of 1 to 63 between its dots, as no name is longer or has an empty part: as it is written, and for one of another script in its IDNA form too.") in r
+    assert ("Every `https` host that is a name is at most 253 characters, a final dot apart, in parts of 1 to 63 between its dots, as no name is longer or has an empty part: as it is written, and for one of another script in its IDNA form too.") in r
 
 
 # P1-1 (#965's review, pass 1; a regression of #952's fix). `_a_host` read a host's `xn--` parts back (`_written_out`)
