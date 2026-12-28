@@ -84,7 +84,9 @@ stays, the tray icon is back, and what the Quit waited for goes on (an install t
 own setup, its file still held, R2.11.5); installs the Quit stopped stay stopped: those still queued
 when the Quit was confirmed were taken out of the queue by it, as Cancel takes one out (R4.8.3), and
 none of them starts when its turn comes. The wait has no
-time limit, so this is the way out of a Quit that waits for a setup left at Windows' prompt. An uninstall that runs an uninstaller or a package manager
+time limit, so this is the way out of a Quit that waits for a setup left at Windows' prompt. A sync that
+runs when a quit begins is stopped where it is, as Cancel stops one (R9.2.1), none starts while a Quit
+waits, and Keep AppKata open starts none again: **Sync** does. An uninstall that runs an uninstaller or a package manager
 (R15.8.2, R16.4.3), the install of the Visual C++ run-time (R15.18.3), the sandbox's one-time
 setup or repair (R17.10), an import while it writes what it brings (R11.2; the sync after it is
 stopped like any other) and the saving of a review, with its commit and its push (R8.5), can't be

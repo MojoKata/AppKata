@@ -897,7 +897,7 @@ def test_add_source_adds_no_source_with_a_filter_that_isnt_valid(be, installs, m
 def test_an_import_adds_a_source_without_its_filter_that_isnt_valid_and_says_so(be, monkeypatch, tmp_path, caplog):
     """The whole way of a file from someone else: Import…, the sync that finds the Source's release
     files, the reload after it, and the next start."""
-    monkeypatch.setattr(sync, "sync_all", lambda db, http: synced(db, release("1.0", APPIMAGE)))
+    monkeypatch.setattr(sync, "sync_all", lambda db, http, progress=None: synced(db, release("1.0", APPIMAGE)))
     theirs = tmp_path / "theirs.json"
     theirs.write_text(json.dumps({"format": "appkata-export", "version": 1, "sources": [
         {"url": URL, "settings": {"prereleases": True, "asset_filters": {this_platform(): BAD}}}]}), encoding="utf-8")
@@ -922,7 +922,7 @@ def test_a_filter_too_long_is_refused_by_every_road_and_ends_no_thread(be, monke
     typed, why = r"\PL" * 43690, "longer than the 256 characters a filter may have"
     monkeypatch.setattr(re2, "compile", lambda pattern, options=None: (given.append(pattern), real(pattern, options))[1])
     said = f"the download filter isn't valid RE2 syntax ({why})"
-    monkeypatch.setattr(sync, "sync_all", lambda db, http: synced(db, release("1.0", APPIMAGE)))
+    monkeypatch.setattr(sync, "sync_all", lambda db, http, progress=None: synced(db, release("1.0", APPIMAGE)))
     asked = []
     monkeypatch.setattr(sync, "sync_app", lambda db, http, url: asked.append(url))
     toasts = []
@@ -973,7 +973,7 @@ def test_a_filter_re2_has_no_memory_to_read_is_said_as_that_by_every_road_and_no
         tried.append(pattern)
         raise MemoryError()
     monkeypatch.setattr(re2, "compile", no_memory)
-    monkeypatch.setattr(sync, "sync_all", lambda db, http: synced(db, release("1.0", APPIMAGE)))
+    monkeypatch.setattr(sync, "sync_all", lambda db, http, progress=None: synced(db, release("1.0", APPIMAGE)))
     asked = []
     monkeypatch.setattr(sync, "sync_app", lambda db, http, url: asked.append(url))
     toasts = []
@@ -4094,7 +4094,7 @@ def held(request, be, slow, monkeypatch):
         monkeypatch.setattr(transfer, "read", lambda path: {"settings": {}})
         monkeypatch.setattr(transfer, "apply", step)                    # what it writes: Sources, Trusts, pins
         monkeypatch.setattr(prefs, "save", lambda p: None)
-        monkeypatch.setattr(sync, "sync_all", lambda db, http: w.synced.append(list(w.at)))
+        monkeypatch.setattr(sync, "sync_all", lambda db, http, progress=None: w.synced.append(list(w.at)))
         w.start = lambda: be.importFrom("/tmp/export.json")
     elif w.which == "the saving of a review":
         from appkata_core import review
@@ -4169,7 +4169,7 @@ def test_work_that_is_no_install_and_has_ended_holds_no_quit_and_asks_nothing(be
         assert wait(lambda: held.installs) and held.installs[0][0] == URL      # the install the setup was asked for goes on
 
 
-def test_an_import_or_a_review_asked_for_while_appkata_quits_says_it_wasnt_done_and_an_imports_sync_is_no_work_a_quit_waits_for(be, slow, held):
+def test_an_import_or_a_review_asked_for_while_appkata_quits_says_it_wasnt_done_and_an_imports_sync_isnt_begun_after_the_quit(be, slow, held):
     if held.which not in ("an import", "the saving of a review"):
         return                                              # the two CR1, #863 brought in: the others have no word to say
     held.start()
@@ -4181,12 +4181,90 @@ def test_an_import_or_a_review_asked_for_while_appkata_quits_says_it_wasnt_done_
         assert slow.toasts == [("info", "AppKata is quitting, so nothing was imported.")]
         held.go()
         assert wait(lambda: slow.quits)                     # AppKata goes when what the import writes is written...
-        assert wait(lambda: held.synced == [["running", "ended"]])      # ...and its sync, begun after that, held nothing
+        assert not wait(lambda: held.synced, 0.3)           # ...and its sync isn't begun under a quit (CR1, #911, below)
         assert be.finishing == [] and slow.toasts[-1] == ("info", "Imported 1 sources and 0 trusts.")
     else:
         assert held.saved == [{"saved": False, "error": "AppKata is quitting, so the review wasn't saved."}]
         held.go()
         assert wait(lambda: slow.quits and len(held.saved) == 2) and held.saved[1]["saved"] is True
+
+
+# CR1, #911: a Quit confirmed during an import of 3000 Sources went 50 s after the import ended, on the Windows VM,
+# and all 3000 were synced first. Two things, both measured on Linux: no quit stopped a sync (the Sync button's ran on
+# until the process ended, and an import's was begun after the Quit), and the quit was queued on the main thread
+# behind the window's rebuild of every screen that lists apps, for a window that was closed.
+# How it slipped past: #863's test asked only that the import's sync holds no quit, with a quit that was a list in the
+# test, so a sync that ran on under it and a main thread that was busy were both a pass. The class is background work
+# a quit leaves running, so each sync the backend starts is held here, and each road to a quit is taken.
+@pytest.fixture
+def syncing(be, monkeypatch):
+    """A sync that runs until it is stopped: `runs` once it is under way, `stopped` when it ended by its stop."""
+    s = types.SimpleNamespace(runs=threading.Event(), stopped=threading.Event(), begun=0)
+
+    def sync_all(db, http, progress=None, **k):
+        s.begun += 1
+        s.runs.set()
+        for _ in range(400):
+            if progress is not None and progress.cancelled:
+                s.stopped.set()
+                return
+            time.sleep(0.05)
+    monkeypatch.setattr(sync, "sync_all", sync_all)
+    return s
+
+
+@pytest.mark.parametrize("its", ["the Sync button's", "an import's"])
+@pytest.mark.parametrize("quit_by", ["a Quit that waits", "a Quit", "a quit with nothing asked"])
+def test_a_quit_stops_a_sync_that_runs_and_none_starts_under_it(be, slow, syncing, its, quit_by, monkeypatch, tmp_path):
+    if its == "an import's":
+        listed = tmp_path / "list.txt"
+        listed.write_text(OTHER + "\n", encoding="utf-8")
+        be.importFrom(str(listed))
+    else:
+        be.sync()
+    assert wait(syncing.runs.is_set) and not syncing.stopped.is_set()
+    assert wait(lambda: be.finishing == [])                 # the import has written what it brings: only its sync runs
+    if quit_by == "a Quit that waits":
+        be._busy[URL] = {"phase": "Installing", "committed": True}
+    be.finish_installs() if quit_by == "a quit with nothing asked" else be.quitConfirmed({})
+    assert wait(syncing.stopped.is_set), f"{its} sync ran on under {quit_by}"
+    be.sync()                                               # the timer's, or the tray's Check for updates: none starts
+    assert not wait(lambda: syncing.begun > 1, 0.3)
+    if quit_by == "a Quit that waits":
+        be.keepOpen()                                       # Keep AppKata open: what the Quit stopped stays stopped, and Sync works again
+        assert not wait(lambda: syncing.begun > 1, 0.3)
+        syncing.runs.clear()
+        be.sync()
+        assert wait(syncing.runs.is_set) and syncing.begun == 2
+        be.cancelSync()
+    be._busy.pop(URL, None)
+
+
+def test_a_quit_that_waits_leaves_the_closed_window_as_it_is_and_keep_appkata_open_brings_it_up_to_date(be, slow):
+    told = []
+    be.changed.connect(lambda: told.append(len(be._apps)))
+    be._busy[URL] = {"phase": "Installing", "committed": True}
+    be.quitConfirmed({})
+    assert slow.hidden == [1] and told == []
+    be.db.x("INSERT INTO sources(url, settings, added_at) VALUES(?,?,?)", ("https://github.com/example/third", "{}", now()))
+    be._refresh.emit()                                      # as an import's worker asks at its end, or a sync's
+    assert wait(lambda: be._app("https://github.com/example/third"))       # the backend has it...
+    assert told == [], "the closed window was rebuilt while a Quit waited, with the quit queued behind it"
+    be.keepOpen()                                           # ...and the window, once it is one again
+    assert len(told) == 1 and told[0] == len(be._apps)
+    be.keepOpen(), be.reload()
+    assert len(told) == 2                                   # owed once, and told as ever from there
+    be._busy.pop(URL, None)
+
+
+def test_the_requirement_says_a_quit_stops_a_sync():
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "requirements", "R1-platform-and-architecture.md"), encoding="utf-8") as f:
+        req = f.read()
+    said = " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
+    assert said.startswith("R1.7.3. Quitting stops all background work.")
+    assert ("A sync that runs when a quit begins is stopped where it is, as Cancel stops one (R9.2.1), none starts while a Quit "
+            "waits, and Keep AppKata open starts none again: **Sync** does.") in said
 
 
 # #845's review, P4-4. How it slipped past: the test above refuses under a Quit that waits, the one state the

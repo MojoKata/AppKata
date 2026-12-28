@@ -222,6 +222,10 @@ class Backend(QObject):
         self._preview_assets: dict[str, list] = {}
         self._sync = sync.Progress()
         self._syncing = False
+        # the syncs that follow an import, while they run; and whether a quit has stopped every sync (_stop_syncs)
+        self._import_syncs: list[sync.Progress] = []
+        self._syncs_stopped = False
+        self._changed_owed = False      # the catalog changed while a Quit waited, and the window wasn't told (reload)
         self._previews: dict[str, sync.Preview] = {}
         # what the screens add where a launch here starts an app without Password service (R17.5.1):
         # the answer to the latest opening's ask of the bus, the openings' count, and the one answered
@@ -485,6 +489,7 @@ class Backend(QObject):
             self.hideWindow.emit()
         elif self._setup_over:              # its setup has ended and AppKata goes before saying what it ended with
             self._keep_exit_code()
+        self._stop_syncs()                  # a sync is stopped where it is, and stays so (CR1, #911)
         self._close_then(self._quit)
 
     def _unqueue(self) -> list[str]:
@@ -505,6 +510,19 @@ class Backend(QObject):
             log.info("out of the queue, as the Quit stops them: %s", ", ".join(out))
         return out
 
+    def _stop_syncs(self) -> None:
+        """A quit stops every sync where it is, as Cancel stops one (cancelSync; R1.7.3, R9.2.1): the
+        Sync button's and the timer's, and the one that follows an import; and none starts from here
+        (syncNow, importFrom) until Keep AppKata open. A quit stopped none: each ran on until the
+        process ended, and the one after an import was begun after the Quit that waited for the
+        import, with no stop at all. On the Windows VM, a Quit confirmed during an import of 3000
+        Sources saw all 3000 synced before AppKata went, 50 s later (CR1, #911). Under the lock
+        importFrom's worker takes, so an import's sync is either stopped here or never starts."""
+        with self._closing_lock:
+            self._syncs_stopped = True
+            for progress in [self._sync, *self._import_syncs]:
+                progress.cancelled = True
+
     @Slot()
     def keepOpen(self) -> None:
         """Keep AppKata open, in the window of a Quit that waits (Main.qml): the Quit is cancelled.
@@ -521,7 +539,11 @@ class Backend(QObject):
         note_quit_waited(self.db, False)        # the setup's relaunch opens AppKata again, as with no Quit (CR1, #882)
         with self._closing_lock:
             self._closing = self._setup_begun       # its own setup still closes AppKata when it installs
+            self._syncs_stopped = False             # Sync works again; the syncs the Quit stopped stay stopped
         self.busyChanged.emit()         # the window is a running AppKata's again (quittingSays), and Quit asks again
+        if self._changed_owed:          # what changed while the window was closed (reload)
+            self._changed_owed = False
+            self.changed.emit()
         self.showWindow.emit()
 
     def quit_asked(self) -> bool:
@@ -576,6 +598,7 @@ class Backend(QObject):
         The exit code was in the App log alone then, said nowhere and kept nowhere."""
         with self._closing_lock:
             self._closing = True
+        self._stop_syncs()
         if self._setup_over:
             self._keep_exit_code()
         waits, began = self._installing_now(), time.monotonic()
@@ -934,7 +957,15 @@ class Backend(QObject):
                 a.update(installed=a["version"], state="installed", updateTo="", restartNeeded=True, selfManaged=True)
         if self.ch.fake and self.ch.fake.get("installs"):
             self._demo_channel_installs()
-        self.changed.emit()
+        # While a Quit waits, the window is closed and shows only that when it is brought back (quittingSays):
+        # it isn't told, and Keep AppKata open tells it (keepOpen). Telling it rebuilds every screen that lists
+        # apps, on this thread, and the quit is queued behind that: the Catalog makes a tile for each app, about
+        # 10 ms and 1.4 MB each, so after an import of 3000 Sources a Quit that had waited for the import went
+        # half a minute after it (CR1, #911; measured on Linux at 250, 500 and 1000 Sources).
+        if self._quitting:
+            self._changed_owed = True
+        else:
+            self.changed.emit()
 
     def _demo_channel_installs(self) -> None:
         """The tour alone (demoChannels): show some apps as installed from a package channel, from
@@ -1318,7 +1349,7 @@ class Backend(QObject):
         self.syncNow()
 
     def syncNow(self, after=None) -> None:
-        if self._syncing:
+        if self._syncing or self._syncs_stopped:        # one at a time, and none under a quit (_stop_syncs)
             return
         self._syncing = True
         self._sync = sync.Progress()
@@ -3588,8 +3619,9 @@ class Backend(QObject):
     @Slot(str)
     def importFrom(self, path: str) -> None:
         """Import Sources, Trusts and settings from a file (R11.2), then sync. What it writes is
-        finished before a quit (R1.7.3; CR1, #863); the sync after it is its own thread's, and no more
-        held by a quit than any sync."""
+        finished before a quit (R1.7.3; CR1, #863); the sync after it is its own thread's, no more
+        held by a quit than any sync, and stopped by one as any sync is: it isn't begun after a quit
+        that waited for the import (_stop_syncs; CR1, #911)."""
         def work():
             try:
                 data = transfer.read(path)
@@ -3610,13 +3642,22 @@ class Backend(QObject):
                 self._refresh.emit()
                 return
             self._refresh.emit()
-            threading.Thread(target=synced, daemon=True, name="import-sync").start()
+            progress = sync.Progress()
+            with self._closing_lock:
+                if self._syncs_stopped:
+                    log.info("the import's sync isn't begun: a quit stops every sync")
+                    return
+                self._import_syncs.append(progress)
+            threading.Thread(target=synced, args=(progress,), daemon=True, name="import-sync").start()
 
-        def synced():
+        def synced(progress):
             try:
-                sync.sync_all(self.db, self.http)
+                sync.sync_all(self.db, self.http, progress)
             except (OSError, ValueError) as e:
                 self._toast.emit("error", f"Import failed: {e}")
+            finally:
+                with self._closing_lock:
+                    self._import_syncs.remove(progress)
             self._refresh.emit()
         if not self._start_held("the import", "Import (Importing…)", work):
             self.toast.emit("info", f"{self._closing_says()}, so nothing was imported.")
