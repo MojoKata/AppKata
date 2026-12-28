@@ -786,16 +786,38 @@
    "id": "U60",
    "name": "The Qt Quick crash on Windows: find its trigger and lift the software backend's default",
    "findings": [
-    933
+    1021
    ],
    "files": [
     "src/appkata/app.py",
     "src/appkata/qml/AppDetail.qml",
     "docs/requirements/R15-windows.md",
-    "tests/test_windows.py"
+    "tests/test_windows.py",
+    "tests/test_backend.py"
    ],
    "depends_on": [
     "U56"
+   ]
+  },
+  {
+   "id": "U64",
+   "name": "Draw with the graphics card everywhere: PySide6 6.12.1 and native text",
+   "findings": [
+    1023,
+    933
+   ],
+   "files": [
+    "packaging/versions.env",
+    "src/appkata/app.py",
+    "docs/requirements/R15-windows.md",
+    "docs/build.md",
+    "tests/test_backend.py",
+    "tests/test_windows.py",
+    "scripts/build-appimage.sh",
+    "packaging/windows/appkata.spec"
+   ],
+   "depends_on": [
+    "U60"
    ]
   },
   {
@@ -843,7 +865,11 @@
     "src/appkata_core/platform.py",
     "src/appkata_core/windows.py",
     "tests/skips/windows.txt",
-    "docs/remediation/CR1-schedule.json"
+    "docs/remediation/CR1-schedule.json",
+    "packaging/windows/appkata.iss",
+    "src/appkata_core/selfinstall.py",
+    "packaging/windows/appkata.spec",
+    "packaging/windows/rth_users_environment.py"
    ],
    "depends_on": [
     "U56"
@@ -1058,7 +1084,10 @@
     1017,
     1010,
     1019,
-    1020
+    1020,
+    1027,
+    1024,
+    1026
    ],
    "files": [
     "src/appkata_core/http.py",
@@ -1073,7 +1102,14 @@
     "src/appkata_core/selfinstall.py",
     "tests/test_backend.py",
     "src/appkata/qml/Toast.qml",
-    "docs/requirements/R7-sources-perspective.md"
+    "docs/requirements/R7-sources-perspective.md",
+    "src/appkata_core/forges.py",
+    "src/appkata_core/flatpak.py",
+    "src/appkata_core/pkgbackend.py",
+    "src/appkata_core/applog.py",
+    "src/appkata_core/windows.py",
+    "screenshots/src/render.js",
+    "packaging/windows/appkata.iss"
    ],
    "depends_on": [
     "U58",
@@ -14790,14 +14826,13 @@
    "finding": 933,
    "readiness": "ready",
    "files": [
+    "packaging/versions.env",
     "src/appkata/app.py",
-    "src/appkata/qml/AppDetail.qml",
-    "docs/requirements/R15-windows.md",
-    "tests/test_windows.py"
+    "docs/requirements/R15-windows.md"
    ],
    "size": "medium",
-   "proof": "On the Windows VM: hyperfine and ripgrep installs with the hardware backend, then the default lifted",
-   "note": "Check settled by #970's VM run (Dec 28): Qt Quick's batch renderer; U56 makes the software backend Windows' default; this unit finds the trigger. Needs the VM."
+   "proof": "The finding's own test",
+   "note": "Trigger found by U60 (Qt 6.12's recycled glyph nodes); closed with U64's native text on 6.12.1."
   },
   {
    "finding": 934,
@@ -15715,6 +15750,68 @@
    "size": "small",
    "proof": "The finding's own test",
    "note": "Found by U58's implementer (Dec 28)."
+  },
+  {
+   "finding": 1021,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/app.py",
+    "docs/requirements/R15-windows.md",
+    "tests/test_backend.py",
+    "tests/test_windows.py"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "Found by U60's implementer (Dec 28), High; fixed in U60 (18000bb)."
+  },
+  {
+   "finding": 1023,
+   "readiness": "ready",
+   "files": [
+    "packaging/versions.env",
+    "src/appkata/app.py",
+    "docs/requirements/R15-windows.md",
+    "docs/build.md"
+   ],
+   "size": "medium",
+   "proof": "The finding's own test",
+   "note": "The owner's walk thru of Dec 28: A, a unit of its own."
+  },
+  {
+   "finding": 1027,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "src/appkata_core/forges.py",
+    "src/appkata_core/flatpak.py",
+    "src/appkata_core/pkgbackend.py",
+    "src/appkata_core/applog.py",
+    "src/appkata_core/windows.py"
+   ],
+   "size": "medium",
+   "proof": "The finding's own test",
+   "note": "Found by #1018's round 1 (Dec 28): #982's class."
+  },
+  {
+   "finding": 1024,
+   "readiness": "ready",
+   "files": [
+    "screenshots/src/render.js"
+   ],
+   "size": "small",
+   "proof": "A test that each mockup text with a QML counterpart matches it",
+   "note": "Found by U58's implementer (Dec 28)."
+  },
+  {
+   "finding": 1026,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/app.py",
+    "packaging/windows/appkata.iss"
+   ],
+   "size": "small",
+   "proof": "A VM check after an uninstall",
+   "note": "Found by #1022's VM run (Dec 28)."
   }
  ],
  "shared_files": [
