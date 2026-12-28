@@ -5633,6 +5633,54 @@ def test_windows_lock_on_the_data_folder_is_on_no_byte_a_read_can_ask_for_and_on
     assert platform.hold_lock(str(tmp_path / "no such folder" / "appkata.lock")) == (None, -1)
 
 
+# CR1, #1005 (PR #970's VM run 4): the App log was open for writing for AppKata's whole life. On Windows a program
+# that opens a file for readers only is refused while any handle is open for writing, so `Get-FileHash` read neither
+# log while AppKata ran and `Compress-Archive` of the folder stopped at them. How it slipped past: the log's tests
+# read the file from the process that writes it, on Linux, where an open file refuses nobody. The class is a file
+# others read that is kept open by its writer (the start lock's file was the first, #987). So every file the
+# handler opens is followed here: each is closed again before the line's `emit` returns, through a rotation too.
+def test_the_app_log_is_open_only_while_a_line_is_written(tmp_path, monkeypatch):
+    import builtins
+    import logging
+    import reqdocs
+    from appkata_core import applog
+    opened = []
+
+    def opens(path, *a, **k):
+        f = builtins.open(path, *a, **k)
+        opened.append(f)
+        return f
+    monkeypatch.setattr(applog, "open", opens, raising=False)
+    h = applog.TwoFileHandler(str(tmp_path), limit=300)
+    h.setFormatter(logging.Formatter("%(message)s"))
+    lg = logging.getLogger("test.open-per-line")
+    lg.addHandler(h); lg.setLevel(logging.INFO); lg.propagate = False
+    try:
+        assert all(f.closed for f in opened)                    # none from its making
+        for i in range(20):
+            lg.info("line %03d %s", i, "x" * 40)
+            assert opened and all(f.closed for f in opened), i  # ...and none after any line
+            assert open(tmp_path / "AppKata.log").read().endswith(f"line {i:03d} {'x' * 40}\n")    # which is in the file by then
+        cur, prev = tmp_path / "AppKata.log", tmp_path / "AppKata-prev.log"
+        assert prev.exists() and os.path.getsize(cur) <= 300 and os.path.getsize(prev) <= 300      # rotated meanwhile, as ever
+        if os.name != "nt":
+            assert [os.stat(f).st_mode & 0o777 for f in (cur, prev)] == [0o600, 0o600]              # each new file the user's alone
+        os.remove(cur)                                          # removed by another program meanwhile: the next line makes it anew
+        lg.info("after")
+        assert cur.read_text() == "after\n" and all(f.closed for f in opened)
+        if os.name != "nt":
+            assert os.stat(cur).st_mode & 0o777 == 0o600
+    finally:
+        lg.removeHandler(h)
+        h.close()
+    assert not hasattr(h, "f")
+    assert ("AppKata keeps neither open between two lines, so another program can read or copy them while AppKata runs, also "
+            "one that opens a file for readers only") in " ".join(reqdocs.item("R14.4").split())
+    assert ("The data folder is backed up with AppKata closed: while AppKata runs its database (`appkata.db`, with its `-wal` "
+            "and `-shm` files) is open and written to, and a copy of the folder made then can stop at those files on Windows, or "
+            "hold a database that isn't the one AppKata had.") in " ".join(reqdocs.item("R1.9").split())
+
+
 def test_the_app_log_item_says_where_qts_first_messages_go_on_each_system():
     # PR #970's VM run 3, finding 3: R14.2 said "goes to stderr alone" of what Qt says before a start is the one
     # AppKata, which was read from Linux. The windowed appkata.exe has no stderr: the VM found the line in the

@@ -31,12 +31,15 @@ R14.3. The files are in the platform's log folder (R1.8): `~/.local/state/appkat
 (`$XDG_STATE_HOME`), and `%LOCALAPPDATA%\AppKata\Logs` on Windows.
 
 R14.4. There are two files: **AppKata.log** (current) and **AppKata-prev.log** (previous).
+AppKata keeps neither open between two lines, so another program can read or copy them while
+AppKata runs, also one that opens a file for readers only (on Windows `Get-FileHash`, or an
+archiver), which a file kept open for writing refuses.
 
 R14.4.1. When AppKata.log would pass 2 MB:
 
 1. AppKata-prev.log is deleted, if it exists.
-2. AppKata.log is closed and renamed to AppKata-prev.log.
-3. A new AppKata.log is opened for writing.
+2. AppKata.log is renamed to AppKata-prev.log.
+3. The next line starts a new AppKata.log.
 
 R14.5. **Show app log** in the ⋮ menu (R5.4):
 

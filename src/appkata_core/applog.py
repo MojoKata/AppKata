@@ -31,7 +31,14 @@ def log_dir() -> str:
 
 class TwoFileHandler(logging.Handler):
     """Writes AppKata.log; at the limit, replaces AppKata-prev.log with it and starts a new one
-    (R14.4.1)."""
+    (R14.4.1).
+
+    The file is opened for each line and closed after it: none is kept open between two lines
+    (R14.4). It was open for writing for AppKata's whole life, and on Windows a program that opens
+    a file for readers only (`Get-FileHash`, .NET's `ReadAllBytes`, an archiver) is refused for as
+    long as any handle is open for writing, whatever sharing that handle allows: such a program
+    read neither log while AppKata ran, and `Compress-Archive` of the folder stopped at them
+    (CR1, #1005; PR #970's VM run 4)."""
 
     def __init__(self, folder: str, limit: int = LIMIT):
         super().__init__()
@@ -42,34 +49,33 @@ class TwoFileHandler(logging.Handler):
         self._lock = threading.Lock()
         if os.path.exists(self.prev):
             private_file(self.prev)
-        self.f = self._open()
+        private_file(self.path)                # made here, the user's alone, and opened by each line
 
-    def _open(self):
-        private_file(self.path)
-        return open(self.path, "a", encoding="utf-8")
+    def _size(self) -> int:
+        try:
+            return os.path.getsize(self.path)
+        except OSError:
+            return 0
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
             line = self.format(record) + "\n"
             with self._lock:
-                if self.f.tell() + len(line.encode("utf-8")) > self.limit and self.f.tell() > 0:
+                size = self._size()
+                if size + len(line.encode("utf-8")) > self.limit and size > 0:
                     self._rotate()
-                self.f.write(line)
-                self.f.flush()
+                if not os.path.exists(self.path):       # a new one after a rotation, or one removed meanwhile: the user's alone
+                    private_file(self.path)
+                with open(self.path, "a", encoding="utf-8") as f:
+                    f.write(line)
         except Exception:      # noqa: BLE001 — logging must never break the app
             self.handleError(record)
 
     def _rotate(self) -> None:
-        self.f.close()
         if os.path.exists(self.prev):          # 14.4.1.1
             os.remove(self.prev)
-        os.replace(self.path, self.prev)       # 14.4.1.2
-        self.f = self._open()                  # 14.4.1.3
-
-    def close(self) -> None:
-        with self._lock:
-            self.f.close()
-        super().close()
+        os.replace(self.path, self.prev)       # 14.4.1.2: nothing to close, the file is open only while a line is written
+                                               # 14.4.1.3: the next line opens the new one (emit)
 
 
 _handler: TwoFileHandler | None = None
