@@ -88,7 +88,11 @@ An `https` address is read the same way: `https://`, a user if it has one, the h
 if it has one, each spelled as an SSH address's, and then nothing or `/` and the path. It has no
 password, and nothing else before the first `/`: git takes what stands before a later `@` there
 for a user and a password, and reads a percent-encoded character in the host as the character
-itself, so such an address is fetched from another host than the one it starts with. A host
+itself, so such an address is fetched from another host than the one it starts with. Every
+`https` host that is a name is at most 253 characters, a final dot apart, in parts of 1 to 63
+between its dots, as no name is longer or has an empty part: as it is
+written, and for one of another script in its IDNA form too. (An SSH address's host is as it is
+written, of any length: it may be an alias of the user's SSH configuration.) A host
 may be written in another script, in an `https` address alone: with letters, the marks they are
 written with, and digits, of any script, where it is one name in every reading of IDNA, and the
 address is fetched from that name's IDNA form (`https://münchen.example/reviews` from
@@ -100,13 +104,18 @@ case; or when one of its parts, between two dots, starts with a mark, or has `-`
 `--` in its third and fourth places as IDNA maps it, for which IDNA 2008 has no name. A part
 that is the IDNA form of
 a name taken here (`xn--mnchen-3ya`) is taken beside one of another script, and no other part
-that starts `xn--`. An SSH address's host is written
+that starts `xn--`: such a part is read back, and the host is held to all it is held to with
+that name written out. A host of an `https` address written wholly in ASCII is taken as it is
+written, within a name's limits, a part of it that starts `xn--` too: no part of it is read back
+(`xn--abc.example`). An SSH address's host is written
 in ASCII: git gives ssh the host as it is written, and ssh looks that text up as it is, so a host
 of another script is written there in its IDNA form. An address is refused before git is run and
 before anything on this computer or the network is asked about it, whether it was typed, came from an imported file
 (R11.2), or is the address a Trust already has; the Add trust dialog then says which addresses a
 Trust can have, and for an address in the form of an SSH one, what an SSH address is held to;
-for one that starts `https://`, what an https address is held to. Either message says that the
+for one that starts `https://`, what an https address is held to, or, when its host is over one
+of a name's limits, that limit and nothing else: the name's 253 characters or a part's 63, as it
+is written or in its IDNA form, or a part with nothing in it. Either message says that the
 scheme is written in small letters, and an address whose scheme isn't is told the one for its
 form. A web address of a file on a forge is read as a browser shows it: the
 percent-encoded characters in its branch and its path (`%20` for a space, `%C3%A9` for é) stand
