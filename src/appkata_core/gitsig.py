@@ -170,7 +170,10 @@ def _a_user(user: str) -> bool:
 def _a_host(host: str, idna: bool) -> bool:
     """Whether a host the patterns took, a name and no address in brackets, is one a Trust's address may have
     (R7.6.1): the one rule for an https address (`idna`) and an SSH one. A host in ASCII is, as the patterns
-    spell it. One outside ASCII is only in an https address, where git (curl) connects to its IDNA form, and only
+    spell it, and in an https address where it is no longer than a name can be (`_LONGEST_NAME`, its final dot
+    apart): #953's limit was put on a host outside ASCII alone, so one in ASCII of 254 characters and more was
+    taken, a name no registry has, which git asks a proxy to connect to and nothing can fetch (CR1 #963). One
+    outside ASCII is only in an https address, where git (curl) connects to its IDNA form, and only
     when that form is one name whoever makes it:
 
     - each character outside ASCII is a letter, a mark or a digit (Unicode's L, M and Nd), and one IDNA 2003
@@ -197,7 +200,7 @@ def _a_host(host: str, idna: bool) -> bool:
     IDNA form made by either, so it names no host a registry has, and never the one its https form does. It was
     taken (CR1 #949; asked of git and of OpenSSH 9.9: "Could not resolve hostname m\\303\\274nchen.example")."""
     if host.isascii():
-        return True
+        return not idna or len(host) - host.endswith(".") <= _LONGEST_NAME
     written = _written_out(host) if idna else None
     return (written is not None and _a_name_as_sent(host) and _letters(written) and _a_name_as_sent(written) and not two_hosts(written)
             and all(_a_part(part) for part in written.split(".")) and _fits(host))

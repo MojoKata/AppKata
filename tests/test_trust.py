@@ -5210,7 +5210,39 @@ def test_an_https_host_longer_than_a_name_can_be_as_written_or_as_sent_is_refuse
     part = http._idna(u)
     assert gitsig.https_target(f"https://{'.'.join([part] * 3 + [u, 'a' * 25])}/x") and not gitsig.https_target(f"https://{'.'.join([part] * 3 + [u, 'a' * 26])}/x")
     r = " ".join(reqdocs.item("R7.6.1").split())
-    assert "when it is longer than 253 characters, as it is written or in its IDNA form, a final dot apart;" in r
+    assert ("Every host that is a name is at most 253 characters, a final dot apart, as no name is longer: as it is written, and for one of "
+            "another script in its IDNA form too.") in r
+
+
+# CR1 #963 (found while fixing #953). #953's limit was put where the finding was, on a host outside ASCII, and a host
+# in ASCII is taken before that rule is asked: one of 254 characters and more was a Trust's address, a name no
+# registry has. Git makes no form of an ASCII host and measures none, so it asks a proxy to connect to that name
+# as it is written, and nothing can fetch it. How it slipped past: #953's test had hosts of three kinds, each
+# with a letter outside ASCII, since the limit it found was the IDNA form's. The class is #953's, a limit on some
+# forms of the name only, so a host wholly in ASCII is at the limit here, with and without its final dot, in
+# small letters and capitals, with a user and a port, and git is asked about each.
+def test_an_https_host_in_ascii_longer_than_a_name_can_be_is_refused_and_git_is_asked_about_each():
+    def host(last):
+        return ".".join(["a" * 50] * 4 + [last])
+    fits = [host("a" * 49), host("a" * 49) + ".", host("A" * 49), host("xn--" + "a" * 45)]
+    too_long = [host("a" * 50), host("a" * 50) + ".", host("A" * 50), ".".join(["a" * 50] * 5 + ["example"])]
+    assert [len(h) for h in fits] == [253, 254, 253, 253] and [len(h) for h in too_long] == [254, 255, 254, 262]
+    assert all(h.isascii() for h in [*fits, *too_long])
+    for h in fits:
+        assert gitsig.https_target(f"https://{h}/x") == ("", h, "") and gitsig.https_target(f"https://git@{h}:8443/x") == ("git", h, "8443"), h
+        assert gitsig.locate(f"https://{h}/jo/reviews.git").clone_url == f"https://{h}/jo/reviews.git"
+    for h in too_long:
+        with pytest.raises(gitsig.GitError) as e:
+            gitsig.locate(f"https://{h}/jo/reviews.git")
+        assert str(e.value) == gitsig.NOT_AN_HTTPS_ADDRESS and gitsig.https_target(f"https://git@{h}:8443") is None, h
+    # git reads no ASCII host by IDNA and measures none: it asks for each as it is written, the ones no name is as long as too
+    asked = where_git_connects([*fits, *too_long])
+    assert {h: asked[h] for h in fits} == {h: f"{h}:443" for h in fits}
+    assert all(asked[h] in (None, f"{h}:443") for h in too_long), {h: asked[h] for h in too_long}
+    # an address in brackets is no name, and is as it was
+    assert gitsig.https_target("https://[2001:db8::1]/x") == ("", "2001:db8::1", "")
+    r = " ".join(reqdocs.item("R7.6.1").split())
+    assert "Every host that is a name is at most 253 characters, a final dot apart, as no name is longer" in r
 
 
 # B6-3 (#945's review, pass 3; latent). Five CJK compatibility ideographs are mapped to one character by Unicode 3.2, which is
