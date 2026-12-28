@@ -839,7 +839,9 @@ class Backend(QObject):
             threading.Thread(target=work, daemon=True, name="own-setup").start()
             self.toast.emit("info", "Starting the AppKata setup: AppKata closes when it installs the update, and opens again.")
             return True
-        exe = rec.get("exec", "")
+        # ...or the one this AppKata is, installed by its setup with no setup waiting: the setup installed and
+        # left this AppKata open (_say_setup_end, exit code 0), and the new version is at the same path
+        exe = rec.get("exec", "") or (sys.executable if rec.get("selfSetup") and getattr(sys, "frozen", False) else "")
         if not exe or not os.path.exists(exe):
             self.toast.emit("error", "Couldn't find the new AppKata to start.")
             return False
@@ -918,6 +920,11 @@ class Backend(QObject):
             # it is next opened: this one emitted its toast itself, into a window nobody saw, and kept nothing
             # (#845's review, P5-2; CR1, #916). Not under a Quit that waits: the next start is that restart.
             log.warning("AppKata's setup ended with exit code 0 and didn't close this AppKata")
+            # The setup has done its work, so it is forgotten, its file with it: the record names the installed
+            # version and no setup, and Restart AppKata starts that version (_restart_self). It went on naming
+            # the setup, so the button "Restart to finish update" points at ran the setup a second time, for
+            # Everyone with a second UAC prompt (PR #970's review, P1-10).
+            self.db.change_record(APPKATA_REPO, self._without_setup)
             if not self._quitting:
                 self._tell("Restart to finish update", "info")
         else:

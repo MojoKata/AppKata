@@ -3939,6 +3939,20 @@ def test_a_setup_that_installed_and_left_appkata_open_is_said_as_installed(be, p
     assert wait(lambda: len(did.toasts) == 2 and not be._closing)
     assert did.toasts[1] == ("info", "Restart to finish update")
     assert did.quits == []
+    # PR #970's review, P1-10 (latent): the record went on naming the setup, so the Restart AppKata those words point at
+    # ran it again, a second install and for Everyone a second UAC prompt. How it slipped past: this test ended at the
+    # toast, and the button it sends the user to was never pressed after it. The setup is forgotten with its file,
+    # and the button starts the installed version, which is the program this AppKata runs from, and quits.
+    import subprocess
+    import sys
+    version, rec = own_install(be)
+    assert version == "9.9.9" and not any(k in rec for k in ("pendingSetup", "pendingSha256", "pendingSignature")) and not os.path.exists(did.file)
+    assert next(a for a in be._apps if a.get("self"))["restartNeeded"]
+    started = []
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **how: started.append(cmd))
+    monkeypatch.setattr(sys, "frozen", True, raising=False)     # as the installed appkata.exe is
+    be.restartSelf()
+    assert wait(lambda: did.quits == [1]) and started == [[sys.executable]] and len(did.started) == 1      # no setup a second time
     # #845's pass 5, P5-7 (the owner's decision A, with the owner's words; CR1, #921): R2.11.5 said every end with AppKata still
     # open installed nothing and is said with its exit code, and this one says the update is installed. The requirement names it.
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -3947,7 +3961,8 @@ def test_a_setup_that_installed_and_left_appkata_open_is_said_as_installed(be, p
     said = " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
     assert "A setup that ends with AppKata still open and an exit code other than 0 has installed nothing, whatever stopped it" in said
     assert ("Exit code 0 is the one end that installed: a setup that ends with it and leaves AppKata open has installed the update, "
-            'the version that runs is still the old one, and AppKata says "Restart to finish update".') in said
+            'the version that runs is still the old one, and AppKata says "Restart to finish update"; it keeps nothing of that '
+            "setup, and **Restart AppKata** then starts the installed version without running a setup again.") in said
     assert "A setup that ends with AppKata still open has installed nothing" not in said
 
 

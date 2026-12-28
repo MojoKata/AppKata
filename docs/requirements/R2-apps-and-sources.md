@@ -296,7 +296,7 @@ it (for Everyone, its own UAC prompt declined; a failure of its own): AppKata st
 with the setup's exit code and what that code means (2: the setup was cancelled before it installed
 anything, which for Everyone is its UAC prompt declined; any other: the setup failed), and the setup waits for the next restart. Exit code 0 is the one end
 that installed: a setup that ends with it and leaves AppKata open has installed the update, the version that runs is still the old one,
-and AppKata says "Restart to finish update". The setup changes nothing while AppKata is open in another
+and AppKata says "Restart to finish update"; it keeps nothing of that setup, and **Restart AppKata** then starts the installed version without running a setup again. The setup changes nothing while AppKata is open in another
 account (R15.10), whose AppKata it can't close: it asks before it replaces or deletes a file, ends
 with the installed version as it was, and tells the AppKata that waits for it why (it starts `appkata.exe
 --setup-stopped=other-account` as the user who pressed the button, which hands the reason over), where it says "AppKata is open
