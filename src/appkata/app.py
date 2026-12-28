@@ -37,10 +37,14 @@ def parser() -> argparse.ArgumentParser:
     return ap
 
 
-# Qt's own options that take their value as the next argument (QApplication's and QGuiApplication's, Qt 6.12), by
-# name, without their dash. Each is taken with `=` too (`-style=fusion`), which is one argument and needs no list.
+# Qt's own options that take their value as the next argument (QApplication's and QGuiApplication's, and the xcb
+# platform's own, Qt 6.12), by name, without their dash. Each is taken with `=` too (`-style=fusion`), which is one
+# argument and needs no list. `title` and `icon` (QGuiApplication's, on xcb) and `name` and `visual` (the xcb
+# platform's) were missing, and `appkata -title Notes` read `Notes` as the link (PR #1018's review, P1-11): a
+# test reads the options out of Qt's own libraries now, and a new one fails it until it is put here or judged.
 QT_TAKES_A_VALUE = frozenset({"style", "stylesheet", "platform", "platformpluginpath", "platformtheme", "plugin", "qwindowgeometry",
-                              "qwindowicon", "qwindowtitle", "session", "display", "geometry", "qmljsdebugger"})
+                              "qwindowicon", "qwindowtitle", "session", "display", "geometry", "qmljsdebugger",
+                              "title", "icon", "name", "visual"})
 
 
 def qt_options(argv: list[str]) -> tuple[list[str], list[str]]:

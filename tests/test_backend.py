@@ -3991,6 +3991,36 @@ def test_qts_own_options_keep_their_values_and_only_a_link_is_the_link():
     assert main.index("qt_options(") < main.index("parse_known_args(ours)") < main.index("basic_style(qt_args)") < main.index("QApplication([sys.argv[0]] + qt_args)")
 
 
+# PR #1018's review, P1-11: #1004's list of the options whose value is the next argument was written from Qt's
+# documentation of QApplication and QGuiApplication, and missed `-title` and `-icon`, and the xcb platform's own
+# `-name` and `-visual`: `appkata -title Notes` still read `Notes` as the link. How it slipped past: the test above
+# asks every name in the list, which says nothing of a name that isn't in it. The class is a list kept by hand of
+# what another program takes. So the options are read out of Qt's own libraries, the ones this Python runs, and each
+# is in the list or judged here as one that takes no value or isn't an option at all.
+_QT_OPTIONS_WITH_NO_VALUE = {"reverse": "QGuiApplication's: right to left", "dograb": "xcb's, for debugging", "nograb": "xcb's, for debugging",
+                             "widgetcount": "QApplication's: counts widgets at the end", "qdebug": "QApplication's, for testing",
+                             "qdevel": "QApplication's, for testing", "testability": "QGuiApplication's: loads the testability plugin"}
+_NOT_OPTIONS = {"editable", "enabled", "frameless", "sunken",       # words a style sheet's selectors are told apart by
+                "arevmda", "geok", "hak", "hbot", "hbsc", "lux", "navajo", "provenc", "syre", "syrj", "syrn"}     # font language tags
+
+
+@pytest.mark.skipif(os.name == "nt", reason="reads the Linux wheel's Qt libraries")
+def test_every_option_qts_own_libraries_take_is_one_whose_value_is_kept_or_is_judged():
+    import re
+    import PySide6
+    from appkata import app
+    found = {}
+    for lib in ("Gui", "Widgets", "XcbQpa"):
+        with open(os.path.join(os.path.dirname(PySide6.__file__), "Qt", "lib", f"libQt6{lib}.so.6"), "rb") as f:
+            for name in re.findall(rb"\x00-([a-z]{3,24})(?=\x00)", f.read()):
+                found[name.decode()] = lib
+    assert {"title", "icon", "name", "visual", "display", "geometry", "platform", "reverse"} <= set(found), sorted(found)    # the read finds them
+    unjudged = {name: lib for name, lib in found.items() if name not in app.QT_TAKES_A_VALUE | set(_QT_OPTIONS_WITH_NO_VALUE) | _NOT_OPTIONS}
+    assert not unjudged, f"options of Qt's that are in no list: {unjudged}"
+    assert not app.QT_TAKES_A_VALUE & (set(_QT_OPTIONS_WITH_NO_VALUE) | _NOT_OPTIONS)
+    ours, qts = app.qt_options(["-title", "Notes", "-icon", "x.png", "--name", "notes", "-visual", "TrueColor", "appkata://add/x"])
+    assert (app.parser().parse_known_args(ours)[0].link, qts) == ("appkata://add/x", ["-title", "Notes", "-icon", "x.png", "--name", "notes", "-visual", "TrueColor"])
+
 # CR1, #982: the Basic style was `QT_QUICK_CONTROLS_STYLE=Basic` in AppKata's own environment, which every app it
 # started was given. It is chosen in Qt now, where the user named none. In a process of its own: the choice is the
 # process's, and Qt keeps the first.
