@@ -1848,9 +1848,7 @@ def test_a_host_name_whose_idna_form_changes_with_its_case_is_not_downloaded_fro
     assert not http._a_name_as_sent(host) and http._a_name_as_sent(host.lower())          # Http's rule (R3.1.1)
     with pytest.raises(install.NotFetched) as e:
         install.download(address, str(tmp_path / "x.AppImage"), timeout=5)
-    assert str(e.value) == (f"AppKata doesn't download from this address ({address}): its host name's IDNA form changes with its case, "
-                            "so the name as it is written and the name in lower case, which is the one looked up, are two different "
-                            "hosts; written in lower case, or in its IDNA form (xn--\u2026), it is one host")
+    assert str(e.value) == "Download address unsupported: host name capitalization matches two hosts (use lower case or xn-- form)"
     assert os.listdir(tmp_path) == [] and install.head_bytes(address, timeout=5) == b""
     a = Asset("App.AppImage", "https://example.org/App.AppImage")
     assert install.expected_sha256(a, [a, Asset("SHA256SUMS", address)]) == (

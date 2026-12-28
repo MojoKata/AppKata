@@ -407,6 +407,25 @@ class Backend(QObject):
             return "AppKata's update has only just ended"
         return "AppKata is quitting"        # a quit with nothing asked (finish_installs)
 
+    def _refused_says(self, what: str, again: str) -> str:
+        """What is said of work that was refused because AppKata takes nothing on (_closing): `what`
+        wasn't done ("Review not saved"), then which of the four states refused it, and for the three
+        that pass, when to do it `again` ("save"). In the owner's words, and by the owner's rule for a
+        message: it doesn't name the app, and an error says what is wrong and what to do, tersely.
+        These said "AppKata is quitting, so the review wasn't saved." and the like (CR1, #960; the
+        walk thru of Dec 27, #845's item 33). The states are _closing_says's, which the App log has."""
+        if self._quitting:
+            why = "quit in progress"
+        elif self._then is not None:
+            why = f"restart in progress ({again} again after the restart)"
+        elif self._setup_runs:
+            why = f"update being installed ({again} again once it's done)"
+        elif self._setup_begun:
+            why = f"update just finished ({again} again)"
+        else:
+            why = "quit in progress"        # a quit with nothing asked (finish_installs)
+        return f"{what}: {why}"
+
     @Property("QVariant", notify=busyChanged)
     def finishing(self):
         """What "Quit while installing?" lists beside the installs: the work a quit finishes first that is
@@ -523,6 +542,7 @@ class Backend(QObject):
         for url in out:
             self.cancelInstall(url)
         if out:
+            self._stopped.update(out)       # each says so when its turn comes: "Cancelled by app quit" (_cancelled_says)
             log.info("out of the queue, as the Quit stops them: %s", ", ".join(out))
         under_way = [url for url, b in busy if url not in out and not b.get("committed") and url not in self._cancel]
         if under_way:
@@ -544,6 +564,12 @@ class Backend(QObject):
             self._syncs_stopped = True
             for progress in [self._sync, *self._import_syncs]:
                 progress.cancelled = True
+
+    def _cancelled_says(self, url: str, name: str) -> str:
+        """What an install that ended as a cancelled one says: one a confirmed Quit took out of the
+        queue or stopped (_unqueue) says so, in the owner's words (CR1, #960), since the user
+        pressed no Cancel for it; the installed app's name stays."""
+        return f"{name}: Cancelled by app quit" if url in self._stopped else f"{name}: cancelled."
 
     @Slot()
     def keepOpen(self) -> None:
@@ -1802,7 +1828,7 @@ class Backend(QObject):
                 self._planConfirm.emit({"url": url, "name": a["name"], "action": "update" if update else "install",
                                         "lines": [str(e)], "refused": True})
             except install.Cancelled:
-                self._toast.emit("info", f"{a['name']}: cancelled.")
+                self._toast.emit("info", self._cancelled_says(url, a["name"]))
             except (install.InstallError, PackageError, SourceError) as e:
                 log.warning("channel install %s failed: %s", a["name"], e)
                 self._toast.emit("error", f"{a['name']}: {e}")
@@ -1812,6 +1838,7 @@ class Backend(QObject):
             finally:
                 self._install_lock.release()
                 self._cancel.discard(url)
+                self._stopped.discard(url)
                 self._busy.pop(url, None)
                 self.busyChanged.emit()
                 self._refresh.emit()
@@ -2006,7 +2033,7 @@ class Backend(QObject):
                 self._toast.emit("info", f"{a['name']}: Cancelled by app quit")
             except install.Cancelled:
                 log.info("install %s %s cancelled", a["name"], target)
-                self._toast.emit("info", f"{a['name']}: cancelled.")
+                self._toast.emit("info", self._cancelled_says(url, a["name"]))
             except install.InUse as e:
                 log.info("install %s %s waits: running from %s", a["name"], target, e.programs)
                 self._inUse.emit({"url": url, "name": a["name"], "action": "install", "version": version,
@@ -2605,7 +2632,7 @@ class Backend(QObject):
         # its file, its commit and its push are finished before a quit (R1.7.3; CR1, #863)
         name = a.get("name") or "an app"
         if not self._start_held(f"the saving of the review of {name}", f"{name} (Saving its review…)", work):
-            self.reviewSaved.emit({"saved": False, "error": f"{self._closing_says()}, so the review wasn't saved."})
+            self.reviewSaved.emit({"saved": False, "error": self._refused_says("Review not saved", "save")})
 
     @Slot()
     def amendSigned(self) -> None:
@@ -3726,7 +3753,7 @@ class Backend(QObject):
                     self._import_syncs.remove(progress)
             self._refresh.emit()
         if not self._start_held("the import", "Import (Importing…)", work):
-            self.toast.emit("info", f"{self._closing_says()}, so nothing was imported.")
+            self.toast.emit("info", self._refused_says("Import not started", "import"))
 
     # ---------------------------------------------------------------- audit, explore, log
     @Slot(int, str, str, result="QVariant")

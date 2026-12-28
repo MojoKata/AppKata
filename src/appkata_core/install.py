@@ -248,9 +248,9 @@ def _host_as_sent(url: str) -> str:
     except UnicodeError:
         as_written = ""
     if as_written != sent.lower():
-        raise TwoHosts(f"AppKata doesn't download from this address ({one_line(url)[:200]}): its host name's IDNA form "
-                       "changes with its case, so the name as it is written and the name in lower case, which is the one "
-                       "looked up, are two different hosts; written in lower case, or in its IDNA form (xn--…), it is one host")
+        # the owner's words for it (CR1, #960): the name as it is written and the name in lower case, which is the
+        # one looked up, are two different hosts
+        raise TwoHosts("Download address unsupported: host name capitalization matches two hosts (use lower case or xn-- form)")
     # ...and only a name that Http's own test takes as it was written. _a_name reads the form that is sent, and
     # lets every final dot go; Python's codec makes dots of `‥`, `…` and `︰` after it has looked for empty parts,
     # so `https://b‥/x` was rewritten to `https://b../x` and sent, where Http refuses the host and the docstring

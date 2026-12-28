@@ -4174,7 +4174,8 @@ def test_keep_appkata_open_leaves_the_installs_a_quit_took_out_of_the_queue_out_
     slow.let(OTHER, "downloaded"), slow.let(URL, "placed")      # the install the Quit waited for ends: the queued one's turn
     assert wait(lambda: settled(be))
     assert slow.at(URL) == "placed" and slow.at(OTHER) == "" and channel == []      # it never began
-    assert ("info", "Other: cancelled.") in slow.toasts and slow.quits == []
+    assert ("info", "Other: Cancelled by app quit") in slow.toasts and slow.quits == []      # the owner's words (CR1, #960): no Cancel was pressed
+    assert ("info", "Other: cancelled.") not in slow.toasts and be._stopped == set()
     queue()                                                     # asked for again, it is taken on: AppKata is open
     assert wait(lambda: slow.at(OTHER) == "installing" if queued_by == "a release's file" else channel == ["ran"])
     slow.let(OTHER, "placed")
@@ -4190,7 +4191,8 @@ def test_a_quit_takes_out_of_the_queue_only_what_still_waits_its_turn(be, slow):
         assert be._unqueue() == ["queued", "waits for another package manager"]
         assert be._cancel == {"queued", "waits for another package manager"}
         assert [b["phase"] for b in be._busy.values()] == ["Cancelling", "Cancelling", "Downloading", "Verifying", "Installing", "Waiting"]
-        assert be._stopped == {"downloading", "verifying"}      # past their turn and not begun: stopped where they are (CR1, #914, below)
+        # past their turn and not begun: stopped where they are (CR1, #914, below); and all four are the Quit's, which each says (#960)
+        assert be._stopped == {"queued", "waits for another package manager", "downloading", "verifying"}
     finally:
         be._busy.clear(), be._cancel.clear(), be._stopped.clear()
 
@@ -4623,13 +4625,13 @@ def test_an_import_or_a_review_asked_for_while_appkata_quits_says_it_wasnt_done_
     del slow.toasts[:]
     held.start()                                            # asked again while the Quit waits: refused, and said
     if held.which == "an import":
-        assert slow.toasts == [("info", "AppKata is quitting, so nothing was imported.")]
+        assert slow.toasts == [("info", "Import not started: quit in progress")]
         held.go()
         assert wait(lambda: slow.quits)                     # AppKata goes when what the import writes is written...
         assert not wait(lambda: held.synced, 0.3)           # ...and its sync isn't begun under a quit (CR1, #911, below)
         assert be.finishing == [] and slow.toasts[-1] == ("info", "Imported 1 sources and 0 trusts.")
     else:
-        assert held.saved == [{"saved": False, "error": "AppKata is quitting, so the review wasn't saved."}]
+        assert held.saved == [{"saved": False, "error": "Review not saved: quit in progress"}]
         held.go()
         assert wait(lambda: slow.quits and len(held.saved) == 2) and held.saved[1]["saved"] is True
 
@@ -4716,14 +4718,18 @@ def test_the_requirement_says_a_quit_stops_a_sync():
 # sentence was written for, and _closing is set in four more with no Quit asked and the window open. The class is a
 # refusal that gives its reason by one of the states that refuse, so each state that closes AppKata to new work is
 # made here, and the import and the saving of a review asked for in it: refused in each, and for the reason it has.
+# CR1, #960 (the walk thru of Dec 27, #845's item 33): the sentences named the app and were long ("AppKata's update is being
+# installed, which closes AppKata, so the review wasn't saved."). The owner's rule for a message: it doesn't name the app, and
+# an error says what is wrong and what to do, tersely; and the owner's words, written out here for each state: {} is
+# "save" or "import".
 _CLOSED_BY = {
-    "a Quit that waits": "AppKata is quitting",
-    "Restart AppKata waiting for an install": "AppKata is restarting",
-    "Install AppKata waiting for an install": "AppKata is restarting",
-    "AppKata's setup running": "AppKata's update is being installed, which closes AppKata",
-    "Keep AppKata open while the setup runs": "AppKata's update is being installed, which closes AppKata",
-    "the setup just ended": "AppKata's update has only just ended",
-    "a quit with nothing asked": "AppKata is quitting",
+    "a Quit that waits": "quit in progress",
+    "Restart AppKata waiting for an install": "restart in progress ({} again after the restart)",
+    "Install AppKata waiting for an install": "restart in progress ({} again after the restart)",
+    "AppKata's setup running": "update being installed ({} again once it's done)",
+    "Keep AppKata open while the setup runs": "update being installed ({} again once it's done)",
+    "the setup just ended": "update just finished ({} again)",
+    "a quit with nothing asked": "quit in progress",
 }
 
 
@@ -4757,9 +4763,16 @@ def test_an_import_or_a_review_refused_while_appkata_takes_nothing_on_says_why_b
     assert held.at == []                                    # refused: nothing was started
     why = _CLOSED_BY[closed_by]
     if held.which == "an import":
-        assert slow.toasts == [("info", f"{why}, so nothing was imported.")]
+        assert slow.toasts == [("info", "Import not started: " + why.format("import"))]
     else:
-        assert held.saved == [{"saved": False, "error": f"{why}, so the review wasn't saved."}]
+        assert held.saved == [{"saved": False, "error": "Review not saved: " + why.format("save")}]
+    said = slow.toasts[0][1] if held.which == "an import" else held.saved[0]["error"]
+    assert "AppKata" not in said and not said.endswith(".") and len(said.split()) <= 12
+    assert said in {"Review not saved: quit in progress", "Review not saved: restart in progress (save again after the restart)",
+                    "Review not saved: update being installed (save again once it's done)", "Review not saved: update just finished (save again)",
+                    "Import not started: quit in progress", "Import not started: restart in progress (import again after the restart)",
+                    "Import not started: update being installed (import again once it's done)",
+                    "Import not started: update just finished (import again)"}
     be._busy.pop(URL, None), did.over.set(), be._setup_reason.set()
 
 
