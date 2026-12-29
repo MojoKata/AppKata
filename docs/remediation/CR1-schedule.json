@@ -1194,7 +1194,8 @@
     "src/appkata_core/sandbox.py",
     "tests/test_install_review.py",
     "src/appkata/qml/ExploreDialog.qml",
-    "tests/test_mutate.py"
+    "tests/test_mutate.py",
+    "tests/skips/windows.txt"
    ],
    "depends_on": [
     "U58",
