@@ -687,7 +687,7 @@ def test_a_redirect_to_a_local_address_is_refused(pair):
     assert Http(timeout=10).json(f"https://{a.at}/z") == {"ok": True}
 
 
-@pytest.mark.parametrize("to, says", [("ftp://127.0.0.1:1/x", r"isn't an http or https one \(127.0.0.1:1\)"),   # urllib would follow it
+@pytest.mark.parametrize("to, says", [("ftp://127.0.0.1:1/x", r"must be an http or https address \(127.0.0.1:1\)"),   # urllib would follow it
                                       ("file:///etc/hostname", "HTTP 302")])                      # urllib's own refusal
 def test_a_redirect_to_anything_but_http_and_https_is_refused(pair, to, says):
     a, b = pair
@@ -1043,12 +1043,12 @@ def test_behind_a_proxy_an_address_with_a_user_part_is_refused(pair, monkeypatch
     a.files = {"/shot.png": PNG}
     behind_a_proxy(monkeypatch, a, https=scheme == "https")
     http = names(Http(timeout=5)) if lookup == "finds it public" else knows_only(Http(timeout=5), {})
-    with pytest.raises(Unreachable, match="user part") as refused:
+    with pytest.raises(Unreachable, match="user name is not allowed") as refused:
         sync._save_image(http, f"{scheme}://{user_part}/shot.png", str(tmp_path / "shot"), token_host="git.example.org")
     assert [p for p, _ in a.seen] == [] and list(tmp_path.iterdir()) == []      # no request, and no CONNECT
     # the refusal names the host after the last `@` and nothing before it: no part of the user
     # part, which may be a password (review pass 4, P4-B2)
-    assert str(refused.value) == "an address with a user part before its host (images.example.com) isn't asked for"
+    assert str(refused.value) == "Address unsupported: user name is not allowed (images.example.com)"
 
 
 @pytest.mark.parametrize("scheme", ["http", "https"])
@@ -1057,7 +1057,7 @@ def test_behind_a_proxy_a_user_part_before_the_sources_own_host_is_refused_too(p
     # user part is refused before that
     a, b = pair
     behind_a_proxy(monkeypatch, a, https=scheme == "https")
-    with pytest.raises(Unreachable, match="user part"):
+    with pytest.raises(Unreachable, match="user name is not allowed"):
         sync._save_image(names(Http({"git.example.org": "SECRET"}, timeout=5)), f"{scheme}://10.0.0.5%2f@git.example.org/shot.png",
                          str(tmp_path / "shot"), token_host="git.example.org")
     assert [p for p, _ in a.seen] == [] and list(tmp_path.iterdir()) == []
@@ -1069,7 +1069,7 @@ def test_behind_a_proxy_a_redirect_to_an_address_with_a_user_part_is_refused(pai
     behind_a_proxy(monkeypatch, a)
     http = knows_only(Http(timeout=5), {"localhost": ["127.0.0.1"]})        # B's name: a Source's host, asked directly
     b.redirects["/o/r/avatar"] = "http://10.0.0.5%2f@avatars.example.com/avatar.png"
-    with pytest.raises(Unreachable, match="user part"):
+    with pytest.raises(Unreachable, match="user name is not allowed"):
         http.bytes(f"https://{b.at}/o/r/avatar")
     assert [p for p, _ in b.seen] == ["/o/r/avatar"] and a.seen == []
 
@@ -1093,9 +1093,9 @@ def test_behind_a_proxy_a_redirect_to_an_address_with_a_user_part_is_refused(pai
 # The class is still "a refusal says a user part", and listing its spellings can't end it, so a
 # refusal says a host and its port only where they are in the form an address Http asks for has,
 # read from the host part alone, and else names no part of the address.
-NOT_HTTP = "an address that isn't an http or https one ({}) isn't asked for"
-MORE = "an address whose host part is more than a host and its port ({}) isn't asked for"
-USER = "an address with a user part before its host ({}) isn't asked for"
+NOT_HTTP = "Address unsupported: must be an http or https address ({})"
+MORE = "Address unsupported: host must be a name or an address:port ({})"
+USER = "Address unsupported: user name is not allowed ({})"
 
 
 def unnamed(said):
@@ -1207,7 +1207,7 @@ def test_behind_a_proxy_an_address_whose_host_part_is_more_than_a_host_is_refuse
     a.files = {"/shot.png": PNG}
     behind_a_proxy(monkeypatch, a, https=scheme == "https")
     http = names(Http(timeout=5)) if lookup == "finds it public" else knows_only(Http(timeout=5), {})
-    with pytest.raises(Unreachable, match="isn't asked for"):
+    with pytest.raises(Unreachable, match="^Address unsupported"):
         sync._save_image(http, f"{scheme}://{host_part}/shot.png", str(tmp_path / "shot"), token_host="git.example.org")
     assert [p for p, _ in a.seen] == [] and list(tmp_path.iterdir()) == []      # no request, and no CONNECT
 
@@ -1219,7 +1219,7 @@ def test_behind_a_proxy_the_sources_own_host_part_is_held_to_the_rule_too(pair, 
     # follows it in the host part is refused before that
     a, b = pair
     behind_a_proxy(monkeypatch, a, https=scheme == "https")
-    with pytest.raises(Unreachable, match="isn't asked for"):
+    with pytest.raises(Unreachable, match="^Address unsupported"):
         sync._save_image(names(Http({"git.example.org": "SECRET"}, timeout=5)), f"{scheme}://{host_part}/shot.png",
                          str(tmp_path / "shot"), token_host="git.example.org")
     assert [p for p, _ in a.seen] == [] and list(tmp_path.iterdir()) == []
@@ -1249,7 +1249,7 @@ def test_behind_a_proxy_an_address_whose_tabs_and_line_breaks_move_its_host_part
     a.files = {"/shot.png": PNG}
     behind_a_proxy(monkeypatch, a, https=scheme == "https")
     http = names(Http(timeout=5)) if lookup == "finds it public" else knows_only(Http(timeout=5), {})
-    with pytest.raises(Unreachable, match="isn't asked for"):
+    with pytest.raises(Unreachable, match="^Address unsupported"):
         sync._save_image(http, scheme + rest, str(tmp_path / "shot"), token_host="git.example.org")
     assert [p for p, _ in a.seen] == [] and list(tmp_path.iterdir()) == []
     assert "a tab or a line break in its `//` or its host part" in " ".join(reqdocs.item("R3.1.1").split())
@@ -1262,7 +1262,7 @@ def test_behind_a_proxy_a_redirect_to_an_address_whose_host_part_is_more_than_a_
     behind_a_proxy(monkeypatch, a)
     http = names(Http(timeout=5), {"localhost": ["127.0.0.1"]})          # B's name: a Source's host, asked directly
     b.redirects["/o/r/avatar"] = "http://127.0.0.1\\x.avatars.example.com/avatar.png"
-    with pytest.raises(Unreachable, match="isn't asked for"):
+    with pytest.raises(Unreachable, match="^Address unsupported"):
         http.bytes(f"https://{b.at}/o/r/avatar")
     assert [p for p, _ in b.seen] == ["/o/r/avatar"] and a.seen == []
 
@@ -1309,8 +1309,8 @@ def test_a_host_that_is_not_one_name_in_every_reading_of_idna_is_asked_for_nowhe
     for url in (f"https://{host}/shot.png", f"https://{host}:8443/shot.png", f"http://{host}/shot.png"):
         with pytest.raises(Unreachable) as e:
             http.bytes(url, token_host="git.example.org")
-        assert str(e.value).endswith(" isn't asked for: its name is not one name in every reading of IDNA; in its IDNA 2008 form "
-                                     "(xn--…), it is") or "more than a host and its port" in str(e.value), str(e.value)
+        assert str(e.value).endswith(": host name is read as another host, or none, by other programs (write the host in its IDNA 2008 form, "
+                                     "xn--…)") or "host must be a name or an address:port" in str(e.value), str(e.value)
     assert seen == []
     assert not http_module.one_name(unquote(host)) and not gitsig._a_host(unquote(host), True)     # the Trust's rule: one function
     # ...and in that form, which is ASCII, it is asked for as it is written
@@ -1417,6 +1417,62 @@ def test_a_second_home_of_a_names_limit_is_named_wherever_in_src_it_is_written(f
     assert homes_of_a_names_limits({"appkata_core/install.py": used, file: text}) == [(file, written)]
 
 
+# CR1 #1030 (#1025's pass 1, P1-10). #961 held every message to the owner's rule (R5.5.2: what is wrong as "<thing>
+# <state>: <cause> (<action>)", and of a broken limit or form what works), and Http's own refusals of an address
+# stayed as they were: "an address with a user part before its host (images.example.com) isn't asked for",
+# "response from <host> too large", "<host> isn't asked for: ...; in its IDNA 2008 form (xn--…), it is". They reach
+# the window in a Source's error and in a sync's problem. How it slipped past: #961's sweep read the texts that
+# name the app, and these don't; nothing asked the rule's other half of them. The class is "a refusal that says
+# what isn't allowed", so each refusal Http makes of an address or an answer is made here and held to the form:
+# its thing and state, what works, and the host only in brackets.
+HTTP_REFUSES = {
+    "not-http": ("ftp://images.example.com/x.png", {}, "Address unsupported: must be an http or https address (images.example.com)"),
+    "no-scheme-and-no-host": ("data:image/png;base64,AAAA", {}, "Address unsupported: must be an http or https address"),
+    "a-user-part": ("https://jo:secret@images.example.com/x.png", {}, "Address unsupported: user name is not allowed (images.example.com)"),
+    "a-port-that-is-none": ("https://images.example.com:99999/x.png", {}, "Address unsupported: host must be a name or an address:port (images.example.com:99999)"),
+    "a-backslash": ("https://127.0.0.1\\x.images.example.com/x.png", {}, "Address unsupported: host must be a name or an address:port"),
+    "two-hosts": ("https://stra\u00dfe.example/x.png", {},
+                  "Address unsupported (stra\u00dfe.example): a name with \u00df in it is two different hosts, one by IDNA 2003, by which a name is written in "
+                  "ASCII here, and another by IDNA 2008, by which browsers and registries write it (write the host in its IDNA 2008 form, xn--\u2026)"),
+    "another-name": ("https://a\uab80b.example:8443/x.png", {},
+                     "Address unsupported (a\uab80b.example:8443): host name is read as another host, or none, by other programs (write the host in its IDNA "
+                     "2008 form, xn--\u2026)"),
+    "a-source-that-is-two-hosts": ("https://git.example.org/api/v1/repos/o/r", {"token_host": "stra\u00dfe.example"},
+                                   "Source address unsupported (stra\u00dfe.example): a name with \u00df in it is two different hosts, one by IDNA 2003, by "
+                                   "which a name is written in ASCII here, and another by IDNA 2008, by which browsers and registries write it (write the "
+                                   "host in its IDNA 2008 form, xn--\u2026)"),
+}
+
+
+@pytest.mark.parametrize("url, how, says", [pytest.param(*case, id=name) for name, case in HTTP_REFUSES.items()])
+def test_https_refusal_of_an_address_says_what_works_in_the_owners_form(url, how, says):
+    seen = []
+    with pytest.raises(Unreachable) as e:
+        names(Http(opener=recording({}, seen))).bytes(url, **how)
+    said = str(e.value)
+    assert said == says and seen == []
+    # the rule: never the app's name, "<thing> <state>: <cause>", what works and never what isn't asked for or allowed to be
+    assert re.fullmatch(r"(Source address|Address) unsupported( \([^()]+\))?: [^()]+( \([^()]+\))?", said), said
+    assert "AppKata" not in said and "isn't" not in said and "asked for" not in said and "secret" not in said and "jo" not in said.replace("major", "")
+
+
+def test_an_answer_larger_than_is_read_is_told_the_most_that_is_and_r3_1_1_quotes_the_refusals():
+    from appkata_core import http as http_module
+    for most, size in ((100, "100 bytes"), (1024, "1 KB"), (1536, "1536 bytes"), (512 << 10, "512 KB"), (5 << 20, "5 MB"), (64 << 20, "64 MB")):
+        assert http_module._size(most) == size
+    with pytest.raises(Unreachable) as e:
+        names(Http(opener=scripted([(200, {}, b"x" * 2049)], []))).bytes("https://images.example.com/x.png", max_bytes=2048)
+    assert str(e.value) == "Response unsupported: must be at most 2 KB (images.example.com)" and "too large" not in str(e.value)
+    said = " ".join(reqdocs.item("R3.1.1").split())
+    for quoted in ("Address unsupported: must be an http or https address", "Address unsupported: host must be a name or an address:port",
+                   "Address unsupported: user name is not allowed (images.example.com)", "(write the host in its IDNA 2008 form, xn--…)",
+                   "Response unsupported: must be at most 5 MB (images.example.com)"):
+        assert f'"{quoted}"' in said or quoted in said, quoted
+    assert (http_module.NOT_HTTP, http_module.MORE_THAN_A_HOST, http_module.A_USER_PART) == (
+        "Address unsupported: must be an http or https address", "Address unsupported: host must be a name or an address:port",
+        "Address unsupported: user name is not allowed")
+
+
 # The review's pass 5, P5-1 and P5-2: the rule above judged a name by Python's \w, after .lower(),
 # and \w is letters and digits without Unicode's marks. A name in Devanagari, Tamil or Thai, whose
 # vowels and tone marks are marks, was refused, and so was İstanbul, whose İ lower() makes an i and a
@@ -1461,7 +1517,7 @@ def test_a_source_on_a_host_whose_name_has_marks_is_asked_for_with_its_token():
 ])
 def test_a_name_whose_idna_form_is_more_than_a_name_is_refused(host):
     seen = []
-    with pytest.raises(Unreachable, match="more than a host and its port"):
+    with pytest.raises(Unreachable, match="host must be a name or an address:port"):
         names(Http(opener=recording({}, seen))).bytes(f"https://{host}/shot.png", token_host="git.example.org")
     assert seen == []
     assert "or whose IDNA form has an empty part" in " ".join(reqdocs.item("R3.1.1").split())
@@ -1489,8 +1545,8 @@ def test_a_readme_image_on_a_host_longer_than_any_is_refused_at_once(tmp_path, u
     [image] = metadata.readme_images(f"# App\n\n![screenshot]({url})\n")
     seen = []
     started = time.monotonic()
-    with pytest.raises(Unreachable, match="^an address (whose host part is more than a host and its port|with a user part before its host"
-                                          "|that isn't an http or https one) isn't asked for$"):
+    with pytest.raises(Unreachable, match="^Address unsupported: (host must be a name or an address:port|user name is not allowed"
+                                          "|must be an http or https address)$"):
         sync._save_image(names(Http(opener=recording({}, seen))), image, str(tmp_path / "shot"), token_host="git.example.org")
     assert time.monotonic() - started < 1 and seen == []
     assert "all of it at most 300 characters" in " ".join(reqdocs.item("R3.1.1").split())
@@ -1500,7 +1556,7 @@ def test_a_redirect_to_a_host_longer_than_any_is_refused_at_once(pair):
     a, b = pair
     a.redirects["/o/r/avatar"] = f"https://{LONG_PART}.example/avatar.png".encode().decode("latin-1")    # the bytes a forge sends
     started = time.monotonic()
-    with pytest.raises(Unreachable, match="^an address whose host part is more than a host and its port isn't asked for$"):
+    with pytest.raises(Unreachable, match="^Address unsupported: host must be a name or an address:port$"):
         names(Http(timeout=5)).bytes(f"https://{a.at}/o/r/avatar")
     assert time.monotonic() - started < 1 and [p for p, _ in a.seen] == ["/o/r/avatar"]
 
@@ -1509,9 +1565,9 @@ def test_a_redirect_to_a_host_longer_than_any_is_refused_at_once(pair):
 # judged", and only first addresses were asked: the redirect test above uses the older bound of 300. A redirect goes
 # through the same _http_address today, so these pass on the parent; they hold the redirect to it.
 @pytest.mark.parametrize("to, says", [
-    ("https://a\uab80b.example/avatar.png", "isn't asked for: its name is not one name in every reading of IDNA"),
+    ("https://a\uab80b.example/avatar.png", "host name is read as another host, or none, by other programs"),
     ("https://stra\u00dfe.example/avatar.png", "is two different hosts"),
-    ("https://" + ".".join(["a" * 60] * 4) + "." + "b" * 10 + "/avatar.png", "^an address whose host part is more than a host and its port isn't asked for$"),
+    ("https://" + ".".join(["a" * 60] * 4) + "." + "b" * 10 + "/avatar.png", "^Address unsupported: host must be a name or an address:port$"),
 ], ids=["not one name", "two hosts", "254 characters"])
 def test_a_redirect_to_a_host_that_is_not_one_name_or_is_longer_than_253_is_refused(pair, to, says):
     a, b = pair
@@ -1523,7 +1579,7 @@ def test_a_redirect_to_a_host_that_is_not_one_name_or_is_longer_than_253_is_refu
     a.redirects["/o/r/avatar"] = f"https://{longest}/avatar.png"
     with pytest.raises(Unreachable) as e:
         names(Http(timeout=5)).bytes(f"https://{a.at}/o/r/avatar")
-    assert "isn't asked for" not in str(e.value)
+    assert "unsupported" not in str(e.value)
 
 
 def test_a_token_typed_for_a_host_longer_than_any_is_kept_at_once():
@@ -1548,7 +1604,7 @@ def test_a_source_on_a_host_of_short_parts_longer_than_any_is_made_and_refused_a
     started = time.monotonic()
     http = names(Http({host: "SECRET"}, opener=recording({}, seen)))
     forge = forges.forge_for(http, urls.parse(f"https://{host}/o/r"), "gitea")
-    with pytest.raises(Unreachable, match="^an address whose host part is more than a host and its port isn't asked for$"):
+    with pytest.raises(Unreachable, match="^Address unsupported: host must be a name or an address:port$"):
         forge.info()
     assert time.monotonic() - started < 1 and seen == []
     assert list(http.tokens) == list(http.forges) == [host]      # kept as it is written: it is sent nowhere
@@ -1592,7 +1648,7 @@ def test_a_host_part_at_a_bound_is_asked_for_and_one_past_it_isnt(host, sent):
     seen = []
     http = names(Http(opener=recording({}, seen)))
     if sent is None:
-        with pytest.raises(Unreachable, match="^an address whose host part is more than a host and its port isn't asked for$"):
+        with pytest.raises(Unreachable, match="^Address unsupported: host must be a name or an address:port$"):
             http.bytes(f"https://{host}/shot.png", token_host="git.example.org")
     else:
         _ask(http, f"https://{host}/shot.png", token_host="git.example.org")
@@ -1818,7 +1874,7 @@ def test_through_real_sockets_a_host_in_any_script_is_sent_over_plain_http_in_it
 
 def two_hosts(host, held):
     """How the refusal of an address on `host` begins, its name holding `held` (DEVIATING)."""
-    return "^" + re.escape(f"{host} isn't asked for: a name with {held} in it is two different hosts")
+    return "^" + re.escape(f"Address unsupported ({host}): a name with {held} in it is two different hosts")
 
 
 @pytest.mark.parametrize("route", ["direct", "through-a-proxy"])
@@ -1842,7 +1898,7 @@ def test_through_real_sockets_a_name_idna_2003_and_2008_read_apart_is_asked_for_
             http.bytes(f"https://{written}:{port}/shot.png", token_host="git.example.org")   # an image there
     # nor is anything asked for the Source, wherever the address is: its host's IDNA 2003 form
     # was its key, and the twin's own address was sent its token
-    with pytest.raises(Unreachable, match="^" + re.escape(f"nothing is asked for a Source on {source}: a name with {held} in it")):
+    with pytest.raises(Unreachable, match="^" + re.escape(f"Source address unsupported ({source}): a name with {held} in it")):
         http.json(f"https://{twin}:{port}/api/v1/repos/o/r", token_host=source)
     assert asked == [] and origin.seen == [] and (proxy is None or proxy.seen == [])
     # the twin, asked for as itself, is another host than the Source's, and is sent no token
@@ -1873,7 +1929,7 @@ def test_through_real_sockets_a_redirect_to_a_name_idna_2003_and_2008_read_apart
 def test_a_name_with_any_of_the_four_in_any_form_is_refused_and_said(address):
     seen = []
     http = names(Http({"git.example.org": "SECRET"}, opener=recording({}, seen)))
-    with pytest.raises(Unreachable, match=r"^\S+ isn't asked for: a name with (ß|ς|a zero-width (non-)?joiner \(U\+200[CD]\)) in it is two"):
+    with pytest.raises(Unreachable, match=r"^Address unsupported \(\S+\): a name with (ß|ς|a zero-width (non-)?joiner \(U\+200[CD]\)) in it is two"):
         http.bytes(address, token_host="git.example.org")
     assert seen == []
 
@@ -2997,7 +3053,7 @@ def test_an_answer_that_comes_in_pieces_in_time_is_whole_and_the_size_limit_hold
     assert http.bytes("https://git.example.org/shot.png", max_bytes=len(body)) == body
     assert [a.reads for a in answers] == [len(body) + 1] * 2
     answers.clear()
-    with pytest.raises(Unreachable, match="too large"):
+    with pytest.raises(Unreachable, match=r"^Response unsupported: must be at most 100 bytes \(git\.example\.org\)$"):
         http.bytes("https://git.example.org/shot.png", max_bytes=100)
     assert [a.reads for a in answers] == [101]               # and no more of it is read than shows that
 
@@ -3683,7 +3739,7 @@ ANSWERS = [
     answer("200-not-utf-8-as-text", (200, {}, b"caf\xe9"), call="text", gives="caf\ufffd"),
     answer("200-as-large-as-allowed", (200, {}, b"x" * 100), call="bytes", max_bytes=100, gives=b"x" * 100),
     answer("200-a-byte-too-large", (200, {}, b"x" * 101), call="bytes", max_bytes=100, raises=Unreachable,
-           says="response from git.example.org too large"),
+           says="Response unsupported: must be at most 100 bytes (git.example.org)"),
     # a failing status that says nothing about when: its own kind, and no retry but for 502, 503 and 504
     answer("404", (404, {}, b""), raises=http_.NotFound, says=ASKED + " not found"),
     answer("401-with-the-hosts-token", (401, {}, b""), tokens={"git.example.org": "SECRET"}, raises=Unreachable,
@@ -3949,7 +4005,7 @@ def test_how_large_an_answer_may_be_and_how_long_a_request_is_given():
 def test_an_image_larger_than_an_image_may_be_is_passed_over(tmp_path, clock):
     seen = []
     http = names(Http(opener=scripted([(200, {}, PNG + b"\0" * sync.MAX_IMAGE)], seen)))
-    with pytest.raises(Unreachable, match="too large"):
+    with pytest.raises(Unreachable, match="^Response unsupported: must be at most "):
         sync._save_image(http, "https://git.example.org/o/r/raw/branch/main/icon.png", str(tmp_path / "icon"), token_host="git.example.org")
     assert len(seen) == 1 and list(tmp_path.iterdir()) == []
 
@@ -4709,7 +4765,7 @@ REDIRECTED_TO = {       # what the host a redirect led to does: the error's kind
     "/half-a-chunk": (half_a_chunk, Unreachable, "localhost cut its answer short"),
     "/garbage": (garbage, Unreachable, "couldn't read localhost's answer (BadStatusLine: "),
     "/not-json": (cut_off(b"<html>Sign in</html>", 20), Unreachable, "localhost didn't return JSON"),
-    "/too-large": (cut_off(b"x" * 2000, 2000), Unreachable, "response from localhost too large"),
+    "/too-large": (cut_off(b"x" * 2000, 2000), Unreachable, "Response unsupported: must be at most "),
     "/a-byte-at-a-time": (a_byte_at_a_time, Unreachable, "localhost hadn't finished its answer after 0.3 seconds"),
     "/headers-a-byte-at-a-time": (headers_a_byte_at_a_time, Unreachable, "localhost hadn't finished its answer after 0.3 seconds"),
 }
