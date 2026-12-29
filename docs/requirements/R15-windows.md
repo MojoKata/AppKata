@@ -361,6 +361,8 @@ default, in **Install options…** (R4.9.5) on Windows. Trusts don't recommend i
 R15.12. **Foreign installs** (R4.5) on Windows are found in:
 
 - The Uninstall registry (HKCU, and HKLM 64-bit and 32-bit), which also covers winget installs.
+  An entry's name is known whole, and without the version or architecture it ends in
+  ("Git version 2.47.1" is Git), its case and punctuation ignored.
 - Store and `.msix` apps (`Get-AppxPackage`). When Windows doesn't list them within a minute, or
   can't be asked, the scan goes on without them and says so in the App log.
 - Scoop (`~\scoop\apps`) and Chocolatey (`%ProgramData%\chocolatey\lib`).

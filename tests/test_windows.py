@@ -5198,6 +5198,41 @@ def test_a_scan_for_foreign_installs_goes_on_without_the_stores_apps_when_window
     assert "the Microsoft Store" not in caplog.text
 
 
+def test_an_app_is_found_installed_by_its_entrys_name_without_the_version_it_ends_in_whatever_its_case(winenv, tmp_path, monkeypatch):
+    """R15.12, R4.5 (PR #1037's review, P1-4): what the scan for outside installs knows an
+    Uninstall entry by changed with #999's fix and no test held it: Inno Setup's own
+    "<name> version <x>" was "gitversion", and an architecture in capitals wasn't cut. Both are
+    the app's name now, so a Catalog app of that name is shown as installed outside AppKata; a
+    name with a number inside it is no other app's."""
+    import re
+    import reqdocs
+    from appkata_core import foreign
+    assert ("The Uninstall registry (HKCU, and HKLM 64-bit and 32-bit), which also covers winget installs. An entry's name is known whole, and "
+            "without the version or architecture it ends in (\"Git version 2.47.1\" is Git), its case and punctuation "
+            "ignored.") in re.sub(r"\s+", " ", reqdocs.item("R15.12"))
+    monkeypatch.setattr(w, "uninstall_entries", lambda: {
+        "HKLM\\Git_is1": entry("HKLM", "Git_is1", "Git version 2.47.1", "2.47.1"), "HKCU\\tool": entry("HKCU", "tool", "Tool (X64)", "3.0"),
+        "HKLM\\gimp": entry("HKLM", "gimp", "GIMP 2.10.38 (64-BIT)", "2.10.38"), "HKLM\\paint": entry("HKLM", "paint", "Paint 3D", "6.0"),
+        "HKLM\\{H}": entry("HKLM", "{H}", "Hidden Part 1.0", SystemComponent=1),
+        "HKCU\\own": entry("HKCU", w.APPKATA_UNINSTALL_KEY, "Katalog 0.1.0", "0.1.0")})
+    monkeypatch.setattr(w, "powershell", lambda *a, **kw: "[]")
+    monkeypatch.setattr(w, "start_menu", lambda scope: str(tmp_path / scope))
+    monkeypatch.setenv("HOME", str(tmp_path)), monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    git, tool, gimp = ("Windows apps (Git version 2.47.1)", "2.47.1"), ("Windows apps (Tool (X64))", "3.0"), ("Windows apps (GIMP 2.10.38 (64-BIT))", "2.10.38")
+    assert w.inventory() == {"git": git, "gitversion2471": git, "tool": tool, "toolx64": tool, "gimp": gimp, "gimp2103864bit": gimp,
+                             "paint3d": ("Windows apps (Paint 3D)", "6.0")}
+    # and so the scan: by an app's name or its repository's, Git and Tool are installed outside AppKata, Paint isn't
+    monkeypatch.setattr(foreign, "OS", "windows")
+    monkeypatch.setattr(foreign, "adoptable", lambda db, urls: {})
+    db = winenv
+    for url, name, repo in (("https://example.org/a/git", "Git", "a/git"), ("https://example.org/b/tool-win", "The Tool", "b/Tool"),
+                            ("https://example.org/c/paint", "Paint", "c/paint"), ("https://example.org/d/hidden", "Hidden Part", "d/hidden")):
+        db.x("INSERT INTO apps(url, name, repo, releases) VALUES(?,?,?,?)", (url, name, repo, "[]"))
+    foreign.scan(db)
+    assert {(r["url"], r["location"], r["version"]) for r in db.all("SELECT url, location, version FROM foreign_installs")} == {
+        ("https://example.org/a/git", *git), ("https://example.org/b/tool-win", *tool)}
+
+
 # ---------------------------------------------------------------- AppKata's own setup, from its download to the restart (R2.11.5; CR1, #326)
 # The setup is verified when it is downloaded and run when the user restarts AppKata, from a folder
 # any program of the user's can write in. The record kept its path and not what had been verified,
