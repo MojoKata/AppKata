@@ -210,7 +210,7 @@ ApplicationWindow {
                 Text { text: "GNU GPL, version 3 or later"; color: Theme.text; font.pixelSize: 12 }
                 Text { text: "Project"; color: Theme.faint; font.pixelSize: 12 }
                 Text { text: backend.selfUrl.replace("https://", ""); color: Theme.accent; font.pixelSize: 12; font.bold: true
-                       MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Qt.openUrlExternally(backend.selfUrl) } }
+                       MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.openLink(backend.selfUrl) } }
                 Text { text: "Runs on"; color: Theme.faint; font.pixelSize: 12 }
                 Text { text: "Linux, macOS, and Windows 10 and later"; color: Theme.text; font.pixelSize: 12 }
                 Text { text: "Built with"; color: Theme.faint; font.pixelSize: 12 }

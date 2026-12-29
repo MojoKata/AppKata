@@ -109,7 +109,7 @@ Dialog {
                     anchors.right: parent.right; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter; spacing: 8
                     // icon-only, labeled by tooltips (R7.7.3)
                     TipButton { icon: "open"; tip: modelData.service === "ngit" ? "Open on gitworkshop.dev" : "Project page"
-                                showTip: root.demoTip === index * 2; onClicked: Qt.openUrlExternally(modelData.page) }
+                                showTip: root.demoTip === index * 2; onClicked: backend.openLink(modelData.page) }
                     TipButton {
                         icon: modelData.isSource ? "check" : "plus"
                         tip: modelData.isSource ? "Already a source" : modelData.addable ? "Add source"

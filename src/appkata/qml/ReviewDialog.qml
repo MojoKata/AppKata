@@ -295,7 +295,7 @@ Dialog {
             Text { visible: parent.parent.bad; text: "Your trust file must be signed by one of its authorities."; color: Theme.text; font.pixelSize: 12 }
         }
         FButton { visible: parent.bad; anchors.right: parent.right; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter
-                  text: "How to set up signing"; implicitHeight: 34; onClicked: Qt.openUrlExternally("https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits") }
+                  text: "How to set up signing"; implicitHeight: 34; onClicked: backend.openLink("https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits") }
     }
     footerLeft: Text { visible: !!root.result && root.result.saved && !!root.result.committed; text: "Saved to AppKata.md and committed locally."; color: Theme.muted; font.pixelSize: 13 }
     footer: [

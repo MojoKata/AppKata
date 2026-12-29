@@ -5901,6 +5901,9 @@ def test_no_started_program_inherits_the_builds_folder_for_windows_loader(monkey
     monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: seen.append((os.path.basename(cmd[0]), named[0])))
     monkeypatch.setattr(windows, "run_hidden", lambda cmd, **kw: seen.append((cmd[0], named[0])) or subprocess.CompletedProcess(cmd, 0, "", ""))
     monkeypatch.setattr(applog, "OS", "windows")
+    from appkata_core import desktop
+    monkeypatch.setattr(desktop, "OS", "windows")
+    monkeypatch.setattr(os, "startfile", lambda what: seen.append(("the shell's own start", named[0])), raising=False)
     app = os.path.join(str(tmp_path), "apps", "app.exe")
     roads = {
         "Open, by its program": lambda: windows.launch(app),
@@ -5908,6 +5911,9 @@ def test_no_started_program_inherits_the_builds_folder_for_windows_loader(monkey
         "a setup or an uninstaller": lambda: windows.shell_execute("setup.exe", "/S", wait=False),
         "an MSIX app's PowerShell": lambda: windows.powershell("Start-Process x", started=True),
         "the editor a log opens in": lambda: applog.open_in_editor(str(tmp_path / "AppKata.log")),
+        # CR1 #1015: the two roads through `os.startfile`, the shell's own start, which #1018 left outside the swap
+        "the file manager a folder opens in": lambda: desktop.open_folder(str(tmp_path / "apps")),
+        "the program a link opens in": lambda: desktop.open_link("https://example.org/jo/app"),
     }
     for road, start in roads.items():
         del seen[:], calls[:]

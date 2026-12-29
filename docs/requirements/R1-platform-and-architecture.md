@@ -34,8 +34,9 @@ update or uninstall needs administrator rights, AppKata asks for them for that a
 - UAC on Windows (R15.2).
 
 A program AppKata starts that isn't AppKata (an installed app by **Open**, a setup or an
-uninstaller, the editor a log opens in) is given the user's environment, as the app menu or the
-Start menu gives it: what AppKata's packaging and its own start set for AppKata alone isn't passed
+uninstaller, the editor a log opens in, the file manager a folder opens in, the program a link
+opens in) is given the user's environment, as the app menu or the Start menu gives it: what
+AppKata's packaging and its own start set for AppKata alone isn't passed
 on (the AppImage's Python settings and its runtime's `APPIMAGE`, `APPDIR`, `ARGV0` and `OWD`; the
 Windows build's Qt and PyInstaller names, and its own folder in `PATH` and as the first place
 Windows looks for a program's libraries; `--data-dir`'s folder), and a name the user had set is as

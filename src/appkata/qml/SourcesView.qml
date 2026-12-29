@@ -98,7 +98,7 @@ Item {
         onTriggered: key => {
             if (key === "pin") backend.setPinned(root.menuSrc.url, !root.menuSrc.pinned)
             else if (key === "settings") root.sourceSettings(root.menuSrc.url)
-            else if (key === "page") Qt.openUrlExternally(root.menuSrc.url)
+            else if (key === "page") backend.openLink(root.menuSrc.url)
             else if (key === "remove") root.removeSource(root.menuSrc)
         }
     }

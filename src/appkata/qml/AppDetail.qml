@@ -87,7 +87,7 @@ Rectangle {
                 onTriggered: key => {
                     if (key === "pin") backend.setPinned(root.url, !root.d.pinned)
                     else if (key === "opts") root.installOptions(root.url)
-                    else Qt.openUrlExternally(root.url)
+                    else backend.openLink(root.url)
                 }
             }
         }
@@ -623,7 +623,7 @@ Rectangle {
                             visible: modelData.section !== ""; width: parent.width
                             text: modelData.section; wrapMode: Text.WordWrap
                             color: Theme.text; font.pixelSize: 13; linkColor: Theme.accent
-                            onLinkActivated: l => Qt.openUrlExternally(l)
+                            onLinkActivated: l => backend.openLink(l)
                         }
                         Row {        // the Trust's other reviews of the app, collapsed (R10.6.5)
                             visible: (modelData.others || []).length > 0; spacing: 6
@@ -643,7 +643,7 @@ Rectangle {
                                     Stars { visible: modelData.rating !== null && modelData.rating !== undefined; value: modelData.rating || 0; r: 4; anchors.verticalCenter: parent.verticalCenter }
                                 }
                                 MarkdownText { visible: !!modelData.text; width: parent.width; text: modelData.text || ""; wrapMode: Text.WordWrap
-                                       color: Theme.muted; font.pixelSize: 13; linkColor: Theme.accent; onLinkActivated: l => Qt.openUrlExternally(l) }
+                                       color: Theme.muted; font.pixelSize: 13; linkColor: Theme.accent; onLinkActivated: l => backend.openLink(l) }
                             }
                         }
                     }
@@ -658,7 +658,7 @@ Rectangle {
                 MarkdownText {
                     width: parent.width; text: root.d.notes || ""; wrapMode: Text.WordWrap
                     maximumLineCount: parent.more ? 400 : 6; elide: Text.ElideRight; clip: true
-                    color: Theme.muted; font.pixelSize: 13; linkColor: Theme.accent; onLinkActivated: l => Qt.openUrlExternally(l)
+                    color: Theme.muted; font.pixelSize: 13; linkColor: Theme.accent; onLinkActivated: l => backend.openLink(l)
                 }
                 Text { text: parent.more ? "Show less" : "Show more"; color: Theme.accent; font.bold: true; font.pixelSize: 12
                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: parent.parent.more = !parent.parent.more } }
@@ -669,7 +669,7 @@ Rectangle {
                 text: root.d.readme || root.d.summary || ""
                 textFormat: root.d.readme ? Text.MarkdownText : Text.PlainText        // a summary is plain text
                 wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 13; linkColor: Theme.accent
-                onLinkActivated: l => Qt.openUrlExternally(l)
+                onLinkActivated: l => backend.openLink(l)
             }
         }
     }

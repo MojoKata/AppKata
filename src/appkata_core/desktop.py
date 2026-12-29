@@ -3,13 +3,17 @@ handler (R11.3). Linux and Windows (R15.14); macOS follows with its build."""
 
 from __future__ import annotations
 
+import logging
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 
-from .platform import OS
+from .platform import OS, child_env
+
+log = logging.getLogger("appkata.desktop")
 
 
 # AppKata's stable-name link once it has installed itself (R2.11.3.1), so the appkata://
@@ -124,10 +128,41 @@ def parse_link(arg: str) -> str:
 
 
 def open_folder(path: str) -> None:
+    """The file manager, at that folder (made where there is none)."""
     os.makedirs(path, exist_ok=True)
+    _open(path)
+
+
+def open_link(url: str) -> bool:
+    """The user's program for a link, their browser for a web address; False, and nothing started, for a text
+    with no scheme (a scheme has two characters at least: `C:` begins a file's path on Windows). The one road by
+    which AppKata opens a link, from its window as from its own code (Backend.openLink)."""
+    if not re.match(r"[A-Za-z][A-Za-z0-9+.-]+:", url):
+        return False
+    try:
+        _open(url)
+    except OSError as e:
+        log.warning("no program was started for a link: %s", e)
+        return False
+    return True
+
+
+def _open(what: str) -> None:
+    """Hand a folder or a link to the desktop, which starts the user's program for it. That program is one
+    AppKata starts that isn't AppKata, so it is given the user's environment (platform.child_env), and on
+    Windows it is started inside the swap of what a new process inherits whatever it is told
+    (windows.as_a_started_program): `os.startfile` is the shell's own start, which takes no environment.
+
+    The file manager and a browser started fresh for a link were given AppKata's own: the AppImage's Python
+    names, the Windows build's Qt paths, and that build's folder for Windows' loader. A folder was opened here
+    with no environment named, and a link by Qt (`Qt.openUrlExternally`, `QDesktopServices.openUrl`), which
+    starts `xdg-open`, or asks Windows' shell, from this process as it is (CR1 #1015; #982's class)."""
     if OS == "windows":
-        os.startfile(path)          # noqa: S606
+        from .windows import as_a_started_program
+        with as_a_started_program():
+            os.startfile(what)          # noqa: S606
     elif OS == "macos":
-        subprocess.Popen(["open", path])
+        subprocess.Popen(["open", what], env=child_env())
     else:
-        subprocess.Popen(["xdg-open", path], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.Popen(["xdg-open", what], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, env=child_env())

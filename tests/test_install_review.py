@@ -6176,11 +6176,10 @@ def test_r1_3_says_an_appkata_that_appkata_starts_begins_from_the_users_environm
 _STARTS_GIVEN_ANOTHER_ENVIRONMENT = {
     ("appkata_core/flatpak.py", "_stream"): "a command of AppKata's, read to its end: `flatpak` with the environment flatpak.py makes for it",
     ("appkata_core/pkgbackend.py", "_stream"): "a command of AppKata's, read to its end: the package manager",
-    ("appkata_core/desktop.py", "open_folder"): "known, and the same fault (#1015): the file manager a folder opens in",
-    ("appkata/backend.py", "_install"): "known, and the same fault (#1015): the browser a link opens in (Qt's openUrl)",
 }
-# ...and QML's own way to open a link, by file: known, and the same fault (#1015)
-_QML_OPENS_LINKS = {"AppDetail.qml", "ExploreDialog.qml", "Main.qml", "ReviewDialog.qml", "SourcesView.qml"}
+# ...and QML's own way to open a link, by file: none, since Qt starts the program for it from this process as it is.
+# The window's links go through the backend's one slot, `openLink` (CR1 #1015).
+_QML_OPENS_LINKS = set()
 _SUBPROCESS_USES = {"run", "Popen", "DEVNULL", "PIPE", "STDOUT", "CompletedProcess", "TimeoutExpired", "CalledProcessError", "SubprocessError",
                     "list2cmdline"}
 _LEFT_RUNNING = re.compile(r"^(Popen|startfile|system|popen|exec[lv]p?e?|spawn[lv]p?e?|posix_spawnp?|openUrl|openUrlExternally|startDetached|QProcess)$")
@@ -6228,7 +6227,9 @@ def _starts_in(source: str, rel: str) -> dict:
             if isinstance(child, ast.Call):
                 name = getattr(child.func, "attr", None) or getattr(child.func, "id", None) or ""
                 of = getattr(getattr(child.func, "value", None), "id", None)
-                if _LEFT_RUNNING.match(name) and not (name in ("system", "popen") and of not in ("os", None)):
+                if name == "startfile":         # the shell's own start, which takes no environment: the user's by the swap around it
+                    found["left running"].append((here, swap, True))
+                elif _LEFT_RUNNING.match(name) and not (name in ("system", "popen") and of not in ("os", None)):
                     found["left running"].append((here, users(child), True))
                 elif (name in _RUN_TO_ITS_END and (of in modules or of in ("applog", "flatpak") or (of is None and rel.endswith("flatpak.py") and name == "run"))) \
                         or name in _OWN_RUNNERS:
@@ -6252,6 +6253,7 @@ def test_the_reader_of_starts_knows_each_form_a_program_is_started_in():
         "import subprocess\ndef f():\n    subprocess.Popen(['app'])": ("left running", [("f", False, True)]),
         "import subprocess as sp\ndef f():\n    sp.Popen(['app'], env=child_env())": ("left running", [("f", True, True)]),
         "import os\ndef f(p):\n    os.startfile(p)": ("left running", [("f", False, True)]),
+        "import os\ndef f(p):\n    with as_a_started_program():\n        os.startfile(p)": ("left running", [("f", True, True)]),
         "import os\ndef f(p):\n    os.execv(p, [p])\n    os.spawnlp(0, p)\n    os.system(p)": ("left running", [("f", False, True)] * 3),
         "def f(u):\n    QDesktopServices.openUrl(u)\n    QProcess.startDetached('app')": ("left running", [("f", False, True)] * 2),
         "import subprocess\ndef f():\n    subprocess.run(['git', 'status'])": ("run to its end", [("f", False, False)]),
@@ -6275,6 +6277,76 @@ def test_the_reader_of_starts_knows_each_form_a_program_is_started_in():
     assert _starts_in("def f():\n    run(['remotes'])", "appkata_core/flatpak.py")["run to its end"] == [("f", False, False)]      # flatpak.py's own `run`
     assert _starts_in("def f(c):\n    c.execute('SELECT 1')\n    bus.call('x')\n    app.exec()", "appkata_core/db.py") == \
         {"left running": [], "run to its end": [], "through the shell": [], "Windows' own": [], "unknown": []}      # a database's, D-Bus's and Qt's own
+
+
+# CR1 #1015 (found with #982's class test). #982 gave every app AppKata starts one environment, and two roads were
+# left as "known" in the list above: the file manager a folder opens in (`xdg-open`, `open`, `os.startfile` with no
+# environment named) and the program a link opens in, which Qt started for the window (`Qt.openUrlExternally` in
+# five QML files) and for the backend (`QDesktopServices.openUrl`). Each was given AppKata's own: the AppImage's
+# Python names, the Windows build's Qt paths and, on Windows, that build's folder for the loader (#1018's round 2).
+# How it slipped past: #982's finding was an app's Open, and these start a program without being an Open; the
+# class test found them and judged them. The class is #982's, a program started with whatever this process
+# happens to hold, so both are one road now (desktop._open), run here on each system to a stand-in that writes
+# down what it was given, and the window has no way to a link but the backend's slot.
+@pytest.mark.parametrize("system, program", [("linux", "xdg-open"), ("macos", "open")])
+def test_a_folder_and_a_link_are_opened_by_a_program_given_the_users_environment(monkeypatch, tmp_path, system, program):
+    import subprocess
+    from appkata_core import desktop, platform
+    monkeypatch.setattr(os, "environ", dict(_USERS))
+    monkeypatch.setattr(platform, "_own", {})
+    platform.set_own("APPKATA_DATA", "/tmp/demo")                               # `--data-dir /tmp/demo`
+    platform.set_own("QT_QPA_PLATFORM", "offscreen")
+    os.environ.update({"APPKATA_SET": "PYTHONPATH PYTHONNOUSERSITE", "PYTHONPATH": "/tmp/.mount/usr/lib", "PYTHONNOUSERSITE": "1"})     # AppRun's
+    started = []
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: started.append((cmd, kw.get("env"))))
+    monkeypatch.setattr(desktop, "OS", system)
+    folder = str(tmp_path / "apps" / "new")
+    desktop.open_folder(folder)
+    assert os.path.isdir(folder) and started == [([program, folder], _USERS)]
+    del started[:]
+    assert desktop.open_link("https://example.org/jo/app/releases") is True
+    assert started == [([program, "https://example.org/jo/app/releases"], _USERS)]
+    # a text with no scheme is no link, and starts nothing: an option of the program's, a path, a drive's letter
+    del started[:]
+    for text in ("", "--help", "-a Calculator", "docs/guide.md", "/usr/bin/true", "C:\\Windows\\notepad.exe", "c:calc.exe", "//example.org/x", "1x:y"):
+        assert desktop.open_link(text) is False, text
+    assert started == []
+    for link in ("mailto:jo@example.org", "appkata://add/https%3A%2F%2Fexample.org%2Fjo%2Fapp", "flathub:org.example.App"):
+        assert desktop.open_link(link) is True
+    assert [cmd for cmd, env in started] == [[program, "mailto:jo@example.org"], [program, "appkata://add/https%3A%2F%2Fexample.org%2Fjo%2Fapp"],
+                                             [program, "flathub:org.example.App"]] and all(env == _USERS for _, env in started)
+    # where the desktop has no such program, a link says so in the App log and the folder's caller is told
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: (_ for _ in ()).throw(FileNotFoundError(2, "No such file or directory", program)))
+    assert desktop.open_link("https://example.org") is False
+    with pytest.raises(OSError):
+        desktop.open_folder(folder)
+
+
+def test_every_link_the_window_opens_goes_through_the_backends_one_slot():
+    """The class's other half: no QML file opens a link by Qt, the backend's slot and its own link (a self-managed
+    AppKata's releases page) are the one function, and R1.3 names the two programs."""
+    import ast
+    import inspect
+    from appkata import backend
+    from appkata_core import desktop
+    qml = os.path.join(os.path.dirname(inspect.getsourcefile(backend)), "qml")
+    opened = {}
+    for name in sorted(n for n in os.listdir(qml) if n.endswith(".qml")):
+        with open(os.path.join(qml, name), encoding="utf-8") as f:
+            text = f.read()
+        assert not re.search(r"openUrlExternally|QDesktopServices", text), name
+        if n := len(re.findall(r"\bbackend\.openLink\(", text)):
+            opened[name] = n
+    assert opened == {"AppDetail.qml": 5, "ExploreDialog.qml": 1, "Main.qml": 1, "ReviewDialog.qml": 1, "SourcesView.qml": 1}
+    source = inspect.getsource(backend)
+    assert "QDesktopServices" not in source and "openUrl(" not in source
+    slot = next(n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == "openLink")
+    assert [ast.unparse(n) for n in ast.walk(slot) if isinstance(n, ast.Call)] == ["Slot(str)", "desktop.open_link(url)"]
+    assert "desktop.open_link(url + '/releases')" in ast.unparse(ast.parse(inspect.getsource(backend.Backend._install)))
+    assert "_open(url)" in inspect.getsource(desktop.open_link) and "_open(path)" in inspect.getsource(desktop.open_folder)
+    said = " ".join(reqdocs.item("R1.3").split())
+    assert ("A program AppKata starts that isn't AppKata (an installed app by **Open**, a setup or an uninstaller, the editor a log "
+            "opens in, the file manager a folder opens in, the program a link opens in) is given the user's environment") in said
 
 
 def test_every_program_the_source_starts_is_given_the_users_environment_or_is_judged():
@@ -6304,6 +6376,6 @@ def test_every_program_the_source_starts_is_given_the_users_environment_or_is_ju
     assert counted["Windows' own"] == 1 and counted["unknown"] == 0, counted
     said = " ".join(reqdocs.item("R1.3").split())
     assert ("A program AppKata starts that isn't AppKata (an installed app by **Open**, a setup or an uninstaller, the editor a log "
-            "opens in) is given the user's environment, as the app menu or the Start menu gives it: what AppKata's packaging and its "
-            "own start set for AppKata alone isn't passed on") in said
+            "opens in, the file manager a folder opens in, the program a link opens in) is given the user's environment, as the app "
+            "menu or the Start menu gives it: what AppKata's packaging and its own start set for AppKata alone isn't passed on") in said
     assert "It is given the user's environment (R1.3), also when Windows' shell starts it" in " ".join(reqdocs.item("R15.16").split())
