@@ -3928,12 +3928,14 @@ def test_a_first_start_that_cant_listen_for_the_starts_after_it_ends_and_says_so
 
 # PR #970's review, P2-3: what Qt is told and what a started app is given, by a start's own choice of its backend
 # (tests/test_windows.py has the decision, and the class). In a process of its own: the choice is the process's.
+# U64 (#1023): software is the tour's alone, so the tour's start is the one that chooses it, and a Windows start
+# chooses nothing.
 _CHOOSES_ITS_BACKEND = '''
 import json, os, subprocess, sys
 from appkata import app
 from appkata_core import windows
 names = ("QT_QUICK_BACKEND", "QMLSCENE_DEVICE")
-chose = app.draw_in_software(False, windows=True)
+chose = app.draw_in_software(sys.argv[1] == "tour")
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
 given = []
@@ -3951,32 +3953,36 @@ print(json.dumps({"drawn in software": w.rendererInterface().graphicsApi() == QS
 '''
 
 
+@pytest.mark.parametrize("start", ["tour", "window"])
 @pytest.mark.parametrize("users", [{}, {"QT_QUICK_BACKEND": "rhi"}, {"QMLSCENE_DEVICE": "rhi"}])
-def test_the_software_backend_is_chosen_in_qt_and_an_app_started_on_windows_is_given_only_the_users_own_choice(tmp_path, monkeypatch, users):
+def test_only_the_tour_chooses_the_software_backend_in_qt_and_an_app_started_on_windows_is_given_only_the_users_own_choice(tmp_path, monkeypatch, users, start):
     for name in ("QT_QUICK_BACKEND", "QMLSCENE_DEVICE"):
         monkeypatch.delenv(name, raising=False)
     for name, value in users.items():
         monkeypatch.setenv(name, value)
-    ran = _runs(tmp_path, _CHOOSES_ITS_BACKEND)
+    ran = _runs(tmp_path, _CHOOSES_ITS_BACKEND, start)
     assert ran is not None, "still running"
     lines = [json.loads(line) for line in ran.stdout.strip().splitlines() if line.startswith("{")]
     assert lines, ran.stderr
     said, drawn = lines[0], (lines[1]["drawn in software"] if len(lines) > 1 else None)
-    # PR #1022's review, P1-4: a Windows start with a backend named was held to its text rendering (R5.2.2) only by where the
-    # call sits in draw_in_software's source, which a condition on `windows` around it would still pass. This is that
-    # start, run: the text rendering Qt was told is asked too. The software start leaves Qt's default, which the
-    # software backend never reads.
-    if users:           # the user's choice is the way back, and it is the started app's too, as the user set it
-        assert said == {"chose": False, "qt": "", "text": "NativeTextRendering", "given": users, "own": users}
-        # CR1, #989: what the window is drawn with is asked here, where it can tell the cases apart. This test's
-        # platform (offscreen) draws in software whenever no backend is named, chosen or not, so "drawn in software"
-        # in the default case was true with draw_in_software() taken out, and proved nothing; with the user's
-        # name set it draws with the graphics card's API, which a choice made over the user's would not. Where
-        # the machine has no such API to draw with, Qt ends the process as it makes the window, and says so.
-        assert drawn is False or (drawn is None and ran.returncode != 0 and "graphics" in ran.stderr.lower()), (drawn, ran.returncode, ran.stderr[-500:])
-    else:               # Windows' default: software, for this process alone. That it draws so is the VM's to show (`QSG_INFO=1`).
+    # PR #1022's review, P1-4: a Windows start with a backend named was held to its text rendering (R5.2.2) only by
+    # where the call sits in draw_in_software's source. This is that start, run: the text rendering Qt was told is
+    # asked too. The software start leaves Qt's default, which the software backend never reads.
+    if start == "tour" and not users:   # the tour's default: software, for this process alone
         assert said == {"chose": True, "qt": "software", "text": "QtTextRendering", "given": {}, "own": {}}
         assert ran.returncode == 0 and drawn is True, ran.stderr
+        return
+    # every other start chooses nothing, and the user's choice, where there is one, is the started app's too, as set
+    assert said == {"chose": False, "qt": "", "text": "NativeTextRendering", "given": users, "own": users}
+    if users:
+        # CR1, #989: what the window is drawn with is asked here, where it can tell the cases apart. This test's
+        # platform (offscreen) draws in software whenever no backend is named, chosen or not, so "drawn in software"
+        # with no name set proves nothing; with the user's name set it draws with the graphics card's API, which a
+        # choice made over the user's would not. Where the machine has no such API to draw with, Qt ends the
+        # process as it makes the window, and says so.
+        assert drawn is False or (drawn is None and ran.returncode != 0 and "graphics" in ran.stderr.lower()), (drawn, ran.returncode, ran.stderr[-500:])
+    else:               # Windows' default and every system's: the graphics card's, Qt's own choice. That it draws so is the VM's to show (`QSG_INFO=1`).
+        assert ran.returncode == 0, ran.stderr
 
 
 # CR1, #933 (U60): what ended AppKata on Windows about a second after Install, with the graphics card's backend. Qt
@@ -4001,7 +4007,7 @@ def test_the_software_backend_is_chosen_in_qt_and_an_app_started_on_windows_is_g
 _LAYS_A_LONG_README_OUT_AGAIN = r"""
 import json, sys
 from appkata import app
-software = app.draw_in_software(False)        # the environment names the graphics card's backend: Linux's default, and Windows' way back
+software = app.draw_in_software(False)        # a start that isn't the tour's: the graphics card's backend, every system's default
 from appkata.backend import markdown_code_font
 from PySide6.QtCore import QObject, QUrl, Slot
 from PySide6.QtGui import QGuiApplication

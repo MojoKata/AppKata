@@ -5335,12 +5335,13 @@ def test_the_own_setups_record_keeps_what_another_process_wrote_while_it_was_dow
 
 
 # CR1, #933 (the owner's standing approval). On the Windows 10 VM AppKata crashed in Qt Quick's batch renderer as an
-# install started, and not with Qt Quick's software backend, which only the tour used. The default is asked here for
-# each kind of start on each platform, with the way back the environment is. What set the crash off is Qt 6.12's (U60):
-# a text laid out again after it was drawn, App Detail's README as the install's row appeared above it. A start that
-# draws with the graphics card's backend draws its text as curves, which hold (tests/test_backend.py draws one, and
-# has the class); Windows keeps the software backend, which on the VM scrolled a long README faster than curves did
-# (app.draws_in_software has the figures).
+# install started, and not with Qt Quick's software backend, which only the tour used, so U56 made software Windows'
+# default. What set the crash off is Qt 6.12's (U60): a text laid out again after it was drawn, App Detail's README as
+# the install's row appeared above it. U64 (#1023) draws text natively on Qt 6.12.1, which holds (tests/test_backend.py
+# draws one, and has the class), and lifts that default: every start but the tour's draws with the graphics card's
+# backend on every system, the way it was asked here for each kind of start, with the way back the environment is.
+# How Windows' default could come back unseen: a start that tells Windows apart. So the decision takes no platform,
+# and the source of the choice is asked to name none.
 #
 # PR #970's review, P2-3 (a regression of that default): it was made by writing `QT_QUICK_BACKEND=software` into the
 # process's own environment, which every app started from it is given, so a Qt Quick app opened on Windows drew in
@@ -5349,18 +5350,23 @@ def test_the_own_setups_record_keeps_what_another_process_wrote_while_it_was_dow
 # starts inherits it. So the choice is asked as a decision that writes nothing (here), as what Qt was told and what a
 # started app's environment holds (tests/test_backend.py, a process of its own), and for the class every write to the
 # environment in the source is listed below with what it means for a started app: a new one fails until it is judged.
-def test_on_windows_appkata_draws_with_qt_quicks_software_backend_unless_the_environment_names_one():
+def test_appkata_draws_with_the_graphics_cards_backend_on_every_system_but_in_the_tour_unless_the_environment_names_one():
+    import inspect
+    import re
     import reqdocs
     from appkata import app
     said = {}
-    for windows in (True, False):
-        for tour in (True, False):
-            for given in (None, {"QT_QUICK_BACKEND": "rhi"}, {"QMLSCENE_DEVICE": "rhi"}, {"QT_QUICK_BACKEND": ""}):
-                env = dict(given or {})
-                said[windows, tour, given and next(iter(given.items()))] = app.draws_in_software(tour, windows=windows, env=env)
-                assert env == (given or {})                     # a decision: nothing is written
-    assert not any(v for k, v in said.items() if k[2])          # the user's name for a backend wins, even an empty one
-    assert [said[True, False, None], said[True, True, None], said[False, True, None], said[False, False, None]] == [True] * 3 + [False]
+    for tour in (True, False):
+        for given in (None, {"QT_QUICK_BACKEND": "rhi"}, {"QMLSCENE_DEVICE": "rhi"}, {"QT_QUICK_BACKEND": ""}):
+            env = dict(given or {})
+            said[tour, given and next(iter(given.items()))] = app.draws_in_software(tour, env=env)
+            assert env == (given or {})                         # a decision: nothing is written
+    assert not any(v for k, v in said.items() if k[1])          # the user's name for a backend wins, even an empty one
+    assert [said[True, None], said[False, None]] == [True, False]     # the tour alone draws in software
+    for f in (app.draws_in_software, app.draw_in_software):     # ...on every system: no platform is asked
+        assert list(inspect.signature(f).parameters) == ["tour", "env"]
+        code = inspect.getsource(f).split('"""')[-1]
+        assert not re.search(r"os\.name|sys\.platform|platform\.|windows|\bnt\b", code, re.I), code
     with open(app.__file__, encoding="utf-8") as f:
         main = f.read().split("def main(")[1]
     assert main.count("draw_in_software(bool(a.tour))") == 1
@@ -5370,10 +5376,11 @@ def test_on_windows_appkata_draws_with_qt_quicks_software_backend_unless_the_env
     # the choice alone, which the requirement can say only if it names both: each name the code takes is in its text
     said = " ".join(reqdocs.item("R15.13").split())
     assert app.BACKEND_NAMED_BY == ("QT_QUICK_BACKEND", "QMLSCENE_DEVICE") and all(f"`{name}`" in said for name in app.BACKEND_NAMED_BY)
-    assert ("On Windows AppKata draws its window with Qt Quick's software backend, not the graphics card's, unless "
-            "`QT_QUICK_BACKEND`, or Qt's older name for it, `QMLSCENE_DEVICE`, is set in the environment. The choice is AppKata's alone: an app it starts is given no "
-            "backend the user didn't set. How text is drawn with the graphics card's backend, there as on any system, "
-            "is R5.2.2's.") in " ".join(reqdocs.item("R15.13").split())           # tests/test_backend.py holds that one
+    assert ("On Windows, as on every system, AppKata draws its window with the graphics card's backend, Qt Quick's "
+            "default (Direct3D 11 on Windows), unless `QT_QUICK_BACKEND`, or Qt's older name for it, `QMLSCENE_DEVICE`, "
+            "is set in the environment, which chooses another. An app AppKata starts is given no backend the user "
+            "didn't set. How text is drawn with the graphics card's backend is R5.2.2's.") in said
+    assert "software" not in said                               # Windows' software default is gone from the text too
     chooses = open(app.__file__, encoding="utf-8").read().split("def draw_in_software(")[1].split("\ndef ")[0]
     assert chooses.count("draw_text_natively()") == 1          # ...made where the backend is chosen, for every start that isn't software's
     assert chooses.index("draw_text_natively()") < chooses.index("return False") < chooses.index('setSceneGraphBackend("software")')

@@ -453,25 +453,22 @@ def make_tray(app, backend, icon, show_window, request_quit):
 BACKEND_NAMED_BY = ("QT_QUICK_BACKEND", "QMLSCENE_DEVICE")
 
 
-def draws_in_software(tour: bool, windows: bool = os.name == "nt", env=None) -> bool:
-    """Whether this start draws with Qt Quick's software backend: the tour does, as ever, and on
-    Windows every start (R15.13), unless the environment names a backend (`QT_QUICK_BACKEND`, or
-    Qt's older `QMLSCENE_DEVICE`), which is the way back to the graphics card's.
+def draws_in_software(tour: bool, env=None) -> bool:
+    """Whether this start draws with Qt Quick's software backend: only the tour does, as ever, unless
+    the environment names a backend (`QT_QUICK_BACKEND`, or Qt's older `QMLSCENE_DEVICE`). Every
+    other start, on every system, draws with the graphics card's backend, Qt's default (R15.13), or
+    the one the environment names.
 
     On the Windows 10 VM AppKata crashed in Qt Quick's batch renderer as an install started (CR1,
-    #933), and with the software backend, which has no such renderer, it didn't. What sets it off
-    is Qt's (6.12.0 and 6.12.1): a Text whose glyphs are drawn again keeps its glyph nodes to use
-    them again, and they are left in the renderer's batches in a state it can't use (draw_text_natively
-    has the two faults). Text drawn as curves isn't kept that way, so a start with the graphics
-    card's backend no longer crashes, but on that VM, which has no graphics card of its own, a
-    long README then scrolls slower than with the software backend: turning the wheel over App
-    Detail's README, the installed build drew 17 to 23 frames a second against 28 (all the
-    screen capture that counted them could see), and the first change after one notch came at a
-    median of 123 to 149 ms against 50 to 63 (PR #1022's VM run, 30 notches a run; a first note
-    here of "a few steps a second" didn't reproduce). Windows keeps the software backend until
-    the Qt AppKata carries draws text that holds."""
+    #933), and with the software backend, which has no such renderer, it didn't, so U56 drew every
+    Windows start in software. What sets it off is Qt's: a Text whose glyphs are drawn again keeps
+    its glyph nodes to use them again, and they are left in the renderer's batches in a state it
+    can't use (draw_text_natively has the two faults). With native text on Qt 6.12.1 neither
+    reaches a start (U64, #1023): on the VM, from sources, 25 busy changes and a whole README's
+    scroll with no crash, at 43 frames a second, where curve text (U60) drew 17 to 23 and the
+    software backend 28, all the screen capture that counted them could see (PR #1022's VM run)."""
     env = os.environ if env is None else env
-    return (tour or windows) and not any(name in env for name in BACKEND_NAMED_BY)
+    return tour and not any(name in env for name in BACKEND_NAMED_BY)
 
 
 def draw_text_natively() -> None:
@@ -506,7 +503,7 @@ def draw_text_natively() -> None:
     QQuickWindow.setTextRenderType(QQuickWindow.TextRenderType.NativeTextRendering)
 
 
-def draw_in_software(tour: bool, windows: bool = os.name == "nt", env=None) -> bool:
+def draw_in_software(tour: bool, env=None) -> bool:
     """Choose Qt Quick's software backend where this start draws with it (draws_in_software), and
     say whether it was chosen; a start that draws with the graphics card's draws its text
     natively (draw_text_natively). Before the first window is made.
@@ -517,7 +514,7 @@ def draw_in_software(tour: bool, windows: bool = os.name == "nt", env=None) -> b
     and with the parts that need the graphics card blank, while the same app from the Start menu
     was fine (PR #970's review, P2-3). Qt takes what is set here over the environment's names,
     so it is set only where neither is there."""
-    if not draws_in_software(tour, windows, env):
+    if not draws_in_software(tour, env):
         draw_text_natively()
         return False
     from PySide6.QtQuick import QQuickWindow
