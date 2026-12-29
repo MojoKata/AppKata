@@ -277,7 +277,7 @@ const onWindows = (draw, msvcrt = null) => T => { WIN = true; MSVCRT = msvcrt; t
 const APPS = {
   appkata: { name: 'AppKata', ver: '0.2.0', date: 'Sep 24', host: 'github.com', repo: 'MojoKata/AppKata', forge: 'GitHub', logo: true,
     glyph: 'send', grad: ['#818cf8', '#4338ca'], trust: 5.0, rating: 4.0, n: 1, tags: ['foss', 'signed'],
-    summary: 'AppKata is a FOSS app store built on git. Apps come from your Sources and from Trusts.' },
+    summary: 'A FOSS app store built on git. Apps come from your Sources and from Trusts.' },
   localsend: { name: 'LocalSend', ver: '1.17.0', date: 'Sep 24', host: 'github.com', repo: 'localsend/localsend', forge: 'GitHub',
     glyph: 'send', grad: ['#22d3ee', '#2563eb'], trust: 4.7, rating: 4.5, n: 3, tags: ['foss', 'donation', 'offline'],
     summary: 'An open-source app to securely share files and messages with nearby devices over your local network, without an internet connection.' },
@@ -623,7 +623,7 @@ function detailPanel(T, key, o = {}) {
   const add = b => { s += b.s; bx += b.w + 8; };
   if (st === 'foreign') {
     add(button(bx, y, 'Installed outside AppKata', T, { ic: 'ban', disabled: true }));
-    s += para(x0, y + 54, pw, 'Found in /usr/bin via dpkg (obs-studio 30.0.2). Uninstall the existing copy first to manage it with AppKata.', T, { size: 12, lh: 17 }).s;
+    s += para(x0, y + 54, pw, 'Found in /usr/bin via dpkg (obs-studio 30.0.2). Uninstall the existing copy first to manage it here.', T, { size: 12, lh: 17 }).s;
     y += 44;
   } else if (!inst) {
     add(button(bx, y, 'Install', T, { ic: 'download', primary: !a.veto, danger: a.veto }));
@@ -645,11 +645,11 @@ function detailPanel(T, key, o = {}) {
     add(button(bx, y, 'Uninstall', T, { ic: 'trash', danger: true }));
     add(button(bx, y, 'Open', T, { ic: 'open' }));
     if (inst.system) {
-      s += para(x0, y + 54, pw, `${inst.system} updates this Flatpak automatically. AppKata shows new releases but leaves updating to it.`, T, { size: 12, lh: 17 }).s;
+      s += para(x0, y + 54, pw, `${inst.system} updates this Flatpak automatically. New releases are shown, and updating is left to it.`, T, { size: 12, lh: 17 }).s;
       y += 44;
     }
     if (inst.auto) {
-      s += para(x0, y + 54, pw, `AppKata only tracks its releases and leaves updating to the app. ${inst.by} says it updates itself; change this in Install options.`, T, { size: 12, lh: 17 }).s;
+      s += para(x0, y + 54, pw, `Its releases are tracked, and updating is left to the app. ${inst.by} says it updates itself; change this in Install options.`, T, { size: 12, lh: 17 }).s;
       y += 44;
     }
   }
@@ -1404,7 +1404,7 @@ function removeSourceDialog(T) {
   s += appIconArt(x0, dy + 28, 44, a, T);
   s += text(x0 + 58, dy + 48, 'Remove KeePassXC?', { size: 20, weight: 700, fill: T.text });
   s += text(x0 + 58, dy + 68, 'github.com/keepassxreboot/keepassxc', { size: 12, fill: T.muted, mono: true });
-  s += para(x0, dy + 112, iw, 'KeePassXC 2.7.10 was installed by AppKata. You can uninstall it too, or keep it installed.', T, { size: 13.5, lh: 21, fill: T.text }).s;
+  s += para(x0, dy + 112, iw, 'KeePassXC 2.7.10 is installed. You can uninstall it too, or keep it installed.', T, { size: 13.5, lh: 21, fill: T.text }).s;
   s += rect(x0, dy + 150, iw, 44, 11, T.accentSoft);
   [1, 2, 3].forEach((ti, i) => { s += avatar(x0 + 22 + i * 12, dy + 172, 9, TRUSTS[ti].auth[0], T, { ring: true, ringColor: T.accentSoft }); });
   s += para(x0 + 72, dy + 176.5, iw - 86, 'Also listed by 3 trusts, so it stays in the Catalog.', T, { size: 12.5, lh: 18, fill: T.text }).s;
@@ -1489,7 +1489,7 @@ function sourceSettingsDialog(T) {
   });
   y += 66;
   s += text(x0, y + 16, 'Download filter for Linux x86_64', { size: 14, weight: 700, fill: T.text });
-  s += para(x0, y + 36, iw, 'A regular expression for the file name. Leave it empty to let AppKata choose. Other platforms keep their own filter.', T, { size: 12, lh: 16 }).s;
+  s += para(x0, y + 36, iw, 'A regular expression for the file name. Leave it empty for the default choice. Other platforms keep their own filter.', T, { size: 12, lh: 16 }).s;
   s += input(x0, y + 68, iw, T, { value: 'linux-x86-64\\.AppImage$', mono: true, h: 38, size: 13, focus: true });
   s += `<circle cx="${x0 + 10}" cy="${y + 128}" r="10" fill="${T.okSoft}"/>` + icon('check', x0 + 4, y + 122, 12, T.ok, 2);
   s += text(x0 + 28, y + 132, 'LocalSend-1.18.2-linux-x86-64.AppImage', { size: 12, fill: T.text, mono: true });
@@ -1552,7 +1552,7 @@ function addTrustDialog(T) {         // R7.6.2
   let y = dy + 76;
   s += text(x0, y + 14, 'Repository or AppKata.md URL', { size: 13, weight: 700, fill: T.muted });
   s += input(x0, y + 24, iw, T, { value: 'https://github.com/kenji-mori/app-reviews', mono: true, h: 42 });
-  s += para(x0, y + 86, iw, 'AppKata looks for AppKata.md in the root or docs/ folder. The commit that last changed it must be signed (GPG or SSH).', T, { size: 12, lh: 16, fill: T.faint }).s;
+  s += para(x0, y + 86, iw, 'AppKata.md is looked for in the root or docs/ folder. The commit that last changed it must be signed (GPG or SSH).', T, { size: 12, lh: 16, fill: T.faint }).s;
   y += 126;
   s += text(x0, y + 16, 'Kenji’s app reviews', { size: 16, weight: 700, fill: T.text });
   s += text(x0, y + 38, 'AppKata.md · 21 apps · signed commit 8c41f2e', { size: 13, fill: T.muted });
@@ -1611,7 +1611,7 @@ function exeChoiceDialog(T) {        // Windows: an .exe AppKata couldn't classi
   s += appIconArt(x0, dy + 28, 40, a, T) + text(x0 + 54, dy + 55, 'Install Kdenlive 25.08.1', { size: 20, weight: 700, fill: T.text });
   s += iconBtn(x0 + iw - 12, dy + 48, 'x', T);
   let y = dy + 92;
-  s += text(x0, y + 22, 'AppKata couldn’t tell whether this download is a portable program or an installer.', { size: 14, fill: T.text });
+  s += text(x0, y + 22, 'Whether this download is a portable program or an installer couldn’t be told.', { size: 14, fill: T.text });
   y += 44;
   s += rect(x0, y, iw, 76, 12, T.accentSoft, { stroke: T.accent, sw: 2 });
   s += `<circle cx="${x0 + 26}" cy="${y + 38}" r="10" fill="${T.accent}"/><circle cx="${x0 + 26}" cy="${y + 38}" r="4" fill="#ffffff"/>`;
@@ -1972,7 +1972,7 @@ function versionsDetail(T) {
 const SETTINGS = [
   ['section', 'GENERAL'],
   ['seg', 'Theme', '', ['Match system', 'Dark', 'Light']],
-  ['toggle', 'Start in the tray at login', 'Keeps checking for updates; closing the window always leaves AppKata in the tray.', false],
+  ['toggle', 'Start in the tray at login', 'Keeps checking for updates; closing the window always leaves it in the tray.', false],
   ['toggle', 'Open appkata:// links', 'A “Get it on AppKata” link opens Add source with the project filled in.', true],
   ['section', 'REVIEWS'],
   ['path', 'Your AppKata.md', 'Where your reviews are saved.', '~/src/reviews/AppKata.md'],
@@ -2012,7 +2012,7 @@ const SETTINGS_WIN = SETTINGS.flatMap(r =>
     ['path', 'Install folder for everyone', 'Apps every account uses. Only you and administrators can change what’s in it.', 'C:\\Programs']]
   : r[1] === 'Add to the app menu' ? [['toggle', 'Add to the Start menu', 'A Start-menu shortcut for each app.', true]]
   : r[1] === 'Stable name for the current version' ? [['toggle', r[1], '<app>\\current → the current version’s folder, so shortcuts and command links survive updates.', true]]
-  : r[1] === 'Command links' ? [['toggle', r[1], 'A short command per app (e.g. localsend.cmd) in a folder AppKata adds to your PATH.', true]]
+  : r[1] === 'Command links' ? [['toggle', r[1], 'A short command per app (e.g. localsend.cmd) in a folder that is added to your PATH.', true]]
   : r[1] === 'Command links folder' ? [['path', r[1], '', 'C:\\Users\\you\\AppData\\Local\\AppKata\\bin']]
   : r[1] === 'Database' ? [['info', r[1], r[2], 'C:\\Users\\you\\AppData\\Local\\AppKata\\appkata.db', r[4]]]
   : r[1] === 'App log' ? [['info', r[1], r[2], 'C:\\Users\\you\\AppData\\Local\\AppKata\\Logs', r[4]]]
@@ -2153,7 +2153,7 @@ function installDialog(T, o = {}) {
   s += text(x0 + 54, dy + 55, 'Install Krita 5.2.11', { size: 20, weight: 700, fill: T.text });
   s += iconBtn(x0 + iw - 12, dy + 48, 'x', T);
   let y = dy + 92;
-  s += para(x0, y + 14, iw, 'This release can be installed two ways on Linux x86_64. Choose one; AppKata keeps to it for updates.', T, { size: 14, lh: 20, fill: T.text }).s;
+  s += para(x0, y + 14, iw, 'This release can be installed two ways on Linux x86_64. Choose one; updates keep to it.', T, { size: 14, lh: 20, fill: T.text }).s;
   y += 52;
   const cards = [
     ['AppImage', 'Portable', 'Runs from your install folder; no admin password. Updates replace the file.', 'krita-5.2.11-x86_64.AppImage', '312 MB', true],
@@ -2221,7 +2221,7 @@ function installDialogWindows(T) {
   s += text(x0 + 54, dy + 55, 'Install options for KeePassXC', { size: 20, weight: 700, fill: T.text });
   s += iconBtn(x0 + iw - 12, dy + 48, 'x', T);
   let y = dy + 88;
-  s += para(x0, y + 14, iw, 'This release can be installed two ways on Windows x86_64. Choose one; AppKata keeps to it for updates.', T, { size: 14, lh: 20, fill: T.text }).s;
+  s += para(x0, y + 14, iw, 'This release can be installed two ways on Windows x86_64. Choose one; updates keep to it.', T, { size: 14, lh: 20, fill: T.text }).s;
   y += 50;
   const cards = [
     ['zip archive', 'Portable', 'Runs from your install folder; no admin password. Updates replace the file.', 'KeePassXC-2.7.10-Win64.zip', '33 MB', true],
@@ -2261,7 +2261,7 @@ function installDialogWindows(T) {
   y += 82;
   s += rect(x0, y, iw, 76, 12, T.input, { stroke: T.border });
   s += checkbox(x0 + 16, y + 14, false, T) + text(x0 + 44, y + 28, 'This app updates itself', { size: 13, weight: 700, fill: T.text });
-  s += para(x0 + 16, y + 48, iw - 32, 'AppKata installs it and shows new releases, but leaves updating to the app. AppKata can’t turn an app’s own updater off.', T, { size: 12, lh: 16 }).s;
+  s += para(x0 + 16, y + 48, iw - 32, 'It is installed and its new releases are shown, but updating is left to the app. An app’s own updater can’t be turned off.', T, { size: 12, lh: 16 }).s;
   const by = dy + dh - 58;
   const sb = button(x0 + iw, by, 'Save', T, { primary: true, anchor: 'end' });
   s += sb.s + button(x0 + iw - sb.w - 10, by, 'Cancel', T, { anchor: 'end' }).s;
@@ -2298,7 +2298,7 @@ function installChannelsDialog(T) {
   s += text(x0 + 54, dy + 55, 'Install LocalSend 1.18.2', { size: 20, weight: 700, fill: T.text });
   s += iconBtn(x0 + iw - 12, dy + 48, 'x', T);
   let y = dy + 92;
-  s += para(x0, y + 14, iw, 'LocalSend can be installed three ways on Ubuntu 24.04 (x86_64). Choose one; AppKata keeps to it for updates.', T, { size: 14, lh: 20, fill: T.text }).s;
+  s += para(x0, y + 14, iw, 'LocalSend can be installed three ways on Ubuntu 24.04 (x86_64). Choose one; updates keep to it.', T, { size: 14, lh: 20, fill: T.text }).s;
   y += 52;
   const cards = [
     { kind: 'Flathub', pills: [['Flatpak', T.track, T.muted], ['Verified', T.okSoft, T.ok, 'shieldCheck'], ['Recommended', T.surface, T.accent]], size: '48 MB', on: true,
@@ -2307,7 +2307,7 @@ function installChannelsDialog(T) {
       foot: [['Recommended by mara-dev / foss-picks', T.accent], ['\u00a0· GNOME Software updates Flatpaks automatically', T.warn]] },
     { kind: 'AppImage', pills: [['Portable', T.okSoft, T.ok], ['GitHub release', T.track, T.muted]], size: '92 MB',
       mono: 'LocalSend-1.18.2-linux-x86-64.AppImage',
-      desc: 'Runs from your install folder; no admin password. AppKata updates it.' },
+      desc: 'Runs from your install folder; no admin password. Updates replace the file.' },
     { kind: 'Ubuntu package', pills: [['System package', T.track, T.muted], ['universe', T.track, T.muted]], size: '41 MB',
       mono: 'localsend 1.14.0-1 · apt',
       desc: 'Installed for all users with apt; needs your admin password. Ubuntu’s updates keep it current.',
@@ -2336,7 +2336,7 @@ function installChannelsDialog(T) {
   s += radio(x0 + 26, y + 52, true, T) + text(x0 + 44, y + 57, 'Let GNOME Software update it', { size: 13, weight: 700, fill: T.text });
   s += text(x0 + 44 + tw('Let GNOME Software update it ', 13, { bold: true }), y + 57, '(detected: automatic Flatpak updates are on)', { size: 12, fill: T.muted });
   s += radio(x0 + 26, y + 82, false, T) + text(x0 + 44, y + 87, 'AppKata updates it', { size: 13, weight: 700, fill: T.text });
-  s += text(x0 + 44 + tw('AppKata updates it ', 13, { bold: true }), y + 87, '— GNOME Software keeps updating it too; AppKata can’t turn that off', { size: 12, fill: T.muted });
+  s += text(x0 + 44 + tw('AppKata updates it ', 13, { bold: true }), y + 87, '— GNOME Software keeps updating it too; that can’t be turned off', { size: 12, fill: T.muted });
   y += 120;
   s += text(x0, y + 8, 'Portable options appear when you choose the AppImage.', { size: 12, fill: T.faint });
   const by = dy + dh - 58;
@@ -2584,7 +2584,7 @@ function sandboxAdvanced(T) {
 const SETTINGS_SANDBOX = SETTINGS.flatMap(r => r[0] === 'section' && r[2] === 'accounts' ? [
   ['section', 'SANDBOX', 'sandbox'],
   ['note', 'Runs portable apps and AppImages in a sandbox (bubblewrap): their own home folder, their files read-only, and only the folders and network you allow. Flatpaks have their own sandbox.'],
-  ['warnnote', 'This session lets any app capture the screen, read the clipboard and type into other windows — true on X11 (Mint’s default Cinnamon) and on wlroots Wayland (e.g. sway). The sandbox protects your files, not those; a GNOME/mutter Wayland session closes it, and AppKata will too in a later release.'],
+  ['warnnote', 'On X11 the sandbox protects your files, but an app can still capture the screen, read the clipboard and send keystrokes to other windows. Log into a GNOME Wayland session to close this (KDE’s closes all but the clipboard), or accept it per app.'],
   ['info', 'System support', 'A one-time setup this system needs before the sandbox can run (asks for your password once).', 'Not enabled', ['Set up…']],
   ['seg', 'New GUI apps', 'Reviewed apps follow their review; unreviewed GUI apps use Strict. Each app can differ, in its Install options.', ['Off', 'Standard', 'Strict'], 1],
   ['select', 'Apps no Trust has reviewed', '', 'Strict'],
@@ -2657,7 +2657,7 @@ const SCREENS = [
   ['S12-confirm-trust-signer', T => confirmDialog(T, sourcesView(T, { trust: 2 }), { title: 'Trust nadia@desk.coop?', action: 'Trust signer', ic: 'shieldCheck', danger: false,
     body: 'Their signed changes to desk-collective / reviews will be accepted, including the ones waiting now.' }), ['dark']],
   ['S13-confirm-ignore-signer', T => confirmDialog(T, sourcesView(T, { trust: 2 }), { title: 'Ignore nadia@desk.coop?', action: 'Ignore', ic: 'ban',
-    body: 'The changes they signed stay unapplied. If they sign again, AppKata asks again.' }), ['dark']],
+    body: 'The changes they signed stay unapplied. If they sign again, you are asked again.' }), ['dark']],
   ['U01-audit', T => auditView(T), ['dark', 'light']],
   ['X01-app-menu', T => catalogView(T, { menu: true }), ['dark', 'light']],
   ['X02-tray', T => trayScene(T), ['dark', 'light']],
@@ -2681,7 +2681,7 @@ const SCREENS = [
   ['X06-about', T => aboutDialog(T), ['dark', 'light']],
   ['X14-install-appkata', T => selfInstallScene(T), ['dark', 'light']],
   ['X07-confirm-remove-token', T => confirmDialog(T, settingsDialog(T, 'accounts'), { title: 'Remove the token for github.com?', action: 'Remove token',
-    body: 'AppKata will use github.com without a token, with its lower rate limit.' }), ['dark']],
+    body: 'github.com will be used without a token, with its lower rate limit.' }), ['dark']],
   ['X08-confirm-remove-relay', T => confirmDialog(T, settingsDialog(T, 'accounts'), { title: 'Remove wss://nos.lol?', action: 'Remove relay',
     body: 'Explore will stop searching this relay for ngit repositories.' }), ['dark']],
   ['X09-confirm-quit', T => confirmDialog(T, appsView(T, { busy: true }), { title: 'Quit while installing?', action: 'Quit AppKata', ic: 'power',
@@ -2710,7 +2710,7 @@ const SCREENS = [
   ['W02-install-options', onWindows(T => installDialogWindows(T)), ['dark', 'light']],
   ['W03-msvcrt', onWindows(T => confirmDialog(T, appsView(T, { detail: 'flameshot' }), { app: 'flameshot', title: 'Install the Visual C++ run-time?',
     action: 'Install run-time', ic: 'download', danger: false,
-    body: 'Flameshot needs the Microsoft Visual C++ Run-time, which isn’t on this computer. AppKata downloads it from Microsoft and installs it for every account on this computer, so Windows asks for administrator rights once.' }), 'flameshot'), ['dark', 'light']],
+    body: 'Flameshot needs the Microsoft Visual C++ Run-time, which isn’t on this computer. It is downloaded from Microsoft and installed for every account on this computer, so Windows asks for administrator rights once.' }), 'flameshot'), ['dark', 'light']],
   ['W04-msvcrt-chip', onWindows(T => appsView(T, { detail: 'flameshot', msvcrtTip: true }), 'flameshot'), ['dark', 'light']],
   ['W05-settings-windows', onWindows(T => settingsDialog(T, 'portable', SETTINGS_WIN)), ['dark', 'light']],
 ];

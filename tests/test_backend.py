@@ -7209,3 +7209,104 @@ def test_a_downloaded_setup_that_is_no_update_any_more_is_forgotten_with_its_fil
     assert version == __version__ and not {"pendingSetup", "pendingSha256", "pendingSignature"} & set(rec) and rec["verified"] == "adopted"
     assert not os.path.exists(did.file)
     assert not next(a for a in be._apps if a.get("self"))["restartNeeded"]
+
+
+# CR1 #1024 (found after #961's sweep). The mockups' renderer, screenshots/src/render.js, kept the messages' old
+# wording: about twenty texts that name the app as the speaker ("AppKata couldn't tell whether ...", "... to let
+# AppKata choose", "AppKata will use github.com without a token"), which the window no longer says. How it slipped
+# past: #961's test reads every text of the code, and the renderer is no code of the app; nothing read it against
+# the window. The class is "a second copy of the window's words that nothing holds to the first", so each text of
+# the renderer that names the app is one of three kinds here, or fails: the window's own words, found there as they
+# are written; a text with the mockup's own data in it, held to the window's words by its parts; or a text of a
+# screen only the mockups have, listed with why. And each text reworded in the window since is held to its parts.
+_MOCKUP_TEXTS = {
+    # the renderer's text: the window's words in it, each as the window's source writes them
+    "A FOSS app store built on git. Apps come from your Sources and from Trusts.": ["A FOSS app store built on git. Apps come from your Sources and from Trusts."],
+    "Found in /usr/bin via dpkg (obs-studio 30.0.2). Uninstall the existing copy first to manage it here.": ["Uninstall the existing copy first to manage it here."],
+    "${inst.system} updates this Flatpak automatically. New releases are shown, and updating is left to it.": [" updates this ", " automatically. New releases are shown", ", and updating is left to it."],
+    "Its releases are tracked, and updating is left to the app. ${inst.by} says it updates itself; change this in Install options.":
+        ["Its releases are tracked", ", and updating is left to the app. ", " says it updates itself; change this in Install options."],
+    "KeePassXC 2.7.10 is installed. You can uninstall it too, or keep it installed.": [" is installed. You can uninstall it too, or keep it installed."],
+    "A regular expression for the file name. Leave it empty for the default choice. Other platforms keep their own filter.":
+        ["A regular expression for the file name. Leave it empty for the default choice. Other platforms keep their own filter."],
+    "AppKata.md is looked for in the root or docs/ folder. The commit that last changed it must be signed (GPG or SSH).":
+        ["AppKata.md is looked for in the root or docs/ folder. The commit that last changed it must be signed (GPG or SSH)."],
+    "Whether this download is a portable program or an installer couldn't be told.": ["Whether this download is a portable program or an installer couldn't be told."],
+    "Keeps checking for updates; closing the window always leaves it in the tray.": ["Keeps checking for updates; closing the window always leaves it in the tray."],
+    "A short command per app (e.g. localsend.cmd) in a folder that is added to your PATH.": ["A short command per app (e.g. localsend.cmd) in a folder that is added to your PATH."],
+    "This release can be installed two ways on Linux x86_64. Choose one; updates keep to it.": ["This release can be installed ", " ways on ", ". Choose one; updates keep to it."],
+    "This release can be installed two ways on Windows x86_64. Choose one; updates keep to it.": ["This release can be installed ", " ways on ", ". Choose one; updates keep to it."],
+    "LocalSend can be installed three ways on Ubuntu 24.04 (x86_64). Choose one; updates keep to it.": [" can be installed ", " ways on ", ". Choose one; updates keep to it."],
+    "It is installed and its new releases are shown, but updating is left to the app. An app's own updater can't be turned off.":
+        ["It is installed and its new releases are shown, but updating is left to the app. An app's own updater can't be turned off."],
+    "Runs from your install folder; no admin password. Updates replace the file.": ["Runs from your install folder; no admin password. Updates replace the file."],
+    "— GNOME Software keeps updating it too; that can't be turned off": [" keeps updating it too; that can't be turned off"],
+    "The changes they signed stay unapplied. If they sign again, you are asked again.": ["The changes they signed stay unapplied. If they sign again, you are asked again."],
+    "github.com will be used without a token, with its lower rate limit.": [" will be used without a token, with its lower rate limit."],
+    ("Flameshot needs the Microsoft Visual C++ Run-time, which isn't on this computer. It is downloaded from Microsoft and installed for every account on "
+     "this computer, so Windows asks for administrator rights once."):
+        [" needs the Microsoft Visual C++ Run-time, which isn't on this computer. It is downloaded",
+         " from Microsoft and installed for every account on this computer, so Windows asks for administrator rights once."],
+    ("On X11 the sandbox protects your files, but an app can still capture the screen, read the clipboard and send keystrokes to other windows. "
+     "Log into a GNOME Wayland session to close this (KDE's closes all but the clipboard), or accept it per app."):
+        ["On X11 the sandbox protects your files, but an app can still capture the screen, read the ",
+         "clipboard and send keystrokes to other windows. Log into a GNOME Wayland session to close ", "this (KDE's closes all but the clipboard), or accept it per app."],
+    # ...and those that name the product, with the mockup's own data
+    "AppKata 0.2.0 is installed. Restart to finish updating; you're running 0.1.0.": [" is installed. Restart to finish updating; you're running "],
+    "AppKata 0.1.0 is running from where it was downloaded. Install it to keep it in your app menu and let it update itself.":
+        [" is running from where it was downloaded. Install it to keep it in your app"],
+}
+# Texts of the renderer that name the app and have no words of the window to be held to, each with why
+_MOCKUP_ONLY = {
+    "AppKata · Last checked 14:00": "the tray icon's tooltip, which the system draws: the product's name, as a title",
+    "Installing: LocalSend (Downloading 45%), AppKata (Waiting), Signal Desktop (Waiting)": "the mockup's own data in Quit's list: the product as an app of the list",
+    "A built-in template by name, then just what differs (an extra folder). AppKata ships the templates; several Trusts → the strictest, and only what they all allow":
+        "a note of the design beside a review's file, on a screen only the mockups have",
+    "Suggestions only: what you choose for an app in AppKata always wins.": "the same screen's note",
+    "Disable the app's own updater — AppKata updates it": "an option the mockups proposed and the window doesn't have (its sandbox takes updates over, R17.12)",
+    "Required with the sandbox on: the read-only install folder blocks self-update, so AppKata takes it over.": "that option's hint",
+    "AppKata takes over updates. Without this, AppKata installs the app and shows new releases but leaves updating to the app.": "that option's hint",
+    "AppKata updates it ": "the window's \"AppKata updates it\", with the space the mockup's layout adds",
+}
+
+
+def _mockup_texts():
+    """Each text the mockups' renderer writes, as [(line, text)]: its string literals, a quote written `’` as `'`."""
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "screenshots", "src", "render.js"), encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    return [(n, (m.group(1) or m.group(2) or "").replace("’", "'").replace("\\'", "'"))
+            for n, line in enumerate(lines, 1) for m in re.finditer(r"'((?:[^'\\]|\\.)*)'|`((?:[^`\\]|\\.)*)`", line)]
+
+
+def _the_windows_words():
+    """The app's own source, where the window's words are written: its QML and its Python."""
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    text = []
+    for pattern in ("src/appkata/qml/*.qml", "src/appkata/*.py", "src/appkata_core/*.py"):
+        for path in sorted(glob.glob(os.path.join(here, pattern))):
+            with open(path, encoding="utf-8") as f:
+                text.append(f.read())
+    return "\n".join(text)
+
+
+def test_the_mockups_texts_that_name_the_app_are_the_windows_words_or_listed_with_why():
+    texts, window = _mockup_texts(), _the_windows_words()
+    written = {text for _, text in texts}
+    # each listed text is in the renderer, and each of its parts is in the window's source and in the text, in order
+    for text, parts in _MOCKUP_TEXTS.items():
+        assert text in written, text
+        at = 0
+        for part in parts:
+            assert f'"{part}' in window or f'{part}"' in window or part in window, (text, part)
+            assert part in text[at:], (text, part)
+            at = text.index(part, at) + len(part)
+    assert set(_MOCKUP_ONLY) <= written, set(_MOCKUP_ONLY) - written
+    # the rule: a text that names the app is the window's own, as it is written there, or one of the two lists
+    unheld = [(line, text) for line, text in texts
+              if _names_it(text) and text not in _MOCKUP_TEXTS and text not in _MOCKUP_ONLY and f'"{text}"' not in window and text != "AppKata"]
+    assert unheld == []
+    # and none says the app does, can't or will do a thing: the wording #961 took out of the window
+    speaks = re.compile(r"\bAppKata (can't|couldn't|doesn't|won't|will|looks|asks|only|keeps to|adds|downloads|installs it|shows)\b|by AppKata\b|let AppKata\b|with AppKata\b")
+    assert [(line, text) for line, text in texts if speaks.search(text) and text not in _MOCKUP_ONLY] == []
+    assert len([t for _, t in texts if _names_it(t)]) > 30         # (the reader reads: the names on buttons and titles are there)
