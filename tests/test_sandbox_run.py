@@ -649,7 +649,7 @@ def _bus_conf(env, starts=()) -> str:
 
 
 class _Bus:
-    """A real session bus for the test user (dbus-daemon), torn down afterwards: in the runtime
+    """A real session bus for the test user (dbus-daemon), torn down afterward: in the runtime
     folder, where a login session's is, at the socket file `at`, or on an abstract socket, where
     dbus 1.12 put a dbus-run-session bus (R17.9)."""
 
@@ -3135,7 +3135,7 @@ def test_the_proxy_dying_mid_run_fails_the_apps_bus_calls_but_not_its_run(env):
 
 
 def test_an_appimage_whose_runtime_unpacks_nothing_is_refused_with_a_message(env):
-    # A runtime that doesn't honour --appimage-extract (a type-1 AppImage, a broken download): the
+    # A runtime that doesn't honor --appimage-extract (a type-1 AppImage, a broken download): the
     # launcher must say so and exit, not run a missing AppRun or loop on extraction.
     (env.home / "apps" / "img").mkdir(parents=True)
     img = env.home / "apps" / "img" / "Img.AppImage"

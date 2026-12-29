@@ -1824,8 +1824,8 @@ def _spellings(address):
     rest, (user, at, host_port) = address[len(before) + len(host_part):], host_part.rpartition("@")
     name, colon, port = host_port.partition(":")
     escaped = lambda keep, case: "".join(c if keep(c) else "".join(getattr(f"%{b:02X}", case)() for b in c.encode()) for c in name)
-    return {before + user + at + spelt + colon + port + rest
-            for spelt in (escaped(str.isascii, "upper"), escaped(str.isascii, "lower"), escaped(lambda c: False, "upper"))}
+    return {before + user + at + spelled + colon + port + rest
+            for spelled in (escaped(str.isascii, "upper"), escaped(str.isascii, "lower"), escaped(lambda c: False, "upper"))}
 
 
 def _ends(address):
@@ -1949,9 +1949,9 @@ def test_a_host_written_with_escapes_is_the_host_it_is_without_them(no_network, 
     if raw[0] != "TwoHosts":
         sent = raw[1].rpartition("@")[2]                        # what urllib looks up, checks the certificate for and sends as Host
         assert sent.isascii() and "%" not in sent and "xn--" in sent
-    spelt = _spellings(address)
-    assert len(spelt) == 3
-    for one in spelt:
+    spelled = _spellings(address)
+    assert len(spelled) == 3
+    for one in spelled:
         assert _ends(one) == raw, (ascii(one), raw)
     assert no_network == []
 
@@ -2084,13 +2084,13 @@ def test_what_a_download_sends_for_any_spelling_of_a_host_part_has_no_escape_lef
     # the docstring's own words, as an invariant: "the form written back has no % in it, so what is judged here is what is sent"
     for address in _HOSTS_RAW:
         host_part = address.split("//")[1].split("/")[0]
-        for spelt in {address, *_spellings(address), address.replace(host_part, host_part.replace(":", "%3A")),
+        for spelled in {address, *_spellings(address), address.replace(host_part, host_part.replace(":", "%3A")),
                       address.replace(host_part, host_part + "%3A443")}:
             try:
-                req = install._request(spelt)
+                req = install._request(spelled)
             except install.NotFetched:
                 continue
-            assert "%" not in req.host and req.host.isascii(), (ascii(spelt), req.host)
+            assert "%" not in req.host and req.host.isascii(), (ascii(spelled), req.host)
     assert no_network == []
 
 
@@ -2916,7 +2916,7 @@ AN_UPDATES_BUNDLE = {
              origins={NEWER_RUNTIME: "flathub"}, stuck=["flathub"]),
         BROUGHT.format("flathub") + ", which couldn't be taken out again: flathub is still there. " + KEPT,
         [RUNTIME, HELLO, NEWER_RUNTIME], ["aktest", "hello-origin", "flathub"]),
-    "flatpak can't list the remotes afterwards": (
+    "flatpak can't list the remotes afterward": (
         dict(prints=f"Updating {HELLO}\n", brings={"flathub": [ELSEWHERE, ""]}, breaks=["remotes"]),
         "flatpak couldn't list your remotes after it installed the bundle, so what the bundle added to them isn't known. "
         "`flatpak remotes --user` lists them. " + KEPT, [RUNTIME, HELLO], ["aktest", "hello-origin", "flathub"]),
@@ -2951,13 +2951,13 @@ def test_an_update_through_a_flatpak_bundle_that_brings_a_remote_is_kept_and_rec
     assert sorted(state()["installed"]) == sorted(refs) and list(state()["remotes"]) == remotes
     assert not any(c[0] == "uninstall" for c in state()["calls"])           # nothing the updated app runs on is asked to go
     assert [c[:-1] for c in state()["calls"] if c[0] == "remote-delete"] == \
-        ([["remote-delete", "--user", "--force", "flathub"]] if says and "afterwards" not in case else [])
+        ([["remote-delete", "--user", "--force", "flathub"]] if says and "afterward" not in case else [])
     assert _downloads() == []
     req = " ".join(reqdocs.item("R4.3.2").split())
     assert "where the bundle's app was installed before, flatpak has updated it by the time the remote is there to see" in req
     assert "The remote alone is taken out again" in req and "the update is recorded like any other" in req
     assert f'"{REMOTE_OUT.replace("flathub", "<remote>").replace(ELSEWHERE, "<address>")}"' in req
-    assert "Where the remote couldn't be taken out, or flatpak couldn't list the remotes afterwards, the notice says that in its place" in req
+    assert "Where the remote couldn't be taken out, or flatpak couldn't list the remotes afterward, the notice says that in its place" in req
 
 
 # ---------------------------------------------------------------- a bundle that brings the real Flathub (R4.3.2, R16.3.4; B1-1's follow-on)
@@ -3069,7 +3069,7 @@ def test_a_flatpak_bundle_is_refused_as_before_where_adding_flathub_isnt_what_it
 
 @linux_only
 def test_an_update_through_a_bundle_that_brings_flathub_is_kept_as_any_other_and_asks_nothing(env, server, flatpak_stub):
-    # P1-3's road keeps its behaviour: the app was installed before, flatpak has updated it, and the remote alone is taken out
+    # P1-3's road keeps its behavior: the app was installed before, flatpak has updated it, and the remote alone is taken out
     will, state = flatpak_stub
     will(**WITH_ITS_RUNTIME)
     first = _bundle(server)
@@ -3150,7 +3150,7 @@ def test_a_flathub_that_cant_be_added_for_a_bundle_is_an_install_error_and_nothi
 
 @linux_only
 def test_a_flatpak_bundle_isnt_installed_where_flatpak_cant_list_the_remotes(env, server, flatpak_stub):
-    # what the bundle would add couldn't be told afterwards, so nothing is installed (B1-1)
+    # what the bundle would add couldn't be told afterward, so nothing is installed (B1-1)
     will, state = flatpak_stub
     will(f"Installing {HELLO}\n", [HELLO], broken=["remotes"])
     a = _bundle(server)
@@ -3844,7 +3844,7 @@ def test_whichever_step_of_an_install_fails_nothing_of_it_is_left(env, server, t
     # step is made to fail here, whatever would make it fail on a user's computer (a full disk, a
     # folder that can't be written), for a first install, an update, the update that moves an app
     # which updated itself into version folders (R17.12: its file is renamed first) and a switch to a
-    # kept version, of an app that has a sandbox launcher and one that has none: afterwards every
+    # kept version, of an app that has a sandbox launcher and one that has none: afterward every
     # file, link and folder and the installs table are what they were, so the next step that changes
     # the disk before the record is stored fails this test too.
     from appkata_core import sandbox
@@ -3897,7 +3897,7 @@ def test_whichever_step_of_an_install_fails_nothing_of_it_is_left(env, server, t
 def test_a_failed_first_install_takes_nothing_that_was_there_before_it(env, server, tmp_path, monkeypatch):
     # What takes a failed install back removes only what the install made: a folder of the user's
     # where the app's goes, and the private home an earlier uninstall kept for this app (R17.14),
-    # with what is in them, are there afterwards.
+    # with what is in them, are there afterward.
     from appkata_core import sandbox
     (tmp_path / "apps" / "demo-tool").mkdir(parents=True)
     (tmp_path / "apps" / "demo-tool" / "notes.txt").write_text("mine")
@@ -4414,7 +4414,7 @@ def test_the_versions_an_app_has_are_there_until_the_new_one_is_installed(env, s
     # same version installed again), deleted by _place before the new one was in; the versions of
     # an app that updates itself from now on; and the kept version an update retires (Keep older
     # versions, R4.3.1.5), deleted before the record that drops it was stored. So each road here
-    # is made to fail at each step after the download, and afterwards every file, link and folder
+    # is made to fail at each step after the download, and afterward every file, link and folder
     # and the installs table are what they were; then the same update succeeds and leaves nothing
     # set aside, and uninstalling leaves nothing at all.
     nothing = _left(tmp_path, env)
@@ -4593,7 +4593,7 @@ def test_a_sandbox_change_is_made_whole_when_the_user_has_taken_the_command_link
     # still started it, by the record; turned on, the menu started the app sandboxed and Open
     # didn't. Checking first would leave the old launcher under the new choice, and the launcher is
     # the enforcement (R17.4), so the rewrite is made in full, without the command link, and the
-    # record says why there is none. Afterwards the launcher, the menu entry, the record and what
+    # record says why there is none. Afterward the launcher, the menu entry, the record and what
     # AppKata starts agree, the user's file is as it was, and the link comes once its place is free.
     from appkata_core import sandbox
     cmd, home, their_program = tmp_path / "cmd", tmp_path / "apps" / "demo-tool", tmp_path / "opt" / "their-tool"
@@ -6134,7 +6134,7 @@ def test_an_appkata_started_by_appkata_begins_from_the_users_environment_and_kee
 # environment and is told `--data-dir`'s folder by argument) and wrote it nowhere. R1.3 speaks of programs that
 # aren't AppKata and, since P1-4, of the AppKatas its setup starts, so nothing held this start to a text and a later
 # change could drop it unseen. How it slipped past: the fix's test asks what the code does and no requirement what
-# it should. The class is behaviour a fix adds with no sentence to trace it to. So R1.3 says it, and this holds the
+# it should. The class is behavior a fix adds with no sentence to trace it to. So R1.3 says it, and this holds the
 # sentence to the one function both roads call.
 def test_r1_3_says_an_appkata_that_appkata_starts_begins_from_the_users_environment_with_data_dir_as_an_argument():
     import ast

@@ -19,9 +19,9 @@ at that size, and smaller windows aren't tested.
 
 R5.2.2. **Text.** With the graphics card's backend, on any system, AppKata asks Qt to draw its text
 as curves (Qt's curve renderer). Qt 6.12's other text rendering (distance field, its default, and
-native on 6.12.0) ends AppKata when a text is laid out again after it was drawn: its text, colour or
+native on 6.12.0) ends AppKata when a text is laid out again after it was drawn: its text, color or
 width changed, or a text of more than 10,000 characters moved (a fault of Qt's). Curves are what
-AppKata asks for, not all Qt draws: colour glyphs (emoji) and fonts that don't scale smoothly
+AppKata asks for, not all Qt draws: color glyphs (emoji) and fonts that don't scale smoothly
 (bitmap fonts) Qt still draws natively. That backend is every system's default but Windows'
 (R15.13).
 
@@ -149,10 +149,10 @@ unless prereleases are on (R11.1.2) or one is installed.
 - It shows the newest available version, the installed version, and up to 5 versions older
   than the lower of the two.
 - The installed version has a "▶" marker on its left, the row is tinted in the success
-  colour, and it says "Installed".
+  color, and it says "Installed".
 - The newest available version has a "★" after it.
-- Every other row has small icon-only buttons on the right, labelled by tooltips: **Install**
-  (download icon; **Update**, in the accent colour, for the newest when an older one is
+- Every other row has small icon-only buttons on the right, labeled by tooltips: **Install**
+  (download icon; **Update**, in the accent color, for the newest when an older one is
   installed). Installing a version older than the newest **pins** the app at that version
   (9.5), so the next sync doesn't upgrade it again; a note under the list says so.
 - A version kept in the app's folder (R4.3.1.5) has a **Kept** chip; its install button's tooltip
@@ -169,7 +169,7 @@ lists the app. Each row shows:
 - A disclosure arrow that expands the review section (R10.3) as rendered Markdown.
 
 The first review with a section starts expanded. The user's own review, when there is one,
-comes first and is labelled "Your review".
+comes first and is labeled "Your review".
 
 R5.7.7. **Release notes** for the latest version, collapsed after 6 lines.
 

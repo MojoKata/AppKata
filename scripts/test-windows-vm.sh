@@ -220,7 +220,7 @@ PY
     run "Expand-Archive -Force $D/tour-data.zip $D"
     ARGS=""; [ -n "$ONLY" ] && ARGS=",'--tour-only','$ONLY'"
     # the tour saves DIR/dark and DIR/light itself. It runs in the signed-in console session, as a
-    # user would: the SSH session (session 0) has no real display, and dialogs land off-centre there.
+    # user would: the SSH session (session 0) has no real display, and dialogs land off-center there.
     # The screen is 1920 x 1080 while it runs, the design point (R5.2.1), and the tour's
     # window takes what the taskbar leaves, as maximized. The screens show a neutral account's
     # folders, C:\Users\you, as the mockups do, not the VM's account: the tour gets that profile,

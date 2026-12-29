@@ -156,7 +156,7 @@ def channel_view(rec: dict, version: str, releases: list[dict], det, check: dict
         remote = rec.get("remote") or "flathub"
         if not channels.checkable("flatpak", remote):
             # the check kept for the app ID is Flathub's, of Flathub's build: a copy from another
-            # remote is labelled with the remote's name alone, and shows no check (CR1.6-8)
+            # remote is labeled with the remote's name alone, and shows no check (CR1.6-8)
             check = {}
         flag = check.get("verified")
         name = "Flathub" if remote == "flathub" else remote

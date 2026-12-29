@@ -214,7 +214,7 @@ nothing updates from then on, and the update is recorded like any other. The ins
 so after "installed": "This Flatpak bundle set up a remote of its own on this computer, <remote>
 (<address>). The remote was taken out again. The update is kept: the app was installed before,
 and flatpak had updated it by then", and names what flatpak installed from that remote. Where the
-remote couldn't be taken out, or flatpak couldn't list the remotes afterwards, the notice says that
+remote couldn't be taken out, or flatpak couldn't list the remotes afterward, the notice says that
 in its place, and the update is kept and recorded all the same.
 
 R4.3.3. **System packages** (`.deb`, `.rpm`, `.msi`, `.exe` installers, `.msix`).

@@ -1,7 +1,7 @@
 """Every statement of fact the Sandbox dialog makes has evidence (round six, "UI text as claims").
 
 Round five found three hints stating things that were not so, and round six a fourth (the camera
-portal "asks you first"). The dialog contract test drives behaviour, not wording, and the claims
+portal "asks you first"). The dialog contract test drives behavior, not wording, and the claims
 table in docs/architecture/A1-app-sandboxing/ covers the spec, not the QML. This test reads every `hint:` string
 in SandboxDialog.qml and requires a row for it in the design doc's "UI text and its evidence"
 table (matched on the hint's first words), so a new or changed hint without evidence fails here.

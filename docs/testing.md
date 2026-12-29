@@ -10,7 +10,7 @@ together; Fedora, RHEL and its rebuilds come back if RPM packaging is taken up a
 |---|---|---|
 | 1 | every change | the whole suite in one container: the gate for every commit (about 2 minutes); CI runs it too, with both builds, on every pull request and push to `master` |
 | 2 | before pushing, with a CI build in parallel | fast checks of what most changes can break, side by side (about 5 minutes) |
-| 3 | in parallel, "just to be sure" | slower or specialised environments, side by side (about 15 minutes; the two Ubuntu VMs one after the other, since they share files) |
+| 3 | in parallel, "just to be sure" | slower or specialized environments, side by side (about 15 minutes; the two Ubuntu VMs one after the other, since they share files) |
 
 CI ([`github-workflows.md`](github-workflows.md)) runs tier 1 (in 7 parts, measured by coverage.py),
 the package channels' containers, the sandbox's `launcher` and `launcher-lmde7` containers, the
@@ -31,6 +31,24 @@ summary line counts both. The lists: `tier1` (CI's too), `launcher-mint22.3` and
 A skip that comes and goes with the machine (a VM that can't resolve names, a tool missing from an
 image) is a fault of the run, not an entry for the list: the DNS test waits a minute for the
 resolver before it skips.
+
+### Spelling
+
+AppKata's text is in US English (the owner's rule, in the shared [`agents/CLAUDE.md`](../agents/CLAUDE.md)):
+code and its identifiers, comments, documents, test names and UI text. "cancelled" and "cancelling"
+are the one exception, and another program's own names and messages stay as it spells them.
+[`scripts/spelling.py`](../scripts/spelling.py) holds it:
+
+- `python3 scripts/spelling.py check` lists every British form left in the files git tracks, as
+  `file:line:word`, and exits 1 if there are any. `tests/test_spelling.py` runs it in tier 1.
+- `python3 scripts/spelling.py fix [PATH...]` rewrites them, keeping each word's case, in every
+  tracked text file or only in the paths given. Run it after merging work begun before the rule,
+  then read the diff: a string something outside reads (a registry value, a file's name on disk, a
+  protocol's word) stays, and goes in the allow list.
+
+The forms, the allow list (each outside text with its reason) and the files not read (recorded
+output that quotes text as it was, and other projects' own text) are in
+[`scripts/spelling.json`](../scripts/spelling.json).
 
 ## Environments
 
@@ -104,7 +122,7 @@ Each release gets one **tracking issue**, and each environment a **sub-issue** o
 - **A run is a comment** on its sub-issue: the run's `report.md`, which is Markdown already
   (`gh issue comment <n> --body-file appkata-fieldtest-…/report.md`), and its `.tar.gz`, attached
   through the web page (`gh` can't attach files). The tester ticks each box the run answered "yes".
-- **A "no" is a bug**: its own issue, labelled `bug`, linked from the box it leaves unticked. The
+- **A "no" is a bug**: its own issue, labeled `bug`, linked from the box it leaves unticked. The
   box is ticked once a later run, after the fix, answers "yes".
 - **Review files record the outcome only**: the release's issue number and how it closed.
 

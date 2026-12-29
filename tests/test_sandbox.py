@@ -878,7 +878,7 @@ def test_a_grant_that_would_show_the_session_bus_socket_is_refused_wherever_it_l
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", f"unix:path={folder}/dbus-MZ8lHbtZ8K,guid=bc7bc2c1f523f8307163d71b6b05ecdf")
     assert sb.protected_folder(str(folder)) == "a folder above the session bus's socket"
     assert sb.protected_folder(str(folder / "dbus-MZ8lHbtZ8K")) == "the session bus's socket"
-    assert sb.protected_folder(str(folder / "project")) == ""                      # the file is protected, not its neighbours
+    assert sb.protected_folder(str(folder / "project")) == ""                      # the file is protected, not its neighbors
     assert sb.strip_protected(sb.apply_overrides(sb.resolve_template("standard"), {"folders": {f"+{folder}": "rw"}}))[1] == \
         [(sb.folder_path(str(folder)), "a folder above the session bus's socket")]      # named as every grant is (CR1.5-16)
     # each socket file a list names, unescaped, as libdbus reads it; an abstract socket has none
@@ -1483,7 +1483,7 @@ def test_a_grant_that_a_link_in_another_granted_folder_leads_to_is_refused_when_
     assert judged({"~/Docs": "rw", "~/Docs/letters": "ro", "~/Music": "ro", "~/Music/albums": "rw"}) == {}
     # a folder that is refused anyway is not the app's, so a link in it refuses nothing
     assert judged({"~": "rw", "~/Docs": "rw"}) == {"~": "your whole home folder"}
-    # one judgement in every place a set is read
+    # one judgment in every place a set is read
     gs = sb.apply_overrides(sb.resolve_template("standard"), {"folders": {"+" + p: m for p, m in both.items()}})
     assert f"~/Projects/sub/deep · refused: {why}" in sb.summary(gs, apps) and "~/Projects" in sb.summary(gs, apps)
     kept, refused = sb.strip_protected(gs, apps)
@@ -3166,7 +3166,7 @@ def test_profile_names_the_bwrap_actually_installed(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("works", [True, False])
 def test_setup_counts_only_when_bwrap_then_works(monkeypatch, works):
-    # Regression: install_profile returned True whatever the probe said afterwards, and the UI then
+    # Regression: install_profile returned True whatever the probe said afterward, and the UI then
     # told the user sandbox support was set up while every app kept running Off.
     monkeypatch.setattr(sb, "OS", "linux")
     monkeypatch.setattr(sb.shutil, "which", lambda name, path=None: f"/usr/bin/{name}")
@@ -4280,7 +4280,7 @@ def test_what_an_app_was_handed_is_taken_back_and_the_portal_is_asked_only_for_a
         note("notes-2")
         monkeypatch.setenv("PORTAL_GONE", gone)
         assert sb.revoke_documents("notes-2") is True and not os.path.lexists(sb.handed_path("notes-2"))
-    # where the portal can't be asked, or still holds one afterwards: said, and asked again next time
+    # where the portal can't be asked, or still holds one afterward: said, and asked again next time
     note("notes-2")
     before = len(_portal_calls(log))
     monkeypatch.setenv("PORTAL_GONE", "org.freedesktop.DBus.Error.NoReply")

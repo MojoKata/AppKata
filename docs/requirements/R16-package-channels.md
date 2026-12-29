@@ -50,7 +50,7 @@ R16.1.4. **Checking a link.** AppKata checks every link it uses against what it 
 | Fedora package | The AppStream URLs; `URL` and `Source0` in the package's spec on `src.fedoraproject.org` |
 
 The result shows on the channel (R16.3.1, R16.6.1): **Matches the project**, **Unchecked** (nothing
-to check against), or, in the warning colour, "<Trust> links org.example.App, but its build comes
+to check against), or, in the warning color, "<Trust> links org.example.App, but its build comes
 from github.com/someone/fork". A channel that fails its check is never **Recommended**; it can
 still be installed.
 
@@ -345,7 +345,7 @@ Apps row and in the App Detail panel:
 | State | When | AppKata |
 |---|---|---|
 | **Updated by the system** | The system updates it automatically (R16.5.2) | Shows new versions ("1.20.0 is out") but has no Update button; **Update all** skips it, as for an app that updates itself (R4.10) |
-| **Not updated automatically**, in the warning colour | Nothing updates it automatically | Offers its updates like any other app |
+| **Not updated automatically**, in the warning color | Nothing updates it automatically | Offers its updates like any other app |
 | **AppKata updates it** | The user chose so in Install options (R16.5.3) | Offers its updates like any other app |
 
 R16.5.2. **Detecting automatic updates.** AppKata reads the settings of the updaters it knows:
@@ -359,7 +359,7 @@ R16.5.2. **Detecting automatic updates.** AppKata reads the settings of the upda
 | Mint's Update Manager | Packages and Flatpaks, when its automation is on | Its automation timers and settings |
 
 An updater AppKata doesn't know (a cron job, Ansible) isn't detected; R16.5.4 catches its updates
-afterwards. Only security updates being automatic counts as **Not updated automatically**,
+afterward. Only security updates being automatic counts as **Not updated automatically**,
 since app releases don't arrive that way.
 
 R16.5.3. **Choosing.** By default AppKata goes with what it detects, to stay out of the system's
@@ -420,7 +420,7 @@ Flatpak, which wraps someone else's binary) has a chip "Downloads its program fr
 R16.6.3. **Flatpak permissions** come from the app's metadata (`flatpak remote-info --show-metadata`,
 its `finish-args`) and are shown in plain words: Network, Home folder, Whole file system, Devices,
 Display (X11), and named session services. An update that asks for more than the installed version
-shows "Asks for more: Home folder" on its row in the warning colour; **Update all** skips it, and
+shows "Asks for more: Home folder" on its row in the warning color; **Update all** skips it, and
 updating it asks first. A reviewer's Trust was given for what the app could do before.
 
 R16.7. **Versions across channels.**

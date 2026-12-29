@@ -2769,7 +2769,7 @@
   },
   {
    "id": "U52",
-   "name": "A labelled corpus of real releases, the gate for file-name rules",
+   "name": "A labeled corpus of real releases, the gate for file-name rules",
    "findings": [
     813,
     823,
@@ -3536,7 +3536,7 @@
    ],
    "size": "small",
    "proof": "The project's document checks: tests/test_doccheck.py, tests/test_doc_links.py, tests/test_docs_facts.py and tests/test_public_text.py. tests/test_sandbox_run.py already expects the code's path.",
-   "note": "R14.2.1 and R14.4's text, and the docstring of app_log_path (src/appkata_core/applog.py:102), which repeats the requirement's `logs/apps/` (the store unit's U07-15, folded into this finding). No behaviour changes. #175 and #657 change the same item, R14.2.1."
+   "note": "R14.2.1 and R14.4's text, and the docstring of app_log_path (src/appkata_core/applog.py:102), which repeats the requirement's `logs/apps/` (the store unit's U07-15, folded into this finding). No behavior changes. #175 and #657 change the same item, R14.2.1."
   },
   {
    "finding": 175,
@@ -4188,7 +4188,7 @@
    ],
    "size": "small",
    "proof": "The document checks; tests/test_doccheck.py holds each issue cited to a link to that issue.",
-   "note": "The owner's decision (#90) left the signing lines with this finding. The fix needs a new issue labelled `future` for the signed SHA256SUMS, opened on GitHub before the text can link it: the unit's first step. The Windows signing certificate links the gap issue #60, and checking a publisher's signature the future issue #115. The \"Still to do\" at docs/testing.md:110 is D4-4's (#213). D4-9 (#217) changes the next sentence of gpg.md:108-111, and D4-13b (#640) and D4-4 the other bullets of github-workflows.md's \"Not yet\" list."
+   "note": "The owner's decision (#90) left the signing lines with this finding. The fix needs a new issue labeled `future` for the signed SHA256SUMS, opened on GitHub before the text can link it: the unit's first step. The Windows signing certificate links the gap issue #60, and checking a publisher's signature the future issue #115. The \"Still to do\" at docs/testing.md:110 is D4-4's (#213). D4-9 (#217) changes the next sentence of gpg.md:108-111, and D4-13b (#640) and D4-4 the other bullets of github-workflows.md's \"Not yet\" list."
   },
   {
    "finding": 222,
@@ -4553,7 +4553,7 @@
    ],
    "size": "small",
    "proof": "New cases in tests/test_trust.py, the first to call `locate` with file links: each form the finding lists (GitHub blob, GitLab -/blob, Forgejo src/branch and raw/branch, raw.githubusercontent.com, a branch with a slash, a link that is no repository or file link) gives the repository, branch and path it names or the refusal; with a scratch origin, a named branch or file that is missing fails with a message naming it. The document checks for R7.6.1. They are the file-link tests #256 asks for.",
-   "note": "Decided 2026-11-24: A file link that names a tag or a commit is refused, saying a Trust follows a branch; R7.6.1 gets a sentence that a file link names a branch. The sort's note, written before the decision, for what it says of the parts and the files: One small part is the owner's: what a file link that names a tag or a commit does. The remedy says to \"recognise\" the `src/tag/…` and `src/commit/…` forms and not what a Trust then follows; `fetch` takes branches only, and a Trust held at a tag or a commit is a kind of Trust no requirement has. Ready as it stands: a named branch and file are used exactly and fail when missing, a branch with slashes is resolved against the remote's branches, the raw.githubusercontent.com and raw/branch forms are recognised, and the catch-all at gitsig.py:73-75 reports the URL as no repository or file link. Those messages are small interface in the Add trust dialog's error line: list them under Needs your eye. It changes `locate`, as #228 does, and the fallbacks of `fetch` (gitsig.py:89-95), as #243 does."
+   "note": "Decided 2026-11-24: A file link that names a tag or a commit is refused, saying a Trust follows a branch; R7.6.1 gets a sentence that a file link names a branch. The sort's note, written before the decision, for what it says of the parts and the files: One small part is the owner's: what a file link that names a tag or a commit does. The remedy says to \"recognize\" the `src/tag/…` and `src/commit/…` forms and not what a Trust then follows; `fetch` takes branches only, and a Trust held at a tag or a commit is a kind of Trust no requirement has. Ready as it stands: a named branch and file are used exactly and fail when missing, a branch with slashes is resolved against the remote's branches, the raw.githubusercontent.com and raw/branch forms are recognized, and the catch-all at gitsig.py:73-75 reports the URL as no repository or file link. Those messages are small interface in the Add trust dialog's error line: list them under Needs your eye. It changes `locate`, as #228 does, and the fallbacks of `fetch` (gitsig.py:89-95), as #243 does."
   },
   {
    "finding": 245,
@@ -4618,7 +4618,7 @@
    ],
    "size": "small",
    "proof": "A new case in tests/test_channels.py, where the package lines of a Settings sub-section are parsed: `- Fedora package: ImageMagick` and `NetworkManager` are kept, and `- Debian package: ImageMagick` is still refused.",
-   "note": "Decided by the owner (#87, on the issue): the dnf code stays, unsupported, and a fault inside it is fixed in the code that is kept. `fedoraPackage` gets a pattern of its own; `_PACKAGE` (trustfile.py:67) stays Debian's, and it is the pattern #663 tightens, so the two change neighbouring lines. No requirement text: R10.3.1's Fedora row moves to the future issue #114 with the rest of the dnf text."
+   "note": "Decided by the owner (#87, on the issue): the dnf code stays, unsupported, and a fault inside it is fixed in the code that is kept. `fedoraPackage` gets a pattern of its own; `_PACKAGE` (trustfile.py:67) stays Debian's, and it is the pattern #663 tightens, so the two change neighboring lines. No requirement text: R10.3.1's Fedora row moves to the future issue #114 with the rest of the dnf text."
   },
   {
    "finding": 249,
@@ -4650,7 +4650,7 @@
    ],
    "size": "large",
    "proof": "tests/test_core.py (test_source_settings_in_appkata_md and the choose() cases): the finding's two patterns (`^(.|.|.)+!$`, `^(?:[\\w.-]+)+!$`) are kept and end at once against a 255-character name; a back-reference and a lookaround in a Trust's file are ignored with a parse warning; the same two in Source settings are refused as invalid (previewAssetFilter, and Save stays off); every Download filter in the requirements' examples, docs/AppKata.md and the tests is valid RE2 and picks the file it picked. The pin: tests/test_pins_newest.py and tests/test_pinned_inputs.py, and scripts/pins-newest.py --min-age 14 shows it. The notices: tests/test_third_party_notices.py. Both builds, which CI also makes: scripts/build-appimage.sh (container) with scripts/test-appimage.sh and the Ubuntu 22.04 start (the binding's library needs nothing from the computer beyond what R1.6 lists; tests/test_appimage_host_libs.py holds the list), and scripts/build-windows.sh with scripts/test-windows-vm.sh on the 22H2 VM, where the installed AppKata picks a file through a filter. The document checks for R10.3.1, R2.6.4 and R1.",
-   "note": "Decided 2026-11-24: a bounded regex engine, re2: every Download filter runs on re2, a Trust's and the user's own in Source settings alike (not the plain `re` the finding left to the user's own). A filter that isn't valid RE2 is ignored with a parse warning in a Trust's file and refused as invalid in Source settings; R10.3.1 says the filter is RE2 syntax. Which Python binding is the unit's to pick and to prove on both platforms, on the release's Python (3.14, packaging/versions.env): the first thing the unit does, since no wheel for it means a refine. The code: trustfile.py:73-79 (the check when a Trust's file is parsed, which returns None with no warning today) and :400; assets.py:117-118 (the one place a filter is run); backend.py:1348-1364 (the Source settings preview and its validity). The dependency goes where truststore goes today, on both platforms: pyproject.toml; the pin in packaging/versions.env (both builds read it, and CI's caches key on it), 14 days old or more; scripts/build-appimage.sh:53 and scripts/build-windows.sh:34 (each `==`, `--no-deps`, so the binding's own dependencies are pinned too) with the hidden import in packaging/windows/appkata.spec:14; every Python that runs the tests: scripts/lib-tier1.sh (its site folder is named for PySide6 and Python alone, so an existing one would be kept without the new package), scripts/python-standalone.sh and scripts/test-windows-vm.sh:65-81; scripts/pins-newest.py's PIP_VARS; scripts/third_party_notices.py's table, which must place every file of both builds, with the licences of what the wheel carries (RE2 and what it is built with) and packaging/licenses/SOURCES; a new piece under packaging/licenses/ if the script keeps one, made by the fix. Documents: docs/build.md (\"Pinned inputs\", both builds' steps, the notices), DEVELOP.md:45 (the .venv line), R1 (what the AppImage carries, R1:50), R2.6.4 and its settings text (R2:101, :119-121, \"a regex\") and R10 (:111, :128-129). Filters already stored are run as they are: no code rewrites or re-checks what an earlier AppKata saved."
+   "note": "Decided 2026-11-24: a bounded regex engine, re2: every Download filter runs on re2, a Trust's and the user's own in Source settings alike (not the plain `re` the finding left to the user's own). A filter that isn't valid RE2 is ignored with a parse warning in a Trust's file and refused as invalid in Source settings; R10.3.1 says the filter is RE2 syntax. Which Python binding is the unit's to pick and to prove on both platforms, on the release's Python (3.14, packaging/versions.env): the first thing the unit does, since no wheel for it means a refine. The code: trustfile.py:73-79 (the check when a Trust's file is parsed, which returns None with no warning today) and :400; assets.py:117-118 (the one place a filter is run); backend.py:1348-1364 (the Source settings preview and its validity). The dependency goes where truststore goes today, on both platforms: pyproject.toml; the pin in packaging/versions.env (both builds read it, and CI's caches key on it), 14 days old or more; scripts/build-appimage.sh:53 and scripts/build-windows.sh:34 (each `==`, `--no-deps`, so the binding's own dependencies are pinned too) with the hidden import in packaging/windows/appkata.spec:14; every Python that runs the tests: scripts/lib-tier1.sh (its site folder is named for PySide6 and Python alone, so an existing one would be kept without the new package), scripts/python-standalone.sh and scripts/test-windows-vm.sh:65-81; scripts/pins-newest.py's PIP_VARS; scripts/third_party_notices.py's table, which must place every file of both builds, with the licenses of what the wheel carries (RE2 and what it is built with) and packaging/licenses/SOURCES; a new piece under packaging/licenses/ if the script keeps one, made by the fix. Documents: docs/build.md (\"Pinned inputs\", both builds' steps, the notices), DEVELOP.md:45 (the .venv line), R1 (what the AppImage carries, R1:50), R2.6.4 and its settings text (R2:101, :119-121, \"a regex\") and R10 (:111, :128-129). Filters already stored are run as they are: no code rewrites or re-checks what an earlier AppKata saved."
   },
   {
    "finding": 250,
@@ -4752,7 +4752,7 @@
    ],
    "size": "small",
    "proof": "The new tests in tests/test_trust.py are the proof: each outcome of `advance` (unsigned, unknown-signer, disabled, bad, rewritten) with an SSH and an OpenPGP key, a history with a merge, a commit that doesn't touch the file between two that do, and `_check_gpg`'s mapping of gpg's answers (no key, expired, revoked, a signature that doesn't match). The OpenPGP ones need gpg, as test_gpg_trust_with_published_key does (skipped without it), or a stand-in gpg.",
-   "note": "Tests only. The merge cases can pass only once #227 is fixed, and they are the tests #227's fix brings, so it comes with #227 or after it. The expired, revoked and subkey cases hold today's behaviour; #241 and #242 then change what some of them expect. devtools.gpg_keygen makes one kind of key (no expiry, no subkey), so those cases need a parameter there or their own gpg calls. Between the real gpg and a stand-in for the status mapping, the choice is the implementer's."
+   "note": "Tests only. The merge cases can pass only once #227 is fixed, and they are the tests #227's fix brings, so it comes with #227 or after it. The expired, revoked and subkey cases hold today's behavior; #241 and #242 then change what some of them expect. devtools.gpg_keygen makes one kind of key (no expiry, no subkey), so those cases need a parameter there or their own gpg calls. Between the real gpg and a stand-in for the status mapping, the choice is the implementer's."
   },
   {
    "finding": 256,
@@ -4860,7 +4860,7 @@
    ],
    "size": "small",
    "proof": "The document checks for R10.7.1's new text. For the code half, a case in tests/test_trust.py beside test_gpg_trust_with_published_key: a key file named `.gpg` in `.appkata/keys/` is no longer read.",
-   "note": "Decided 2026-11-24: Write both down in R10.7.1, and drop `.gpg`: the code stays; R10.7.1 gets the `.appkata/keys/` layout (armored keys, .asc or .pub), the keyserver, and what is sent to it. The sort's note, written before the decision, for what it says of the parts and the files: The whole finding is the owner's: it asks whether to write a behaviour down or take it out, and gives both. The record is for the recommended option. Limiting the lookup to `.appkata/keys/` removes the keyserver call from `_lookup_gpg_key` (src/appkata_core/sync.py) and changes the Add trust message that names keys.openpgp.org; docs/gpg.md lines 61 and 91 describe the lookup and follow whichever is chosen. Whatever is decided here sets the ground for #241 (fetching a key again) and for the lookup #242 and #623 repair, so it is decided first. One detail for the unit under either option: the keyserver is asked on every sync while a commit's key is unknown; once is enough."
+   "note": "Decided 2026-11-24: Write both down in R10.7.1, and drop `.gpg`: the code stays; R10.7.1 gets the `.appkata/keys/` layout (armored keys, .asc or .pub), the keyserver, and what is sent to it. The sort's note, written before the decision, for what it says of the parts and the files: The whole finding is the owner's: it asks whether to write a behavior down or take it out, and gives both. The record is for the recommended option. Limiting the lookup to `.appkata/keys/` removes the keyserver call from `_lookup_gpg_key` (src/appkata_core/sync.py) and changes the Add trust message that names keys.openpgp.org; docs/gpg.md lines 61 and 91 describe the lookup and follow whichever is chosen. Whatever is decided here sets the ground for #241 (fetching a key again) and for the lookup #242 and #623 repair, so it is decided first. One detail for the unit under either option: the keyserver is asked on every sync while a commit's key is unknown; once is enough."
   },
   {
    "finding": 263,
@@ -5085,7 +5085,7 @@
    ],
    "size": "medium",
    "proof": "Tests with a recording opener, one per forge type on a neutral host name (git.example.org): GitLab gets PRIVATE-TOKEN, GitHub and GitHub Enterprise Bearer, Gitea and Forgejo `token`; invent.kde.org, salsa.debian.org and framagit.org get PRIVATE-TOKEN; notgithub.com doesn't get github.com's form.",
-   "note": "Sensitive code. The remedy's two ways (the forge passes its own header, or _auth takes the forge kind) give the same behaviour: the unit's pick. #263 moves whether a token is sent into Http._request, by the request's own host; this sets its form by the forge kind; #297 sets its key: one design for the three. The calls that have no forge keep the name test: forges.detect's probes and explore.py's searches (:46, :53, :67, :75). How GitLab treats the `token` form is from its documentation, not run."
+   "note": "Sensitive code. The remedy's two ways (the forge passes its own header, or _auth takes the forge kind) give the same behavior: the unit's pick. #263 moves whether a token is sent into Http._request, by the request's own host; this sets its form by the forge kind; #297 sets its key: one design for the three. The calls that have no forge keep the name test: forges.detect's probes and explore.py's searches (:46, :53, :67, :75). How GitLab treats the `token` form is from its documentation, not run."
   },
   {
    "finding": 276,
@@ -5266,7 +5266,7 @@
    ],
    "size": "small",
    "proof": "A test of explore.flathub with the fake opener: a homepage (docs.example.org/app/index) and a bug tracker (bugs.launchpad.net/app/+filebug) give no project link, a known forge's project does, and gitlab.gnome.org/World/sub/app is taken at three parts.",
-   "note": "A project on a forge AppKata hasn't met (not in forges.KNOWN, no Source on that host) then shows 'No project link found', and Enter git URL… is the way in (R16.2.4). channels.project_of (channels.py:155-173) makes the same judgement for the link checks from a host list of its own: the two could share one."
+   "note": "A project on a forge AppKata hasn't met (not in forges.KNOWN, no Source on that host) then shows 'No project link found', and Enter git URL… is the way in (R16.2.4). channels.project_of (channels.py:155-173) makes the same judgment for the link checks from a host list of its own: the two could share one."
   },
   {
    "finding": 288,
@@ -5513,7 +5513,7 @@
    ],
    "size": "small",
    "proof": "tests/test_core.py: choose() for linux, windows (and the mac words) against one release that carries all three platforms' files (tool_darwin_amd64.zip beside tool_windows_amd64.zip; tool-darwin-x64.zip beside tool-windows-x64-setup.exe), and names with `mac` inside a word (emacs, machine, macro) still chosen.",
-   "note": "The remedy makes the choice do what R4.2 and R15.3 already say. It takes both sides the finding names: `win` inside `darwin` (assets.py:20) and `mac` inside a word (assets.py:21). #302 and #303 change the neighbouring patterns of the same function (_scored) and the same tests; #323, if the owner has the macOS code removed, takes out the \"macos\" entry of OS_WORDS that this fix edits, so the two go in one unit or #323 after."
+   "note": "The remedy makes the choice do what R4.2 and R15.3 already say. It takes both sides the finding names: `win` inside `darwin` (assets.py:20) and `mac` inside a word (assets.py:21). #302 and #303 change the neighboring patterns of the same function (_scored) and the same tests; #323, if the owner has the macOS code removed, takes out the \"macos\" entry of OS_WORDS that this fix edits, so the two go in one unit or #323 after."
   },
   {
    "finding": 302,
@@ -5545,7 +5545,7 @@
    ],
    "size": "small",
    "proof": "tests/test_core.py: choose() picks the sourcegit, Debugtron, symbols-viewer and Checksum-Tool files the finding lists, and still passes over real side files (name-debug.AppImage, name-dbgsym.deb, name-src.tar.gz, name-debuginfo.rpm, the checksum and signature extensions). For the R4.2 sentence, the project's document checks.",
-   "note": "Narrowing SKIP (assets.py:15-16) to real side files makes the choice do what R4.2 gives: the right file for the computer. The remedy also has R4.2 state the side-file rule, which it doesn't today; the sentence records what the code does after the fix and changes nothing R4.2 already asks, so it travels with the code and is listed under Needs your eye. Letting the Source's own filter override the rule is the alternative, a behaviour change, and is not taken. Same function (_scored) and tests as #301 and #302; #333 changes choose() beside it."
+   "note": "Narrowing SKIP (assets.py:15-16) to real side files makes the choice do what R4.2 gives: the right file for the computer. The remedy also has R4.2 state the side-file rule, which it doesn't today; the sentence records what the code does after the fix and changes nothing R4.2 already asks, so it travels with the code and is listed under Needs your eye. Letting the Source's own filter override the rule is the alternative, a behavior change, and is not taken. Same function (_scored) and tests as #301 and #302; #333 changes choose() beside it."
   },
   {
    "finding": 304,
@@ -5642,7 +5642,7 @@
     331
    ],
    "size": "small",
-   "proof": "tests/test_install_review.py: beside test_command_link_never_replaces_a_real_file, a symbolic link of the user's at <command dir>/<app> stops the install with the same error and is left as it was; a link AppKata made (recorded, or pointing into the install folder) is replaced; uninstall leaves a link the user put at the recorded path afterwards.",
+   "proof": "tests/test_install_review.py: beside test_command_link_never_replaces_a_real_file, a symbolic link of the user's at <command dir>/<app> stops the install with the same error and is left as it was; a link AppKata made (recorded, or pointing into the install folder) is replaced; uninstall leaves a link the user put at the recorded path afterward.",
    "note": "Makes _link (install.py:278) and uninstall (install.py:850-852) do what R4.3.1.3 says. _link is also what makes the stable-name link and `current`, inside the app's own folder: the unit keeps those replaceable. The Windows .cmd already has its own check (R15.6)."
   },
   {
@@ -5890,7 +5890,7 @@
    ],
    "size": "medium",
    "proof": "tests/test_core.py: the macOS assertion goes (:79-80); on Linux and on Windows a release's `.dmg`, `.pkg` and darwin files are still passed over and never offered (choose and candidates); a new case for the stop: with sys.platform \"darwin\", main() prints the one line \"macOS isn't supported\" and returns non-zero before anything else is read or made. tests/test_sandbox_backend.py's table loses its macos row (:502). The fast suite passes, tier 1 in CI, and `git grep -n -i -E 'macos|darwin|osx|dmg' -- src` shows only what stays.",
-   "note": "Decided 2026-11-24: remove them, and more: the macOS code is scrubbed, everything that runs only on macOS, and started from source on a Mac AppKata stops with a one-line \"macOS isn't supported\". One change with #535, #604 and #605, which delete the packaging files. Found by a search of src/ (2026-11-24), every one in this record: platform.py:10 (the detection), :47-48 and :59-60 (data and apps folders); assets.py:29 and :37 (the `dmg` and `pkg` kinds), :48-49 (the format list), :59-60 (PORTABLE and SYSTEM), :169 (the \"macOS\" label of pretty); applog.py:26-27 and :237-238; desktop.py:2 (docstring) and :130-131 (`open`); install.py:3 (docstring); backend.py:712 and :1314 (two label tables), :730 (the `dmg`/`pkg` labels); HeaderBar.qml:130 and Main.qml:51 (the ⌘Q shortcut); and AppDetail.qml:248, a `dmg` in the portable list that the decision doesn't name. The stop goes before platform.OS is read, likeliest at the top of main() in src/appkata/app.py: once the detection is gone a Mac would otherwise read as linux. What stays: the `macos` entry of OS_WORDS (assets.py:21), the pattern that recognises a macOS release file so that it is passed over (#301 edits it), and the word `macos` in the review file's per-platform options (trustfile.py:103-106, :269, :411-415, with tests/test_core.py:297-311 and the `(macos)` lines scripts/make_appkata_md.py and scripts/demo_data.py write). Tests that exercise the branches: tests/test_core.py:79-80 and tests/test_sandbox_backend.py:502 (and the comment at :506); no test sets OS to macos anywhere else. Left as they are, since they are no macOS code: the \"Linux/macOS\" skip reasons of tests/test_launch.py (five, mirrored in tests/skips/windows.txt) and the demo release's `-macos-unsigned.tar.gz` file name (scripts/demo_data.py:985). #510 changes Main.qml:159 (About's \"Linux, macOS, and Windows 10 and later\") and its record lists these same three QML files with \"comment or remove the macOS branches\" as the implementer's pick: that part is now this finding's, removed. #141 takes the macOS menu-bar mockup (X13) out."
+   "note": "Decided 2026-11-24: remove them, and more: the macOS code is scrubbed, everything that runs only on macOS, and started from source on a Mac AppKata stops with a one-line \"macOS isn't supported\". One change with #535, #604 and #605, which delete the packaging files. Found by a search of src/ (2026-11-24), every one in this record: platform.py:10 (the detection), :47-48 and :59-60 (data and apps folders); assets.py:29 and :37 (the `dmg` and `pkg` kinds), :48-49 (the format list), :59-60 (PORTABLE and SYSTEM), :169 (the \"macOS\" label of pretty); applog.py:26-27 and :237-238; desktop.py:2 (docstring) and :130-131 (`open`); install.py:3 (docstring); backend.py:712 and :1314 (two label tables), :730 (the `dmg`/`pkg` labels); HeaderBar.qml:130 and Main.qml:51 (the ⌘Q shortcut); and AppDetail.qml:248, a `dmg` in the portable list that the decision doesn't name. The stop goes before platform.OS is read, likeliest at the top of main() in src/appkata/app.py: once the detection is gone a Mac would otherwise read as linux. What stays: the `macos` entry of OS_WORDS (assets.py:21), the pattern that recognizes a macOS release file so that it is passed over (#301 edits it), and the word `macos` in the review file's per-platform options (trustfile.py:103-106, :269, :411-415, with tests/test_core.py:297-311 and the `(macos)` lines scripts/make_appkata_md.py and scripts/demo_data.py write). Tests that exercise the branches: tests/test_core.py:79-80 and tests/test_sandbox_backend.py:502 (and the comment at :506); no test sets OS to macos anywhere else. Left as they are, since they are no macOS code: the \"Linux/macOS\" skip reasons of tests/test_launch.py (five, mirrored in tests/skips/windows.txt) and the demo release's `-macos-unsigned.tar.gz` file name (scripts/demo_data.py:985). #510 changes Main.qml:159 (About's \"Linux, macOS, and Windows 10 and later\") and its record lists these same three QML files with \"comment or remove the macOS branches\" as the implementer's pick: that part is now this finding's, removed. #141 takes the macOS menu-bar mockup (X13) out."
   },
   {
    "finding": 324,
@@ -5909,7 +5909,7 @@
    ],
    "size": "medium",
    "proof": "tests/test_core.py: category(\"flatpak\") is the new category, and choose(prefer=\"system\") no longer takes a bundle. tests/test_dialog_contract.py (and the dialog harness): a release with an AppImage and a .flatpak shows the bundle's card with its own chip and \"Installed for you only with Flatpak; no admin password\". For R4.2.1's table, the project's document checks.",
-   "note": "Decided 2026-11-24: A category of its own, \"Per-user package\", with the sentence \"Installed for you only with Flatpak; no admin password\"; R4.2.1's table gets a row and R4.9.1 names it. The sort's note, written before the decision, for what it says of the parts and the files: The finding says its fix waits on how the documents' side (D1-30, merged into it) is settled: how R4.2.1 files a Flatpak bundle is the owner's, and so is the new chip's name. The files and size are the recommended option's. category() (assets.py:63) feeds choose(prefer=) at assets.py:127, catalog.py:280, the dialog's chip, colour and sentence (InstallDialog.qml:116-139) and App Detail's chip (AppDetail.qml:73), so a third category touches each; R4.9.1 (\"both a portable file and a system package\") gets the bundle named beside them. \"Change only the sentence\" is small: backend.py:731-732 and InstallDialog.qml:139, and a note under R4.2.1's table."
+   "note": "Decided 2026-11-24: A category of its own, \"Per-user package\", with the sentence \"Installed for you only with Flatpak; no admin password\"; R4.2.1's table gets a row and R4.9.1 names it. The sort's note, written before the decision, for what it says of the parts and the files: The finding says its fix waits on how the documents' side (D1-30, merged into it) is settled: how R4.2.1 files a Flatpak bundle is the owner's, and so is the new chip's name. The files and size are the recommended option's. category() (assets.py:63) feeds choose(prefer=) at assets.py:127, catalog.py:280, the dialog's chip, color and sentence (InstallDialog.qml:116-139) and App Detail's chip (AppDetail.qml:73), so a third category touches each; R4.9.1 (\"both a portable file and a system package\") gets the bundle named beside them. \"Change only the sentence\" is small: backend.py:731-732 and InstallDialog.qml:139, and a note under R4.2.1's table."
   },
   {
    "finding": 325,
@@ -6281,7 +6281,7 @@
    ],
    "size": "medium",
    "proof": "tests/test_windows.py on any OS (test_finding_the_entry_an_installer_made): a lone changed entry of another program, a lone new SystemComponent entry, \"Go\" for \"Google Chrome\" and \"Git\" for \"GitHub Desktop\" each give None; an exact name beats a containing one, and a new key a changed one; _run_installer keeps the entry already recorded when nothing matches, and the install says AppKata can't uninstall it.",
-   "note": "R15.8.1's note (\"AppKata can't uninstall it\") is only a log line today (install.py:578). Where it shows is the implementer's: a toast after the install from backend.py is the likeliest, a line in AppDetail.qml the other; Needs your eye. From the finding's later check: prefer an exact normalised match, then a new key over a changed one. #346 changes _run_installer too."
+   "note": "R15.8.1's note (\"AppKata can't uninstall it\") is only a log line today (install.py:578). Where it shows is the implementer's: a toast after the install from backend.py is the likeliest, a line in AppDetail.qml the other; Needs your eye. From the finding's later check: prefer an exact normalized match, then a new key over a changed one. #346 changes _run_installer too."
   },
   {
    "finding": 346,
@@ -6593,7 +6593,7 @@
    ],
    "size": "small",
    "proof": "tests/test_windows.py: test_which_apps_need_the_runtime with the copies beside the program (carried), one level up or in redist\\ (needed), and a .dll's imports met from its program's folder; the project's document checks (scripts/doccheck.py, tests/test_requirements_trace.py) for R15.18.1.",
-   "note": "Decided 2026-11-24: Only a copy Windows would find counts as carried (in the importing file's own folder; for a .dll, also the folder of the program beside or above it); R15.18.1 is worded so. The sort's note, written before the decision, for what it says of the parts and the files: R15.18.1 says \"isn't in the app's own folder\", the code reads that as anywhere in the tree, and the test asserts the tree-wide rule on purpose (tests/test_windows.py:360-364), so narrowing it changes a designed behaviour: asked. Files, size and proof are the recommended option's (the finding's remedy); keeping the rule changes R15-windows.md alone. #650 reads the same files' headers for the version an app needs: the two fit one unit."
+   "note": "Decided 2026-11-24: Only a copy Windows would find counts as carried (in the importing file's own folder; for a .dll, also the folder of the program beside or above it); R15.18.1 is worded so. The sort's note, written before the decision, for what it says of the parts and the files: R15.18.1 says \"isn't in the app's own folder\", the code reads that as anywhere in the tree, and the test asserts the tree-wide rule on purpose (tests/test_windows.py:360-364), so narrowing it changes a designed behavior: asked. Files, size and proof are the recommended option's (the finding's remedy); keeping the rule changes R15-windows.md alone. #650 reads the same files' headers for the version an app needs: the two fit one unit."
   },
   {
    "finding": 365,
@@ -6689,7 +6689,7 @@
    ],
    "size": "medium",
    "proof": "tests/test_windows.py: make_shortcut with elevate=True against a stubbed powershell and shell_execute (no file in a user-writable folder is handed to the elevated step); the Windows VM run (scripts/test-windows-vm.sh --tests): test_portable_zip_for_everyone still gets its all-users shortcut. Answering the UAC prompt needs a person (#59).",
-   "note": "The same elevated step as #337 (High), whose remedy still copies from \"a fixed temporary name\": the two remedies must be one design (an elevated step that writes the .lnk itself from plain arguments, or a source only administrators can write), so #337's change comes first or is the same change. Built inside the elevated step there is no temporary folder left, which is #359. Either way of the remedy gives the same behaviour: the implementer's pick."
+   "note": "The same elevated step as #337 (High), whose remedy still copies from \"a fixed temporary name\": the two remedies must be one design (an elevated step that writes the .lnk itself from plain arguments, or a source only administrators can write), so #337's change comes first or is the same change. Built inside the elevated step there is no temporary folder left, which is #359. Either way of the remedy gives the same behavior: the implementer's pick."
   },
   {
    "finding": 371,
@@ -6814,7 +6814,7 @@
    ],
    "size": "medium",
    "proof": "The new tests themselves, in tier 1 on Linux: shell_execute against a stubbed ctypes library, make_shortcut and remove_shortcut against a stubbed powershell and shell_execute, inventory() against a stubbed registry, folders and PowerShell answer, mark_tree and mark_of_web in a temporary folder.",
-   "note": "Tests only, taken as the remedy lists them (the alternative, only inventory and shell_execute, would be a refine). The stub of shell_execute has the shape #361 leaves (the libraries loaded with use_last_error, a missing handle an error), so #361 comes first or is in the same unit. The other functions are changed by the related findings (#337 and #370 for the shortcut's elevated step too): these tests are best written in or after their units, so they hold the fixed behaviour and not today's."
+   "note": "Tests only, taken as the remedy lists them (the alternative, only inventory and shell_execute, would be a refine). The stub of shell_execute has the shape #361 leaves (the libraries loaded with use_last_error, a missing handle an error), so #361 comes first or is in the same unit. The other functions are changed by the related findings (#337 and #370 for the shortcut's elevated step too): these tests are best written in or after their units, so they hold the fixed behavior and not today's."
   },
   {
    "finding": 378,
@@ -7022,7 +7022,7 @@
    ],
    "size": "medium",
    "proof": "Tier 1: an app whose id is bin gets its launcher written as the machine's first sandboxed app and after another one, and the other apps' launchers are still written; the goldens show the new path; a state made by 0.1.0 (tests/test_sandbox_state.py over tests/data/state/0.1.0.json) has its launchers rewritten by the startup pass and the old marker or helper folder removed. Tier 2 (scripts/test-sandbox.sh launcher) once, since every launcher's marker or shim path changes.",
-   "note": "Either of the remedy's two ways gives the same behaviour, so the pick is the implementer's. Both move a path every launcher names (the marker's `info=` line, or the shims bound at /run/appkata), so installed apps need their launchers rewritten and the old files cleaned up: the startup pass (helpers_current, launcher_is_current) should see the old path as stale. A1.2 names the paths at its lines 156 to 158 and 318. The finding's alternative, reserving `bin` as an id, is not taken."
+   "note": "Either of the remedy's two ways gives the same behavior, so the pick is the implementer's. Both move a path every launcher names (the marker's `info=` line, or the shims bound at /run/appkata), so installed apps need their launchers rewritten and the old files cleaned up: the startup pass (helpers_current, launcher_is_current) should see the old path as stale. A1.2 names the paths at its lines 156 to 158 and 318. The finding's alternative, reserving `bin` as an id, is not taken."
   },
   {
    "finding": 389,
@@ -7456,7 +7456,7 @@
     416
    ],
    "size": "medium",
-   "proof": "Tests in tests/test_channels.py and tests/test_channel_ui.py: a link on a remote other than Flathub makes no request to Flathub or raw.githubusercontent.com, stays Unchecked, is labelled with the remote's name and no chip, and is not ranked as a verified Flatpak; two links with the same app ID on two remotes keep separate checks; a database made before the change opens and its checks are read again.",
+   "proof": "Tests in tests/test_channels.py and tests/test_channel_ui.py: a link on a remote other than Flathub makes no request to Flathub or raw.githubusercontent.com, stays Unchecked, is labeled with the remote's name and no chip, and is not ranked as a verified Flatpak; two links with the same app ID on two remotes keep separate checks; a database made before the change opens and its checks are read again.",
    "note": "channel_checks' primary key is (url, kind, value) in db.py:44-47, so keying by remote is a schema change with a migration (the rows are a cache the next sync fills again). catalog.py:181 and tests/test_channel_ui.py:46 use the same key. catalog.py:141 already shows the chip only for flathub; channelui.py:156-159 doesn't. Where an Unchecked Flatpak on another remote ranks in R16.3.2's order is not said there: taken as a community Flatpak's place. #167 is the docs finding that installing from another remote isn't specified."
   },
   {
@@ -7867,7 +7867,7 @@
    ],
    "size": "medium",
    "proof": "An offscreen Qt test: the server's socket path is under XDG_RUNTIME_DIR (a tmp_path stand-in), a listener planted at the old /tmp name no longer stops a start, and a failed listen() is logged. The Windows named-pipe half needs a Windows VM run.",
-   "note": "The remedy covers Linux only. For the Windows pipe (and Linux with no XDG_RUNTIME_DIR) the unit relies on U07-23's lock file in the user's own data folder as the authority on 'already running', with the hand-over's acknowledgement, so a squatted name can't stop a start; take the two together. Unix socket paths are limited to about 108 bytes."
+   "note": "The remedy covers Linux only. For the Windows pipe (and Linux with no XDG_RUNTIME_DIR) the unit relies on U07-23's lock file in the user's own data folder as the authority on 'already running', with the hand-over's acknowledgment, so a squatted name can't stop a start; take the two together. Unix socket paths are limited to about 108 bytes."
   },
   {
    "finding": 438,
@@ -8089,7 +8089,7 @@
    ],
    "size": "medium",
    "proof": "Offscreen Qt tests with two processes on a temporary data folder: a server that never answers makes hand_over return False (and the start tells the user or starts); two simultaneous starts give one running AppKata (QLockFile); accepted sockets are deleted on disconnect and an oversized message is dropped. A Windows VM run for the pipe side.",
-   "note": "With the lock held and no acknowledgement, the start can't run a second AppKata on the same database (R1.9), so 'telling the user' is the fallback that fits; it is an error-case message, not a change to ordinary use. Take with U07-7 (#437)."
+   "note": "With the lock held and no acknowledgment, the start can't run a second AppKata on the same database (R1.9), so 'telling the user' is the fallback that fits; it is an error-case message, not a change to ordinary use. Take with U07-7 (#437)."
   },
   {
    "finding": 451,
@@ -8300,7 +8300,7 @@
    ],
    "size": "small",
    "proof": "A test under a running event loop with real threads: syncNow(callback) with sync.sync_all and foreign.scan stubbed runs the callback on the main thread after the reload; _background_sync() emits `notify` for a new update and for a newly vetoed installed version, and not with notifications off.",
-   "note": "The same fault as #463, fixed the same way (a private signal to a main-thread slot); the remedy's two forms give the same behaviour, so the pick is the unit's. Its test goes in tests/test_backend.py, a file that doesn't exist yet: #463's fix makes it (hence the dependency)."
+   "note": "The same fault as #463, fixed the same way (a private signal to a main-thread slot); the remedy's two forms give the same behavior, so the pick is the unit's. Its test goes in tests/test_backend.py, a file that doesn't exist yet: #463's fix makes it (hence the dependency)."
   },
   {
    "finding": 465,
@@ -8392,7 +8392,7 @@
    ],
    "size": "small",
    "proof": "A test beside the existing useSuggestion ones (tests/test_sandbox_backend.py:720-746), with followReviewerSandbox off: Use theirs applies and pins the reviewers' suggested set, not the default for the app's kind, the Audit names it, and the button is no longer offered.",
-   "note": "The remedy's two forms give the same behaviour, which R17.15 already asks: the pick is the unit's. _resolved_sandbox (backend.py:1828-1833) is also what #653 changes; setSandbox is also #468's."
+   "note": "The remedy's two forms give the same behavior, which R17.15 already asks: the pick is the unit's. _resolved_sandbox (backend.py:1828-1833) is also what #653 changes; setSandbox is also #468's."
   },
   {
    "finding": 470,
@@ -8507,7 +8507,7 @@
    ],
    "size": "medium",
    "proof": "Tests: after ignoreSigner, trustDetail shows no pending card while the Trust row keeps its warning; a sync with nothing new signed doesn't bring the card back and writes no entry; a newer commit by that signer does bring it back.",
-   "note": "The remedy's two forms give the same behaviour, the one the confirmation already promises (\"If they sign again, AppKata asks again\"): the pick is the unit's. Either needs the ignored commit remembered, most likely a column of `authorities` (db.py, with its migration). No requirement defines Ignore, which is #173's subject (docs step): if the owner's ruling there differs from the dialog's promise, this record changes. #288 changes the same new-signer upsert in sync.py. Its test goes in tests/test_backend.py, a file that doesn't exist yet: #463's fix makes it (hence the dependency)."
+   "note": "The remedy's two forms give the same behavior, the one the confirmation already promises (\"If they sign again, AppKata asks again\"): the pick is the unit's. Either needs the ignored commit remembered, most likely a column of `authorities` (db.py, with its migration). No requirement defines Ignore, which is #173's subject (docs step): if the owner's ruling there differs from the dialog's promise, this record changes. #288 changes the same new-signer upsert in sync.py. Its test goes in tests/test_backend.py, a file that doesn't exist yet: #463's fix makes it (hence the dependency)."
   },
   {
    "finding": 475,
@@ -8592,7 +8592,7 @@
    ],
    "size": "small",
    "proof": "The finding's own test: installed 1.0, newest 2.0, installVersion(url, '2.0') leaves the app unpinned, toasts without \"and pinned\" and audits `updated`; installVersion to an older version still pins; the reinstall for another scope doesn't say pinned.",
-   "note": "The remedy's first form is R5.7.5.1 as written (pin only a version older than the newest); the second (a slot of the banner's own) gives the same behaviour: the unit's pick. Same lines of _install as #470, #475 and #481. Its test goes in tests/test_backend.py, a file that doesn't exist yet: #463's fix makes it (hence the dependency)."
+   "note": "The remedy's first form is R5.7.5.1 as written (pin only a version older than the newest); the second (a slot of the banner's own) gives the same behavior: the unit's pick. Same lines of _install as #470, #475 and #481. Its test goes in tests/test_backend.py, a file that doesn't exist yet: #463's fix makes it (hence the dependency)."
   },
   {
    "finding": 479,
@@ -8774,7 +8774,7 @@
    ],
    "size": "medium",
    "proof": "The new tests are the proof: on a staged database, under a running event loop with real threads, install with and without a dialog up to the stubbed install.install, Update all's queue, the background sync's two notifications, Remove only and Remove trust against installedItems, an import of settings, and the verify chip and the same-file pill for installed and not-installed apps. Each is shown to fail on the code before its fix (scripts/mutate.py, or the fix reverted by hand).",
-   "note": "A test gap, so its tests hold the behaviour as fixed: the hand-off (#463, #464), the chip (#465, a choice), the same-file pill (#466, #467) and the imported settings (#471) come first or in the same unit, and each of those fixes brings its own test into the same file; what is left for this finding is the slots none of them covers (Update all, Remove only, Remove trust, exportTo, setPinned, previewSource). The file and its fixture are made by #463's fix. Real threads mean each test waits for its worker's end signal, never a sleep: #69 is about backend tests whose result varies."
+   "note": "A test gap, so its tests hold the behavior as fixed: the hand-off (#463, #464), the chip (#465, a choice), the same-file pill (#466, #467) and the imported settings (#471) come first or in the same unit, and each of those fixes brings its own test into the same file; what is left for this finding is the slots none of them covers (Update all, Remove only, Remove trust, exportTo, setPinned, previewSource). The file and its fixture are made by #463's fix. Real threads mean each test waits for its worker's end signal, never a sleep: #69 is about backend tests whose result varies."
   },
   {
    "finding": 488,
@@ -9114,7 +9114,7 @@
     506
    ],
    "size": "medium",
-   "proof": "Parts (1)-(3): the avoided update's pill and button in the warning colour on the row, the row's Uninstall disabled with \"Other software on this computer needs it\" for a needed package, the Source menu's Pin disabled for a package (tests/test_channel_ui.py). Part (4): re-render A20 and A22 and read them; document checks pass.",
+   "proof": "Parts (1)-(3): the avoided update's pill and button in the warning color on the row, the row's Uninstall disabled with \"Other software on this computer needs it\" for a needed package, the Source menu's Pin disabled for a package (tests/test_channel_ui.py). Part (4): re-render A20 and A22 and read them; document checks pass.",
    "note": "Decided 2026-11-23: mockups A20 and A22, and their lines in screenshots/README.md and A1.7, change to the built row; R6's row list stays. Parts (1)-(3) bring the row and the Source menu to what App Detail already does and R10.6.5, R16.4.3, R16.5.6 say."
   },
   {
@@ -9212,7 +9212,7 @@
     510
    ],
    "size": "medium",
-   "proof": "A test that reads THEMES from render.js and the colours from Theme.qml and requires the shared names equal (the token test's home, tests/test_theme_shown.py, is a guess); C11 re-rendered without the updater option; doccheck's map lists the twelve files; each IconButton shows its tip on hover (tour or offscreen).",
+   "proof": "A test that reads THEMES from render.js and the colors from Theme.qml and requires the shared names equal (the token test's home, tests/test_theme_shown.py, is a guess); C11 re-rendered without the updater option; doccheck's map lists the twelve files; each IconButton shows its tip on hover (tour or offscreen).",
    "note": "Decided 2026-11-23: IconButton draws its tip and each icon-only button gets one (R6.6). The rest as the finding says: token test, C11 redraw and README row, header citations, removing Select.current, SandboxDialog.subtitle, illusA/illusB, star2/chevLeft. #142 (C11 caption) is the same C11 change. assets/appkata.svg can't hold a comment the same way; cite it where it is used."
   },
   {
@@ -10537,7 +10537,7 @@
    ],
    "size": "small",
    "proof": "A test in tests/test_mutate.py that reads the workflow's concurrency lines; on GitHub, two runs by hand of one small job each, started one after the other, both finish.",
-   "note": "Decided 2026-11-24: Side by side: only a pull request's trial cancels its older one, and each run by hand is its own group. The sort's note, written before the decision, for what it says of the parts and the files: The record is the recommended option's. \"Queue\" changes the one cancel-in-progress line only; \"One at a time\" changes no behaviour, only the workflow's header and docs/testing.md."
+   "note": "Decided 2026-11-24: Side by side: only a pull request's trial cancels its older one, and each run by hand is its own group. The sort's note, written before the decision, for what it says of the parts and the files: The record is the recommended option's. \"Queue\" changes the one cancel-in-progress line only; \"One at a time\" changes no behavior, only the workflow's header and docs/testing.md."
   },
   {
    "finding": 599,
@@ -10604,7 +10604,7 @@
    ],
    "size": "medium",
    "proof": "tests/test_windows.py: the rule as a pure function on any OS (a Run command whose program file is missing is stale, quoted or not and with its `--tray`; one whose program exists is not; an empty value is not). On the Windows VM (scripts/test-windows-vm.sh --tests, beside test_registering_with_windows, which puts the account's own value back): with HKCU's Run value \"AppKata\" naming a missing appkata.exe, AppKata's start removes it; naming a program that exists, it stays. The document checks for R15.10 and docs/build.md: .venv/bin/python -m pytest tests/test_doccheck.py tests/test_doc_links.py tests/test_docs_facts.py tests/test_public_text.py.",
-   "note": "Decided 2026-11-24: both halves, not the sort's recommended \"say what holds\" alone. R15.10 and docs/build.md (:341-342) say the start-at-login entry and the data offer are for the account that runs the uninstaller, and AppKata clears a stale entry: it drops a Run value that names a missing program when it next starts in that account (the decision also allows writing the value so that it does nothing once the program is gone: the implementer's pick between two ways to the same behaviour). The Run value is read and written in windows.py (autostart_get, autostart_set, :624-640); the call at start is likeliest in backend.py beside _adopt_windows_setup (:177), and src/appkata_core/desktop.py joins the files if the rule is put behind desktop.autostart_on. R15.10 or R15.14 also says that AppKata clears a stale entry at its start. The installer (packaging/windows/appkata.iss) doesn't change: walking the accounts' hives was the option not taken. This reaches only an account where an AppKata starts again, and it is no code for an earlier version's entry: the value is one this version writes. #349 changes the same reading of the Run value and the same test, and #658 changes R15.10's text."
+   "note": "Decided 2026-11-24: both halves, not the sort's recommended \"say what holds\" alone. R15.10 and docs/build.md (:341-342) say the start-at-login entry and the data offer are for the account that runs the uninstaller, and AppKata clears a stale entry: it drops a Run value that names a missing program when it next starts in that account (the decision also allows writing the value so that it does nothing once the program is gone: the implementer's pick between two ways to the same behavior). The Run value is read and written in windows.py (autostart_get, autostart_set, :624-640); the call at start is likeliest in backend.py beside _adopt_windows_setup (:177), and src/appkata_core/desktop.py joins the files if the rule is put behind desktop.autostart_on. R15.10 or R15.14 also says that AppKata clears a stale entry at its start. The installer (packaging/windows/appkata.iss) doesn't change: walking the accounts' hives was the option not taken. This reaches only an account where an AppKata starts again, and it is no code for an earlier version's entry: the value is one this version writes. #349 changes the same reading of the Run value and the same test, and #658 changes R15.10's text."
   },
   {
    "finding": 604,
@@ -10868,7 +10868,7 @@
    ],
    "size": "small",
    "proof": "The document checks: tests/test_doc_links.py, tests/test_doccheck.py and tests/test_docs_facts.py.",
-   "note": "Saying it at line 35 or labelling step 5's sample is the implementer's. Whether 0.1.0 has been published since wasn't established and doesn't change the remedy: step 5's sample is the rehearsal's either way."
+   "note": "Saying it at line 35 or labeling step 5's sample is the implementer's. Whether 0.1.0 has been published since wasn't established and doesn't change the remedy: step 5's sample is the rehearsal's either way."
   },
   {
    "finding": 622,
@@ -10997,7 +10997,7 @@
    ],
    "size": "medium",
    "proof": "The Windows VM (scripts/test-windows-vm.sh): a .zip whose members are stored 0o444 and 0o555 installs, installs again at the same version, and uninstalls leaving nothing; where a file can't be removed, Uninstall says so and keeps the record. tests/test_windows.py for the removal helper with a stubbed refusal.",
-   "note": "Never run on Windows by the review (it rests on Python's documented behaviour): the unit reproduces it in the VM first. Either way of the remedy is the implementer's (no read-only mode carried over at install.py:314-316, or the attribute cleared in an onexc handler at install.py:342 and :911); reporting what couldn't be removed is a message, listed under Needs your eye. #342 (windows) is about the same read-only files, which can't be marked."
+   "note": "Never run on Windows by the review (it rests on Python's documented behavior): the unit reproduces it in the VM first. Either way of the remedy is the implementer's (no read-only mode carried over at install.py:314-316, or the attribute cleared in an onexc handler at install.py:342 and :911); reporting what couldn't be removed is a message, listed under Needs your eye. #342 (windows) is about the same read-only files, which can't be marked."
   },
   {
    "finding": 630,
@@ -11577,7 +11577,7 @@
    ],
    "size": "small",
    "proof": "A test with the fake opener: a GitLab release created today with released_at a month back is stored with today's date, and one whose released_at is after its created_at keeps released_at; with a 7-day minimum age catalog.eligible_release holds the first. The document checks for R9.5.2.",
-   "note": "Decided (#113, 2026-11-23): Med; a release's age counts from the later of released_at and created_at, and R9.5.2 says the age is counted from a date the forge sets (AppKata's first sight of the release was the alternative, not taken). Sensitive: the hold is a defence against a taken-over project. The stored date also orders the releases (sync.py:96, #267) and is the release date the user sees: for a back-dated release both become the creation date. GitLab's behaviour is from its documentation, not run. #274 changes the next line."
+   "note": "Decided (#113, 2026-11-23): Med; a release's age counts from the later of released_at and created_at, and R9.5.2 says the age is counted from a date the forge sets (AppKata's first sight of the release was the alternative, not taken). Sensitive: the hold is a defense against a taken-over project. The stored date also orders the releases (sync.py:96, #267) and is the release date the user sees: for a back-dated release both become the creation date. GitLab's behavior is from its documentation, not run. #274 changes the next line."
   },
   {
    "finding": 661,
@@ -11858,7 +11858,7 @@
     309
    ],
    "size": "small",
-   "proof": "tests/test_install_review.py: an installed app's options are changed with a file of the user's at the command link's place: the launcher, the record and what runs still agree afterwards.",
+   "proof": "tests/test_install_review.py: an installed app's options are changed with a file of the user's at the command link's place: the launcher, the record and what runs still agree afterward.",
    "note": "Found by U03's second batch (2026-11-24) after #313's fix, and filed by the coordinator: rewrite_launcher keeps the old order of steps."
   },
   {
@@ -11944,7 +11944,7 @@
     156
    ],
    "size": "medium",
-   "proof": "tests/test_install_review.py and tests/test_sandbox_transitions.py: the rewrite is made to fail at each of its steps in turn, and afterwards the launcher, the links and the record agree, and the failure is reported.",
+   "proof": "tests/test_install_review.py and tests/test_sandbox_transitions.py: the rewrite is made to fail at each of its steps in turn, and afterward the launcher, the links and the record agree, and the failure is reported.",
    "note": "Found by U03's third batch (2026-11-24), and filed by the coordinator. One change with #468 (the backend saves, shows and audits the new sandbox though the rewrite failed) and #382 (>#468): what is in force after a failed rewrite is decided once for all three, by the issue's remedy (take it back)."
   },
   {
@@ -12841,7 +12841,7 @@
    ],
    "size": "small",
    "proof": "Real apt in the channels container: a trusted=yes repository whose address holds U+0085 or U+2028 reads Unverified.",
-   "note": "Found by pr-review pass 3 of #732 (U04, 2026-11-25), latent; Low under REVIEW.md's rule for root-required misbehaviour (#762), and filed under the owner's stopping rule."
+   "note": "Found by pr-review pass 3 of #732 (U04, 2026-11-25), latent; Low under REVIEW.md's rule for root-required misbehavior (#762), and filed under the owner's stopping rule."
   },
   {
    "finding": 764,
@@ -12859,7 +12859,7 @@
    ],
    "size": "small",
    "proof": "Real apt: a .sources file opening with \\r# and one with a paragraph ending in a line with no colon each read their Trusted: yes stanza Unverified.",
-   "note": "Found by pr-review pass 3 of #732 (U04, 2026-11-25), latent; Low under REVIEW.md's rule for root-required misbehaviour (#762), and filed under the owner's stopping rule; the second shape (a paragraph apt drops) is in its comment."
+   "note": "Found by pr-review pass 3 of #732 (U04, 2026-11-25), latent; Low under REVIEW.md's rule for root-required misbehavior (#762), and filed under the owner's stopping rule; the second shape (a paragraph apt drops) is in its comment."
   },
   {
    "finding": 765,
@@ -12877,7 +12877,7 @@
    ],
    "size": "small",
    "proof": "Real apt with TrustCDROM set: an unsigned cdrom: repository reads Unverified whatever the disc's name.",
-   "note": "Found by pr-review pass 3 of #732 (U04, 2026-11-25), latent; Low under REVIEW.md's rule for root-required misbehaviour (#762), and filed under the owner's stopping rule."
+   "note": "Found by pr-review pass 3 of #732 (U04, 2026-11-25), latent; Low under REVIEW.md's rule for root-required misbehavior (#762), and filed under the owner's stopping rule."
   },
   {
    "finding": 766,
@@ -13101,7 +13101,7 @@
    ],
    "size": "small",
    "proof": "tests/test_ci_times.py: a part whose image setup took 4 minutes and whose tests 90 s passes the budget and reports the setup's time; a part whose test step is past 5 minutes fails it.",
-   "note": "Proposed unit: U38 (The workflows and what holds them; holds all three files). Measuring the test step from the jobs API's steps, or the tests' own durations, is the implementer's choice of two ways to the same behaviour. docs/github-workflows.md's 'Tier 1's parts' says what the budget measures."
+   "note": "Proposed unit: U38 (The workflows and what holds them; holds all three files). Measuring the test step from the jobs API's steps, or the tests' own durations, is the implementer's choice of two ways to the same behavior. docs/github-workflows.md's 'Tier 1's parts' says what the budget measures."
   },
   {
    "finding": 728,

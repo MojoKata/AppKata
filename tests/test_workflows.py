@@ -602,7 +602,7 @@ def test_the_checks_find_each_fault():
     star = _changed(was, "          path: out\n          merge-multiple: true\n",
                     "          pattern: \"*\"\n          path: out\n          merge-multiple: true\n")
     assert whole_run_downloads(star) == ["release"] and "it takes ['*']" in faults(star)
-    # and by a pattern that starts with no name, however it is spelt
+    # and by a pattern that starts with no name, however it is spelled
     for pattern in ("?*", "[a-z]*", "${{ matrix.any }}"):
         broad = _changed(ci, "          name: coverage\n          path: build/coverage\n",
                          f"          pattern: \"{pattern}\"\n          path: build/coverage\n")
@@ -655,7 +655,7 @@ def test_the_checks_find_each_fault():
     assert faults(_changed(ci, "          path: releases/AppKata-*-x86_64.AppImage*\n",
                            "          path: releases/AppKata-*-x86_64.AppImage\n")) == "appimage doesn't hold AppKata-1.2.3-x86_64.AppImage.sha256"
 
-    # a release changed by another job: by gh however it is spelt, by the releases' API, by a release action
+    # a release changed by another job: by gh however it is spelled, by the releases' API, by a release action
     echo = "          f=$(echo AppKata-*-x86_64.AppImage)\n"
     for line in ('gh release upload "$GITHUB_REF_NAME" "$f"', 'gh -R "$GITHUB_REPOSITORY" release create v1 "$f"',
                  'gh api -X POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name=v1',

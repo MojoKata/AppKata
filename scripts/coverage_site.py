@@ -215,7 +215,7 @@ def keyed(kind, text):
 
 
 def meter(kind, v, floor=None, was=None):
-    """A bar for a percentage in its band's colour, a tick at the floor (striped below it), the figure,
+    """A bar for a percentage in its band's color, a tick at the floor (striped below it), the figure,
     marked with a star from 95%, and its change."""
     if v is None:
         return "<td class='m'><span class='meter none'></span><span class='star'></span><span class='pct'>—</span></td>"
@@ -466,7 +466,7 @@ The history: <a href="history.json">history.json</a> ({pushes_count} pushes); ea
 <span><span class="swatch fair"></span>60% to 80%</span>
 <span><span class="swatch low"></span>under 60%</span>
 <span><span class="swatch fair below"></span>below its floor</span></div>
-<p>The change is since the push before. A bar's colour is how well it is tested, and a star marks 95% and
+<p>The change is since the push before. A bar's color is how well it is tested, and a star marks 95% and
 up; the tick on it is the area's floor (<code>tests/coverage-floor.json</code>, its lines' / branches' in
 the last column), and a bar below its floor is striped. <i>App</i> is every area but the scripts';
 <i>Overall</i> is every area. QML ({unmeasured}) isn't Python, and coverage.py doesn't measure it.

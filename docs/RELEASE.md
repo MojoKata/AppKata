@@ -126,7 +126,7 @@ gh release download v$V --repo MojoKata/AppKata --pattern '*.AppImage'
 scripts/sandbox/field-test.sh --app ./AppKata-$V-x86_64.AppImage
 ```
 
-It installs a small probe app through AppKata, in a throwaway home it removes afterwards, and checks
+It installs a small probe app through AppKata, in a throwaway home it removes afterward, and checks
 what it can by itself, one line each. This is the Linux Mint 22.3 test VM's run of 2026-10-31,
 from its first check:
 
@@ -196,7 +196,7 @@ can't attach files), tick each box the run answered "yes", and close the issue:
 gh issue comment 18 --repo MojoKata/AppKata --body-file appkata-fieldtest-*/report.md
 ```
 
-A "no" is a bug: open an issue labelled `bug`, link it from the box it leaves unticked, and tell
+A "no" is a bug: open an issue labeled `bug`, link it from the box it leaves unticked, and tell
 the agent. To release without an environment, close its issue with a comment saying why: that's a
 waiver. The release's issue closes once every environment's has.
 

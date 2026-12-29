@@ -1,6 +1,6 @@
 """One fact, one answer: wherever two places decide the same fact, they agree (review 3, harness 4).
 
-How review 2's F7 slipped past -- and class H with it, a name used as a proxy for behaviour: which
+How review 2's F7 slipped past -- and class H with it, a name used as a proxy for behavior: which
 display a sandboxed app is given is decided twice. The launcher gives the Wayland socket when
 $WAYLAND_DISPLAY names one; the session warning asks $XDG_SESSION_TYPE and $XDG_CURRENT_DESKTOP,
 and decides what the compositor leaks from the desktop's *name*. Each was tested alone, against

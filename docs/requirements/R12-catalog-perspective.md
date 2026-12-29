@@ -37,11 +37,11 @@ R12.4.1. **Tags on a tile.**
 - If they don't all fit, the tile drops tags from the end until there is room for a small
   **›** button at the end of the line.
 - Hovering the button, or focusing it with the keyboard, shows a popup listing all of the
-  app's tags with the count ("5 tags"). Warning tags (R10.4.3) keep their warning colour. The
+  app's tags with the count ("5 tags"). Warning tags (R10.4.3) keep their warning color. The
   popup closes when the pointer leaves it or focus moves away.
 
 R12.5. Clicking a tile opens the App Detail panel (R5.6). The selected tile is outlined in the
-accent colour.
+accent color.
 
 R12.6. **Vetoed apps** (R10.6.1) are not shown unless they match the current search text.
 Clearing a search hides them again.

@@ -3665,7 +3665,7 @@ def build_launcher(app_id: str, name: str, appdir: str, exec_rel: str, gs: dict,
     # does: GTK4 then never asks and uses its own dialog, which shows exactly what the sandbox sees.
     # GTK3 ignores the flag and never asked anyway; GLib's own roads (links through OpenURI when no
     # handler is in view, notifications) read the marker, not this, and are unchanged. The cost is
-    # GTK4's other portal dialogs (print, colour) -- the in-sandbox versions instead.
+    # GTK4's other portal dialogs (print, color) -- the in-sandbox versions instead.
     parts.append('  --setenv GDK_DEBUG no-portals \\')
     # A Standard app without the network grant is refused the ProxyResolver portal (CR1.5-28), and
     # GLib asks that portal for a proxy before every connection it makes -- one to a server of the

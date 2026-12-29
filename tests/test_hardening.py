@@ -112,7 +112,7 @@ def test_a_steps_findings_are_the_issues_below_it_at_any_depth_but_for_answered_
     issues = [
         issue(1, "CR1 Code review", "sweep:CR1", body=ANCHOR),
         issue(2, "CR1.1 trust", "sweep:CR1", "area:trust", parent=1),
-        # a question answered: closed, and still labelled so; what it opened is filed below it
+        # a question answered: closed, and still labeled so; what it opened is filed below it
         issue(3, "CR1.1-1 Question: Which key?", "question", "area:trust", parent=2, state="closed",
               reason="completed"),
         issue(4, "A key's owner is checked", "area:trust", parent=3, body="severity Med"),

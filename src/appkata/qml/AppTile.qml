@@ -21,7 +21,7 @@ Rectangle {
     border.width: selected ? 2 : 1
     border.color: selected ? Theme.accent : app.vetoed ? Theme.err : Theme.border
 
-    Rectangle {     // soft glow of the icon's colours
+    Rectangle {     // soft glow of the icon's colors
         x: 1; y: 1; width: parent.width - 2; height: 88 * root.k; radius: 15
         gradient: Gradient {
             orientation: Gradient.Horizontal

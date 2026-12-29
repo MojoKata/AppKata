@@ -118,7 +118,7 @@ def test_a_chart_breaks_where_an_area_was_not_measured():
     assert 'text-anchor="middle">#1</text>' in one
 
 
-def test_a_bar_takes_its_band_s_colour_and_stripes_below_its_floor():
+def test_a_bar_takes_its_band_s_color_and_stripes_below_its_floor():
     assert "class='meter lines good'" in cs.meter("lines", 92.0, 90.0)
     assert "class='meter branches fair below'" in cs.meter("branches", 70.0, 71.0)
     top, good = cs.meter("lines", 95.0), cs.meter("lines", 94.9)

@@ -2,7 +2,7 @@
 # screen at W x H for this session, and Reset-Display puts back the mode Windows has saved: the VM can
 # be shared with other projects (the coworker protocol), so the change isn't saved. Each returns ChangeDisplaySettings'
 # result, 0 when it worked. Move-PointerAway puts the mouse pointer on the taskbar, off the window:
-# a mode change centres it, over the tour's window, where it hovers a row.
+# a mode change centers it, over the tour's window, where it hovers a row.
 Add-Type @"
 using System; using System.Runtime.InteropServices;
 public class AppKataDisplay {

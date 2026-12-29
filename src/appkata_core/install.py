@@ -2414,7 +2414,7 @@ def _install_bundle(file: str, add_flathub: bool = False, had_it: bool = False) 
     even when the install then fails. It names the remote after the file the address ends in, so
     a release's bundle that named `https://elsewhere.example/flathub.flatpakrepo` left a user
     without Flathub of their own, as Linux Mint ships it, a remote `flathub` that isn't Flathub,
-    and AppKata installed every Flathub app after it from there, labelled Flathub's and signed
+    and AppKata installed every Flathub app after it from there, labeled Flathub's and signed
     (pr-review of #779, B1-1); any other name a link can use (R16.1.3) could be taken the same way.
 
     So the user's remotes are read before and after, and what the bundle added is taken out again,
@@ -2448,7 +2448,7 @@ def _install_bundle(file: str, add_flathub: bool = False, had_it: bool = False) 
     the question is asked, as for a Flatpak on Flathub. On Yes the install comes here again with
     `add_flathub`: Flathub is added AppKata's own way first (`flatpak.add_flathub`), and the
     bundle installed again, once. flatpak then finds the repository among the user's remotes and
-    sets none up; a remote that is there afterwards all the same is refused as any other, with
+    sets none up; a remote that is there afterward all the same is refused as any other, with
     nothing asked. Not asked about: Flathub's name at another address, Flathub among other
     remotes, a user whose `flathub` is another repository (adding Flathub adds nothing while the
     name is taken, R16.3.4), a remote that couldn't be taken out, and an update, which is kept as
@@ -2920,7 +2920,7 @@ def uninstall(db: DB, url: str, confirmed: bool = False, progress=None, cancel=N
     and one whose removal would take what the computer needs raises Refused (:func:`_apply`).
     `remove_sandbox`: also delete the app's private sandbox home (R17.14).
 
-    Returns what the record names and is still there afterwards, for the caller to say: only what
+    Returns what the record names and is still there afterward, for the caller to say: only what
     is AppKata's is removed (a folder inside the install folder the app was installed into, a link
     that leads there, R4.3.1.3), and a folder can fail to delete. The app's row goes either way,
     and nothing said what stayed (CR1.3-12: every version of an app, once its record's root was

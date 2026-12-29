@@ -2840,7 +2840,7 @@ def test_an_msi_for_everyone_logs_in_the_administrators_folder_and_its_log_is_ha
                                              "[IO.Directory]::Delete($dir, $true)")]
     assert steps == sorted(steps)
     said = re.sub(r"\s+", " ", reqdocs.item("R15.7.5"))
-    assert ("An `.msi` writes its log in that folder, never at a path the user's other programs can change. Afterwards the script copies the log "
+    assert ("An `.msi` writes its log in that folder, never at a path the user's other programs can change. Afterward the script copies the log "
             "into a file beside the download that AppKata made for it, as the user and only as a new file, and holds open: the script opens "
             "nothing by that path either. Where something is at the log's name already, a link among them, there is no log") in said
     assert script.count("$logh") == 3 and "$logto" not in script and "$src" not in script and "msi.log" not in script.replace("$dir, 'msi.log'", "")
@@ -3467,11 +3467,11 @@ def test_which_folder_for_everyone_is_used_which_is_made_and_which_is_refused(fo
 
 
 @pytest.mark.parametrize("refused", ["the Everyone folder is another account's", "the Everyone folder is the user's own",
-                                     "Administrators' Everyone folder, loosened", "an Everyone folder the script made, that isn't Administrators' afterwards",
+                                     "Administrators' Everyone folder, loosened", "an Everyone folder the script made, that isn't Administrators' afterward",
                                      "the app's folder has become another account's"])
 def test_an_install_for_everyone_that_is_refused_at_a_folder_names_it_and_places_nothing(folders, env, server, tmp_path, monkeypatch, refused):
     """R15.4.3: "a folder it refuses stops the install with an error naming the folder, and installs
-    nothing", through install.install: the error is the install's own, and afterwards the folders,
+    nothing", through install.install: the error is the install's own, and afterward the folders,
     the all-users Start menu and the installs are as they were."""
     from appkata_core import install
     root, base = server
@@ -5309,7 +5309,7 @@ def _own_setup_downloaded(env, server, monkeypatch, status="NotSigned", signer="
 # it was when the install began, so what another process wrote to it during the download, a start's kept reason, was
 # gone. How it slipped past: P1-3's test asks the rewrites of the record's notes, and this write is install()'s. The
 # class is still a record read at one time and written whole at another, so a note is written here while the download
-# is being verified, and must be there beside the setup afterwards.
+# is being verified, and must be there beside the setup afterward.
 def test_the_own_setups_record_keeps_what_another_process_wrote_while_it_was_downloaded(env, server, monkeypatch):
     import json
     import sqlite3
@@ -6465,7 +6465,7 @@ def test_the_app_log_is_open_only_while_a_line_is_written(tmp_path, monkeypatch)
 # and R14.4 read as if such a reader were never refused, which holds only between two lines. How it slipped past:
 # #1005's test asked what a reader is refused, on a system where nothing refuses anyone, and never what the writer
 # is. The class is a file two programs open, tested from one side. So the open is refused here as Windows refuses
-# it, for one line, for many, and for good, and every line is asked for afterwards, in order.
+# it, for one line, for many, and for good, and every line is asked for afterward, in order.
 def test_a_line_the_app_log_cant_write_while_another_program_has_the_file_is_kept_and_written_after(tmp_path, monkeypatch):
     import builtins
     import logging
@@ -6631,7 +6631,7 @@ def test_only_another_programs_hold_keeps_a_line_of_the_app_log_and_the_wait_for
 # wrote the whole again and the first part was in the file twice, once more for each such try. How it slipped past:
 # every refusal in P1-7's test is of the open, which writes nothing. The class is a write tried again whole after a
 # part of it went through. So the file here takes a part and then fails, cut at a line's end, inside a line and
-# inside a character, for a hold and for a full disk, and each line is asked for once afterwards.
+# inside a character, for a hold and for a full disk, and each line is asked for once afterward.
 @pytest.mark.parametrize("error", [PermissionError(13, "The process cannot access the file because another process has locked a portion of the file"),
                                    OSError(28, "No space left on device")], ids=lambda e: e.strerror[:20])
 @pytest.mark.parametrize("takes", [[21], [30], [35, 0], [3, 5, 2], [7, 14, 21, 40]], ids=str)
@@ -6770,7 +6770,7 @@ def test_lines_kept_when_the_app_log_closes_are_tried_for_a_second_and_r14_4_say
 # the full log the first had just made the previous one. How it slipped past: the rotation's tests rotate a file
 # nothing else has, in one process. The class is two steps on a file others hold, the first one undoing what the
 # second was to replace. So the rename is refused here as Windows refuses it, and as another's rotation leaves it,
-# and every line and the previous log are asked for afterwards.
+# and every line and the previous log are asked for afterward.
 def test_a_rotation_of_the_app_log_that_is_refused_deletes_nothing_and_loses_no_line(tmp_path, monkeypatch):
     import logging
     import reqdocs

@@ -2991,7 +2991,7 @@ def test_every_end_of_the_setup_that_says_something_says_it_through_the_one_road
 # start's note, or the running AppKata's change). How it slipped past: every test has one process and one connection.
 # The class is a read-modify-write that isn't one transaction, so each rewrite of the record's notes is run here with
 # a second connection, as another process has, that tries to write each time the first has read: what it writes must
-# still be there afterwards, and at the read the rewrite goes by it must be made to wait.
+# still be there afterward, and at the read the rewrite goes by it must be made to wait.
 @pytest.mark.parametrize("rewrite", ["keep_setup_note", "note_quit_waited", "take_quit_waited", "the window says what was kept"])
 def test_each_rewrite_of_appkatas_record_is_one_transaction_that_another_process_cant_write_into(be, pending, tmp_path, rewrite):
     import sqlite3
@@ -3992,7 +3992,7 @@ def test_the_software_backend_is_chosen_in_qt_and_an_app_started_on_windows_is_g
 # a text laid out again after it was drawn, under the batch renderer. Here a start that chooses the graphics card's
 # backend, as app.draw_in_software makes the choice, draws App Detail's shape with Qt's "null" graphics card, which
 # runs the whole batch renderer and draws nothing: a long README with what READMEs have (a table, code in a block
-# and in a line, a link), under a row that comes and goes, its colour changed as a change of theme does, and
+# and in a line, a link), under a row that comes and goes, its color changed as a change of theme does, and
 # scrolled. Before the fix this process ended with SIGSEGV at the row's first appearance, 3 of 3.
 _LAYS_A_LONG_README_OUT_AGAIN = r"""
 import json, sys
@@ -4084,8 +4084,8 @@ def test_a_long_readme_laid_out_again_under_the_graphics_cards_backend_doesnt_en
     # ...naming the renderings that have the fault, and every change that sets it off: only a move needs a long text (P1-2)
     assert ("With the graphics card's backend, on any system, AppKata asks Qt to draw its text as curves (Qt's curve "
             "renderer). Qt 6.12's other text rendering (distance field, its default, and native on 6.12.0) ends AppKata "
-            "when a text is laid out again after it was drawn: its text, colour or width changed, or a text of more "
-            "than 10,000 characters moved (a fault of Qt's). Curves are what AppKata asks for, not all Qt draws: colour "
+            "when a text is laid out again after it was drawn: its text, color or width changed, or a text of more "
+            "than 10,000 characters moved (a fault of Qt's). Curves are what AppKata asks for, not all Qt draws: color "
             "glyphs (emoji) and fonts that don't scale smoothly (bitmap fonts) Qt still draws natively. That backend is "
             "every system's default but Windows' (R15.13).") in text
     # P1-1: "every Text is drawn as curves" claimed more than Qt does. The function's own words say what is asked, which
@@ -4093,8 +4093,8 @@ def test_a_long_readme_laid_out_again_under_the_graphics_cards_backend_doesnt_en
     from appkata import app
     says = " ".join(app.draw_text_as_curves.__doc__.split())
     assert says.startswith("Ask Qt to draw every Text as curves") and "It is a preference" in says
-    for words in ("every colour font (an emoji in a README", "kept and used again as before", "on Qt 6.12.0 alone",
-                  "a Text of colour or bitmap glyphs alone"):
+    for words in ("every color font (an emoji in a README", "kept and used again as before", "on Qt 6.12.0 alone",
+                  "a Text of color or bitmap glyphs alone"):
         assert words in says, words
     assert "R5.2.2" in reqdocs.item("R15.13") and "curve" not in reqdocs.item("R15.13")       # said once, with a pointer each way
     # ...and no text of AppKata's asks for a rendering of its own, which Qt takes over the window's
@@ -5207,8 +5207,8 @@ def test_the_window_brought_back_while_a_quit_waits_shows_only_that_and_offers_n
         QMetaObject_call(win, "requestQuit")                      # the shortcut, and the tray's Quit AppKata: asked and answered already
         assert not wait(lambda: confirm.property("visible"), 0.3) and did.quits == [] and win.isVisible()
         close = cover.findChild(QObject, "quittingClose")         # Close window closes the window again, and nothing else
-        centre = close.mapToScene(close.boundingRect().center()).toPoint()
-        QTest.mouseClick(win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, centre)
+        center = close.mapToScene(close.boundingRect().center()).toPoint()
+        QTest.mouseClick(win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, center)
         assert wait(lambda: not win.isVisible()) and did.quits == []
         slow.let(URL, "placed"), did.over.set()                   # what it waited for ends: AppKata goes
         assert wait(lambda: did.quits == [1])
@@ -5298,7 +5298,7 @@ def test_keep_appkata_open_cancels_a_quit_that_waits_and_what_it_waited_for_goes
 # the quit, where the queued one never gets its turn. The class is a thing a Quit stops that is stopped only by
 # AppKata's going, so the Quit is cancelled here with an install queued behind the one it waited for, on each road an
 # install is queued by, and the queued one must end as a cancelled one with nothing downloaded; and AppKata takes
-# the same install on again afterwards, since the Quit took it out of the queue and not out of AppKata.
+# the same install on again afterward, since the Quit took it out of the queue and not out of AppKata.
 @pytest.mark.parametrize("queued_by", ["a release's file", "a package channel"])
 def test_keep_appkata_open_leaves_the_installs_a_quit_took_out_of_the_queue_out_of_it(be, slow, queued_by, monkeypatch):
     from appkata_core import install
@@ -5613,8 +5613,8 @@ def _toast_x(toast):
 
 
 def _toast_runs(toast):
-    """A toast's text as it is drawn: its plain text, and each run of it as (text, is a link, underlined, colour), the
-    colour None where the run has none of its own and is drawn in the text's."""
+    """A toast's text as it is drawn: its plain text, and each run of it as (text, is a link, underlined, color), the
+    color None where the run has none of its own and is drawn in the text's."""
     from PySide6.QtCore import QObject
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QTextDocument
@@ -5657,7 +5657,7 @@ def test_every_toast_has_an_x_that_closes_it_and_text_that_is_selected_with_the_
         assert now_.property("height") == 44 and label.property("lineCount") == 1
         assert abs(label.property("y") + label.property("height") / 2 - 22) <= 0.5 and abs(x.property("y") + x.property("height") / 2 - 22) <= 1
         assert label.property("x") + label.property("width") <= x.property("x") and x.property("x") + x.property("width") == now_.property("width") - 18
-        # the text is the toast's own: its font, colour and bold, read-only
+        # the text is the toast's own: its font, color and bold, read-only
         font = label.property("font")
         assert (font.pixelSize(), font.bold(), label.property("readOnly"), label.property("selectByMouse")) == (13, True, True, True)
         assert label.property("color") == now_.property("ink") and _toast_runs(now_) == (says, [(says, False, False, None)])

@@ -147,7 +147,7 @@ def test_stage_moves_the_datas_paths_to_where_it_is_now(tmp_path):
 def test_stage_writes_the_audit_in_time_order_ending_before_now(tmp_path):
     """stage writes the demo's Audit again (R3-25): in the order the Audit lists it, the newest
     entry half an hour back whatever the hour, build's own entries gone (no entry twice), the same
-    rows on every run, and the append-only triggers back afterwards."""
+    rows on every run, and the append-only triggers back afterward."""
     import json
     import sqlite3
     from datetime import datetime, timedelta, timezone

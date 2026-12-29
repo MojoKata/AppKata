@@ -1,5 +1,5 @@
 """AppKata's areas, the same as the repository's `area:` labels: which code and which test files each
-holds. Coverage is totalled and floored by area (scripts/coverage_report.py), and the tests' measured
+holds. Coverage is totaled and floored by area (scripts/coverage_report.py), and the tests' measured
 times are kept in a file per area (tests/durations/), by which CI splits tier 1 into parts
 (tests/parts.py). tests/test_areas.py holds every module, script and test file to exactly one area.
 
@@ -65,7 +65,8 @@ TESTS = {
                 "tests/test_coverage_site.py", "tests/test_hardening.py", "tests/test_tour_data.py",
                 "tests/test_tour_page.py"],
     "docs": ["tests/test_doc_links.py", "tests/test_docs_facts.py", "tests/test_field_test_plan.py",
-             "tests/test_requirements_trace.py", "tests/test_public_text.py", "tests/test_doccheck.py"],
+             "tests/test_requirements_trace.py", "tests/test_public_text.py", "tests/test_doccheck.py",
+             "tests/test_spelling.py"],
     "tooling": ["tests/test_coworker_calls.py", "tests/test_imports_on_windows.py", "tests/test_pinned_inputs.py",
                 "tests/test_scripts_executable.py", "tests/test_skip_lists.py", "tests/test_tier_args.py",
                 "tests/test_parts.py", "tests/test_areas.py", "tests/test_ci_times.py",

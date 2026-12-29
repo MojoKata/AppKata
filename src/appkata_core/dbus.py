@@ -69,7 +69,7 @@ def _end(sig: str, i: int) -> int:
     return i + 1
 
 
-# ---------------------------------------------------------------- marshalling (little-endian)
+# ---------------------------------------------------------------- marshaling (little-endian)
 class _W:
     def __init__(self):
         self.b = bytearray()

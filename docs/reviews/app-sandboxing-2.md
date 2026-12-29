@@ -171,7 +171,7 @@ and bubblewrap 0.9.0.
 |---|---|---|---|
 | 24.04, no AppKata profile | setup-needed | bwrap refused ("setting up uid map: Permission denied") | — |
 | 24.04, AppKata's setup done | ok | run | **works**: caps, mount, chroot |
-| 26.04 as installed (`bwrap` and `unpriv_bwrap` loaded) | **ok** | Strict runs; a Standard run didn't return within 60 s, and its `xdg-dbus-proxy` was still alive afterwards, confined `bwrap//&unpriv_bwrap` (seen once; cause not established) | **fails**: "unshare failed: Operation not permitted", "write failed /proc/self/uid_map" |
+| 26.04 as installed (`bwrap` and `unpriv_bwrap` loaded) | **ok** | Strict runs; a Standard run didn't return within 60 s, and its `xdg-dbus-proxy` was still alive afterward, confined `bwrap//&unpriv_bwrap` (seen once; cause not established) | **fails**: "unshare failed: Operation not permitted", "write failed /proc/self/uid_map" |
 | 26.04 after AppKata's setup (its profile loaded beside Ubuntu's) | **setup-needed** | bwrap refused, with the same errors as 24.04 without a profile | — |
 | 26.04, AppKata's profile file present at boot (as after an upgrade from 24.04), rebooted | **setup-needed** | bwrap refused (the same errors) | — |
 
@@ -186,7 +186,7 @@ and bubblewrap 0.9.0.
    itself, so it runs without its inner sandbox either way. A program started without such an
    AppRun (a tarball, an older AppImage) has no such probe; see the status below.
 2. **AppKata's setup makes it worse.** `install_profile()` loads AppKata's profile next to Ubuntu's,
-   and afterwards bwrap can't create a user namespace for anyone, AppKata's own launchers included.
+   and afterward bwrap can't create a user namespace for anyone, AppKata's own launchers included.
    This presumably also covers every other program that runs `/usr/bin/bwrap`; Flatpak's apps were
    not run here. The setup's own check then fails ("the AppArmor profile loaded, but bwrap still
    can't …"), but `install_profile()` doesn't remove what it loaded, and the file persists across
@@ -844,7 +844,7 @@ launcher, as round nine's end-to-end test does, then add the visual checks on to
 Tests (class F):
 
 - `test_the_field_test_checks_the_product_and_leaves_the_testers_home_alone`, tier 2: the script run
-  non-interactively; the tester's home byte-identical afterwards; every automated row PASS or
+  non-interactively; the tester's home byte-identical afterward; every automated row PASS or
   BLOCKED;
 - `tests/test_sandbox_docs_current.py`, tier 1: none of the identifiers finding 0 and this review
   retired may appear in the documents 17 delegates to. Run against the old files, it fails.
@@ -883,9 +883,9 @@ Tier 1: 2,116 passed, 106 skipped. Tier 2 (Mint 22.1): 97 / 2.
 Most of it does: every function in `sandbox.py` maps to a §17 item, and the traceability table
 below lists them. The exceptions follow.
 
-**Behaviour in the code that no requirement states** (only some is in the design doc):
+**Behavior in the code that no requirement states** (only some is in the design doc):
 
-| Behaviour | Where | Says it |
+| Behavior | Where | Says it |
 |---|---|---|
 | What makes an app a CLI tool: command link on, app menu off | `backend.py:1653` | nothing (F4) |
 | The `standard` template's grants (network, notifications) | `sandbox.py:90` | nothing; 17.3.3 names it as a baseline |
@@ -913,7 +913,7 @@ below lists them. The exceptions follow.
 - About 80 regenerated screenshots of non-sandbox screens, and `/temp/` in `.gitignore`.
 
 14.2.1 (an app's own log) covers every portable launch, not only sandboxed ones. It is specified, but
-it is a behaviour change for every Linux app AppKata starts, so it is worth a line in the PR body.
+it is a behavior change for every Linux app AppKata starts, so it is worth a line in the PR body.
 
 ---
 
@@ -987,13 +987,13 @@ the fault re-introduced, and record it here once built.
 | Class | Findings | Harness |
 |---|---|---|
 | **A. The check and the enforcement read a path differently.** AppKata's verdict comes from Python's `realpath` against its own working directory and a home it computed. bwrap's mount comes from the host root at launch. | F1 (also behind R2, R4 and R5 in round two) | A *differential* run test. For every entry in a much larger path corpus (relative, bare words, `run/user/<uid>`, `~user`, `..`, symlinked parents, paths outside home), generate the launcher, run it, and from **inside** try to read `~/.ssh/id_ed25519`, write the real `~/.bashrc`, and connect to `$XDG_RUNTIME_DIR/systemd/private`. Assert the verdict from inside, never the launcher text. |
-| **B. A decision recorded but never built.** | F3, F10 (decision 4), F11, F12, F13 | A *requirements traceability* test, like the claims-table test. Each §17 sentence that promises behaviour gets a row naming the test that shows it; a row without a test fails the local tier. A second check fails when a Backend slot or property is never referenced from QML or tests. |
+| **B. A decision recorded but never built.** | F3, F10 (decision 4), F11, F12, F13 | A *requirements traceability* test, like the claims-table test. Each §17 sentence that promises behavior gets a row naming the test that shows it; a row without a test fails the local tier. A second check fails when a Backend slot or property is never referenced from QML or tests. |
 | **C. State outside the launcher text.** | F5 | The startup-pass test, made general. Corrupt or replace each file `write_launcher` writes (shim, helper, seccomp filter, marker, launcher), and assert one start restores all of them. The frozen-state test should also carry the helpers. |
 | **D. The platform moved under the evidence.** | F2, F17 | `launcher-vm` on the newest Ubuntu LTS (26.04) and on 24.04, both with AppArmor enforcing. Add a run test that a sandboxed app can create a nested user namespace with capabilities, as Chromium's sandbox needs; until now that rested on Obsidian in round 2. A Rocky 9 container tier (portal 1.12, GLib 2.68). A yearly reminder in `build.md`'s release steps to re-check what the distributions ship. |
 | **E. Terms the requirements use but never define, and tests that stub them.** | F4 (CLI tool), "reviewed", the `standard` template, the review threat model (F8) | A glossary in §17 (CLI tool, reviewed, suggestion, user choice). A rule that backend tests may stub I/O but not decisions, checked by grepping the tests for `_is_cli =` and friends. |
 | **F. Documents the spec delegates to.** | D1, D2 | A docs test. A file §17 names must not say "Status: planning", and none of the identifiers finding 0 retired (`$home/.flatpak-info`, `--talk=org.freedesktop.portal.Desktop`, `GTK_USE_PORTAL=1`, "Disable the app's own updater") may appear outside the review files. Better still, point 17.4 at the goldens. |
 | **G. A key that outlives what it names.** R6-1 made ids unique among *installed* apps, but a kept home, a log file and a seen marker outlive the install. | F19, F14 | Extend `tests/test_sandbox_two_apps.py` from "side by side" to sequences: install A, uninstall keeping its home, install a same-name B (and the reverse, and a reinstall of A). Assert that no file, home, log or marker of A is visible to or written by B. |
-| **H. Names used as a proxy for behaviour.** | F7 (desktop names for compositor capabilities), F4 (menu checkbox for app kind) | Decide from what is measured: the Wayland globals offered (the `wayland`/`kwin` harnesses' registry listing, in the product); the payload, for the app's kind. The harness runs the warning against each compositor image (sway, mutter, kwin 5/6) by globals, not by `XDG_CURRENT_DESKTOP`. |
+| **H. Names used as a proxy for behavior.** | F7 (desktop names for compositor capabilities), F4 (menu checkbox for app kind) | Decide from what is measured: the Wayland globals offered (the `wayland`/`kwin` harnesses' registry listing, in the product); the payload, for the app's kind. The harness runs the warning against each compositor image (sway, mutter, kwin 5/6) by globals, not by `XDG_CURRENT_DESKTOP`. |
 
 ---
 

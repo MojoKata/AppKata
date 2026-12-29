@@ -726,7 +726,7 @@ def _real_plan(be, monkeypatch, name, installed=""):
 @pytest.mark.parametrize("name", ["python3", "Git", "ls", "Demo"])
 def test_the_install_dialog_offers_no_command_checkbox_to_tick_for_a_name_no_link_is_made_for(ui, be, tmp_path, monkeypatch, name):
     # CR1.9-31: since CR1.5-31 no command link is made for an app named after a command (R4.3.1.3),
-    # and the install's notice says why afterwards. The dialog didn't know: it still showed
+    # and the install's notice says why afterward. The dialog didn't know: it still showed
     # "Command <app> in <folder>" as a checkbox to tick. planFor now carries the installer's own
     # answer, and with one the checkbox is disabled and unticked, the reason its tip; the option the
     # dialog sends is what it was, so the link is made once the name is free. A name that is free
