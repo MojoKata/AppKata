@@ -4093,6 +4093,46 @@ def test_the_tests_run_on_the_pyside6_the_builds_carry():
         "(run docs/build.md's pip install line again)")
 
 
+# PR #1040's review, P1-2: the test above takes the environment's PYSIDE, as the builds do, and scripts/test-tier1.sh
+# offers it ("PYSIDE=6.12.2 scripts/test-tier1.sh" installs that one for its container), but the container was given
+# no PYSIDE, so there the test read versions.env alone and failed every trial, with advice wrong for that run. How it
+# slipped past: every run of tier 1 took the pin. The class is a name a tier acts on that its container isn't given.
+# So tier 1 itself is run, its setup and docker stood in for, and what its container would be given is asked.
+@pytest.mark.skipif(os.name == "nt", reason="tier 1 runs on Linux")
+@pytest.mark.parametrize("named", [None, "6.99.9"])
+def test_tier_1_tells_its_container_the_pyside6_it_installed(tmp_path, named):
+    import shutil
+    import subprocess
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "scripts", "lib-tier1.sh"), encoding="utf-8") as f:
+        setup = f.read()
+    # the setup that stands in does what the real one does with the name: versions.env decides it, unless it is set
+    assert '. "$1/packaging/versions.env"' in setup and '"PySide6-Essentials==$PYSIDE" "shiboken6==$PYSIDE"' in setup
+    for rel in ("scripts/test-tier1.sh", "packaging/versions.env"):
+        os.makedirs(tmp_path / os.path.dirname(rel), exist_ok=True)
+        shutil.copy(os.path.join(here, rel), tmp_path / rel)
+    (tmp_path / "scripts" / "lib-tier1.sh").write_text(
+        'tier1_setup() { . "$1/packaging/versions.env"; PYT="$1/py"; IMG=img; SITE="$1/site"; }\n')
+    stubs = {"coworker/bin/deps": "exit 0\n",
+             # docker: what the container would be given as PYSIDE, by `-e NAME=value` or by `-e NAME` from its own
+             "bin/docker": 'while [ $# -gt 0 ]; do\n  if [ "$1" = -e ]; then\n'
+                           '    case $2 in PYSIDE=*) echo "$2" ;; PYSIDE) [ -z "${PYSIDE+x}" ] || echo "PYSIDE=$PYSIDE" ;; esac\n'
+                           '    shift\n  fi\n  shift\ndone\n'}
+    for rel, body in stubs.items():
+        os.makedirs(tmp_path / os.path.dirname(rel), exist_ok=True)
+        (tmp_path / rel).write_text("#!/bin/sh\n" + body)
+        os.chmod(tmp_path / rel, 0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("APPKATA_", "PYSIDE", "PY_SERIES", "FAKETIME"))}
+    env["PATH"] = f"{tmp_path / 'bin'}{os.pathsep}{env.get('PATH', '')}"
+    if named:
+        env["PYSIDE"] = named
+    ran = subprocess.run(["sh", str(tmp_path / "scripts" / "test-tier1.sh")], env=env, capture_output=True, text=True, timeout=60)
+    assert ran.returncode == 0, ran.stderr
+    with open(os.path.join(here, "packaging", "versions.env"), encoding="utf-8") as f:
+        pinned = re.search(r'^: "\$\{PYSIDE:=([\d.]+)\}"', f.read(), re.M).group(1)
+    assert ran.stdout.split() == [f"PYSIDE={named or pinned}"], (ran.stdout, ran.stderr)
+
+
 def test_a_long_readme_laid_out_again_under_the_graphics_cards_backend_doesnt_end_appkata(tmp_path, monkeypatch):
     monkeypatch.delenv("QMLSCENE_DEVICE", raising=False)
     monkeypatch.setenv("QT_QUICK_BACKEND", "rhi")           # the graphics card's backend, named: offscreen, Qt takes the software one
