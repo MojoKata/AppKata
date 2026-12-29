@@ -25,24 +25,12 @@ class SshSigError(ValueError):
 UNREADABLE = "the signature can't be read"
 
 
-# The most characters of a name a reason quotes (`_name`): the longest key type OpenSSH has is 43
-_NAME_MOST = 64
-
-
-def _name(text: str) -> str:
-    """A name the signature gives as a reason quotes it (its namespace: no reason quotes its key
-    type, signature type or hash any more, each says what works instead): one line of
-    `_NAME_MOST` characters at most, its start and its end with `…` for its middle. The name is its
-    writer's, whoever pushed the commit, of any length and with any characters, and the reason goes
-    into Add trust's message, a Trust's stored problem and an import's: quoted as read, a key type of
-    3,000,000 characters was a message as long, and a line break in one started a line (CR1 #971).
-    Every character that isn't printable (a control character, a line or paragraph separator, a
-    direction mark) becomes a space, and each run of spaces one."""
-    line = " ".join("".join(c if c.isprintable() else " " for c in text).split())
-    if len(line) <= _NAME_MOST:
-        return line
-    start = (_NAME_MOST - 1) // 2
-    return line[:start] + "…" + line[len(line) - (_NAME_MOST - 1 - start):]
+# The reasons below say what works and quote nothing of the signature (the owner's answer B to #1025's
+# P1-11): its names and its numbers are its writer's, whoever pushed the commit, of any length and with any
+# characters, and a reason goes into Add trust's message, a Trust's stored problem and an import's. Quoted as
+# read, a key type of 3,000,000 characters was a message as long, and a line break in one started a line
+# (CR1 #971).
+VERSION = "SSH signature version must be 1"
 
 
 # ---------------------------------------------------------------- wire format
@@ -227,7 +215,7 @@ RSA_MIN_BITS, RSA_MAX_BITS, RSA_EXPONENT_BITS = 2048, 16384, 32
 def _rsa_verify(e: int, n: int, msg: bytes, sig: bytes, hname: str) -> bool:
     bits = n.bit_length()
     if not RSA_MIN_BITS <= bits <= RSA_MAX_BITS:
-        raise SshSigError(f"an RSA key of {bits} bits isn't accepted ({RSA_MIN_BITS} to {RSA_MAX_BITS} bits are)")
+        raise SshSigError(f"RSA key must be {RSA_MIN_BITS} to {RSA_MAX_BITS} bits")
     if e < 3 or e % 2 == 0 or e.bit_length() > RSA_EXPONENT_BITS:
         raise SshSigError(f"the RSA key's exponent must be odd, 3 or more, and {RSA_EXPONENT_BITS} bits at most")
     k = (bits + 7) // 8
@@ -343,7 +331,7 @@ def signer_blob(armored: str) -> bytes:
     didn't verify too, but only a key that can be read (`_key`)."""
     r = _Reader(parse_armor(armored))
     if r.take(6) != MAGIC or r.u32() != 1:
-        raise SshSigError("unsupported SSH signature version")
+        raise SshSigError(VERSION)
     pub = r.string()
     _key(pub)
     return pub
@@ -353,7 +341,7 @@ def verify(armored: str, message: bytes, namespace: str = "git") -> bytes:
     """Verify an SSHSIG over `message`; return the signer's public key blob. Raises SshSigError."""
     r = _Reader(parse_armor(armored))
     if r.take(6) != MAGIC or r.u32() != 1:
-        raise SshSigError("unsupported SSH signature version")
+        raise SshSigError(VERSION)
     pub = r.string()
     ns = r.text()
     reserved = r.string()
@@ -361,7 +349,7 @@ def verify(armored: str, message: bytes, namespace: str = "git") -> bytes:
     sigwrap = _Reader(r.string())
     r.end()
     if ns != namespace:
-        raise SshSigError(f"signature namespace is '{_name(ns)}', expected '{namespace}'")
+        raise SshSigError(f"namespace must be {namespace}")
     if halg not in ("sha256", "sha512"):
         raise SshSigError(HASH)
     signed = MAGIC + _string(ns.encode()) + _string(reserved) + _string(halg.encode()) + \
