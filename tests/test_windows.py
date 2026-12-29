@@ -6568,11 +6568,23 @@ def test_the_app_log_is_open_only_while_a_line_is_written(tmp_path, monkeypatch)
 # #1005's test asked what a reader is refused, on a system where nothing refuses anyone, and never what the writer
 # is. The class is a file two programs open, tested from one side. So the open is refused here as Windows refuses
 # it, for one line, for many, and for good, and every line is asked for afterward, in order.
+def _the_log_is_on_windows(monkeypatch, why=32):
+    """The App log as on Windows, for a test off it: Python's `open` gives "Permission denied" for a file another
+    program has and for one that is read-only alike, and Windows, asked why (applog._why_refused), says `why`: 32
+    for a file another program has, which is what these tests' refusals are."""
+    from appkata_core import applog
+    asked = []
+    monkeypatch.setattr(applog, "OS", "windows")
+    monkeypatch.setattr(applog, "_why_refused", lambda path: (asked.append(path), why() if callable(why) else why)[1])
+    return asked
+
+
 def test_a_line_the_app_log_cant_write_while_another_program_has_the_file_is_kept_and_written_after(tmp_path, monkeypatch):
     import builtins
     import logging
     import reqdocs
     from appkata_core import applog
+    _the_log_is_on_windows(monkeypatch)             # where a program can have the file: off Windows none does (CR1 #1035)
     held, timers = [False], []
 
     def opens(path, *a, **k):
@@ -6656,6 +6668,7 @@ def test_only_another_programs_hold_keeps_a_line_of_the_app_log_and_the_wait_for
     import builtins
     import logging
     from appkata_core import applog
+    _the_log_is_on_windows(monkeypatch)             # where a program can have the file: off Windows none does (CR1 #1035)
     fails, timers = [False], []
 
     def opens(path, *a, **k):
@@ -6728,6 +6741,122 @@ def test_only_another_programs_hold_keeps_a_line_of_the_app_log_and_the_wait_for
     assert cur.read_text().endswith("line 8\nline 9\n")
     assert "AGAIN_TRIES = 240 " in open(applog.__file__, encoding="utf-8").read()
 
+# CR1 #1035 (#1018's round 2). The rule that tells a hold from any other error took every PermissionError for one.
+# Python's `open` gives a file another program has as "Permission denied", and a read-only log folder or file as the
+# same error (off Windows it means nothing else). So a log that can never be written was waited on as if a program
+# would let it go: its lines kept and tried again four times a second for a minute, up to 2,000 of them, and nothing
+# said until the first was lost. How it slipped past: P2-1's test above gives each error a write can meet but this
+# one, and the rule's own text said the two "are taken the same way". The class is "two causes told apart by an error
+# that is the same for both", so the one who knows is asked: Windows, why the file can't be opened. Held here: each
+# answer Windows can give, with Python's one error for all of them; that Windows is asked about the log's own file;
+# and a log made read-only for real, off Windows, where nobody holds a file.
+@pytest.mark.parametrize("why, kept", [(32, True), (33, True), (0, True), (5, False), (19, False), (2, False), (3, False), ("can't be asked", True)],
+                         ids=["a sharing violation", "a lock violation", "it opens now", "access is denied", "write-protected", "no such file",
+                              "no such folder", "Windows can't be asked"])
+def test_a_log_windows_says_is_read_only_loses_its_line_at_once_and_one_another_program_has_is_waited_for(tmp_path, monkeypatch, why, kept):
+    import builtins
+    import logging
+    from appkata_core import applog
+
+    def answer():
+        if why == "can't be asked":
+            raise OSError("kernel32")
+        return why
+    asked, refuses, timers = _the_log_is_on_windows(monkeypatch, answer), [False], []
+
+    def opens(path, *a, **k):
+        if refuses[0] and os.path.basename(path) == "AppKata.log" and a[:1] == ("ab",):
+            raise PermissionError(13, "Permission denied", path)            # what Python's open says of either
+        return builtins.open(path, *a, **k)
+    monkeypatch.setattr(applog, "open", opens, raising=False)
+    monkeypatch.setattr(applog.threading, "Timer", lambda *a: timers.append(a) or type("Timer", (), {"start": lambda self: None, "cancel": lambda self: None})())
+    h, lost = applog.TwoFileHandler(str(tmp_path), limit=100000), []
+    h.handleError = lambda record: lost.append(record.getMessage())
+    h.setFormatter(logging.Formatter("%(message)s"))
+    lg = logging.getLogger("test.why-refused")
+    lg.addHandler(h); lg.setLevel(logging.INFO); lg.propagate = False
+    cur = tmp_path / "AppKata.log"
+    try:
+        lg.info("line 1")
+        refuses[0] = True
+        lg.info("line 2"), lg.info("line 3")
+        assert asked == [str(cur)] * 2                          # Windows is asked about the log's own file, once a refusal
+        if kept:
+            assert lost == [] and len(h._kept) == 2 and len(timers) == 1
+        else:                                                   # lost at once, and logging says so: nothing kept, nothing waits
+            assert lost == ["line 2", "line 3"] and h._kept == [] and timers == []
+        refuses[0] = False
+        lg.info("line 4")
+        assert cur.read_text() == ("line 1\nline 2\nline 3\nline 4\n" if kept else "line 1\nline 4\n")
+    finally:
+        lg.removeHandler(h)
+        h.close()
+    # the rule: an error with Windows' own code is judged by it and nothing is asked; any other error is no hold
+    del asked[:]
+    for code, held in ((32, True), (33, True), (5, False), (2, False)):
+        e = PermissionError(13, "as a rename's error has it")
+        e.winerror = code
+        assert applog._held(e, str(cur)) is held
+    assert not applog._held(OSError(28, "No space left on device"), str(cur)) and asked == []
+    # and off Windows a PermissionError is a file that can't be written: nobody is asked, and nothing waits
+    monkeypatch.setattr(applog, "OS", "linux")
+    assert not applog._held(PermissionError(13, "Permission denied"), str(cur)) and asked == []
+
+
+@pytest.mark.skipif(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs a file its own user can't write")
+@pytest.mark.parametrize("what", ["the file", "the folder"])
+def test_a_read_only_app_log_loses_its_line_at_once_and_waits_for_nothing(tmp_path, monkeypatch, what):
+    import logging
+    from appkata_core import applog
+    timers = []
+    monkeypatch.setattr(applog.threading, "Timer", lambda *a: timers.append(a) or type("Timer", (), {"start": lambda self: None, "cancel": lambda self: None})())
+    h, lost = applog.TwoFileHandler(str(tmp_path / "logs"), limit=100000), []
+    h.handleError = lambda record: lost.append(record.getMessage())
+    h.setFormatter(logging.Formatter("%(message)s"))
+    lg = logging.getLogger("test.read-only")
+    lg.addHandler(h); lg.setLevel(logging.INFO); lg.propagate = False
+    cur = tmp_path / "logs" / "AppKata.log"
+    try:
+        lg.info("line 1")
+        if what == "the file":
+            os.chmod(cur, 0o400)
+        else:
+            os.remove(cur)
+            os.chmod(tmp_path / "logs", 0o500)
+        with pytest.raises(PermissionError):
+            open(cur, "ab")
+        for i in (2, 3, 4):
+            lg.info("line %d", i)
+        assert lost == ["line 2", "line 3", "line 4"] and timers == [] and h._kept == [] and h._lost == 0
+        os.chmod(tmp_path / "logs", 0o700)
+        if what == "the file":
+            os.chmod(cur, 0o600)
+        lg.info("line 5")                       # writable again: the next line is written, and no line says any were kept and lost
+        assert cur.read_text() == ("line 1\n" if what == "the file" else "") + "line 5\n"
+    finally:
+        os.chmod(tmp_path / "logs", 0o700)
+        lg.removeHandler(h)
+        h.close()
+
+
+def test_windows_is_asked_why_with_every_sharing_allowed_and_nothing_made():
+    """What `_why_refused` asks of Windows, read from its source: the file as it is (never made), to add to it, with
+    reading, writing and deleting all shared, so the question itself holds the file against nobody; and the code
+    Windows keeps for the call is the answer. The VM's run asks Windows itself."""
+    import ast
+    import inspect
+    from appkata_core import applog
+    source = inspect.getsource(applog._why_refused)
+    assert "append, share_all, open_existing, normal = 0x0004, 0x0007, 3, 0x0080" in source
+    assert "kernel32.CreateFileW(path, append, share_all, None, open_existing, normal, None)" in source
+    assert 'ctypes.WinDLL("kernel32", use_last_error=True)' in source and "return ctypes.get_last_error() or 5" in source
+    assert "kernel32.CloseHandle(handle)" in source
+    calls = [ast.unparse(n.func) for n in ast.walk(ast.parse(inspect.getsource(applog.TwoFileHandler._write_kept).lstrip())) if isinstance(n, ast.Call)]
+    assert "_held" in calls and "_held(e, self.path)" in inspect.getsource(applog.TwoFileHandler._write_kept)
+    assert ("A line AppKata can't write while a program has the file is kept and written once the file is let go"
+            ) in " ".join(__import__("reqdocs").item("R14.4").split())
+
+
 # PR #1018's review, P2-2: the kept lines were written as one text through a buffer, which passes a long one to the
 # file in pieces. An error after the first piece left it in the file and every line still kept, so the next try
 # wrote the whole again and the first part was in the file twice, once more for each such try. How it slipped past:
@@ -6741,6 +6870,7 @@ def test_what_the_app_log_took_of_its_kept_lines_before_an_error_is_never_writte
     import builtins
     import logging
     from appkata_core import applog
+    _the_log_is_on_windows(monkeypatch)             # where a program can have the file: off Windows none does (CR1 #1035)
     budget, wrote, hold = [], [], PermissionError(13, "The process cannot access the file because it is being used by another process")
 
     class File:         # the log's file: takes what the budget says of each write, or fails as it says
@@ -6836,6 +6966,7 @@ def test_lines_kept_when_the_app_log_closes_are_tried_for_a_second_and_r14_4_say
     import logging
     import reqdocs
     from appkata_core import applog
+    _the_log_is_on_windows(monkeypatch)             # where a program can have the file: off Windows none does (CR1 #1035)
     held, slept = [0], []
 
     def opens(path, *a, **k):

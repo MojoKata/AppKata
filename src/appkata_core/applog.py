@@ -23,12 +23,53 @@ CLOSE_TRIES = 5         # the tries as the log closes, `AGAIN` apart (a second i
 CURRENT, PREVIOUS = "AppKata.log", "AppKata-prev.log"
 
 
-def _held(error: OSError) -> bool:
+_SHARING_VIOLATION, _LOCK_VIOLATION = 32, 33        # Windows' codes for a file, or a part of one, that another program has
+
+
+def _why_refused(path: str) -> int:
+    """Windows' own code for why a file can't be opened to add to it, 0 where it can (now): 32
+    while another program has it and doesn't share it for writing, 5 ("Access is denied") for a
+    file or a folder that is read-only or not the user's to write. Asked of Windows itself, with
+    every sharing allowed and nothing made: Python's own `open` says "Permission denied" for both."""
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+                                     ctypes.c_void_p]
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes, kernel32.CloseHandle.restype = [ctypes.c_void_p], wintypes.BOOL
+    append, share_all, open_existing, normal = 0x0004, 0x0007, 3, 0x0080       # FILE_APPEND_DATA; read, write and delete; OPEN_EXISTING
+    handle = kernel32.CreateFileW(path, append, share_all, None, open_existing, normal, None)
+    if handle in (None, ctypes.c_void_p(-1).value):                           # INVALID_HANDLE_VALUE
+        return ctypes.get_last_error() or 5
+    kernel32.CloseHandle(handle)
+    return 0
+
+
+def _held(error: OSError, path: str = "") -> bool:
     """Whether the log file refused an open or a write because another program has it: Windows'
-    sharing and lock violations (32 and 33), which Python gives as a PermissionError. A folder or
-    a file made read-only gives the same error and is taken the same way; a full disk, a folder
-    that is gone or a mount that takes no write is not."""
-    return isinstance(error, PermissionError) or getattr(error, "winerror", None) in (32, 33)
+    sharing and lock violations (32 and 33). A full disk, a folder that is gone or a mount that
+    takes no write is not, and neither is a folder or a file that is read-only.
+
+    Windows' own calls say which it is (a rename's error has the code). Python's `open` and a
+    file's `write` don't: they give a hold as a PermissionError, "Permission denied", and a
+    read-only folder or file as the same one. Every PermissionError was taken for a hold, so a log
+    that can never be written was waited on as if a program would let it go: its lines kept and
+    tried again four times a second for a minute, up to 2,000 of them, and nothing said until the
+    first was lost (CR1 #1035). So for such an error Windows is asked why the file can't be opened
+    (`_why_refused`): a hold where it says so, or where it now opens (the hold has gone, or was a
+    lock on a part of the file, which an open doesn't meet), and none where it says anything
+    else. Where Windows can't be asked, it is taken for a hold, as before. Off Windows no program
+    holds a file against another, and a PermissionError is a file that can't be written."""
+    code = getattr(error, "winerror", None)
+    if code is not None:
+        return code in (_SHARING_VIOLATION, _LOCK_VIOLATION)
+    if not isinstance(error, PermissionError) or OS != "windows":
+        return False
+    try:
+        return _why_refused(path) in (0, _SHARING_VIOLATION, _LOCK_VIOLATION)
+    except Exception:       # noqa: BLE001 — logging must never break the app
+        return True
 
 
 def log_dir() -> str:
@@ -162,7 +203,7 @@ class TwoFileHandler(logging.Handler):
                 if not rest:                            # all of it was in the file before the error (the close's)
                     self._tries = 0
                     return True
-            if not _held(e):
+            if not _held(e, self.path):
                 raise
             if self._timer is None and self._tries < AGAIN_TRIES:   # with no line to come, they are tried again from here
                 self._timer = threading.Timer(AGAIN, self._again)
