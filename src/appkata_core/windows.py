@@ -275,6 +275,11 @@ def _norm(s: str) -> str:
 NAME_END = re.compile(r"(\s+(version\s+)?\(?(x64|x86|64-bit|32-bit|\d[\d.]*)\)?)+\s*$", re.I)
 
 
+# The fewest letters and digits a name has for an entry to be an app's by its name alone: the scan for outside
+# installs' minimum (foreign.scan), so what one takes for the app the other does too.
+NAME_MIN = 3
+
+
 def _name_forms(display: str) -> set[str]:
     """An Uninstall entry's display name as an app is known by it: whole, and without the
     architecture or version it ends in ("WinMerge 2.16.58.2 x64", and Inno Setup's own form when
@@ -299,14 +304,17 @@ def changed_entry(before: dict[str, dict], after: dict[str, dict], names: list[s
     be uninstalled (CR1, #999). The entry is then the one that was there, known by the app's name
     alone: its display name is one of `names`, whole or without the version it ends in, as an
     installed app is known (:func:`inventory`). That is a closer match than among the changed ones, since nothing else
-    says the installer wrote it. Several such entries: unknown."""
+    says the installer wrote it. Several such entries: unknown. A name under `NAME_MIN` letters
+    is none here, as it is none to the scan for outside installs, which then never said the app
+    was already installed: "Go 1.22" isn't the entry of an app from x/go (PR #1037's review, P1-5)."""
     wants = [_norm(n) for n in names if _norm(n)]
     changes = [e for k, e in after.items() if k not in before or before[k].get("DisplayVersion") != e.get("DisplayVersion")]
     changes = [e for e in changes if not e.get("SystemComponent")] or changes
     if not changes:
         if recorded and recorded.get("hive") and recorded.get("key") and entry_id(recorded) in after:
             return after[entry_id(recorded)]
-        same = [e for e in after.values() if _name_forms(e.get("DisplayName", "")) & set(wants)]
+        named = {n for n in wants if len(n) >= NAME_MIN}
+        same = [e for e in after.values() if _name_forms(e.get("DisplayName", "")) & named]
         same = [e for e in same if not e.get("SystemComponent")] or same
         return same[0] if len(same) == 1 else None
     for e in changes:

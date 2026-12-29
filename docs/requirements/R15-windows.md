@@ -299,8 +299,9 @@ the install (R4.1): its key, `DisplayName`, `DisplayVersion`, `QuietUninstallStr
 `UninstallString`, and for MSI the product code. Its hive gives the real scope (R15.4). An
 installer that puts back the version already there changes no entry: the entry the app's record
 has is then kept while it is still there. With none, the one that was there is recorded, when it
-is the only one with the app's name, whole or without the version or architecture it ends in. If no entry is found, the install still succeeds, with a note that
-AppKata can't uninstall it.
+is the only one with the app's name, whole or without the version or architecture it ends in.
+A name under three letters is none, as for outside installs (R4.5). If no entry is found, the
+install still succeeds, with a note that AppKata can't uninstall it.
 
 R15.8.2. Uninstalling runs `QuietUninstallString`, else `UninstallString` with the silent
 argument for its installer type, else `msiexec /x {product code} /qn`. It is elevated when the

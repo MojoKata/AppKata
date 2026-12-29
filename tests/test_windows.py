@@ -267,6 +267,36 @@ def test_an_entrys_name_is_known_whole_and_without_the_version_or_architecture_i
     assert set(w.inventory()) == forms
 
 
+def test_an_entry_left_as_it_was_isnt_taken_by_a_name_of_one_or_two_letters(monkeypatch, tmp_path):
+    """R15.8.1, R4.5 (PR #1037's review, P1-5): the scan for outside installs matches no name under
+    three letters, so nothing says beforehand that such an app is installed, and its name or its
+    repository's ("go", of x/go) is too little to say an entry the installer didn't touch is the
+    app's: "Go 1.22" was recorded for an app Foo of x/go, and would have been uninstalled."""
+    import re
+    import reqdocs
+    from appkata_core import foreign
+    go = entry("HKLM", "{Go}", "Go 1.22", "1.22")
+    there = {"HKLM\\{Go}": go, "HKCU\\qt": entry("HKCU", "qt", "Qt"), "HKCU\\r": entry("HKCU", "r", "R 4.4.1"), "HKCU\\vlc": entry("HKCU", "vlc", "VLC 3.0")}
+    for names in (["Foo", "go"], ["Go", "go"], ["Go!", "x"], ["Q.t", "foo"], ["R", "r"], ["", "-"]):
+        assert w.changed_entry(there, dict(there), names) is None, names
+    assert "entry" not in {k: v for k, v in _installer_ran(monkeypatch, tmp_path, there, {}, {"name": "Foo", "repo": "x/go"}).items() if v}
+    assert w.changed_entry(there, dict(there), ["Go", "vlc"]) == there["HKCU\\vlc"]         # three letters are a name
+    # the same minimum as the scan's: an app under it is never found installed outside AppKata either
+    assert w.NAME_MIN == 3
+    monkeypatch.setattr(foreign, "inventory", lambda: {"go": ("Windows apps (Go 1.22)", "1.22"), "vlc": ("Windows apps (VLC 3.0)", "3.0")})
+    monkeypatch.setattr(foreign, "adoptable", lambda db, urls: {})
+    from appkata_core.db import DB
+    db = DB(str(tmp_path / "appkata.db"))
+    db.x("INSERT INTO apps(url, name, repo, releases) VALUES(?,?,?,?)", ("https://example.org/x/go", "Foo", "x/go", "[]"))
+    db.x("INSERT INTO apps(url, name, repo, releases) VALUES(?,?,?,?)", ("https://example.org/x/vlc", "Player", "x/vlc", "[]"))
+    foreign.scan(db)
+    assert [r["url"] for r in db.all("SELECT url FROM foreign_installs")] == ["https://example.org/x/vlc"]
+    # a recorded entry is the app's whatever its name's length, and so is one the installer changed
+    assert w.changed_entry(there, dict(there), ["Go", "go"], go) == go
+    assert w.changed_entry(there, {**there, "HKLM\\{Go}": {**go, "DisplayVersion": "1.23"}}, ["Go", "go"])["DisplayVersion"] == "1.23"
+    assert "A name under three letters is none" in re.sub(r"\s+", " ", reqdocs.item("R15.8.1"))
+
+
 def test_uninstall_commands():
     assert w.split_command('"C:\\P F\\unins000.exe" /SILENT') == ("C:\\P F\\unins000.exe", "/SILENT")
     assert w.split_command("C:\\Apps\\x\\uninst.exe") == ("C:\\Apps\\x\\uninst.exe", "")
