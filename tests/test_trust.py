@@ -150,13 +150,13 @@ def test_disabled_authority_and_rewritten_history(env):
     assert t["problem"] == "rewritten" and rows(db, tid)["Zettlr"]["trust"] == 4
     assert t["problem_detail"] == ("The history was rewritten (force-pushed): the version applied last is no longer part of it. "
                                    "Remove this Trust and add it again to confirm its signers.")
-    # nothing that is pushed afterwards ends it, an Authority's signed change neither (R10.7.2)
+    # nothing that is pushed afterward ends it, an Authority's signed change neither (R10.7.2)
     write(repo, TABLE + row("Zettlr", 1))
     devtools.commit(repo, "after the rewrite", ssh_seed=A)
     sync.sync_trust(db, Http(), tid, root)
     t = db.one("SELECT * FROM trusts WHERE id=?", (tid,))
     assert t["problem"] == "rewritten" and rows(db, tid)["Zettlr"]["trust"] == 4
-    assert "nothing that is pushed afterwards ends the halt, short of that commit coming back" in " ".join(reqdocs.item("R10.7.2").split())
+    assert "nothing that is pushed afterward ends the halt, short of that commit coming back" in " ".join(reqdocs.item("R10.7.2").split())
     # the user reassesses it: removed and added again, with its signers to confirm
     db.x("DELETE FROM authorities WHERE trust_id=?", (tid,))
     db.x("DELETE FROM reviews WHERE trust_id=?", (tid,))
@@ -197,7 +197,7 @@ def merge(repo, branch, text=None, **who):
 
 
 def side(repo, branch, start, text, message, **who):
-    """One commit that changes AppKata.md on a new branch from `start`; back on main afterwards."""
+    """One commit that changes AppKata.md on a new branch from `start`; back on main afterward."""
     git_(repo, "checkout", "-q", "-b", branch, start)
     write(repo, text)
     c = devtools.commit(repo, message, **who)
@@ -290,7 +290,7 @@ def test_an_unsigned_merge_that_joins_two_signed_changes_is_refused_with_the_war
 # taken for a change by how it differs, not by what it brought", so each shape of merge is here: both orders of
 # its parents, three parents, and each way a merge still makes a choice.
 def unrelated(repo, branch, start, **who):
-    """A branch from `start` with one commit that isn't about AppKata.md; back on main afterwards."""
+    """A branch from `start` with one commit that isn't about AppKata.md; back on main afterward."""
     git_(repo, "checkout", "-q", "-b", branch, start)
     write(repo, f"{branch}\n", f"{branch}.txt")
     c = devtools.commit(repo, f"work on {branch}", **who)
@@ -1137,7 +1137,7 @@ def gpg(home, *args, input=None):
 
 @pytest.fixture
 def gnupg(tmp_path):
-    """A gpg home of the test's own, and its agent stopped afterwards."""
+    """A gpg home of the test's own, and its agent stopped afterward."""
     home = str(tmp_path / "gnupg")
     yield home
     if os.path.isdir(home) and shutil.which("gpgconf"):
@@ -2967,7 +2967,7 @@ def test_a_revoked_keys_change_on_a_branch_beside_its_revocation_is_refused_whic
 @pytest.mark.parametrize("first_parent", ["the applied change", "the revoking commit"])
 def test_a_change_already_applied_stays_applied_when_its_keys_revocation_arrives_beside_it(env, gnupg, first_parent):
     # The owner's decision 2 of Dec 24 on #881: the same two branches as above, synced at two times. Jo's change is
-    # applied by one sync; the revocation of Jo's key, on a branch begun before that change, is merged afterwards.
+    # applied by one sync; the revocation of Jo's key, on a branch begun before that change, is merged afterward.
     # An owner that is applied isn't judged again (R10.7): the change stays, the key is revoked from then on.
     repo, db, root = env
     keys = GpgKeys(gnupg)
@@ -2998,7 +2998,7 @@ def test_a_change_already_applied_stays_applied_when_its_keys_revocation_arrives
     assert t["verified_commit"] == m and rows(db, tid)["Xz"]["trust"] == 4
     r = " ".join(reqdocs.item("R10.7.4").split())
     assert ("A version that is already applied stays applied when the revocation of the key that signed its owner arrives "
-            "afterwards: an owner that is applied isn't judged again (R10.7), and the revocation counts for that key's "
+            "afterward: an owner that is applied isn't judged again (R10.7), and the revocation counts for that key's "
             "changes from then on.") in r
 
 
@@ -4194,7 +4194,7 @@ def gpg_at(tmp_path, when):
 def subkey(env, gnupg, tmp_path, monkeypatch):
     """A Trust added in 2020 at a commit Alice signed with S, the signing subkey of her key (whose main key only
     certifies): `make(expires)` gives (tid, the main key's fingerprint, S's, the key as it was then). Every commit
-    made afterwards is signed with a clock in 2020, as whoever holds S's secret key can."""
+    made afterward is signed with a clock in 2020, as whoever holds S's secret key can."""
     repo, db, root = env
 
     def make(expires="never"):

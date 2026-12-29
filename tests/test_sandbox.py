@@ -3166,7 +3166,7 @@ def test_profile_names_the_bwrap_actually_installed(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("works", [True, False])
 def test_setup_counts_only_when_bwrap_then_works(monkeypatch, works):
-    # Regression: install_profile returned True whatever the probe said afterwards, and the UI then
+    # Regression: install_profile returned True whatever the probe said afterward, and the UI then
     # told the user sandbox support was set up while every app kept running Off.
     monkeypatch.setattr(sb, "OS", "linux")
     monkeypatch.setattr(sb.shutil, "which", lambda name, path=None: f"/usr/bin/{name}")
@@ -4280,7 +4280,7 @@ def test_what_an_app_was_handed_is_taken_back_and_the_portal_is_asked_only_for_a
         note("notes-2")
         monkeypatch.setenv("PORTAL_GONE", gone)
         assert sb.revoke_documents("notes-2") is True and not os.path.lexists(sb.handed_path("notes-2"))
-    # where the portal can't be asked, or still holds one afterwards: said, and asked again next time
+    # where the portal can't be asked, or still holds one afterward: said, and asked again next time
     note("notes-2")
     before = len(_portal_calls(log))
     monkeypatch.setenv("PORTAL_GONE", "org.freedesktop.DBus.Error.NoReply")

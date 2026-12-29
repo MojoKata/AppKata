@@ -649,7 +649,7 @@ def _bus_conf(env, starts=()) -> str:
 
 
 class _Bus:
-    """A real session bus for the test user (dbus-daemon), torn down afterwards: in the runtime
+    """A real session bus for the test user (dbus-daemon), torn down afterward: in the runtime
     folder, where a login session's is, at the socket file `at`, or on an abstract socket, where
     dbus 1.12 put a dbus-run-session bus (R17.9)."""
 

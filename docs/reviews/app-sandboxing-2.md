@@ -171,7 +171,7 @@ and bubblewrap 0.9.0.
 |---|---|---|---|
 | 24.04, no AppKata profile | setup-needed | bwrap refused ("setting up uid map: Permission denied") | — |
 | 24.04, AppKata's setup done | ok | run | **works**: caps, mount, chroot |
-| 26.04 as installed (`bwrap` and `unpriv_bwrap` loaded) | **ok** | Strict runs; a Standard run didn't return within 60 s, and its `xdg-dbus-proxy` was still alive afterwards, confined `bwrap//&unpriv_bwrap` (seen once; cause not established) | **fails**: "unshare failed: Operation not permitted", "write failed /proc/self/uid_map" |
+| 26.04 as installed (`bwrap` and `unpriv_bwrap` loaded) | **ok** | Strict runs; a Standard run didn't return within 60 s, and its `xdg-dbus-proxy` was still alive afterward, confined `bwrap//&unpriv_bwrap` (seen once; cause not established) | **fails**: "unshare failed: Operation not permitted", "write failed /proc/self/uid_map" |
 | 26.04 after AppKata's setup (its profile loaded beside Ubuntu's) | **setup-needed** | bwrap refused, with the same errors as 24.04 without a profile | — |
 | 26.04, AppKata's profile file present at boot (as after an upgrade from 24.04), rebooted | **setup-needed** | bwrap refused (the same errors) | — |
 
@@ -186,7 +186,7 @@ and bubblewrap 0.9.0.
    itself, so it runs without its inner sandbox either way. A program started without such an
    AppRun (a tarball, an older AppImage) has no such probe; see the status below.
 2. **AppKata's setup makes it worse.** `install_profile()` loads AppKata's profile next to Ubuntu's,
-   and afterwards bwrap can't create a user namespace for anyone, AppKata's own launchers included.
+   and afterward bwrap can't create a user namespace for anyone, AppKata's own launchers included.
    This presumably also covers every other program that runs `/usr/bin/bwrap`; Flatpak's apps were
    not run here. The setup's own check then fails ("the AppArmor profile loaded, but bwrap still
    can't …"), but `install_profile()` doesn't remove what it loaded, and the file persists across
@@ -844,7 +844,7 @@ launcher, as round nine's end-to-end test does, then add the visual checks on to
 Tests (class F):
 
 - `test_the_field_test_checks_the_product_and_leaves_the_testers_home_alone`, tier 2: the script run
-  non-interactively; the tester's home byte-identical afterwards; every automated row PASS or
+  non-interactively; the tester's home byte-identical afterward; every automated row PASS or
   BLOCKED;
 - `tests/test_sandbox_docs_current.py`, tier 1: none of the identifiers finding 0 and this review
   retired may appear in the documents 17 delegates to. Run against the old files, it fails.

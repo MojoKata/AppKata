@@ -540,7 +540,7 @@ forgotten.
 
 **Reproduced** (backend, local): pin an app on `offline-editor`, `keepSandbox`, change the review to
 `online-app`, then `be.installWith(URL, {"kind": "appimage", "appMenu": True, "install": False})`;
-the row afterwards is `{"kind", "appMenu"}` and the resolved source is `reviews` with network on.
+the row afterward is `{"kind", "appMenu"}` and the resolved source is `reviews` with network on.
 
 **Fix sketch:** merge into the existing row the way `_save_options` (`:1587-1594`) does with
 `cur.update(...)`, never replace it; the same for `_choose_channel` if a package channel should keep
@@ -1150,7 +1150,7 @@ reviewing the same app, open Sandbox, press Save without touching anything.
 
 **Confirmed** (local, Backend with two Trusts, `online-app` and `offline-editor`): `sandboxInfo`
 reports `template: custom, source: reviews`; `setSandbox(url, {"template": "custom", "overrides":
-{}})` raises `KeyError: 'custom'`; the row holds the config; `sandboxInfo` afterwards raises.
+{}})` raises `KeyError: 'custom'`; the row holds the config; `sandboxInfo` afterward raises.
 
 **Fix sketch:** two layers. In the backend, make `grants_from_config` (or `resolve_template`) treat
 an unknown template as an error that `setSandbox` rejects *before* saving (a toast, nothing
@@ -2189,7 +2189,7 @@ with `write_launcher` directly. The product's own path — `install.install()` w
 
 | Area | What was built | Found |
 |---|---|---|
-| **The real install path** | `test_a_real_install_update_rollback_and_uninstall_run_sandboxed_end_to_end` (tier 2): a local HTTP server serves two tarballs; `install.install` (Strict), `launch` (the log shows the app's line, the private home, no real file), an update to 2.0 (the kept 1.0, the launcher current), `switch_to` back to 1.0, `remove_version`, `uninstall` removing the home — and afterwards no launcher, entry, link, marker or home | — (passed on its first run) |
+| **The real install path** | `test_a_real_install_update_rollback_and_uninstall_run_sandboxed_end_to_end` (tier 2): a local HTTP server serves two tarballs; `install.install` (Strict), `launch` (the log shows the app's line, the private home, no real file), an update to 2.0 (the kept 1.0, the launcher current), `switch_to` back to 1.0, `remove_version`, `uninstall` removing the home — and afterward no launcher, entry, link, marker or home | — (passed on its first run) |
 
 Tiers at the end of round nine: 1 — 2,042 passed, 90 skipped; 2 (Mint 22.1) — 81 passed, 2 skipped (no render node, no video node here); 3 (Ubuntu 24.04 VM, AppArmor profile loaded, the virtio GPU rendering) — 81 passed, 2 skipped.
 

@@ -126,7 +126,7 @@ gh release download v$V --repo MojoKata/AppKata --pattern '*.AppImage'
 scripts/sandbox/field-test.sh --app ./AppKata-$V-x86_64.AppImage
 ```
 
-It installs a small probe app through AppKata, in a throwaway home it removes afterwards, and checks
+It installs a small probe app through AppKata, in a throwaway home it removes afterward, and checks
 what it can by itself, one line each. This is the Linux Mint 22.3 test VM's run of 2026-10-31,
 from its first check:
 

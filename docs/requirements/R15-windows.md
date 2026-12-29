@@ -205,7 +205,7 @@ R15.6. **Command links** (R4.3.1.3) are `<app>.cmd` files: a first line `@rem ma
 `%LOCALAPPDATA%\AppKata\bin`.
 
 - When AppKata writes the first one, it adds the folder to the user's PATH (`HKCU\Environment`,
-  then a `WM_SETTINGCHANGE` broadcast; terminals opened afterwards see it). When it removes the
+  then a `WM_SETTINGCHANGE` broadcast; terminals opened afterward see it). When it removes the
   last one, it removes the folder from the PATH.
 - AppKata never replaces a `.cmd` it didn't write (one without that first line).
 - A `.cmd` has two known limits next to a small launcher `.exe`: Ctrl+C in a console app asks
@@ -272,7 +272,7 @@ folder Windows itself names, never in a folder the environment names. The script
    administrators' copy of the installer or start it; nothing was installed".
 3. Starts the copy through the shell (R15.2), an `.msi` with Windows' own `msiexec`, waits, and
    hands back its exit code (R15.7.3). An `.msi` writes its log in that folder, never at a path
-   the user's other programs can change. Afterwards the script copies the log into a file beside
+   the user's other programs can change. Afterward the script copies the log into a file beside
    the download that AppKata made for it, as the user and only as a new file, and holds open:
    the script opens nothing by that path either. Where something is at the log's name already,
    a link among them, there is no log, and the error of R15.7.3 comes without the installer's

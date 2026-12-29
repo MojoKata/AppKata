@@ -2,7 +2,7 @@
 # The app-sandboxing experiment (docs/architecture/A1-app-sandboxing/).
 #   probe    a "hostile app" probe (a Mint 22.3 container): Neovim's AppImage runs
 #            scripts/sandbox/probe.lua unsandboxed and under the Standard and Strict bwrap profiles,
-#            and the real files are checked afterwards.
+#            and the real files are checked afterward.
 #   gui      GUI apps in the Standard profile on Xvfb (Mint 22.3): AppKata's Qt AppImage and
 #            Obsidian's Electron AppImage, with screenshots.
 #   session  round 2: a Mint 22.3 container with a headless Wayland session (sway and mutter),

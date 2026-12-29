@@ -2989,7 +2989,7 @@ def test_every_end_of_the_setup_that_says_something_says_it_through_the_one_road
 # start's note, or the running AppKata's change). How it slipped past: every test has one process and one connection.
 # The class is a read-modify-write that isn't one transaction, so each rewrite of the record's notes is run here with
 # a second connection, as another process has, that tries to write each time the first has read: what it writes must
-# still be there afterwards, and at the read the rewrite goes by it must be made to wait.
+# still be there afterward, and at the read the rewrite goes by it must be made to wait.
 @pytest.mark.parametrize("rewrite", ["keep_setup_note", "note_quit_waited", "take_quit_waited", "the window says what was kept"])
 def test_each_rewrite_of_appkatas_record_is_one_transaction_that_another_process_cant_write_into(be, pending, tmp_path, rewrite):
     import sqlite3
@@ -5296,7 +5296,7 @@ def test_keep_appkata_open_cancels_a_quit_that_waits_and_what_it_waited_for_goes
 # the quit, where the queued one never gets its turn. The class is a thing a Quit stops that is stopped only by
 # AppKata's going, so the Quit is cancelled here with an install queued behind the one it waited for, on each road an
 # install is queued by, and the queued one must end as a cancelled one with nothing downloaded; and AppKata takes
-# the same install on again afterwards, since the Quit took it out of the queue and not out of AppKata.
+# the same install on again afterward, since the Quit took it out of the queue and not out of AppKata.
 @pytest.mark.parametrize("queued_by", ["a release's file", "a package channel"])
 def test_keep_appkata_open_leaves_the_installs_a_quit_took_out_of_the_queue_out_of_it(be, slow, queued_by, monkeypatch):
     from appkata_core import install

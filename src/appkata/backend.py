@@ -2907,7 +2907,7 @@ class Backend(QObject):
         would make one (R4.3.1.3): its name is already a command on this computer, or one kept for
         the system's own. It is the installer's own answer (:func:`install.command_link_refusal`),
         asked before the install for the install dialog, which showed a checkbox to tick for a
-        link that would not be made, the reason coming only in the notice afterwards (CR1.9-31).
+        link that would not be made, the reason coming only in the notice afterward (CR1.9-31).
         What is at the link's own place is no refusal: the app's own command link, from an earlier
         install, or something of the user's, at which the install stops with its error instead
         (#689's review, P1-B2). Linux only: Windows' command links are `.cmd` files (R15.6)."""

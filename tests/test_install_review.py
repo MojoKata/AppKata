@@ -2916,7 +2916,7 @@ AN_UPDATES_BUNDLE = {
              origins={NEWER_RUNTIME: "flathub"}, stuck=["flathub"]),
         BROUGHT.format("flathub") + ", which couldn't be taken out again: flathub is still there. " + KEPT,
         [RUNTIME, HELLO, NEWER_RUNTIME], ["aktest", "hello-origin", "flathub"]),
-    "flatpak can't list the remotes afterwards": (
+    "flatpak can't list the remotes afterward": (
         dict(prints=f"Updating {HELLO}\n", brings={"flathub": [ELSEWHERE, ""]}, breaks=["remotes"]),
         "flatpak couldn't list your remotes after it installed the bundle, so what the bundle added to them isn't known. "
         "`flatpak remotes --user` lists them. " + KEPT, [RUNTIME, HELLO], ["aktest", "hello-origin", "flathub"]),
@@ -2951,13 +2951,13 @@ def test_an_update_through_a_flatpak_bundle_that_brings_a_remote_is_kept_and_rec
     assert sorted(state()["installed"]) == sorted(refs) and list(state()["remotes"]) == remotes
     assert not any(c[0] == "uninstall" for c in state()["calls"])           # nothing the updated app runs on is asked to go
     assert [c[:-1] for c in state()["calls"] if c[0] == "remote-delete"] == \
-        ([["remote-delete", "--user", "--force", "flathub"]] if says and "afterwards" not in case else [])
+        ([["remote-delete", "--user", "--force", "flathub"]] if says and "afterward" not in case else [])
     assert _downloads() == []
     req = " ".join(reqdocs.item("R4.3.2").split())
     assert "where the bundle's app was installed before, flatpak has updated it by the time the remote is there to see" in req
     assert "The remote alone is taken out again" in req and "the update is recorded like any other" in req
     assert f'"{REMOTE_OUT.replace("flathub", "<remote>").replace(ELSEWHERE, "<address>")}"' in req
-    assert "Where the remote couldn't be taken out, or flatpak couldn't list the remotes afterwards, the notice says that in its place" in req
+    assert "Where the remote couldn't be taken out, or flatpak couldn't list the remotes afterward, the notice says that in its place" in req
 
 
 # ---------------------------------------------------------------- a bundle that brings the real Flathub (R4.3.2, R16.3.4; B1-1's follow-on)
@@ -3150,7 +3150,7 @@ def test_a_flathub_that_cant_be_added_for_a_bundle_is_an_install_error_and_nothi
 
 @linux_only
 def test_a_flatpak_bundle_isnt_installed_where_flatpak_cant_list_the_remotes(env, server, flatpak_stub):
-    # what the bundle would add couldn't be told afterwards, so nothing is installed (B1-1)
+    # what the bundle would add couldn't be told afterward, so nothing is installed (B1-1)
     will, state = flatpak_stub
     will(f"Installing {HELLO}\n", [HELLO], broken=["remotes"])
     a = _bundle(server)
@@ -3844,7 +3844,7 @@ def test_whichever_step_of_an_install_fails_nothing_of_it_is_left(env, server, t
     # step is made to fail here, whatever would make it fail on a user's computer (a full disk, a
     # folder that can't be written), for a first install, an update, the update that moves an app
     # which updated itself into version folders (R17.12: its file is renamed first) and a switch to a
-    # kept version, of an app that has a sandbox launcher and one that has none: afterwards every
+    # kept version, of an app that has a sandbox launcher and one that has none: afterward every
     # file, link and folder and the installs table are what they were, so the next step that changes
     # the disk before the record is stored fails this test too.
     from appkata_core import sandbox
@@ -3897,7 +3897,7 @@ def test_whichever_step_of_an_install_fails_nothing_of_it_is_left(env, server, t
 def test_a_failed_first_install_takes_nothing_that_was_there_before_it(env, server, tmp_path, monkeypatch):
     # What takes a failed install back removes only what the install made: a folder of the user's
     # where the app's goes, and the private home an earlier uninstall kept for this app (R17.14),
-    # with what is in them, are there afterwards.
+    # with what is in them, are there afterward.
     from appkata_core import sandbox
     (tmp_path / "apps" / "demo-tool").mkdir(parents=True)
     (tmp_path / "apps" / "demo-tool" / "notes.txt").write_text("mine")
@@ -4414,7 +4414,7 @@ def test_the_versions_an_app_has_are_there_until_the_new_one_is_installed(env, s
     # same version installed again), deleted by _place before the new one was in; the versions of
     # an app that updates itself from now on; and the kept version an update retires (Keep older
     # versions, R4.3.1.5), deleted before the record that drops it was stored. So each road here
-    # is made to fail at each step after the download, and afterwards every file, link and folder
+    # is made to fail at each step after the download, and afterward every file, link and folder
     # and the installs table are what they were; then the same update succeeds and leaves nothing
     # set aside, and uninstalling leaves nothing at all.
     nothing = _left(tmp_path, env)
@@ -4593,7 +4593,7 @@ def test_a_sandbox_change_is_made_whole_when_the_user_has_taken_the_command_link
     # still started it, by the record; turned on, the menu started the app sandboxed and Open
     # didn't. Checking first would leave the old launcher under the new choice, and the launcher is
     # the enforcement (R17.4), so the rewrite is made in full, without the command link, and the
-    # record says why there is none. Afterwards the launcher, the menu entry, the record and what
+    # record says why there is none. Afterward the launcher, the menu entry, the record and what
     # AppKata starts agree, the user's file is as it was, and the link comes once its place is free.
     from appkata_core import sandbox
     cmd, home, their_program = tmp_path / "cmd", tmp_path / "apps" / "demo-tool", tmp_path / "opt" / "their-tool"

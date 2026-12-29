@@ -359,7 +359,7 @@ R16.5.2. **Detecting automatic updates.** AppKata reads the settings of the upda
 | Mint's Update Manager | Packages and Flatpaks, when its automation is on | Its automation timers and settings |
 
 An updater AppKata doesn't know (a cron job, Ansible) isn't detected; R16.5.4 catches its updates
-afterwards. Only security updates being automatic counts as **Not updated automatically**,
+afterward. Only security updates being automatic counts as **Not updated automatically**,
 since app releases don't arrive that way.
 
 R16.5.3. **Choosing.** By default AppKata goes with what it detects, to stay out of the system's

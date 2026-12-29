@@ -1,5 +1,5 @@
 """Who updates an app installed from a channel (R16.5): the updaters AppKata knows
-(R16.5.2), and, afterwards, the package managers' history (R16.5.4)."""
+(R16.5.2), and, afterward, the package managers' history (R16.5.4)."""
 
 from __future__ import annotations
 
