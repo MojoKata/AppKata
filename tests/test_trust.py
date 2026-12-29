@@ -1469,7 +1469,7 @@ def test_a_signature_of_no_known_format_is_bad(env):
     new = subprocess.run(["git", "-C", repo, "hash-object", "-t", "commit", "-w", "--stdin"], input=signed, capture_output=True,
                          check=True).stdout.decode().strip()
     chk = gitsig.check_commit(repo, new)
-    assert (chk.status, chk.signer, chk.reason) == ("bad", None, "unknown signature format")
+    assert (chk.status, chk.signer, chk.reason) == ("bad", None, "the signature can't be read")
 
 
 # ---------------------------------------------------------------- an SSH signature that can't be read (CR1 #229)
