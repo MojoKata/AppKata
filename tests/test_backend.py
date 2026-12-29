@@ -4154,7 +4154,8 @@ def test_a_long_readme_laid_out_again_under_the_graphics_cards_backend_doesnt_en
             "text rendering, the system's own glyphs). Qt 6.12's default text rendering (distance field) ends AppKata "
             "when a text is laid out again after it was drawn: its text, color or width changed, or a text of more "
             "than 10,000 characters moved (a fault of Qt's). Native text holds from Qt 6.12.1, the version AppKata "
-            "carries; on 6.12.0 it had the same fault.") in text
+            "carries; on 6.12.0 it had the same fault. That backend is every system's default, Windows' included "
+            "(R15.13).") in text        # ...to the paragraph's end: the sentence #933's change rewrote (PR #1040's review, P1-5)
     # P1-1: the function's own words say what is asked, and how far each fault reaches it (U64: on the Qt carried)
     from appkata import app
     says = " ".join(app.draw_text_natively.__doc__.split())
