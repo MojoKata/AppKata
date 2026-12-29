@@ -105,6 +105,218 @@ def test_finding_the_entry_an_installer_made():
     assert w.entry_id(entry("HKLM", "{X}", "n", wow32=True)) == "HKLM32\\{X}"
 
 
+def test_an_installer_that_puts_back_the_same_version_still_has_its_entry(monkeypatch, tmp_path):
+    """CR1, #999: Git's setup run where Git already is at that version changes no Uninstall entry,
+    and with no record of that install nothing was recorded: the app couldn't be uninstalled."""
+    import re
+    import reqdocs
+    git = entry("HKLM", "Git_is1", "Git", "2.47.1", Publisher="The Git Development Community")
+    there = {"HKCU\\a": entry("HKCU", "a", "Other App"), "HKLM\\Git_is1": git}
+    assert w.changed_entry(there, dict(there), ["Git", "git"]) == git
+    # known by the app's name, whole or without the version or architecture it ends in; nothing looser
+    for display in ("Git version 2.47.1", "Git 2.47.1 (x64)", "git (64-bit)"):
+        named = {"HKLM\\Git_is1": entry("HKLM", "Git_is1", display, "2.47.1")}
+        assert w.changed_entry(named, dict(named), ["Git", "git"]) == named["HKLM\\Git_is1"], display
+    for display in ("GitHub Desktop", "Git LFS", "TortoiseGit", ""):
+        named = {"HKCU\\x": entry("HKCU", "x", display)}
+        assert w.changed_entry(named, dict(named), ["Git", "git"]) is None, display
+    assert w.changed_entry(there, dict(there), ["", "-"]) is None
+    # two entries by that name: which is the installer's isn't known; a hidden one isn't the app's
+    twice = {**there, "HKCU\\Git_is1": entry("HKCU", "Git_is1", "Git", "2.47.1")}
+    assert w.changed_entry(twice, dict(twice), ["Git", "git"]) is None
+    hidden = {**there, "HKLM\\{G}": entry("HKLM", "{G}", "Git", "2.47.1", SystemComponent=1)}
+    assert w.changed_entry(hidden, dict(hidden), ["Git", "git"]) == git
+    # ...ever: alone by that name it is still a part of something else, which the scan for outside installs doesn't
+    # count either, so nothing said the app was there (PR #1037's review, P1-7; the owner's answer A)
+    only_hidden = {"HKLM\\{G}": hidden["HKLM\\{G}"]}
+    assert w.changed_entry(only_hidden, dict(only_hidden), ["Git"]) is None
+    assert w.changed_entry({**only_hidden, "HKCU\\a": there["HKCU\\a"]}, {**only_hidden, "HKCU\\a": there["HKCU\\a"]}, ["Git", "git"]) is None
+    for value in (1, "1", 2):
+        part = {"HKLM\\{G}": {**hidden["HKLM\\{G}"], "SystemComponent": value}}
+        assert w.changed_entry(part, dict(part), ["Git"]) is None, value
+    shown = {"HKLM\\{G}": {**hidden["HKLM\\{G}"], "SystemComponent": 0}}
+    assert w.changed_entry(shown, dict(shown), ["Git"]) == shown["HKLM\\{G}"]
+    monkeypatch.setattr(w, "uninstall_entries", lambda: only_hidden)        # what the scan makes of it: nothing
+    monkeypatch.setattr(w, "powershell", lambda *a, **kw: "[]")
+    monkeypatch.setattr(w, "start_menu", lambda scope: str(tmp_path / scope))
+    monkeypatch.setenv("ProgramData", str(tmp_path / "data"))
+    monkeypatch.setenv("HOME", str(tmp_path)), monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    assert w.inventory() == {}
+    assert "A hidden entry (`SystemComponent`) is never taken by its name" in re.sub(r"\s+", " ", reqdocs.item("R15.8.1"))
+    # a hidden entry the app's record has is the app's still, and one the installer changed is taken when it is all that changed
+    assert w.changed_entry(only_hidden, dict(only_hidden), ["Git"], only_hidden["HKLM\\{G}"]) == only_hidden["HKLM\\{G}"]
+    assert w.changed_entry({}, dict(only_hidden), ["Git"]) == only_hidden["HKLM\\{G}"]
+    # an entry the installer did change comes first, as before
+    new = entry("HKCU", "kpx", "Git Extras", "1.0")
+    assert w.changed_entry(there, {**there, "HKCU\\kpx": new}, ["Git", "git"]) == new
+
+
+def _installer_ran(monkeypatch, tmp_path, entries, prev, app=None):
+    """install.py's record of an installer run that changed no Uninstall entry: `entries` are
+    there before and after it."""
+    import types
+    from appkata_core import install
+    monkeypatch.setattr(w, "uninstall_entries", lambda: {k: dict(e) for k, e in entries.items()})
+    monkeypatch.setattr(w, "run_held", lambda file, sha256, prog, args="": 0)
+    return install._run_installer(app or {"name": "Foo", "repo": "x/foo"}, str(tmp_path / "Foo-Setup.exe"), "0" * 64, "exe", "inno",
+                                  types.SimpleNamespace(scope="me"), prev, str(tmp_path))
+
+
+def test_a_reinstall_that_changes_no_entry_keeps_the_apps_recorded_entry(monkeypatch, tmp_path):
+    """R15.8.1 (PR #1037's review, P1-1): the entry recorded with the install is the app's. A
+    first install can take one whose name only holds the app's ("Foo Tool", a setup for the user
+    beside a machine-wide "Foo"), and an installer that then puts the same version back changes
+    no entry: the name-only guess came first, the record took the other product's entry and its
+    scope, and Uninstall would have run that one's uninstaller."""
+    own, other = entry("HKCU", "{A}", "Foo Tool", "1.0"), entry("HKLM", "Foo_is1", "Foo", "1.0")
+    there = {"HKCU\\{A}": own, "HKLM\\Foo_is1": other}
+    rec = _installer_ran(monkeypatch, tmp_path, there, {"entry": dict(own)})
+    assert rec["entry"] == own and rec["scope"] == "me"
+    assert w.changed_entry(there, dict(there), ["Foo", "foo"], own) == own
+    # what the entry says now is recorded, not what the record held of it
+    assert w.changed_entry(there, dict(there), ["Foo", "foo"], {"hive": "HKCU", "key": "{A}"}) == own
+    # a recorded entry that is gone: the one by the app's name, as with no record
+    assert w.changed_entry({"HKLM\\Foo_is1": other}, {"HKLM\\Foo_is1": other}, ["Foo", "foo"], own) == other
+    assert _installer_ran(monkeypatch, tmp_path, {"HKLM\\Foo_is1": other}, {"entry": dict(own)})["entry"] == other
+    assert _installer_ran(monkeypatch, tmp_path, {"HKLM\\Foo_is1": other}, {})["scope"] == "everyone"
+    # a record with an entry that names no key (never written so) is no entry to keep
+    assert w.changed_entry(there, dict(there), ["Foo", "foo"], {"DisplayName": "Foo Tool"}) == other
+    # and an entry the installer did change still comes before the recorded one
+    newer = entry("HKLM", "Foo_is1", "Foo", "1.1")
+    assert w.changed_entry(there, {**there, "HKLM\\Foo_is1": newer}, ["Foo", "foo"], own) == newer
+
+
+def _registry(monkeypatch, keys: dict):
+    """Windows' Uninstall keys as `keys` has them, {(hive, 32-bit view, key): values}, on any OS."""
+    import sys
+    import types
+
+    class Key:
+        def __init__(self, at):
+            self.at = at
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def open_key(parent, sub, reserved=0, access=0):
+        if not isinstance(parent, Key):
+            at = (parent, bool(access & reg.KEY_WOW64_32KEY))
+            if sub != w.UNINSTALL or not [k for k in keys if k[:2] == at]:
+                raise FileNotFoundError(2, sub)
+            return Key(at)
+        if (*parent.at, sub) not in keys:
+            raise FileNotFoundError(2, sub)
+        return Key((*parent.at, sub))
+
+    def enum_key(key, i):
+        subs = [k[2] for k in keys if k[:2] == key.at]
+        if i >= len(subs):
+            raise OSError(259, "No more data is available")
+        return subs[i]
+
+    def query(key, name):
+        if name not in keys[key.at]:
+            raise FileNotFoundError(2, name)
+        return keys[key.at][name], 0
+    reg = types.SimpleNamespace(HKEY_CURRENT_USER="HKCU", HKEY_LOCAL_MACHINE="HKLM", KEY_READ=0x20019, KEY_WOW64_64KEY=0x100,
+                                KEY_WOW64_32KEY=0x200, OpenKey=open_key, EnumKey=enum_key, QueryValueEx=query)
+    monkeypatch.setitem(sys.modules, "winreg", reg)
+    monkeypatch.setattr(w, "IS_WINDOWS", True)
+
+
+@pytest.mark.parametrize("name", [5, b"Git", ["Git", "x"], None], ids=["a number", "bytes", "a list", "nothing"])
+def test_an_uninstall_entry_whose_name_isnt_text_is_an_entry_without_one(monkeypatch, tmp_path, name):
+    """R15.8.1, R15.12 (PR #1037's review, P1-2): the registry holds what any program wrote, and a
+    DisplayName may be a number (REG_DWORD), bytes (REG_BINARY) or a list (REG_MULTI_SZ). Every
+    reader of the entries took it for text: one such key of an unrelated program made a
+    same-version install raise after its installer ran, and the scan for outside installs with it.
+    A value that isn't the text its field holds is left out where the entries are read."""
+    odd = {"DisplayName": name, "DisplayVersion": 7, "UninstallString": b"x", "QuietUninstallString": ["a"], "InstallLocation": 1,
+           "DisplayIcon": 2, "Publisher": 3, "WindowsInstaller": 1, "SystemComponent": 0}
+    _registry(monkeypatch, {("HKLM", False, "Odd"): odd,
+                            ("HKLM", True, "Git_is1"): {"DisplayName": "Git", "DisplayVersion": "2.47.1", "UninstallString": "C:\\Git\\unins000.exe"},
+                            ("HKCU", False, "Tool"): {"DisplayName": "Tool", "WindowsInstaller": 1, "SystemComponent": 1}})
+    there = w.uninstall_entries()
+    git = {"hive": "HKLM", "key": "Git_is1", "wow32": True, "DisplayName": "Git", "DisplayVersion": "2.47.1", "UninstallString": "C:\\Git\\unins000.exe"}
+    assert there == {"HKLM\\Odd": {"hive": "HKLM", "key": "Odd", "wow32": False, "WindowsInstaller": 1, "SystemComponent": 0}, "HKLM32\\Git_is1": git,
+                     "HKCU\\Tool": {"hive": "HKCU", "key": "Tool", "wow32": False, "DisplayName": "Tool", "WindowsInstaller": 1, "SystemComponent": 1}}
+    # each reader of every entry: the entry an installer left as it was, an entry by its name, and what is installed
+    assert w.changed_entry(there, dict(there), ["Git", "git"]) == git
+    assert w.find_entry(there, ["Git"]) == git
+    monkeypatch.setattr(w, "powershell", lambda *a, **kw: "[]")
+    monkeypatch.setattr(w, "start_menu", lambda scope: str(tmp_path / scope))
+    monkeypatch.setenv("ProgramData", str(tmp_path / "data"))
+    monkeypatch.setenv("HOME", str(tmp_path)), monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    assert w.inventory() == {"git": ("Windows apps (Git)", "2.47.1")}
+
+
+@pytest.mark.parametrize("display, forms", [
+    # the version or architecture a name ends in goes, in any of the ways setups write them
+    ("Git", {"git"}), ("Git version 2.47.1", {"gitversion2471", "git"}), ("Git 2.47.1 (x64)", {"git2471x64", "git"}),
+    ("WinMerge 2.16.58.2 x64", {"winmerge216582x64", "winmerge"}), ("git (64-bit)", {"git64bit", "git"}), ("Tool (X64)", {"toolx64", "tool"}),
+    ("7-Zip 24.08 (x64)", {"7zip2408x64", "7zip"}), ("KeePassXC 2.7.9", {"keepassxc279", "keepassxc"}), ("Tool 1.2 (x86)", {"tool12x86", "tool"}),
+    ("Tool (32-bit) ", {"tool32bit", "tool"}), ("Notepad 2", {"notepad2", "notepad"}), ("Paint Tool 2.0", {"painttool20", "painttool"}),
+    # a number or an architecture inside a name is part of it: nothing after it is a version
+    ("Paint 3D", {"paint3d"}), ("Notepad 2 Plus", {"notepad2plus"}), ("Microsoft 365 Apps for enterprise - en-us", {"microsoft365appsforenterpriseenus"}),
+    ("Foo x64 Tools", {"foox64tools"}), ("Foo (64-bit) Helper", {"foo64bithelper"}), ("Windows 10 Update Assistant", {"windows10updateassistant"}),
+    ("Foo 3D Studio", {"foo3dstudio"}), ("Python 3 Docs", {"python3docs"}),
+    # and inside one that ends in a version too, only the end goes
+    ("Python 3 Docs 1.2", {"python3docs12", "python3docs"}), ("Foo x64 Tools 2.0 (x64)", {"foox64tools20x64", "foox64tools"}),
+    ("2.0", {"20"}), ("", set()), ("--", set()),
+])
+def test_an_entrys_name_is_known_whole_and_without_the_version_or_architecture_it_ends_in(monkeypatch, tmp_path, display, forms):
+    """R15.8.1, R15.12 (PR #1037's review, P1-3; CR1, #363's first half): the cut went from the
+    first number or architecture anywhere in a name to its end, so "Paint 3D" was also "paint"
+    and "Notepad 2 Plus" "notepad": another product, said to be installed outside AppKata
+    (inventory), and since #999 the entry a same-version install recorded and would uninstall."""
+    import reqdocs
+    import re
+    assert "whole or without the version or architecture it ends in" in re.sub(r"\s+", " ", reqdocs.item("R15.8.1"))
+    assert w._name_forms(display) == forms
+    there = {"HKLM\\x": entry("HKLM", "x", display)}
+    for name in ("Paint", "Notepad", "Microsoft", "Foo", "Windows", "Python", "Git", "Tool"):
+        assert (w.changed_entry(there, dict(there), [name]) is not None) == (w._norm(name) in forms), name
+    monkeypatch.setattr(w, "uninstall_entries", lambda: there)
+    monkeypatch.setattr(w, "powershell", lambda *a, **kw: "[]")
+    monkeypatch.setattr(w, "start_menu", lambda scope: str(tmp_path / scope))
+    monkeypatch.setenv("ProgramData", str(tmp_path / "data"))
+    monkeypatch.setenv("HOME", str(tmp_path)), monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    assert set(w.inventory()) == forms
+
+
+def test_an_entry_left_as_it_was_isnt_taken_by_a_name_of_one_or_two_letters(monkeypatch, tmp_path):
+    """R15.8.1, R4.5 (PR #1037's review, P1-5): the scan for outside installs matches no name under
+    three letters, so nothing says beforehand that such an app is installed, and its name or its
+    repository's ("go", of x/go) is too little to say an entry the installer didn't touch is the
+    app's: "Go 1.22" was recorded for an app Foo of x/go, and would have been uninstalled."""
+    import re
+    import reqdocs
+    from appkata_core import foreign
+    go = entry("HKLM", "{Go}", "Go 1.22", "1.22")
+    there = {"HKLM\\{Go}": go, "HKCU\\qt": entry("HKCU", "qt", "Qt"), "HKCU\\r": entry("HKCU", "r", "R 4.4.1"), "HKCU\\vlc": entry("HKCU", "vlc", "VLC 3.0")}
+    for names in (["Foo", "go"], ["Go", "go"], ["Go!", "x"], ["Q.t", "foo"], ["R", "r"], ["", "-"]):
+        assert w.changed_entry(there, dict(there), names) is None, names
+    assert "entry" not in {k: v for k, v in _installer_ran(monkeypatch, tmp_path, there, {}, {"name": "Foo", "repo": "x/go"}).items() if v}
+    assert w.changed_entry(there, dict(there), ["Go", "vlc"]) == there["HKCU\\vlc"]         # three letters are a name
+    # the same minimum as the scan's: an app under it is never found installed outside AppKata either
+    assert w.NAME_MIN == 3
+    monkeypatch.setattr(foreign, "inventory", lambda: {"go": ("Windows apps (Go 1.22)", "1.22"), "vlc": ("Windows apps (VLC 3.0)", "3.0")})
+    monkeypatch.setattr(foreign, "adoptable", lambda db, urls: {})
+    from appkata_core.db import DB
+    db = DB(str(tmp_path / "appkata.db"))
+    db.x("INSERT INTO apps(url, name, repo, releases) VALUES(?,?,?,?)", ("https://example.org/x/go", "Foo", "x/go", "[]"))
+    db.x("INSERT INTO apps(url, name, repo, releases) VALUES(?,?,?,?)", ("https://example.org/x/vlc", "Player", "x/vlc", "[]"))
+    foreign.scan(db)
+    assert [r["url"] for r in db.all("SELECT url FROM foreign_installs")] == ["https://example.org/x/vlc"]
+    # a recorded entry is the app's whatever its name's length, and so is one the installer changed
+    assert w.changed_entry(there, dict(there), ["Go", "go"], go) == go
+    assert w.changed_entry(there, {**there, "HKLM\\{Go}": {**go, "DisplayVersion": "1.23"}}, ["Go", "go"])["DisplayVersion"] == "1.23"
+    assert "A name under three letters is none" in re.sub(r"\s+", " ", reqdocs.item("R15.8.1"))
+
+
 def test_uninstall_commands():
     assert w.split_command('"C:\\P F\\unins000.exe" /SILENT') == ("C:\\P F\\unins000.exe", "/SILENT")
     assert w.split_command("C:\\Apps\\x\\uninst.exe") == ("C:\\Apps\\x\\uninst.exe", "")
@@ -5034,6 +5246,41 @@ def test_a_scan_for_foreign_installs_goes_on_without_the_stores_apps_when_window
     found = w.inventory()
     assert found["sketcher"] == ("Microsoft Store (Vendor.Sketcher)", "3.1") and found["painttool"][1] == "2.0" and "appkatatesteditor" in found
     assert "the Microsoft Store" not in caplog.text
+
+
+def test_an_app_is_found_installed_by_its_entrys_name_without_the_version_it_ends_in_whatever_its_case(winenv, tmp_path, monkeypatch):
+    """R15.12, R4.5 (PR #1037's review, P1-4): what the scan for outside installs knows an
+    Uninstall entry by changed with #999's fix and no test held it: Inno Setup's own
+    "<name> version <x>" was "gitversion", and an architecture in capitals wasn't cut. Both are
+    the app's name now, so a Catalog app of that name is shown as installed outside AppKata; a
+    name with a number inside it is no other app's."""
+    import re
+    import reqdocs
+    from appkata_core import foreign
+    assert ("The Uninstall registry (HKCU, and HKLM 64-bit and 32-bit), which also covers winget installs. An entry's name is known whole, and "
+            "without the version or architecture it ends in (\"Git version 2.47.1\" is Git), its case and punctuation "
+            "ignored.") in re.sub(r"\s+", " ", reqdocs.item("R15.12"))
+    monkeypatch.setattr(w, "uninstall_entries", lambda: {
+        "HKLM\\Git_is1": entry("HKLM", "Git_is1", "Git version 2.47.1", "2.47.1"), "HKCU\\tool": entry("HKCU", "tool", "Tool (X64)", "3.0"),
+        "HKLM\\gimp": entry("HKLM", "gimp", "GIMP 2.10.38 (64-BIT)", "2.10.38"), "HKLM\\paint": entry("HKLM", "paint", "Paint 3D", "6.0"),
+        "HKLM\\{H}": entry("HKLM", "{H}", "Hidden Part 1.0", SystemComponent=1),
+        "HKCU\\own": entry("HKCU", w.APPKATA_UNINSTALL_KEY, "Katalog 0.1.0", "0.1.0")})
+    monkeypatch.setattr(w, "powershell", lambda *a, **kw: "[]")
+    monkeypatch.setattr(w, "start_menu", lambda scope: str(tmp_path / scope))
+    monkeypatch.setenv("HOME", str(tmp_path)), monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    git, tool, gimp = ("Windows apps (Git version 2.47.1)", "2.47.1"), ("Windows apps (Tool (X64))", "3.0"), ("Windows apps (GIMP 2.10.38 (64-BIT))", "2.10.38")
+    assert w.inventory() == {"git": git, "gitversion2471": git, "tool": tool, "toolx64": tool, "gimp": gimp, "gimp2103864bit": gimp,
+                             "paint3d": ("Windows apps (Paint 3D)", "6.0")}
+    # and so the scan: by an app's name or its repository's, Git and Tool are installed outside AppKata, Paint isn't
+    monkeypatch.setattr(foreign, "OS", "windows")
+    monkeypatch.setattr(foreign, "adoptable", lambda db, urls: {})
+    db = winenv
+    for url, name, repo in (("https://example.org/a/git", "Git", "a/git"), ("https://example.org/b/tool-win", "The Tool", "b/Tool"),
+                            ("https://example.org/c/paint", "Paint", "c/paint"), ("https://example.org/d/hidden", "Hidden Part", "d/hidden")):
+        db.x("INSERT INTO apps(url, name, repo, releases) VALUES(?,?,?,?)", (url, name, repo, "[]"))
+    foreign.scan(db)
+    assert {(r["url"], r["location"], r["version"]) for r in db.all("SELECT url, location, version FROM foreign_installs")} == {
+        ("https://example.org/a/git", *git), ("https://example.org/b/tool-win", *tool)}
 
 
 # ---------------------------------------------------------------- AppKata's own setup, from its download to the restart (R2.11.5; CR1, #326)

@@ -1204,7 +1204,8 @@
     "src/appkata_core/windows.py",
     "src/appkata_core/install.py",
     "tests/test_windows.py",
-    "docs/requirements/R15-windows.md"
+    "docs/requirements/R15-windows.md",
+    "agents"
    ],
    "depends_on": [
     "U61"
