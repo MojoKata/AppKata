@@ -5659,6 +5659,41 @@ def _toast_runs(toast):
     return doc.toPlainText(), runs
 
 
+# CR1 #1019 (found by U58's implementer, Dec 28): the toast that stays was one line with no wrap, so a long kept message
+# ran off the window. It doesn't reproduce at 58398a3: #1038 (Dec 29) gave every toast text that wraps within the
+# window's width less 80, and its test below holds that for a toast of now, at the window's first size. The finding's
+# own case had no test: the toast that stays, with a long message and its count, in a window as narrow as it can be
+# made, and with a toast of now under it. This is that test; it needed no change to pass.
+def test_a_long_message_that_stays_wraps_inside_a_window_as_narrow_as_it_gets(be):
+    from PySide6.QtCore import QObject
+    engine, win = _main_window(be)
+    try:
+        kept, now_ = win.findChild(QObject, "keptToast"), win.findChild(QObject, "toast")
+        win.show()
+        assert wait(lambda: be._window_open)
+        win.setWidth(win.minimumWidth()), win.setHeight(win.minimumHeight())
+        assert wait(lambda: win.width() == win.minimumWidth()) and win.width() == 1000 and win.height() == 660
+        long = ("Update not installed: open in another account. Quit it there, then Restart to try again; and the setup went on to say "
+                + "that a file was in use, " * 10 + "at C:/Users/someone/AppData/Local/Programs/" + "a-folder-with-a-long-name/" * 8 + "app.exe")
+        be.windowHidden(), be._toast.emit("error", long), be._toast.emit("info", "Demo 1.1 updated."), be._toast.emit("info", "Other 2.0 updated.")
+        be.windowShown()
+        assert wait(lambda: kept.property("opacity") == 1) and kept.property("text") == long + " (+2 more)" and kept.property("stays")
+        label, x = kept.findChild(QObject, "label"), kept.findChild(QObject, "close")
+        # the bar is inside the window, 40 from each side, and as tall as its lines: nothing of the text is outside it
+        assert kept.property("width") == win.width() - 80 and kept.property("x") == 40
+        assert label.property("lineCount") > 3 and kept.property("height") >= label.property("height") + 26 > 44 + 3 * 13
+        assert label.property("x") >= 18 and label.property("x") + label.property("width") <= x.property("x")
+        assert label.property("contentWidth") <= label.property("width") + 0.5 and _toast_runs(kept)[0] == long + " (+2 more)"
+        assert kept.property("y") >= 0 and x.property("x") + x.property("width") == kept.property("width") - 18
+        # with a long toast of now under it, it is still whole, above that one
+        be.toast.emit("error", "Demo not installed: " + "the server's answer went on and on, " * 12)
+        assert wait(lambda: now_.property("opacity") == 1 and now_.findChild(QObject, "label").property("lineCount") > 3)
+        assert wait(lambda: kept.property("y") + kept.property("height") <= now_.property("y")) and kept.property("y") >= 0
+        assert now_.property("width") == win.width() - 80 and now_.property("y") + now_.property("height") == win.height() - 28
+    finally:
+        _close_main_window(engine, win)
+
+
 # The owner, Dec 29: "put an x icon on the bar's right side (upper-right if multi-line) to close it so the text can be
 # selected." A click anywhere on a toast closed it, so its text couldn't be selected to copy (an error's cause, a
 # path), and a text longer than the window was cut at both ends: one line in a bar 44 high, as wide as the window less
