@@ -1197,6 +1197,43 @@ def test_a_reviews_preview_wraps_a_long_paragraph_at_the_width_the_dialog_shows(
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
+def test_whats_new_is_six_lines_high_until_show_more_and_short_notes_are_whole(ui, be):
+    import reqdocs
+    from PySide6.QtCore import QObject, QUrl
+    from PySide6.QtGui import QFontMetricsF
+    from PySide6.QtQml import QQmlComponent, qmlEngine
+    qml = os.path.join(os.path.dirname(HARNESS), "..", "..", "src", "appkata", "qml")
+    made = QQmlComponent(qmlEngine(ui), QUrl.fromLocalFile(os.path.join(qml, "AppDetail.qml")))
+    long = "\n".join(f"- change {n} of this release, in words enough to fill a line of the panel and wrap on to a second one" for n in range(30))
+    d = {"name": "Demo", "url": URL, "version": "1.0", "readme": "About it.", "notes": long}
+    detail = made.createWithInitialProperties({"d": d, "width": 560, "height": 880})
+    assert detail is not None, made.errorString()
+    try:
+        box, text, more = (detail.findChild(QObject, name) for name in ("notes", "notesText", "notesMore"))
+        assert None not in (box, text, more)
+        line = QFontMetricsF(text.property("font")).lineSpacing()
+        six = box.property("fold")
+        assert 6 * line <= six < 6 * line + 1 and text.property("font").pixelSize() == 13
+        whole = text.property("implicitHeight")
+        assert whole > 30 * line and text.property("height") == six and text.property("clip")      # folded: six lines of some sixty
+        assert more.property("visible") and more.property("text") == "Show more"
+        box.setProperty("more", True)           # (as a click on Show more sets it)
+        assert text.property("height") == whole and more.property("text") == "Show less"
+        box.setProperty("more", False)
+        assert text.property("height") == six and more.property("text") == "Show more"
+        # notes of a few lines are whole, with nothing more to show
+        detail.setProperty("d", {**d, "notes": "- one fix\n- another"})
+        assert text.property("height") == text.property("implicitHeight") < six and not more.property("visible")
+        # and those of another app that are long again are folded
+        detail.setProperty("d", {**d, "notes": long})
+        assert text.property("height") == six and more.property("visible")
+    finally:
+        detail.deleteLater()
+    with open(os.path.join(qml, "AppDetail.qml"), encoding="utf-8") as f:
+        assert not re.search(r"maximumLineCount\s*:", f.read())        # (which a rich text doesn't take)
+    assert "**Release notes** for the latest version, collapsed after 6 lines." in " ".join(reqdocs.item("R5.7.7").split())
+
+
 # ---------------------------------------------------------------- "Add Flathub?" for a release's Flatpak bundle (R4.3.2, R16.3.4; B1-1's follow-on)
 # The owner's decision of 2026-12-23: a release's Flatpak bundle that brings the real Flathub, for a user who has none, is
 # asked "Add Flathub?", in the dialog a Flatpak on Flathub has and in its words. How it slipped past: the dialog had one

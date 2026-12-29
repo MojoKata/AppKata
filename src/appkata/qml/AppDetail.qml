@@ -651,16 +651,25 @@ Rectangle {
             }
             Text { visible: (root.d.reviews || []).length === 0; text: "No trusted reviewer lists this app yet."; color: Theme.muted; font.pixelSize: 13 }
             Column {     // release notes (R5.7.7)
+                objectName: "notes"
                 visible: !!root.d.notes
                 width: parent.width; spacing: 6
                 property bool more: false
+                // Folded to six lines of their text, by height. They were given a line count to stop at (`maximumLineCount`),
+                // which a rich text doesn't take (Markdown is one): the whole notes showed, and Show more changed only its own
+                // label (CR1 #1034).
+                FontMetrics { id: notesFont; font: notesText.font }
+                readonly property real fold: Math.ceil(6 * notesFont.lineSpacing)
                 Text { text: "What's new in " + (root.d.version || ""); color: Theme.text; font.bold: true; font.pixelSize: 14 }
                 MarkdownText {
+                    id: notesText; objectName: "notesText"
                     width: parent.width; text: root.d.notes || ""; wrapMode: Text.WordWrap
-                    maximumLineCount: parent.more ? 400 : 6; elide: Text.ElideRight; clip: true
+                    height: parent.more ? implicitHeight : Math.min(implicitHeight, parent.fold); clip: true
                     color: Theme.muted; font.pixelSize: 13; linkColor: Theme.accent; onLinkActivated: l => backend.openLink(l)
                 }
-                Text { text: parent.more ? "Show less" : "Show more"; color: Theme.accent; font.bold: true; font.pixelSize: 12
+                // (notes of six lines or fewer are whole already, and have nothing more to show)
+                Text { objectName: "notesMore"; visible: notesText.implicitHeight > parent.fold
+                       text: parent.more ? "Show less" : "Show more"; color: Theme.accent; font.bold: true; font.pixelSize: 12
                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: parent.parent.more = !parent.parent.more } }
             }
             Text { text: "About"; color: Theme.text; font.bold: true; font.pixelSize: 14 }
