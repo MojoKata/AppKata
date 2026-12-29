@@ -5775,6 +5775,36 @@ def test_the_kept_toasts_count_is_a_link_that_shows_the_app_log_and_closes_the_t
         assert " more" not in "".join(line for line in f if ".emit(" in line)
 
 
+# Show app log's failure said "Couldn't open the log: ...": what didn't work, in none of the message rule's form
+# (R5.5.2, "<thing> <state>: <cause>"), of a thing the rule has keep its name, the App log.
+def test_an_app_log_that_cannot_be_opened_is_said_in_the_message_rules_form(be, monkeypatch):
+    from PySide6.QtCore import QObject, Qt
+    from PySide6.QtTest import QTest
+    from appkata_core import applog
+
+    def no_editor(path):
+        raise OSError("no text editor found")
+    monkeypatch.setattr(applog, "combined", lambda: "the joined log")       # (no real log is joined, and no editor started)
+    monkeypatch.setattr(applog, "open_in_editor", no_editor)
+    toasts = []
+    be.toast.connect(lambda k, text: toasts.append((k, text)))
+    be.showAppLog()                                             # the ⋮ menu's, and Settings' Show
+    assert toasts == [("error", "App log not opened: no text editor found")]
+    assert "AppKata" not in toasts[0][1] and "Couldn't" not in toasts[0][1]
+    # ...and the kept toast's link: the toast closes as it does when the log opens, and the failure is said as a toast of now
+    engine, win = _main_window(be)
+    try:
+        shown, now_ = win.findChild(QObject, "keptToast"), win.findChild(QObject, "toast")
+        be._toast.emit("info", "Demo 1.1 updated."), be._toast.emit("info", "Other 2.0 installed.")
+        win.show()
+        assert wait(lambda: shown.property("opacity") == 1 and shown.property("more") == 1)
+        QTest.mouseClick(win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, _toast_link(engine, shown))
+        assert wait(lambda: shown.property("opacity") == 0 and now_.property("opacity") == 1) and be._kept_shown is None
+        assert (now_.property("kind"), now_.property("text")) == ("error", "App log not opened: no text editor found")
+    finally:
+        _close_main_window(engine, win)
+
+
 def test_a_backend_no_window_has_told_anything_says_a_toast_as_it_comes(be):
     # (a Backend with no window at all, as these tests' and a tool's: nothing to keep a message for)
     toasts = []

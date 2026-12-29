@@ -3996,7 +3996,7 @@ class Backend(QObject):
         try:
             applog.open_in_editor(applog.combined())
         except OSError as e:
-            self._toast.emit("error", f"Couldn't open the log: {e}")
+            self._toast.emit("error", f"App log not opened: {e}")
 
     # ---------------------------------------------------------------- tour hooks
     @Slot(bool)
