@@ -28,14 +28,6 @@ class SshSigError(ValueError):
 UNREADABLE = "the signature can't be read"
 
 
-# The reasons below say what works and quote nothing of the signature (the owner's answer B to #1025's
-# P1-11): its names and its numbers are its writer's, whoever pushed the commit, of any length and with any
-# characters, and a reason goes into Add trust's message, a Trust's stored problem and an import's. Quoted as
-# read, a key type of 3,000,000 characters was a message as long, and a line break in one started a line
-# (CR1 #971).
-VERSION = "SSH signature version must be 1"
-
-
 # ---------------------------------------------------------------- wire format
 def _string(b: bytes) -> bytes:
     return struct.pack(">I", len(b)) + b
@@ -295,9 +287,14 @@ SIGNATURE_TYPES = {"ssh-ed25519": ("ssh-ed25519",), "ssh-rsa": ("rsa-sha2-256", 
                    "ecdsa-sha2-nistp256": ("ecdsa-sha2-nistp256",)}
 
 
-# What a signature with another key type, or another hash, is refused with: what works, and nothing
-# of the signature's own (R5.5.2; the owner's answer to #1025's review, P1-11). They quoted the
-# value refused ("unsupported key type <x>", "unsupported hash <x>"), which is its writer's text.
+# The reasons that say what works, and quote nothing of the signature (R7.6.1, which lists their texts; R5.5.2):
+# these three, and the three written where they are raised, for a signature type that doesn't go with its key
+# type, an RSA key's size and the namespace. A signature that can't be read at all has UNREADABLE (R10.8).
+# A signature's names and numbers are its writer's, whoever pushed the commit, of any length and with any
+# characters, and a reason goes into Add trust's message, a Trust's stored problem and an import's. They quoted
+# the value refused ("unsupported key type <x>", "unsupported hash <x>"): a key type of 3,000,000 characters
+# was a message as long, and a line break in one started a line (CR1 #971).
+VERSION = "SSH signature version must be 1"
 KEY_TYPE = "key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256"
 HASH = "hash must be sha256 or sha512"
 

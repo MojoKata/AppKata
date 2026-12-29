@@ -518,6 +518,28 @@ def test_an_armour_that_lacks_a_line_or_holds_nothing_cant_be_read_and_has_that_
         assert str(e.value) == sshsig.UNREADABLE == "the signature can't be read"
 
 
+# #1038's review, P1-3: R7.6.1 lists the texts of the reasons that say what works, word for word, and nothing in sshsig.py
+# cited it: the comment over VERSION cited the review items the texts came from, and opened "The reasons below" over one
+# constant, with KEY_TYPE and HASH 260 lines on under a second comment. A text changed in one place and not the other
+# was nobody's failure but a test's of that one text.
+# The class: a text the requirement quotes and the code builds, tied by nothing. The reasons are together under the one
+# comment that cites the item, and R7.6.1's list is the reasons the code gives, each from its own constants.
+def test_the_reasons_that_say_what_works_are_r7_6_1s_list_and_the_code_cites_it():
+    import re
+    source = inspect.getsource(sshsig)
+    comment = source[:source.index("\nVERSION = ")].rsplit("\n\n", 1)[1]
+    assert all(line.startswith("#") for line in comment.splitlines()) and "(R7.6.1" in comment, comment
+    reasons = source[source.index("\nVERSION = "):].split("\n\n", 1)[0].split("\n")[1:]      # one after the other, under that comment
+    assert [line.split(" = ")[0] for line in reasons] == ["VERSION", "KEY_TYPE", "HASH"], reasons
+    listed = " ".join(reqdocs.item("R7.6.1").split())
+    listed = listed[listed.index("A signature's reason says what works"):]
+    listed = re.findall(r'"([^"]+)"', listed[:listed.index("in Add trust's message and in a Trust's problem (R10.8)")])
+    rsa = " or ".join(sshsig.SIGNATURE_TYPES["ssh-rsa"])
+    assert listed == [sshsig.HASH, sshsig.KEY_TYPE, f"signature type must be {rsa} for an ssh-rsa key",
+                      f"RSA key must be {sshsig.RSA_MIN_BITS} to {sshsig.RSA_MAX_BITS} bits", "namespace must be git", sshsig.VERSION]
+    assert sshsig.KEY_TYPE == "key type must be " + ", ".join(list(sshsig.SIGNATURE_TYPES)[:-1]) + " or " + list(sshsig.SIGNATURE_TYPES)[-1]
+
+
 NO_KEY = list(MALFORMED)[:list(MALFORMED).index("version 2") + 1] + ["a key type that isn't text"]
 
 
