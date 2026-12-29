@@ -5875,7 +5875,9 @@ def test_no_xn_part_is_read_back_before_the_limits_of_a_name_are_asked(monkeypat
 LONG_PATHS = {"a-forges-words": ("https://example.org/a" + "/blob/b" * 60_000 + "/x", None),
               "slashes": ("https://example.org/" + "/" * 300_000 + "x", None),
               "a-forges-words-to-a-file": ("https://example.org/a" + "/blob/b" * 60_000 + "/x.md", ("https://example.org/a", "b")),
-              "slashes-to-a-file": ("https://example.org/" + "/" * 300_000 + "x.MD", ("https://example.org", "")),
+              # (after the part that ends its repository: without one such an address is refused, CR1 #1010)
+              "slashes-to-a-file": ("https://example.org/r.git" + "/" * 300_000 + "x.MD", ("https://example.org/r.git", "")),
+              "slashes-to-a-file-with-no-repository": ("https://example.org/" + "/" * 300_000 + "x.MD", "refused"),
               "a-forges-words-ssh": ("ssh://git@example.org/a" + "/blob/b" * 60_000 + "/x.md", None),
               "slashes-short-ssh": ("git@example.org:a" + "/" * 300_000 + "x", None)}
 
@@ -5884,6 +5886,11 @@ LONG_PATHS = {"a-forges-words": ("https://example.org/a" + "/blob/b" * 60_000 + 
 def test_a_trusts_address_with_a_path_of_any_length_is_read_in_a_time_that_grows_with_it(tmp_path, monkeypatch, url, a_file):
     from appkata_core import transfer
     started = time.monotonic()
+    if a_file == "refused":
+        with pytest.raises(gitsig.GitError, match="must name its repository"):
+            gitsig.locate(url)
+        assert time.monotonic() - started < 5
+        return
     loc = gitsig.locate(url)
     assert time.monotonic() - started < 5
     # what it names is what it named: the repository and the branch before the first of a forge's words, or the
