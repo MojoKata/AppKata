@@ -217,8 +217,17 @@ def exit_meaning(code: int) -> str:
 
 
 # ---------------------------------------------------------------- Uninstall entries (R15.8)
+ENTRY_TEXT = ("DisplayName", "DisplayVersion", "UninstallString", "QuietUninstallString", "InstallLocation", "DisplayIcon", "Publisher")
+
+
 def uninstall_entries() -> dict[str, dict]:
-    """Every Uninstall registry entry: HKCU, and HKLM in its 64-bit and 32-bit views."""
+    """Every Uninstall registry entry: HKCU, and HKLM in its 64-bit and 32-bit views.
+
+    The registry holds what any program wrote, and each of `ENTRY_TEXT` is read as text by
+    whatever takes an entry: one that is a number, bytes or a list (REG_DWORD, REG_BINARY,
+    REG_MULTI_SZ) is left out here, as if the entry had none, so that no reader meets it. One
+    unrelated key with such a DisplayName made every read of all the entries raise: the scan for
+    outside installs, and a same-version install after its installer ran (PR #1037's review, P1-2)."""
     if not IS_WINDOWS:
         return {}
     import winreg
@@ -241,12 +250,13 @@ def uninstall_entries() -> dict[str, dict]:
                     try:
                         with winreg.OpenKey(root, sub) as k:
                             e = {"hive": hname, "key": sub, "wow32": view == winreg.KEY_WOW64_32KEY}
-                            for v in ("DisplayName", "DisplayVersion", "UninstallString", "QuietUninstallString",
-                                      "InstallLocation", "DisplayIcon", "Publisher", "WindowsInstaller", "SystemComponent"):
+                            for v in (*ENTRY_TEXT, "WindowsInstaller", "SystemComponent"):
                                 try:
-                                    e[v] = winreg.QueryValueEx(k, v)[0]
+                                    value = winreg.QueryValueEx(k, v)[0]
                                 except OSError:
-                                    pass
+                                    continue
+                                if isinstance(value, str) or v not in ENTRY_TEXT:
+                                    e[v] = value
                     except OSError:
                         continue
                     out[entry_id(e)] = e
@@ -261,14 +271,54 @@ def _norm(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 
-def changed_entry(before: dict[str, dict], after: dict[str, dict], names: list[str]) -> dict | None:
-    """The Uninstall entry an installer made or changed: new, or with a new version; the one whose
-    name matches the app when there are several."""
+# The version and architecture words a display name ends in: " 2.16.58.2 x64", " version 2.47.1", " (64-bit)".
+NAME_END = re.compile(r"(\s+(version\s+)?\(?(x64|x86|64-bit|32-bit|\d[\d.]*)\)?)+\s*$", re.I)
+
+
+# The fewest letters and digits a name has for an entry to be an app's by its name alone: the scan for outside
+# installs' minimum (foreign.scan), so what one takes for the app the other does too.
+NAME_MIN = 3
+
+
+def _name_forms(display: str) -> set[str]:
+    """An Uninstall entry's display name as an app is known by it: whole, and without the
+    architecture or version it ends in ("WinMerge 2.16.58.2 x64", and Inno Setup's own form when
+    a setup names none, "Git version 2.47.1").
+
+    Only what it ends in: the cut ran from the first number or architecture anywhere in the name,
+    so "Paint 3D" was also "paint" and "Notepad 2 Plus" "notepad", the names of other products
+    (CR1, #363; PR #1037's review, P1-3)."""
+    return {_norm(display), _norm(NAME_END.sub("", display or ""))} - {""}
+
+
+def changed_entry(before: dict[str, dict], after: dict[str, dict], names: list[str], recorded: dict | None = None) -> dict | None:
+    """The Uninstall entry of the app an installer installed. It is the one the installer made or
+    changed: new, or with a new version; the one whose name matches the app when there are several.
+
+    An installer that puts back the version already there changes no entry. The app's entry is
+    then `recorded`, the one its record has, while it is still there: it was the installer's own
+    when it was taken, and its name needn't be the app's ("Foo Tool"), so a name never comes
+    before it (PR #1037's review, P1-1).
+
+    An app that was installed before AppKata had a record of it got none that way, and couldn't
+    be uninstalled (CR1, #999). The entry is then the one that was there, known by the app's name
+    alone: its display name is one of `names`, whole or without the version it ends in, as an
+    installed app is known (:func:`inventory`). That is a closer match than among the changed ones, since nothing else
+    says the installer wrote it. Several such entries: unknown. A name under `NAME_MIN` letters
+    is none here, as it is none to the scan for outside installs, which then never said the app
+    was already installed: "Go 1.22" isn't the entry of an app from x/go (PR #1037's review, P1-5).
+    Nor is a hidden entry (`SystemComponent`) ever taken by its name, for the same reason: the scan
+    doesn't count it, and it is often a part of something else, which an uninstall would take from
+    under its owner (PR #1037's review, P1-7)."""
+    wants = [_norm(n) for n in names if _norm(n)]
     changes = [e for k, e in after.items() if k not in before or before[k].get("DisplayVersion") != e.get("DisplayVersion")]
     changes = [e for e in changes if not e.get("SystemComponent")] or changes
     if not changes:
-        return None
-    wants = [_norm(n) for n in names if _norm(n)]
+        if recorded and recorded.get("hive") and recorded.get("key") and entry_id(recorded) in after:
+            return after[entry_id(recorded)]
+        named = {n for n in wants if len(n) >= NAME_MIN}
+        same = [e for e in after.values() if not e.get("SystemComponent") and _name_forms(e.get("DisplayName", "")) & named]
+        return same[0] if len(same) == 1 else None
     for e in changes:
         dn = _norm(e.get("DisplayName", ""))
         if dn and any(w in dn or dn in w for w in wants):
@@ -2200,9 +2250,8 @@ def inventory() -> dict[str, tuple[str, str]]:
     for e in uninstall_entries().values():
         if e.get("SystemComponent") or not e.get("DisplayName") or e.get("key") == APPKATA_UNINSTALL_KEY:
             continue
-        found.setdefault(_norm(e["DisplayName"]), (f"Windows apps ({e['DisplayName']})", str(e.get("DisplayVersion") or "")))
-        found.setdefault(_norm(re.sub(r"\s+\(?(x64|64-bit|\d[\d.]*)\)?.*$", "", e["DisplayName"])), (f"Windows apps ({e['DisplayName']})",
-                                                                                              str(e.get("DisplayVersion") or "")))
+        for form in _name_forms(e["DisplayName"]):
+            found.setdefault(form, (f"Windows apps ({e['DisplayName']})", str(e.get("DisplayVersion") or "")))
     home = os.path.expanduser("~")
     for base, label in ((os.path.join(home, "scoop", "apps"), "Scoop"),
                         (os.path.join(os.environ.get("ProgramData") or "C:\\ProgramData", "chocolatey", "lib"), "Chocolatey")):

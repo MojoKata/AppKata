@@ -296,8 +296,13 @@ R15.8. **Uninstalling installer apps** (R4.9.6).
 R15.8.1. AppKata reads the Uninstall registry keys (HKCU, and HKLM in its 64-bit and 32-bit
 views) before and after running an installer. The entry that is new or changed is recorded with
 the install (R4.1): its key, `DisplayName`, `DisplayVersion`, `QuietUninstallString`,
-`UninstallString`, and for MSI the product code. Its hive gives the real scope (R15.4). If no
-entry appears, the install still succeeds, with a note that AppKata can't uninstall it.
+`UninstallString`, and for MSI the product code. Its hive gives the real scope (R15.4). An
+installer that puts back the version already there changes no entry: the entry the app's record
+has is then kept while it is still there. With none, the one that was there is recorded, when it
+is the only one with the app's name, whole or without the version or architecture it ends in.
+A name under three letters is none, as for outside installs (R4.5). A hidden entry
+(`SystemComponent`) is never taken by its name. If no entry is found, the install still
+succeeds, with a note that AppKata can't uninstall it.
 
 R15.8.2. Uninstalling runs `QuietUninstallString`, else `UninstallString` with the silent
 argument for its installer type, else `msiexec /x {product code} /qn`. It is elevated when the
@@ -358,6 +363,8 @@ default, in **Install options…** (R4.9.5) on Windows. Trusts don't recommend i
 R15.12. **Foreign installs** (R4.5) on Windows are found in:
 
 - The Uninstall registry (HKCU, and HKLM 64-bit and 32-bit), which also covers winget installs.
+  An entry's name is known whole, and without the version or architecture it ends in
+  ("Git version 2.47.1" is Git), its case and punctuation ignored.
 - Store and `.msix` apps (`Get-AppxPackage`). When Windows doesn't list them within a minute, or
   can't be asked, the scan goes on without them and says so in the App log.
 - Scoop (`~\scoop\apps`) and Chocolatey (`%ProgramData%\chocolatey\lib`).
