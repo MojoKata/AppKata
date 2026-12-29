@@ -6227,7 +6227,8 @@ ENCODED = {"an accent": ("main/r%C3%A9zensionen/AppKata.md", "main", "r\u00e9zen
 @pytest.mark.parametrize("rest, ref, path", ENCODED.values(), ids=ENCODED.keys())
 def test_a_forge_address_names_its_file_and_branch_percent_encoded_as_a_browser_gives_it(rest, ref, path):
     assert gitsig.locate(WEB + rest) == gitsig.Location("https://example.org/jo/reviews", path, ref)
-    assert gitsig.locate("https://example.org/" + rest.split("/", 1)[1]) == gitsig.Location("https://example.org", path)    # with no branch
+    # ...and with no forge's words, after the part that ends its repository (CR1 #1010: it was read from the host on)
+    assert gitsig.locate("https://example.org/jo/reviews.git/" + rest.split("/", 1)[1]) == gitsig.Location("https://example.org/jo/reviews.git", path)
 
 
 @pytest.mark.parametrize("rest", ["main/a%00b/AppKata.md", "main/a%0Ab/AppKata.md", "main/docs/AppKata%7F.md", "ma%1Fin/docs/AppKata.md",
@@ -6237,7 +6238,7 @@ def test_an_address_whose_encoded_path_holds_a_control_character_is_refused(rest
         gitsig.locate(WEB + rest)
     if rest.startswith("main/"):
         with pytest.raises(gitsig.GitError, match="Trust address unsupported: must be an https or ssh URL"):
-            gitsig.locate("https://example.org/" + rest[5:])
+            gitsig.locate("https://example.org/jo/reviews.git/" + rest[5:])
 
 
 @pytest.fixture
