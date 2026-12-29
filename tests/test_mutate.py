@@ -281,6 +281,31 @@ def test_the_baselines_kept_name_files_that_exist_and_add_up():
     assert on_disk == {a for a, _, _ in kept()}
 
 
+# CR1 #1032 (found by #1025's round 1): a survivor's record in survivors/windows.json quotes `write_shim`'s line as
+# it was before #1025 reworded it, so the record no longer matches the code. It is no defect of the record: a record
+# holds each module as the run mutated it, a module changed since is stale, and a stale module's survivors keep
+# their lines and diffs until its area runs again (the mutation skill, "Staleness": pruning or rewriting them by hand
+# would mean guessing what the tool would make of the new code). What would be a defect is such a record with
+# nothing saying so, and nothing held that. So this is the invariant: a survivor whose removed lines its module no
+# longer has is of a module `mutate.py stale` names as changed since its record, for every area's records.
+@pytest.mark.skipif(not os.path.exists(os.path.join(ROOT, ".git")), reason="the copy isn't a checkout")
+def test_a_survivor_whose_lines_its_module_no_longer_has_is_of_a_module_named_stale():
+    stale = {f["module"] for f in mutate.stale_modules() if f["state"] == "changed since"}
+    lines, gone = {}, {}
+    for area, record, survivors in kept():
+        for s in survivors:
+            if s["file"] not in lines:
+                with open(os.path.join(ROOT, s["file"]), encoding="utf-8") as f:
+                    lines[s["file"]] = {line.strip() for line in f.read().splitlines()}
+            if not {line.strip() for line in s["removed"]} <= lines[s["file"]]:        # (a method's lines are recorded less their class's indent)
+                gone.setdefault(s["file"], []).append(s["name"])
+    assert set(gone) <= stale, {file: names[:3] for file, names in gone.items() if file not in stale}
+    # the finding's own record is one of them: the line it quotes is gone, and its module is named
+    windows = "src/appkata_core/windows.py"
+    quoted = [s for _, _, survivors in kept() for s in survivors if s["function"] == "write_shim" and "FileExistsError" in "".join(s["removed"])]
+    assert all(s["name"] in gone.get(windows, []) for s in quoted) and (not quoted or windows in stale)
+
+
 def test_no_baseline_kept_has_a_test_left_out():
     """A test a run leaves out is settled before its baseline is committed: in UNFIT with its real
     reason, or changed so it doesn't depend on the copy (docs/testing.md, "Mutation testing")."""
