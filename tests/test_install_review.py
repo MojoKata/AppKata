@@ -178,10 +178,10 @@ _NO_CHECKSUM = {
     "a list of another kind of digest": ([("checksums.txt", f"{_SHA512}  App.AppImage\n")], "", "checksums.txt doesn't list this file"),
     "an empty list": ([("SHA256SUMS", "")], "", "SHA256SUMS doesn't list this file"),
     "the file listed after the first 1 MB":
-        ([("SHA256SUMS", _long_list("") + _MINE)], "", "SHA256SUMS is longer than 1 MB, and the part AppKata reads doesn't list this file"),
+        ([("SHA256SUMS", _long_list("") + _MINE)], "", "SHA256SUMS is longer than 1 MB, and its first 1 MB doesn't list this file"),
     "the first 1 MB ends inside the line of a file whose name starts as this one's":
         ([("SHA256SUMS", _long_list(f"{_OTHER}  App.AppImage") + ".zsync\n" + _MINE)], "",
-         "SHA256SUMS is longer than 1 MB, and the part AppKata reads doesn't list this file"),
+         "SHA256SUMS is longer than 1 MB, and its first 1 MB doesn't list this file"),
     "the file's own .sha256 answers 404 and the list is without it":
         ([("App.AppImage.sha256", None), ("SHA256SUMS", f"{_OTHER}  Other.AppImage\n")], "",
          "couldn't read App.AppImage.sha256 (HTTP 404); SHA256SUMS doesn't list this file"),
@@ -553,7 +553,7 @@ def test_tarball_and_foreign_refused(env, server):
     a = Asset("tool-1.2-linux-x86_64.tar.gz", base + "/tool-1.2-linux-x86_64.tar.gz")
     rec = install.install(env, {**APP, "name": "tool"}, a, "tarball", [a])
     assert rec["exec"].endswith("tool-1.2/tool") and rec["verified"] == "unverified"
-    with pytest.raises(install.InstallError, match="outside AppKata"):
+    with pytest.raises(install.InstallError, match="installed another way"):
         install.install(env, {**APP, "foreign": "/usr/share/applications/tool.desktop"}, a, "tarball", [a])
 
 
@@ -618,7 +618,7 @@ def test_command_link_never_replaces_a_real_file(env, server, tmp_path):
     (tmp_path / "cmd").mkdir()
     (tmp_path / "cmd" / "demo-tool").write_text("mine")
     a = Asset("t.AppImage", base + "/t.AppImage")
-    with pytest.raises(install.InstallError, match="isn't a link AppKata made"):
+    with pytest.raises(install.InstallError, match="is in the way: not one of this app's links"):
         install.install(env, APP, a, "appimage", [a], portable=install.Portable(folder=str(tmp_path / "f"), command_dir=str(tmp_path / "cmd")))
     assert (tmp_path / "cmd" / "demo-tool").read_text() == "mine"
 
@@ -814,8 +814,8 @@ def test_a_download_with_something_that_isnt_a_file_at_one_of_its_paths_fails_na
     before = sorted(os.listdir(tmp_path)), os.lstat(str(dest) + at).st_mode
     with pytest.raises(install.InstallError) as e:
         install.download(range_server, str(dest))
-    assert str(e.value) == (f"download failed: {what} is at {dest}{at}, where AppKata keeps this download; "
-                            "move or delete it, then try again")
+    assert str(e.value) == (f"download failed: {what} is at {dest}{at}, where this download is kept "
+                            "(move or delete it, then try again)")
     assert (sorted(os.listdir(tmp_path)), os.lstat(str(dest) + at).st_mode) == before and _RangeHandler.broke == []
     if "folder" in there:
         assert os.path.isdir(os.path.join(str(dest) + at, "inside"))
@@ -852,7 +852,7 @@ def test_an_install_whose_download_has_a_folder_at_its_path_fails_as_an_install_
     a = Asset("Tool.AppImage", base + "/Tool.AppImage")
     left = os.path.join(install.downloads_dir(), "demo-tool", "Tool.AppImage")
     os.makedirs(os.path.join(left, "inside"))
-    with pytest.raises(install.InstallError, match=re.escape(f"download failed: a folder is at {left}, where AppKata keeps this download")):
+    with pytest.raises(install.InstallError, match=re.escape(f"download failed: a folder is at {left}, where this download is kept")):
         install.install(env, APP, a, "appimage", [a])
     assert os.path.isdir(os.path.join(left, "inside")) and env.one("SELECT * FROM installs") is None
     assert not (tmp_path / "apps").exists() or not os.listdir(tmp_path / "apps")
@@ -1084,7 +1084,7 @@ def _refused_everywhere(url, folder, at_once=False):
     folder.mkdir(exist_ok=True)
     (folder / "x.AppImage.part").write_bytes(b"half of it")
     (folder / "x.AppImage.part.json").write_text(json.dumps({"url": "https://example.org/earlier.AppImage", "validator": '"v1"'}))
-    with pytest.raises(install.InstallError, match=r"isn't https:|isn't an https: address|HTTP 30[0-9]"):
+    with pytest.raises(install.InstallError, match=r"must be an https: address|must go to an https: address|HTTP 30[0-9]"):
         install.download(url, str(dest))
     left = sorted(os.listdir(folder))
     assert "x.AppImage" not in left and (not at_once or (left == ["x.AppImage.part", "x.AppImage.part.json"]
@@ -1103,7 +1103,7 @@ def test_nothing_is_fetched_from_an_address_that_isnt_https(tmp_path, no_network
     secret = tmp_path / "secret.txt"
     secret.write_text(_SHA + "  App.AppImage\n")                     # readable, and a checksum file if it were read
     url = address.format(file=secret.as_uri(), path=secret.as_uri()[len("file://"):])
-    with pytest.raises(install.NotFetched, match="AppKata downloads over https: only"):
+    with pytest.raises(install.NotFetched, match="Download address unsupported: must be an https: address"):
         install.download(url, str(tmp_path / "y.AppImage"))
     assert _refused_everywhere(url, tmp_path / "dl", at_once=True) == "couldn't read SHA256SUMS: it isn't at an https: address"
     assert no_network == [] and sorted(os.listdir(tmp_path)) == ["dl", "secret.txt"]
@@ -1337,7 +1337,7 @@ def test_a_redirect_from_https_down_to_http_is_not_followed(tmp_path, no_network
     no_tls.answers = {"https://example.org/x.AppImage": to.format(loopback=sends_on)}
     why = _refused_everywhere("https://example.org/x.AppImage", tmp_path / "dl")
     assert why == "couldn't read SHA256SUMS: it isn't at an https: address"
-    with pytest.raises(install.NotFetched, match=r"sent on to an address that isn't https: \(" + re.escape(no_tls.answers["https://example.org/x.AppImage"])):
+    with pytest.raises(install.NotFetched, match=r"Download address unsupported: a redirect must go to an https: address \(" + re.escape(no_tls.answers["https://example.org/x.AppImage"])):
         install.download("https://example.org/x.AppImage", str(tmp_path / "y.AppImage"))
     assert no_network == [] and _SendsOn.asked == [] and set(no_tls.asked) == {"https://example.org/x.AppImage"}
 
@@ -1768,7 +1768,7 @@ def test_an_address_that_is_no_name_in_another_script_is_sent_as_it_is_written(t
     for address in _AS_WRITTEN:
         assert install._host_as_sent(address) == address, ascii(address)
     for address in (a for a in _AS_WRITTEN if a.startswith(("http://\uff11", "http://\uff4c", "ftp:", "http://ex"))):
-        with pytest.raises(install.NotFetched, match="AppKata downloads over https: only"):        # refused as it was, by what it says of itself
+        with pytest.raises(install.NotFetched, match="Download address unsupported: must be an https: address"):        # refused as it was, by what it says of itself
             install.download(address, str(tmp_path / "x.AppImage"), timeout=5)
     assert no_network == []
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1777,7 +1777,7 @@ def test_an_address_that_is_no_name_in_another_script_is_sent_as_it_is_written(t
                 "(`ex%C3%A4mple.org`), is asked for in its IDNA form "
                 "(`xn--exmple-cua.org`), as an image's address is (R3.1.1), so it is downloaded from like any other. A name that IDNA "
                 "2003 and IDNA 2008 read as two different hosts (one with `\u00df`, `\u03c2` or a zero-width joiner or non-joiner in it) is not "
-                "downloaded from, and the install says so: written in its IDNA 2008 form (`xn--\u2026`), it is one host. Nor is a name "
+                "downloaded from, and the install says so, and to write the host in its IDNA 2008 form (`xn--\u2026`), in which it is one host. Nor is a name "
                 "whose IDNA form changes when the name is written in lower case (`\u023aB.example`), which is no host an image is asked "
                 "from either (R3.1.1): the install says so, and written in lower case it is one host, and is downloaded from, where its "
                 "small letter is one every reading of IDNA maps alike (`\u0250.example` for `\u2c6f.example`). Nor is a name with a "
@@ -1803,8 +1803,8 @@ def test_a_host_name_that_is_two_different_hosts_is_not_downloaded_from_and_says
     address = f"https://{name}/x.AppImage"
     with pytest.raises(install.NotFetched) as e:
         install.download(address, str(tmp_path / "x.AppImage"), timeout=5)
-    assert str(e.value).startswith(f"AppKata doesn't download from this address ({address}): a name with ")
-    assert str(e.value).endswith(" by which browsers and registries write it; written in its IDNA 2008 form (xn--\u2026), it is one host")
+    assert str(e.value).startswith(f"Download address unsupported ({address}): a name with ")
+    assert str(e.value).endswith(" by which browsers and registries write it (write the host in its IDNA 2008 form, xn--\u2026)")
     assert os.listdir(tmp_path) == [] and install.head_bytes(address, timeout=5) == b""
     a = Asset("App.AppImage", "https://example.org/App.AppImage")
     assert install.expected_sha256(a, [a, Asset("SHA256SUMS", address)]) == (
@@ -1972,10 +1972,10 @@ _HOSTS_HTTP_REFUSES = {
                     "https://good.example%2F:pw@evil.example/x", "https://user:pw@\u65e5\u672c\u8a9e.jp/x", "https://user@a..b/x",
                     "https://a%40b@example.org/x", "https://@example.org/x"],
 }
-_SAYS = {"a character no name has": "Download address unsupported: host is not a host name or an address with its port",
-         "a port in escapes": "Download address unsupported: host is not a host name or an address with its port",
-         "longer than 253": "Download address unsupported: host name longer than 253 characters",
-         "a user part": "Download address unsupported: user name before the host (remove it)"}
+_SAYS = {"a character no name has": "Download address unsupported: host must be a name or an address:port",
+         "a port in escapes": "Download address unsupported: host must be a name or an address:port",
+         "longer than 253": "Download address unsupported: host name must be less than 254 characters",
+         "a user part": "Download address unsupported: user name is not allowed"}
 
 
 @pytest.mark.parametrize("what", list(_HOSTS_HTTP_REFUSES))
@@ -2001,7 +2001,8 @@ def test_a_download_refuses_the_host_parts_http_refuses_in_ascii_too_and_any_use
     r44 = " ".join(reqdocs.item("R4.4").split())
     assert ("Nor is an `https:` address with a user part before its host, a host name of more than 253 characters, or a host part "
             "in ASCII that is no host name or address and its port (`a+b.example`), none of which Http asks for either (R3.1.1): "
-            "the install says so.") in r44
+            "the install says what works, \"Download address unsupported: user name is not allowed\", \"host name must be less than 254 "
+            "characters\" or \"host must be a name or an address:port\".") in r44
 
 
 # PR #970's review, P1-17 (latent: the same at the base). A download's first address goes through the one host rule
@@ -2013,9 +2014,9 @@ def test_a_download_refuses_the_host_parts_http_refuses_in_ascii_too_and_any_use
 _SENT_ON_TO = {
     "https://ex%C3%A4mple.org%3A443/x": "Download address unsupported: host has an escaped ':' (%3A; write the host without escapes)",
     "https://a%40b.example/x": "Download address unsupported: host has an escaped '@' (%40; write the host without escapes)",
-    "https://" + ".".join(["a" * 60] * 4) + "." + "b" * 10 + "/x": "Download address unsupported: host name longer than 253 characters",
-    "https://user@example.org/x": "Download address unsupported: user name before the host (remove it)",
-    "https://a+b.example/x": "Download address unsupported: host is not a host name or an address with its port",
+    "https://" + ".".join(["a" * 60] * 4) + "." + "b" * 10 + "/x": "Download address unsupported: host name must be less than 254 characters",
+    "https://user@example.org/x": "Download address unsupported: user name is not allowed",
+    "https://a+b.example/x": "Download address unsupported: host must be a name or an address:port",
     "https://a\uab80b.example/x": "Download address unsupported: host name is read as another host, or none, by other programs (use its xn-- form)",
     "https://\u023aB.example/x": "Download address unsupported: host name capitalization matches two hosts (use lower case or xn-- form)",
     "https://ex\u00e4mple.org/x": "", "https://ex%C3%A4mple.org:8443/x": "", "https://example.org/x": "",      # asked for
@@ -2836,7 +2837,7 @@ def test_a_flatpak_bundle_that_flatpak_refuses_fails_with_flatpaks_own_last_line
 
 ELSEWHERE = "https://elsewhere.example/repo/"
 BROUGHT = "This Flatpak bundle set up a remote of its own on this computer, {} (https://elsewhere.example/repo/)"
-TAKEN_OUT = ". AppKata took it out again, with what was installed from it, and didn't install the app"
+TAKEN_OUT = ". It was taken out again, with what was installed from it, and the app wasn't installed"
 BUNDLES_REMOTE = {
     # what the stand-in is told → what the install says, and the refs and remotes that are there after it
     "it takes Flathub's name, and the runtime comes from it": (
@@ -2853,7 +2854,7 @@ BUNDLES_REMOTE = {
         + BROUGHT.format("flathub") + TAKEN_OUT, [], ["aktest"]),
     "flatpak names no app": (
         dict(prints="", installs=[HELLO], brings={"flathub": [ELSEWHERE, ""]}),
-        "flatpak didn't say which app it installed, so AppKata can't keep track of it. " + BROUGHT.format("flathub") + TAKEN_OUT,
+        "flatpak didn't say which app it installed, so it can't be tracked. " + BROUGHT.format("flathub") + TAKEN_OUT,
         [HELLO], ["aktest", "hello-origin"]),
     "an update that flatpak refuses, of an app that was there": (
         dict(prints="", exit=1, errors="error: This version of org.appkata.Hello is already installed\n", installed=[HELLO],
@@ -2865,7 +2866,7 @@ BUNDLES_REMOTE = {
         BROUGHT.format("other-origin") + TAKEN_OUT, [], ["aktest", "hello-origin"]),
     "one that can't be taken out": (
         dict(prints=f"Installing {HELLO}\n", installs=[HELLO], brings={"flathub": [ELSEWHERE, ""]}, stuck=["flathub"]),
-        BROUGHT.format("flathub") + ", and AppKata couldn't take all of it out again: flathub is still there. The app was not installed",
+        BROUGHT.format("flathub") + ", and not all of it could be taken out again: flathub is still there. The app was not installed",
         [], ["aktest", "flathub", "hello-origin"]),
 }
 
@@ -2900,7 +2901,7 @@ def test_a_flatpak_bundle_leaves_no_remote_behind_but_its_apps_own(env, server, 
 
 NEWER_RUNTIME = "runtime/org.appkata.Platform/x86_64/2"
 KEPT = "The update is kept: the app was installed before, and flatpak had updated it by then"
-REMOTE_OUT = BROUGHT.format("flathub") + ". AppKata took the remote out again. " + KEPT
+REMOTE_OUT = BROUGHT.format("flathub") + ". The remote was taken out again. " + KEPT
 AN_UPDATES_BUNDLE = {
     # what the bundle of the newer release does → what the install says with it, and the refs and remotes that are there after it
     "it brings a remote and takes nothing from it": (
@@ -2913,11 +2914,11 @@ AN_UPDATES_BUNDLE = {
     "the remote can't be taken out": (
         dict(prints=f"Installing {NEWER_RUNTIME}\nUpdating {HELLO}\n", installs=[NEWER_RUNTIME], brings={"flathub": [ELSEWHERE, ""]},
              origins={NEWER_RUNTIME: "flathub"}, stuck=["flathub"]),
-        BROUGHT.format("flathub") + ", and AppKata couldn't take it out again: flathub is still there. " + KEPT,
+        BROUGHT.format("flathub") + ", which couldn't be taken out again: flathub is still there. " + KEPT,
         [RUNTIME, HELLO, NEWER_RUNTIME], ["aktest", "hello-origin", "flathub"]),
     "flatpak can't list the remotes afterwards": (
         dict(prints=f"Updating {HELLO}\n", brings={"flathub": [ELSEWHERE, ""]}, breaks=["remotes"]),
-        "flatpak couldn't list your remotes after it installed the bundle, so AppKata can't tell what the bundle added to them. "
+        "flatpak couldn't list your remotes after it installed the bundle, so what the bundle added to them isn't known. "
         "`flatpak remotes --user` lists them. " + KEPT, [RUNTIME, HELLO], ["aktest", "hello-origin", "flathub"]),
     "it brings no remote, the control": (dict(prints=f"Updating {HELLO}\n"), "", [RUNTIME, HELLO], ["aktest", "hello-origin"]),
 }
@@ -3033,7 +3034,7 @@ FLATHUB_STAYS_OUT = {
         ["aktest", "hello-origin"]),
     "Flathub, which can't be taken out again": (
         dict(**WITH_ITS_RUNTIME, brings={"flathub": [FLATHUBS, ""]}, stuck=["flathub"]), {}, False,
-        BROUGHT_FLATHUB.format("flathub") + ", and AppKata couldn't take all of it out again: flathub is still there. The app was not installed",
+        BROUGHT_FLATHUB.format("flathub") + ", and not all of it could be taken out again: flathub is still there. The app was not installed",
         ["aktest", "flathub", "hello-origin"]),
     # after the Yes the question was asked once: a remote the bundle sets up all the same is refused like any other, Flathub's address or not
     "after Add Flathub, Flathub's repository once more under another name": (
@@ -3076,14 +3077,14 @@ def test_an_update_through_a_bundle_that_brings_flathub_is_kept_as_any_other_and
     will(prints=f"Updating {HELLO}\n", installed=[RUNTIME, HELLO], brings={"flathub": [FLATHUBS, ""]})
     newer = _bundle(server, "Hello-2.0-x86_64.flatpak")
     rec = install.install(env, {**APP, "installVersion": "2.0"}, newer, "flatpak", [newer])
-    assert rec["note"] == BROUGHT_FLATHUB.format("flathub") + ". AppKata took the remote out again. " + KEPT
+    assert rec["note"] == BROUGHT_FLATHUB.format("flathub") + ". The remote was taken out again. " + KEPT
     assert list(state()["remotes"]) == ["aktest", "hello-origin"] and _ran(state, "remote-add") == []
     assert env.one("SELECT version FROM installs WHERE url=?", (APP["url"],))["version"] == "2.0" and _downloads() == []
 
 
 UNREACHABLE = "error: Unable to connect to dl.flathub.org"
 NO_RUNTIME = "error: The application org.appkata.Hello/x86_64/stable requires the runtime org.appkata.Platform/x86_64/1 which was not found"
-NOT_NAMED = "flatpak didn't say which app it installed, so AppKata can't keep track of it"
+NOT_NAMED = "flatpak didn't say which app it installed, so it can't be tracked"
 FLATHUB_NOT_ASKED = {
     # whether AppKata had installed the app, and what flatpak does with the bundle that brings Flathub → the error, and what flatpak has after it
     "a first install that flatpak fails": (
@@ -3693,7 +3694,7 @@ def test_a_file_of_the_users_at_the_command_links_place_stops_the_install_whatev
     a = _appimage(server)
     p = install.Portable(folder=str(tmp_path / "apps"), command_dir=str(cmd))
     before = _left(tmp_path, env)
-    with pytest.raises(install.InstallError, match=re.escape(f"{cmd / slug} exists and isn't a link AppKata made; not replacing it")):
+    with pytest.raises(install.InstallError, match=re.escape(f"{cmd / slug} is in the way: not one of this app's links (move it aside)")):
         install.install(env, {**APP, "name": name}, a, "appimage", [a], portable=p)
     assert _changed(before, _left(tmp_path, env)) == {}                  # nothing of the install, nothing of theirs touched
     assert (os.readlink(cmd / slug) if theirs.startswith("a link") else (cmd / slug).read_text()) == mine
@@ -3780,7 +3781,7 @@ def _tarball(server, name, files):
     return Asset(name, f"{base}/{name}")
 
 
-_REFUSALS = {"the command link": "isn't a link AppKata made", "an archive with no program": "couldn't find the program",
+_REFUSALS = {"the command link": "is in the way: not one of this app's links", "an archive with no program": "couldn't find the program",
              "a folder that can't be put in place": "Not a directory"}
 
 
@@ -3968,10 +3969,10 @@ def test_what_the_user_put_where_a_command_link_was_is_never_removed_or_replaced
         assert env.one("SELECT * FROM installs") is None and not os.path.lexists(tmp_path / "apps" / "demo-tool")
     elif then in ("a launcher rewrite", "the next start"):      # no install: made in full, without the command (CR1.3-46)
         rec = act()
-        assert rec["commandRefused"] == f"{link} exists and isn't a link AppKata made; not replacing it"
+        assert rec["commandRefused"] == f"{link} is in the way: not one of this app's links (move it aside)"
         assert str(link) not in rec["links"] and set(_changed(before, _left(tmp_path, env))) == {"<installs>"}
     else:
-        with pytest.raises(install.InstallError, match="isn't a link AppKata made"):
+        with pytest.raises(install.InstallError, match="is in the way: not one of this app's links"):
             act()
         assert _changed(before, _left(tmp_path, env)) == {}
     assert (os.readlink(link) if link.is_symlink() else link.read_text()) == was
@@ -4626,7 +4627,7 @@ def test_a_sandbox_change_is_made_whole_when_the_user_has_taken_the_command_link
     assert os.access(rec["exec"], os.X_OK)                                                  # what AppKata's Open starts
     assert _menu_starts(_exec_words(_entry(entry)["Desktop Entry"]["Exec"])[1]) == rec["exec"]    # and what the menu starts
     assert (os.readlink(link) if link.is_symlink() else link.read_text()) == kept_as and str(link) not in rec["links"]
-    assert rec["options"]["commandLink"] is True and rec["commandRefused"] == f"{link} exists and isn't a link AppKata made; not replacing it"
+    assert rec["options"]["commandLink"] is True and rec["commandRefused"] == f"{link} is in the way: not one of this app's links (move it aside)"
     link.unlink()                                                                           # the place is free again
     rec = install.rewrite_launcher(env, {**APP, "sandbox": after}, p)
     assert "commandRefused" not in rec and os.readlink(link) == rec["exec"] and str(link) in rec["links"]
@@ -5735,7 +5736,7 @@ def test_a_package_swapped_after_its_check_is_refused_on_the_administrators_side
     out, staging = package_tools
     a, _ = _package_file(server, kind)
     _swap_after_the_dry_run(monkeypatch, swap)
-    with pytest.raises(install.InstallError, match="^the downloaded file changed after AppKata checked it; nothing was installed$"):
+    with pytest.raises(install.InstallError, match="^the downloaded file changed after it was checked; nothing was installed$"):
         install.install(env, {**APP, "installVersion": "1.0"}, a, kind, [a])
     assert os.listdir(out) == []                                                 # the package manager was handed nothing
     assert os.listdir(staging) == [] and not env.one("SELECT 1 FROM installs")
@@ -5846,3 +5847,463 @@ def test_a_package_whose_plan_needs_the_users_ok_is_copied_nowhere_before_it_is_
     assert os.listdir(out) == [] and os.listdir(staging) == [] and _downloads() == []
     install.install(env, {**APP, "installVersion": "1.0", "confirmed": True}, a, "deb", [a])
     assert (out / "file").read_bytes() == data and os.listdir(staging) == []
+
+
+# CR1, #982 (and #634, #526): every app AppKata started was given AppKata's own environment. PR #970's VM run 2 read
+# it from a started app on Windows: `QT_PLUGIN_PATH` and `QML2_IMPORT_PATH` into AppKata's folder, PyInstaller's
+# `_PYI_*`, AppKata's folder first in `PATH`, `QT_QUICK_CONTROLS_STYLE=Basic`; on Linux the AppImage's `PYTHONPATH`,
+# `PYTHONNOUSERSITE` and `PYTHONDONTWRITEBYTECODE`, and on both `APPKATA_DATA` from `--data-dir`. How it slipped
+# past: every launch test asked what the app did, and none what it was given; P2-3's test listed the source's own
+# writes, which is one of the four kinds, and left the packaging's out. The class is a program started with whatever
+# this process happens to hold. So an app's environment is one function's answer (platform.child_env), asked here
+# for each kind by what made it; each road that starts an app is run to a program that writes down what it was
+# given; and every start of a program in the source is listed with the environment it gives (the last test).
+_USERS = {"HOME": "/home/u", "PATH": "/usr/local/bin:/usr/bin", "LANG": "C.UTF-8", "QT_QPA_PLATFORM": "wayland"}
+
+
+def _apprun(tmp_path):
+    """The AppImage's AppRun as scripts/build-appimage.sh writes it, in an AppDir whose Python says what it is given."""
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "scripts", "build-appimage.sh"), encoding="utf-8") as f:
+        script = f.read()
+    text = script.split("cat > \"$APPDIR/AppRun\" <<'EOF'\n")[1].split("\nEOF\n")[0]
+    appdir = tmp_path / "AppDir"
+    (appdir / "usr" / "python" / "bin").mkdir(parents=True, exist_ok=True)
+    (appdir / "AppRun").write_text(text + "\n")
+    (appdir / "usr" / "python" / "bin" / "python3").write_text("#!/bin/sh\nexec /usr/bin/env -0\n")
+    for file in (appdir / "AppRun", appdir / "usr" / "python" / "bin" / "python3"):
+        file.chmod(0o755)
+    return appdir
+
+
+def _given(out: bytes) -> dict:
+    return dict(line.split("=", 1) for line in out.decode().split("\0") if line and not line.startswith(("_=", "SHLVL=")))  # less the shell's own
+
+
+@linux_only
+@pytest.mark.parametrize("users", [{}, {"PYTHONPATH": "/home/u/lib", "PYTHONDONTWRITEBYTECODE": ""}, {"PYTHONNOUSERSITE": "0"}],
+                         ids=["no Python settings", "a path and an empty name", "one name"])
+def test_an_app_started_from_the_appimage_is_given_the_users_python_settings_and_none_of_appruns(tmp_path, monkeypatch, users):
+    from appkata_core import platform
+    appdir = _apprun(tmp_path)
+    user = {**_USERS, **users}
+    # the runtime starts AppRun with its four names, and AppRun starts AppKata's Python
+    runtime = {"APPIMAGE": "/home/u/AppKata.AppImage", "APPDIR": str(appdir), "ARGV0": "AppKata.AppImage", "OWD": "/home/u"}
+    appkata = _given(subprocess.run([str(appdir / "AppRun")], env={**user, **runtime}, capture_output=True, check=True).stdout)
+    assert appkata["PYTHONPATH"] == f"{appdir}/usr/lib/appkata" and appkata["PYTHONNOUSERSITE"] == "1" and appkata["PYTHONDONTWRITEBYTECODE"] == "1"
+    appkata.pop("PWD", None)
+    # ...which is this AppKata, the program of that AppDir
+    monkeypatch.setattr(platform, "__file__", str(appdir / "usr" / "lib" / "appkata" / "appkata_core" / "platform.py"))
+    assert platform.child_env(appkata, own={}, frozen_home="") == user
+    # an AppKata started by that AppKata (its own restart) is given AppKata's, and what it starts is still given the user's
+    again = _given(subprocess.run([str(appdir / "AppRun")], env=appkata, capture_output=True, check=True).stdout)
+    again.pop("PWD", None)
+    assert again == appkata and platform.child_env(again, own={}, frozen_home="") == user
+    # the runtime's four are another program's where this AppKata isn't in the AppDir they name (it was started by an AppImage's app)
+    monkeypatch.undo()
+    theirs = {**user, **runtime, "APPDIR": str(tmp_path / "another")}
+    assert platform.child_env(theirs, own={}, frozen_home="") == theirs
+
+
+def test_what_a_start_sets_for_itself_is_as_the_user_had_it_in_a_started_apps_environment(monkeypatch):
+    from appkata_core import platform
+    monkeypatch.setattr(platform, "_own", {})
+    monkeypatch.setattr(os, "environ", dict(_USERS))
+    monkeypatch.setattr(platform, "windows_environment", lambda: dict(os.environ))      # on Windows: its own copy is this stand-in too
+    platform.set_own("APPKATA_DATA", "/tmp/demo")                       # `--data-dir`
+    platform.set_own("QT_QPA_PLATFORM", "offscreen", unless_set=True)   # the tour's, where the user set none
+    platform.set_own("LANG", "C")
+    platform.set_own("LANG", "en_US.UTF-8")                             # twice: what was there is the user's, not the first write
+    assert os.environ == {**_USERS, "APPKATA_DATA": "/tmp/demo", "LANG": "en_US.UTF-8"}
+    assert platform.child_env(frozen_home="") == _USERS
+    del os.environ["QT_QPA_PLATFORM"]
+    platform.set_own("QT_QPA_PLATFORM", "offscreen", unless_set=True)
+    assert os.environ["QT_QPA_PLATFORM"] == "offscreen"
+    assert platform.child_env(frozen_home="") == {k: v for k, v in _USERS.items() if k != "QT_QPA_PLATFORM"}
+
+
+# The Windows build's first hook and its spec, by paths made as this system makes them (a test below reads another's).
+_FIRST_HOOK = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "packaging", "windows", "rth_users_environment.py")
+_SPEC = os.path.join(os.path.dirname(_FIRST_HOOK), "appkata.spec")
+
+
+def the_windows_builds_start(user: dict, home: str, sep: str = os.pathsep, join=os.path.join) -> dict:
+    """The environment AppKata's code finds in the Windows build, started with `user`'s: what the build's first hook
+    records (packaging/windows/rth_users_environment.py, run as PyInstaller runs it, as a script), then what
+    PyInstaller's bootloader, its PySide6 hook and PySide6 itself write, as PR #970's VM run 2 read them from a
+    started app."""
+    with open(_FIRST_HOOK, encoding="utf-8") as f:
+        hook = compile(f.read(), _FIRST_HOOK, "exec")
+    real, env = os.environ, dict(user)
+    os.environ = env
+    try:
+        exec(hook, {"__name__": "__main__"})        # as the bootloader runs a hook: a script, before any module of AppKata's
+    finally:
+        os.environ = real
+    path = next((name for name in env if name.upper() == "PATH"), "PATH")
+    env.update({"_PYI_ARCHIVE_FILE": join(home, "..", "appkata.exe"), "_PYI_PARENT_PROCESS_LEVEL": "1", "_PYI_APPLICATION_HOME_DIR": home,
+                "QT_PLUGIN_PATH": join(home, "PySide6", "plugins"), "QML2_IMPORT_PATH": join(home, "PySide6", "qml"),     # assigned outright
+                "PYSIDE6_OPTION_PYTHON_ENUM": "1", path: sep.join([join(home, "PySide6"), home, env.get(path, "")])})
+    return env
+
+
+# PR #1018's review, P1-6: R1.3 says a name the user had set is as the user set it, and in the Windows build
+# PyInstaller's hook assigns Qt's two paths outright before any of AppKata's code runs. child_env judged those names
+# by where they point, which can only drop them: the user's own value was gone, and an app opened from AppKata got
+# none where the Start menu gives it the user's. How it slipped past: the test of a user's own `QT_PLUGIN_PATH` built
+# that environment by hand, the user's value still in it, which no start of the build can present. The class is a
+# test of a state its subject can't be in. So the build's start is run here over the user's environment, the hook's
+# own file first, and the answer asked of what it leaves.
+@pytest.mark.parametrize("sep, home, other", [(";", "C:\\Program Files\\AppKata\\_internal", "D:\\Qt\\6.8\\plugins"), (":", "/opt/appkata/_internal", "/opt/qt/plugins")],
+                         ids=["Windows' paths", "POSIX paths"])
+def test_an_app_started_from_the_windows_build_is_given_the_users_own_qt_names_and_none_of_the_builds(monkeypatch, sep, home, other):
+    from appkata_core import platform
+    if (sep == ";") != (os.name == "nt"):       # each system reads its own paths: the other's are asked with its path rules
+        import ntpath
+        import posixpath
+        theirs = ntpath if sep == ";" else posixpath
+        monkeypatch.setattr(platform.os, "pathsep", sep)
+        monkeypatch.setattr(platform.os, "sep", theirs.sep)
+        monkeypatch.setattr(platform.os, "path", theirs)
+    j = (lambda *parts: (home[:0] + ("\\" if sep == ";" else "/")).join(parts))
+    user = {"USERNAME": "u", "Path": sep.join(["C:\\Windows" if sep == ";" else "/usr/bin", other]), "QT_QUICK_BACKEND": "rhi"}
+    appkata = the_windows_builds_start(user, home, sep, j)
+    assert appkata["QT_PLUGIN_PATH"] == j(home, "PySide6", "plugins") and appkata["Path"].startswith(j(home, "PySide6") + sep + home + sep)
+    assert platform.child_env(appkata, own={}, frozen_home=home) == user
+    # a user who set Qt's names (another Qt's folders, an empty one, the enum option): each is given as it was set
+    for users in ({"QT_PLUGIN_PATH": other}, {"QML2_IMPORT_PATH": sep.join([other, other]), "PYSIDE6_OPTION_PYTHON_ENUM": "0"},
+                  {"QT_PLUGIN_PATH": "", "QML2_IMPORT_PATH": j(home, "PySide6", "qml")}):
+        appkata = the_windows_builds_start({**user, **users}, home, sep, j)
+        assert appkata["QT_PLUGIN_PATH"] == j(home, "PySide6", "plugins") and appkata["PYSIDE6_OPTION_PYTHON_ENUM"] == "1"    # the build's, for AppKata
+        assert platform.child_env(appkata, own={}, frozen_home=home) == {**user, **users}, users
+        # an AppKata started with that AppKata's whole environment keeps the first one's record
+        again = the_windows_builds_start(appkata, home, sep, j)
+        assert platform.child_env(again, own={}, frozen_home=home) == {**user, **users}, users
+    # the hook's words are the ones child_env reads, and the build runs it before PyInstaller's own
+    with open(_FIRST_HOOK, encoding="utf-8") as f:
+        hook = f.read()
+    assert f'"{platform.SET_BY_START}"' in hook and f'"{platform.WAS}"' in hook
+    assert 'NAMES = ("QT_PLUGIN_PATH", "QML2_IMPORT_PATH", "PYSIDE6_OPTION_PYTHON_ENUM")' in hook
+    with open(_SPEC, encoding="utf-8") as f:
+        assert 'runtime_hooks=[os.path.join(SPECPATH, "rth_users_environment.py")]' in f.read()
+    # where AppKata isn't the build (run from its source), nothing wrote those names but the user
+    users_qt = {**user, "QT_PLUGIN_PATH": other}
+    assert platform.child_env(users_qt, own={}, frozen_home="") == users_qt
+
+
+@linux_only
+@pytest.mark.parametrize("road", ["exec", "flatpak", "package"])
+def test_every_road_that_opens_an_app_gives_it_the_users_environment(env, tmp_path, monkeypatch, road):
+    from appkata_core import platform
+    said = tmp_path / "given"
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name in ("app", "flatpak", "gio"):
+        (tools / name).write_text(f"#!/bin/sh\n/usr/bin/env -0 > {shlex.quote(str(said))}.part && mv {shlex.quote(str(said))}.part {shlex.quote(str(said))}\n")
+        (tools / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("APPKATA_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.delenv("QT_QPA_PLATFORM", raising=False)
+    monkeypatch.delenv("PYTHONNOUSERSITE", raising=False)
+    user = dict(os.environ)
+    del user["APPKATA_DATA"]                    # the fixture's stands for `--data-dir`'s here
+    # AppKata's own, each kind: its start's writes, and the start script's
+    monkeypatch.setattr(platform, "_own", {"APPKATA_DATA": None})
+    platform.set_own("QT_QPA_PLATFORM", "offscreen", unless_set=True)
+    monkeypatch.setenv("APPKATA_SET", "PYTHONPATH PYTHONNOUSERSITE")
+    if "PYTHONPATH" in user:
+        monkeypatch.setenv("APPKATA_WAS_PYTHONPATH", user["PYTHONPATH"])
+    monkeypatch.setenv("PYTHONPATH", "/appdir/usr/lib/appkata")
+    monkeypatch.setenv("PYTHONNOUSERSITE", "1")
+    record = {"exec": {"exec": str(tools / "app")}, "flatpak": {"flatpak": "org.example.Demo"}, "package": {"package": "demo", "manager": "apt"}}[road]
+    monkeypatch.setattr(install, "_package_entries", lambda package, manager: ["/usr/share/applications/demo.desktop"])
+    env.x("INSERT INTO installs(url, name, version, kind, record, installed_at) VALUES(?,?,?,?,?,?)",
+          (APP["url"], "Demo", "1.0", "appimage", json.dumps(record), "2026-01-01T00:00:00Z"))
+    try:
+        watching = install.launch(env, APP["url"])
+        if watching is not None:
+            watching.join(20)
+        assert _waits(said.exists)
+    finally:
+        monkeypatch.delenv("QT_QPA_PLATFORM", raising=False)
+    given = _given(said.read_bytes())
+    for name in ("PWD", "SHLVL", "OLDPWD", "_"):        # the shell's own, in the program that wrote it down
+        given.pop(name, None), user.pop(name, None)
+    assert given == user
+
+
+def _waits(done, seconds=20):
+    import time
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        if done():
+            return True
+        time.sleep(0.05)
+    return done()
+
+
+# PR #1018's review, P2-7: PySide6 writes `PYSIDE6_OPTION_PYTHON_ENUM=True` into the environment at its first import,
+# where the user's has none. The Windows build's first hook records the name (P1-6), but the AppImage's AppRun names
+# only its Python settings and a run from source records nothing, so there every program AppKata started was given
+# it. How it slipped past: P1-6 asked what the Windows build's start writes, and the audit of writes
+# (test_only_set_own_writes_to_the_environment) reads AppKata's source, where this write isn't. The class is a write
+# to the environment by a library, at its import. So the record is made where every entry passes before Qt, the
+# `appkata` package's own import, and is asked for here in a process that imports as AppKata does.
+@pytest.mark.parametrize("users", [None, "", "2", "true"], ids=["none", "empty", "the user's own", "the user's own, which PySide6 rewrites"])
+def test_what_pyside6_writes_at_its_import_is_as_the_user_had_it_in_a_started_programs_environment(monkeypatch, tmp_path, users):
+    import ast
+    import sys
+    from appkata_core import platform
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+    name = "PYSIDE6_OPTION_PYTHON_ENUM"
+    assert platform.WRITTEN_AT_IMPORT == {name: ("PySide6", "shiboken6")}
+    # a process that imports as every entry does: the package, then Qt, then an app is started
+    env = {k: v for k, v in os.environ.items() if k not in (name, "APPKATA_SET") and not k.startswith("APPKATA_WAS_")}
+    if users is not None:
+        env[name] = users
+    ran = subprocess.run([sys.executable, "-c", "import os, appkata, PySide6.QtCore\nfrom appkata_core import platform\n"
+                          f"print(repr((os.environ.get({name!r}), platform.child_env().get({name!r}))))"],
+                         env={**env, "PYTHONPATH": os.pathsep.join([src, *filter(None, [env.get("PYTHONPATH")])])},
+                         capture_output=True, text=True, timeout=120)
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout.strip() == repr(("2" if users == "2" else "True", users))       # PySide6 writes it where there is none; the app has the user's
+    # the record itself: left to the packaging's where that has the name (the Windows build's first hook), and not
+    # made where the import has happened, when what is there can't be told from the user's own
+    monkeypatch.setattr(platform, "_own", {})
+    platform.note_before_imports({"APPKATA_SET": f"QT_PLUGIN_PATH {name}", "APPKATA_WAS_" + name: "2", name: "True"}, imported={})
+    platform.note_before_imports({name: "True"}, imported={"shiboken6": object()})
+    assert platform._own == {}
+    platform.note_before_imports({} if users is None else {name: users}, imported={"os": os})
+    platform.note_before_imports({name: "True"}, imported={})                            # asked again: the first record stays
+    assert platform._own == {name: users}
+    assert platform.child_env({"HOME": "/home/u", name: users or "True"}, frozen_home="") == {"HOME": "/home/u", **({} if users is None else {name: users})}
+    # every entry passes it before Qt: the package's own import is its first statements, and both entries import from the package
+    with open(os.path.join(src, "appkata", "__init__.py"), encoding="utf-8") as f:
+        first = [ast.unparse(n) for n in ast.parse(f.read()).body if not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant))]
+    assert first == ["from appkata_core.platform import note_before_imports", "note_before_imports()"]
+    for entry, imports in ((os.path.join(src, "appkata", "__main__.py"), "from .app import main"),
+                           (os.path.join(os.path.dirname(src), "packaging", "windows", "appkata_gui.py"), "from appkata.app import main")):
+        with open(entry, encoding="utf-8") as f:
+            assert imports in [ast.unparse(n) for n in ast.parse(f.read()).body], entry
+    with open(platform.__file__, encoding="utf-8") as f:                                    # ...and the record's own module imports nothing of Qt's
+        assert not [n for n in ast.walk(ast.parse(f.read())) if isinstance(n, (ast.Import, ast.ImportFrom)) and "PySide6" in ast.unparse(n)]
+
+
+# PR #1018's review, P1-5: the two roads that start AppKata again gave it this process's whole environment, and the
+# list below judged them "its own environment is its own". It isn't the next process's: what this one wrote for
+# itself arrives there as if the user had set it, nothing records it, and every app the new AppKata opens is given
+# `QT_FORCE_STDERR_LOGGING` and `--data-dir`'s `APPKATA_DATA`. How it slipped past: child_env was asked in the
+# process that did the writing, never in one started by it. The class is a record kept in a process's memory about
+# an environment its children inherit. So an AppKata started by AppKata begins from the user's environment, with
+# what it is to keep as arguments, and here the second process is made as its start makes it and asked again.
+@pytest.mark.parametrize("road", ["the installed copy", "a restart"])
+def test_an_appkata_started_by_appkata_begins_from_the_users_environment_and_keeps_data_dir_as_an_argument(monkeypatch, road):
+    import ast
+    from appkata_core import platform, selfinstall
+    monkeypatch.setattr(platform, "_own", {})
+    monkeypatch.setattr(os, "environ", dict(_USERS))
+    monkeypatch.setattr(platform, "windows_environment", lambda: dict(os.environ))      # on Windows: its own copy is this stand-in too
+    platform.set_own("APPKATA_DATA", "/tmp/demo")                               # `--data-dir /tmp/demo`
+    platform.set_own("QT_FORCE_STDERR_LOGGING", "1", unless_set=True)           # the start's own, where it has a standard error
+    started = []
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **how: started.append((cmd, how.get("env"))))
+    if road == "the installed copy":
+        selfinstall.launch({"exec": "/home/u/Applications/AppKata.AppImage"})
+    else:       # the restart's own start is the same call, and its function makes no other
+        selfinstall.start_again("/home/u/Applications/AppKata.AppImage")
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "appkata", "backend.py"), encoding="utf-8") as f:
+            restart = next(n for n in ast.walk(ast.parse(f.read())) if isinstance(n, ast.FunctionDef) and n.name == "_restart_self")
+        calls = [ast.unparse(n.func) for n in ast.walk(restart) if isinstance(n, ast.Call)]
+        assert "selfinstall.start_again" in calls and not [c for c in calls if "Popen" in c or c.startswith("subprocess.")]
+    assert started == [(["/home/u/Applications/AppKata.AppImage", "--data-dir", "/tmp/demo"], _USERS)]
+    # the new process: it is given that environment, and its own start writes its own again (app.main, use_the_console)
+    monkeypatch.setattr(platform, "_own", {})
+    monkeypatch.setattr(os, "environ", dict(started[0][1]))
+    platform.set_own("APPKATA_DATA", "/tmp/demo")
+    platform.set_own("QT_FORCE_STDERR_LOGGING", "1", unless_set=True)
+    assert platform.child_env(frozen_home="") == _USERS                         # an app it opens is given the user's
+    # with no `--data-dir` nothing is added, and a name the user did set goes on as the user's
+    monkeypatch.setattr(platform, "_own", {})
+    monkeypatch.setattr(os, "environ", {**_USERS, "APPKATA_DATA": "/home/u/data", "QT_FORCE_STDERR_LOGGING": "1"})
+    platform.set_own("QT_FORCE_STDERR_LOGGING", "1", unless_set=True)
+    selfinstall.start_again("/x/AppKata")
+    assert started[1] == (["/x/AppKata"], {**_USERS, "APPKATA_DATA": "/home/u/data", "QT_FORCE_STDERR_LOGGING": "1"})
+
+
+# PR #1018's review, P2-5: P1-5's fix made a rule of its own (an AppKata that AppKata starts begins from the user's
+# environment and is told `--data-dir`'s folder by argument) and wrote it nowhere. R1.3 speaks of programs that
+# aren't AppKata and, since P1-4, of the AppKatas its setup starts, so nothing held this start to a text and a later
+# change could drop it unseen. How it slipped past: the fix's test asks what the code does and no requirement what
+# it should. The class is behaviour a fix adds with no sentence to trace it to. So R1.3 says it, and this holds the
+# sentence to the one function both roads call.
+def test_r1_3_says_an_appkata_that_appkata_starts_begins_from_the_users_environment_with_data_dir_as_an_argument():
+    import ast
+    import inspect
+    import reqdocs
+    from appkata_core import selfinstall
+    said = " ".join(reqdocs.item("R1.3").split())
+    assert ("AppKata's own setup is such a program too: an AppKata it starts is given `--data-dir`'s folder as that argument "
+            "(R2.11.5). An AppKata that AppKata starts itself (**Restart AppKata** to a new version, and the installed copy's first "
+            "start) begins from the user's environment as well, and is given `--data-dir`'s folder as that argument.") in said
+    # the two roads the sentence names are the one function, which is what does both halves of it
+    again = ast.parse(inspect.getsource(selfinstall.start_again)).body[0]
+    start = next(n for n in ast.walk(again) if isinstance(n, ast.Call) and ast.unparse(n.func) == "subprocess.Popen")
+    assert ast.unparse(next(k.value for k in start.keywords if k.arg == "env")) == "child_env()"
+    assert "'--data-dir', own_data_dir()" in ast.unparse(again) and "*kept" in ast.unparse(start.args[0])
+    assert "start_again(" in inspect.getsource(selfinstall.launch)
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "appkata", "backend.py"), encoding="utf-8") as f:
+        restart = next(n for n in ast.walk(ast.parse(f.read())) if isinstance(n, ast.FunctionDef) and n.name == "_restart_self")
+    assert "selfinstall.start_again" in [ast.unparse(n.func) for n in ast.walk(restart) if isinstance(n, ast.Call)]
+
+
+# Every start of a program in the source, by its kind and the environment it is given (CR1, #982).
+#
+# PR #1018's review, P1-12: this counted calls named `Popen` alone. A start by `subprocess.run`, a wrapper of the
+# source's own, `os.startfile`, Qt, or a script handed to PowerShell passed it unseen, and one such start of an app
+# was there: an MSIX app's Open ran PowerShell with AppKata's own environment, and its `Start-Process` started the
+# app. How it slipped past: the reader was written from the form #982's starts had (as #985's was, for writes). The
+# class is again a list kept by a reader that knows fewer forms than the language has. So every form is read, each
+# start is one of three kinds, and a form the reader doesn't know fails it:
+# - left running (Popen, os.startfile and its kin, Qt's openUrl and QProcess): the user's environment
+#   (`env=child_env()`), or judged below, by function, with why;
+# - through Windows' shell (shell_execute and what calls it): the user's, by the one swap around ShellExecuteEx
+#   (windows.as_a_started_program), which this holds to be around it;
+# - run to its end and read (subprocess.run and its kin, run_hidden, powershell, applog.run, flatpak.run): a command
+#   of AppKata's own, given this process's environment, as a kind (reported from this round for the owner: whether
+#   git, gpg, flatpak and the package manager are to be given the user's too). One whose words start a program
+#   that goes on after it (`Start-Process`, `gio launch`, `xdg-open`) is a start of that program, and is given the
+#   user's (`started=True`, or `env=child_env()`), or judged.
+_STARTS_GIVEN_ANOTHER_ENVIRONMENT = {
+    ("appkata_core/flatpak.py", "_stream"): "a command of AppKata's, read to its end: `flatpak` with the environment flatpak.py makes for it",
+    ("appkata_core/pkgbackend.py", "_stream"): "a command of AppKata's, read to its end: the package manager",
+    ("appkata_core/desktop.py", "open_folder"): "known, and the same fault (#1015): the file manager a folder opens in",
+    ("appkata/backend.py", "_install"): "known, and the same fault (#1015): the browser a link opens in (Qt's openUrl)",
+}
+# ...and QML's own way to open a link, by file: known, and the same fault (#1015)
+_QML_OPENS_LINKS = {"AppDetail.qml", "ExploreDialog.qml", "Main.qml", "ReviewDialog.qml", "SourcesView.qml"}
+_SUBPROCESS_USES = {"run", "Popen", "DEVNULL", "PIPE", "STDOUT", "CompletedProcess", "TimeoutExpired", "CalledProcessError", "SubprocessError",
+                    "list2cmdline"}
+_LEFT_RUNNING = re.compile(r"^(Popen|startfile|system|popen|exec[lv]p?e?|spawn[lv]p?e?|posix_spawnp?|openUrl|openUrlExternally|startDetached|QProcess)$")
+_RUN_TO_ITS_END = {"run", "call", "check_call", "check_output", "getoutput", "getstatusoutput"}       # of subprocess
+_OWN_RUNNERS = {"run_hidden", "powershell"}                                                           # of windows.py
+_THROUGH_THE_SHELL = {"shell_execute", "run_held", "run_script_elevated", "run_elevated"}
+_WINDOWS_OWN_STARTS = re.compile(r"^(ShellExecute\w*|CreateProcess\w*|WinExec)$")
+_STARTS_A_PROGRAM = re.compile(r"Start-Process|Invoke-Item|\bsaps\b|shell:AppsFolder|^(xdg-open|gtk-launch|open|explorer(\.exe)?|notepad(\.exe)?|start)\b"
+                               r"|^gio (launch|open)\b|^flatpak run\b|^cmd(\.exe)? /c start\b", re.I)
+
+
+def _starts_in(source: str, rel: str) -> dict:
+    """Each start of a program in a Python source: {"left running" | "run to its end" | "through the shell" |
+    "Windows' own": [(function, given the user's environment?, starts a program that goes on?)]}, and under
+    "unknown" each use of `subprocess` this reader has no kind for."""
+    import ast
+    tree = ast.parse(source)
+    found = {"left running": [], "run to its end": [], "through the shell": [], "Windows' own": [], "unknown": []}
+    modules = {"subprocess"}                    # the names `subprocess` goes by here
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules |= {a.asname or a.name for a in node.names if a.name == "subprocess"}
+        if isinstance(node, ast.ImportFrom) and node.module in ("subprocess", "os"):
+            found["unknown"] += [f"from {node.module} import {a.name}" for a in node.names
+                                 if node.module == "subprocess" or _LEFT_RUNNING.match(a.name)]
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in modules and node.attr not in _SUBPROCESS_USES | _RUN_TO_ITS_END:
+            found["unknown"].append(f"subprocess.{node.attr}")
+
+    def users(call) -> bool:
+        env = next((k.value for k in call.keywords if k.arg == "env"), None)
+        started = next((k.value for k in call.keywords if k.arg == "started"), None)
+        return (isinstance(env, ast.Call) and getattr(env.func, "id", getattr(env.func, "attr", None)) == "child_env" and not env.args) or \
+            (isinstance(started, ast.Constant) and started.value is True)
+
+    def goes_on(call) -> bool:
+        words = [n.value for arg in call.args for n in ast.walk(arg) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+        lists = [" ".join(e.value for e in arg.elts if isinstance(e, ast.Constant) and isinstance(e.value, str))
+                 for arg in call.args for arg in [arg] if isinstance(arg, (ast.List, ast.Tuple))]
+        return any(_STARTS_A_PROGRAM.search(w) for w in words + lists)
+
+    def walk(node, inside, swapped):
+        for child in ast.iter_child_nodes(node):
+            here = child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and inside is None else inside
+            swap = swapped or (isinstance(child, ast.With) and any("as_a_started_program" in ast.unparse(i.context_expr) for i in child.items))
+            if isinstance(child, ast.Call):
+                name = getattr(child.func, "attr", None) or getattr(child.func, "id", None) or ""
+                of = getattr(getattr(child.func, "value", None), "id", None)
+                if _LEFT_RUNNING.match(name) and not (name in ("system", "popen") and of not in ("os", None)):
+                    found["left running"].append((here, users(child), True))
+                elif (name in _RUN_TO_ITS_END and (of in modules or of in ("applog", "flatpak") or (of is None and rel.endswith("flatpak.py") and name == "run"))) \
+                        or name in _OWN_RUNNERS:
+                    found["run to its end"].append((here, users(child), goes_on(child)))
+                elif name in _THROUGH_THE_SHELL:
+                    found["through the shell"].append((here, True, True))
+                elif _WINDOWS_OWN_STARTS.match(name):
+                    found["Windows' own"].append((here, swap, True))
+            walk(child, here, swap)
+    for top in tree.body:
+        if isinstance(top, ast.ClassDef):
+            walk(top, None, False)
+        else:
+            walk(ast.Module(body=[top], type_ignores=[]), None, False)
+    return found
+
+
+def test_the_reader_of_starts_knows_each_form_a_program_is_started_in():
+    # each form a start has been or could be written in, read as the kind it is; and a form it has no kind for is named
+    forms = {
+        "import subprocess\ndef f():\n    subprocess.Popen(['app'])": ("left running", [("f", False, True)]),
+        "import subprocess as sp\ndef f():\n    sp.Popen(['app'], env=child_env())": ("left running", [("f", True, True)]),
+        "import os\ndef f(p):\n    os.startfile(p)": ("left running", [("f", False, True)]),
+        "import os\ndef f(p):\n    os.execv(p, [p])\n    os.spawnlp(0, p)\n    os.system(p)": ("left running", [("f", False, True)] * 3),
+        "def f(u):\n    QDesktopServices.openUrl(u)\n    QProcess.startDetached('app')": ("left running", [("f", False, True)] * 2),
+        "import subprocess\ndef f():\n    subprocess.run(['git', 'status'])": ("run to its end", [("f", False, False)]),
+        "import subprocess\ndef f():\n    subprocess.check_output(['gio', 'launch', 'x.desktop'])": ("run to its end", [("f", False, True)]),
+        "import subprocess\ndef f():\n    subprocess.run(['xdg-open', p], env=child_env())": ("run to its end", [("f", True, True)]),
+        "def f(n):\n    windows.powershell('Start-Process (\"shell:AppsFolder\\\\\" + $env:N)', {'N': n})": ("run to its end", [("f", False, True)]),
+        "def f(n):\n    windows.powershell('saps $env:N', {'N': n}, started=True)": ("run to its end", [("f", True, True)]),
+        "def f(n):\n    powershell('Get-AppxPackage')\n    run_hidden(['icacls', n])\n    applog.run(['apt', 'list'])": ("run to its end", [("f", False, False)] * 3),
+        "def f():\n    windows.shell_execute('setup.exe', '/S')\n    run_held(f, s, p)": ("through the shell", [("f", True, True)] * 2),
+        "def f(i):\n    shell32.ShellExecuteExW(i)": ("Windows' own", [("f", False, True)]),
+        "def f(i):\n    with as_a_started_program():\n        ok = shell32.ShellExecuteExW(i)": ("Windows' own", [("f", True, True)]),
+        "def f(i):\n    kernel32.CreateProcessW(i)": ("Windows' own", [("f", False, True)]),
+        "from subprocess import Popen\ndef f():\n    Popen(['app'])": ("unknown", ["from subprocess import Popen"]),
+        "from os import startfile": ("unknown", ["from os import startfile"]),
+        "import subprocess\ndef f():\n    subprocess.getstatus('app')": ("unknown", ["subprocess.getstatus"]),
+    }
+    for source, (kind, starts) in forms.items():
+        found = _starts_in(source, "appkata_core/x.py")
+        assert found[kind] == starts, (source, found)
+        assert kind in ("unknown", "left running") or not found["unknown"], (source, found)
+    assert _starts_in("def f():\n    run(['remotes'])", "appkata_core/flatpak.py")["run to its end"] == [("f", False, False)]      # flatpak.py's own `run`
+    assert _starts_in("def f(c):\n    c.execute('SELECT 1')\n    bus.call('x')\n    app.exec()", "appkata_core/db.py") == \
+        {"left running": [], "run to its end": [], "through the shell": [], "Windows' own": [], "unknown": []}      # a database's, D-Bus's and Qt's own
+
+
+def test_every_program_the_source_starts_is_given_the_users_environment_or_is_judged():
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+    judged, counted, qml = set(), {}, set()
+    for folder, _dirs, files in os.walk(src):
+        for file in files:
+            path = os.path.join(folder, file)
+            rel = os.path.relpath(path, src).replace(os.sep, "/")
+            if file.endswith(".qml"):
+                with open(path, encoding="utf-8") as f:
+                    if re.search(r"openUrlExternally|QProcess|startDetached", f.read()):
+                        qml.add(file)
+            if not file.endswith(".py"):
+                continue
+            with open(path, encoding="utf-8") as f:
+                found = _starts_in(f.read(), rel)
+            assert not found["unknown"], (rel, found["unknown"])
+            for kind, starts in found.items():
+                counted[kind] = counted.get(kind, 0) + len(starts)
+                # the user's environment, or judged: every one left running, and one run to its end that starts a program
+                judged |= {(rel, function) for function, users, goes_on in starts if not users and (goes_on or kind == "left running")}
+    assert judged == set(_STARTS_GIVEN_ANOTHER_ENVIRONMENT), judged ^ set(_STARTS_GIVEN_ANOTHER_ENVIRONMENT)
+    assert qml == _QML_OPENS_LINKS, qml ^ _QML_OPENS_LINKS
+    # the reader reads: each kind is there in the numbers the source has it in, and Windows' own start is the one, in its swap
+    assert counted["left running"] >= 12 and counted["run to its end"] >= 60 and counted["through the shell"] >= 8, counted
+    assert counted["Windows' own"] == 1 and counted["unknown"] == 0, counted
+    said = " ".join(reqdocs.item("R1.3").split())
+    assert ("A program AppKata starts that isn't AppKata (an installed app by **Open**, a setup or an uninstaller, the editor a log "
+            "opens in) is given the user's environment, as the app menu or the Start menu gives it: what AppKata's packaging and its "
+            "own start set for AppKata alone isn't passed on") in said
+    assert "It is given the user's environment (R1.3), also when Windows' shell starts it" in " ".join(reqdocs.item("R15.16").split())

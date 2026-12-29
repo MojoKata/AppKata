@@ -108,7 +108,7 @@ Dialog {
         width: parent.width; spacing: 8
         Text { text: "Download filter for " + (root.s.platform || "this computer"); color: Theme.text; font.bold: true; font.pixelSize: 14 }
         Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
-               text: "A regular expression for the file name. Leave it empty to let AppKata choose. Other platforms keep their own filter." }
+               text: "A regular expression for the file name. Leave it empty for the default choice. Other platforms keep their own filter." }
         Field {
             id: filterField
             width: parent.width; mono: true
@@ -129,7 +129,7 @@ Dialog {
         Text { visible: !!root.preview.file
                text: filterField.text.trim() ? "Picked by your filter from the latest release"
                      : root.preview.recommended ? "Picked by the filter " + root.preview.by + " recommends, from the latest release"
-                     : "AppKata's choice from the latest release"
+                     : "The default choice from the latest release"
                color: Theme.faint; font.pixelSize: 11 }
     }
     footerLeft: Text { width: 240; wrapMode: Text.WordWrap; color: Theme.faint; font.pixelSize: 12

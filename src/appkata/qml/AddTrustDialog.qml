@@ -20,7 +20,7 @@ Dialog {
         Field { id: urlBox; width: parent.width; height: 42; mono: true; placeholder: "https://github.com/owner/reviews"
                 error: !!root.p && !!root.p.error; onAccepted: root.check() }
         Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.faint; font.pixelSize: 12
-               text: "AppKata looks for AppKata.md in the root or docs/ folder. The commit that last changed it must be signed (GPG or SSH)." }
+               text: "AppKata.md is looked for in the root or docs/ folder. The commit that last changed it must be signed (GPG or SSH)." }
     }
     FButton { visible: !root.p && !root.checking; text: "Check"; onClicked: root.check() }
     Row { visible: root.checking; spacing: 10

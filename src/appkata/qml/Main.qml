@@ -33,7 +33,8 @@ ApplicationWindow {
     property alias exploreDlg: exploreDialog
     property alias audit: auditView
 
-    Component.onCompleted: Theme.mode = themeOverride || backend.prefs.theme || "system"
+    // (a window made and not shown yet is one nobody sees, as at a start in the tray: what comes then is kept too, R5.5.1)
+    Component.onCompleted: { Theme.mode = themeOverride || backend.prefs.theme || "system"; if (!win.visible) backend.windowHidden() }
     // what was kept for the window to say is said as it opens, and what comes while it is closed is kept (R2.11.5)
     onVisibleChanged: { if (visible) backend.windowShown(); else backend.windowHidden() }
     // ...and a minimized window is one nobody sees either: what comes then is kept, and said when it is back
@@ -156,7 +157,8 @@ ApplicationWindow {
     SourceSettingsDialog { id: sourceSettingsDialog }
     Toast { id: toast; objectName: "toast"; z: 20 }
     // what was kept from an earlier run, or from while the window was closed, stays until it is closed (R2.11.5)
-    Toast { id: keptToast; objectName: "keptToast"; z: 20; stays: true; anchors.bottomMargin: 84 }
+    // (one message and a count of the others, "(+N more in the App log)": the backend is told of its closing, R5.5.1)
+    Toast { id: keptToast; objectName: "keptToast"; z: 20; stays: true; anchors.bottomMargin: 84; onClosed: backend.keptToastClosed() }
     // While a Quit waits for what can't be stopped, the window a second start brings back shows only that, and
     // takes nothing on (R1.7.3): over the header too, whose menu has Quit and Install AppKata, with the views
     // under it disabled so that no key reaches a button either. It was a whole window under a toast, and its

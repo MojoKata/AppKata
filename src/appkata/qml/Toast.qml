@@ -8,6 +8,8 @@ Rectangle {
     property bool stays: false
     readonly property alias text: label.text
     readonly property alias hiding: hide.running
+    // one that stays tells when it is closed: until then a newer kept message only adds to its count (R5.5.1)
+    signal closed()
     function show(k, text) { kind = k; label.text = text; opacity = 1; if (stays) hide.stop(); else hide.restart() }
     anchors.horizontalCenter: parent.horizontalCenter
     anchors.bottom: parent.bottom; anchors.bottomMargin: 28
@@ -24,5 +26,5 @@ Rectangle {
         Icon { name: "x"; visible: root.stays; color: root.kind === "error" ? "#ffffff" : Theme.tipFg; anchors.verticalCenter: parent.verticalCenter }
     }
     Timer { id: hide; interval: 4500; onTriggered: root.opacity = 0 }
-    MouseArea { anchors.fill: parent; onClicked: root.opacity = 0 }
+    MouseArea { anchors.fill: parent; onClicked: { root.opacity = 0; if (root.stays) root.closed() } }
 }

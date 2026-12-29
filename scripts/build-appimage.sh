@@ -81,6 +81,15 @@ find "$APPDIR/usr/lib/appkata" -name __pycache__ -prune -exec rm -rf {} +
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/bin/sh
 HERE=$(dirname "$(readlink -f "$0")")
+# What is set below is for AppKata's own Python alone. APPKATA_SET names it, and APPKATA_WAS_<name> keeps what the
+# user's environment held under each name, so that an app AppKata starts is given the user's and not these
+# (appkata_core/platform.py, child_env). An AppKata that an AppKata starts has both already.
+if [ -z "${APPKATA_SET+x}" ]; then
+    [ -z "${PYTHONPATH+x}" ] || export APPKATA_WAS_PYTHONPATH="$PYTHONPATH"
+    [ -z "${PYTHONNOUSERSITE+x}" ] || export APPKATA_WAS_PYTHONNOUSERSITE="$PYTHONNOUSERSITE"
+    [ -z "${PYTHONDONTWRITEBYTECODE+x}" ] || export APPKATA_WAS_PYTHONDONTWRITEBYTECODE="$PYTHONDONTWRITEBYTECODE"
+    export APPKATA_SET="PYTHONPATH PYTHONNOUSERSITE PYTHONDONTWRITEBYTECODE"
+fi
 export PYTHONPATH="$HERE/usr/lib/appkata" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
 exec "$HERE/usr/python/bin/python3" -s -m appkata "$@"
 EOF

@@ -3,18 +3,32 @@ files of at most 2 MB each: AppKata.log (current) and AppKata-prev.log (previous
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 from .db import private_dir, private_file
-from .platform import OS
+from .platform import OS, child_env
 
 LIMIT = 2 * 1024 * 1024
+KEPT = 2000             # the lines kept while another program has the file, the newest (TwoFileHandler)
+AGAIN = 0.25            # seconds until kept lines are tried again with no new line to bring them
+AGAIN_TRIES = 240       # ...and how often in a row (a minute): past that they wait for the next line
+CLOSE_TRIES = 5         # the tries as the log closes, `AGAIN` apart (a second in all), while the file is still held
 CURRENT, PREVIOUS = "AppKata.log", "AppKata-prev.log"
+
+
+def _held(error: OSError) -> bool:
+    """Whether the log file refused an open or a write because another program has it: Windows'
+    sharing and lock violations (32 and 33), which Python gives as a PermissionError. A folder or
+    a file made read-only gives the same error and is taken the same way; a full disk, a folder
+    that is gone or a mount that takes no write is not."""
+    return isinstance(error, PermissionError) or getattr(error, "winerror", None) in (32, 33)
 
 
 def log_dir() -> str:
@@ -31,7 +45,40 @@ def log_dir() -> str:
 
 class TwoFileHandler(logging.Handler):
     """Writes AppKata.log; at the limit, replaces AppKata-prev.log with it and starts a new one
-    (R14.4.1)."""
+    (R14.4.1).
+
+    The file is opened for each line and closed after it: none is kept open between two lines
+    (R14.4). It was open for writing for AppKata's whole life, and on Windows a program that opens
+    a file for readers only (`Get-FileHash`, .NET's `ReadAllBytes`, an archiver) is refused for as
+    long as any handle is open for writing, whatever sharing that handle allows: such a program
+    read neither log while AppKata ran, and `Compress-Archive` of the folder stopped at them
+    (CR1, #1005; PR #970's VM run 4).
+
+    The same rule from the other side: while such a program has the file, Windows refuses this
+    handler's own open, and the line of that moment was dropped (PR #1018's review, P1-7). So a
+    line the file doesn't take is kept, in order and with its own time, and written with the
+    next line, or `AGAIN` seconds on where none comes, and at the handler's flush and close:
+    the newest `KEPT` of them, and past that a line of how many were lost.
+
+    Only that refusal keeps a line (`_held`). Every error did: with the disk full, or the log's
+    folder gone or on a mount that takes no write, no line reached logging's own report of a
+    lost line any more, a timer tried the file four times a second for the process's life, and
+    the line of how many were lost gave another program as the cause (PR #1018's review, P2-1).
+    Any other error drops its line through `handleError`, as before there was a backlog; the
+    timer gives up after `AGAIN_TRIES` in a row and leaves what is kept to the next line; and
+    the lost line names no program.
+
+    What is kept is each line's bytes, and what the file took of them is kept no longer. They
+    were written as one text through a buffer, which passes a long one to the file in pieces: an
+    error after the first of them (the disk full; a lock on a part of the file) left that part
+    in the file and every line still kept, and the next try wrote all of it again, the first
+    part twice (P2-2 of the same review). The bytes now go to the file itself, which says how
+    many it took, and a line cut there is kept from where it was cut.
+
+    As the process ends, logging flushes and closes the handler once. Lines kept then went with
+    the process, and no line said so: often the ones looked for, why AppKata quit or what its
+    setup ended with (P2-3). The close now tries `CLOSE_TRIES` times, `AGAIN` apart, while the
+    file is held; what is refused after that is lost, as R14.4 says."""
 
     def __init__(self, folder: str, limit: int = LIMIT):
         super().__init__()
@@ -40,36 +87,136 @@ class TwoFileHandler(logging.Handler):
         self.path = os.path.join(folder, CURRENT)
         self.prev = os.path.join(folder, PREVIOUS)
         self._lock = threading.Lock()
+        self._kept: list[bytes] = []           # lines the file didn't take yet, oldest first, as their bytes
+        self._lost = 0                         # ...and how many more there were than KEPT
+        self._timer: threading.Timer | None = None
+        self._tries = 0                        # the timer's tries in a row that the file refused
         if os.path.exists(self.prev):
             private_file(self.prev)
-        self.f = self._open()
+        private_file(self.path)                # made here, the user's alone, and opened by each line
 
-    def _open(self):
-        private_file(self.path)
-        return open(self.path, "a", encoding="utf-8")
+    def _size(self) -> int:
+        try:
+            return os.path.getsize(self.path)
+        except OSError:
+            return 0
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
-            line = self.format(record) + "\n"
+            line = self._bytes(self.format(record) + "\n")
             with self._lock:
-                if self.f.tell() + len(line.encode("utf-8")) > self.limit and self.f.tell() > 0:
-                    self._rotate()
-                self.f.write(line)
-                self.f.flush()
+                self._kept.append(line)
+                if len(self._kept) > KEPT:
+                    self._lost += len(self._kept) - KEPT
+                    del self._kept[:-KEPT]
+                try:
+                    self._write_kept()
+                except OSError:                 # not another program's hold: this line is lost, and logging says so
+                    if not (self._kept and self._kept[-1] is line):
+                        return                  # ...unless the file took a part of it: the rest is kept, for a whole line
+                    del self._kept[-1]
+                    raise
         except Exception:      # noqa: BLE001 — logging must never break the app
             self.handleError(record)
 
-    def _rotate(self) -> None:
-        self.f.close()
-        if os.path.exists(self.prev):          # 14.4.1.1
-            os.remove(self.prev)
-        os.replace(self.path, self.prev)       # 14.4.1.2
-        self.f = self._open()                  # 14.4.1.3
+    @staticmethod
+    def _bytes(text: str) -> bytes:
+        """A line as the file holds it: the system's line ending, and half a character (a lone
+        surrogate, as in a file name that isn't UTF-8) as its escape: the line was dropped for
+        it, with a logging error (PR #1018's review, P1-9)."""
+        return text.replace("\n", os.linesep).encode("utf-8", "backslashreplace")
+
+    def _write_kept(self) -> bool:
+        """Write every kept line, with the handler's lock held; False when another program has
+        the file (`_held`), and they stay kept. Any other error of the file is raised."""
+        parts = list(self._kept)
+        if self._lost:
+            lost = logging.LogRecord("appkata.log", logging.WARNING, "", 0, "%d lines lost: the log file couldn't be written",
+                                     (self._lost,), None)
+            parts.insert(0, self._bytes(self.format(lost) + "\n"))
+        data, wrote = b"".join(parts), 0
+        try:
+            size = self._size()
+            if size + len(data) > self.limit and size > 0:
+                try:
+                    self._rotate()
+                except FileNotFoundError:       # another AppKata's rotation took the file first: these lines start the new one
+                    pass
+                except OSError:                 # a program has one of the two files: the lines go on in this one, past its
+                    pass                        # limit, and the next line tries again
+            if not os.path.exists(self.path):       # a new one after a rotation, or one removed meanwhile: the user's alone
+                private_file(self.path)
+            with open(self.path, "ab", buffering=0) as f:       # no buffer: each write says how much the file took
+                while wrote < len(data):
+                    wrote += f.write(data[wrote:]) or 0
+        except OSError as e:
+            if wrote:                               # what the file took is kept no longer, and is never written twice
+                rest = []
+                for part in parts:
+                    if wrote >= len(part):
+                        wrote -= len(part)
+                    else:
+                        rest.append(part[wrote:])       # a line cut there goes on from the cut
+                        wrote = 0
+                self._kept[:], self._lost = rest, 0     # the lost line is the first: begun, it is among them
+                if not rest:                            # all of it was in the file before the error (the close's)
+                    self._tries = 0
+                    return True
+            if not _held(e):
+                raise
+            if self._timer is None and self._tries < AGAIN_TRIES:   # with no line to come, they are tried again from here
+                self._timer = threading.Timer(AGAIN, self._again)
+                self._timer.daemon = True
+                self._timer.start()
+            return False
+        del self._kept[:]
+        self._lost = 0
+        self._tries = 0
+        return True
+
+    def _again(self) -> None:
+        with self._lock:
+            self._timer = None
+            self._tries += 1
+            if self._kept:
+                with contextlib.suppress(OSError):      # what is kept stays so, for the next line to bring
+                    self._write_kept()
+
+    def _flush(self) -> bool:
+        """Write what is kept, if the file takes it now; True where it is held, so a later try may do."""
+        with self._lock:
+            if self._kept:
+                with contextlib.suppress(OSError):
+                    return not self._write_kept()
+            return False
+
+    def flush(self) -> None:
+        """Write what is kept, if the file takes it now (logging calls this as the process ends)."""
+        self._flush()
 
     def close(self) -> None:
+        """The last chance for what is kept: tried for a second while another program has the file."""
+        tries = CLOSE_TRIES
+        while self._flush() and (tries := tries - 1):
+            time.sleep(AGAIN)
         with self._lock:
-            self.f.close()
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
         super().close()
+
+    def _rotate(self) -> None:
+        """AppKata.log becomes AppKata-prev.log, in one step that takes the old one's place
+        (14.4.1.1); the next line opens the new one (14.4.1.2). Nothing is closed for
+        it: the file is open only while a line is written.
+
+        The previous log was deleted first, and then the rename tried. A program that has either
+        file without letting it be renamed or deleted (`Get-Content -Wait`, an archiver) made one
+        of the two fail, with the line lost and every line after it; and of two AppKatas that both
+        found the file full, the second deleted the full log the first had just made the previous
+        one, and then found nothing to rename (PR #1018's review, P1-8). Now a rename that fails
+        has deleted nothing, and the caller keeps writing."""
+        os.replace(self.path, self.prev)
 
 
 _handler: TwoFileHandler | None = None
@@ -238,10 +385,14 @@ def combined() -> str:
 
 
 def open_in_editor(path: str) -> None:
-    """The system's text editor (R14.5.2)."""
+    """The system's text editor (R14.5.2), started as any program AppKata starts that isn't AppKata:
+    with the user's environment (platform.child_env), and on Windows inside the swap of what a new
+    process inherits whatever it is told (windows.as_a_started_program)."""
     if OS == "windows":
-        subprocess.Popen(["notepad.exe", path])
+        from .windows import as_a_started_program
+        with as_a_started_program():
+            subprocess.Popen(["notepad.exe", path], env=child_env())
     elif OS == "macos":
-        subprocess.Popen(["open", "-t", path])
+        subprocess.Popen(["open", "-t", path], env=child_env())
     else:       # the desktop's default app for text files
-        subprocess.Popen(["xdg-open", path], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.Popen(["xdg-open", path], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=child_env())

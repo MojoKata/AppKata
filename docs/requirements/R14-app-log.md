@@ -5,11 +5,15 @@ checks, and anything that went wrong.
 
 R14.2. Error messages, Qt and QML warnings, and the output of commands AppKata runs (git,
 package managers, flatpak, pkexec) go here for diagnostics. Secrets (API tokens) never do. Qt's
-warnings go here from the moment a start is the one AppKata (R1.9). What Qt says before that, while
-the start asks whether another is running, isn't in the App log. On Linux it goes to stderr. On
+warnings go here from the moment a start knows it is the one AppKata (R1.9), and in the tour, which
+asks nobody, from the moment its application is made. What Qt says before that, while the start
+makes its application and asks whether another is running, isn't in the App log. On Linux it goes to stderr. On
 Windows, where `appkata.exe` is a windowed program with no stderr of its own, it goes to the
-debugger output (what DebugView shows) when AppKata was started with no console (the Start menu,
-Explorer), and nowhere when it was started from a console.
+console AppKata was started from, or to where the start's standard error was redirected, and to the
+debugger output (what DebugView shows) when AppKata was started with neither (the Start menu,
+Explorer). An output the start was given (`> file`, `2> file`) stays the one it was given.
+A start that the running AppKata takes (R1.9) is a line here that says what the start brought (a
+link, a start in the tray, the setup's reason), and never the link itself.
 
 R14.2.1. An app AppKata launches (R4.3.1.1) writes its own output to `logs/apps/<id>.log` in the
 same folder, keyed by the install's own id (R17.6), so two apps with one name each have their own
@@ -28,12 +32,20 @@ R14.3. The files are in the platform's log folder (R1.8): `~/.local/state/appkat
 (`$XDG_STATE_HOME`), and `%LOCALAPPDATA%\AppKata\Logs` on Windows.
 
 R14.4. There are two files: **AppKata.log** (current) and **AppKata-prev.log** (previous).
+AppKata keeps neither open between two lines, so another program can read or copy them while
+AppKata runs, also one that opens a file for readers only (on Windows `Get-FileHash`, or an
+archiver), which a file kept open for writing refuses. Such a program can find a file refused for
+the moment a line is written. A line AppKata can't write while a program has the file is kept
+and written once the file is let go (the newest 2,000; past that, a line says how many were lost).
+As AppKata ends it tries such lines for a second more; one the file still refuses then is lost.
 
 R14.4.1. When AppKata.log would pass 2 MB:
 
-1. AppKata-prev.log is deleted, if it exists.
-2. AppKata.log is closed and renamed to AppKata-prev.log.
-3. A new AppKata.log is opened for writing.
+1. AppKata.log is renamed to AppKata-prev.log, which replaces the previous one in the same step.
+2. The next line starts a new AppKata.log.
+
+While another program has either file so that it can't be renamed, nothing is deleted: lines go
+on into AppKata.log, past 2 MB, and each line tries again.
 
 R14.5. **Show app log** in the ⋮ menu (R5.4):
 
