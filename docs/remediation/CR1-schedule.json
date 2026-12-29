@@ -837,7 +837,11 @@
     "packaging/licenses/pyside.txt",
     "packaging/licenses/qt.txt",
     "src/appkata/backend.py",
-    "src/appkata/qml/MarkdownText.qml"
+    "src/appkata/qml/MarkdownText.qml",
+    "packaging/appimage-trim.txt",
+    "scripts/test-tier1.sh",
+    "tests/test_dialog_contract.py",
+    "pyproject.toml"
    ],
    "depends_on": [
     "U60"
