@@ -6241,11 +6241,79 @@ def test_a_forge_address_names_its_file_and_branch_percent_encoded_as_a_browser_
 @pytest.mark.parametrize("rest", ["main/a%00b/AppKata.md", "main/a%0Ab/AppKata.md", "main/docs/AppKata%7F.md", "ma%1Fin/docs/AppKata.md",
                                   "main/%09/AppKata.md"])
 def test_an_address_whose_encoded_path_holds_a_control_character_is_refused(rest):
-    with pytest.raises(gitsig.GitError, match="Trust address unsupported: must be an https or ssh URL"):
+    # (with the path's own message, which says what works: it was told the general one, which such an address
+    # meets: #1042's review, P1-157)
+    with pytest.raises(gitsig.GitError, match="Trust address unsupported: the path of an https address must be the names"):
         gitsig.locate(WEB + rest)
     if rest.startswith("main/"):
-        with pytest.raises(gitsig.GitError, match="Trust address unsupported: must be an https or ssh URL"):
+        with pytest.raises(gitsig.GitError, match="Trust address unsupported: the path of an https address must be the names"):
             gitsig.locate("https://example.org/jo/reviews.git/" + rest[5:])
+
+
+# #1042's review, P1-C151 with P1-157 and P1-158 (Low, latent; the question's answer A, applied for the owner's
+# review). An https address's path was read for a file's ending and a `.git` part and otherwise handed on: with
+# `?plain=1` after `.md` (GitHub's own page offers it) the address was no file's any more and was cloned whole, a `#`
+# or `?` before the `.git` part went to git inside the repository's address, an escaped control character was refused
+# for a file with the general message and taken for a repository, and a `..` part was found only after the clone.
+# How it slipped past: #1010's rows are shapes of a well-formed path, and #927 closed "git's own line for an address
+# AppKata could have refused" for SSH alone. The class: a part of an address nobody reads before git does. So the
+# path has one rule, for every https address, and it is held here for each place such a part can stand.
+NO_PLAIN_PATH = {
+    "a-query-after-the-file": "https://github.com/jo/reviews/blob/main/AppKata.md?plain=1",
+    "a-fragment-after-the-file": "https://github.com/jo/reviews/blob/main/AppKata.md#signers",
+    "a-query-after-a-git-part's-file": "https://example.org/jo/reviews.git/docs/AppKata.md?plain=1",
+    "a-fragment-before-the-git-part": "https://example.org/a#/jo/reviews.git/AppKata.md",
+    "a-query-before-the-git-part": "https://example.org/a?/jo/reviews.git/AppKata.md",
+    "a-repository-with-a-query": "https://example.org/jo/reviews.git?ref=main",
+    "a-repository-with-a-fragment": "https://example.org/jo/reviews#readme",
+    "a-control-character-in-a-repository": "https://example.org/jo/a%00b",
+    "a-line-end-in-a-repository": "https://example.org/jo/reviews%0A.git",
+    "a-control-character-in-a-file": "https://example.org/jo/reviews.git/a%1fb/AppKata.md",
+    "up-a-folder-in-the-file": "https://example.org/jo/reviews.git/../AppKata.md",
+    "up-a-folder-escaped": "https://example.org/jo/reviews.git/docs/%2e%2E/AppKata.md",
+    "up-a-folder-in-the-repository": "https://example.org/jo/../reviews.git",
+    "up-a-folder-half-escaped": "https://example.org/jo/.%2e/reviews",
+    "the-same-folder": "https://example.org/jo/./reviews.git/AppKata.md",
+    "the-same-folder-escaped": "https://example.org/jo/reviews/blob/main/%2E/AppKata.md",
+    "up-a-folder-at-the-end": "https://example.org/jo/reviews/..",
+    "with-a-user-and-a-port": "https://git@example.org:8443/jo/reviews.git?x",
+    "a-long-path": "https://example.org/" + "a/b/" * 40_000 + "%00/AppKata.md",
+}
+
+
+@pytest.mark.parametrize("url", [pytest.param(url, id=name) for name, url in NO_PLAIN_PATH.items()])
+def test_an_https_address_whose_path_is_more_than_names_is_refused_before_git_with_what_works(tmp_path, monkeypatch, url):
+    from appkata_core import transfer
+    said = gitsig.PATH_NOT_PLAIN
+    assert said == ('Trust address unsupported: the path of an https address must be the names of folders and files between "/" alone '
+                    '(remove "?" or "#" and what follows it, a "." or ".." part, and a control character written as %00 to %1F or %7F)')
+    assert "AppKata" not in said and not re.search(r"\b(isn't|not|no|cannot|can't|without)\b", said)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail(f"a program was started: {a}"))
+    started = time.monotonic()
+    with pytest.raises(gitsig.GitError) as e:
+        gitsig.locate(url)
+    assert str(e.value) == said and time.monotonic() - started < 2
+    assert sync.preview_trust(Http(), url).error == said + "."
+    out = transfer.apply(DB(str(tmp_path / "appkata.db")), Http(), {"trusts": [{"url": url, "name": "One"}]}, str(tmp_path))
+    assert out["trusts"] == 0 and len(out["problems"]) == 1 and out["problems"][0].startswith("One: Trust address unsupported: the path of an https")
+
+
+def test_what_an_https_path_may_hold_is_still_taken_and_r7_6_1_says_the_paths_rule():
+    loc = gitsig.Location
+    for url in ("https://example.org/jo/reviews", "https://example.org/jo/reviews/", "https://example.org/jo/my%20reviews.git", "https://example.org/~jo/a..b",
+                "https://example.org/jo/...", "https://example.org/jo/.reviews", "https://example.org/jo/reviews..git", "https://example.org/jo/100%25.git",
+                "https://example.org/jo/a%3Fb", "https://example.org/jo/a%23b", "https://example.org/jo/r%C3%A9zensionen"):
+        assert gitsig.locate(url) == loc(url, ""), url
+    assert gitsig.locate("https://example.org/jo/reviews.git/a..b/.hidden/AppKata.md") == loc("https://example.org/jo/reviews.git", "a..b/.hidden/AppKata.md")
+    assert gitsig.locate("https://example.org/jo/reviews.git/a%3Fb/AppKata.md") == loc("https://example.org/jo/reviews.git", "a?b/AppKata.md")
+    # an SSH address's path is git's and ssh's to read, as before
+    for url in ("ssh://git@example.org/jo/../reviews.git", "git@example.org:jo/reviews.git?x", "ssh://git@example.org/jo/reviews#x"):
+        assert gitsig.locate(url) == loc(url, ""), url
+    said = " ".join(reqdocs.item("R7.6.1").split())
+    assert ("The path of an `https` address is the names of folders and files between `/` and nothing else: an address is refused, "
+            "before git is run, when its path has a `?` or a `#`, a part that is `.` or `..`, or a control character, the last two "
+            "written with `%` too") in said
+    assert gitsig.PATH_NOT_PLAIN in said
 
 
 @pytest.fixture

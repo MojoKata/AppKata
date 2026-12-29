@@ -163,6 +163,9 @@ NOT_AN_HTTPS_ADDRESS = ("Trust address unsupported: an https address must be htt
 # ...and an https address of a file that no forge's words (`blob`, `raw`, `src/branch`) split: where its repository ends (CR1 #1010)
 FILE_WITHOUT_ITS_REPOSITORY = ('Trust address unsupported: the address of a file must name its repository with ".git" at its end '
                                "(https://host/path/name.git/file.md)")
+# What an https address is told when its path holds what no repository's or file's path does (`_a_plain_path`).
+PATH_NOT_PLAIN = ('Trust address unsupported: the path of an https address must be the names of folders and files between "/" alone '
+                  '(remove "?" or "#" and what follows it, a "." or ".." part, and a control character written as %00 to %1F or %7F)')
 HOST_TOO_LONG = "Trust address unsupported: host name must be less than 254 characters"
 HOST_TOO_LONG_AS_SENT = "Trust address unsupported: host name must be less than 254 characters in its IDNA form"
 PART_TOO_LONG = "Trust address unsupported: each part of the host name must be less than 64 characters"
@@ -340,6 +343,8 @@ def locate(url: str) -> Location:
         m = _HTTPS.match(u)
         over = _over_a_limit(m.group(2)) if m and not m.group(2).startswith("[") else ""
         raise GitError(over or NOT_AN_HTTPS_ADDRESS if _HTTPS_FORM.match(u) else NOT_AN_SSH_ADDRESS if _SSH_FORM.match(u) else NOT_AN_ADDRESS)
+    if u.startswith("https://"):
+        _a_plain_path(u)
     # (a forge's words and the file's ending in either case; the scheme is in small letters by now)
     # The ending is asked first, and neither pattern is run on an address without it. Both end in `(.+\.md)$` after
     # a lazy `.+?`: on an address that doesn't end so, each `/` the lazy part stops at had the rest read to its end
@@ -365,6 +370,31 @@ def locate(url: str) -> Location:
             raise GitError(FILE_WITHOUT_ITS_REPOSITORY)
         return Location(f"https://{host}/" + "/".join(parts[:ends + 1]), _named("/".join(parts[ends + 1:])))
     return Location(u, "")
+
+
+def _a_plain_path(u: str) -> None:
+    """Hold an https address's path to names between `/` alone, or refuse it (PATH_NOT_PLAIN) before git is run:
+    the one rule for the path, for a repository's address as for a file's (R7.6.1; #1042's review, P1-C151 with
+    P1-157 and P1-158).
+
+    - A `?` or a `#`: `https://github.com/jo/reviews/blob/main/AppKata.md?plain=1`, which GitHub's own page
+      offers, no longer ended in `.md`, so it was cloned whole as a repository and Add trust ended with git's
+      "repository not found"; and one before the `.git` part went into the address git was given
+      (`https://example.org/a#/jo/reviews.git/AppKata.md` asked the host for `/a`).
+    - A control character written with `%`: a file's path refused it with the general message (NOT_AN_ADDRESS),
+      which such an address meets, and a repository's path took it and handed it to git.
+    - A `.` or `..` part, written out or with `%2e`: refused only after the clone, by find_file, and in a
+      repository's path sent on for the server to read.
+
+    Each part is read once: no pattern runs over the path."""
+    path = u[len("https://"):].partition("/")[2]
+    if "?" in path or "#" in path:
+        raise GitError(PATH_NOT_PLAIN)
+    for part in path.split("/"):
+        if "%" in part or part in (".", ".."):
+            name = urllib.parse.unquote(part)
+            if name in (".", "..") or re.search(r"[\x00-\x1f\x7f]", name):
+                raise GitError(PATH_NOT_PLAIN)
 
 
 def _named(part: str) -> str:
