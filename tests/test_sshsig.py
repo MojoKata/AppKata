@@ -294,7 +294,7 @@ def test_a_signature_of_another_message_is_refused(made, which):
 @pytest.mark.parametrize("made", ONE_EACH)
 def test_a_signature_made_for_another_use_is_refused(made):
     # the namespace is what keeps a signature of a file, or of an email, from being taken as a commit's
-    with pytest.raises(sshsig.SshSigError, match="signature namespace is 'git', expected 'file'"):
+    with pytest.raises(sshsig.SshSigError, match="^namespace must be file$"):
         sshsig.verify(made.signature(), MESSAGE, "file")
     key, _, reserved, hash_name, kind, signature = fields(made.signature())
     for namespace in (b"file", b"", b"git ", b"Git", b"gi"):           # and it is part of what is signed
@@ -304,7 +304,7 @@ def test_a_signature_made_for_another_use_is_refused(made):
 
 def test_a_signature_openssh_made_of_a_file_is_not_a_commits():
     assert sshsig.verify(ED25519.signature("file"), MESSAGE, "file") == ED25519.blob
-    with pytest.raises(sshsig.SshSigError, match="signature namespace is 'file', expected 'git'"):
+    with pytest.raises(sshsig.SshSigError, match="^namespace must be git$"):
         sshsig.verify(ED25519.signature("file"), MESSAGE)
 
 
@@ -349,13 +349,13 @@ def test_a_key_and_a_signature_of_types_that_do_not_go_together_are_refused(key_
     assert sshsig.KEY_TYPE == "key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256" and sshsig.HASH == "hash must be sha256 or sha512"
 
 
-# CR1 #971: what a reason quotes of the signature is its writer's, so each name is one line of 64 characters at
-# most wherever a reason is made (tests/test_trust.py has how it slipped past, and where a reason goes). The class
-# here: every reason `verify` and `signer_blob` give for a field that is long, or of several lines, is short.
+# CR1 #971: what a reason quoted of the signature is its writer's, of any length and of any lines (tests/test_trust.py
+# has how it slipped past, and where a reason goes). The class here: every reason `verify` gives for a field that is
+# long, or of several lines, is short, and since the owner's answer B to #1025's P1-11 has nothing of the field.
 @pytest.mark.parametrize("field", ["key type", "signature type", "namespace", "hash"])
 @pytest.mark.parametrize("text", ["x" * 3_000_000, "a\nb\r\nc", "a\x00b\x1b[31m", "a\u2028b\u2029c\u202ed\x85e", "\n" * 500, "é" * 65],
                          ids=["3,000,000 characters", "line breaks", "control characters", "separators", "only line breaks", "65 letters"])
-def test_a_reason_quotes_a_name_of_the_signature_as_one_bounded_line(field, text):
+def test_a_reason_quotes_nothing_of_a_name_of_the_signature(field, text):
     key, _, _, _, kind, signature = fields(ED25519.signature())
     name = text.encode()
     made = {"key type": lambda: signature_of(string(name) + key[4 + len(ED25519.kind):], name, signature),
@@ -366,12 +366,12 @@ def test_a_reason_quotes_a_name_of_the_signature_as_one_bounded_line(field, text
         sshsig.verify(made, MESSAGE)
     reason = str(e.value)
     assert len(reason) <= 120 and reason.isprintable() and "  " not in reason, ascii(reason[:200])
-    # the key type, the signature type and the hash aren't quoted at all (the owner's answer to #1025's P1-11: a
-    # reason says what works, not the value refused), so only a namespace's reason has any of the signature's text
-    said = {"key type": "key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256", "signature type": "signature type must be ssh-ed25519 for an ssh-ed25519 key", "hash": "hash must be sha256 or sha512"}
-    assert reason == said[field] if field in said else reason.startswith("signature namespace is '") and reason.endswith("', expected 'git'")
-    assert sshsig._name("ecdsa-sha2-nistp384") == "ecdsa-sha2-nistp384" and sshsig._name("k" * 64) == "k" * 64
-    assert sshsig._name("a" * 33 + "b" * 32) == "a" * 31 + "…" + "b" * 32
+    # none of the four is quoted at all (the owner's answers to #1025's P1-11: a reason says what works, not the value
+    # refused; the namespace was the last one quoted, 64 characters of it), so no reason has any of the signature's text
+    said = {"key type": "key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256", "signature type": "signature type must be ssh-ed25519 for an ssh-ed25519 key",
+            "hash": "hash must be sha256 or sha512", "namespace": "namespace must be git"}
+    assert reason == said[field]
+    assert not hasattr(sshsig, "_name") and not hasattr(sshsig, "_NAME_MOST")       # what bounded a quoted name went with the last one
 
 
 # ---------------------------------------------------------------- a commit git signed with OpenSSH
@@ -427,21 +427,21 @@ def with_names(key_type=b"ssh-ed25519", namespace=b"git", hash_name=b"sha512", s
 
 
 MALFORMED = {
-    "one character of base64": (ARMOR % "A", "can't be read"),                   # CR1 #229's first: it was a binascii.Error
-    "five characters of base64": (ARMOR % "U1NIU", "can't be read"),
-    "base64 without its padding": (ED25519.signature().replace("=", ""), "can't be read"),
-    "characters base64 doesn't use": (ARMOR % "U1NI!!!!", "can't be read"),
-    "nothing inside": (ARMOR % "", "truncated"),
-    "no first line": (ED25519.signature().replace(sshsig.ARMOR_BEGIN, ""), "not an SSH signature"),
-    "no last line": (ED25519.signature().replace(sshsig.ARMOR_END, ""), "not an SSH signature"),
-    "an OpenPGP signature": ("-----BEGIN PGP SIGNATURE-----\n\niHUEABYKAB0=\n-----END PGP SIGNATURE-----", "not an SSH signature"),
-    "no text at all": ("", "not an SSH signature"),
-    "other first bytes": (armor(b"SSHSIH" + unarmor(ED25519.signature())[6:]), "unsupported SSH signature version"),
-    "version 2": (armor(b"SSHSIG" + (2).to_bytes(4, "big") + unarmor(ED25519.signature())[10:]), "unsupported SSH signature version"),
-    "a namespace that isn't text": (with_names(namespace=NOT_TEXT), "can't be read"),        # CR1 #229's second: a UnicodeDecodeError
-    "a hash name that isn't text": (with_names(hash_name=NOT_TEXT), "can't be read"),
-    "a signature type that isn't text": (with_names(signature_type=NOT_TEXT), "can't be read"),
-    "a key type that isn't text": (with_names(key_type=NOT_TEXT), "can't be read"),
+    "one character of base64": (ARMOR % "A", "the signature can't be read"),                   # CR1 #229's first: it was a binascii.Error
+    "five characters of base64": (ARMOR % "U1NIU", "the signature can't be read"),
+    "base64 without its padding": (ED25519.signature().replace("=", ""), "the signature can't be read"),
+    "characters base64 doesn't use": (ARMOR % "U1NI!!!!", "the signature can't be read"),
+    "nothing inside": (ARMOR % "", "the signature can't be read"),
+    "no first line": (ED25519.signature().replace(sshsig.ARMOR_BEGIN, ""), "the signature can't be read"),
+    "no last line": (ED25519.signature().replace(sshsig.ARMOR_END, ""), "the signature can't be read"),
+    "an OpenPGP signature": ("-----BEGIN PGP SIGNATURE-----\n\niHUEABYKAB0=\n-----END PGP SIGNATURE-----", "the signature can't be read"),
+    "no text at all": ("", "the signature can't be read"),
+    "other first bytes": (armor(b"SSHSIH" + unarmor(ED25519.signature())[6:]), "the signature can't be read"),
+    "version 2": (armor(b"SSHSIG" + (2).to_bytes(4, "big") + unarmor(ED25519.signature())[10:]), "SSH signature version must be 1"),
+    "a namespace that isn't text": (with_names(namespace=NOT_TEXT), "the signature can't be read"),        # CR1 #229's second: a UnicodeDecodeError
+    "a hash name that isn't text": (with_names(hash_name=NOT_TEXT), "the signature can't be read"),
+    "a signature type that isn't text": (with_names(signature_type=NOT_TEXT), "the signature can't be read"),
+    "a key type that isn't text": (with_names(key_type=NOT_TEXT), "the signature can't be read"),
 }
 
 
@@ -454,8 +454,131 @@ def test_the_signature_built_from_its_fields_is_the_one_openssh_made():
 @pytest.mark.parametrize("signature, reason", MALFORMED.values(), ids=MALFORMED.keys())
 def test_a_malformed_signature_is_refused_as_one(signature, reason):
     # always sshsig's own error: any other kind was caught by nobody and ended the Sync (CR1 #229)
-    with pytest.raises(sshsig.SshSigError, match=reason):
+    with pytest.raises(sshsig.SshSigError) as e:
         sshsig.verify(signature, MESSAGE, "git")
+    # ...and its reason exactly, never by a search: R7.6.1 has a reason quote nothing of the signature, and a row that
+    # was searched for passed "SSH signature version must be 1, not 2", with the signature's own number after it
+    # (#1038's review, P1-2)
+    assert str(e.value) == reason
+
+
+# #1038's review, P1-1: one test checked the six first bytes and the version and gave the version's reason for both, so a
+# signature that doesn't start with SSHSIG, whose version nobody read, was told "SSH signature version must be 1" in a
+# Trust's problem. It slipped past because the row above held the reason the code gave, and the two causes had one row
+# each with the same text. Each cause has its own reason, from verify and from signer_blob alike.
+@pytest.mark.parametrize("read", [lambda s: sshsig.verify(s, MESSAGE, "git"), sshsig.signer_blob], ids=["verify", "signer_blob"])
+def test_other_first_bytes_cant_be_read_and_only_a_version_that_was_read_is_told_the_version(read):
+    body = unarmor(ED25519.signature())
+    assert body[:10] == b"SSHSIG\x00\x00\x00\x01"
+    unreadable = {"other first bytes": b"SSHSIH" + body[6:], "other first bytes and another version": b"NOTSSH" + (2).to_bytes(4, "big") + body[10:],
+                  "other first bytes alone": b"NOTSSH"}
+    for what, blob in unreadable.items():
+        with pytest.raises(sshsig.SshSigError) as e:
+            read(armor(blob))
+        assert str(e.value) == sshsig.UNREADABLE == "the signature can't be read", what
+    for version in (0, 2, 2 ** 32 - 1):
+        with pytest.raises(sshsig.SshSigError) as e:
+            read(armor(b"SSHSIG" + version.to_bytes(4, "big") + body[10:]))
+        assert str(e.value) == sshsig.VERSION == "SSH signature version must be 1", version
+
+
+# #1038's review, P1-6: a signature cut short inside a field was told "truncated SSH signature", and one without its
+# armour's last line "not an SSH signature", in a Trust's problem and Add trust's message, where R10.8 gives a signature
+# that can't be read at all, "cut short, or not what its format asks", one reason: "the signature can't be read", as
+# every other malformed form already had. It slipped past because the rows above held the texts the code gave, by a part
+# of each, and no test took the reason of a signature cut at each place.
+# The class: a way a signature can't be read that has a reason of its own. Whatever a signature is cut down to, at any
+# byte of any key type's, has the one reason, and so has an armour that lacks a line.
+@pytest.mark.parametrize("made", ONE_EACH)
+def test_a_signature_cut_short_anywhere_cant_be_read_and_has_that_one_reason(made):
+    whole = unarmor(made.signature())
+    assert sshsig.verify(armor(whole), MESSAGE) == made.blob
+    for most in range(len(whole)):
+        with pytest.raises(sshsig.SshSigError) as e:
+            sshsig.verify(armor(whole[:most]), MESSAGE, "git")
+        assert str(e.value) == sshsig.UNREADABLE, most
+        try:                                # who it claims to be by, once its key is whole: asked of a bad signature
+            assert sshsig.signer_blob(armor(whole[:most])) == made.blob and most >= 14 + len(made.blob), most
+        except sshsig.SshSigError as e:
+            assert str(e) == sshsig.UNREADABLE and most < 14 + len(made.blob), most
+    for most in range(len(made.blob)):      # and a key cut short has no key line
+        with pytest.raises(sshsig.SshSigError) as e:
+            sshsig.key_line(made.blob[:most][:4 + int.from_bytes(made.blob[:4], "big") - 1])
+        assert str(e.value) == sshsig.UNREADABLE, most
+
+
+@pytest.mark.parametrize("what", ["no first line", "no last line", "an OpenPGP signature", "no text at all", "nothing inside"])
+def test_an_armour_that_lacks_a_line_or_holds_nothing_cant_be_read_and_has_that_one_reason(what):
+    for read in (lambda s: sshsig.verify(s, MESSAGE, "git"), sshsig.signer_blob, sshsig.parse_armor):
+        if what == "nothing inside" and read is sshsig.parse_armor:
+            assert read(MALFORMED[what][0]) == b""          # (its armour is whole: what can't be read is inside)
+            continue
+        with pytest.raises(sshsig.SshSigError) as e:
+            read(MALFORMED[what][0])
+        assert str(e.value) == sshsig.UNREADABLE == "the signature can't be read"
+
+
+# #1038's review, P1-3: R7.6.1 lists the texts of the reasons that say what works, word for word, and nothing in sshsig.py
+# cited it: the comment over VERSION cited the review items the texts came from, and opened "The reasons below" over one
+# constant, with KEY_TYPE and HASH 260 lines on under a second comment. A text changed in one place and not the other
+# was nobody's failure but a test's of that one text.
+# The class: a text the requirement quotes and the code builds, tied by nothing. The reasons are together under the one
+# comment that cites the item, and R7.6.1's list is the reasons the code gives, each from its own constants.
+def test_the_reasons_that_say_what_works_are_r7_6_1s_list_and_the_code_cites_it():
+    import re
+    source = inspect.getsource(sshsig)
+    comment = source[:source.index("\nVERSION = ")].rsplit("\n\n", 1)[1]
+    assert all(line.startswith("#") for line in comment.splitlines()) and "(R7.6.1" in comment, comment
+    reasons = source[source.index("\nVERSION = "):].split("\n\n", 1)[0].split("\n")[1:]      # one after the other, under that comment
+    assert [line.split(" = ")[0] for line in reasons] == ["VERSION", "KEY_TYPE", "HASH"], reasons
+    listed = " ".join(reqdocs.item("R7.6.1").split())
+    listed = listed[listed.index("A signature's reason says what works"):]
+    listed = re.findall(r'"([^"]+)"', listed[:listed.index("in Add trust's message and in a Trust's problem (R10.8)")])
+    rsa = " or ".join(sshsig.SIGNATURE_TYPES["ssh-rsa"])
+    assert listed == [sshsig.HASH, sshsig.KEY_TYPE, f"signature type must be {rsa} for an ssh-rsa key",
+                      f"RSA key must be {sshsig.RSA_MIN_BITS} to {sshsig.RSA_MAX_BITS} bits",
+                      f"the RSA key's exponent must be odd, 3 or more, and {sshsig.RSA_EXPONENT_BITS} bits at most", "namespace must be git",
+                      sshsig.VERSION]
+    assert sshsig.KEY_TYPE == "key type must be " + ", ".join(list(sshsig.SIGNATURE_TYPES)[:-1]) + " or " + list(sshsig.SIGNATURE_TYPES)[-1]
+
+
+# #1038's review, P1-7, the owner's question answered A: R10.8's list of a bad signature's reasons is the complete set.
+# It had four, and R7.6.1 said six more go into a Trust's problem; R10.8 now points to R7.6.1's list, the one copy of
+# those texts. A seventh, the RSA exponent's, was in neither, since nothing held the lists to the code.
+# The class: a reason the code gives that no requirement lists. Every reason sshsig.py can raise, read from its source,
+# is one R10.8 names, one R7.6.1 lists (a signature type's for each key type, in the form of the one it lists), or one
+# of the two a point's reading raises, which ed25519_verify takes as a signature that doesn't match.
+def test_every_reason_a_signature_is_refused_with_is_one_the_requirements_list():
+    import ast
+    import re
+    source = inspect.getsource(sshsig)
+    raised, inside = set(), {}
+    for function in [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef)]:
+        for node in ast.walk(function):
+            if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and getattr(node.exc.func, "id", "") == "SshSigError":
+                code = compile(ast.Expression(node.exc.args[0]), "reason", "eval")
+                for key_type in sshsig.SIGNATURE_TYPES:
+                    reason = eval(code, vars(sshsig), {"namespace": "git", "key_alg": key_type})
+                    raised.add(reason), inside.setdefault(reason, set()).add(function.name)
+    assert source.count("SshSigError(") == 1 + source.count("raise SshSigError(") and len(raised) >= 13, raised      # (the class's own line)
+    r10 = " ".join(reqdocs.item("R10.8").split())
+    listed = r10[r10.index('the signing key was revoked. Nothing newer is applied." (or: '):]
+    listed = listed[listed.index("(or: ") + 5:listed.index(")")]
+    assert listed == ("the signing key has expired, the signature has expired, the signature doesn't match, the signature can't be read, "
+                      "signature must be SSH or OpenPGP, or one of an SSH signature's reasons that say what works, which R7.6.1 lists")
+    named = {"the signature doesn't match", sshsig.UNREADABLE}
+    assert all(reason in listed.split(", ") for reason in named)
+    r7 = " ".join(reqdocs.item("R7.6.1").split())
+    r7 = r7[r7.index("A signature's reason says what works"):]
+    works = set(re.findall(r'"([^"]+)"', r7[:r7.index("in Add trust's message and in a Trust's problem (R10.8)")]))
+    types = {f"signature type must be {' or '.join(types)} for an {key_type} key" for key_type, types in sshsig.SIGNATURE_TYPES.items()}
+    assert len(works) == 7 and len(works & types) == 1
+    point = {"bad ed25519 point", "point not on curve"}
+    assert raised == named | works | types | point
+    assert all(inside[reason] == {"_dec"} for reason in point)
+    for not_a_point in (b"\xff" * 32, b"\x02" + b"\x00" * 31, b""):          # no point's reason leaves ed25519_verify
+        assert sshsig.ed25519_verify(not_a_point, MESSAGE, b"\x01" * 64) is False
+        assert sshsig.ed25519_verify(ED25519.blob[-32:], MESSAGE, not_a_point.ljust(32, b"\xff") + b"\x00" * 32) is False
 
 
 NO_KEY = list(MALFORMED)[:list(MALFORMED).index("version 2") + 1] + ["a key type that isn't text"]
@@ -474,7 +597,7 @@ def test_a_malformed_signature_names_its_key_only_where_the_key_can_be_read(name
 def test_a_key_whose_type_is_not_text_has_no_key_line():
     with pytest.raises(sshsig.SshSigError, match="can't be read"):
         sshsig.key_line(sshsig.signer_blob(with_names(key_type=NOT_TEXT)))
-    with pytest.raises(sshsig.SshSigError, match="truncated"):
+    with pytest.raises(sshsig.SshSigError, match="^the signature can't be read$"):
         sshsig.key_line(b"\x00\x00")
 
 
@@ -847,14 +970,14 @@ def test_an_rsa_key_larger_than_openssh_takes_is_refused_before_it_is_used(bits)
     # CR1 #230: the key is the signature's own, so its size was its writer's choice, and so was the time the
     # check took: hours for one commit, in every follower's Sync. These signatures verified, each with its key
     n, s = key_of_bits(bits)
-    with pytest.raises(sshsig.SshSigError, match=f"an RSA key of {bits} bits isn't accepted"):
+    with pytest.raises(sshsig.SshSigError, match="^RSA key must be 2048 to 16384 bits$"):      # what works, and not the size it has
         sshsig.verify(rsa_signature(3, n, s), MESSAGE, "git")
 
 
 @pytest.mark.parametrize("bits", [1024, 2040, 2047])
 def test_an_rsa_key_smaller_than_2048_bits_is_refused(bits):
     n, s = key_of_bits(bits)
-    with pytest.raises(sshsig.SshSigError, match=f"an RSA key of {bits} bits isn't accepted"):
+    with pytest.raises(sshsig.SshSigError, match="^RSA key must be 2048 to 16384 bits$"):      # what works, and not the size it has
         sshsig.verify(rsa_signature(3, n, s), MESSAGE, "git")
 
 

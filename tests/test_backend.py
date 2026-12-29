@@ -2058,7 +2058,7 @@ def pending(be, tmp_path, monkeypatch):
     monkeypatch.setattr(QApplication, "quit", staticmethod(lambda: did.quits.append(1)))
     be.toast.connect(lambda kind, text: did.toasts.append((kind, text)))
     did.kept = []                               # what was kept and is said as the window opens: a toast that stays (CR1, #912)
-    be.toastKept.connect(lambda kind, text: did.kept.append((kind, text)))
+    be.toastKept.connect(lambda kind, text, more: did.kept.append((kind, text, more) if more else (kind, text)))     # (a count only where there is one)
     be.windowShown()            # AppKata's window is open, as it is when Restart AppKata is pressed in it (Main.qml tells the backend)
 
     def store(scope="me", **record):
@@ -2940,8 +2940,10 @@ def test_what_was_kept_is_said_as_a_toast_that_stays_until_it_is_closed_and_a_mi
         assert kept.property("opacity") == 1 and kept.property("text") == says and not kept.property("hiding")
         assert abs(kept.property("y") - now_.property("y")) >= now_.property("height")        # neither covers the other
         middle = QPoint(int(kept.property("x") + kept.property("width") / 2), int(kept.property("y") + kept.property("height") / 2))
-        QTest.mouseClick(win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, middle)     # closed by a click, as any toast is
-        assert wait(lambda: kept.property("opacity") == 0)
+        QTest.mouseClick(win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, middle)     # a click on its text closes nothing...
+        assert not wait(lambda: kept.property("opacity") < 1, 0.3) and be._kept_shown == ("error", says)
+        QTest.mouseClick(win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, _toast_x(kept))    # ...its x does, as any toast's
+        assert wait(lambda: kept.property("opacity") == 0 and be._kept_shown is None)
         # a minimized window: what comes then is kept, as for one closed to the tray, and said when the window is back
         win.showMinimized()
         assert wait(lambda: not be._window_open)
@@ -2955,20 +2957,20 @@ def test_what_was_kept_is_said_as_a_toast_that_stays_until_it_is_closed_and_a_mi
         be.windowHidden()
         be._tell(says), be._say_stopped("Demo: Cancelled by app quit")
         be.windowShown()
-        assert slow.kept[2:] == [("error", "Update not installed: Windows' prompt declined. Restart to try again (+2 more in the App log)")]
-        assert wait(lambda: kept.property("text") == slow.kept[2][1])
+        assert slow.kept[2:] == [("error", "Update not installed: Windows' prompt declined. Restart to try again", 2)]
+        assert wait(lambda: kept.property("text") == "Update not installed: Windows' prompt declined. Restart to try again (+2 more)")
         be.keptToastClosed(), be.windowHidden()
         be._tell(says), be._say_stopped("Demo: Cancelled by app quit")
         be.windowShown()
-        assert slow.kept[3:] == [("error", says + " (+1 more in the App log)")] and wait(lambda: kept.property("text") == slow.kept[3][1])
+        assert slow.kept[3:] == [("error", says, 1)] and wait(lambda: kept.property("text") == says + " (+1 more)")
     finally:
         _close_main_window(engine, win)
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
         req = f.read()
-    assert ("A minimized window is none either. What was kept is said as a message that stays until it is closed, one message with a count "
-            "of any others kept, \"(+N more in the App log)\" (R5.5.1), where a message about what AppKata is doing now goes by itself after "
-            "a few seconds."
+    assert ("A minimized window is none either. What was kept is said as a message that stays until it is closed by its x, one message with a "
+            "count of any others kept, \"(+N more)\" (R5.5.1), a link that shows the App log and closes the message, where a message about "
+            "what AppKata is doing now goes by itself after a few seconds."
             ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
 
 
@@ -3099,7 +3101,7 @@ def test_a_window_that_was_never_opened_is_one_that_is_closed_and_the_setups_own
             opened()                                            # the user opens it: said, as a message that stays
             assert wait(lambda: kept and toast.property("opacity") == 1) and kept == [("error", reason)] and not toast.property("hiding")
             assert did.toasts == [] and "setupNote" not in own_install(be)[1]
-            kept.clear(), be.keptToastClosed()                  # (closed, as its click does: the same reason again is then said again)
+            kept.clear(), be.keptToastClosed()                  # (closed, as its x does: the same reason again is then said again)
         # ...and in a window that is open it is said there, at once
         app.from_other({"setupStopped": "other-account"}, be, show_window, lambda link: None)
         assert wait(lambda: did.toasts) and did.toasts == [("error", reason)] and kept == [] and "setupNote" not in own_install(be)[1]
@@ -4309,7 +4311,7 @@ def test_what_an_earlier_start_left_is_taken_up_by_the_appkata_that_takes_the_ne
         assert ran is not None and ran.returncode == 0 and shown == [""], ran and ran.stderr
         # said at once, in the window that is open, as what was kept is said; nothing waits in the record
         assert kept == [("error", reason)] and "setupNote" not in own_install(be)[1] and not left.exists()
-        be.keptToastClosed()                                    # (the message closed, as its click does)
+        be.keptToastClosed()                                    # (the message closed, as its x does)
         be.windowHidden()                                       # closed to the tray: kept, and said when it is opened
         left = _left_by_an_earlier_start(tmp_path)
         ran = _starts(tmp_path, "--tray", meanwhile=lambda start: None)
@@ -4834,7 +4836,7 @@ def slow(be, monkeypatch):
     be.quitConfirm.connect(lambda how: s.asked.append(dict(how)))
     be.toast.connect(lambda kind, text: s.toasts.append((kind, text)))
     s.kept = []                                 # what was kept and is said as the window opens: a toast that stays (CR1, #912)
-    be.toastKept.connect(lambda kind, text: s.kept.append((kind, text)))
+    be.toastKept.connect(lambda kind, text, more: s.kept.append((kind, text, more) if more else (kind, text)))     # (a count only where there is one)
     yield s
     for gates in s.gates.values():
         for gate in gates.values():
@@ -5400,7 +5402,7 @@ def test_keep_appkata_open_leaves_a_download_a_quit_stopped_stopped_and_its_file
         if phase == "downloading":                              # said now, and it stays until it is closed
             assert slow.kept == [("info", "Demo: Cancelled by app quit")] and slow.toasts == []
         del slow.toasts[:], slow.kept[:]
-        be.keptToastClosed()                                    # (the message closed, as its click does)
+        be.keptToastClosed()                                    # (the message closed, as its x does)
         got["go"] = True                                        # the one that was verifying goes on to its next step
         if not wait(lambda: not be.busy, 1.0):
             gate.set()                                          # the download was left running: let it end, to say how
@@ -5493,7 +5495,7 @@ def test_the_window_opens_with_one_kept_message_the_first_error_else_the_first_c
     from appkata import backend
     pending("everyone")
     kept = []
-    be.toastKept.connect(lambda k, text: kept.append((k, text)))
+    be.toastKept.connect(lambda k, text, more: kept.append((k, text, more) if more else (k, text)))     # (a count only where there is one)
 
     def opened(*said):
         be.windowHidden()
@@ -5501,46 +5503,46 @@ def test_the_window_opens_with_one_kept_message_the_first_error_else_the_first_c
             be._toast.emit(k, text)
         be.windowShown()
         out, kept[:] = list(kept), []
-        be.keptToastClosed()                                    # (its click, for the next case: the test below is the one without)
+        be.keptToastClosed()                                    # (its x, for the next case: the test below is the one without)
         return out
     be.windowShown()
     assert opened(("info", "A 1.0 installed.")) == [("info", "A 1.0 installed.")]                # one message: no count
-    assert opened(("info", "A 1.0 installed."), ("info", "B 2.0 updated.")) == [("info", "A 1.0 installed. (+1 more in the App log)")]
+    assert opened(("info", "A 1.0 installed."), ("info", "B 2.0 updated.")) == [("info", "A 1.0 installed.", 1)]
     # the first error, wherever it came, else the first confirmation; each text once, as an error if it came as one
     with caplog.at_level(logging.INFO, logger="appkata"):
         assert opened(("info", "A 1.0 installed."), ("error", "Sync failed: no network"), ("info", "B 2.0 updated."), ("error", "B: no checksum"),
-                      ("error", "Sync failed: no network"), ("info", "A 1.0 installed.")) == [("error", "Sync failed: no network (+3 more in the App log)")]
+                      ("error", "Sync failed: no network"), ("info", "A 1.0 installed.")) == [("error", "Sync failed: no network", 3)]
     lines = [r.getMessage() for r in caplog.records]
     # ...and the App log has each one the window didn't say, as not said
     assert [m.partition("counts this one: ")[2] for m in lines if m.startswith("not said in the window")] == ["A 1.0 installed.", "B 2.0 updated.", "B: no checksum"]
     assert not [m for m in lines if m.startswith("not said in the window") and "Sync failed" in m]
-    assert opened(("info", "A"), ("error", "A"), ("info", "B")) == [("error", "A (+1 more in the App log)")]
+    assert opened(("info", "A"), ("error", "A"), ("info", "B")) == [("error", "A", 1)]
     assert opened(("error", "A"), ("info", "A")) == [("error", "A")]
     # no limit of five: thirty messages are one and a count
-    assert opened(*[("info", f"App{n} 1.0 installed.") for n in range(30)]) == [("info", "App0 1.0 installed. (+29 more in the App log)")]
+    assert opened(*[("info", f"App{n} 1.0 installed.") for n in range(30)]) == [("info", "App0 1.0 installed.", 29)]
     # with what the record kept of the setup and what a Quit stopped, which come before the others: an error among them first
     assert backend.keep_setup_note(be.db, "Update installed", "info")
     be.windowHidden(), be._say_stopped("Demo: Cancelled by app quit"), be._say_stopped("Other: Cancelled by app quit")
-    assert opened(("info", "A 1.0 installed.")) == [("info", "Update installed (+2 more in the App log)")]
+    assert opened(("info", "A 1.0 installed.")) == [("info", "Update installed", 2)]
     assert backend.keep_setup_note(be.db, "Update installed", "info")
-    assert opened(("info", "A 1.0 installed."), ("error", "B: no checksum")) == [("error", "B: no checksum (+2 more in the App log)")]
+    assert opened(("info", "A 1.0 installed."), ("error", "B: no checksum")) == [("error", "B: no checksum", 2)]
     assert opened() == [] and be._kept_said == {} and be._kept_shown is None
     import reqdocs
     r = " ".join(reqdocs.item("R5.5.1").split())
     assert ("One rule holds for every message, of either kind, an error or a confirmation of a finished action: it is kept by the running AppKata "
             "until the window next opens") in r
     assert ('Messages are never joined: the window says one, the first error kept, else the first confirmation, and every other one only adds a count '
-            'after it, "(+N more in the App log)".') in r
+            'after it, "(+N more)", a link that shows the App log (R14.5) and closes the message, as its x does.') in r
     assert "The same message is kept once, as an error if it came as one" in r and "At most 5" not in r
     assert "The App log has each message the window didn't say, as not said." in r
 
 
 def test_a_message_kept_while_the_kept_one_is_still_on_screen_only_raises_its_count(be, caplog):
     import logging
-    from PySide6.QtCore import QObject, QPoint, Qt
+    from PySide6.QtCore import QObject, Qt
     from PySide6.QtTest import QTest
     kept = []
-    be.toastKept.connect(lambda k, text: kept.append((k, text)))
+    be.toastKept.connect(lambda k, text, more: kept.append((k, text, more) if more else (k, text)))     # (a count only where there is one)
     engine, win = _main_window(be)
     try:
         shown = win.findChild(QObject, "keptToast")
@@ -5553,7 +5555,7 @@ def test_a_message_kept_while_the_kept_one_is_still_on_screen_only_raises_its_co
         with caplog.at_level(logging.INFO, logger="appkata"):
             be._toast.emit("error", "Sync failed: no network")  # (an error too: the one on screen is not replaced by it)
             win.show()
-            assert wait(lambda: len(kept) == 2) and shown.property("text") == "Demo 1.1 updated. (+1 more in the App log)"
+            assert wait(lambda: len(kept) == 2) and kept[1] == ("info", "Demo 1.1 updated.", 1) and shown.property("text") == "Demo 1.1 updated. (+1 more)"
         assert [r.getMessage() for r in caplog.records if "not said" in r.getMessage()] == [
             "not said in the window, which says one message and counts this one: Sync failed: no network"]
         assert (shown.property("kind"), shown.property("opacity")) == ("info", 1) and not shown.property("hiding")
@@ -5561,12 +5563,11 @@ def test_a_message_kept_while_the_kept_one_is_still_on_screen_only_raises_its_co
         assert wait(lambda: be._window_open is False)
         be._toast.emit("info", "Other 2.0 installed."), be._toast.emit("info", "Demo 1.1 updated."), be._toast.emit("error", "Other: no checksum")
         win.showNormal()
-        assert wait(lambda: len(kept) == 3) and shown.property("text") == "Demo 1.1 updated. (+3 more in the App log)"      # (its own text again counts nothing)
+        assert wait(lambda: len(kept) == 3) and kept[2] == ("info", "Demo 1.1 updated.", 3) and shown.property("text") == "Demo 1.1 updated. (+3 more)"      # (its own text again counts nothing)
         win.hide(), wait(lambda: be._window_open is False), win.show()
         assert not wait(lambda: len(kept) > 3, 0.2)             # an opening with nothing more kept says nothing again
-        # closed by its click, the next kept message is said as itself, counting from nothing
-        middle = QPoint(int(shown.property("x") + shown.property("width") / 2), int(shown.property("y") + shown.property("height") / 2))
-        QTest.mouseClick(win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, middle)
+        # closed by its x, the next kept message is said as itself, counting from nothing
+        QTest.mouseClick(win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, _toast_x(shown))
         assert wait(lambda: shown.property("opacity") == 0 and be._kept_shown is None) and be._kept_count == 0
         win.hide()
         assert wait(lambda: be._window_open is False)
@@ -5580,7 +5581,327 @@ def test_a_message_kept_while_the_kept_one_is_still_on_screen_only_raises_its_co
     r = " ".join(reqdocs.item("R5.5.1").split())
     assert ("A message kept while that one is still on screen, closed by nobody, doesn't take its place when the window next opens: the text stays "
             "and N counts up.") in r
-    assert 'with a count of any others kept, "(+N more in the App log)" (R5.5.1)' in " ".join(reqdocs.item("R2.11.5").split())
+    assert 'with a count of any others kept, "(+N more)" (R5.5.1), a link that shows the App log' in " ".join(reqdocs.item("R2.11.5").split())
+
+
+def _toast_links(engine, toast):
+    """Where a toast's text says a link is (its own `linkAt`), on its last line, where the count is: each x, and that y."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtQml import QQmlExpression
+    label = toast.findChild(QObject, "label")
+    y = int(label.property("height") - 8)
+
+    def link(x):
+        got = QQmlExpression(engine.rootContext(), label, f"linkAt({x}, {y})").evaluate()
+        return got[0] if isinstance(got, tuple) else got
+    return label, [x for x in range(int(label.property("width"))) if link(x)], y
+
+
+def _toast_link(engine, toast):
+    """The middle of a toast's link, as a point in the window."""
+    from PySide6.QtCore import QPointF
+    label, xs, y = _toast_links(engine, toast)
+    assert xs, "no link in the toast's text"
+    return label.mapToScene(QPointF((xs[0] + xs[-1]) / 2, y)).toPoint()
+
+
+def _toast_x(toast):
+    """The middle of a toast's x, as a point in the window."""
+    from PySide6.QtCore import QObject, QPointF
+    x = toast.findChild(QObject, "close")
+    return x.mapToScene(QPointF(x.property("width") / 2, x.property("height") / 2)).toPoint()
+
+
+def _toast_runs(toast):
+    """A toast's text as it is drawn: its plain text, and each run of it as (text, is a link, underlined, colour), the
+    colour None where the run has none of its own and is drawn in the text's."""
+    from PySide6.QtCore import QObject
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QTextDocument
+    doc = toast.findChild(QObject, "label").findChild(QTextDocument)
+    runs, block = [], doc.begin()
+    while block.isValid():
+        runs += [(block.text()[r.start:r.start + r.length], r.format.isAnchor(), r.format.fontUnderline(), 
+                  None if r.format.foreground().style() == Qt.BrushStyle.NoBrush else r.format.foreground().color().name())
+                 for r in block.textFormats()]
+        block = block.next()
+    return doc.toPlainText(), runs
+
+
+# The owner, Dec 29: "put an x icon on the bar's right side (upper-right if multi-line) to close it so the text can be
+# selected." A click anywhere on a toast closed it, so its text couldn't be selected to copy (an error's cause, a
+# path), and a text longer than the window was cut at both ends: one line in a bar 44 high, as wide as the window less
+# 80. Every toast now has the x and text that selects and wraps. One that hides by itself waits while the pointer is
+# over it, or it would go from under a selection being made.
+def test_every_toast_has_an_x_that_closes_it_and_text_that_is_selected_with_the_mouse_and_wraps(be):
+    from PySide6.QtCore import QObject, QPoint, QPointF, Qt
+    from PySide6.QtTest import QTest
+    left, none = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    engine, win = _main_window(be)
+    try:
+        kept, now_ = win.findChild(QObject, "keptToast"), win.findChild(QObject, "toast")
+        win.show()
+        assert wait(lambda: be._window_open)
+        QTest.mouseMove(win, QPoint(5, 5))                      # (the pointer is somewhere else)
+
+        def parts(toast):
+            return toast.findChild(QObject, "label"), toast.findChild(QObject, "close")
+
+        def at(item, x, y):
+            return item.mapToScene(QPointF(x, y)).toPoint()
+        says = "Demo 1.0 installed."
+        be.toast.emit("info", says)
+        label, x = parts(now_)
+        assert wait(lambda: now_.property("opacity") == 1) and now_.property("hiding") and now_.property("text") == says
+        # one line: the bar is 44 high as it was, with the text and the x at its middle, the x at the right
+        assert now_.property("height") == 44 and label.property("lineCount") == 1
+        assert abs(label.property("y") + label.property("height") / 2 - 22) <= 0.5 and abs(x.property("y") + x.property("height") / 2 - 22) <= 1
+        assert label.property("x") + label.property("width") <= x.property("x") and x.property("x") + x.property("width") == now_.property("width") - 18
+        # the text is the toast's own: its font, colour and bold, read-only
+        font = label.property("font")
+        assert (font.pixelSize(), font.bold(), label.property("readOnly"), label.property("selectByMouse")) == (13, True, True, True)
+        assert label.property("color") == now_.property("ink") and _toast_runs(now_) == (says, [(says, False, False, None)])
+        # the pointer over it holds its going (not chosen: no hold, where it could fade under a selection being made)
+        QTest.mouseMove(win, at(label, 3, label.property("height") / 2))
+        assert wait(lambda: not now_.property("hiding")) and now_.property("opacity") == 1
+        # a click on the text closes nothing, and a drag over it selects it
+        QTest.mouseClick(win, left, none, at(label, label.property("width") / 2, label.property("height") / 2))
+        assert not wait(lambda: now_.property("opacity") < 1 or now_.property("hiding"), 0.3)
+        QTest.mousePress(win, left, none, at(label, 0, label.property("height") / 2))
+        QTest.mouseMove(win, at(label, label.property("width") / 2, label.property("height") / 2))
+        QTest.mouseMove(win, at(label, label.property("width") - 1, label.property("height") / 2))
+        QTest.mouseRelease(win, left, none, at(label, label.property("width") - 1, label.property("height") / 2))
+        assert wait(lambda: label.property("selectedText") == says), label.property("selectedText")
+        assert now_.property("opacity") == 1 and not now_.property("hiding")
+        # ...and its time starts again when the pointer leaves
+        QTest.mouseMove(win, QPoint(5, 5))
+        assert wait(lambda: now_.property("hiding")) and now_.property("opacity") == 1
+        # the x closes it
+        QTest.mouseClick(win, left, none, _toast_x(now_))
+        assert wait(lambda: now_.property("opacity") == 0) and not now_.property("hiding")
+        QTest.mouseMove(win, QPoint(5, 5))
+        # a text longer than the window wraps within the window's width less 80, and the toast grows with it: nothing
+        # of it is outside the bar, and the x is at the upper right, beside the first line
+        long = "Demo not installed: " + "the server's answer went on and on, " * 12 + "and then a path/with/no/space/" + "x" * 400 + " (try again)"
+        be.toast.emit("error", long)
+        assert wait(lambda: now_.property("opacity") == 1 and now_.property("text") == long) and label.property("selectedText") == ""
+        lines, high = label.property("lineCount"), now_.property("height")
+        assert lines > 3 and now_.property("width") == win.width() - 80 and high > 44 + 3 * 13
+        assert label.property("y") >= 13 and label.property("y") + label.property("height") <= high - 13
+        assert label.property("x") >= 18 and label.property("x") + label.property("width") <= x.property("x")
+        assert label.property("contentWidth") <= label.property("width") + 0.5 and _toast_runs(now_)[0] == long
+        first = label.property("y") + label.property("contentHeight") / lines
+        assert label.property("y") <= x.property("y") and x.property("y") + x.property("height") <= first + 1 < high / 2
+        assert x.property("x") + x.property("width") == now_.property("width") - 18
+        assert now_.property("y") >= 0 and now_.property("y") + high == win.height() - 28
+        # what was kept is above it, however tall, and its own x closes it as its link does; the pointer holds nothing of
+        # one that stays, which no timer hides
+        be.windowHidden(), be._toast.emit("info", "Other 2.0 updated."), be._toast.emit("info", "Demo 1.1 updated."), be.windowShown()
+        assert wait(lambda: kept.property("opacity") == 1) and kept.property("text") == "Other 2.0 updated. (+1 more)"
+        assert kept.property("y") + kept.property("height") <= now_.property("y") and kept.property("height") == 44
+        ink = kept.property("ink").name()
+        assert _toast_runs(kept) == ("Other 2.0 updated. (+1 more)", [("Other 2.0 updated. ", False, False, None), ("(+1 more)", True, True, ink)])
+        klabel = parts(kept)[0]
+        QTest.mouseMove(win, at(klabel, 3, klabel.property("height") / 2))
+        assert not wait(lambda: kept.property("hiding"), 0.2)
+        QTest.mouseMove(win, _toast_link(engine, kept))         # over the link the pointer is a hand, over the text the text's
+        pointer = klabel.findChild(QObject, "pointer")
+        assert wait(lambda: pointer.property("cursorShape") == Qt.CursorShape.PointingHandCursor)
+        QTest.mouseMove(win, at(klabel, 3, klabel.property("height") / 2))
+        assert wait(lambda: pointer.property("cursorShape") == Qt.CursorShape.IBeamCursor)
+        QTest.mouseClick(win, left, none, at(klabel, 3, klabel.property("height") / 2))
+        assert not wait(lambda: kept.property("opacity") < 1, 0.3) and be._kept_shown == ("info", "Other 2.0 updated.")
+        QTest.mouseClick(win, left, none, _toast_x(kept))
+        assert wait(lambda: kept.property("opacity") == 0 and be._kept_shown is None) and be._kept_count == 0
+        # a short text after a long one: the bar is one line again
+        QTest.mouseMove(win, QPoint(5, 5))
+        be.toast.emit("info", says)
+        assert wait(lambda: now_.property("text") == says and now_.property("height") == 44) and label.property("lineCount") == 1
+        # and an error kept with a count: white on red, the link too
+        be.windowHidden(), be._toast.emit("error", "Sync failed: <no> network"), be._toast.emit("info", "Demo 1.1 updated."), be.windowShown()
+        assert wait(lambda: kept.property("opacity") == 1 and kept.property("kind") == "error")
+        assert _toast_runs(kept) == ("Sync failed: <no> network (+1 more)",
+                                     [("Sync failed: <no> network ", False, False, None), ("(+1 more)", True, True, "#ffffff")])
+        assert klabel.property("color").name() == "#ffffff"
+    finally:
+        _close_main_window(engine, win)
+    import reqdocs
+    r = " ".join(reqdocs.item("R5.5").split())
+    assert ("It goes by itself after a few seconds, and waits while the pointer is over it: its time starts again when the pointer leaves. Every "
+            "message has an x at its right side that closes it. A click on its text closes nothing, so the text can be selected with the mouse "
+            "and copied: only a click on the x closes a message, or one on the count of a kept message, a link that shows the App log and then "
+            "closes the message (R5.5.1). A text wider than the window less 80 wraps, and the message grows taller with it, the x at its upper "
+            "right, beside the first line.") in r
+    # R5.5 said "a click anywhere else on it closes nothing", which R5.5.1's link, in the text, does not hold to (#1038's
+    # review, P1-5): the two items say the same of the link, as the window does (the test below)
+    assert "anywhere else" not in r and "a link that shows the App log (R14.5) and closes the message, as its x does" in " ".join(reqdocs.item("R5.5.1").split())
+
+
+# #1038's review, P1-4: the text that selects is a TextEdit, which takes the keyboard focus when it is pressed (so that
+# Ctrl+C copies a selection), and nothing gave it back: a toast closed by its x, its link or its timer was hidden and
+# still had the focus, and every key typed after it went to the hidden text until something was clicked. The toast's
+# earlier text took no focus, so no test typed after a click on one.
+# The class: an item that takes the focus and then goes. The toast gives the focus back to the item that had it.
+def test_a_toast_whose_text_was_clicked_gives_the_keyboard_back_to_the_item_that_had_it_however_it_closes(be, monkeypatch):
+    from PySide6.QtCore import QObject, QPoint, QPointF, Qt
+    from PySide6.QtQuick import QQuickItem
+    from PySide6.QtTest import QTest
+    from appkata_core import applog
+    left, none = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    monkeypatch.setattr(applog, "combined", lambda: "the joined log")       # (no real log is joined, and no editor started)
+    monkeypatch.setattr(applog, "open_in_editor", lambda path: None)
+    engine, win = _main_window(be)
+    try:
+        kept, now_ = win.findChild(QObject, "keptToast"), win.findChild(QObject, "toast")
+        win.show(), win.requestActivate()
+        assert wait(lambda: be._window_open and win.isActive())
+        field = next(i for i in win.findChildren(QQuickItem) if i.inherits("QQuickTextInput") and i.isVisible() and i.width() > 40)
+        typed = []
+
+        def middle(item):
+            return item.mapToScene(QPointF(item.width() / 2, item.height() / 2)).toPoint()
+
+        def type_(key):
+            typed.append(key)
+            QTest.keyClick(win, key)
+            # (in any order: a field that loses the keyboard puts its cursor at its start, to show where a long path starts)
+            return wait(lambda: sorted(field.property("text")) == sorted(typed), 1)
+        QTest.mouseClick(win, left, none, middle(field))
+        assert wait(lambda: win.activeFocusItem() is field) and type_("a")
+
+        def clicked(toast):
+            """The toast's text, clicked: it has the keyboard, as a selection's copy needs, and the key isn't the field's."""
+            label = toast.findChild(QObject, "label")
+            assert wait(lambda: toast.property("opacity") == 1)
+            QTest.mouseClick(win, left, none, middle(label))
+            assert wait(lambda: win.activeFocusItem() is label) and toast.property("opacity") == 1
+            return label
+
+        def given_back(toast, how):
+            assert wait(lambda: not toast.property("up"), 8), how
+            assert wait(lambda: win.activeFocusItem() is field, 1), (how, win.activeFocusItem())
+            assert type_("b"), (how, field.property("text"))                # the next key is the field's
+            assert wait(lambda: toast.property("opacity") == 0)
+        # its x
+        be.toast.emit("info", "Demo 1.0 installed.")
+        clicked(now_)
+        QTest.mouseClick(win, left, none, _toast_x(now_))
+        given_back(now_, "x")
+        # its timer, which starts again when the pointer leaves it
+        be.toast.emit("info", "Demo 1.1 updated.")
+        clicked(now_)
+        QTest.mouseMove(win, QPoint(5, 5))
+        assert wait(lambda: now_.property("hiding"))
+        given_back(now_, "timer")
+        # the kept one's x, and its link
+        be.windowHidden(), be._toast.emit("info", "Other 2.0 updated."), be._toast.emit("info", "Demo 1.2 updated."), be.windowShown()
+        clicked(kept)
+        QTest.mouseClick(win, left, none, _toast_x(kept))
+        given_back(kept, "kept x")
+        be.windowHidden(), be._toast.emit("info", "Other 2.1 updated."), be._toast.emit("info", "Demo 1.3 updated."), be.windowShown()
+        clicked(kept)
+        QTest.mouseClick(win, left, none, _toast_link(engine, kept))
+        given_back(kept, "link")
+        # both on screen, each one's text clicked in turn: the item is the one that had the keyboard before either
+        be.windowHidden(), be._toast.emit("info", "Other 2.2 updated."), be.windowShown()
+        be.toast.emit("info", "Demo 1.4 updated.")
+        clicked(kept), clicked(now_)
+        QTest.mouseClick(win, left, none, _toast_x(kept))       # (the one without the keyboard closes: nothing moves)
+        assert wait(lambda: kept.property("opacity") == 0) and win.activeFocusItem() is now_.findChild(QObject, "label")
+        QTest.mouseClick(win, left, none, _toast_x(now_))
+        given_back(now_, "the second of two")
+        # a toast that closes without the keyboard takes it from nobody
+        be.toast.emit("info", "Demo 1.5 updated.")
+        assert wait(lambda: now_.property("opacity") == 1) and type_("c")
+        QTest.mouseClick(win, left, none, _toast_x(now_))
+        assert wait(lambda: now_.property("opacity") == 0) and win.activeFocusItem() is field and type_("d")
+    finally:
+        _close_main_window(engine, win)
+    import reqdocs
+    assert ("A message whose text was clicked has the keyboard, so that what is selected can be copied with it, and gives it back when it goes, "
+            "however it goes, to what had it before the click.") in " ".join(reqdocs.item("R5.5").split())
+
+
+# The owner, Dec 29: the count is a link to the App log, and its text is "(+N more)". It was "(+N more in the App log)",
+# words that named a place and left finding it (the ⋮ menu's Show app log) to the reader. The backend gives the count
+# apart from the message and the window writes it, so the link is the window's own markup and a message stays text.
+def test_the_kept_toasts_count_is_a_link_that_shows_the_app_log_and_closes_the_toast(be, monkeypatch):
+    from PySide6.QtCore import QObject, Qt
+    from PySide6.QtTest import QTest
+    from appkata_core import applog
+    opened, kept = [], []
+    monkeypatch.setattr(applog, "combined", lambda: "the joined log")       # (no real log is joined, and no editor started)
+    monkeypatch.setattr(applog, "open_in_editor", opened.append)
+    be.toastKept.connect(lambda k, text, more: kept.append((k, text, more)))
+    engine, win = _main_window(be)
+    try:
+        shown, now_ = win.findChild(QObject, "keptToast"), win.findChild(QObject, "toast")
+        be._toast.emit("info", "Demo 1.1 updated."), be._toast.emit("error", "Sync failed: no network"), be._toast.emit("info", "Other 2.0 installed.")
+        win.show()
+        assert wait(lambda: shown.property("opacity") == 1) and kept == [("error", "Sync failed: no network", 2)]
+        assert (shown.property("message"), shown.property("more")) == ("Sync failed: no network", 2)
+        assert shown.property("text") == "Sync failed: no network (+2 more)"
+        QTest.mouseClick(win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, _toast_link(engine, shown))
+        assert wait(lambda: opened == ["the joined log"])                   # Show app log, as the ⋮ menu's (R14.5)...
+        assert wait(lambda: shown.property("opacity") == 0 and be._kept_shown is None) and be._kept_count == 0     # ...and closed
+        assert not wait(lambda: len(opened) > 1 or now_.property("opacity") > 0, 0.2)      # once, and nothing said of it
+        # the count starts again: the next opening says a message of its own, with a count and a link of its own
+        win.hide()
+        assert wait(lambda: be._window_open is False)
+        be._toast.emit("info", "Other 2.1 updated."), be._toast.emit("info", "Demo 1.2 updated.")
+        win.show()
+        assert wait(lambda: len(kept) == 2 and shown.property("opacity") == 1) and kept[1] == ("info", "Other 2.1 updated.", 1)
+        assert shown.property("text") == "Other 2.1 updated. (+1 more)" and _toast_links(engine, shown)[1]
+        # a message with no count has no link, whatever is in it: it is text, and only the window's count is markup
+        be.keptToastClosed(), win.hide()
+        assert wait(lambda: be._window_open is False)
+        markup = 'Demo: <a href="log">(+9 more)</a> &amp; <b>bold</b>'
+        be._toast.emit("error", markup)
+        win.show()
+        assert wait(lambda: len(kept) == 3 and shown.property("text") == markup) and kept[2] == ("error", markup, 0)
+        assert _toast_links(engine, shown)[1] == []
+        be.toast.emit("info", markup)                                       # (a toast of now is the same component)
+        assert wait(lambda: now_.property("opacity") == 1 and now_.property("text") == markup) and _toast_links(engine, now_)[1] == []
+    finally:
+        _close_main_window(engine, win)
+    import reqdocs
+    assert ('**Show app log** in the ⋮ menu (R5.4), which the count of a kept message, "(+N more)", is a link to (R5.5.1):'
+            ) in " ".join(reqdocs.item("R14.5").split())
+    assert "more in the App log" not in reqdocs.item("R5.5.1") + reqdocs.item("R2.11.5")
+    # nothing in the backend writes the count: the window does, from the number
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "src", "appkata", "backend.py"), encoding="utf-8") as f:
+        assert " more" not in "".join(line for line in f if ".emit(" in line)
+
+
+# Show app log's failure said "Couldn't open the log: ...": what didn't work, in none of the message rule's form
+# (R5.5.2, "<thing> <state>: <cause>"), of a thing the rule has keep its name, the App log.
+def test_an_app_log_that_cannot_be_opened_is_said_in_the_message_rules_form(be, monkeypatch):
+    from PySide6.QtCore import QObject, Qt
+    from PySide6.QtTest import QTest
+    from appkata_core import applog
+
+    def no_editor(path):
+        raise OSError("no text editor found")
+    monkeypatch.setattr(applog, "combined", lambda: "the joined log")       # (no real log is joined, and no editor started)
+    monkeypatch.setattr(applog, "open_in_editor", no_editor)
+    toasts = []
+    be.toast.connect(lambda k, text: toasts.append((k, text)))
+    be.showAppLog()                                             # the ⋮ menu's, and Settings' Show
+    assert toasts == [("error", "App log not opened: no text editor found")]
+    assert "AppKata" not in toasts[0][1] and "Couldn't" not in toasts[0][1]
+    # ...and the kept toast's link: the toast closes as it does when the log opens, and the failure is said as a toast of now
+    engine, win = _main_window(be)
+    try:
+        shown, now_ = win.findChild(QObject, "keptToast"), win.findChild(QObject, "toast")
+        be._toast.emit("info", "Demo 1.1 updated."), be._toast.emit("info", "Other 2.0 installed.")
+        win.show()
+        assert wait(lambda: shown.property("opacity") == 1 and shown.property("more") == 1)
+        QTest.mouseClick(win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, _toast_link(engine, shown))
+        assert wait(lambda: shown.property("opacity") == 0 and now_.property("opacity") == 1) and be._kept_shown is None
+        assert (now_.property("kind"), now_.property("text")) == ("error", "App log not opened: no text editor found")
+    finally:
+        _close_main_window(engine, win)
 
 
 def test_a_backend_no_window_has_told_anything_says_a_toast_as_it_comes(be):
