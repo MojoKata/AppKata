@@ -5566,6 +5566,65 @@ def test_no_setting_for_appkata_alone_is_written_to_the_environment_its_started_
     assert found == _WRITTEN_TO_THE_ENVIRONMENT
 
 
+# CR1 #1026 (#1022's VM run, Dec 28). On Windows Qt wrote its QML cache and its graphics pipeline cache to
+# `%LOCALAPPDATA%\\AppKata\\AppKata\\cache`, its own place for an application of this name: also when `APPKATA_DATA` or
+# `--data-dir` names another data folder, where the default one was then made only to hold a cache, and AppKata's
+# uninstaller left the folder behind whatever was answered about the data. How it slipped past: R1.8 says where the
+# database and caches are and nothing asked where Qt's own are; the VM's run found them by listing what an uninstall
+# left. The class is "a file AppKata's process writes that AppKata's data folder doesn't hold", and for Qt's two
+# caches each is told its place under the data folder before Qt is, which this holds off Windows by what Qt is told;
+# the uninstaller's part is read from its script. What Qt then writes, and what an uninstall leaves, is the VM's.
+def test_on_windows_qts_caches_are_kept_in_the_data_folder_and_the_uninstaller_removes_them(monkeypatch, tmp_path):
+    import inspect
+    from appkata import app
+    from appkata_core import platform
+    users = {"USERNAME": "u", "LOCALAPPDATA": str(tmp_path / "Local")}
+    for given, data in (({}, None), ({"APPKATA_DATA": str(tmp_path / "demo")}, str(tmp_path / "demo"))):
+        monkeypatch.setattr(os, "environ", {**users, **given})
+        monkeypatch.setattr(platform, "_own", {})
+        monkeypatch.setattr(platform, "data_dir", lambda: data or str(tmp_path / "Local" / "AppKata"))
+        folder = app.qt_cache_in_the_data_folder()
+        assert folder == os.path.join(data or str(tmp_path / "Local" / "AppKata"), "qt-cache") and os.path.isdir(folder)
+        assert os.environ["QML_DISK_CACHE_PATH"] == os.path.join(folder, "qml")
+        assert os.environ["QSG_RHI_PIPELINE_CACHE_SAVE"] == os.path.join(folder, "pipeline.bin")
+        assert "QSG_RHI_PIPELINE_CACHE_LOAD" not in os.environ                  # nothing to read yet: Qt warns of a file that isn't there
+        assert platform.child_env(frozen_home="") == {**users, **given}         # this process's own: no started program is given them
+        # the next start reads what this one saved
+        with open(os.path.join(folder, "pipeline.bin"), "wb") as f:
+            f.write(b"cache")
+        monkeypatch.setattr(os, "environ", {**users, **given})
+        monkeypatch.setattr(platform, "_own", {})
+        assert app.qt_cache_in_the_data_folder() == folder and os.environ["QSG_RHI_PIPELINE_CACHE_LOAD"] == os.path.join(folder, "pipeline.bin")
+        assert platform.child_env(frozen_home="") == {**users, **given}
+    # a place the user named for one is the user's, and a started program is given it
+    monkeypatch.setattr(os, "environ", {**users, "QML_DISK_CACHE_PATH": "D:\\qml"})
+    monkeypatch.setattr(platform, "_own", {})
+    app.qt_cache_in_the_data_folder()
+    assert os.environ["QML_DISK_CACHE_PATH"] == "D:\\qml" and platform.child_env(frozen_home="")["QML_DISK_CACHE_PATH"] == "D:\\qml"
+    # a data folder that can't be made changes nothing: Qt keeps its own place
+    monkeypatch.setattr(os, "environ", dict(users))
+    monkeypatch.setattr(platform, "_own", {})
+    (tmp_path / "file").write_text("")
+    monkeypatch.setattr(platform, "data_dir", lambda: str(tmp_path / "file" / "under-a-file"))
+    assert app.qt_cache_in_the_data_folder() == "" and os.environ == users
+    # main() does it on Windows, once the data folder is known and before Qt is
+    main = inspect.getsource(app.main)
+    assert main.count("qt_cache_in_the_data_folder()") == 1
+    assert main.index('set_own("APPKATA_DATA"') < main.index('if os.name == "nt":\n        qt_cache_in_the_data_folder()') < main.index("from PySide6.QtCore import")
+    # the uninstaller removes both places before it asks about the data, and in a silent uninstall
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "packaging", "windows", "appkata.iss"), encoding="utf-8") as f:
+        iss = f.read()
+    step = iss[iss.index("if CurUninstallStep = usPostUninstall then"):]
+    assert app.QT_CACHE == "qt-cache"
+    for removed in ("DelTree(Data + '\\qt-cache', True, True, True);", "DelTree(Data + '\\AppKata\\cache', True, True, True);"):
+        assert step.index("Data := ExpandConstant('{localappdata}\\AppKata');") < step.index(removed) < step.index("if DirExists(Data) and not UninstallSilent then")
+    with open(os.path.join(here, "docs", "requirements", "R15-windows.md"), encoding="utf-8") as f:
+        said = " ".join(f.read().split())
+    assert ("Qt's caches (compiled QML, the graphics pipeline) are kept in the data folder, under `qt-cache`, also when `--data-dir` names another "
+            "folder, and the uninstaller removes them from `%LOCALAPPDATA%\\AppKata` whatever is answered.") in said
+
+
 # CR1 #1017 (found by U61's implementer). Two leftovers of #982, which made `platform.set_own` the one way the source
 # writes its own environment and moved the style from the environment into Qt. `--install-self` still wrote
 # `QT_QPA_PLATFORM` with `os.environ.setdefault`, listed above as an exception "that starts AppKata, and no app":

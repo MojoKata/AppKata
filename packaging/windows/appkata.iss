@@ -193,6 +193,13 @@ begin
   if CurUninstallStep = usPostUninstall then
   begin
     Data := ExpandConstant('{localappdata}\AppKata');
+    { Qt's caches are no data of the user's, and go with AppKata whatever is answered below, and in a
+      silent uninstall too: the folder AppKata keeps them in (app.py, QT_CACHE), and the one Qt makes for
+      an application of this name by itself. They were left behind (CR1 #1026). }
+    DelTree(Data + '\qt-cache', True, True, True);
+    DelTree(Data + '\AppKata\cache', True, True, True);
+    RemoveDir(Data + '\AppKata');
+    RemoveDir(Data);
     if DirExists(Data) and not UninstallSilent then
       if MsgBox('Also delete your AppKata data?' #13#10#13#10 +
                 'Your Sources, Trusts, settings and the Audit are in' #13#10 + Data + #13#10#13#10 +
