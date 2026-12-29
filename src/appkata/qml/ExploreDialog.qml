@@ -54,7 +54,7 @@ Dialog {
            color: !!root.res && !!root.res.note ? Theme.warn : Theme.faint; font.pixelSize: 12
            text: !!root.res && !!root.res.note ? root.res.note
                  : root.service === "ngit" ? "ngit repositories open on gitworkshop.dev. Adding them as Sources comes with ngit support in a later version."
-                 : "An app is its project's git repository: AppKata adds the project as a Source, and keeps " + (root.service === "flathub" ? "the Flatpak" : "the package") + " as a way to install it." }
+                 : "An app is its project's git repository: the project is added as a Source, with " + (root.service === "flathub" ? "the Flatpak" : "the package") + " kept as a way to install it." }
     Item {
         width: parent.width; height: 420
         Row { visible: root.searching; anchors.centerIn: parent; spacing: 10

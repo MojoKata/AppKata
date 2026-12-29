@@ -938,12 +938,22 @@ def is_junction(path: str) -> bool:
         return False
 
 
+def in_the_way(path: str) -> str:
+    """What the refusal of a link's place says when something that isn't the app's is there: a
+    command link's name, a `.cmd` file's, a junction's (R4.3.1.3; `install._link_refusal` says it
+    too). The cause is that it isn't one of the app's links, not that something is there: these are
+    names the app's own links take at every update, and of the user's own `~/bin/tool ->
+    /opt/tool` "exists already" read as if any link there stopped the install, with nothing to
+    do about it (#1025's review, P1-3)."""
+    return f"{path} is in the way: not one of this app's links (move it aside)"
+
+
 def make_junction(target: str, link: str) -> None:
     """A directory junction: like a symbolic link to a folder, but needs no extra rights."""
     if is_junction(link):
         os.rmdir(link)
     elif os.path.lexists(link):
-        raise FileExistsError(f"{link} exists and isn't a junction AppKata made")
+        raise FileExistsError(in_the_way(link))
     import _winapi
     _winapi.CreateJunction(os.path.abspath(target), os.path.abspath(link))
 
@@ -1205,7 +1215,7 @@ def write_shim(folder: str, name: str, program: str) -> str:
     if os.path.exists(path):
         with open(path, encoding="utf-8", errors="replace") as f:
             if not f.read().startswith(SHIM_MARK):
-                raise FileExistsError(f"{path} exists and isn't a command link AppKata made; not replacing it")
+                raise FileExistsError(in_the_way(path))
     os.makedirs(folder, exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="") as f:
         f.write(shim_text(program))
@@ -1621,7 +1631,7 @@ def make_everyone_folder(path: str, who: list[str], deny_only: list[str] | tuple
 # what the refusal of a loosened app folder goes on to say (R15.4.3)
 NOT_SET_RIGHT = "setting it right would keep whatever was put in it meanwhile, so uninstall the app and install it again"
 # and that of a Programs folder for everyone's apps that is there and isn't as AppKata makes one (R15.4.3; CR1, #793)
-NEVER_CHANGED = "AppKata changes no folder that is already there, so remove it, or choose another folder for everyone's apps in Settings"
+NEVER_CHANGED = "a folder that is already there is never changed (remove it, or choose another folder for everyone's apps in Settings)"
 # and that of something at that folder's name that is no folder, before the same words (CR1, #821)
 NOT_A_FOLDER = "what is at its path is a file and no folder"
 
@@ -1708,8 +1718,8 @@ def above_refusal(path: str) -> str:
 
 
 # what the refusal of an Everyone folder that isn't there goes on to say, of the folder it would be made in (R15.4.3; #815's review, P1-1)
-NOT_YOURS_TO_MAKE_IN = ("doesn't let you make folders in it, and AppKata makes the folder for everyone's apps, with administrator rights, "
-                        "only where you could make a folder yourself, so choose another folder for everyone's apps in Settings")
+NOT_YOURS_TO_MAKE_IN = ("doesn't let you make folders in it, and the folder for everyone's apps is made, with administrator rights, "
+                        "only where you could make a folder yourself (choose another folder for everyone's apps in Settings)")
 # a denial of "create folders": the right itself, or one of the two wider words Windows keeps for it (GENERIC_WRITE, GENERIC_ALL)
 _DENIES_FOLDERS = APPEND_DATA | 0x40000000 | 0x10000000
 
@@ -1948,8 +1958,11 @@ def make_refusal(path: str) -> tuple[str, list[str], list[str]]:
 # It said only that the folder was there, which left the user who had followed #339's advice at
 # a second refusal with no way on. Another account's folder has no such advice: it may be that
 # account's app.
-ALREADY_THERE = ("it is already there, and no app AppKata installed is in it; remove it to install the app here, "
-                 "which needs administrator rights where an uninstall couldn't remove it")
+# All that is known of it is that none of this account's installs is in it, and the words say no
+# more: "no installed app is in it" was said of a folder an elevated installer or an administrator
+# may have put a program in, with "remove it" after it (#1025's review, P1-1).
+ALREADY_THERE = ("it is already there, and none of your installs is in it (remove it to install the app here, "
+                 "which needs administrator rights where an uninstall couldn't remove it)")
 ANOTHERS_THERE = "it is already there and belongs to another account, which may have installed an app in it"
 
 
