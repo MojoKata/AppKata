@@ -6342,7 +6342,8 @@ def test_every_link_the_window_opens_goes_through_the_backends_one_slot():
     assert "QDesktopServices" not in source and "openUrl(" not in source
     slot = next(n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == "openLink")
     assert [ast.unparse(n) for n in ast.walk(slot) if isinstance(n, ast.Call)] == ["Slot(str)", "desktop.open_link(url)"]
-    assert "desktop.open_link(url + '/releases')" in ast.unparse(ast.parse(inspect.getsource(backend.Backend._install)))
+    install = next(n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == "_install")
+    assert "desktop.open_link(url + '/releases')" in ast.unparse(install)
     assert "_open(url)" in inspect.getsource(desktop.open_link) and "_open(path)" in inspect.getsource(desktop.open_folder)
     said = " ".join(reqdocs.item("R1.3").split())
     assert ("A program AppKata starts that isn't AppKata (an installed app by **Open**, a setup or an uninstaller, the editor a log "
