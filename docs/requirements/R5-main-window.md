@@ -58,7 +58,11 @@ and **Check for updates** (which starts a sync, R9.2) and
 **Close** buttons.
 
 R5.5. Errors and confirmations of finished actions are shown in a short-lived message at the
-bottom of the window.
+bottom of the window. It goes by itself after a few seconds, and waits while the pointer is over
+it: its time starts again when the pointer leaves. Every message has an x at its right side that
+closes it, and a click anywhere else on it closes nothing, so its text can be selected with the
+mouse and copied. A text wider than the window less 80 wraps, and the message grows taller with
+it, the x at its upper right, beside the first line.
 
 R5.5.1. **A window nobody sees.** No message is shown in a window that isn't on screen: one
 closed to the tray (R1.7.1), minimized, made and not opened yet after a start in the tray, or
@@ -66,7 +70,8 @@ closed by a Quit that waits (R1.7.3). One rule holds for every message, of eithe
 finished action: it is kept by the running AppKata until the window next opens, and that opening
 says what was kept in the one message that stays until it is closed (R2.11.5). Messages are never
 joined: the window says one, the first error kept, else the first confirmation, and every other
-one only adds a count after it, "(+N more in the App log)". What was kept of AppKata's own setup
+one only adds a count after it, "(+N more)", a link that shows the App log (R14.5) and closes the
+message, as its x does. What was kept of AppKata's own setup
 and of what a Quit stopped come before the others in that order. A message kept while that one is
 still on screen, closed by nobody, doesn't take its place when the window next opens: the text
 stays and N counts up. The App log has each message the window didn't say, as not said. The window

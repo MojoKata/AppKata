@@ -2968,9 +2968,9 @@ def test_what_was_kept_is_said_as_a_toast_that_stays_until_it_is_closed_and_a_mi
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "docs", "requirements", "R2-apps-and-sources.md"), encoding="utf-8") as f:
         req = f.read()
-    assert ("A minimized window is none either. What was kept is said as a message that stays until it is closed, one message with a count "
-            "of any others kept, \"(+N more in the App log)\" (R5.5.1), where a message about what AppKata is doing now goes by itself after "
-            "a few seconds."
+    assert ("A minimized window is none either. What was kept is said as a message that stays until it is closed by its x, one message with a "
+            "count of any others kept, \"(+N more)\" (R5.5.1), a link that shows the App log and closes the message, where a message about "
+            "what AppKata is doing now goes by itself after a few seconds."
             ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
 
 
@@ -5532,7 +5532,7 @@ def test_the_window_opens_with_one_kept_message_the_first_error_else_the_first_c
     assert ("One rule holds for every message, of either kind, an error or a confirmation of a finished action: it is kept by the running AppKata "
             "until the window next opens") in r
     assert ('Messages are never joined: the window says one, the first error kept, else the first confirmation, and every other one only adds a count '
-            'after it, "(+N more in the App log)".') in r
+            'after it, "(+N more)", a link that shows the App log (R14.5) and closes the message, as its x does.') in r
     assert "The same message is kept once, as an error if it came as one" in r and "At most 5" not in r
     assert "The App log has each message the window didn't say, as not said." in r
 
@@ -5581,7 +5581,7 @@ def test_a_message_kept_while_the_kept_one_is_still_on_screen_only_raises_its_co
     r = " ".join(reqdocs.item("R5.5.1").split())
     assert ("A message kept while that one is still on screen, closed by nobody, doesn't take its place when the window next opens: the text stays "
             "and N counts up.") in r
-    assert 'with a count of any others kept, "(+N more in the App log)" (R5.5.1)' in " ".join(reqdocs.item("R2.11.5").split())
+    assert 'with a count of any others kept, "(+N more)" (R5.5.1), a link that shows the App log' in " ".join(reqdocs.item("R2.11.5").split())
 
 
 def _toast_links(engine, toast):
@@ -5725,6 +5725,12 @@ def test_every_toast_has_an_x_that_closes_it_and_text_that_is_selected_with_the_
         assert klabel.property("color").name() == "#ffffff"
     finally:
         _close_main_window(engine, win)
+    import reqdocs
+    r = " ".join(reqdocs.item("R5.5").split())
+    assert ("It goes by itself after a few seconds, and waits while the pointer is over it: its time starts again when the pointer leaves. Every "
+            "message has an x at its right side that closes it, and a click anywhere else on it closes nothing, so its text can be selected "
+            "with the mouse and copied. A text wider than the window less 80 wraps, and the message grows taller with it, the x at its upper "
+            "right, beside the first line.") in r
 
 
 # The owner, Dec 29: the count is a link to the App log, and its text is "(+N more)". It was "(+N more in the App log)",
@@ -5769,6 +5775,10 @@ def test_the_kept_toasts_count_is_a_link_that_shows_the_app_log_and_closes_the_t
         assert wait(lambda: now_.property("opacity") == 1 and now_.property("text") == markup) and _toast_links(engine, now_)[1] == []
     finally:
         _close_main_window(engine, win)
+    import reqdocs
+    assert ('**Show app log** in the ⋮ menu (R5.4), which the count of a kept message, "(+N more)", is a link to (R5.5.1):'
+            ) in " ".join(reqdocs.item("R14.5").split())
+    assert "more in the App log" not in reqdocs.item("R5.5.1") + reqdocs.item("R2.11.5")
     # nothing in the backend writes the count: the window does, from the number
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "src", "appkata", "backend.py"), encoding="utf-8") as f:
