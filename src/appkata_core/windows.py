@@ -306,7 +306,10 @@ def changed_entry(before: dict[str, dict], after: dict[str, dict], names: list[s
     installed app is known (:func:`inventory`). That is a closer match than among the changed ones, since nothing else
     says the installer wrote it. Several such entries: unknown. A name under `NAME_MIN` letters
     is none here, as it is none to the scan for outside installs, which then never said the app
-    was already installed: "Go 1.22" isn't the entry of an app from x/go (PR #1037's review, P1-5)."""
+    was already installed: "Go 1.22" isn't the entry of an app from x/go (PR #1037's review, P1-5).
+    Nor is a hidden entry (`SystemComponent`) ever taken by its name, for the same reason: the scan
+    doesn't count it, and it is often a part of something else, which an uninstall would take from
+    under its owner (PR #1037's review, P1-7)."""
     wants = [_norm(n) for n in names if _norm(n)]
     changes = [e for k, e in after.items() if k not in before or before[k].get("DisplayVersion") != e.get("DisplayVersion")]
     changes = [e for e in changes if not e.get("SystemComponent")] or changes
@@ -314,8 +317,7 @@ def changed_entry(before: dict[str, dict], after: dict[str, dict], names: list[s
         if recorded and recorded.get("hive") and recorded.get("key") and entry_id(recorded) in after:
             return after[entry_id(recorded)]
         named = {n for n in wants if len(n) >= NAME_MIN}
-        same = [e for e in after.values() if _name_forms(e.get("DisplayName", "")) & named]
-        same = [e for e in same if not e.get("SystemComponent")] or same
+        same = [e for e in after.values() if not e.get("SystemComponent") and _name_forms(e.get("DisplayName", "")) & named]
         return same[0] if len(same) == 1 else None
     for e in changes:
         dn = _norm(e.get("DisplayName", ""))

@@ -105,9 +105,11 @@ def test_finding_the_entry_an_installer_made():
     assert w.entry_id(entry("HKLM", "{X}", "n", wow32=True)) == "HKLM32\\{X}"
 
 
-def test_an_installer_that_puts_back_the_same_version_still_has_its_entry():
+def test_an_installer_that_puts_back_the_same_version_still_has_its_entry(monkeypatch, tmp_path):
     """CR1, #999: Git's setup run where Git already is at that version changes no Uninstall entry,
     and with no record of that install nothing was recorded: the app couldn't be uninstalled."""
+    import re
+    import reqdocs
     git = entry("HKLM", "Git_is1", "Git", "2.47.1", Publisher="The Git Development Community")
     there = {"HKCU\\a": entry("HKCU", "a", "Other App"), "HKLM\\Git_is1": git}
     assert w.changed_entry(there, dict(there), ["Git", "git"]) == git
@@ -124,8 +126,26 @@ def test_an_installer_that_puts_back_the_same_version_still_has_its_entry():
     assert w.changed_entry(twice, dict(twice), ["Git", "git"]) is None
     hidden = {**there, "HKLM\\{G}": entry("HKLM", "{G}", "Git", "2.47.1", SystemComponent=1)}
     assert w.changed_entry(hidden, dict(hidden), ["Git", "git"]) == git
+    # ...ever: alone by that name it is still a part of something else, which the scan for outside installs doesn't
+    # count either, so nothing said the app was there (PR #1037's review, P1-7; the owner's answer A)
     only_hidden = {"HKLM\\{G}": hidden["HKLM\\{G}"]}
-    assert w.changed_entry(only_hidden, dict(only_hidden), ["Git"]) == only_hidden["HKLM\\{G}"]
+    assert w.changed_entry(only_hidden, dict(only_hidden), ["Git"]) is None
+    assert w.changed_entry({**only_hidden, "HKCU\\a": there["HKCU\\a"]}, {**only_hidden, "HKCU\\a": there["HKCU\\a"]}, ["Git", "git"]) is None
+    for value in (1, "1", 2):
+        part = {"HKLM\\{G}": {**hidden["HKLM\\{G}"], "SystemComponent": value}}
+        assert w.changed_entry(part, dict(part), ["Git"]) is None, value
+    shown = {"HKLM\\{G}": {**hidden["HKLM\\{G}"], "SystemComponent": 0}}
+    assert w.changed_entry(shown, dict(shown), ["Git"]) == shown["HKLM\\{G}"]
+    monkeypatch.setattr(w, "uninstall_entries", lambda: only_hidden)        # what the scan makes of it: nothing
+    monkeypatch.setattr(w, "powershell", lambda *a, **kw: "[]")
+    monkeypatch.setattr(w, "start_menu", lambda scope: str(tmp_path / scope))
+    monkeypatch.setenv("ProgramData", str(tmp_path / "data"))
+    monkeypatch.setenv("HOME", str(tmp_path)), monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    assert w.inventory() == {}
+    assert "A hidden entry (`SystemComponent`) is never taken by its name" in re.sub(r"\s+", " ", reqdocs.item("R15.8.1"))
+    # a hidden entry the app's record has is the app's still, and one the installer changed is taken when it is all that changed
+    assert w.changed_entry(only_hidden, dict(only_hidden), ["Git"], only_hidden["HKLM\\{G}"]) == only_hidden["HKLM\\{G}"]
+    assert w.changed_entry({}, dict(only_hidden), ["Git"]) == only_hidden["HKLM\\{G}"]
     # an entry the installer did change comes first, as before
     new = entry("HKCU", "kpx", "Git Extras", "1.0")
     assert w.changed_entry(there, {**there, "HKCU\\kpx": new}, ["Git", "git"]) == new
