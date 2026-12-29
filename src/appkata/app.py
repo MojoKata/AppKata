@@ -687,6 +687,7 @@ def main(argv: list[str] | None = None) -> int:
         ended = one_at_a_time(a, link)
         if ended is not None:
             return ended
+    applog.started()        # the one AppKata from here on: a start that handed over, or ended, has said nothing of starting (R14.2)
     # Qt's messages come to Python only from here on, once every hand-over of this start is over, and the handler
     # stays for the process's life: it is installed once and never taken out. A hand-over is made with none in
     # Python (single.hand_over has why, CR1 #932), and it was installed before them and taken out around each

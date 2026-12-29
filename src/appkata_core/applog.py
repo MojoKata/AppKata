@@ -231,8 +231,16 @@ def setup(level: int = logging.INFO) -> TwoFileHandler:
     root = logging.getLogger()
     root.addHandler(_handler)
     root.setLevel(level)
-    logging.getLogger("appkata").info("AppKata started (pid %d, %s)", os.getpid(), sys.platform)
     return _handler
+
+
+def started() -> None:
+    """The line that says AppKata started, written once a start knows it is the one AppKata (R1.9), or is the
+    tour, which asks nobody. It was written as the log was set up, before the start asked who is there: a start
+    that only handed over to the running AppKata left "AppKata started (pid N)" beside that AppKata's line of the
+    hand-over, so the log read as if a second AppKata had started, once for every hand-over (CR1 #1029; 20 of
+    20 on the Windows VM)."""
+    logging.getLogger("appkata").info("AppKata started (pid %d, %s)", os.getpid(), sys.platform)
 
 
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:

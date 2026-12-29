@@ -3350,6 +3350,70 @@ def test_a_warning_from_a_thread_of_qts_during_the_hand_over_waits_for_no_python
     assert "Timers cannot be started" not in _app_log(tmp_path)         # ...and nothing Qt said before it was in is there
 
 
+# CR1 #1029 (#1018's Windows VM run: 20 hand-overs, 20 hand-over lines and 20 start lines). The App log's "AppKata
+# started (pid N)" was written as the log was set up, before the start asked who is there, so a start that only
+# handed over to the running AppKata wrote it too, and the log read as if a second AppKata had started. How it
+# slipped past: #1002's test of the hand-over's line reads the running AppKata's lines and never the log of the
+# start that hands over, which is the same file. The class is "a line that says a thing happened, written before it
+# is known to", so main() itself runs here to each end a start has, and the log is read for the line: none from a
+# start that handed over or ended, one from the start that is the one AppKata, and one from the tour, which asks nobody.
+_A_START_ENDS = '''
+import sys
+from appkata import app, single
+how = sys.argv[2]
+def listens():
+    print("the one AppKata", flush=True)
+    sys.exit(0)
+single.listen = listens
+if how != "the tour":
+    app.one_at_a_time = lambda a, link: {"handed over": 0, "ended": 1, "the first": None}[how]
+if how == "the tour":
+    import appkata.backend
+    class Ends:
+        def __init__(self, *a, **k):
+            print("the tour", flush=True)
+            sys.exit(0)
+    appkata.backend.Backend = Ends
+sys.exit(app.main(["--data-dir", sys.argv[1]] + (["--tour", sys.argv[1] + "/tour"] if how == "the tour" else [])))
+'''
+
+
+@pytest.mark.parametrize("how, code, lines", [("handed over", 0, 0), ("ended", 1, 0), ("the first", 0, 1), ("the tour", 0, 1)])
+def test_only_the_start_that_is_the_one_appkata_says_in_the_app_log_that_appkata_started(tmp_path, monkeypatch, how, code, lines):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))          # the start's own, as its data folder is: nothing of this machine's user
+    for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "APPKATA_LOG_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    os.makedirs(tmp_path / "home")
+    ran = _runs(tmp_path, _A_START_ENDS, str(tmp_path), how)
+    assert ran is not None and ran.returncode == code, ran and (ran.returncode, ran.stderr[-2000:])
+    assert (ran.stdout.strip().splitlines() or [""])[-1] == {"the first": "the one AppKata", "the tour": "the tour"}.get(how, "")
+    started = [line for line in _app_log(tmp_path).splitlines() if "AppKata started (pid " in line]
+    assert len(started) == lines, _app_log(tmp_path)
+    assert all(re.search(r" INFO +appkata: AppKata started \(pid \d+, \w+\)$", line) for line in started)
+
+
+def test_the_app_log_is_set_up_without_saying_that_appkata_started(tmp_path, monkeypatch):
+    import inspect
+    import logging
+    from appkata import app
+    from appkata_core import applog
+    monkeypatch.setenv("APPKATA_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setattr(applog, "_handler", None)
+    root = logging.getLogger()
+    level = root.level
+    handler = applog.setup()
+    try:
+        assert _app_log(tmp_path) == ""
+        applog.started()
+        assert _app_log(tmp_path).count("AppKata started (pid %d, " % os.getpid()) == 1
+    finally:
+        root.removeHandler(handler), handler.close(), root.setLevel(level)
+    # and main() says it once, after it has asked who is there and before it listens
+    main = inspect.getsource(app.main)
+    assert main.count("applog.started()") == 1
+    assert main.index("applog.setup()") < main.index("one_at_a_time(a, link)") < main.index("applog.started()") < main.index("listen()")
+
+
 def _names_of(text, name):
     """Every place a Python source says `name`, however: as a name or an attribute (each is a NAME token, wherever
     its call's parentheses are), as an imported name with or without `as`, or inside a string (`getattr`'s way).
