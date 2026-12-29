@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from urllib.parse import quote
 
 from .http import Http, NotFound, RateLimited, Renamed, Unreachable, Unsupported
+from .platform import child_env
 from .urls import Repo
 from . import versions
 
@@ -107,8 +108,9 @@ def _git_out(args: list[str]) -> str:
     """What git prints, or "" when it fails: when it isn't installed or can't be started, and when
     it takes over two minutes, too (CR1 #269: those two raised, and ended the Sync)."""
     try:
+        users = {name.upper(): value for name, value in child_env().items()}       # (Windows' own names are `Path` and the like)
         p = _sp.run(["git", *args], capture_output=True, text=True, timeout=120,
-                    env={"GIT_TERMINAL_PROMPT": "0", "PATH": __import__("os").environ.get("PATH", ""), "HOME": __import__("os").environ.get("HOME", "")})
+                    env={"GIT_TERMINAL_PROMPT": "0", "PATH": users.get("PATH", ""), "HOME": users.get("HOME", "")})
     except (OSError, _sp.TimeoutExpired):
         return ""
     return p.stdout if p.returncode == 0 else ""

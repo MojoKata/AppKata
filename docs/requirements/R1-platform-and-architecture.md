@@ -40,7 +40,9 @@ AppKata's packaging and its own start set for AppKata alone isn't passed
 on (the AppImage's Python settings and its runtime's `APPIMAGE`, `APPDIR`, `ARGV0` and `OWD`; the
 Windows build's Qt and PyInstaller names, and its own folder in `PATH` and as the first place
 Windows looks for a program's libraries; `--data-dir`'s folder), and a name the user had set is as
-the user set it. AppKata's own setup is such a program too: an
+the user set it. A command AppKata runs to its end and reads (git, gpg, flatpak, the package
+manager, PowerShell) is such a program too, and is given the user's environment with the
+command's own settings over it. AppKata's own setup is such a program too: an
 AppKata it starts is given `--data-dir`'s folder as that argument (R2.11.5).
 An AppKata that AppKata starts itself (**Restart AppKata** to a new version, and the installed
 copy's first start) begins from the user's environment as well, and is given `--data-dir`'s folder

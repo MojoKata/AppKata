@@ -629,7 +629,8 @@ def main(argv: list[str] | None = None) -> int:
     ours, with_values = qt_options(sys.argv[1:] if argv is None else list(argv))
     a, qt_args = ap.parse_known_args(ours)
     qt_args = with_values + qt_args
-    from appkata_core.platform import set_own
+    from appkata_core.platform import set_own, start_programs_as_the_users
+    start_programs_as_the_users()       # before anything is started: every program, a command run to its end too (R1.3)
     if a.data_dir:              # this process's own, as each name set here is: no app it starts is given it (platform.child_env)
         set_own("APPKATA_DATA", os.path.abspath(a.data_dir))
 
@@ -663,9 +664,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if os.name == "nt":
         import ctypes
-        from appkata_core.platform import quiet_subprocesses, use_system_certificates
+        from appkata_core.platform import use_system_certificates
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("AppKata.AppKata")    # R15.14
-        quiet_subprocesses()
         use_system_certificates()
     if a.after_update and not a.tour and quit_kept_over_update():       # a confirmed Quit wins over the setup's relaunch (R2.11.5)
         return 0

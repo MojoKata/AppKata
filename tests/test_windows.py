@@ -5709,8 +5709,71 @@ def test_an_msix_app_opened_on_windows_is_started_by_a_powershell_given_the_user
     install._launch_windows("Demo", {"msix": "Demo_1.0.0.0_x64__abc"})
     assert len(ran) == 1 and ran[0][0] == "powershell.exe" and "Start-Process ('shell:AppsFolder" in ran[0][1]
     assert ran[0][2] == {**user, "AK_N": "Demo_1.0.0.0_x64__abc"}               # the user's, and the one value the script reads
-    windows.powershell("Get-AppxPackage", {"AK_N": "x"})                        # a command of AppKata's own, read to its end: this process's
-    assert ran[1][2] == {**appkata, "APPKATA_DATA": str(tmp_path / "demo"), "AK_N": "x"}
+    # a command of AppKata's own, read to its end, is given the user's too: it was this process's (CR1 #1027)
+    windows.powershell("Get-AppxPackage", {"AK_N": "x"})
+    assert ran[1][2] == {**user, "AK_N": "x"} and "APPKATA_DATA" in os.environ and "APPKATA_DATA" not in ran[1][2]
+
+# CR1 #1027, on Windows (#1018's round 2): the commands AppKata runs to their end (git, gpg, PowerShell's own, through
+# windows.run_hidden and applog.run) inherited the build's folder for Windows' loader as every started program did
+# before #1018, and AppKata's own environment with it. #1018 cleared the folder "for every program AppKata starts",
+# each start inside the swap by its own `with`, and a command was no start there. How it slipped past: the test
+# above lists the roads that start a program, and held a command to taking nothing away. The class is the one that
+# test names, what a new process inherits that no argument of its start carries, and its home for `subprocess` is
+# now the door every start goes through (platform.start_programs_as_the_users), run here with stand-ins: at each
+# start no folder is named and the environment is the user's, and after it both are AppKata's again.
+def test_every_start_of_subprocess_is_made_inside_the_swap_with_the_users_environment_once_appkata_has_started(monkeypatch, tmp_path):
+    import inspect
+    import subprocess
+    from appkata_core import platform, windows
+    user, appkata, theirs = _the_shell(monkeypatch, tmp_path, lambda info, theirs: True)
+    home = str(tmp_path / "AppKata" / "_internal")
+    named, calls, started = [home], [], []
+    monkeypatch.setattr(windows, "_dll_folder", lambda: named[0] or "")
+    monkeypatch.setattr(windows, "_set_dll_folder", lambda folder: (calls.append(folder), named.__setitem__(0, folder)))
+    monkeypatch.setattr(windows.as_a_started_program, "_own_loaded", True)
+    monkeypatch.setattr(platform, "OS", "windows")
+
+    def made(self, args, bufsize=-1, executable=None, stdin=None, stdout=None, stderr=None, preexec_fn=None, close_fds=True, shell=False,
+             cwd=None, env=None, **how):        # Python's own start of a process, which is not made here: its first arguments, as it names them
+        self._child_created, self.returncode = False, 0
+        started.append((args[0], named[0], windows.as_a_started_program.in_flight, env, how.get("creationflags"), dict(theirs)))
+    pythons = subprocess.Popen.__init__
+    monkeypatch.setattr(subprocess.Popen, "__init__", made)         # (put back after the test, with what is made of it below)
+    platform.start_programs_as_the_users()
+    door = subprocess.Popen.__init__
+    platform.start_programs_as_the_users()                          # a second call adds nothing
+    assert subprocess.Popen.__init__ is door and door is not made
+    users = platform.child_env()
+    assert users == {**user} and "QT_PLUGIN_PATH" in appkata and appkata != user
+    # a command that names no environment: the user's, no console window, no folder for the loader at its start
+    subprocess.Popen(["git", "--version"], stdout=subprocess.PIPE)
+    assert started == [("git", None, 1, users, 0x08000000, user)]
+    assert calls == [None, home] and named[0] == home and windows.as_a_started_program.in_flight == 0 and theirs == appkata
+    # one that names its own (git's names over the user's, as gitsig.git makes it) is given that one, inside the swap too
+    del started[:], calls[:]
+    own = {**users, "GIT_TERMINAL_PROMPT": "0"}
+    subprocess.Popen(["git", "fetch"], env=own)
+    assert started == [("git", None, 1, own, 0x08000000, user)] and calls == [None, home]
+    # a program left running keeps the flags it names, and a start inside the swap already (windows.launch) is counted
+    del started[:], calls[:]
+    with windows.as_a_started_program():
+        subprocess.Popen(["app.exe"], creationflags=windows.DETACHED_PROCESS, env=users)
+    assert started == [("app.exe", None, 2, users, windows.DETACHED_PROCESS, user)] and calls == [None, home]
+    # an environment given by position is the caller's as well
+    del started[:]
+    subprocess.Popen(["gpg"], -1, None, None, None, None, None, True, False, None, {"GNUPGHOME": "x"})
+    assert started == [("gpg", None, 1, {"GNUPGHOME": "x"}, 0x08000000, user)]
+    assert list(inspect.signature(made).parameters)[:12] == list(inspect.signature(pythons).parameters)[:12]     # (the stand-in's are Python's own)
+    # a start that fails leaves nothing swapped
+    def fails(self, args, bufsize=-1, executable=None, stdin=None, stdout=None, stderr=None, preexec_fn=None, close_fds=True, shell=False,
+              cwd=None, env=None, **how):
+        raise FileNotFoundError(2, "no such program")
+    monkeypatch.setattr(subprocess.Popen, "__init__", fails)
+    platform.start_programs_as_the_users()
+    with pytest.raises(FileNotFoundError):
+        subprocess.Popen(["gone.exe"])
+    assert named[0] == home and windows.as_a_started_program.in_flight == 0 and theirs == appkata
+
 
 @pytest.mark.parametrize("ends", ["started", "refused", "raises"])
 def test_a_start_through_the_shell_gives_the_program_the_users_environment_and_this_process_keeps_its_own(monkeypatch, tmp_path, ends):
@@ -5977,7 +6040,8 @@ def test_no_started_program_inherits_the_builds_folder_for_windows_loader(monkey
         windows.launch(app)
     assert named[0] == home and windows.as_a_started_program.in_flight == 0
     monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: seen.append((os.path.basename(cmd[0]), named[0])))
-    # a command of AppKata's own, run to its end, is no started program: nothing is taken away for it
+    # a command of AppKata's own, run to its end, enters no swap of its own for its whole run: its start alone is
+    # inside one, made at the door every start of `subprocess` goes through (the test after this one; CR1 #1027)
     del calls[:]
     windows.powershell("Get-AppxPackage")
     assert calls == []

@@ -922,14 +922,15 @@ def run_hidden(cmd: list[str], **kw) -> subprocess.CompletedProcess:
 
 def powershell(script: str, env: dict | None = None, timeout: float = 120, started: bool = False) -> str:
     """Run a PowerShell script (values passed in environment variables, never pasted into it).
-    `started`: the script starts a program that goes on after it (an MSIX app's Open), so it is
-    given what a started program is, the user's environment (platform.child_env), which is what
-    the program then has from it, inside the one swap of what a new process inherits
-    (as_a_started_program); otherwise this process's, as a command of AppKata's own."""
+    It is given the user's environment (platform.child_env), as every program AppKata starts is, a
+    command run to its end too (CR1 #1027). `started`: the script starts a program that goes on
+    after it (an MSIX app's Open), which then has from it what the script was given, so the whole
+    run is inside the one swap of what a new process inherits (as_a_started_program); a command's
+    own start is inside it by AppKata's start (platform.start_programs_as_the_users)."""
     from .platform import child_env
     with as_a_started_program() if started else contextlib.nullcontext():       # ...and no folder of AppKata's for Windows' loader
         p = run_hidden(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
-                       env={**(child_env() if started else os.environ), **(env or {})}, timeout=timeout)
+                       env={**child_env(), **(env or {})}, timeout=timeout)
     if p.returncode:
         raise OSError(p.returncode, (p.stderr or p.stdout).strip().splitlines()[-1] if (p.stderr or p.stdout).strip() else "PowerShell failed")
     return p.stdout

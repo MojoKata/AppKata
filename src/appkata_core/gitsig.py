@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 
 from . import sshsig
 from .http import _IDNA_DOTS, _LONGEST_NAME, _LONGEST_PART, _a_host
+from .platform import child_env
 
 GIT_TIMEOUT = 120
 GPG_TIMEOUT = 60                # one gpg run, and git's one run of gpg for a commit (verify-commit)
@@ -38,7 +39,8 @@ class KeysOverLimit(GitError):
 def git(repo: str | None, *args: str, env: dict | None = None, check: bool = True, input: bytes | None = None,
         timeout: int = GIT_TIMEOUT, cwd: str | None = None) -> str:
     cmd = ["git"] + (["-C", repo] if repo else []) + list(args)
-    e = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS": "", "LC_ALL": "C", **(env or {})}
+    # the user's environment (platform.child_env), as every program AppKata starts is given, with git's own names over it
+    e = {**child_env(), "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS": "", "LC_ALL": "C", **(env or {})}
     try:
         p = subprocess.run(cmd, capture_output=True, env=e, input=input, timeout=timeout, **({"cwd": cwd} if cwd else {}))
     except FileNotFoundError:
@@ -862,7 +864,7 @@ def _gpg(gpg: str, home: str, *args: str, input: bytes = b"") -> subprocess.Comp
     key under the user's gpg.conf, and made the user's ~/.gnupg where there was none (CR1 #625).
     A run that takes longer than GPG_TIMEOUT is a GitError, which ends that Trust's check."""
     return _run([gpg, "--batch", "--quiet", "--no-autostart", *args], "gpg", GPG_TIMEOUT, input=input,
-                env={**os.environ, "GNUPGHOME": home})
+                env={**child_env(), "GNUPGHOME": home})
 
 
 # In a stored key: what follows is not the Authority's key but the key of a designated revoker that revoked it
@@ -886,7 +888,7 @@ def _check_gpg(repo: str, commit: str, keys: list[str], base: dict) -> Check:
             if revokers:
                 revoked.append((own, revokers))
         out = _run(["git", "-C", repo, "-c", f"gpg.program={gpg}", "verify-commit", "--raw", commit], "git verify-commit", GPG_TIMEOUT,
-                   env={**os.environ, **env}).stderr.decode("utf-8", "replace")   # gpg status lines
+                   env={**child_env(), **env}).stderr.decode("utf-8", "replace")   # gpg status lines
         status = git(repo, "-c", f"gpg.program={gpg}", "log", "-1", "--format=%G?%x00%GF%x00%GP%x00%GS", commit, env=env).strip().split("\x00")
         code = status[0]
         fpr = (status[2] if len(status) > 2 and status[2] else status[1] if len(status) > 1 else "").upper()

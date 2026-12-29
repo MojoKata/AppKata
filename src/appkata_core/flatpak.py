@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from . import applog, dbus
+from .platform import child_env
 
 FLATHUB = "flathub"
 FLATHUB_REPO = "https://dl.flathub.org/repo/flathub.flatpakrepo"
@@ -55,7 +56,7 @@ def _env() -> dict:
     (P2-6). So the user's languages go to flatpak in `LANGUAGE`, the messages' first: GLib reads
     it before any category, for every one of them, and gettext ignores it while `LC_MESSAGES` is
     C, so flatpak's own words stay untranslated. A `LANGUAGE` the user set is theirs, and stays."""
-    env = dict(os.environ)
+    env = child_env()           # the user's environment, as every program AppKata starts is given (CR1 #1027)
     everything = env.pop("LC_ALL", "")
     if everything:
         env = {name: value for name, value in env.items() if not name.startswith("LC_")}

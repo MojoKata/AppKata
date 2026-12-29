@@ -6169,13 +6169,15 @@ def test_r1_3_says_an_appkata_that_appkata_starts_begins_from_the_users_environm
 # - through Windows' shell (shell_execute and what calls it): the user's, by the one swap around ShellExecuteEx
 #   (windows.as_a_started_program), which this holds to be around it;
 # - run to its end and read (subprocess.run and its kin, run_hidden, powershell, applog.run, flatpak.run): a command
-#   of AppKata's own, given this process's environment, as a kind (reported from this round for the owner: whether
-#   git, gpg, flatpak and the package manager are to be given the user's too). One whose words start a program
-#   that goes on after it (`Start-Process`, `gio launch`, `xdg-open`) is a start of that program, and is given the
-#   user's (`started=True`, or `env=child_env()`), or judged.
+#   of AppKata's own. It was given this process's environment, as a kind, and is given the user's since CR1 #1027,
+#   as every start of `subprocess` is: at the one door they all go through (platform.start_programs_as_the_users),
+#   where a start that names no environment is given child_env's, and one that names its own makes it from
+#   child_env's (the tests after this one). One whose words start a program that goes on after it (`Start-Process`,
+#   `gio launch`, `xdg-open`) is a start of that program, and says so where it is written (`started=True`, or
+#   `env=child_env()`), or is judged.
 _STARTS_GIVEN_ANOTHER_ENVIRONMENT = {
-    ("appkata_core/flatpak.py", "_stream"): "a command of AppKata's, read to its end: `flatpak` with the environment flatpak.py makes for it",
-    ("appkata_core/pkgbackend.py", "_stream"): "a command of AppKata's, read to its end: the package manager",
+    ("appkata_core/flatpak.py", "_stream"): "a command of AppKata's, read to its end: `flatpak` with flatpak's own words over the user's (flatpak._env)",
+    ("appkata_core/pkgbackend.py", "_stream"): "a command of AppKata's, read to its end: the package manager, given the user's at the door",
 }
 # ...and QML's own way to open a link, by file: none, since Qt starts the program for it from this process as it is.
 # The window's links go through the backend's one slot, `openLink` (CR1 #1015).
@@ -6348,6 +6350,123 @@ def test_every_link_the_window_opens_goes_through_the_backends_one_slot():
     said = " ".join(reqdocs.item("R1.3").split())
     assert ("A program AppKata starts that isn't AppKata (an installed app by **Open**, a setup or an uninstaller, the editor a log "
             "opens in, the file manager a folder opens in, the program a link opens in) is given the user's environment") in said
+
+
+# CR1 #1027 (#1018's round 1, with its audit of starts; and its round 2 for Windows' loader). #982 gave every app
+# AppKata starts the user's environment, and the commands it runs to their end kept AppKata's own, as "a kind" the
+# audit below counted and didn't judge: git, gpg, flatpak, the package manager and PowerShell, about sixty runs.
+# From the AppImage a git credential helper or hook in Python ran with `PYTHONNOUSERSITE=1` and the AppImage's
+# `PYTHONPATH`, and R1.3's words cover a command as they cover an app. How it slipped past: #982's finding was an
+# app's Open, so its rule was written at each start of an app, and a command was read as AppKata's own business.
+# The class is #982's still, a program started with whatever this process happens to hold, and at sixty calls a
+# rule at each is sixty places to forget it. So it has one home: the door every start of `subprocess` goes through,
+# which AppKata's start opens first thing. Held here: what the door gives a program, by running one; that AppKata's
+# start makes it before anything else; and that no start in the source is given `os.environ`, whole or as the base
+# of an environment of its own (the one way left to hand a program AppKata's).
+def test_once_appkata_has_started_a_command_it_runs_to_its_end_is_given_the_users_environment(monkeypatch, tmp_path):
+    from appkata_core import gitsig, platform
+    monkeypatch.setattr(subprocess.Popen, "__init__", subprocess.Popen.__init__)        # (put back after the test)
+    monkeypatch.setattr(platform, "_own", {})
+    for name in ("APPKATA_SET", "PYTHONPATH", "PYTHONNOUSERSITE", "APPKATA_WAS_PYTHONPATH", "APPKATA_DATA", "GIT_TERMINAL_PROMPT"):
+        monkeypatch.delenv(name, raising=False)
+    said = [sys.executable, "-c", "import json, os; print(json.dumps(dict(os.environ)))"]
+    users = dict(os.environ)
+    # as AppKata is in its AppImage with `--data-dir`: AppRun's Python names, with what the user had under one of them
+    platform.set_own("APPKATA_DATA", str(tmp_path / "demo"))
+    for name, value in {"APPKATA_SET": "PYTHONPATH PYTHONNOUSERSITE", "PYTHONNOUSERSITE": "1", "APPKATA_WAS_PYTHONPATH": "/home/u/lib",
+                        "PYTHONPATH": str(tmp_path / "mount" / "usr" / "lib")}.items():
+        monkeypatch.setenv(name, value)
+    theirs = {**users, "PYTHONPATH": "/home/u/lib"}
+    before = json.loads(subprocess.run(said, capture_output=True, text=True, check=True).stdout)
+    assert before["PYTHONNOUSERSITE"] == "1" and before["APPKATA_DATA"] == str(tmp_path / "demo")      # the fault: this process's own
+    platform.start_programs_as_the_users()
+    # each way `subprocess` starts a program, naming no environment
+    for run in (lambda: subprocess.run(said, capture_output=True, text=True, check=True).stdout, lambda: subprocess.check_output(said, text=True),
+                lambda: subprocess.Popen(said, stdout=subprocess.PIPE, text=True).communicate()[0]):
+        given = json.loads(run())
+        assert {name: given.get(name) for name in theirs} == theirs and not {"APPKATA_SET", "PYTHONNOUSERSITE", "APPKATA_DATA", "APPKATA_WAS_PYTHONPATH"} & set(given)
+    assert os.environ["PYTHONNOUSERSITE"] == "1" and os.environ["APPKATA_DATA"] == str(tmp_path / "demo")       # AppKata's own is as it was
+    # one that names its own is given that one
+    assert json.loads(subprocess.run(said, capture_output=True, text=True, env={"ONLY": "this"}).stdout).get("ONLY") == "this"
+    # git, which makes its own from the user's: a program git runs (here an alias) has the user's Python names, and git's own
+    alias = "!" + " ".join(f"'{part}'" for part in said)
+    given = json.loads(gitsig.git(None, "-c", f"alias.said={alias}", "said"))
+    assert given.get("PYTHONPATH") == "/home/u/lib" and "PYTHONNOUSERSITE" not in given and "APPKATA_DATA" not in given
+    assert (given["GIT_TERMINAL_PROMPT"], given["LC_ALL"]) == ("0", "C")
+
+
+def _whole_environment_in(source: str) -> list[str]:
+    """The functions of a Python source that take this process's environment whole (`os.environ` as a value: copied,
+    spread into another, passed on, or kept under a name), each once; "" for the module's own level. A read of one
+    name (`os.environ.get(...)`, `os.environ[...]`, `name in os.environ`) and a write are none."""
+    import ast
+    tree = ast.parse(source)
+    parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    found = []
+    for node in ast.walk(tree):
+        whole = isinstance(node, ast.Attribute) and node.attr == "environ" or isinstance(node, ast.Name) and node.id == "environ"
+        if not whole:
+            continue
+        up = parent.get(node)
+        if isinstance(up, ast.Attribute) and up.attr in ("get", "setdefault", "pop", "update", "__contains__") or isinstance(up, ast.Subscript) and up.value is node \
+                or isinstance(up, ast.Compare) and node in up.comparators or isinstance(up, (ast.ImportFrom, ast.alias)):
+            continue
+        inside = up
+        while inside is not None and not isinstance(inside, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            inside = parent.get(inside)
+        name = inside.name if inside is not None else ""
+        if name not in found:
+            found.append(name)
+    return found
+
+
+# Each function of the source that takes `os.environ` whole, and why it may: none of them hands it to a program.
+_TAKES_THE_ENVIRONMENT_WHOLE = {
+    ("appkata_core/platform.py", "note_before_imports"): "reads what the user's holds before an import writes over it",
+    ("appkata_core/platform.py", "child_env"): "makes the user's environment of it: the one place a program's environment comes from",
+    ("appkata_core/windows.py", "__enter__"): "the swap: what Windows' own copy is changed from, to child_env's",
+    ("appkata_core/sandbox.py", "given_display"): "reads which display a launcher will give an app",
+    ("appkata_core/sandbox.py", "compositor_globals"): "reads where the compositor's socket is",
+    ("appkata/app.py", "draws_in_software"): "reads which backend the user named for Qt Quick",
+    ("appkata/app.py", "basic_style"): "reads whether the user named a style",
+}
+
+
+def test_no_start_in_the_source_is_given_this_processs_own_environment():
+    forms = {"import os\ndef f():\n    run(cmd, env={**os.environ, 'LC_ALL': 'C'})": ["f"], "import os\ndef f():\n    env = dict(os.environ)": ["f"],
+             "import os\ndef f():\n    return os.environ.copy()": ["f"], "import os\ndef f(env=None):\n    env = os.environ if env is None else env": ["f"],
+             "import os\nE = os.environ": [""], "from os import environ\ndef f():\n    run(cmd, env=environ)": ["f"],
+             "import os\ndef f():\n    run(cmd, env=os.environ)\n    g(os.environ)": ["f"],
+             "import os\ndef f(n):\n    return os.environ.get(n) or os.environ[n] or n in os.environ or os.environ.setdefault(n, '')": [],
+             "def f():\n    return {**child_env(), 'LC_ALL': 'C'}": []}
+    for source, functions in forms.items():
+        assert _whole_environment_in(source) == functions, source
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+    found = set()
+    for folder, _dirs, files in os.walk(src):
+        for file in (f for f in files if f.endswith(".py")):
+            with open(os.path.join(folder, file), encoding="utf-8") as f:
+                found |= {(os.path.relpath(os.path.join(folder, file), src).replace(os.sep, "/"), name) for name in _whole_environment_in(f.read())}
+    assert found == set(_TAKES_THE_ENVIRONMENT_WHOLE), found ^ set(_TAKES_THE_ENVIRONMENT_WHOLE)
+
+
+def test_appkatas_start_opens_the_door_before_anything_is_started_and_r1_3_names_the_commands():
+    import ast
+    import inspect
+    from appkata import app
+    from appkata_core import platform
+    main = ast.parse(inspect.getsource(app.main)).body[0]
+    calls = [ast.unparse(n.func) for n in ast.walk(main) if isinstance(n, ast.Call)]
+    order = [ast.unparse(n.value.func) for n in main.body if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)]
+    assert calls.count("start_programs_as_the_users") == 1 and order[0] in ("use_the_console", "start_programs_as_the_users")
+    text = inspect.getsource(app.main)
+    assert text.index("start_programs_as_the_users()") < min(text.index(word) for word in ("install_self()", "set_own(", "applog.setup()", "QApplication("))
+    # the door is `subprocess.Popen`'s own making, which `run` and its kin all come to (the test above runs each)
+    door = inspect.getsource(platform.start_programs_as_the_users)
+    assert "subprocess.Popen.__init__ = init" in door and 'kw["env"] = child_env()' in door and "with as_a_started_program():" in door
+    said = " ".join(reqdocs.item("R1.3").split())
+    assert ("A command AppKata runs to its end and reads (git, gpg, flatpak, the package manager, PowerShell) is such a program too, and "
+            "is given the user's environment with the command's own settings over it.") in said
 
 
 def test_every_program_the_source_starts_is_given_the_users_environment_or_is_judged():
