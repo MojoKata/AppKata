@@ -431,11 +431,11 @@ MALFORMED = {
     "five characters of base64": (ARMOR % "U1NIU", "can't be read"),
     "base64 without its padding": (ED25519.signature().replace("=", ""), "can't be read"),
     "characters base64 doesn't use": (ARMOR % "U1NI!!!!", "can't be read"),
-    "nothing inside": (ARMOR % "", "truncated"),
-    "no first line": (ED25519.signature().replace(sshsig.ARMOR_BEGIN, ""), "not an SSH signature"),
-    "no last line": (ED25519.signature().replace(sshsig.ARMOR_END, ""), "not an SSH signature"),
-    "an OpenPGP signature": ("-----BEGIN PGP SIGNATURE-----\n\niHUEABYKAB0=\n-----END PGP SIGNATURE-----", "not an SSH signature"),
-    "no text at all": ("", "not an SSH signature"),
+    "nothing inside": (ARMOR % "", "can't be read"),
+    "no first line": (ED25519.signature().replace(sshsig.ARMOR_BEGIN, ""), "can't be read"),
+    "no last line": (ED25519.signature().replace(sshsig.ARMOR_END, ""), "can't be read"),
+    "an OpenPGP signature": ("-----BEGIN PGP SIGNATURE-----\n\niHUEABYKAB0=\n-----END PGP SIGNATURE-----", "can't be read"),
+    "no text at all": ("", "can't be read"),
     "other first bytes": (armor(b"SSHSIH" + unarmor(ED25519.signature())[6:]), "can't be read"),
     "version 2": (armor(b"SSHSIG" + (2).to_bytes(4, "big") + unarmor(ED25519.signature())[10:]), "SSH signature version must be 1"),
     "a namespace that isn't text": (with_names(namespace=NOT_TEXT), "can't be read"),        # CR1 #229's second: a UnicodeDecodeError
@@ -478,6 +478,42 @@ def test_other_first_bytes_cant_be_read_and_only_a_version_that_was_read_is_told
         assert str(e.value) == sshsig.VERSION == "SSH signature version must be 1", version
 
 
+# #1038's review, P1-6: a signature cut short inside a field was told "truncated SSH signature", and one without its
+# armour's last line "not an SSH signature", in a Trust's problem and Add trust's message, where R10.8 gives a signature
+# that can't be read at all, "cut short, or not what its format asks", one reason: "the signature can't be read", as
+# every other malformed form already had. It slipped past because the rows above held the texts the code gave, by a part
+# of each, and no test took the reason of a signature cut at each place.
+# The class: a way a signature can't be read that has a reason of its own. Whatever a signature is cut down to, at any
+# byte of any key type's, has the one reason, and so has an armour that lacks a line.
+@pytest.mark.parametrize("made", ONE_EACH)
+def test_a_signature_cut_short_anywhere_cant_be_read_and_has_that_one_reason(made):
+    whole = unarmor(made.signature())
+    assert sshsig.verify(armor(whole), MESSAGE) == made.blob
+    for most in range(len(whole)):
+        with pytest.raises(sshsig.SshSigError) as e:
+            sshsig.verify(armor(whole[:most]), MESSAGE, "git")
+        assert str(e.value) == sshsig.UNREADABLE, most
+        try:                                # who it claims to be by, once its key is whole: asked of a bad signature
+            assert sshsig.signer_blob(armor(whole[:most])) == made.blob and most >= 14 + len(made.blob), most
+        except sshsig.SshSigError as e:
+            assert str(e) == sshsig.UNREADABLE and most < 14 + len(made.blob), most
+    for most in range(len(made.blob)):      # and a key cut short has no key line
+        with pytest.raises(sshsig.SshSigError) as e:
+            sshsig.key_line(made.blob[:most][:4 + int.from_bytes(made.blob[:4], "big") - 1])
+        assert str(e.value) == sshsig.UNREADABLE, most
+
+
+@pytest.mark.parametrize("what", ["no first line", "no last line", "an OpenPGP signature", "no text at all", "nothing inside"])
+def test_an_armour_that_lacks_a_line_or_holds_nothing_cant_be_read_and_has_that_one_reason(what):
+    for read in (lambda s: sshsig.verify(s, MESSAGE, "git"), sshsig.signer_blob, sshsig.parse_armor):
+        if what == "nothing inside" and read is sshsig.parse_armor:
+            assert read(MALFORMED[what][0]) == b""          # (its armour is whole: what can't be read is inside)
+            continue
+        with pytest.raises(sshsig.SshSigError) as e:
+            read(MALFORMED[what][0])
+        assert str(e.value) == sshsig.UNREADABLE == "the signature can't be read"
+
+
 NO_KEY = list(MALFORMED)[:list(MALFORMED).index("version 2") + 1] + ["a key type that isn't text"]
 
 
@@ -494,7 +530,7 @@ def test_a_malformed_signature_names_its_key_only_where_the_key_can_be_read(name
 def test_a_key_whose_type_is_not_text_has_no_key_line():
     with pytest.raises(sshsig.SshSigError, match="can't be read"):
         sshsig.key_line(sshsig.signer_blob(with_names(key_type=NOT_TEXT)))
-    with pytest.raises(sshsig.SshSigError, match="truncated"):
+    with pytest.raises(sshsig.SshSigError, match="^the signature can't be read$"):
         sshsig.key_line(b"\x00\x00")
 
 

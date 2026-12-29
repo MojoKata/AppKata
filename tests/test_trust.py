@@ -1537,6 +1537,25 @@ def test_an_ssh_signature_that_cannot_be_read_is_a_bad_signature(env, signature)
     assert "couldn't be verified" in p.error and not p.signers
 
 
+# #1038's review, P1-6: the test above takes any reason, so a signature cut short said "truncated SSH signature" in a
+# Trust's problem and one without its last line "not an SSH signature", where R10.8 lists "the signature can't be read".
+@pytest.mark.parametrize("what", [name for name in UNREADABLE if name != "another version"])
+def test_an_ssh_signature_that_cannot_be_read_says_so_in_the_trusts_problem_and_add_trusts_message(env, what):
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "second")
+    hostile = with_signature(repo, UNREADABLE[what])
+    chk = gitsig.check_commit(repo, hostile)
+    assert (chk.status, chk.reason) == ("bad", "the signature can't be read")
+    t = synced(env, tid)
+    assert t["problem_detail"] == f"Commit {hostile[:7]}, which last changed AppKata.md: the signature can't be read. Nothing newer is applied."
+    p = sync.preview_trust(Http(), repo.url)
+    assert p.error == f"The signature on {hostile[:7]}, which last changed AppKata.md, couldn't be verified: the signature can't be read."
+    r = " ".join(reqdocs.item("R10.8").split())
+    assert "and one that can't be read at all (cut short, or not what its format asks)" in r and "the signature can't be read)" in r
+
+
 @pytest.mark.parametrize("error", [ValueError("not a number"), UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
                                    __import__("struct").error("unpack requires a buffer of 4 bytes")], ids=lambda e: type(e).__name__)
 def test_a_verifier_that_fails_on_a_signature_makes_it_a_bad_one(env, monkeypatch, error):

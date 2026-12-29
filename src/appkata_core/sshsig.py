@@ -22,6 +22,9 @@ class SshSigError(ValueError):
     and ended the whole Sync (CR1 #229)."""
 
 
+# What a signature that can't be read at all is refused with, whatever makes it so: cut short, anywhere, or not what
+# its format asks (R10.8, which lists this reason). One cut short said "truncated SSH signature" and an armour
+# without one of its lines "not an SSH signature", texts R10.8 doesn't have (#1038's review, P1-6).
 UNREADABLE = "the signature can't be read"
 
 
@@ -44,7 +47,7 @@ class _Reader:
 
     def take(self, n: int) -> bytes:
         if self.i + n > len(self.d):
-            raise SshSigError("truncated SSH signature")
+            raise SshSigError(UNREADABLE)
         out = self.d[self.i:self.i + n]
         self.i += n
         return out
@@ -279,7 +282,7 @@ def _p256_verify(q: bytes, msg: bytes, r: int, s: int) -> bool:
 def parse_armor(armored: str) -> bytes:
     body = armored.strip()
     if ARMOR_BEGIN not in body or ARMOR_END not in body:
-        raise SshSigError("not an SSH signature")
+        raise SshSigError(UNREADABLE)
     inner = body.split(ARMOR_BEGIN, 1)[1].split(ARMOR_END, 1)[0]
     try:
         return base64.b64decode("".join(inner.split()), validate=True)
