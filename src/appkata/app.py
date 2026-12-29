@@ -473,8 +473,8 @@ def draws_in_software(tour: bool, env=None) -> bool:
 
 def draw_text_natively() -> None:
     """Ask Qt to draw every Text natively (its native text rendering: the glyphs the system's own
-    rasterizer makes, in a texture), in a start that draws with the graphics card's backend
-    (R5.2.2). Before the first window is made, and for this process alone.
+    rasterizer makes, in a texture), in every start, the tour's too (R5.2.2). Before the first
+    window is made, and for this process alone.
 
     Qt 6.12 keeps a Text's glyph nodes when its glyphs are laid out again (the text, its color or
     its width changed, or a text of more than 10,000 characters moved: App Detail's README, when
@@ -492,8 +492,15 @@ def draw_text_natively() -> None:
 
     A native glyph node keeps its material when it is used again, so the first fault doesn't reach
     it, and on 6.12.1 the second doesn't either. Qt draws color fonts (emoji) and bitmap fonts
-    natively whatever is asked, so native is also the one rendering every glyph is drawn in. The
-    software backend has no batch renderer and no render types: the setting means nothing to it.
+    natively whatever is asked, so native is also the one rendering every glyph is drawn in.
+
+    The software backend, the tour's, has no batch renderer, so neither fault reaches it, but the
+    setting is the layout's too: a Text takes its rendering from it whatever the backend, and lays
+    its text out with Qt's design metrics for every rendering but native (qquicktext.cpp). On
+    Windows those give other glyph advances than the whole-pixel ones native text has, so a tour
+    that left Qt's default measured, in its screenshots and its layout check (R5.2.1), text laid
+    out as no user's window lays it (PR #1040's review, P1-6). So the tour asks for native text as
+    well.
 
     U60 (PR #1022) drew text as curves instead, which hold on 6.12.0 too, but on the Windows VM a
     long README then scrolled at 17 to 23 frames a second and Markdown's code in Courier New broke
@@ -505,8 +512,8 @@ def draw_text_natively() -> None:
 
 def draw_in_software(tour: bool, env=None) -> bool:
     """Choose Qt Quick's software backend where this start draws with it (draws_in_software), and
-    say whether it was chosen; a start that draws with the graphics card's draws its text
-    natively (draw_text_natively). Before the first window is made.
+    say whether it was chosen; every start, the tour's too, draws its text natively
+    (draw_text_natively), and so lays it out alike. Before the first window is made.
 
     The choice is made in Qt, for this process alone, and nothing is written to the environment.
     It was `QT_QUICK_BACKEND=software` in AppKata's own environment, which every app AppKata
@@ -514,8 +521,8 @@ def draw_in_software(tour: bool, env=None) -> bool:
     and with the parts that need the graphics card blank, while the same app from the Start menu
     was fine (PR #970's review, P2-3). Qt takes what is set here over the environment's names,
     so it is set only where neither is there."""
+    draw_text_natively()
     if not draws_in_software(tour, env):
-        draw_text_natively()
         return False
     from PySide6.QtQuick import QQuickWindow
     QQuickWindow.setSceneGraphBackend("software")

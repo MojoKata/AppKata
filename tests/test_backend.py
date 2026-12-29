@@ -3942,8 +3942,15 @@ given = []
 subprocess.Popen = lambda cmd, **kw: given.append(dict(os.environ if kw.get("env") is None else kw["env"]))
 windows.launch(os.path.join(os.sep, "apps", "app.exe"))         # as Open starts an installed app on Windows
 qt = QGuiApplication([])
+from PySide6.QtCore import QUrl
+from PySide6.QtQml import QQmlComponent, QQmlEngine
+engine = QQmlEngine()
+made = QQmlComponent(engine)
+made.setData(b'import QtQuick\\nText { text: "laid out"; property int rendering: renderType }', QUrl())
+text = made.create()                    # a Text's own rendering, which its layout follows (design metrics but for native)
 print(json.dumps({"chose": chose, "qt": QQuickWindow.sceneGraphBackend(),
                   "text": QQuickWindow.textRenderType().name,
+                  "a text": {0: "QtRendering", 1: "NativeRendering", 2: "CurveRendering"}.get(text.property("rendering")),
                   "given": {k: v for k, v in given[0].items() if k in names},
                   "own": {k: v for k, v in os.environ.items() if k in names}}), flush=True)
 w = QQuickWindow()                      # ...and what a window is then drawn with, on a line of its own
@@ -3967,13 +3974,16 @@ def test_only_the_tour_chooses_the_software_backend_in_qt_and_an_app_started_on_
     said, drawn = lines[0], (lines[1]["drawn in software"] if len(lines) > 1 else None)
     # PR #1022's review, P1-4: a Windows start with a backend named was held to its text rendering (R5.2.2) only by
     # where the call sits in draw_in_software's source. This is that start, run: the text rendering Qt was told is
-    # asked too. The software start leaves Qt's default, which the software backend never reads.
+    # asked too, and the rendering a Text then has. PR #1040's review, P1-6: the tour asks for native text as well. The
+    # software backend draws every rendering alike, but a Text lays its text out by the one it has, with Qt's design
+    # metrics for every rendering but native, which on Windows gives other widths: the tour left Qt's default, so its
+    # screenshots and layout check measured text laid out as no user's window lays it.
     if start == "tour" and not users:   # the tour's default: software, for this process alone
-        assert said == {"chose": True, "qt": "software", "text": "QtTextRendering", "given": {}, "own": {}}
+        assert said == {"chose": True, "qt": "software", "text": "NativeTextRendering", "a text": "NativeRendering", "given": {}, "own": {}}
         assert ran.returncode == 0 and drawn is True, ran.stderr
         return
     # every other start chooses nothing, and the user's choice, where there is one, is the started app's too, as set
-    assert said == {"chose": False, "qt": "", "text": "NativeTextRendering", "given": users, "own": users}
+    assert said == {"chose": False, "qt": "", "text": "NativeTextRendering", "a text": "NativeRendering", "given": users, "own": users}
     if users:
         # CR1, #989: what the window is drawn with is asked here, where it can tell the cases apart. This test's
         # platform (offscreen) draws in software whenever no backend is named, chosen or not, so "drawn in software"
@@ -4155,11 +4165,15 @@ def test_a_long_readme_laid_out_again_under_the_graphics_cards_backend_doesnt_en
             "when a text is laid out again after it was drawn: its text, color or width changed, or a text of more "
             "than 10,000 characters moved (a fault of Qt's). Native text holds from Qt 6.12.1, the version AppKata "
             "carries; on 6.12.0 it had the same fault. That backend is every system's default, Windows' included "
-            "(R15.13).") in text        # ...to the paragraph's end: the sentence #933's change rewrote (PR #1040's review, P1-5)
+            "(R15.13). The tour, which draws with Qt's software backend, asks for native text too: Qt lays a text out "
+            "by the rendering asked, with its design metrics for every rendering but native, so the tour's screenshots "
+            "and layout check (R5.2.1) measure text laid out as a user's window lays it.") in text
+    # ...to the paragraph's end: the sentence #933's change rewrote (PR #1040's review, P1-5), and the tour's (P1-6)
     # P1-1: the function's own words say what is asked, and how far each fault reaches it (U64: on the Qt carried)
     from appkata import app
     says = " ".join(app.draw_text_natively.__doc__.split())
     assert says.startswith("Ask Qt to draw every Text natively")
+    assert "the setting means nothing" not in says and "in every start, the tour's too (R5.2.2)" in says   # P1-6
     for words in ("Qt 6.12.0 and 6.12.1, the default text rendering, which is why it isn't used",
                   "6.12.1, the version AppKata carries, has the fix", "A native glyph node keeps its material"):
         assert words in says, words

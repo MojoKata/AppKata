@@ -5382,8 +5382,8 @@ def test_appkata_draws_with_the_graphics_cards_backend_on_every_system_but_in_th
             "didn't set. How text is drawn with the graphics card's backend is R5.2.2's.") in said
     assert "software" not in said                               # Windows' software default is gone from the text too
     chooses = open(app.__file__, encoding="utf-8").read().split("def draw_in_software(")[1].split("\ndef ")[0]
-    assert chooses.count("draw_text_natively()") == 1          # ...made where the backend is chosen, for every start that isn't software's
-    assert chooses.index("draw_text_natively()") < chooses.index("return False") < chooses.index('setSceneGraphBackend("software")')
+    assert chooses.count("draw_text_natively()") == 1          # ...made where the backend is chosen, for every start, software's too
+    assert chooses.index("draw_text_natively()") < chooses.index("if not draws_in_software(") < chooses.index('setSceneGraphBackend("software")')
 
 
 # Every name the source writes to its own process's environment, which every app started later is given, and why that

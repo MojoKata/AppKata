@@ -22,7 +22,10 @@ natively (Qt's native text rendering, the system's own glyphs). Qt 6.12's defaul
 (distance field) ends AppKata when a text is laid out again after it was drawn: its text, color or
 width changed, or a text of more than 10,000 characters moved (a fault of Qt's). Native text holds
 from Qt 6.12.1, the version AppKata carries; on 6.12.0 it had the same fault. That backend is every
-system's default, Windows' included (R15.13).
+system's default, Windows' included (R15.13). The tour, which draws with Qt's software backend, asks
+for native text too: Qt lays a text out by the rendering asked, with its design metrics for every
+rendering but native, so the tour's screenshots and layout check (R5.2.1) measure text laid out as
+a user's window lays it.
 
 Code in rendered Markdown (a README, release notes, a review, a review's preview) is drawn in the
 window's own monospace font, `Theme.qml`'s, the one the window's other monospace text has (Consolas on
