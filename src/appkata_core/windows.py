@@ -217,8 +217,17 @@ def exit_meaning(code: int) -> str:
 
 
 # ---------------------------------------------------------------- Uninstall entries (R15.8)
+ENTRY_TEXT = ("DisplayName", "DisplayVersion", "UninstallString", "QuietUninstallString", "InstallLocation", "DisplayIcon", "Publisher")
+
+
 def uninstall_entries() -> dict[str, dict]:
-    """Every Uninstall registry entry: HKCU, and HKLM in its 64-bit and 32-bit views."""
+    """Every Uninstall registry entry: HKCU, and HKLM in its 64-bit and 32-bit views.
+
+    The registry holds what any program wrote, and each of `ENTRY_TEXT` is read as text by
+    whatever takes an entry: one that is a number, bytes or a list (REG_DWORD, REG_BINARY,
+    REG_MULTI_SZ) is left out here, as if the entry had none, so that no reader meets it. One
+    unrelated key with such a DisplayName made every read of all the entries raise: the scan for
+    outside installs, and a same-version install after its installer ran (PR #1037's review, P1-2)."""
     if not IS_WINDOWS:
         return {}
     import winreg
@@ -241,12 +250,13 @@ def uninstall_entries() -> dict[str, dict]:
                     try:
                         with winreg.OpenKey(root, sub) as k:
                             e = {"hive": hname, "key": sub, "wow32": view == winreg.KEY_WOW64_32KEY}
-                            for v in ("DisplayName", "DisplayVersion", "UninstallString", "QuietUninstallString",
-                                      "InstallLocation", "DisplayIcon", "Publisher", "WindowsInstaller", "SystemComponent"):
+                            for v in (*ENTRY_TEXT, "WindowsInstaller", "SystemComponent"):
                                 try:
-                                    e[v] = winreg.QueryValueEx(k, v)[0]
+                                    value = winreg.QueryValueEx(k, v)[0]
                                 except OSError:
-                                    pass
+                                    continue
+                                if isinstance(value, str) or v not in ENTRY_TEXT:
+                                    e[v] = value
                     except OSError:
                         continue
                     out[entry_id(e)] = e

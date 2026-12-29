@@ -166,6 +166,73 @@ def test_a_reinstall_that_changes_no_entry_keeps_the_apps_recorded_entry(monkeyp
     assert w.changed_entry(there, {**there, "HKLM\\Foo_is1": newer}, ["Foo", "foo"], own) == newer
 
 
+def _registry(monkeypatch, keys: dict):
+    """Windows' Uninstall keys as `keys` has them, {(hive, 32-bit view, key): values}, on any OS."""
+    import sys
+    import types
+
+    class Key:
+        def __init__(self, at):
+            self.at = at
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def open_key(parent, sub, reserved=0, access=0):
+        if not isinstance(parent, Key):
+            at = (parent, bool(access & reg.KEY_WOW64_32KEY))
+            if sub != w.UNINSTALL or not [k for k in keys if k[:2] == at]:
+                raise FileNotFoundError(2, sub)
+            return Key(at)
+        if (*parent.at, sub) not in keys:
+            raise FileNotFoundError(2, sub)
+        return Key((*parent.at, sub))
+
+    def enum_key(key, i):
+        subs = [k[2] for k in keys if k[:2] == key.at]
+        if i >= len(subs):
+            raise OSError(259, "No more data is available")
+        return subs[i]
+
+    def query(key, name):
+        if name not in keys[key.at]:
+            raise FileNotFoundError(2, name)
+        return keys[key.at][name], 0
+    reg = types.SimpleNamespace(HKEY_CURRENT_USER="HKCU", HKEY_LOCAL_MACHINE="HKLM", KEY_READ=0x20019, KEY_WOW64_64KEY=0x100,
+                                KEY_WOW64_32KEY=0x200, OpenKey=open_key, EnumKey=enum_key, QueryValueEx=query)
+    monkeypatch.setitem(sys.modules, "winreg", reg)
+    monkeypatch.setattr(w, "IS_WINDOWS", True)
+
+
+@pytest.mark.parametrize("name", [5, b"Git", ["Git", "x"], None], ids=["a number", "bytes", "a list", "nothing"])
+def test_an_uninstall_entry_whose_name_isnt_text_is_an_entry_without_one(monkeypatch, tmp_path, name):
+    """R15.8.1, R15.12 (PR #1037's review, P1-2): the registry holds what any program wrote, and a
+    DisplayName may be a number (REG_DWORD), bytes (REG_BINARY) or a list (REG_MULTI_SZ). Every
+    reader of the entries took it for text: one such key of an unrelated program made a
+    same-version install raise after its installer ran, and the scan for outside installs with it.
+    A value that isn't the text its field holds is left out where the entries are read."""
+    odd = {"DisplayName": name, "DisplayVersion": 7, "UninstallString": b"x", "QuietUninstallString": ["a"], "InstallLocation": 1,
+           "DisplayIcon": 2, "Publisher": 3, "WindowsInstaller": 1, "SystemComponent": 0}
+    _registry(monkeypatch, {("HKLM", False, "Odd"): odd,
+                            ("HKLM", True, "Git_is1"): {"DisplayName": "Git", "DisplayVersion": "2.47.1", "UninstallString": "C:\\Git\\unins000.exe"},
+                            ("HKCU", False, "Tool"): {"DisplayName": "Tool", "WindowsInstaller": 1, "SystemComponent": 1}})
+    there = w.uninstall_entries()
+    git = {"hive": "HKLM", "key": "Git_is1", "wow32": True, "DisplayName": "Git", "DisplayVersion": "2.47.1", "UninstallString": "C:\\Git\\unins000.exe"}
+    assert there == {"HKLM\\Odd": {"hive": "HKLM", "key": "Odd", "wow32": False, "WindowsInstaller": 1, "SystemComponent": 0}, "HKLM32\\Git_is1": git,
+                     "HKCU\\Tool": {"hive": "HKCU", "key": "Tool", "wow32": False, "DisplayName": "Tool", "WindowsInstaller": 1, "SystemComponent": 1}}
+    # each reader of every entry: the entry an installer left as it was, an entry by its name, and what is installed
+    assert w.changed_entry(there, dict(there), ["Git", "git"]) == git
+    assert w.find_entry(there, ["Git"]) == git
+    monkeypatch.setattr(w, "powershell", lambda *a, **kw: "[]")
+    monkeypatch.setattr(w, "start_menu", lambda scope: str(tmp_path / scope))
+    monkeypatch.setenv("ProgramData", str(tmp_path / "data"))
+    monkeypatch.setenv("HOME", str(tmp_path)), monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    assert w.inventory() == {"git": ("Windows apps (Git)", "2.47.1")}
+
+
 def test_uninstall_commands():
     assert w.split_command('"C:\\P F\\unins000.exe" /SILENT') == ("C:\\P F\\unins000.exe", "/SILENT")
     assert w.split_command("C:\\Apps\\x\\uninst.exe") == ("C:\\Apps\\x\\uninst.exe", "")
