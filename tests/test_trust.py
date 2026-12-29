@@ -5272,6 +5272,42 @@ def test_an_https_host_with_another_of_idnas_dots_is_told_a_limit_only_as_the_ru
         assert str(e.value) == (said or gitsig.NOT_AN_HTTPS_ADDRESS)
 
 
+# CR1 #1013 (#1011's pass 1). The name's 253 in its IDNA form was counted with that form's final dot left out only
+# where the host's last part is empty, and the rule that refuses (`http._a_name_as_sent`) leaves a final dot out
+# whatever made it: nameprep makes `co.` of `㏇` and `..` of `‥`. So a host whose last part is `㏇`, 254 characters
+# in its IDNA form and 253 by the rule's count, was told "in its IDNA form" a limit the rule doesn't refuse it for;
+# the rule refuses it for the `㏇`. How it slipped past: the count beside the message's joined the parts' forms the
+# same way, and none of the 1,000 hosts ends in such a part at the boundary, so the invariant after it, which asks
+# the rule, never met one. The class is #1011's "a message's reason that isn't the refusal's", at a boundary no
+# host drew: these hosts stand at 253 and 254 by the rule's count, and are among the hosts both tests ask.
+def _ending(last, n):
+    return ".".join(["a" * 63] * 3 + ["b" * n, last])
+
+
+A_DOT_NAMEPREP_MADE = {"co-at-252": (_ending("㏇", 57), 251, 253, ""), "co-at-253": (_ending("㏇", 58), 252, 254, ""),
+                       "co-at-254": (_ending("㏇", 59), 253, 255, "HOST_TOO_LONG_AS_SENT"),
+                       "co-and-a-written-dot-at-253": (_ending("㏇", 57) + ".", 252, 254, ""),
+                       "co-and-a-written-dot-at-254": (_ending("㏇", 58) + ".", 253, 255, "HOST_TOO_LONG_AS_SENT"),
+                       "two-dots-at-253": (_ending("‥", 59), 253, 254, ""), "two-dots-at-254": (_ending("‥", 60), 254, 255, "HOST_TOO_LONG"),
+                       "two-dots-and-a-written-dot-at-254": (_ending("‥", 59) + ".", 254, 255, "HOST_TOO_LONG_AS_SENT"),
+                       "co-inside-at-254": (_ending("㏇.b", 57), 253, 255, "HOST_TOO_LONG_AS_SENT")}
+
+
+@pytest.mark.parametrize("host, written, form, limit", [pytest.param(*case, id=name) for name, case in A_DOT_NAMEPREP_MADE.items()])
+def test_a_host_whose_idna_form_ends_in_a_dot_nameprep_made_is_told_253_in_that_form_as_the_rule_counts_it(host, written, form, limit):
+    from appkata_core import http
+    sent = http._idna(host)
+    assert (len(host), len(sent)) == (written, form) and sent == host.encode("idna").decode("ascii")
+    said = getattr(gitsig, limit) if limit else ""
+    assert gitsig._over_a_limit(host) == said
+    # the rule's own count of the form, one final dot apart and no second one: over 253 exactly where the host is told so
+    if limit != "HOST_TOO_LONG":
+        assert (len(sent) - sent.endswith(".") > http._LONGEST_NAME) == (limit == "HOST_TOO_LONG_AS_SENT")
+    with pytest.raises(gitsig.GitError) as e:       # (refused either way: `㏇` and `‥` are no letters)
+        gitsig.locate(f"https://{host}/jo/reviews.git")
+    assert str(e.value) == (said or gitsig.NOT_AN_HTTPS_ADDRESS)
+
+
 def hosts_the_count_draws():
     """The hosts the two tests below ask: each part alone and each pair of parts, each part four times before a last
     one that brings the whole to either side of 253, and the hosts of every other test of an https host's limits,
@@ -5283,6 +5319,7 @@ def hosts_the_count_draws():
     hosts |= {".".join([p] * 4 + [last]) + end for p in parts for last in ("a" * 25, "a" * 26, "a" * 49, "a" * 50, "aaa", "a" * 9) for end in ("", ".")}
     hosts |= {h for case in OVER_A_LIMIT.values() for h in case[:1]} | set(HOSTS_OF_OTHER_SCRIPTS) | set(HOSTS_NO_TRUST_CAN_HAVE)
     hosts |= {h for case in NO_IDNA_FORM.values() for h in case[:1]} | {h for case in IDNA_DOTS.values() for h in case[:1]}
+    hosts |= {case[0] for case in A_DOT_NAMEPREP_MADE.values()}
     return sorted(h for h in hosts if gitsig._HTTPS.match(f"https://{h}/x"))
 
 
@@ -5318,7 +5355,9 @@ def test_a_host_is_told_a_limit_only_when_it_is_over_it_and_a_refused_host_in_as
                 why.add("two parts to the codec")
         if why:
             return gitsig.PART_TOO_LONG_AS_SENT if why == {"label too long"} else ""
-        return gitsig.HOST_TOO_LONG_AS_SENT if len(".".join(forms)) > 253 else ""
+        # (one final dot apart, the written one or the one nameprep makes of a last part of `㏇` or `‥`: CR1 #1013)
+        joined = ".".join(forms) + "." * h.endswith(".")
+        return gitsig.HOST_TOO_LONG_AS_SENT if len(joined) - joined.endswith(".") > 253 else ""
     assert {h: said for h, said in told.items() if said != over(h)} == {}
     for h, said in told.items():
         taken = gitsig.https_target(f"https://{h}/x") is not None

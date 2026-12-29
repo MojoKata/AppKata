@@ -207,7 +207,12 @@ def _over_a_limit(host: str) -> str:
     between `.` alone, with the rest: 40 `a`, `。` and 23 `a` was told a part is over 63 characters, and the rule
     refuses that host for its `。` alone, as it does with one `a` fewer, and takes it with `.` in its place. Such
     a host is told no limit (#1011's review, P1-4; the owner's answer, B). The name's 253 as it is written stays
-    as the rule counts it: a final `.` apart, and any other dot a character."""
+    as the rule counts it: a final `.` apart, and any other dot a character.
+
+    The name's 253 in its IDNA form is counted with that form's final `.` apart too, whatever made it. It was left
+    out only where the host's last part is empty, and nameprep ends a part's form in a dot of its own: `co.` of
+    `㏇`, `..` of `‥`. So a host of 252 characters whose last part is `㏇`, 254 in its IDNA form and 253 as the
+    rule counts it, was told it is over 253 there, and the rule refuses it for its `㏇` alone (CR1 #1013)."""
     if len(host) - host.endswith(".") > _LONGEST_NAME:
         return HOST_TOO_LONG
     parts = host.split(".")
@@ -230,7 +235,8 @@ def _over_a_limit(host: str) -> str:
         sent.append(form)
     if any(len(form) > _LONGEST_PART for form in sent):
         return PART_TOO_LONG_AS_SENT
-    return HOST_TOO_LONG_AS_SENT if len(".".join(sent)) - (not sent[-1]) > _LONGEST_NAME else ""
+    joined = ".".join(sent)                                 # (its final dot apart whatever made it, as the rule counts it: CR1 #1013)
+    return HOST_TOO_LONG_AS_SENT if len(joined) - joined.endswith(".") > _LONGEST_NAME else ""
 
 
 def _is_port(digits: str) -> bool:
