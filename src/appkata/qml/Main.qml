@@ -159,7 +159,8 @@ ApplicationWindow {
     // what was kept from an earlier run, or from while the window was closed, stays until it is closed (R2.11.5)
     // (one message and a count of the others, "(+N more)", a link that shows the App log, where each of the others is,
     // and closes the toast: the backend is told of its closing, R5.5.1)
-    Toast { id: keptToast; objectName: "keptToast"; z: 20; stays: true; anchors.bottomMargin: 84
+    // It is above a toast of now, however tall that one's text makes it.
+    Toast { id: keptToast; objectName: "keptToast"; z: 20; stays: true; anchors.bottomMargin: 40 + (toast.visible ? toast.height : 44)
             onClosed: backend.keptToastClosed(); onMoreClicked: backend.showAppLog() }
     // While a Quit waits for what can't be stopped, the window a second start brings back shows only that, and
     // takes nothing on (R1.7.3): over the header too, whose menu has Quit and Install AppKata, with the views
