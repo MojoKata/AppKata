@@ -427,21 +427,21 @@ def with_names(key_type=b"ssh-ed25519", namespace=b"git", hash_name=b"sha512", s
 
 
 MALFORMED = {
-    "one character of base64": (ARMOR % "A", "can't be read"),                   # CR1 #229's first: it was a binascii.Error
-    "five characters of base64": (ARMOR % "U1NIU", "can't be read"),
-    "base64 without its padding": (ED25519.signature().replace("=", ""), "can't be read"),
-    "characters base64 doesn't use": (ARMOR % "U1NI!!!!", "can't be read"),
-    "nothing inside": (ARMOR % "", "can't be read"),
-    "no first line": (ED25519.signature().replace(sshsig.ARMOR_BEGIN, ""), "can't be read"),
-    "no last line": (ED25519.signature().replace(sshsig.ARMOR_END, ""), "can't be read"),
-    "an OpenPGP signature": ("-----BEGIN PGP SIGNATURE-----\n\niHUEABYKAB0=\n-----END PGP SIGNATURE-----", "can't be read"),
-    "no text at all": ("", "can't be read"),
-    "other first bytes": (armor(b"SSHSIH" + unarmor(ED25519.signature())[6:]), "can't be read"),
+    "one character of base64": (ARMOR % "A", "the signature can't be read"),                   # CR1 #229's first: it was a binascii.Error
+    "five characters of base64": (ARMOR % "U1NIU", "the signature can't be read"),
+    "base64 without its padding": (ED25519.signature().replace("=", ""), "the signature can't be read"),
+    "characters base64 doesn't use": (ARMOR % "U1NI!!!!", "the signature can't be read"),
+    "nothing inside": (ARMOR % "", "the signature can't be read"),
+    "no first line": (ED25519.signature().replace(sshsig.ARMOR_BEGIN, ""), "the signature can't be read"),
+    "no last line": (ED25519.signature().replace(sshsig.ARMOR_END, ""), "the signature can't be read"),
+    "an OpenPGP signature": ("-----BEGIN PGP SIGNATURE-----\n\niHUEABYKAB0=\n-----END PGP SIGNATURE-----", "the signature can't be read"),
+    "no text at all": ("", "the signature can't be read"),
+    "other first bytes": (armor(b"SSHSIH" + unarmor(ED25519.signature())[6:]), "the signature can't be read"),
     "version 2": (armor(b"SSHSIG" + (2).to_bytes(4, "big") + unarmor(ED25519.signature())[10:]), "SSH signature version must be 1"),
-    "a namespace that isn't text": (with_names(namespace=NOT_TEXT), "can't be read"),        # CR1 #229's second: a UnicodeDecodeError
-    "a hash name that isn't text": (with_names(hash_name=NOT_TEXT), "can't be read"),
-    "a signature type that isn't text": (with_names(signature_type=NOT_TEXT), "can't be read"),
-    "a key type that isn't text": (with_names(key_type=NOT_TEXT), "can't be read"),
+    "a namespace that isn't text": (with_names(namespace=NOT_TEXT), "the signature can't be read"),        # CR1 #229's second: a UnicodeDecodeError
+    "a hash name that isn't text": (with_names(hash_name=NOT_TEXT), "the signature can't be read"),
+    "a signature type that isn't text": (with_names(signature_type=NOT_TEXT), "the signature can't be read"),
+    "a key type that isn't text": (with_names(key_type=NOT_TEXT), "the signature can't be read"),
 }
 
 
@@ -454,8 +454,12 @@ def test_the_signature_built_from_its_fields_is_the_one_openssh_made():
 @pytest.mark.parametrize("signature, reason", MALFORMED.values(), ids=MALFORMED.keys())
 def test_a_malformed_signature_is_refused_as_one(signature, reason):
     # always sshsig's own error: any other kind was caught by nobody and ended the Sync (CR1 #229)
-    with pytest.raises(sshsig.SshSigError, match=reason):
+    with pytest.raises(sshsig.SshSigError) as e:
         sshsig.verify(signature, MESSAGE, "git")
+    # ...and its reason exactly, never by a search: R7.6.1 has a reason quote nothing of the signature, and a row that
+    # was searched for passed "SSH signature version must be 1, not 2", with the signature's own number after it
+    # (#1038's review, P1-2)
+    assert str(e.value) == reason
 
 
 # #1038's review, P1-1: one test checked the six first bytes and the version and gave the version's reason for both, so a
