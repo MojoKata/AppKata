@@ -114,10 +114,19 @@ before anything on this computer or the network is asked about it, whether it wa
 (R11.2), or is the address a Trust already has; the Add trust dialog then says which addresses a
 Trust can have, and for an address in the form of an SSH one, what an SSH address is held to;
 for one that starts `https://`, what an https address is held to, or, when its host is over one
-of a name's limits, that limit and nothing else: the name's 253 characters or a part's 63, as it
-is written or in its IDNA form, or a part with nothing in it. Either message says that the
-scheme is written in small letters, and an address whose scheme isn't is told the one for its
-form. A web address of a file on a forge is read as a browser shows it: the
+of a name's limits, what works for that limit and nothing else, as "Trust address unsupported:
+host name must be less than 254 characters": the host name less than 254 characters or each
+part of it less than 64, as it is written or "in its IDNA form", or each part with at least one
+character. A signature's reason says what works and quotes neither its key type, its signature
+type nor its hash ("hash must be sha256 or sha512", "key type must be ssh-ed25519, ssh-rsa or
+ecdsa-sha2-nistp256", "signature type must be rsa-sha2-256 or rsa-sha2-512 for an ssh-rsa key"); a
+namespace it quotes is 64 characters of it at most, its start and its end, on one line, in Add
+trust's message and in a Trust's problem (R10.8). The SSH message and the https one say that the scheme is written in small
+letters, and an address whose scheme isn't is told the one for its form; a limit's message is
+given only to an address whose scheme is, and says nothing of it. An `https` host is told a
+limit only where it is refused for that limit: a part's 63 as it is written is counted between
+IDNA's other dots (`。`, `．`, `｡`) too, as the host's IDNA form is made. A web address of a
+file on a forge is read as a browser shows it: the
 percent-encoded characters in its branch and its path (`%20` for a space, `%C3%A9` for é) stand
 for the characters themselves. When the URL points to a file, that file must exist in the
 repository, its name matched without regard to case: AppKata never takes another `AppKata.md` in

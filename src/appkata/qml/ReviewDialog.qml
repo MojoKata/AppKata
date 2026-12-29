@@ -218,7 +218,7 @@ Dialog {
         ScrollView {
             x: 16; y: 44; width: parent.width - 32; height: parent.height - 52
             visible: tabs.preview
-            Text { width: parent.width; text: editorArea.text; textFormat: Text.MarkdownText; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 13 }
+            MarkdownText { width: parent.width; text: editorArea.text; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 13 }
         }
     }
     // what I have installed (R8.4.5.1)

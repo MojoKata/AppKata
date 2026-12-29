@@ -304,7 +304,7 @@ APT_OPTS = ["-y", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options:
 # manager's command, which gets the copy's path as its last word and none of the file as its input.
 STAGING = "/var/cache"          # where the copy's folder is made: only root can write here
 CHANGED = 65                    # the command's exit code when the copy isn't the file AppKata checked
-CHANGED_TEXT = "the downloaded file changed after AppKata checked it; nothing was installed"
+CHANGED_TEXT = "the downloaded file changed after it was checked; nothing was installed"
 _FILE_INSTALL = r"""set -eu
 umask 022
 dir=$(mktemp -d @STAGING@/appkata-install.XXXXXX)

@@ -786,16 +786,55 @@
    "id": "U60",
    "name": "The Qt Quick crash on Windows: find its trigger and lift the software backend's default",
    "findings": [
-    933
+    1021
    ],
    "files": [
     "src/appkata/app.py",
     "src/appkata/qml/AppDetail.qml",
     "docs/requirements/R15-windows.md",
-    "tests/test_windows.py"
+    "tests/test_windows.py",
+    "tests/test_backend.py",
+    "docs/requirements/R5-main-window.md",
+    "src/appkata/backend.py",
+    "src/appkata/qml/ReviewDialog.qml",
+    "tests/test_dialog_contract.py",
+    "src/appkata/qml/MarkdownText.qml",
+    "tests/durations/channels.json",
+    "tests/durations/docs.json",
+    "tests/durations/install.json",
+    "tests/durations/qml.json",
+    "tests/durations/sandbox.json",
+    "tests/durations/scripts.json",
+    "tests/durations/sources.json",
+    "tests/durations/store.json",
+    "tests/durations/tooling.json",
+    "tests/durations/trust.json",
+    "tests/durations/ui-backend.json",
+    "tests/durations/windows.json"
    ],
    "depends_on": [
     "U56"
+   ]
+  },
+  {
+   "id": "U64",
+   "name": "Draw with the graphics card everywhere: PySide6 6.12.1 and native text",
+   "findings": [
+    1023,
+    933
+   ],
+   "files": [
+    "packaging/versions.env",
+    "src/appkata/app.py",
+    "docs/requirements/R15-windows.md",
+    "docs/build.md",
+    "tests/test_backend.py",
+    "tests/test_windows.py",
+    "scripts/build-appimage.sh",
+    "packaging/windows/appkata.spec"
+   ],
+   "depends_on": [
+    "U60"
    ]
   },
   {
@@ -843,45 +882,29 @@
     "src/appkata_core/platform.py",
     "src/appkata_core/windows.py",
     "tests/skips/windows.txt",
-    "docs/remediation/CR1-schedule.json"
+    "docs/remediation/CR1-schedule.json",
+    "packaging/windows/appkata.iss",
+    "src/appkata_core/selfinstall.py",
+    "packaging/windows/appkata.spec",
+    "packaging/windows/rth_users_environment.py",
+    "src/appkata/__init__.py",
+    "tests/durations/channels.json",
+    "tests/durations/docs.json",
+    "tests/durations/install.json",
+    "tests/durations/qml.json",
+    "tests/durations/sandbox.json",
+    "tests/durations/scripts.json",
+    "tests/durations/sources.json",
+    "tests/durations/store.json",
+    "tests/durations/tooling.json",
+    "tests/durations/trust.json",
+    "tests/durations/ui-backend.json",
+    "tests/durations/windows.json"
    ],
    "depends_on": [
     "U56"
    ],
    "oversize": "Follow-ups to U56 left over by its review's stopping rule, plus #634 and #526, which its one child environment (#982) settles; one class, one set of files."
-  },
-  {
-   "id": "U58",
-   "name": "Messages without the app name, as the owner's message rule says",
-   "findings": [
-    961,
-    971,
-    980,
-    1009
-   ],
-   "files": [
-    "src/appkata/backend.py",
-    "src/appkata_core/install.py",
-    "src/appkata/app.py",
-    "src/appkata/single.py",
-    "src/appkata_core/autoupdate.py",
-    "src/appkata_core/selfinstall.py",
-    "src/appkata_core/sync.py",
-    "src/appkata/qml/Main.qml",
-    "tests/test_backend.py",
-    "tests/test_install_review.py",
-    "docs/requirements/R2-apps-and-sources.md",
-    "docs/requirements/R4-installing-updating-and-uninstalling.md",
-    "docs/requirements/R5-main-window.md",
-    "src/appkata_core/sshsig.py",
-    "src/appkata_core/transfer.py",
-    "src/appkata_core/gitsig.py",
-    "docs/requirements/R7-sources-perspective.md",
-    "tests/test_trust.py"
-   ],
-   "depends_on": [
-    "U56"
-   ]
   },
   {
    "id": "U54",
@@ -1035,6 +1058,83 @@
    ]
   },
   {
+   "id": "U58",
+   "name": "Messages without the app name, as the owner's message rule says",
+   "findings": [
+    961,
+    971,
+    980,
+    1009
+   ],
+   "files": [
+    "src/appkata/backend.py",
+    "src/appkata_core/install.py",
+    "src/appkata/app.py",
+    "src/appkata/single.py",
+    "src/appkata_core/autoupdate.py",
+    "src/appkata_core/selfinstall.py",
+    "src/appkata_core/sync.py",
+    "src/appkata/qml/Main.qml",
+    "tests/test_backend.py",
+    "tests/test_install_review.py",
+    "docs/requirements/R2-apps-and-sources.md",
+    "docs/requirements/R4-installing-updating-and-uninstalling.md",
+    "docs/requirements/R5-main-window.md",
+    "src/appkata_core/sshsig.py",
+    "src/appkata_core/transfer.py",
+    "src/appkata_core/gitsig.py",
+    "docs/requirements/R7-sources-perspective.md",
+    "tests/test_trust.py",
+    "docs/requirements/R1-platform-and-architecture.md",
+    "src/appkata_core/assets.py",
+    "src/appkata_core/pkgbackend.py",
+    "src/appkata_core/windows.py",
+    "tests/test_core.py",
+    "tests/test_dialog_contract.py",
+    "tests/test_windows.py",
+    "tests/test_sshsig.py",
+    "src/appkata_core/http.py",
+    "src/appkata_core/sandbox.py",
+    "docs/requirements/R15-windows.md",
+    "docs/requirements/R16-package-channels.md",
+    "docs/requirements/R17-app-sandboxing/R17.12-self-update.md",
+    "src/appkata/qml/AddTrustDialog.qml",
+    "src/appkata/qml/AppDetail.qml",
+    "src/appkata/qml/ConfirmDialog.qml",
+    "src/appkata/qml/ExploreDialog.qml",
+    "src/appkata/qml/InstallDialog.qml",
+    "src/appkata/qml/LaunchCommandDialog.qml",
+    "src/appkata/qml/RemoveSourceDialog.qml",
+    "src/appkata/qml/SandboxDialog.qml",
+    "src/appkata/qml/SettingsDialog.qml",
+    "src/appkata/qml/SourceSettingsDialog.qml",
+    "src/appkata/qml/SourcesView.qml",
+    "src/appkata/qml/Toast.qml",
+    "tests/data/launchers/cli-tool.sh",
+    "tests/data/launchers/online-app-appimage-with-folders.sh",
+    "tests/durations/channels.json",
+    "tests/durations/docs.json",
+    "tests/durations/install.json",
+    "tests/durations/qml.json",
+    "tests/durations/sandbox.json",
+    "tests/durations/scripts.json",
+    "tests/durations/sources.json",
+    "tests/durations/store.json",
+    "tests/durations/tooling.json",
+    "tests/durations/trust.json",
+    "tests/durations/ui-backend.json",
+    "tests/durations/windows.json",
+    "tests/test_audit_log_explore.py",
+    "tests/test_sandbox.py",
+    "tests/test_sandbox_adversarial.py",
+    "tests/test_sandbox_ui_surfaces.py"
+   ],
+   "depends_on": [
+    "U56",
+    "U59"
+   ]
+  },
+  {
    "id": "U62",
    "name": "Follow-ups to U59 and U61: a limit's message, the Owned test, and what else a started program inherits",
    "findings": [
@@ -1043,7 +1143,20 @@
     1014,
     1015,
     1016,
-    1017
+    1017,
+    1010,
+    1019,
+    1020,
+    1027,
+    1024,
+    1026,
+    1029,
+    1030,
+    1031,
+    1032,
+    1033,
+    1034,
+    1035
    ],
    "files": [
     "src/appkata_core/http.py",
@@ -1056,7 +1169,24 @@
     "src/appkata/qml/AppDetail.qml",
     "scripts/appimage_trace.sh",
     "src/appkata_core/selfinstall.py",
-    "tests/test_backend.py"
+    "tests/test_backend.py",
+    "src/appkata/qml/Toast.qml",
+    "docs/requirements/R7-sources-perspective.md",
+    "src/appkata_core/forges.py",
+    "src/appkata_core/flatpak.py",
+    "src/appkata_core/pkgbackend.py",
+    "src/appkata_core/applog.py",
+    "src/appkata_core/windows.py",
+    "screenshots/src/render.js",
+    "packaging/windows/appkata.iss",
+    "src/appkata/app.py",
+    "tests/test_main.py",
+    "docs/requirements/R3-app-metadata.md",
+    "tests/test_sandbox.py",
+    "docs/hardening/mutation/survivors/windows.json",
+    "src/appkata/qml/ReviewDialog.qml",
+    "tests/test_dialog_contract.py",
+    "tests/test_windows.py"
    ],
    "depends_on": [
     "U58",
@@ -1073,7 +1203,8 @@
    "files": [
     "src/appkata_core/windows.py",
     "src/appkata_core/install.py",
-    "tests/test_windows.py"
+    "tests/test_windows.py",
+    "docs/requirements/R15-windows.md"
    ],
    "depends_on": [
     "U61"
@@ -14772,14 +14903,13 @@
    "finding": 933,
    "readiness": "ready",
    "files": [
+    "packaging/versions.env",
     "src/appkata/app.py",
-    "src/appkata/qml/AppDetail.qml",
-    "docs/requirements/R15-windows.md",
-    "tests/test_windows.py"
+    "docs/requirements/R15-windows.md"
    ],
    "size": "medium",
-   "proof": "On the Windows VM: hyperfine and ripgrep installs with the hardware backend, then the default lifted",
-   "note": "Check settled by #970's VM run (Dec 28): Qt Quick's batch renderer; U56 makes the software backend Windows' default; this unit finds the trigger. Needs the VM."
+   "proof": "The finding's own test",
+   "note": "Trigger found by U60 (Qt 6.12's recycled glyph nodes); closed with U64's native text on 6.12.1."
   },
   {
    "finding": 934,
@@ -15664,6 +15794,177 @@
    "size": "small",
    "proof": "The finding's own test",
    "note": "Found by U61's implementer (Dec 28)."
+  },
+  {
+   "finding": 1010,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "tests/test_trust.py",
+    "docs/requirements/R7-sources-perspective.md"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "The owner's walk thru of Dec 28: A, a part ending in .git names the repository; an address without one is refused."
+  },
+  {
+   "finding": 1019,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/qml/Toast.qml",
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "Found by U58's implementer (Dec 28)."
+  },
+  {
+   "finding": 1020,
+   "readiness": "ready",
+   "files": [
+    "tests/test_backend.py"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "Found by U58's implementer (Dec 28)."
+  },
+  {
+   "finding": 1021,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/app.py",
+    "docs/requirements/R15-windows.md",
+    "tests/test_backend.py",
+    "tests/test_windows.py"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "Found by U60's implementer (Dec 28), High; fixed in U60 (18000bb)."
+  },
+  {
+   "finding": 1023,
+   "readiness": "ready",
+   "files": [
+    "packaging/versions.env",
+    "src/appkata/app.py",
+    "docs/requirements/R15-windows.md",
+    "docs/build.md"
+   ],
+   "size": "medium",
+   "proof": "The finding's own test",
+   "note": "The owner's walk thru of Dec 28: A, a unit of its own."
+  },
+  {
+   "finding": 1027,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/gitsig.py",
+    "src/appkata_core/forges.py",
+    "src/appkata_core/flatpak.py",
+    "src/appkata_core/pkgbackend.py",
+    "src/appkata_core/applog.py",
+    "src/appkata_core/windows.py"
+   ],
+   "size": "medium",
+   "proof": "The finding's own test",
+   "note": "Found by #1018's round 1 (Dec 28): #982's class."
+  },
+  {
+   "finding": 1024,
+   "readiness": "ready",
+   "files": [
+    "screenshots/src/render.js"
+   ],
+   "size": "small",
+   "proof": "A test that each mockup text with a QML counterpart matches it",
+   "note": "Found by U58's implementer (Dec 28)."
+  },
+  {
+   "finding": 1026,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/app.py",
+    "packaging/windows/appkata.iss"
+   ],
+   "size": "small",
+   "proof": "A VM check after an uninstall",
+   "note": "Found by #1022's VM run (Dec 28)."
+  },
+  {
+   "finding": 1029,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/app.py",
+    "tests/test_main.py"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "Found by #1018's VM run (Dec 28)."
+  },
+  {
+   "finding": 1030,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/http.py",
+    "docs/requirements/R3-app-metadata.md",
+    "tests/test_forges.py"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "#1025's pass 1, P1-10 (Dec 28)."
+  },
+  {
+   "finding": 1031,
+   "readiness": "ready",
+   "files": [
+    "tests/test_sandbox.py"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "Found by #1025's round 1 (Dec 28)."
+  },
+  {
+   "finding": 1032,
+   "readiness": "ready",
+   "files": [
+    "docs/hardening/mutation/survivors/windows.json"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "Found by #1025's round 1 (Dec 28)."
+  },
+  {
+   "finding": 1033,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/qml/ReviewDialog.qml",
+    "tests/test_dialog_contract.py"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "Found by #1022's VM recheck (Dec 28)."
+  },
+  {
+   "finding": 1034,
+   "readiness": "ready",
+   "files": [
+    "src/appkata/qml/AppDetail.qml",
+    "tests/test_dialog_contract.py"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "Found by #1022's VM recheck (Dec 28)."
+  },
+  {
+   "finding": 1035,
+   "readiness": "ready",
+   "files": [
+    "src/appkata_core/applog.py",
+    "tests/test_windows.py"
+   ],
+   "size": "small",
+   "proof": "The finding's own test",
+   "note": "Found by #1018's round 2 (Dec 28)."
   }
  ],
  "shared_files": [
@@ -15768,7 +16069,25 @@
   "tests/test_version_reviews.py",
   "tests/test_windows.py",
   "tests/skips/tier1.txt",
-  "tests/skips/windows.txt"
+  "tests/skips/windows.txt",
+  "docs/requirements/R17-app-sandboxing/R17.12-self-update.md",
+  "src/appkata/qml/Toast.qml",
+  "src/appkata_core/http.py",
+  "src/appkata_core/selfinstall.py",
+  "src/appkata_core/sshsig.py",
+  "tests/durations/channels.json",
+  "tests/durations/docs.json",
+  "tests/durations/install.json",
+  "tests/durations/qml.json",
+  "tests/durations/sandbox.json",
+  "tests/durations/scripts.json",
+  "tests/durations/sources.json",
+  "tests/durations/store.json",
+  "tests/durations/tooling.json",
+  "tests/durations/trust.json",
+  "tests/durations/ui-backend.json",
+  "tests/durations/windows.json",
+  "tests/test_sandbox_adversarial.py"
  ],
  "set_aside": [
   {
@@ -15782,10 +16101,6 @@
   {
    "finding": 944,
    "why": "The owner's walk thru of Dec 27 (#945's item 15): B, built with the branch model's rewrite of R10.8 (#962)."
-  },
-  {
-   "finding": 1010,
-   "why": "The owner's choice (U59, Dec 28): where a repository ends in an address of a file with no forge words (refine)."
   }
  ]
 }

@@ -181,8 +181,8 @@ def _refusal(req: urllib.request.Request, sent_on_by: urllib.request.Request | N
         return ""
     shown = one_line(req.full_url)[:200]
     if sent_on_by is not None:
-        return f"the download was sent on to an address that isn't https: ({shown}), where AppKata doesn't follow it"
-    return f"AppKata downloads over https: only, and this isn't an https: address ({shown})"
+        return f"Download address unsupported: a redirect must go to an https: address ({shown})"
+    return f"Download address unsupported: must be an https: address ({shown})"
 
 
 def _host_as_sent(url: str) -> str:
@@ -244,13 +244,13 @@ def _host_as_sent(url: str) -> str:
         # up (`user@example.org`), so no such address was ever downloaded from, and an escaped divider before
         # the `@` passed the check below, which reads what follows it: `https://good.example%2f@evil.example/x`
         # (PR #970's review, P1-13). Not said back: it may be a password.
-        raise UnsupportedHost("Download address unsupported: user name before the host (remove it)")
+        raise UnsupportedHost("Download address unsupported: user name is not allowed")
     if escaped := _ESCAPED_IN_HOST.search(host_port):
         raise EscapedHost(f"Download address unsupported: host has an escaped '{urllib.parse.unquote(escaped[0])}' "
                           f"({escaped[0]}; write the host without escapes)")
     written, colon, port = host_port.partition(":")
     name = urllib.parse.unquote(written)        # as urllib sends it: Request.host is the host part with its escapes decoded
-    too_long = UnsupportedHost(f"Download address unsupported: host name longer than {_LONGEST_NAME} characters")
+    too_long = UnsupportedHost(f"Download address unsupported: host name must be less than {_LONGEST_NAME + 1} characters")
     if len(name) - name.endswith(".") > _LONGEST_NAME:
         raise too_long
     if name.isascii():
@@ -262,11 +262,10 @@ def _host_as_sent(url: str) -> str:
         # and fails as an address that isn't a valid one, with that failure's own words (_UNSENDABLE): a name
         # with no IDNA form, a port that is no number, a space or a control character.
         if not _a_host_and_port(host_port) and _is_sent(name, port):
-            raise UnsupportedHost("Download address unsupported: host is not a host name or an address with its port")
+            raise UnsupportedHost("Download address unsupported: host must be a name or an address:port")
         return url
     if why := two_hosts(name):
-        raise TwoHosts(f"AppKata doesn't download from this address ({one_line(url)[:200]}): {why}; "
-                         "written in its IDNA 2008 form (xn--…), it is one host")
+        raise TwoHosts(f"Download address unsupported ({one_line(url)[:200]}): {why} (write the host in its IDNA 2008 form, xn--…)")
     try:
         sent = _sent(name.lower())
     except UnicodeError:
@@ -323,8 +322,7 @@ def _request(url: str, headers: dict | None = None) -> urllib.request.Request:
     try:
         req = urllib.request.Request(_host_as_sent(url), headers={"User-Agent": UA, **(headers or {})})
     except ValueError:              # no scheme at all
-        raise NotFetched(f"AppKata downloads over https: only, and this isn't an https: address "
-                         f"({one_line(url)[:200]})") from None
+        raise NotFetched(f"Download address unsupported: must be an https: address ({one_line(url)[:200]})") from None
     if why := _refusal(req):
         raise NotFetched(why)
     return req
@@ -479,8 +477,8 @@ def download(url: str, dest: str, progress=None, cancel=None, timeout: float = 6
     part, meta_path = dest + ".part", dest + ".part.json"
     for path in (dest, part, meta_path):
         if what := _in_the_way(path):
-            raise InstallError(f"download failed: {what} is at {path}, where AppKata keeps this download; "
-                               "move or delete it, then try again")
+            raise InstallError(f"download failed: {what} is at {path}, where this download is kept "
+                               "(move or delete it, then try again)")
     try:
         meta = json.load(open(meta_path)) if os.path.exists(part) else {}
     except (OSError, ValueError):
@@ -659,7 +657,7 @@ def expected_sha256(asset: Asset, assets: list[Asset]) -> tuple[frozenset[str], 
         own = sums.name.lower() in (asset.name.lower() + ".sha256", asset.name.lower() + ".sha256sum")
         if found := _sha256_in(text, asset.name, own):
             return found, sums.name, ""
-        why.append(f"{name} is longer than 1 MB, and the part AppKata reads doesn't list this file" if cut
+        why.append(f"{name} is longer than 1 MB, and its first 1 MB doesn't list this file" if cut
                    else f"{name} doesn't list this file")
     return frozenset(), "", "; ".join(why)
 
@@ -1081,7 +1079,8 @@ def _link_refusal(link: str, own: tuple[str, ...] | None = None) -> str:
     that leads into them: the user's own `~/bin/tool -> /opt/tool` was replaced like any link
     (CR1.5-31)."""
     if os.path.lexists(link) and (not os.path.islink(link) or (own is not None and not _points_into(link, own))):
-        return f"{link} exists and isn't a link AppKata made; not replacing it"
+        from .windows import in_the_way     # (one text for every link's place, a `.cmd` file's and a junction's too)
+        return in_the_way(link)
     return ""
 
 
@@ -1387,7 +1386,7 @@ def _leave_fixed_layout(cur: dict, target: str) -> dict:
     folder), renamed into the versioned layout as AppKata starts updating it -- because it now runs
     sandboxed and can't update itself (R17.12; review 2, F3). An AppImage's fixed name is exactly where
     the versioned layout's stable-name link goes, so left in place it stopped the update ("exists and
-    isn't a link AppKata made"). Returns the entry as it is now, kept with the version it was."""
+    isn't a link"). Returns the entry as it is now, kept with the version it was."""
     path = cur.get("path", "")
     if path.lower().endswith(".appimage") and os.path.isfile(path) and not os.path.islink(path):
         stem = os.path.basename(path)[:-len(".AppImage")]
@@ -1417,7 +1416,7 @@ def _enter_fixed_layout(rec: dict, app: dict, portable: "Portable", target: str)
     aside = ""
     if fixed != cur["path"]:
         if os.path.lexists(fixed) and not _points_into(fixed, own) and fixed not in [k["path"] for k in kept]:
-            raise InstallError(f"{fixed} is where the app's own file goes, and isn't AppKata's; not replacing it")
+            raise InstallError(f"{fixed} is where the app's own file goes, and something else is there; not replacing it")
         _remove_links(rec.get("links", []), own)        # the stable link is exactly where an AppImage's fixed name is
         _swap_in(cur["path"], fixed)
         aside = _set_aside({"path": fixed})
@@ -1865,20 +1864,18 @@ def start_own_setup(rec: dict, args: str) -> int:
     from . import windows
     setup, want = rec.get("pendingSetup") or "", rec.get("pendingSha256") or ""
     if not os.path.isfile(setup):
-        raise SetupChanged("The downloaded AppKata setup is gone; update again.")
+        raise SetupChanged("Update not installed: downloaded setup missing. Update again")
     if not want:
-        raise SetupChanged("AppKata kept no checksum of its downloaded setup, so it wasn't run; update again.")
+        raise SetupChanged("Update not installed: no checksum kept for the downloaded setup. Update again")
     try:
         held = windows.open_held(setup)
     except FileNotFoundError:           # gone since the look above
-        raise SetupChanged("The downloaded AppKata setup is gone; update again.") from None
+        raise SetupChanged("Update not installed: downloaded setup missing. Update again") from None
     except OSError as e:
         log.warning("couldn't hold %s: %s", setup, e)
         if getattr(e, "winerror", None) in _OPEN_ELSEWHERE:
-            raise SetupUnchecked("Couldn't check the downloaded AppKata setup: another program has the file open. "
-                                 "Restart AppKata to try again.") from None
-        raise SetupChanged(f"The downloaded AppKata setup can't be opened ({e.strerror or e}), "
-                           "so it wasn't run; update again.") from None
+            raise SetupUnchecked("Update not installed: another program has the downloaded setup open. Restart to try again") from None
+        raise SetupChanged(f"Update not installed: downloaded setup can't be opened ({e.strerror or e}). Update again") from None
     with held as f:
         try:
             length = windows.checked_length(f, want)
@@ -1886,10 +1883,9 @@ def start_own_setup(rec: dict, args: str) -> int:
             if not _read_refused(e):
                 raise
             log.warning("couldn't read %s, which is open: %s", setup, e)
-            raise SetupUnchecked("Couldn't check the downloaded AppKata setup: another program has the file open. "
-                                 "Restart AppKata to try again.") from None
+            raise SetupUnchecked("Update not installed: another program has the downloaded setup open. Restart to try again") from None
         if length is None:
-            raise SetupChanged("The downloaded AppKata setup changed after AppKata checked it, so it wasn't run; update again.")
+            raise SetupChanged("Update not installed: downloaded setup changed after it was checked. Update again")
         status, _ = windows.authenticode(setup)
         # Its bytes are the ones downloaded (the SHA-256 just read), so the signature is asked one thing: has
         # the file lost what it was verified by? A setup recorded as signed must still be; one recorded with
@@ -1901,10 +1897,26 @@ def start_own_setup(rec: dict, args: str) -> int:
         if now == "bad" or was == "bad" or (was == "signed" and now != "signed"):
             log.warning("%s: its signature was %r when it was downloaded and is %r now", setup, rec.get("pendingSignature"), status)
             if not status:              # Windows' check gave no answer (windows.authenticode logs why)
-                raise SetupUnchecked("Couldn't check the downloaded AppKata setup's digital signature. Restart AppKata to try again.")
-            raise SetupChanged("The downloaded AppKata setup's digital signature no longer checks as it did, "
-                               "so it wasn't run; update again.")
-        return windows.shell_execute(setup, args, elevate=False, wait=True, timeout=float("inf"))
+                raise SetupUnchecked("Update not installed: downloaded setup's digital signature couldn't be checked. Restart to try again")
+            raise SetupChanged("Update not installed: downloaded setup's digital signature changed after it was checked. Update again")
+        return windows.shell_execute(setup, own_setup_arguments(args), elevate=False, wait=True, timeout=float("inf"))
+
+
+def own_setup_arguments(args: str) -> str:
+    """The setup's arguments, with the data folder this AppKata was started with (`--data-dir`), if
+    any, as `/DATADIR="<folder>"`: the setup gives it, as `--data-dir`, to each AppKata it starts
+    (appkata.iss, DataDirArgument).
+
+    The setup is started as any program is, with the user's environment, which has nothing of
+    `--data-dir` (platform.child_env), and the AppKatas it starts are given the setup's. So from
+    an AppKata on a folder of its own, the setup's `--setup-stopped` start looked for the AppKata
+    of the default folder, found none, and kept the reason there, where the one waiting for it
+    never read it; and `--after-update` opened AppKata on the default folder (PR #1018's review,
+    P1-4). No folder's name holds a `"` on Windows, and Inno Setup reads a quoted value to its
+    closing quote, a backslash before it included."""
+    from .platform import own_data_dir
+    folder = own_data_dir()
+    return f'{args} /DATADIR="{folder}"' if folder else args
 
 
 # Why AppKata's own setup installed nothing, as the setup says it to the AppKata it starts again
@@ -1912,8 +1924,7 @@ def start_own_setup(rec: dict, args: str) -> int:
 # the user (R2.11.5). The setup stops before it changes anything, so the version that was installed
 # is whole and its downloaded setup still waits for Restart AppKata (CR1, #671).
 SETUP_STOPPED = {
-    "other-account": "AppKata is open in another account, so the update wasn't installed. "
-                     "Quit AppKata in that account, then Restart AppKata to try again.",
+    "other-account": "Update not installed: open in another account. Quit it there, then Restart to try again",
 }
 
 
@@ -1921,7 +1932,7 @@ def _elevated_refusal(code: int) -> None:
     """Raise for what windows.run_elevated() and run_held() say of a file they didn't start (R15.7.5)."""
     from . import windows
     if code == windows.CHANGED:
-        raise InstallError("the downloaded file changed after AppKata checked it; nothing was installed")
+        raise InstallError("the downloaded file changed after it was checked; nothing was installed")
     if code == windows.NOT_STARTED:
         raise InstallError("Windows couldn't make the administrators' copy of the installer or start it; nothing was installed")
 
@@ -2037,7 +2048,7 @@ def _check_before_placing(prev: dict, app: dict, portable: "Portable", app_id: s
         if shim and os.path.exists(shim):
             with open(shim, encoding="utf-8", errors="replace") as f:
                 if not f.read().startswith(windows.SHIM_MARK):
-                    raise InstallError(f"{shim} exists and isn't a command link AppKata made; not replacing it")
+                    raise InstallError(windows.in_the_way(shim))
         return
     tool_maybe = bool(app.get("menuFromDefault")) and OS == "linux" and kind in ("appimage", "tarball")
     if portable.app_menu and not prev.get("selfInstalled") and not tool_maybe:
@@ -2149,7 +2160,7 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
     itself (app["autoUpdate"], R4.10) goes into its folder without a version number."""
     portable = portable or Portable()
     if app.get("foreign"):
-        raise InstallError("installed outside AppKata; uninstall that copy first")   # R4.5.3
+        raise InstallError("installed another way (uninstall that copy first)")   # R4.5.3
     if kind in ("deb", "rpm") and tools_missing(kind):
         # Asked before the download. The file can be another family's package, chosen by a download
         # filter or kept as the install's kind from a computer that had the tools: `rpm` or
@@ -2458,8 +2469,8 @@ def _install_bundle(file: str, add_flathub: bool = False, had_it: bool = False) 
             raise InstallError(str(e)) from None
     before, had = flatpak.remote_facts(), flatpak.listed()
     if before is None or had is None:
-        raise InstallError("flatpak couldn't list your remotes and apps, so AppKata can't tell what a bundle would add to "
-                           "them; nothing was installed")
+        raise InstallError("flatpak couldn't list your remotes and apps, so what a bundle would add to them isn't known; "
+                           "nothing was installed")
     p = flatpak.run(["install", "--user", "-y", "--noninteractive", file])
     app_id, failed = "", None
     try:
@@ -2485,11 +2496,11 @@ def _install_bundle(file: str, add_flathub: bool = False, had_it: bool = False) 
     if app_id and not updated:
         flatpak.run(["uninstall", "--user", "--noninteractive", "-y", app_id])
     if after is None and updated:
-        return app_id, ("flatpak couldn't list your remotes after it installed the bundle, so AppKata can't tell what "
-                        f"the bundle added to them. `flatpak remotes --user` lists them. {kept}")
+        return app_id, ("flatpak couldn't list your remotes after it installed the bundle, so what the bundle added "
+                        f"to them isn't known. `flatpak remotes --user` lists them. {kept}")
     if after is None:
-        raise InstallError("flatpak couldn't list your remotes after it installed the bundle, so AppKata can't tell what "
-                           "the bundle added to them, and didn't keep the app. `flatpak remotes --user` lists them")
+        raise InstallError("flatpak couldn't list your remotes after it installed the bundle, so what the bundle added "
+                           "to them isn't known, and the app wasn't kept. `flatpak remotes --user` lists them")
 
     def theirs() -> list[str]:
         listed = flatpak.run(["list", "--user", "--all", "--columns=ref,origin"])
@@ -2505,20 +2516,20 @@ def _install_bundle(file: str, add_flathub: bool = False, had_it: bool = False) 
     still = [name for name in added if now_there is None or name in now_there]
     what = ", ".join(f"{shown(name)} ({shown(url, 200) or 'no address'})" for name, url in added.items())
     if updated and still:
-        return app_id, (f"This Flatpak bundle set up a remote of its own on this computer, {what}, and AppKata couldn't "
-                        f"take it out again: {', '.join(shown(one) for one in still)} is still there. {kept}")
+        return app_id, (f"This Flatpak bundle set up a remote of its own on this computer, {what}, which couldn't be "
+                        f"taken out again: {', '.join(shown(one) for one in still)} is still there. {kept}")
     if updated:
         with_it = f", with what it installed for the app from that remote, which nothing updates now: {shown(', '.join(refs), 300)}"
-        return app_id, (f"This Flatpak bundle set up a remote of its own on this computer, {what}. AppKata took the remote "
+        return app_id, (f"This Flatpak bundle set up a remote of its own on this computer, {what}. The remote was taken "
                         f"out again. {kept}{with_it if refs else ''}")
     left = still + theirs()
     own_error = f"{str(failed).rstrip('.')}. " if failed else ""       # why flatpak's install failed, before what the bundle left
     if left:
-        raise InstallError(f"{own_error}This Flatpak bundle set up a remote of its own on this computer, {what}, and AppKata "
-                           f"couldn't take all of it out again: {', '.join(shown(one) for one in left)} is still there. "
+        raise InstallError(f"{own_error}This Flatpak bundle set up a remote of its own on this computer, {what}, and not all of it "
+                           f"could be taken out again: {', '.join(shown(one) for one in left)} is still there. "
                            "The app was not installed")
-    refusal = (f"{own_error}This Flatpak bundle set up a remote of its own on this computer, {what}. AppKata took it out again, "
-               "with what was installed from it, and didn't install the app")
+    refusal = (f"{own_error}This Flatpak bundle set up a remote of its own on this computer, {what}. It was taken out again, "
+               "with what was installed from it, and the app wasn't installed")
     # Flathub's own repository, and the user has no Flathub: "Add Flathub?" (R16.3.4), where adding it is what the install
     # lacks. That is an install flatpak made, of an app AppKata hadn't installed before, and one not yet made again.
     asks = failed is None and not had_it and not add_flathub
@@ -2545,7 +2556,7 @@ def _bundle_app(printed: str) -> str:
     Flatpak still installed (CR1.3-44). No ID that flatpak doesn't confirm reaches a record."""
     refs = _bundle_refs(printed)
     if not refs:
-        raise InstallError("flatpak didn't say which app it installed, so AppKata can't keep track of it")
+        raise InstallError("flatpak didn't say which app it installed, so it can't be tracked")
     app_id = refs[-1]              # what a bundle needs is installed before the bundle's own app
     inf = flatpak.info(app_id)
     if not inf or not inf.get("ref", f"app/{app_id}/").startswith(f"app/{app_id}/"):
@@ -2822,7 +2833,7 @@ def _relink(link: str, to: str) -> None:
     if os.path.islink(link) and os.readlink(link) == to:
         return
     if os.path.lexists(link) and not os.path.islink(link):
-        raise OSError(f"{link} isn't a link AppKata made")
+        raise OSError(f"{link} isn't a link")
     if os.path.lexists(link):
         os.remove(link)
     os.makedirs(os.path.dirname(link), exist_ok=True)
@@ -3031,7 +3042,7 @@ def _uninstall_windows(name: str, rec: dict) -> None:
     from . import windows
     entry = rec.get("entry")
     if OS != "windows" or not entry:
-        raise InstallError(f"AppKata doesn't know how to uninstall {name}; uninstall it from Windows Settings → Apps")
+        raise InstallError(f"no uninstall command is known for {name} (uninstall it from Windows Settings → Apps)")
     prog, args, elevate = windows.uninstall_command(entry, rec.get("installer", ""))
     if not prog:
         raise InstallError(f"{name}'s Uninstall entry has no uninstall command; uninstall it from Windows Settings → Apps")
@@ -3395,7 +3406,8 @@ def _launch_windows(name: str, rec: dict) -> None:
         if rec.get("msix"):
             windows.powershell("$p=Get-AppxPackage | ? PackageFullName -eq $env:AK_N | Select -First 1;"
                                "$id=@((Get-AppxPackageManifest $p).Package.Applications.Application)[0].Id;"
-                               "Start-Process ('shell:AppsFolder\\' + $p.PackageFamilyName + '!' + $id)", {"AK_N": rec["msix"]})
+                               "Start-Process ('shell:AppsFolder\\' + $p.PackageFamilyName + '!' + $id)", {"AK_N": rec["msix"]},
+                               started=True)        # the app's start: the user's environment, as every road's (CR1, #982)
             return
         icon = ((rec.get("entry") or {}).get("DisplayIcon") or "").split(",")[0].strip('"')
         if icon.lower().endswith(".exe") and os.path.isfile(icon) and not re.search(r"unins|uninstall", icon, re.I):
@@ -3489,7 +3501,7 @@ def install_channel(db: DB, app: dict, option: dict, progress=None, cancel=None,
     `option` is a card from channels.options(). Returns the install record (also stored)."""
     from . import channels
     if app.get("foreign"):
-        raise InstallError("installed outside AppKata; adopt or uninstall that copy first")   # R4.5.3, R16.4.2
+        raise InstallError("installed another way (adopt or uninstall that copy first)")   # R4.5.3, R16.4.2
     if phase:
         phase("Installing")
     if option["channel"] == "flatpak":
@@ -3570,7 +3582,7 @@ def set_pinned(db: DB, url: str, pinned: bool) -> None:
     row = db.one("SELECT record FROM installs WHERE url=?", (url,))
     rec = json.loads(row["record"] or "{}") if row else {}
     if rec.get("channel") == "package":
-        raise InstallError("packages can't be pinned from AppKata; that would change the whole system")
+        raise InstallError("packages can't be pinned: that would change the whole system")
     if rec.get("channel") == "flatpak":
         try:
             (flatpak.mask if pinned else flatpak.unmask)(rec["flatpak"], rec.get("installation") == "system")

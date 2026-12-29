@@ -543,17 +543,77 @@ def built_on(got, f, commit):
     return {c for n, c in enumerate(got.owners[f]) if on >> n & 1}
 
 
-def test_each_method_of_owned_is_asked_by_the_product():
+def product_sources() -> dict[str, str]:
     src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
-    text = ""
+    sources = {}
     for folder, _, files in os.walk(src):
         for name in files:
             if name.endswith(".py"):
                 with open(os.path.join(folder, name), encoding="utf-8") as f:
-                    text += f.read()
+                    sources[os.path.relpath(os.path.join(folder, name), src)] = f.read()
+    return sources
+
+
+def methods_of_owned_nothing_asks(sources: dict[str, str]) -> list[str]:
+    """The methods of `Owned` that no code of the product reaches, read from its syntax: a method is asked where a
+    function outside the class calls it on a value that is an `Owned` there, one it made (`owned = Owned(...)`) or
+    was given as one (`owned: Owned`), and a method only the class calls is reached when one that calls it is
+    (making one reaches `__init__`)."""
+    import ast
+    asked, calls = set(), {}
+    for text in sources.values():
+        tree = ast.parse(text)
+        own = set()
+        for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == "Owned"):
+            own |= set(ast.walk(cls))
+            for m in (n for n in cls.body if isinstance(n, ast.FunctionDef)):
+                calls[m.name] = {n.func.attr for n in ast.walk(m) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                                 and isinstance(n.func.value, ast.Name) and n.func.value.id == "self"}
+        for f in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n not in own):
+            a = f.args
+            is_one = {arg.arg for arg in a.posonlyargs + a.args + a.kwonlyargs if arg.annotation is not None
+                      and re.search(r"\bOwned\b", ast.unparse(arg.annotation))}
+            for n in ast.walk(f):
+                if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call) and re.fullmatch(r"(\w+\.)?Owned", ast.unparse(n.value.func)):
+                    is_one |= {t.id for t in n.targets if isinstance(t, ast.Name)}
+                    asked.add("__init__")
+            asked |= {n.func.attr for n in ast.walk(f) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                      and isinstance(n.func.value, ast.Name) and n.func.value.id in is_one}
+    reached, more = set(), asked & set(calls)
+    while more:
+        reached |= more
+        more = {name for m in more for name in calls[m] if name in calls} - reached
+    return sorted(set(calls) - reached)
+
+
+def test_each_method_of_owned_is_asked_by_the_product():
+    """P2-5's class test, by the syntax of src. It looked for the text `.<name>(` anywhere in src, which is there for
+    `start` 23 times apart from `Owned`'s (`t.start()`, `m.start(4)`, `tour.start()`), and for `way` only in
+    `Owned`'s own body: with both callers of `Owned.start` taken out it passed, and it would pass a method that
+    only the class calls from a method nothing calls (CR1 #974). How it slipped past: the search was written for
+    the one method it was made for, `built_on`, whose name is nowhere else. The class is "a check by a name's
+    text, where the name is a common word", so the check reads calls on an `Owned` value, and is itself held, below,
+    to naming a method whose callers are taken out."""
+    sources = product_sources()
     methods = [name for name, value in vars(gitsig.Owned).items() if callable(value) and not name.startswith("__")]
-    assert {"built", "way", "start"} <= set(methods) and "built_on" not in methods
-    assert [name for name in methods if not re.search(rf"\.{name}\(", text)] == []
+    assert {"built", "way", "start", "above", "_order", "_find", "_differs", "_down"} == set(methods)
+    assert methods_of_owned_nothing_asks(sources) == []
+    # with the two callers of `start` taken out, `start` is named, though `.start(` is still written in src
+    core = os.path.join("appkata_core", "")
+    assert sources[core + "sync.py"].count("owned.start()") == sources[core + "gitsig.py"].count("owned.start()") == 1
+    without = {name: text.replace("owned.start()", '""') for name, text in sources.items()}
+    assert methods_of_owned_nothing_asks(without) == ["start"] and re.search(r"\.start\(", "".join(without.values()))
+    # and with those of `built` and `above`, so is `way`, which only the two of them call: `self.way(` is still there
+    without = {name: re.sub(r"\bowned\.(built|above)\(f\)", "{}", text) for name, text in sources.items()}
+    assert methods_of_owned_nothing_asks(without) == ["above", "built", "way"] and re.search(r"\.way\(", "".join(without.values()))
+    # a method of another class by the same name, or a call on a value that is no `Owned`, asks nothing of it
+    made_up = {"a.py": "class Owned:\n    def __init__(self):\n        self.go()\n    def go(self): pass\n    def start(self): pass\n    def idle(self): self.idle()\n",
+               "b.py": "import a\nclass Other:\n    def run(self, t, owned: 'a.Owned'):\n        t.start()\n        self.start()\n"}
+    assert methods_of_owned_nothing_asks(made_up) == ["__init__", "go", "idle", "start"]
+    made_up["b.py"] += "def make():\n    owned = a.Owned()\n    return owned\n"
+    assert methods_of_owned_nothing_asks(made_up) == ["idle", "start"]
+    made_up["b.py"] += "def use(owned: a.Owned):\n    return owned.start()\n"
+    assert methods_of_owned_nothing_asks(made_up) == ["idle"]
 
 
 def test_a_files_owners_are_the_requirements_rule_on_generated_histories(tmp_path, monkeypatch):
@@ -1507,10 +1567,50 @@ def test_a_signature_by_an_ssh_key_of_a_type_that_is_not_checked_is_not_applied_
     theirs = with_signature(repo, armored(sshsig_blob(key_type=key_type.encode(), signature_type=key_type.encode())))
     t = synced(env, tid)
     assert (t["problem"], t["verified_commit"]) == ("bad", first) and rows(db, tid)["Xz"]["trust"] == 5
-    assert t["problem_detail"] == f"Commit {theirs[:7]}, which last changed AppKata.md: unsupported key type {key_type}. Nothing newer is applied."
+    assert t["problem_detail"] == f"Commit {theirs[:7]}, which last changed AppKata.md: key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256. Nothing newer is applied."
     assert [a["pending"] for a in db.all("SELECT * FROM authorities WHERE trust_id=?", (tid,))] == [0]     # the first one alone
     p = sync.preview_trust(Http(), repo.url)
-    assert p.error == f"The signature on {theirs[:7]}, which last changed AppKata.md, couldn't be verified: unsupported key type {key_type}." and not p.signers
+    assert p.error == f"The signature on {theirs[:7]}, which last changed AppKata.md, couldn't be verified: key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256." and not p.signers
+
+
+# CR1 #971 (#965's review, P2-7; latent). A reason quotes the signature's key type, hash and namespace, which are their
+# writer's: of any length, with any line breaks. `sshsig.verify` quoted them as read, and Add trust's error and a
+# Trust's sync detail (stored, shown on its row) wrote the reason whole: a key type of 3,000,000 characters made a
+# detail of 3,000,090, and one with a line break started a line of its own. #965 bounded the reason where an import
+# quotes it and nowhere else. How it slipped past: every test of a reason gave it a key type OpenSSH has, and P2-3's
+# test asked the one place it was written for. The class is "text of the signature's writer quoted into a message
+# with no bound", so it is bounded where the reason is made, and each of the three names is long and of several
+# lines here, in each place a reason goes: the check, Add trust's error and a sync's detail.
+# (Since the owner's answer to #1025's P1-11 a reason says the key types and hashes that work and quotes neither: of
+# the three names only the namespace is still quoted, and bounded.)
+LONG_NAMES = {"a key type": (dict(key_type=b"k" * 100_000, signature_type=b"k" * 100_000), "key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256"),
+              "a key type of several lines": (dict(key_type=b"k\nERROR forged\r\n\x1b[2Jx\xe2\x80\xa8y\xe2\x80\xaez"), "key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256"),
+              "a signature type": (dict(signature_type=b"s\nERROR forged" + b"s" * 100_000), "signature type must be ssh-ed25519 for an ssh-ed25519 key"),
+              "a hash": (dict(hash_name=b"sha\n512" + b"h" * 100_000), "hash must be sha256 or sha512"),
+              "a namespace": (dict(namespace=b"git\n" + b"n" * 100_000), "signature namespace is 'git " + "n" * 27 + "…" + "n" * 32 + "', expected 'git'")}
+
+
+@pytest.mark.parametrize("what", list(LONG_NAMES))
+def test_a_signatures_reason_is_one_bounded_line_whatever_the_signature_names(env, what):
+    from appkata_core.install import one_line
+    repo, db, root = env
+    fields, reason = LONG_NAMES[what]
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "second")
+    theirs = with_signature(repo, armored(sshsig_blob(**fields)))
+    chk = gitsig.check_commit(repo, theirs)
+    assert (chk.status, chk.reason) == ("bad", reason) and len(reason) <= 120 and reason == one_line(reason)
+    t = synced(env, tid)
+    assert (t["problem"], t["verified_commit"]) == ("bad", first)
+    assert t["problem_detail"] == f"Commit {theirs[:7]}, which last changed AppKata.md: {reason}. Nothing newer is applied."
+    p = sync.preview_trust(Http(), repo.url)
+    assert p.error == f"The signature on {theirs[:7]}, which last changed AppKata.md, couldn't be verified: {reason}." and not p.signers
+    r = " ".join(reqdocs.item("R7.6.1").split())
+    assert ("A signature's reason says what works and quotes neither its key type, its signature type nor its hash (\"hash must be sha256 or sha512\", "
+            "\"key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256\", \"signature type must be rsa-sha2-256 or rsa-sha2-512 for an ssh-rsa "
+            "key\"); a namespace it quotes is 64 characters of it at most, its start and its end, on one line, in Add trust's message and in a "
+            "Trust's problem (R10.8).") in r
 
 
 def test_a_commit_signed_with_an_rsa_key_too_large_to_check_is_refused_with_its_reason(env):
@@ -5020,24 +5120,27 @@ def test_an_https_address_that_is_refused_is_told_what_an_https_address_is_held_
 # no other, at `locate`, at Add trust's check and at an import, and for the hosts of every other test's lists:
 # one that is told a limit is over it by a count made here, apart from the rule, and a host in ASCII that is
 # refused is always told one.
-OVER_A_LIMIT = {"253-written": (".".join(["a" * 50] * 5), "that address's host is over 253 characters, the most a name has"),
-                "253-written-and-a-final-dot": (".".join(["a" * 50] * 5) + ".", "that address's host is over 253 characters, the most a name has"),
-                "253-written-in-another-script": (".".join(["u\u0308" * 31] * 4 + ["aaa"]), "that address's host is over 253 characters, the most a name has"),
-                "253-as-sent": (".".join(["ü" * 50] * 4 + ["a" * 26]), "that address's host is over 253 characters in its IDNA form, the most a name has"),
-                "a-part-of-64": ("a" * 64 + ".example", "a part of that address's host, between two dots, is over 63 characters"),
-                "a-part-of-64-in-another-script": ("u\u0308" * 32 + ".example", "a part of that address's host, between two dots, is over 63 characters"),
-                "a-part-of-64-as-sent": ("ü" * 58 + ".example", "a part of that address's host, between two dots, is over 63 characters in its IDNA form"),
-                "an-empty-part": ("a..example", "that address's host has two dots with nothing between them"),
-                "an-empty-part-last": ("example.org..", "that address's host has two dots with nothing between them"),
-                "an-empty-part-in-another-script": ("münchen..example", "that address's host has two dots with nothing between them")}
+OVER_A_LIMIT = {"253-written": (".".join(["a" * 50] * 5), "Trust address unsupported: host name must be less than 254 characters"),
+                "253-written-and-a-final-dot": (".".join(["a" * 50] * 5) + ".", "Trust address unsupported: host name must be less than 254 characters"),
+                "253-written-in-another-script": (".".join(["u\u0308" * 31] * 4 + ["aaa"]), "Trust address unsupported: host name must be less than 254 characters"),
+                "253-as-sent": (".".join(["ü" * 50] * 4 + ["a" * 26]), "Trust address unsupported: host name must be less than 254 characters in its IDNA form"),
+                "a-part-of-64": ("a" * 64 + ".example", "Trust address unsupported: each part of the host name must be less than 64 characters"),
+                "a-part-of-64-in-another-script": ("u\u0308" * 32 + ".example", "Trust address unsupported: each part of the host name must be less than 64 characters"),
+                "a-part-of-64-as-sent": ("ü" * 58 + ".example", "Trust address unsupported: each part of the host name must be less than 64 characters in its IDNA form"),
+                "an-empty-part": ("a..example", "Trust address unsupported: each part of the host name must have at least one character"),
+                "an-empty-part-last": ("example.org..", "Trust address unsupported: each part of the host name must have at least one character"),
+                "an-empty-part-in-another-script": ("münchen..example", "Trust address unsupported: each part of the host name must have at least one character")}
 
 
 @pytest.mark.parametrize("host, said", [pytest.param(*case, id=name) for name, case in OVER_A_LIMIT.items()])
 def test_an_https_host_over_a_limit_of_a_name_is_told_that_limit_and_nothing_else(tmp_path, host, said):
     from appkata_core import transfer
     assert said in (gitsig.HOST_TOO_LONG, gitsig.HOST_TOO_LONG_AS_SENT, gitsig.PART_TOO_LONG, gitsig.PART_TOO_LONG_AS_SENT, gitsig.EMPTY_PART)
-    # the owner's rule for a message: what is wrong, tersely, and never the app's name
-    assert len(said) <= 90 and "AppKata" not in said and gitsig._over_a_limit(host) == said
+    # the owner's rule for a message (CR1 #1009): never the app's name, "<thing> <state>: <cause>", and of a limit what
+    # works ("must be less than", "must have at least"), never what the host is over
+    assert len(said) <= 110 and "AppKata" not in said and gitsig._over_a_limit(host) == said
+    assert re.fullmatch(r"Trust address unsupported: (host name|each part of the host name) must (be less than (254|64) characters( in its IDNA form)?"
+                        r"|have at least one character)", said) and " over " not in said
     for url in (f"https://{host}/jo/reviews.git", f"https://git@{host}:8443/jo/AppKata.md", f"https://{host}"):
         with pytest.raises(gitsig.GitError) as e:
             gitsig.locate(url)
@@ -5061,8 +5164,106 @@ def test_an_https_host_over_a_limit_of_a_name_is_told_that_limit_and_nothing_els
                 gitsig.locate(url)
             assert str(e.value) == gitsig.NOT_AN_SSH_ADDRESS
     r = " ".join(reqdocs.item("R7.6.1").split())
-    assert ("for one that starts `https://`, what an https address is held to, or, when its host is over one of a name's limits, that limit and "
-            "nothing else: the name's 253 characters or a part's 63, as it is written or in its IDNA form, or a part with nothing in it.") in r
+    assert ("for one that starts `https://`, what an https address is held to, or, when its host is over one of a name's limits, what works for "
+            "that limit and nothing else, as \"Trust address unsupported: host name must be less than 254 characters\": the host name less than 254 "
+            "characters or each part of it less than 64, as it is written or \"in its IDNA form\", or each part with at least one character.") in r
+
+
+# CR1 #975 (#965's pass 3). R7.6.1 named three messages, the SSH one, the https one and a limit's, "that limit and
+# nothing else", and went on "Either message says that the scheme is written in small letters": read together, a
+# limit's message said only the limit and said the scheme too. How it slipped past: the sentence was written when
+# there were two messages, and the third was added before it (7c47251) with no test reading the two together.
+# The class is a sentence of a requirement that counts what another has since added to, so the sentence names its
+# two messages, and each message is held here to what it says of them and of a limit's.
+def test_a_limits_message_says_nothing_of_the_scheme_and_is_told_only_where_it_is_in_small_letters():
+    for said in (gitsig.NOT_AN_SSH_ADDRESS, gitsig.NOT_AN_HTTPS_ADDRESS):
+        assert ":// in small letters" in said
+    for said in (gitsig.HOST_TOO_LONG, gitsig.HOST_TOO_LONG_AS_SENT, gitsig.PART_TOO_LONG, gitsig.PART_TOO_LONG_AS_SENT, gitsig.EMPTY_PART):
+        assert "small letters" not in said and "://" not in said and "scheme" not in said
+    for host, _ in OVER_A_LIMIT.values():
+        assert gitsig._over_a_limit(host)
+        for scheme in ("HTTPS", "Https", "httpS"):
+            with pytest.raises(gitsig.GitError) as e:
+                gitsig.locate(f"{scheme}://{host}/jo/reviews.git")
+            assert str(e.value) == gitsig.NOT_AN_HTTPS_ADDRESS
+    r = " ".join(reqdocs.item("R7.6.1").split())
+    assert ("The SSH message and the https one say that the scheme is written in small letters, and an address "
+            "whose scheme isn't is told the one for its form; a limit's message is given only to an address whose scheme is, and says "
+            "nothing of it.") in r and "Either message" not in r
+
+
+# CR1 #972 (#965's pass 3). The message's rule made a part's IDNA form by nameprep and Punycode, and the codec that
+# refuses the host has two more steps (`ToASCII`): a part that starts `xn--` and isn't in ASCII has no form, and
+# neither has one nameprep maps to nothing. Each was measured by a form made up for it, so a host over no limit,
+# refused for having no IDNA form, was told a limit "in its IDNA form". How it slipped past: the test below held
+# the two "in its IDNA form" messages to the codec's refusing the host, which is so of every host with no form,
+# and none of its parts was one of these. The class is "the message's rule counts what the refusing rule doesn't",
+# so the test counts each limit by the codec's own form of each part and its own reason for having none, and
+# every host is told exactly what that count says: these, with the parts of them among the 1,000.
+NO_IDNA_FORM = {"an-xn-part-outside-ascii-of-63": ("xn--" + "ü" * 59 + ".example", 71),
+                "xn-parts-outside-ascii-of-224": (".".join(["xn--" + "ü" * 40] * 5), 224),
+                "a-part-mapped-to-nothing-of-234": (".".join(["ü" + "a" * 55] * 3 + ["\u00ad", "a" * 61]), 234),
+                "a-part-mapped-to-nothing-beside-a-long-one": ("\u00ad." + "ü" * 58 + ".example", 68)}
+
+
+@pytest.mark.parametrize("host, length", [pytest.param(*case, id=name) for name, case in NO_IDNA_FORM.items()])
+def test_an_https_host_with_a_part_that_has_no_idna_form_is_told_no_limit_in_that_form(host, length):
+    assert len(host) == length and max(map(len, host.split("."))) <= 63
+    with pytest.raises(UnicodeError) as e:
+        host.encode("idna")
+    assert e.value.reason in ("Label starts with ACE prefix", "label empty")
+    assert gitsig._over_a_limit(host) == ""
+    with pytest.raises(gitsig.GitError) as e:
+        gitsig.locate(f"https://{host}/jo/reviews.git")
+    assert str(e.value) == gitsig.NOT_AN_HTTPS_ADDRESS
+
+
+# CR1 #973 (#965's pass 3). The message's rule split a host at the four dots Python's codec ends a part at, and the
+# rule that refuses reads `.` alone as a dot: `。`, `．` and `｡` are characters to it, of no host. So a host that
+# starts with one was told "two dots with nothing between them", of one dot with nothing before it, where what is
+# wrong is the character. How it slipped past: #972's, from the other side: the test split a host as the message's
+# rule did. The class is the same, and the count below splits at `.` as the refusing rule does. A host told the 253
+# as it is written is over it with those characters counted as the characters they are.
+#
+# #1011's review, P1-4 (the owner's answer, B). That left one limit told by a count the refusing rule doesn't make:
+# a part's 63 as it is written was counted between `.` alone, and the rule's own 63 (`http._idna`) is counted between
+# all four dots. So 40 `a`, `。` and 23 `a` was told "a part ... is over 63 characters", and the rule refuses it for
+# its `。` alone: with `.` in its place the host is taken. A part's 63 as written is told where the rule counts it,
+# and that host is told what an https address is held to. How it slipped past: each test of a limit's message has
+# a count of its own beside the message's, and #973 moved both to `.` together; none asked the rule. The class is
+# "a message's reason that isn't the refusal's", and its test is the invariant after the count's, which asks the
+# rule itself, piece by piece, whether it refuses a host for the limit the host is told.
+IDNA_DOTS = {"first": ("。example.org", ""), "first-full-width": ("．example.org", ""), "first-half-width": ("｡example.org", ""),
+             "first-in-a-part": ("a.。b.example", ""), "two-together": ("a。。b.example", ""), "last": ("example.org。", ""),
+             "after-a-name-of-253": (".".join(["a" * 50] * 4 + ["a" * 49]) + "。", "HOST_TOO_LONG"),
+             "in-a-part-of-64": ("a" * 40 + "。" + "a" * 23 + ".example", ""),
+             "beside-a-part-of-64": ("a" * 64 + "。b.example", "PART_TOO_LONG"),
+             "in-a-part-of-63-that-would-be-64-as-sent": ("ü" * 57 + "。.example", ""),
+             "a-real-empty-part-beside-one": ("a..。b.example", "EMPTY_PART")}
+
+
+@pytest.mark.parametrize("host, limit", [pytest.param(*case, id=name) for name, case in IDNA_DOTS.items()])
+def test_an_https_host_with_another_of_idnas_dots_is_told_a_limit_only_as_the_rule_reads_its_parts(host, limit):
+    said = getattr(gitsig, limit) if limit else ""
+    assert gitsig._HTTPS.match(f"https://{host}/x") and gitsig._over_a_limit(host) == said
+    for url in (f"https://{host}/jo/reviews.git", f"https://{host}"):
+        with pytest.raises(gitsig.GitError) as e:
+            gitsig.locate(url)
+        assert str(e.value) == (said or gitsig.NOT_AN_HTTPS_ADDRESS)
+
+
+def hosts_the_count_draws():
+    """The hosts the two tests below ask: each part alone and each pair of parts, each part four times before a last
+    one that brings the whole to either side of 253, and the hosts of every other test of an https host's limits,
+    all with and without a final dot where the pattern takes them."""
+    parts = ["a", "a" * 63, "a" * 64, "A" * 64, "", "xn--tda", "ü", "ü" * 57, "ü" * 58, "u\u0308" * 31, "u\u0308" * 32, "ａ" * 60, "a" * 50, "ü" * 50, "ß", "a-",
+             "\u0301a", "exa⒈", "xn--abc", "\u00ad", "‥", "xn--" + "ü" * 59, "xn--" + "ü" * 40, "XN--ü", "ü" + "a" * 55, "a" * 61, "a\u00ad",
+             "\u00ad" * 63, "ß" * 40, "。example", "a。", "。", "a．b", "a｡b", "ü" * 56 + "。", "a" * 60 + "。" + "a" * 60, "a" * 64 + "｡a", "a．" + "a" * 64]
+    hosts = {".".join(c) + end for k in (1, 2) for c in __import__("itertools").product(parts, repeat=k) for end in ("", ".")}
+    hosts |= {".".join([p] * 4 + [last]) + end for p in parts for last in ("a" * 25, "a" * 26, "a" * 49, "a" * 50, "aaa", "a" * 9) for end in ("", ".")}
+    hosts |= {h for case in OVER_A_LIMIT.values() for h in case[:1]} | set(HOSTS_OF_OTHER_SCRIPTS) | set(HOSTS_NO_TRUST_CAN_HAVE)
+    hosts |= {h for case in NO_IDNA_FORM.values() for h in case[:1]} | {h for case in IDNA_DOTS.values() for h in case[:1]}
+    return sorted(h for h in hosts if gitsig._HTTPS.match(f"https://{h}/x"))
 
 
 def test_a_host_is_told_a_limit_only_when_it_is_over_it_and_a_refused_host_in_ascii_always_is():
@@ -5070,41 +5271,79 @@ def test_a_host_is_told_a_limit_only_when_it_is_over_it_and_a_refused_host_in_as
     over that limit by a count made here; a host that is taken is told none; and a host in ASCII, which is refused
     for a limit and nothing else, is told one whenever it is refused."""
     from appkata_core import http
-    parts = ["a", "a" * 63, "a" * 64, "A" * 64, "", "xn--tda", "ü", "ü" * 57, "ü" * 58, "u\u0308" * 31, "u\u0308" * 32, "ａ" * 60, "a" * 50, "ü" * 50, "ß", "a-",
-             "\u0301a", "exa⒈", "xn--abc", "\u00ad", "‥"]
-    hosts = {".".join(c) + end for k in (1, 2) for c in __import__("itertools").product(parts, repeat=k) for end in ("", ".")}
-    hosts |= {".".join([p] * 4 + [last]) + end for p in parts for last in ("a" * 25, "a" * 26, "a" * 49, "a" * 50, "aaa", "a" * 9) for end in ("", ".")}
-    hosts |= {h for case in OVER_A_LIMIT.values() for h in case[:1]} | set(HOSTS_OF_OTHER_SCRIPTS) | set(HOSTS_NO_TRUST_CAN_HAVE)
-    hosts = sorted(h for h in hosts if gitsig._HTTPS.match(f"https://{h}/x"))
+    hosts = hosts_the_count_draws()
     told = {h: gitsig._over_a_limit(h) for h in hosts}
     assert len(hosts) > 1000 and {gitsig.HOST_TOO_LONG, gitsig.HOST_TOO_LONG_AS_SENT, gitsig.PART_TOO_LONG, gitsig.PART_TOO_LONG_AS_SENT, gitsig.EMPTY_PART, ""} == set(told.values())
 
-    def sent(part):                 # a part's IDNA form by Python's codec, with no bound of Http's; None where it has none
-        try:
-            return part.encode("idna").decode("ascii") if part else ""
-        except UnicodeError:
-            return None
+    def over(h):
+        """The limit a host is over, counted here: as it is written, and then by the form the codec itself makes of
+        each part, one part at a time, and by why it makes none ("label too long" is a part's 63 in that form, and
+        any other reason is no limit: CR1 #972). A part is what stands between two `.`, and one that holds another
+        of IDNA's dots has no form as one part: the codec makes two of it (CR1 #973). A part's 63 as it is written
+        is the one count made between all four dots, as the rule that refuses makes it (#1011's review, P1-4)."""
+        written = (h[:-1] if h.endswith(".") else h).split(".")
+        if len(h) - h.endswith(".") > 253:
+            return gitsig.HOST_TOO_LONG
+        if "" in written:
+            return gitsig.EMPTY_PART
+        if max(map(len, re.split("[.\u3002\uff0e\uff61]", h))) > 63:
+            return gitsig.PART_TOO_LONG
+        forms, why = [], set()
+        for part in written:
+            try:
+                forms.append(part.encode("idna").decode("ascii"))
+            except UnicodeError as e:
+                why.add(e.reason)
+            if re.search("[\u3002\uff0e\uff61]", part):
+                why.add("two parts to the codec")
+        if why:
+            return gitsig.PART_TOO_LONG_AS_SENT if why == {"label too long"} else ""
+        return gitsig.HOST_TOO_LONG_AS_SENT if len(".".join(forms)) > 253 else ""
+    assert {h: said for h, said in told.items() if said != over(h)} == {}
     for h, said in told.items():
         taken = gitsig.https_target(f"https://{h}/x") is not None
-        written = re.split("[.\u3002\uff0e\uff61]", h[:-1] if h.endswith(".") else h)
         assert not (said and taken), h
         assert bool(said) == (not taken) or not h.isascii(), h
-        if said == gitsig.HOST_TOO_LONG:
-            assert len(h) - h.endswith(".") > 253, h
-        elif said == gitsig.EMPTY_PART:
-            assert "" in written and len(h) - h.endswith(".") <= 253, h
-        elif said == gitsig.PART_TOO_LONG:
-            assert max(map(len, written)) > 63 and "" not in written, h
-        elif said == gitsig.PART_TOO_LONG_AS_SENT:
-            # (the codec has no form for a part over 63 in it, and says so of nothing else these parts are)
-            assert max(map(len, written)) <= 63 and None in [sent(part) for part in written] and not http._a_name_as_sent(h), h
-        elif said == gitsig.HOST_TOO_LONG_AS_SENT:
-            assert len(h) - h.endswith(".") <= 253 < len(".".join(sent(part) for part in written)), h
-        else:
-            # told no limit: it is over none as it is written, and none in its IDNA form where it has one
-            assert len(h) - h.endswith(".") <= 253 and "" not in written and max(map(len, written)) <= 63, h
-            forms = [sent(part) for part in written]
-            assert None in forms or len(".".join(forms)) <= 253, h
+        # (a host told a limit in its IDNA form has that form but for its length, part by part)
+        if said in (gitsig.PART_TOO_LONG_AS_SENT, gitsig.HOST_TOO_LONG_AS_SENT):
+            assert not http._a_name_as_sent(h), h
+
+
+def test_a_limit_a_host_is_told_is_a_limit_the_rule_refuses_it_for():
+    """An invariant of every host the count above draws: the limit a host is told is one the rule that refuses
+    (`http._a_name_as_sent`) refuses it for, asked of the rule's own pieces and never counted here (#1011's review,
+    P1-4). The name's 253 as it is written is the count the rule makes, a final `.` apart and no other dot; a
+    part's 63 as it is written is `_idna`'s own refusal of the host; an empty part is the rule's refusal of the
+    host's dots alone, each part between them made `a`; a part's 63 in its IDNA form is the codec's "label too
+    long" of a part the rule reads; and the name's 253 in that form is the rule's count of the form `_idna` makes."""
+    from appkata_core import http
+
+    def why_not(name):
+        """Why `_idna` makes no form of a name, "" where it makes one: its own reason, or the codec's."""
+        try:
+            http._idna(name)
+        except UnicodeError as e:
+            return getattr(e, "reason", "") or str(e)
+        return ""
+
+    def as_sent(name):
+        return "" if why_not(name) else http._idna(name)
+    refused_for = {
+        gitsig.HOST_TOO_LONG: lambda h: len(h) - h.endswith(".") > http._LONGEST_NAME,
+        gitsig.EMPTY_PART: lambda h: not http._a_name_as_sent(".".join(p and "a" for p in http._IDNA_DOTS.split(h))),
+        gitsig.PART_TOO_LONG: lambda h: why_not(h) == "a part of the name is more than 63 characters",
+        gitsig.PART_TOO_LONG_AS_SENT: lambda h: "label too long" in {why_not(p) for p in http._IDNA_DOTS.split(h)},
+        gitsig.HOST_TOO_LONG_AS_SENT: lambda h: len(as_sent(h)) - as_sent(h).endswith(".") > http._LONGEST_NAME}
+    told = {h: gitsig._over_a_limit(h) for h in hosts_the_count_draws()}
+    assert set(told.values()) == {*refused_for, ""}
+    assert ("An `https` host is told a limit only where it is refused for that limit: a part's 63 as it is written is counted between IDNA's other "
+            "dots (`。`, `．`, `｡`) too, as the host's IDNA form is made.") in " ".join(reqdocs.item("R7.6.1").split())
+    assert {h: said for h, said in told.items() if said and not refused_for[said](h)} == {}
+    # and the host of the finding, with its neighbours: `.` for the `。` is a name, and one `a` more on either side is a part of 64
+    host = "a" * 40 + "。" + "a" * 23 + ".example"
+    assert gitsig._over_a_limit(host) == "" and gitsig.https_target(f"https://{host}/x") is None
+    assert gitsig.https_target(f"https://{host.replace('。', '.')}/x") == ("", host.replace("。", "."), "")
+    assert gitsig._over_a_limit("a" * 64 + host[40:]) == gitsig._over_a_limit(host[:41] + "a" * 64 + ".example") == gitsig.PART_TOO_LONG
 
 
 # B4-3 (#945's review, pass 2) and CR1 #949. R7.6.1 said an https host's letters are those of any script, and the pattern
@@ -5150,7 +5389,7 @@ def test_an_https_host_of_another_script_is_taken_when_it_is_one_name_and_git_co
             # (each is told what an https address is held to, but the one with an empty part, which is told that: P2-1)
             assert str(e.value) == (gitsig.EMPTY_PART if ".." in host else gitsig.NOT_AN_HTTPS_ADDRESS) and gitsig.https_target(form.format(host)) is None, host
     assert "one name in every reading of IDNA" in gitsig.NOT_AN_HTTPS_ADDRESS
-    assert sync.preview_trust(Http(), "https://ตัวอย่าง.ไทย:99999/x").error.startswith("That isn't an https address a Trust can have")
+    assert sync.preview_trust(Http(), "https://ตัวอย่าง.ไทย:99999/x").error.startswith("Trust address unsupported: an https address must be https://host/path")
     r = " ".join(reqdocs.item("R7.6.1").split())
     assert ("A host may be written in another script, in an `https` address alone: with letters, the marks they are written with, and "
             "digits, of any script") in r
@@ -5221,7 +5460,7 @@ def test_an_https_host_outside_ascii_with_a_part_idna_2008_has_no_name_for_is_re
     # these shapes, and over each limit, to being taken.
     limits = [s for s in re.split(r"(?<=[.)]) (?=[A-Z(])", " ".join(reqdocs.item("R7.6.1").split()))
               if re.search(r"\bhost\b", s) and re.search(r"limit|\b253\b|\b63\b|any length", s)]
-    assert len(limits) == 4 and all(("`https`" in s or "https://" in s) != ("An SSH address's host" in s) for s in limits), limits
+    assert len(limits) == 5 and all(("`https`" in s or "https://" in s) != ("An SSH address's host" in s) for s in limits), limits
     for host in [*alone, "a" * 64 + ".example", "a..example", ".".join(["a" * 50] * 6), "xn--" + "a" * 70 + ".example"]:
         assert gitsig.ssh_target(f"ssh://git@{host}/x") == ("git", host, "") == gitsig.ssh_target(f"git@{host}:jo/reviews.git"), host
     if asked_to_connect("https://straße.example/x") == "xn--strae-oqa.example:443":         # this git reads hosts by IDNA 2008
@@ -5481,7 +5720,7 @@ LONG_HOSTS = {"an-xn-part": "ü.xn--" + "a1b2c9z" * 2_000 + ".example", "xn-part
 def codecs_read(monkeypatch):
     """The lengths of what each codec that makes a name's IDNA form, or reads one back, is given from here on, in
     the order it is asked: Python's `idna` and `punycode` codecs go by these five functions, and so does what
-    asks them itself (`gitsig._written_out`, `gitsig._a_part`, `gitsig._over_a_limit`)."""
+    asks them itself (`http._written_out`, `http._a_part`, `gitsig._over_a_limit`)."""
     import encodings.idna
     import encodings.punycode
     read = []
@@ -5504,7 +5743,7 @@ def test_a_trusts_address_on_a_host_longer_than_any_is_refused_at_once(tmp_path,
         gitsig.locate(url)
     # an SSH address's host is read by no codec either, refused or taken
     gitsig.ssh_target(f"ssh://git@{host}/x"), gitsig.ssh_target(f"git@{host}:jo/reviews.git")
-    assert sync.preview_trust(Http(), url).error == "That address's host is over 253 characters, the most a name has."
+    assert sync.preview_trust(Http(), url).error == "Trust address unsupported: host name must be less than 254 characters."
     # an import, of a file someone else wrote: each such Trust of it is a problem, and nothing of its host is read
     db = DB(str(tmp_path / "appkata.db"))
     out = transfer.apply(db, Http(), {"trusts": [{"url": url, "name": "One"}, {"url": url + "/AppKata.md", "name": "Two"}]}, str(tmp_path))
@@ -5519,19 +5758,20 @@ def test_a_trusts_address_on_a_host_longer_than_any_is_refused_at_once(tmp_path,
 def test_no_xn_part_is_read_back_before_the_limits_of_a_name_are_asked(monkeypatch):
     """The bound where the decoding is (`_written_out`), whoever calls it: a host over Http's longest host part, or
     with an `xn--` part over a part's 63 characters, has no name written out, and none is looked for."""
+    from appkata_core import http
     read = codecs_read(monkeypatch)
     for host in LONG_HOSTS.values():
-        assert gitsig._written_out(host) is None
+        assert http._written_out(host) is None
     assert read == []                                           # (counted, not timed: P2-4)
     monkeypatch.undo()
     # at the limits themselves: a part of 63 is read back, and one of 64 isn't; a host of 300 is, and one of 301 isn't
     part = "ü" * 57
     form = part.encode("idna").decode("ascii")
-    assert len(form) == 63 and gitsig._written_out(f"ü.{form}.example") == f"ü.{part}.example"
-    assert gitsig._written_out("ü.xn--" + "a" * 60 + ".example") is None
+    assert len(form) == 63 and http._written_out(f"ü.{form}.example") == f"ü.{part}.example"
+    assert http._written_out("ü.xn--" + "a" * 60 + ".example") is None
     short = "xn--tda."
-    assert gitsig._written_out("ü." + short * 36 + "exampl" + "e" * 4) == "ü." + "ü." * 36 + "exampl" + "e" * 4
-    assert len("ü." + short * 36 + "exampl" + "e" * 4) == 300 and gitsig._written_out("ü." + short * 36 + "exampl" + "e" * 5) is None
+    assert http._written_out("ü." + short * 36 + "exampl" + "e" * 4) == "ü." + "ü." * 36 + "exampl" + "e" * 4
+    assert len("ü." + short * 36 + "exampl" + "e" * 4) == 300 and http._written_out("ü." + short * 36 + "exampl" + "e" * 5) is None
 
 
 # P2-6 (#965's review, pass 2; latent, the same lines at cb8f9eb). `locate` ran its two file patterns on the whole
@@ -5714,7 +5954,7 @@ def test_an_address_whose_scheme_isnt_in_small_letters_is_refused_as_git_has_no_
     assert said.returncode != 0 and f"remote-{url[:url.index(':')]}" in said.stderr, said.stderr
     r = " ".join(reqdocs.item("R7.6.1").split())
     assert "written in small letters" in r
-    assert "Either message says that the scheme is written in small letters, and an address whose scheme isn't is told the one for its form." in r
+    assert "The SSH message and the https one say that the scheme is written in small letters, and an address whose scheme isn't is told the one for its form;" in r
 
 
 def test_the_addresses_a_trust_may_have():
@@ -5797,7 +6037,7 @@ def test_an_address_that_is_not_https_or_ssh_is_refused_before_anything_looks_at
         gitsig.locate(url)
     said = refusal(url)
     assert str(e.value) == said
-    assert gitsig.NOT_AN_ADDRESS == ("that isn't an address a Trust can have: it is an https or ssh URL of a git repository, or the short SSH form "
+    assert gitsig.NOT_AN_ADDRESS == ("Trust address unsupported: must be an https or ssh URL of a git repository, or the short SSH form "
                                      "with its user (git@host:path); for a short form without one (host:path), add the user or write an ssh:// URL")
     p = sync.preview_trust(Http(), url)                                # typed
     assert p.error == said[:1].upper() + said[1:] + "." and not p.signers and not p.repo_dir
@@ -5844,10 +6084,10 @@ def test_a_forge_address_names_its_file_and_branch_percent_encoded_as_a_browser_
 @pytest.mark.parametrize("rest", ["main/a%00b/AppKata.md", "main/a%0Ab/AppKata.md", "main/docs/AppKata%7F.md", "ma%1Fin/docs/AppKata.md",
                                   "main/%09/AppKata.md"])
 def test_an_address_whose_encoded_path_holds_a_control_character_is_refused(rest):
-    with pytest.raises(gitsig.GitError, match="isn't an address a Trust can have"):
+    with pytest.raises(gitsig.GitError, match="Trust address unsupported: must be an https or ssh URL"):
         gitsig.locate(WEB + rest)
     if rest.startswith("main/"):
-        with pytest.raises(gitsig.GitError, match="isn't an address a Trust can have"):
+        with pytest.raises(gitsig.GitError, match="Trust address unsupported: must be an https or ssh URL"):
             gitsig.locate("https://example.org/" + rest[5:])
 
 
@@ -5973,7 +6213,7 @@ def no_clone(monkeypatch):
 
 def test_adding_a_trust_says_that_its_address_is_refused(env, tmp_path, no_clone):
     p = sync.preview_trust(Http(), f"--upload-pack=touch {tmp_path / 'marker'};:")
-    assert p.error == ("That isn't an address a Trust can have: it is an https or ssh URL of a git repository, or the short SSH form "
+    assert p.error == ("Trust address unsupported: must be an https or ssh URL of a git repository, or the short SSH form "
                        "with its user (git@host:path); for a short form without one (host:path), add the user or write an ssh:// URL.")              # the Add trust dialog's message: what is accepted
     assert not p.signers and not p.repo_dir and not (tmp_path / "marker").exists()
 
@@ -6941,7 +7181,7 @@ def test_each_problem_of_an_import_is_one_line_of_the_app_log_whatever_of_the_fi
     for quoted in ("ERROR forged line [31m" + "z" * 178 + ": not a repository URL", "https://github.com/jo/xERROR forged line [31m" + "z" * 155 + ": its settings aren't an object; they're left out",
                    "https://github.com/jo/y: the download filter “(?ERROR forged line", "https://github.com/jo/z: the download filter (?ERROR forged line",
                    "ERROR forged line [31m" + "z" * 178 + ": no docs/ ERROR forged line [31mzzz", f"{repo.url}: no ERROR forged line [31mzzz",
-                   "ERROR forged line [31m" + "z" * 178 + ": that isn't an https address a Trust can have",
+                   "ERROR forged line [31m" + "z" * 178 + ": Trust address unsupported: an https address must be https://host/path",
                    "ERROR forged line [31m" + "z" * 178 + ": its authorities name one key twice",
                    f"{repo.url}: the latest change of docs/a WARNING forged.md ("):
         assert quoted in problems, quoted
@@ -7031,23 +7271,26 @@ def test_a_problem_of_an_import_keeps_the_commit_and_what_is_wrong_whatever_a_si
     devtools.commit(repo, "first", ssh_seed=A)
     name, auths = "N" * 176, {"authorities": exported(keys, 0)}
     assert (len(at), len(deep)) == (132, 498)
-    long = {"a key type": (dict(key_type=b"k" * 400, signature_type=b"k" * 400), "unsupported key type " + "k" * 78 + "…" + "k" * 100),
-            "a key type of several lines": (dict(key_type=b"k\nERROR forged\n" + b"k" * 100_000), "unsupported key type k ERROR forged " + "k" * 63 + "…" + "k" * 100),
-            "a hash": (dict(hash_name=b"h" * 3000), "unsupported hash " + "h" * 82 + "…" + "h" * 100),
-            "a namespace": (dict(namespace=b"n" * 3000), "signature namespace is '" + "n" * 75 + "…" + "n" * 83 + "', expected 'git'")}
+    # (each name a reason quotes is 64 characters of it at most, on one line, since CR1 #971 bounded them where the
+    # reason is made: the reason is then under an import's own bound of 200, which stays as the net it was)
+    # (...and since #1025's P1-11 only a namespace is quoted: a key type's and a hash's reason say what works)
+    long = {"a key type": (dict(key_type=b"k" * 400, signature_type=b"k" * 400), "key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256"),
+            "a key type of several lines": (dict(key_type=b"k\nERROR forged\n" + b"k" * 100_000), "key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256"),
+            "a hash": (dict(hash_name=b"h" * 3000), "hash must be sha256 or sha512"),
+            "a namespace": (dict(namespace=b"n" * 3000), "signature namespace is '" + "n" * 31 + "…" + "n" * 32 + "', expected 'git'")}
     for what, (fields, reason) in long.items():
         for path in (at, deep):
             write(repo, TABLE + row("Xz", 4) + f"\n{what}\n", path)
         devtools.commit(repo, "second")
         theirs = with_signature(repo, armored(sshsig_blob(**fields)))
-        assert len(gitsig.check_commit(repo, theirs).reason) > 400 and len(reason) == 200, what
+        assert gitsig.check_commit(repo, theirs).reason == reason and len(reason) < transfer._REASON_MOST, what
         out = transfer.apply(db, Http(), {"trusts": [{"url": repo.url, "name": name, "path": at, **auths}, {"url": repo.url, "name": name, "path": deep, **auths}]}, root)
         whole, cut = out["problems"]
         tail = f"({theirs[:7]}) couldn't be verified: {reason}"
         # under the bound it is whole, with the reason's start and end; over it, it keeps the commit, the words and the reason
         assert whole == f"{name}: the signature on the latest change of {at} {tail}" and len(whole) < 700, (what, whole)
         assert cut.startswith(f"{name}: the signature on the latest change of eeee") and cut.endswith(f"/AppKata.md {tail}"), (what, cut)
-        assert len(cut) == 700 and cut.count("…") == 2 and all(p == one_line(p) for p in (whole, cut)), (what, cut)
+        assert len(cut) == 700 and cut.count("…") == 1 + reason.count("…") and all(p == one_line(p) for p in (whole, cut)), (what, cut)
     assert db.all("SELECT 1 FROM trusts") == []
     # the bound of a piece itself: within it as written, and over it its start and its end around one `…`
     assert [transfer._cut("a" * n, 200) for n in (0, 199, 200)] == ["a" * n for n in (0, 199, 200)]

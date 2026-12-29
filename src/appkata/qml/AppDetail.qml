@@ -144,7 +144,7 @@ Rectangle {
                     Text { text: root.sbx && root.sbx.active ? "Can't start — AppArmor needs a repair" : "Not sandboxed — AppArmor needs a repair"
                            color: Theme.warn; font.bold: true; font.pixelSize: 13 }
                     Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 12
-                           text: "AppKata's AppArmor profile from before this system's upgrade now conflicts with the system's own, so no sandbox can start. Repair removes AppKata's (asks for your password once)."
+                           text: "The AppArmor profile set up before this system's upgrade now conflicts with the system's own, so no sandbox can start. Repair removes the old one (asks for your password once)."
                                  + (root.sbx && root.sbx.active ? " Until then it can't start; set its sandbox to Off to run it unsandboxed." : "") } }
                 FButton { anchors.right: parent.right; anchors.rightMargin: 12; y: 14; text: "Repair…"; primary: true; implicitHeight: 30
                           onClicked: backend.repairSandboxSupport() }
@@ -298,7 +298,7 @@ Rectangle {
                               onClicked: backend.install(root.url) }
                     FButton { visible: !!root.d.foreign && !root.d.adoptable; text: "Installed outside AppKata"; icon: "ban"; enabledButton: false }
                     FButton { visible: !!root.d.foreign && !!root.d.adoptable; text: "Adopt"; icon: "check"; primary: true      // R16.4.2
-                              tip: "Track this copy with AppKata, without reinstalling"; onClicked: backend.adopt(root.url) }
+                              tip: "Track this copy, without reinstalling"; onClicked: backend.adopt(root.url) }
                     FButton { visible: root.d.state === "update"; text: root.busy ? Theme.busyLabel(root.busy) : "Update"; icon: "update"
                               primary: !root.d.updateAvoided; danger: !!root.d.updateAvoided
                               enabledButton: !root.busy; onClicked: backend.update(root.url) }
@@ -319,32 +319,32 @@ Rectangle {
                 Text { visible: !!root.busy && Theme.busyDetail(root.busy) !== ""; text: Theme.busyDetail(root.busy); color: Theme.muted; font.pixelSize: 12 }
                 Text {      // the app updates itself (R4.10)
                     visible: root.selfUpdating; width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
-                    text: "AppKata only tracks its releases" + (root.d.newer ? " (" + root.d.version + " is out)" : "") + " and leaves updating to the app. "
+                    text: "Its releases are tracked" + (root.d.newer ? " (" + root.d.version + " is out)" : "") + ", and updating is left to the app. "
                           + (root.d.autoUpdateBy === "you" ? "You marked it as updating itself in Install options." : root.d.autoUpdateBy ? root.d.autoUpdateBy + " says it updates itself; change this in Install options." : "")
                 }
                 Text {      // it would update itself, but runs sandboxed, so AppKata does (R17.12, review 2 F3)
                     visible: !!root.d.sandboxedUpdates && !root.busy; width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
-                    text: "It would update itself, but it runs sandboxed and can't change its own files, so AppKata updates it. Switched Off, it updates itself again."
+                    text: "It would update itself, but it runs sandboxed and can't change its own files, so its updates are installed for it. Switched Off, it updates itself again."
                 }
                 Text {      // a channel install: who updates it, and versions (R16.5, R16.7.2)
                     visible: !!root.ch && !root.busy; width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
                     text: !root.ch ? "" : [
                         root.ch.updates === "system" ? (root.ch.updatesBy || "The system") + " updates this " + (root.ch.kind === "flatpak" ? "Flatpak" : "package")
-                                                      + " automatically. AppKata shows new releases" + (root.d.newer ? " (" + root.d.version + " is out)" : "") + " but leaves updating to it."
-                        : root.ch.updates === "not-updated" ? "Nothing on this computer updates it automatically, so AppKata offers its updates."
+                                                      + " automatically. New releases are shown" + (root.d.newer ? " (" + root.d.version + " is out)" : "") + ", and updating is left to it."
+                        : root.ch.updates === "not-updated" ? "Nothing on this computer updates it automatically, so its updates are offered here."
                         : root.ch.updates === "held" ? "It's held at this version by the system's package settings, so it gets no updates."
-                        : root.ch.updatesBy ? "AppKata updates it. " + root.ch.updatesBy + " may update it too; AppKata can't turn that off." : "",
+                        : root.ch.updatesBy ? "Its updates are installed here. " + root.ch.updatesBy + " may update it too; that can't be turned off." : "",
                         root.ch.updatedBy ? "Updated by " + root.ch.updatedBy + (root.ch.updatedAt ? " on " + Theme.shortDate(root.ch.updatedAt) : "") + "." : "",
                         root.ch.pkgVersion ? (root.ch.distro || "Package") + " " + root.ch.pkgVersion + " · project " + (root.d.version || "?")
                                              + (root.ch.behind ? " (" + root.ch.behind + " release" + (root.ch.behind > 1 ? "s" : "") + " behind)" : "") : "",
                         root.ch.check === "mismatch" ? root.ch.checkDetail : "",
-                        root.d.uninstallBlocker ? root.d.uninstallBlocker + ", so AppKata won't uninstall it." : ""].filter(x => x).join(" ")
+                        root.d.uninstallBlocker ? root.d.uninstallBlocker + ", so it isn't uninstalled here." : ""].filter(x => x).join(" ")
                 }
                 Text {
                     visible: !!root.d.foreign; width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
                     text: "Found: " + (root.d.foreign || "") + (root.d.foreignVersion ? " (" + root.d.foreignVersion + ")" : "") + ". "
                           + (root.d.adoptable ? "It matches this app's package exactly: Adopt tracks it without reinstalling."
-                                              : "Uninstall the existing copy first to manage it with AppKata.")
+                                              : "Uninstall the existing copy first to manage it here.")
                 }
                 Text {
                     visible: !root.installed && !root.d.foreign && !root.d.asset && !!root.d.version
@@ -446,7 +446,7 @@ Rectangle {
                     width: parent.width; spacing: 8
                     Icon { name: "info"; size: 14; color: Theme.faint; anchors.top: parent.top; anchors.topMargin: 1 }
                     Text { width: parent.width - 24; wrapMode: Text.WordWrap; color: Theme.faint; font.pixelSize: 12
-                           text: "Runs without its own Chromium sandbox here: this system's AppArmor profile for bubblewrap doesn't let an app inside AppKata's sandbox make one, so AppKata starts it with --no-sandbox. It is still inside AppKata's sandbox." }
+                           text: "Runs without its own Chromium sandbox here: this system's AppArmor profile for bubblewrap doesn't let an app inside a sandbox make one, so it is started with --no-sandbox. It is still inside the sandbox it runs in." }
                 }
                 Row {     // the X11 / wlroots caveat (R17.9)
                     visible: !!root.sbx && root.sbx.level !== "off" && !!(root.sbx.sessionWarning && root.sbx.sessionWarning.text)
@@ -618,10 +618,10 @@ Rectangle {
                     Column {
                         id: extra
                         visible: rv.open; x: 14; y: 60; width: parent.width - 28; spacing: 10
-                        Text {
+                        MarkdownText {
                             id: body
                             visible: modelData.section !== ""; width: parent.width
-                            text: modelData.section; textFormat: Text.MarkdownText; wrapMode: Text.WordWrap
+                            text: modelData.section; wrapMode: Text.WordWrap
                             color: Theme.text; font.pixelSize: 13; linkColor: Theme.accent
                             onLinkActivated: l => Qt.openUrlExternally(l)
                         }
@@ -642,7 +642,7 @@ Rectangle {
                                            color: modelData.trust === 0 ? Theme.err : Theme.muted; font.pixelSize: 12; font.bold: modelData.trust === 0 }
                                     Stars { visible: modelData.rating !== null && modelData.rating !== undefined; value: modelData.rating || 0; r: 4; anchors.verticalCenter: parent.verticalCenter }
                                 }
-                                Text { visible: !!modelData.text; width: parent.width; text: modelData.text || ""; textFormat: Text.MarkdownText; wrapMode: Text.WordWrap
+                                MarkdownText { visible: !!modelData.text; width: parent.width; text: modelData.text || ""; wrapMode: Text.WordWrap
                                        color: Theme.muted; font.pixelSize: 13; linkColor: Theme.accent; onLinkActivated: l => Qt.openUrlExternally(l) }
                             }
                         }
@@ -655,8 +655,8 @@ Rectangle {
                 width: parent.width; spacing: 6
                 property bool more: false
                 Text { text: "What's new in " + (root.d.version || ""); color: Theme.text; font.bold: true; font.pixelSize: 14 }
-                Text {
-                    width: parent.width; text: root.d.notes || ""; textFormat: Text.MarkdownText; wrapMode: Text.WordWrap
+                MarkdownText {
+                    width: parent.width; text: root.d.notes || ""; wrapMode: Text.WordWrap
                     maximumLineCount: parent.more ? 400 : 6; elide: Text.ElideRight; clip: true
                     color: Theme.muted; font.pixelSize: 13; linkColor: Theme.accent; onLinkActivated: l => Qt.openUrlExternally(l)
                 }
@@ -664,10 +664,10 @@ Rectangle {
                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: parent.parent.more = !parent.parent.more } }
             }
             Text { text: "About"; color: Theme.text; font.bold: true; font.pixelSize: 14 }
-            Text {      // README (R3.4)
+            MarkdownText {      // README (R3.4)
                 width: parent.width
                 text: root.d.readme || root.d.summary || ""
-                textFormat: root.d.readme ? Text.MarkdownText : Text.PlainText
+                textFormat: root.d.readme ? Text.MarkdownText : Text.PlainText        // a summary is plain text
                 wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 13; linkColor: Theme.accent
                 onLinkActivated: l => Qt.openUrlExternally(l)
             }

@@ -17,6 +17,18 @@ AppKata maximized on it: whatever that leaves the window, which is 1920 × 1040 
 taskbar or Linux Mint's panel at 100% scaling. The screenshots and the tour's layout check are made
 at that size, and smaller windows aren't tested.
 
+R5.2.2. **Text.** With the graphics card's backend, on any system, AppKata asks Qt to draw its text
+as curves (Qt's curve renderer). Qt 6.12's other text rendering (distance field, its default, and
+native on 6.12.0) ends AppKata when a text is laid out again after it was drawn: its text, colour or
+width changed, or a text of more than 10,000 characters moved (a fault of Qt's). Curves are what
+AppKata asks for, not all Qt draws: colour glyphs (emoji) and fonts that don't scale smoothly
+(bitmap fonts) Qt still draws natively. That backend is every system's default but Windows'
+(R15.13).
+
+Code in rendered Markdown (a README, release notes, a review, a review's preview) is drawn in the
+window's own monospace font, `Theme.qml`'s, with the system's default fixed font only where that one
+isn't installed: Windows' default, Courier New, is too thin to read where text is drawn as curves.
+
 R5.3. **Header bar.** The window draws its own header bar instead of a system title bar. Dragging
 it moves the window, and double-clicking maximizes or restores. It holds:
 
@@ -47,6 +59,34 @@ and **Check for updates** (which starts a sync, R9.2) and
 
 R5.5. Errors and confirmations of finished actions are shown in a short-lived message at the
 bottom of the window.
+
+R5.5.1. **A window nobody sees.** No message is shown in a window that isn't on screen: one
+closed to the tray (R1.7.1), minimized, made and not opened yet after a start in the tray, or
+closed by a Quit that waits (R1.7.3). One rule holds for every message, of either kind, an error or a confirmation of a
+finished action: it is kept by the running AppKata until the window next opens, and that opening
+says what was kept in the one message that stays until it is closed (R2.11.5). Messages are never
+joined: the window says one, the first error kept, else the first confirmation, and every other
+one only adds a count after it, "(+N more in the App log)". What was kept of AppKata's own setup
+and of what a Quit stopped come before the others in that order. A message kept while that one is
+still on screen, closed by nobody, doesn't take its place when the window next opens: the text
+stays and N counts up. The App log has each message the window didn't say, as not said. The window
+a second start brings back while a Quit waits says what was kept only once that Quit is cancelled.
+The same message is kept once, as an error if it came as one. None is dropped on purpose, and none
+is kept past the running AppKata: only the setup's are in its record.
+
+R5.5.2. **What a message says.** A message (a toast, an error, a refusal, a dialog's text that
+says what happened or why not) never names AppKata: its reader is in it. An error says what is
+wrong, what to do, or both, tersely, as "<thing> <state>: <cause> (<action>)": "Update not
+installed: downloaded setup missing. Update again", "Download address unsupported: must be an
+https: address (…)". Where a limit or a form is broken, it states what works, not what doesn't:
+"host name must be less than 254 characters", "user name is not allowed", "host must be a name
+or an address:port". The name stays on a button or a title that acts on AppKata itself
+(**Restart AppKata**, **Keep AppKata open**, "AppKata is quitting"), where it names the product
+and not the speaker (its row among the apps, "AppKata 1.2 installed.", `AppKata.md`, an AppKata
+export, `AppKata.log`), and in the App log (R14) and the Audit (R13). The rule stops at the
+window: a launcher's text on a terminal (R17.4) and the command line's keep naming AppKata, since
+their reader isn't in it and has to be told whose text it is. An installed app's own
+name before a message ("<App>: Cancelled by app quit") is not the name this rule means.
 
 R5.6. **App Detail panel.** Clicking an app in Apps or Catalog opens a closable App Detail
 panel docked to the right. It is the same panel in both perspectives (R5.7).

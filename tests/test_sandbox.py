@@ -920,8 +920,8 @@ def test_a_grant_is_judged_by_the_bus_address_unescaped_and_refused_everywhere_w
     for address in ("unix:path=relative/bus", "unix:path=/tmp/dbus-%zz", "unix:path=/tmp/dbus-%2", "unix:path=/tmp/a%0Ab",
                     "unix:path=%00/tmp/x", "unix:path=", f"unix:abstract=/tmp/x;unix:path={sock},path=bus"):
         monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", address)
-        assert sb.protected_folder(beside) == ("a folder the session bus's socket could be in (its address names a file AppKata "
-                                               "can't read)") and sb.protected_folder("$cwd") == "", address   # $cwd: the launcher's own rule
+        assert sb.protected_folder(beside) == ("a folder the session bus's socket could be in (its address names a file that "
+                                               "can't be read)") and sb.protected_folder("$cwd") == "", address   # $cwd: the launcher's own rule
         assert not sb.bus_files()[1] and sb.protected_folder("~") == "your whole home folder", address       # a reason of its own stays its own
         assert sorted(p for p, _ in sb.strip_protected(gs)[1]) == sorted(map(sb.folder_path, [str(folder), beside])), address
     for address in ("unix:path", "unix:guid=0123", "tcp:host=localhost,port=4000", "unix:abstract=/tmp/x"):   # no file named: nothing to read
@@ -1032,7 +1032,7 @@ def test_a_tool_is_shown_no_folder_where_the_session_bus_names_a_file_it_cannot_
     proxy, app, r, rt = _launched(tmp_path, monkeypatch, address, template="cli-tool", cwd=run_in)
     assert proxy is None and r.returncode == 0 and str(run_in) not in _binds(app), (app, r.stderr)
     assert (f"Demo runs sandboxed and can't see {run_in}, nor any folder here: this session bus's address ({address}) names a socket "
-            "file AppKata can't read, which could be there.") in r.stderr, r.stderr
+            "file that can't be read, which could be there.") in r.stderr, r.stderr
 
 
 _FORWARD_STUB = """import json, sys
@@ -1075,7 +1075,7 @@ def test_no_granted_folder_is_shown_where_the_session_bus_names_a_file_it_cannot
     assert _binds(app)[str(single)] == ("--ro-bind", "/dev/null") and _binds(app)[str(notes)] == ("--ro-bind-try", str(notes)), app
     assert visible == [], told                                            # a file named there is handed over instead
     assert (f"Demo runs sandboxed and can't see the folders it was given ({', '.join(sorted(map(sb.folder_path, granted)))}): this session bus's address "
-            f"({address}) names a socket file AppKata can't read, which could be in one of them.\n") in r.stderr, r.stderr
+            f"({address}) names a socket file that can't be read, which could be in one of them.\n") in r.stderr, r.stderr
 
 
 # PR #694's review, P3-B4 (and P3-2 before it): two readers of one address, bus_files() when a grant
@@ -2502,12 +2502,12 @@ def test_launcher_and_summary_refuse_protected_folders(fake_home):
     custom = str(fake_home / "Apps")
     gs = sb.apply_overrides(sb.resolve_template("standard"), {"folders": {"+~/Apps/x": "rw", "+~/bin/apps": "rw", "+~/Projects": "rw"}})
     text = sb.build_launcher("app", "App", f"{custom}/app/1", "bin/app", gs, apps_root=custom)
-    assert "# Refused folder grant ~/Apps/x: AppKata's installed apps" in text and f"--bind-try {home}/Projects" in text
-    assert "# Refused folder grant ~/bin/apps: AppKata's installed apps" in text and f"--bind-try {home}/bin/apps" not in text
+    assert "# Refused folder grant ~/Apps/x: the installed apps" in text and f"--bind-try {home}/Projects" in text
+    assert "# Refused folder grant ~/bin/apps: the installed apps" in text and f"--bind-try {home}/bin/apps" not in text
     chips = sb.summary(gs, custom)
-    assert "~/Apps/x · refused: AppKata's installed apps" in chips and "~/bin/apps · refused: AppKata's installed apps" in chips
+    assert "~/Apps/x · refused: the installed apps" in chips and "~/bin/apps · refused: the installed apps" in chips
     chips = sb.summary(gs)                                                          # the default root: ~/Apps is nothing of AppKata's
-    assert "~/bin/apps · refused: AppKata's installed apps" in chips and "~/Apps/x" in chips
+    assert "~/bin/apps · refused: the installed apps" in chips and "~/Apps/x" in chips
 
 
 # CR1.5-37 (#632): the never-shared list held one folder of AppKata's programs, the install folder of
@@ -2518,7 +2518,7 @@ def test_launcher_and_summary_refuse_protected_folders(fake_home):
 # commands the user runs. How it slipped past: every test's settings were the defaults, or one custom
 # install folder asked about itself. Each setting → the folders refused under it, and why.
 LINKS = "the command links folder, which is on your PATH"
-APPS = "AppKata's installed apps"
+APPS = "the installed apps"
 OWN_FOLDERS = [
     # (the install folder, the command links folders Settings and the records name), {folder: why, or "" when it is shared}
     ((None, ()), {"~/bin": "a folder above " + APPS, "~/bin/apps": APPS, "~/bin/apps/x/1.0": APPS, "~/bin/mine": LINKS, "~/tools": "", "~/Apps": ""}),
@@ -2585,7 +2585,7 @@ MOVED_PROTECTED = {
     "~/data/applications": "app-menu entries", "~/data/systemd": "systemd user units", "~/data/dbus-1/services": "D-Bus service activation",
     "~/data/flatpak": "Flatpak's user installation", "~/data/gnome-shell/extensions": "GNOME Shell extensions",
     "~/data/cinnamon/applets": "Cinnamon's applets, desklets, extensions and panel launchers", "~/data/nemo/actions": "file-manager actions",
-    "~/data/bash-completion": "your shell's completion scripts", "~/data/appkata": "AppKata's own data and the apps' private homes",
+    "~/data/bash-completion": "your shell's completion scripts", "~/data/appkata": "AppKata's data and the apps' private homes",
     "~/keys/gnupg": "GPG keys", "~/keys/gnupg/private-keys-v1.d": "GPG keys", "~/keys": "a folder above GPG keys",
     "~/cfg/zsh/.zshrc": "your shell's startup files", "~/cfg/zsh/.zshenv": "your shell's startup files", "~/cfg/zsh/.zlogin": "your shell's startup files",
     # the default places, as before
@@ -2640,7 +2640,7 @@ def test_a_never_shared_or_secret_folder_is_refused_where_the_environment_moves_
         monkeypatch.setenv(var, where)
     assert (sb._protected_roots(), sb._secret_roots()) == before
     # (but AppKata's own data folder, which is where platform.data_dir() says, whatever it makes of the variable)
-    places = lambda roots: [r for r in roots if r[1] != "AppKata's own data and the apps' private homes"]      # noqa: E731
+    places = lambda roots: [r for r in roots if r[1] != "AppKata's data and the apps' private homes"]      # noqa: E731
     for value in ("", "cfg", "./x"):
         for var in MOVED:
             monkeypatch.setenv(var, value)
@@ -3308,7 +3308,7 @@ def test_the_apparmor_setup_has_no_path_in_its_script_and_profiles_only_a_path_i
     monkeypatch.setattr(sb, "userns_works", lambda refresh=False: True)
     monkeypatch.setattr(sb, "nested_userns_works", lambda refresh=False: True)
     if folder != "plain":
-        with pytest.raises(sb.SandboxError, match="an AppArmor profile can't name"):
+        with pytest.raises(sb.SandboxError, match=r"must have only letters, digits and . _ \+ - / for an AppArmor profile to name it"):
             sb.install_profile()
         assert prompts == [] and not ran.exists() and not (d / "appkata-sandbox").exists()     # no prompt, nothing run or written
         return

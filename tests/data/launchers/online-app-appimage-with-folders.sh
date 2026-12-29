@@ -210,7 +210,7 @@ else
   # This session's address names a socket file the launcher can't read, which could be in any of them: each shown empty.
   if [ -z "$g1" ]; then :; elif [ -S /home/kata/Media ]; then set -- --ro-bind /dev/null /home/kata/Media "$@"; elif [ -d /home/kata/Media ]; then set -- --tmpfs /home/kata/Media --remount-ro /home/kata/Media "$@"; fi
   if [ -z "$g2" ]; then :; elif [ -S /home/kata/Projects ]; then set -- --ro-bind /dev/null /home/kata/Projects "$@"; elif [ -d /home/kata/Projects ]; then set -- --tmpfs /home/kata/Projects --remount-ro /home/kata/Projects "$@"; fi
-  printf "%s runs sandboxed and can't see the folders it was given (%s): this session bus's address (%s) names a socket file AppKata can't read, which could be in one of them.\n" App '~/Media, ~/Projects' "$upstream" >&2
+  printf "%s runs sandboxed and can't see the folders it was given (%s): this session bus's address (%s) names a socket file that can't be read, which could be in one of them.\n" App '~/Media, ~/Projects' "$upstream" >&2
 fi
 
 sock="$rt/appkata/bus-a172cedcae47474b.$$"

@@ -353,44 +353,194 @@ def _set_for_new_processes(name: str, value: str | None) -> None:
     kernel32.SetEnvironmentVariableW(name, value)
 
 
-_one_shell_start = threading.Lock()
+def _dll_folder() -> str:
+    """The folder this process has told Windows' loader to look in before Windows' own
+    (SetDllDirectory), "" where it has named none. A new process inherits it."""
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetDllDirectoryW.argtypes, kernel32.GetDllDirectoryW.restype = [wintypes.DWORD, wintypes.LPWSTR], wintypes.DWORD
+    size = kernel32.GetDllDirectoryW(0, None)           # with its ending zero; 0 where there is none
+    if not size:
+        return ""
+    folder = ctypes.create_unicode_buffer(size)
+    kernel32.GetDllDirectoryW(size, folder)
+    return folder.value
+
+
+def _set_dll_folder(folder: str | None) -> None:
+    """Name that folder for this process and each one it starts from now, or (None) name none:
+    Windows' own order, as a program started from Explorer has it."""
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.SetDllDirectoryW.argtypes, kernel32.SetDllDirectoryW.restype = [wintypes.LPCWSTR], wintypes.BOOL
+    if not kernel32.SetDllDirectoryW(folder):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+# Where the Windows build keeps the libraries its start puts in `PATH` for Windows' loader, under PyInstaller's
+# folder: Qt's own, which PySide6 adds because "plugins won't be able to find their required Qt libraries"
+# otherwise, and the folder itself, which PyInstaller's Qt hook adds for QtNetwork's OpenSSL.
+OWN_LIBRARY_FOLDERS = ("PySide6", "")
+_own_libraries: list = []       # each one loaded here, held for the process's life
+
+
+def load_own_libraries(home: str | None = None, loaded=None, load=None) -> list[str]:
+    """Load each library of the Windows build's own that isn't in this process yet, and return
+    their paths; nothing where this isn't the build. Before the first start of a program
+    (as_a_started_program), whose change takes the build's folders out of the `PATH` Windows'
+    loader reads, and takes away the folder the build's start named for that loader.
+
+    A Qt plugin is loaded late, at its first use (an image format, a QML module, QtNetwork's
+    TLS), by its full path, and the Qt libraries it is linked to are then looked for by name: in
+    the program's folder, Windows' own, and `PATH`. With a start's prompt open, which can be
+    minutes, `PATH` has neither folder, and such a load would fail (PR #1018's review, P1-3). A
+    library whose name is in the process already is looked for nowhere: Windows takes the loaded
+    one, whatever its folder. So each is loaded once, by its full path, and a later load by name
+    finds it there, whatever `PATH` holds then. One a module of the same name is loaded for
+    already is left alone (the C++ runtime, which Qt's folder has a copy of): a second copy of
+    it would be another library. One that doesn't load is none a plugin of this build can use.
+
+    It is needed for a second reason since, and for every start, not only the shell's. The
+    build's start (PyInstaller's bootloader) names its folder to Windows' loader
+    (`SetDllDirectoryW`), which is how a library of that folder is found by its name at all:
+    Qt's OpenSSL, and what a Python module in a folder below it is linked to. A started program
+    inherited that, and looked there before Windows' own folder, so the swap names no folder
+    while a start is in flight (PR #1018's Windows VM run at 0a24ee4, item 1). A load by name in
+    AppKata meanwhile then finds a library of that folder only because it is in the process: the
+    folder itself is the second of `OWN_LIBRARY_FOLDERS`, so each of its libraries is loaded here.
+
+    `home`, `loaded` (whether a name is in the process) and `load` are Windows', given by a test."""
+    import sys
+    home = getattr(sys, "_MEIPASS", None) if home is None else home
+    if not home or not (IS_WINDOWS or load):
+        return []
+    if loaded is None or load is None:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetModuleHandleW.argtypes, kernel32.GetModuleHandleW.restype = [wintypes.LPCWSTR], wintypes.HMODULE
+        loaded = loaded or (lambda name: bool(kernel32.GetModuleHandleW(name)))
+        load = load or ctypes.WinDLL            # by its full path: what it is linked to is looked for beside it
+    did = []
+    for folder in (os.path.join(home, sub) if sub else home for sub in OWN_LIBRARY_FOLDERS):
+        try:
+            names = sorted(n for n in os.listdir(folder) if n.lower().endswith(".dll"))
+        except OSError:
+            continue
+        for name in names:
+            if loaded(name):
+                continue
+            try:
+                _own_libraries.append(load(os.path.join(folder, name)))
+                did.append(os.path.join(folder, name))
+            except OSError as e:
+                log.debug("not loaded ahead of a program's start: %s (%s)", name, e)
+    log.info("loaded %d of the build's own libraries ahead of the first start of a program", len(did))
+    return did
 
 
 class as_a_started_program:
-    """For a start through the shell (ShellExecuteEx), which takes no environment for the program
-    it starts and gives it this process's: while this is entered, Windows' environment of this
-    process is what a started app is to be given (platform.child_env), and after it is as it was.
+    """Around every start of a program that isn't AppKata: while this is entered, what a new
+    process inherits from this one is what a started app is to be given, and after it is as it
+    was. Two things are inherited whatever the start is told: Windows' environment of this
+    process, by a start through the shell (ShellExecuteEx), which takes no environment for the
+    program it starts (platform.child_env is what it is to be); and the folder this process named
+    for Windows' loader, by every start, the shell's or not.
+
+    That folder is the build's own: PyInstaller's bootloader names it (`SetDllDirectoryW`) so
+    that AppKata's libraries are found. Nothing put it back, so every program AppKata started
+    (Open, by its program or through the shell, a setup, an uninstaller, the PowerShell that
+    opens an MSIX app, the editor a log opens in) looked in AppKata's folder before Windows' own
+    for a library asked for by name, and found AppKata's C++ runtime, OpenSSL, SQLite and
+    Python there, where the same program from Explorer finds Windows' or none (PR #1018's Windows
+    VM run at 0a24ee4, item 1). So the first start to enter names no folder (Windows' own
+    order), and the last to leave names the build's again. With none named, a load by name in
+    AppKata finds a library of the build's folder only where it is in the process already, which
+    is why they are loaded before the first change (load_own_libraries), for this as for `PATH`.
 
     Only Windows' own copy changes, the one a new process inherits. This process reads its
-    settings from Python's copy and the C runtime's, so nothing of AppKata's own, on any thread,
-    sees the change; a program another thread starts meanwhile is given the same environment,
-    which is right for it too. One at a time: a second entering waits for the first to put it
-    back. A start through the shell can take as long as Windows' own prompt is open."""
+    settings from Python's copy and the C runtime's, so no setting of AppKata's own, on any
+    thread, changes; a program another thread starts meanwhile is given the same environment,
+    which is right for it too.
+
+    One reader of Windows' copy is in this process all the same: Windows' loader, which looks
+    for a library asked for by its name alone in that copy's `PATH`, and the change takes the
+    build's own folders out of it. So a library loaded by name while a start is in flight is
+    looked for in the user's `PATH`, and the build's own are in the process before the first
+    change is made (load_own_libraries; P1-3 of the same review). This said nothing of AppKata's
+    own sees the change.
+
+    The starts in flight are counted, and none waits for another: the first to enter makes the
+    change, a later one, on any thread and on the same one, only counts, and the last to leave
+    puts it back. Every one wants the same environment, so they overlap freely. A start through
+    the shell lasts as long as Windows' own prompt for it is open, and they were one at a time
+    behind a lock held that long: a second Open made from the zone warning's own message loop, on
+    the window's thread, waited for the lock that thread held, and AppKata hung for good; and an
+    Open waited, the window frozen, while another thread's start stood at its prompt (PR #1018's
+    review, P1-1 and P1-2). The lock here is held for the count and the writes alone, never
+    across a start, and nothing under it runs the window's events."""
+
+    _counting = threading.Lock()
+    _own_loaded = False         # whether the build's own libraries were loaded, once, before the first change
+    in_flight = 0               # the starts between their entering and their leaving
+    _changed: list[str] = []    # the names the first of them changed in Windows' copy
+    _folder = ""                # the folder named for Windows' loader that the first of them took away
 
     def __enter__(self):
         from .platform import child_env
-        mine = dict(os.environ)
-        theirs = child_env(mine)
-        self.changed = [(name, mine.get(name), theirs.get(name)) for name in sorted(mine.keys() | theirs.keys())
-                        if mine.get(name) != theirs.get(name)] if IS_WINDOWS else []
-        if self.changed:
-            _one_shell_start.acquire()
-            try:
-                for name, _mine, their in self.changed:
-                    _set_for_new_processes(name, their)
-            except BaseException:
-                self.__exit__()
-                raise
+        mine = as_a_started_program
+        if not IS_WINDOWS:
+            return self
+        with mine._counting:
+            if not mine.in_flight:
+                ours = dict(os.environ)
+                theirs = child_env(ours)
+                changed = [name for name in sorted(ours.keys() | theirs.keys()) if ours.get(name) != theirs.get(name)]
+                folder = ""
+                with contextlib.suppress(Exception):            # nor by this: a start goes ahead with the folder as it is
+                    folder = _dll_folder()
+                if (changed or folder) and not mine._own_loaded:
+                    mine._own_loaded = True
+                    with contextlib.suppress(Exception):        # a start is never stopped by it
+                        load_own_libraries()
+                mine._changed = []
+                try:
+                    for name in changed:
+                        mine._changed.append(name)
+                        _set_for_new_processes(name, theirs.get(name))
+                    if folder:
+                        with contextlib.suppress(Exception):
+                            _set_dll_folder(None)
+                            mine._folder = folder
+                except BaseException:
+                    mine._put_back()
+                    raise
+            mine.in_flight += 1
         return self
 
     def __exit__(self, *exc) -> None:
-        if self.changed:
-            try:
-                for name, mine_, _their in self.changed:
-                    with contextlib.suppress(Exception):
-                        _set_for_new_processes(name, mine_)
-            finally:
-                _one_shell_start.release()
+        mine = as_a_started_program
+        if not IS_WINDOWS:
+            return
+        with mine._counting:
+            mine.in_flight -= 1
+            if not mine.in_flight:
+                mine._put_back()
+
+    @staticmethod
+    def _put_back() -> None:
+        """Each changed name as Python's copy has it now, which is this process's own, and the
+        folder for Windows' loader as it was."""
+        changed, as_a_started_program._changed = as_a_started_program._changed, []
+        for name in changed:
+            with contextlib.suppress(Exception):
+                _set_for_new_processes(name, os.environ.get(name))
+        folder, as_a_started_program._folder = as_a_started_program._folder, ""
+        if folder:
+            with contextlib.suppress(Exception):
+                _set_dll_folder(folder)
 
 
 def shell_execute(program: str, args: str = "", elevate: bool = False, wait: bool = True, cwd: str = "",
@@ -736,10 +886,16 @@ def run_hidden(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True, text=True, creationflags=CREATE_NO_WINDOW if IS_WINDOWS else 0, **kw)
 
 
-def powershell(script: str, env: dict | None = None, timeout: float = 120) -> str:
-    """Run a PowerShell script (values passed in environment variables, never pasted into it)."""
-    p = run_hidden(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
-                   env={**os.environ, **(env or {})}, timeout=timeout)
+def powershell(script: str, env: dict | None = None, timeout: float = 120, started: bool = False) -> str:
+    """Run a PowerShell script (values passed in environment variables, never pasted into it).
+    `started`: the script starts a program that goes on after it (an MSIX app's Open), so it is
+    given what a started program is, the user's environment (platform.child_env), which is what
+    the program then has from it, inside the one swap of what a new process inherits
+    (as_a_started_program); otherwise this process's, as a command of AppKata's own."""
+    from .platform import child_env
+    with as_a_started_program() if started else contextlib.nullcontext():       # ...and no folder of AppKata's for Windows' loader
+        p = run_hidden(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+                       env={**(child_env() if started else os.environ), **(env or {})}, timeout=timeout)
     if p.returncode:
         raise OSError(p.returncode, (p.stderr or p.stdout).strip().splitlines()[-1] if (p.stderr or p.stdout).strip() else "PowerShell failed")
     return p.stdout
@@ -752,9 +908,10 @@ def launch(program: str, args: list[str] | None = None, through_shell: bool = Fa
     if through_shell:           # Mark of the Web: let SmartScreen look at it (R15.11.1)
         shell_execute(program, subprocess.list2cmdline(args or []), wait=False, cwd=os.path.dirname(program))
         return
-    subprocess.Popen([program, *(args or [])], cwd=os.path.dirname(program) or None, close_fds=True,
-                     creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, env=child_env(),
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with as_a_started_program():        # what it inherits whatever `env` says: no folder of AppKata's for Windows' loader
+        subprocess.Popen([program, *(args or [])], cwd=os.path.dirname(program) or None, close_fds=True,
+                         creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, env=child_env(),
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def processes_in(folder: str) -> list[str]:
@@ -797,12 +954,22 @@ def is_junction(path: str) -> bool:
         return False
 
 
+def in_the_way(path: str) -> str:
+    """What the refusal of a link's place says when something that isn't the app's is there: a
+    command link's name, a `.cmd` file's, a junction's (R4.3.1.3; `install._link_refusal` says it
+    too). The cause is that it isn't one of the app's links, not that something is there: these are
+    names the app's own links take at every update, and of the user's own `~/bin/tool ->
+    /opt/tool` "exists already" read as if any link there stopped the install, with nothing to
+    do about it (#1025's review, P1-3)."""
+    return f"{path} is in the way: not one of this app's links (move it aside)"
+
+
 def make_junction(target: str, link: str) -> None:
     """A directory junction: like a symbolic link to a folder, but needs no extra rights."""
     if is_junction(link):
         os.rmdir(link)
     elif os.path.lexists(link):
-        raise FileExistsError(f"{link} exists and isn't a junction AppKata made")
+        raise FileExistsError(in_the_way(link))
     import _winapi
     _winapi.CreateJunction(os.path.abspath(target), os.path.abspath(link))
 
@@ -1064,7 +1231,7 @@ def write_shim(folder: str, name: str, program: str) -> str:
     if os.path.exists(path):
         with open(path, encoding="utf-8", errors="replace") as f:
             if not f.read().startswith(SHIM_MARK):
-                raise FileExistsError(f"{path} exists and isn't a command link AppKata made; not replacing it")
+                raise FileExistsError(in_the_way(path))
     os.makedirs(folder, exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="") as f:
         f.write(shim_text(program))
@@ -1480,7 +1647,7 @@ def make_everyone_folder(path: str, who: list[str], deny_only: list[str] | tuple
 # what the refusal of a loosened app folder goes on to say (R15.4.3)
 NOT_SET_RIGHT = "setting it right would keep whatever was put in it meanwhile, so uninstall the app and install it again"
 # and that of a Programs folder for everyone's apps that is there and isn't as AppKata makes one (R15.4.3; CR1, #793)
-NEVER_CHANGED = "AppKata changes no folder that is already there, so remove it, or choose another folder for everyone's apps in Settings"
+NEVER_CHANGED = "a folder that is already there is never changed (remove it, or choose another folder for everyone's apps in Settings)"
 # and that of something at that folder's name that is no folder, before the same words (CR1, #821)
 NOT_A_FOLDER = "what is at its path is a file and no folder"
 
@@ -1567,8 +1734,8 @@ def above_refusal(path: str) -> str:
 
 
 # what the refusal of an Everyone folder that isn't there goes on to say, of the folder it would be made in (R15.4.3; #815's review, P1-1)
-NOT_YOURS_TO_MAKE_IN = ("doesn't let you make folders in it, and AppKata makes the folder for everyone's apps, with administrator rights, "
-                        "only where you could make a folder yourself, so choose another folder for everyone's apps in Settings")
+NOT_YOURS_TO_MAKE_IN = ("doesn't let you make folders in it, and the folder for everyone's apps is made, with administrator rights, "
+                        "only where you could make a folder yourself (choose another folder for everyone's apps in Settings)")
 # a denial of "create folders": the right itself, or one of the two wider words Windows keeps for it (GENERIC_WRITE, GENERIC_ALL)
 _DENIES_FOLDERS = APPEND_DATA | 0x40000000 | 0x10000000
 
@@ -1807,8 +1974,11 @@ def make_refusal(path: str) -> tuple[str, list[str], list[str]]:
 # It said only that the folder was there, which left the user who had followed #339's advice at
 # a second refusal with no way on. Another account's folder has no such advice: it may be that
 # account's app.
-ALREADY_THERE = ("it is already there, and no app AppKata installed is in it; remove it to install the app here, "
-                 "which needs administrator rights where an uninstall couldn't remove it")
+# All that is known of it is that none of this account's installs is in it, and the words say no
+# more: "no installed app is in it" was said of a folder an elevated installer or an administrator
+# may have put a program in, with "remove it" after it (#1025's review, P1-1).
+ALREADY_THERE = ("it is already there, and none of your installs is in it (remove it to install the app here, "
+                 "which needs administrator rights where an uninstall couldn't remove it)")
 ANOTHERS_THERE = "it is already there and belongs to another account, which may have installed an app in it"
 
 

@@ -37,8 +37,13 @@ A program AppKata starts that isn't AppKata (an installed app by **Open**, a set
 uninstaller, the editor a log opens in) is given the user's environment, as the app menu or the
 Start menu gives it: what AppKata's packaging and its own start set for AppKata alone isn't passed
 on (the AppImage's Python settings and its runtime's `APPIMAGE`, `APPDIR`, `ARGV0` and `OWD`; the
-Windows build's Qt and PyInstaller names and its own folder in `PATH`; `--data-dir`'s folder), and
-a name the user had set is as the user set it.
+Windows build's Qt and PyInstaller names, and its own folder in `PATH` and as the first place
+Windows looks for a program's libraries; `--data-dir`'s folder), and a name the user had set is as
+the user set it. AppKata's own setup is such a program too: an
+AppKata it starts is given `--data-dir`'s folder as that argument (R2.11.5).
+An AppKata that AppKata starts itself (**Restart AppKata** to a new version, and the installed
+copy's first start) begins from the user's environment as well, and is given `--data-dir`'s folder
+as that argument.
 
 R1.4. Git operations use the system `git`, which must be 2.34 or newer for SSH signature
 verification. If `git` is missing, AppKata explains how to install it.
@@ -82,7 +87,7 @@ the installs; so do **Restart AppKata** (R2.11.3) and **Install** in AppKata's o
 (R4.8.2). An install that has reached its Installing phase can't be stopped (R4.8.3): that install
 runs to its end, and only then does AppKata exit, or restart; no queued install starts in the
 meantime. Quit closes the window while it waits; Restart AppKata and Install leave it open and say
-what they wait for ("AppKata restarts as soon as the install that is running has finished."). While a Quit waits so, the tray icon is closed with the window, and
+what they wait for ("Restarting as soon as the install that is running has finished."). While a Quit waits so, the tray icon is closed with the window, and
 starting AppKata again (R1.9) shows the window only to say that AppKata is quitting and what it
 waits for: nothing is taken on, a link included. The reason AppKata's own setup hands over
 (R2.11.5) is no such start, and is still taken. The window that says AppKata is quitting has two

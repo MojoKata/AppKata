@@ -54,16 +54,19 @@ def data_dir() -> str:
 # ---------------------------------------------------------------- what a started app inherits (CR1, #982)
 # What this process wrote into its own environment after it began (set_own): each name, and what was there (None: nothing).
 _own: dict[str, str | None] = {}
-# What the packaging's start script wrote before Python began (the AppImage's AppRun): it names what it set in
-# APPKATA_SET, and keeps what the user's environment held under each name in APPKATA_WAS_<name>.
+# What the packaging's start wrote before any of AppKata's code ran (the AppImage's AppRun; the Windows build's
+# first hook, packaging/windows/rth_users_environment.py, for what PyInstaller's then write): it names what is set
+# in APPKATA_SET, and keeps what the user's environment held under each name in APPKATA_WAS_<name>.
 SET_BY_START, WAS = "APPKATA_SET", "APPKATA_WAS_"
 # What an AppImage's runtime gives the program in it, which is AppKata and no program AppKata starts.
 APPIMAGE_RUNTIME = ("APPIMAGE", "APPDIR", "ARGV0", "OWD")
-# What the Windows build's start (PyInstaller's bootloader and its Qt hook) writes for the program in it: names it
-# makes outright, and lists it puts its own folder into.
-FROZEN_NAMES = ("QT_PLUGIN_PATH", "QML2_IMPORT_PATH", "PYSIDE6_OPTION_PYTHON_ENUM")
+# What the Windows build's start writes for the program in it, beyond what its first hook records: PyInstaller's
+# bootloader's own names, and lists the start puts its own folder into.
 FROZEN_PREFIX = "_PYI_"
 FROZEN_LISTS = ("PATH",)
+# What a library AppKata imports writes into the environment by being imported, where the user's holds none or an
+# empty one, and the modules whose import does it: PySide6's own default for its enums (shiboken's support package).
+WRITTEN_AT_IMPORT = {"PYSIDE6_OPTION_PYTHON_ENUM": ("PySide6", "shiboken6")}
 
 
 def set_own(name: str, value: str, unless_set: bool = False) -> None:
@@ -77,12 +80,74 @@ def set_own(name: str, value: str, unless_set: bool = False) -> None:
     os.environ[name] = value
 
 
+def note_before_imports(env=None, imported=None) -> None:
+    """Remember what the user's environment holds under each name an import is about to write
+    (`WRITTEN_AT_IMPORT`), as set_own remembers what it writes over, so that child_env gives a
+    started program the user's. Called by the `appkata` package as it is first imported, which
+    every entry does before any of Qt: `python -m appkata` from source and in the AppImage, and
+    the Windows build's own script.
+
+    PySide6 writes `PYSIDE6_OPTION_PYTHON_ENUM=True` at its first import. The Windows build's
+    first hook records the name, but AppRun doesn't and a run from source records nothing, so
+    there every program AppKata started was given it where the user had none (PR #1018's review,
+    P2-7). A name the packaging's start recorded already is left to that record, and one whose
+    module is imported already can't be told from the user's own and is left as it is.
+
+    `env` and `imported` are this process's, given by a test."""
+    env = os.environ if env is None else env
+    imported = sys.modules if imported is None else imported
+    for name, modules in WRITTEN_AT_IMPORT.items():
+        if name in _own or name in env.get(SET_BY_START, "").split() or any(m in imported for m in modules):
+            continue
+        _own[name] = env.get(name)
+
+
+def own_data_dir() -> str:
+    """The data folder this start was given with `--data-dir`, "" where it was given none. It is
+    this process's own (set_own), so no program it starts is given it in its environment; an
+    AppKata it starts, or has its setup start, is given it as that argument again (PR #1018's
+    review, P1-4 and P1-5)."""
+    return os.environ.get("APPKATA_DATA", "") if "APPKATA_DATA" in _own else ""
+
+
+def _environment_block(address: int) -> dict[str, str]:
+    """The names and values of an environment as Windows keeps one, at that address: UTF-16
+    texts `name=value`, each ended by a zero and the last by one more. A name may begin with `=`
+    (Windows' own, the folder each drive is at), so its `=` is looked for from the second
+    character, as Python does for `os.environ`."""
+    units, count = ctypes.cast(address, ctypes.POINTER(ctypes.c_uint16)), 0
+    while units[count] or units[count + 1]:
+        count += 1
+    names = {}
+    for entry in ctypes.string_at(address, count * 2).decode("utf-16-le", "surrogatepass").split("\0"):
+        name, equals, value = entry[1:].partition("=")
+        if entry and equals:
+            names[entry[0] + name] = value
+    return names
+
+
+def windows_environment() -> dict[str, str]:
+    """Windows' own copy of this process's environment, each name in the case it was set in
+    (`Path`, `SystemRoot`, `windir`): what a program started through the shell is given, and
+    what one from Explorer has. Python's `os.environ` holds the same names in capitals."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetEnvironmentStringsW.argtypes, kernel32.GetEnvironmentStringsW.restype = [], ctypes.c_void_p
+    kernel32.FreeEnvironmentStringsW.argtypes, kernel32.FreeEnvironmentStringsW.restype = [ctypes.c_void_p], ctypes.c_int
+    block = kernel32.GetEnvironmentStringsW()
+    if not block:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return _environment_block(block)
+    finally:
+        kernel32.FreeEnvironmentStringsW(block)
+
+
 def _inside(path: str, folder: str) -> bool:
     path, folder = os.path.normcase(os.path.abspath(path)), os.path.normcase(os.path.abspath(folder))
     return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
 
 
-def child_env(env=None, own: dict | None = None, frozen_home: str | None = None) -> dict[str, str]:
+def child_env(env=None, own: dict | None = None, frozen_home: str | None = None, no_case: bool | None = None) -> dict[str, str]:
     """The environment for a program AppKata starts that isn't AppKata: this process's, less what
     AppKata's packaging and its start added for AppKata alone, each name as the user's environment
     had it (CR1, #982). An app opened from AppKata is given what the same app is given from the
@@ -99,28 +164,62 @@ def child_env(env=None, own: dict | None = None, frozen_home: str | None = None)
     And `--data-dir` reached every one as `APPKATA_DATA`.
 
     Four kinds, each taken out by what made it:
-    - what this process wrote (set_own): the name is as it was before;
-    - what the start script wrote (AppRun): the names in `APPKATA_SET`, each as `APPKATA_WAS_<name>`
-      kept it, and those names of AppKata's own;
+    - what this process wrote (set_own), or a library it imports wrote at its import
+      (note_before_imports): the name is as it was before;
+    - what the packaging's start wrote (AppRun; the Windows build's first hook, for Qt's names
+      that PyInstaller's hook then assigns): the names in `APPKATA_SET`, each as
+      `APPKATA_WAS_<name>` kept it, and those names of AppKata's own;
     - the AppImage runtime's four, where this AppKata is the program of the AppImage they name;
-    - the Windows build's (`frozen_home`, PyInstaller's folder): its names where they point into
-      that folder or are the bootloader's own, and that folder's entries in `PATH`. A name the
-      user set elsewhere is the user's.
+    - the Windows build's (`frozen_home`, PyInstaller's folder): the bootloader's own names, and
+      that folder's entries in `PATH`.
 
-    `env`, `own` and `frozen_home` are this process's, given by a test."""
-    theirs = dict(os.environ if env is None else env)       # a copy: this process's own is never changed here
+    The Windows build's Qt names were judged here by where they point: dropped when into
+    PyInstaller's folder. But PyInstaller's hook assigns them outright before AppKata runs, so
+    what a user had set was gone by then, and an app was given none of it (PR #1018's review,
+    P1-6). They are recorded before that hook now, and given back as AppRun's are: one way for
+    both builds.
+
+    On Windows it is made from Windows' own copy of the environment, which has each name in
+    the case it was set in, and a name is found in it whatever its case, as Windows finds one.
+    It was made from `os.environ`, where Python keeps Windows' names in capitals: an app opened
+    by Open had `PATH`, `SYSTEMROOT` and `WINDIR` where Explorer, and a start through the shell,
+    give it `Path`, `SystemRoot` and `windir` (PR #1018's Windows VM run at 0a24ee4, item 2).
+    Windows itself reads them alike, but a program that lists its environment, or passes it on
+    to one that tells them apart, saw other names by the road it was opened.
+
+    `env`, `own` and `frozen_home` are this process's, and `no_case` whether its names have no
+    case, given by a test."""
+    no_case = OS == "windows" if no_case is None else no_case
+    if env is None:
+        env = os.environ
+        if OS == "windows":
+            try:
+                env = windows_environment()
+            except Exception:       # noqa: BLE001 — Python's copy then: the same names and values, in capitals
+                pass
+    theirs = dict(env)              # a copy: this process's own is never changed here
+    cased = {name.upper(): name for name in theirs} if no_case else {}
+
+    def at(name: str) -> str:
+        """The name as this environment has it."""
+        return cased.get(name.upper(), name) if no_case else name
+
+    def put(name: str, value: str | None) -> str | None:
+        """Set the name, or (None) take it out; what it held."""
+        held = theirs.get(at(name))
+        if value is None:
+            theirs.pop(at(name), None)
+        else:
+            theirs[at(name)] = value            # in its place, where it is there
+            if no_case:
+                cased.setdefault(name.upper(), name)
+        return held
+
     for name, was in (_own if own is None else own).items():
-        if was is None:
-            theirs.pop(name, None)
-        else:
-            theirs[name] = was
-    for name in theirs.pop(SET_BY_START, "").split():
-        was = theirs.pop(WAS + name, None)
-        if was is None:
-            theirs.pop(name, None)
-        else:
-            theirs[name] = was
-    for name in [n for n in theirs if n.startswith(WAS)]:
+        put(name, was)
+    for name in (put(SET_BY_START, None) or "").split():
+        put(name, put(WAS + name, None))
+    for name in [n for n in theirs if (n.upper() if no_case else n).startswith(WAS)]:
         del theirs[name]
     appdir = theirs.get("APPDIR") or ""
     if appdir and _inside(os.path.realpath(__file__), os.path.realpath(appdir)):
@@ -132,8 +231,6 @@ def child_env(env=None, own: dict | None = None, frozen_home: str | None = None)
         for name in list(theirs):
             upper = name.upper()
             if upper.startswith(FROZEN_PREFIX):
-                del theirs[name]
-            elif upper in FROZEN_NAMES and (upper == "PYSIDE6_OPTION_PYTHON_ENUM" or all(_inside(p, home) for p in theirs[name].split(os.pathsep) if p)):
                 del theirs[name]
             elif upper in FROZEN_LISTS:
                 theirs[name] = os.pathsep.join(p for p in theirs[name].split(os.pathsep) if not (p and _inside(p, home)))

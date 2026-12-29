@@ -66,7 +66,8 @@ Root: HKA; Subkey: "Software\Classes\appkata\shell\open\command"; ValueType: str
 ; has a user to go back to only when Setup asked for administrator rights itself: AppKata starts
 ; Setup without them, for Everyone too (/ALLUSERS), never with "Run as administrator" (CR1, #593).
 ; --after-update: when a Quit the user confirmed waited for this Setup, that start opens no window (CR1, #882).
-Filename: "{app}\appkata.exe"; Parameters: "--after-update"; Flags: nowait runasoriginaluser; Check: WantRelaunch
+; DataDirArgument: to the data folder of the AppKata that started this Setup, where it has one of its own.
+Filename: "{app}\appkata.exe"; Parameters: "--after-update{code:DataDirArgument}"; Flags: nowait runasoriginaluser; Check: WantRelaunch
 Filename: "{app}\appkata.exe"; Description: "Open AppKata"; Flags: postinstall nowait skipifsilent runasoriginaluser; Check: not WantRelaunch
 
 [Code]
@@ -78,6 +79,27 @@ function ProcessIdToSessionId(dwProcessId: DWORD; var pSessionId: DWORD): BOOL;
 function WantRelaunch: Boolean;
 begin
   Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
+{ For each AppKata that Setup starts: the argument that takes it to the data folder of the AppKata
+  that started Setup, which says it with /DATADIR="<folder>" when it was started with --data-dir
+  itself; nothing otherwise. Setup is given the user's environment, which has nothing of that
+  folder, so without this the AppKata started here is the default folder's: the reason of
+  --setup-stopped reached no AppKata, and the new version opened on another folder (PR #1018's
+  review, P1-4). A backslash at the folder's end is doubled: before the closing quote, one alone
+  would take the quote with it. }
+function DataDirArgument(Param: String): String;
+var
+  Folder: String;
+begin
+  Result := '';
+  Folder := ExpandConstant('{param:DATADIR|}');
+  if Folder <> '' then
+  begin
+    if Folder[Length(Folder)] = '\' then
+      Folder := Folder + '\';
+    Result := ' --data-dir "' + Folder + '"';
+  end;
 end;
 
 { Whether an appkata.exe of the folder Setup installs to is running: anywhere, or (Elsewhere) only
@@ -156,7 +178,7 @@ begin
     Result := 'AppKata is open in another account on this computer, so it can''t be replaced. ' +
               'Quit AppKata in that account (or sign that account out), then run this setup again.';
     if WantRelaunch then
-      ExecAsOriginalUser(ExpandConstant('{app}\appkata.exe'), '--setup-stopped=other-account', '',
+      ExecAsOriginalUser(ExpandConstant('{app}\appkata.exe'), '--setup-stopped=other-account' + DataDirArgument(''), '',
                          SW_SHOWNORMAL, ewNoWait, Code);
   end;
 end;

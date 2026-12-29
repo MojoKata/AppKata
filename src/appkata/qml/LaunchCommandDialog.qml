@@ -21,7 +21,7 @@ Dialog {
         open()
     }
     Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 12
-           text: "What runs when " + (root.app ? root.app.name : "the app") + " starts, from its menu entry, its command or AppKata's Open."
+           text: "What runs when " + (root.app ? root.app.name : "the app") + " starts, from its menu entry, its command or Open."
                  + (root.hash ? " The Audit records it as " + root.hash + "." : "") }
     ScrollView {
         width: parent.width; height: 400; clip: true
