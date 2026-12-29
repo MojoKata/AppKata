@@ -4065,6 +4065,24 @@ print(json.dumps({"software": software, "text": QQuickWindow.textRenderType().na
 """
 
 
+# CR1, #1023 (U64): which of Qt 6.12's text faults a start meets is the patch release's (6.12.1 fixes the reset
+# renderer matrix that 6.12.0 has), so what the test below proves holds only for the PySide6 it runs on. How it could
+# slip past: a .venv made before the pin moved keeps its PySide6 until docs/build.md's pip line is run again, and
+# every test then passes or fails on a Qt that no build carries. The class is a test of Qt's behavior run on a Qt
+# other than the pinned one. So the tests' PySide6 and its shiboken6 are asked to be versions.env's PYSIDE, or the
+# environment's PYSIDE where it names one to try (as the builds take it), with what to do when they aren't.
+def test_the_tests_run_on_the_pyside6_the_builds_carry():
+    import PySide6
+    import shiboken6
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "packaging", "versions.env"), encoding="utf-8") as f:
+        pinned = re.search(r'^: "\$\{PYSIDE:=([\d.]+)\}"', f.read(), re.M).group(1)
+    pinned = os.environ.get("PYSIDE") or pinned
+    assert (PySide6.__version__, shiboken6.__version__) == (pinned, pinned), (
+        f"PySide6 {PySide6.__version__} unsupported: the builds carry {pinned} "
+        "(run docs/build.md's pip install line again)")
+
+
 def test_a_long_readme_laid_out_again_under_the_graphics_cards_backend_doesnt_end_appkata(tmp_path, monkeypatch):
     monkeypatch.delenv("QMLSCENE_DEVICE", raising=False)
     monkeypatch.setenv("QT_QUICK_BACKEND", "rhi")           # the graphics card's backend, named: offscreen, Qt takes the software one

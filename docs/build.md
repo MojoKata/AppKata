@@ -26,6 +26,10 @@ scripts/test-screenshot-text.sh            # after the committed screenshots are
 scripts/test-screenshot-text.sh build/layout-tour/*/*.png   # the same for a Linux tour
 ```
 
+When `PYSIDE` moves, run the `pip install` line again: a `.venv` keeps the PySide6 it was made with
+until then, and the tests fail on any PySide6 but the pinned one, since which of Qt's faults they
+meet depends on the patch release (`tests/test_backend.py`).
+
 What the machine needs for these (Qt's system libraries for the `.venv`, bubblewrap and
 xdg-dbus-proxy for the sandbox, and the network hosts the scripts reach) is in
 `.coworker/deps.json`, read by the [coworker protocol](https://github.com/MojoKata/coworker), which
