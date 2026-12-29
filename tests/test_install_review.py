@@ -557,6 +557,20 @@ def test_tarball_and_foreign_refused(env, server):
         install.install(env, {**APP, "foreign": "/usr/share/applications/tool.desktop"}, a, "tarball", [a])
 
 
+def _agents_of(home: str) -> list[str]:
+    """The gpg-agent and scdaemon processes started for a GnuPG home, by their command lines (Linux)."""
+    found = []
+    for pid in (p for p in os.listdir("/proc") if p.isdigit()) if os.path.isdir("/proc") else []:
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                words = f.read().decode("utf-8", "replace").split("\0")
+        except OSError:
+            continue
+        if os.path.basename(words[0]) in ("gpg-agent", "scdaemon") and home in words:
+            found.append(" ".join(words).strip())
+    return found
+
+
 def test_review_commit_and_push_rules(tmp_path):
     repo = tmp_path / "reviews"
     bare = tmp_path / "origin.git"
@@ -584,7 +598,12 @@ def test_review_commit_and_push_rules(tmp_path):
             log = subprocess.run(["git", "--git-dir", str(bare), "log", "--format=%s", "main"], capture_output=True, text=True).stdout
             assert "Review LocalSend" in log
         finally:
+            # The signing started a gpg-agent for this home (and it a scdaemon), which outlived the test and the whole
+            # run: two processes a run, left on the machine (CR1 #1031). They are stopped here, as the trust tests stop theirs.
+            if shutil.which("gpgconf"):
+                subprocess.run(["gpgconf", "--kill", "all"], env={**os.environ, "GNUPGHOME": home}, capture_output=True)
             del os.environ["GNUPGHOME"]
+        assert _agents_of(home) == []
 
 
 @linux_only

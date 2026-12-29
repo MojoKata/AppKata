@@ -2921,12 +2921,58 @@ def test_a_review_cannot_grant_a_place_code_runs_from_later_and_the_user_cannot_
 def a_users_home(monkeypatch, tmp_path):
     """A home where a user has one, outside every system place (nothing is written there), and
     AppKata running in a folder that is no part of it."""
+    return _a_users_home(monkeypatch, tmp_path)
+
+
+# Every variable that moves a place the sandbox reads, which a test's own environment may hold: the XDG folders,
+# AppKata's own, the session bus, and those that move a never-shared place (MOVED: GnuPG's, zsh's, Readline's)
+_MOVES_A_PLACE = ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "APPKATA_APPS", "APPKATA_DATA", "DBUS_SESSION_BUS_ADDRESS",
+                  "GNUPGHOME", "ZDOTDIR", "INPUTRC")
+
+
+def _a_users_home(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HOME", "/home/kata")
     monkeypatch.setenv("XDG_RUNTIME_DIR", "/run/user/1000")
-    for v in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "APPKATA_APPS", "APPKATA_DATA", "DBUS_SESSION_BUS_ADDRESS"):
+    for v in _MOVES_A_PLACE:
         monkeypatch.delenv(v, raising=False)
     return "/home/kata"
+
+
+# CR1 #1031 (found by #1025's round 1). The test of the never-shared and secret folders (far above, by MOVED) took
+# its "before" lists from the environment it was run in, and the home it is given cleared the XDG variables alone:
+# run by itself with `GNUPGHOME` set, as a developer who signs commits has it, the lists already held that
+# place, and the test failed; in the whole file's run, and with the variable unset, it passed. How it slipped
+# past: CI's environment has none of these variables, and a test before it in the file happened to leave none.
+# The class is "a test that reads the environment it was started in", so the home every such test is given
+# clears each variable that moves a place, and this holds it: with every name the sandbox's code reads from the
+# environment set to somewhere else by the caller, one at a time and all together, the lists are what they are
+# with none set.
+def test_the_home_a_test_is_given_is_the_same_whatever_the_callers_environment_holds(monkeypatch, tmp_path):
+    import inspect
+    from appkata_core import platform
+    import ast
+    # every name the code could read from the environment: each text in its source that is spelled as a variable's name
+    # is (a name read through a loop's variable is found so too, as `GNUPGHOME` is)
+    read = {n.value for module in (sb, platform) for n in ast.walk(ast.parse(inspect.getsource(module)))
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and re.fullmatch(r"[A-Z][A-Z0-9]*(_[A-Z0-9]+)+|[A-Z]{6,}", n.value)}
+    assert {"XDG_CONFIG_HOME", "XDG_DATA_HOME", "APPKATA_DATA", "GNUPGHOME", "ZDOTDIR", "INPUTRC"} <= read and set(MOVED) <= set(_MOVES_A_PLACE)
+    read -= {"PATH"}
+
+    def lists():
+        return sb._protected_roots(), sb._secret_roots()
+    with monkeypatch.context() as clean:
+        for name in read:
+            clean.delenv(name, raising=False)
+        _a_users_home(clean, tmp_path)
+        want = lists()
+    assert ("/home/kata/.gnupg", "GPG keys") in want[0]
+    for names in [*([name] for name in sorted(read - {"HOME", "XDG_RUNTIME_DIR"})), sorted(read - {"HOME", "XDG_RUNTIME_DIR"})]:
+        with monkeypatch.context() as callers:
+            for name in names:
+                callers.setenv(name, "/somewhere/else/" + name.lower())
+            _a_users_home(callers, tmp_path)
+            assert lists() == want, names
 
 
 SYSTEM_REFUSED = {
