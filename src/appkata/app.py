@@ -453,31 +453,28 @@ def make_tray(app, backend, icon, show_window, request_quit):
 BACKEND_NAMED_BY = ("QT_QUICK_BACKEND", "QMLSCENE_DEVICE")
 
 
-def draws_in_software(tour: bool, windows: bool = os.name == "nt", env=None) -> bool:
-    """Whether this start draws with Qt Quick's software backend: the tour does, as ever, and on
-    Windows every start (R15.13), unless the environment names a backend (`QT_QUICK_BACKEND`, or
-    Qt's older `QMLSCENE_DEVICE`), which is the way back to the graphics card's.
+def draws_in_software(tour: bool, env=None) -> bool:
+    """Whether this start draws with Qt Quick's software backend: only the tour does, as ever, unless
+    the environment names a backend (`QT_QUICK_BACKEND`, or Qt's older `QMLSCENE_DEVICE`). Every
+    other start, on every system, draws with the graphics card's backend, Qt's default (R15.13), or
+    the one the environment names.
 
     On the Windows 10 VM AppKata crashed in Qt Quick's batch renderer as an install started (CR1,
-    #933), and with the software backend, which has no such renderer, it didn't. What sets it off
-    is Qt's (6.12.0 and 6.12.1): a Text whose glyphs are drawn again keeps its glyph nodes to use
-    them again, and they are left in the renderer's batches in a state it can't use (draw_text_as_curves
-    has the two faults). Text drawn as curves isn't kept that way, so a start with the graphics
-    card's backend no longer crashes, but on that VM, which has no graphics card of its own, a
-    long README then scrolls slower than with the software backend: turning the wheel over App
-    Detail's README, the installed build drew 17 to 23 frames a second against 28 (all the
-    screen capture that counted them could see), and the first change after one notch came at a
-    median of 123 to 149 ms against 50 to 63 (PR #1022's VM run, 30 notches a run; a first note
-    here of "a few steps a second" didn't reproduce). Windows keeps the software backend until
-    the Qt AppKata carries draws text that holds."""
+    #933), and with the software backend, which has no such renderer, it didn't, so U56 drew every
+    Windows start in software. What sets it off is Qt's: a Text whose glyphs are drawn again keeps
+    its glyph nodes to use them again, and they are left in the renderer's batches in a state it
+    can't use (draw_text_natively has the two faults). With native text on Qt 6.12.1 neither
+    reaches a start (U64, #1023): on the VM, from sources, 25 busy changes and a whole README's
+    scroll with no crash, at 43 frames a second, where curve text (U60) drew 17 to 23 and the
+    software backend 28, all the screen capture that counted them could see (PR #1022's VM run)."""
     env = os.environ if env is None else env
-    return (tour or windows) and not any(name in env for name in BACKEND_NAMED_BY)
+    return tour and not any(name in env for name in BACKEND_NAMED_BY)
 
 
-def draw_text_as_curves() -> None:
-    """Ask Qt to draw every Text as curves (its curve renderer), in a start that draws with the
-    graphics card's backend (R5.2.2). Before the first window is made, and for this process alone.
-    It is a preference, and Qt keeps two kinds of glyphs out of it (the last paragraph).
+def draw_text_natively() -> None:
+    """Ask Qt to draw every Text natively (its native text rendering: the glyphs the system's own
+    rasterizer makes, in a texture), in every start, the tour's too (R5.2.2). Before the first
+    window is made, and for this process alone.
 
     Qt 6.12 keeps a Text's glyph nodes when its glyphs are laid out again (the text, its color or
     its width changed, or a text of more than 10,000 characters moved: App Detail's README, when
@@ -487,34 +484,36 @@ def draw_text_as_curves() -> None:
 
     - a distance-field glyph node's material is deleted and the node still points at it, so the
       next node of that Text to be given its new material is compared with a deleted one
-      (`Batch::isMaterialCompatible`): a pure virtual call on Windows, which ends the process.
-      Qt 6.12.0 and 6.12.1, the default text rendering;
+      (`Batch::isMaterialCompatible`): a pure virtual call on Windows, which ends the process
+      (CR1, #933). Qt 6.12.0 and 6.12.1, the default text rendering, which is why it isn't used;
     - its place in the renderer (its matrix) is forgotten and, where the Text became a batch root,
       never set again: an access violation as its bounds are worked out. Qt 6.12.0, the default
-      and the native text rendering; 6.12.1 has the fix.
+      and the native text rendering; 6.12.1, the version AppKata carries, has the fix (#1023).
 
-    A curve-rendered glyph node has child nodes, which Qt deletes and makes again as it did before
-    6.12. The software backend has no batch renderer and no render types: the setting means
-    nothing to it.
+    A native glyph node keeps its material when it is used again, so the first fault doesn't reach
+    it, and on 6.12.1 the second doesn't either. Qt draws color fonts (emoji) and bitmap fonts
+    natively whatever is asked, so native is also the one rendering every glyph is drawn in.
 
-    Not every glyph becomes a curve. Qt draws a run natively, whatever is asked, where its font's
-    outlines can't be relied on, which is every color font (an emoji in a README, from Noto
-    Color Emoji, Apple Color Emoji or Segoe UI Emoji), or where the font doesn't scale smoothly
-    (a bitmap font) (`QSGInternalTextNode::addGlyphs`). Those native nodes have no children and
-    are kept and used again as before. The first fault doesn't reach them: they keep their
-    material. The second does, on Qt 6.12.0 alone, and only where nothing makes the renderer
-    visit the Text's nodes again: in a Text that also has glyphs drawn as curves, their nodes,
-    new at every layout, do. What is left is a Text of color or bitmap glyphs alone, which
-    didn't end the process in any shape tried (PR #1022's review, P1-1), and Qt 6.12.1 has that
-    fault's fix (#1023)."""
+    The software backend, the tour's, has no batch renderer, so neither fault reaches it, but the
+    setting is the layout's too: a Text takes its rendering from it whatever the backend, and lays
+    its text out with Qt's design metrics for every rendering but native (qquicktext.cpp). On
+    Windows those give other glyph advances than the whole-pixel ones native text has, so a tour
+    that left Qt's default measured, in its screenshots and its layout check (R5.2.1), text laid
+    out as no user's window lays it (PR #1040's review, P1-6). So the tour asks for native text as
+    well.
+
+    U60 (PR #1022) drew text as curves instead, which hold on 6.12.0 too, but on the Windows VM a
+    long README then scrolled at 17 to 23 frames a second and Markdown's code in Courier New broke
+    up; from sources on 6.12.1, native text held through 25 busy changes and a whole README's
+    scroll, at 43 frames a second (#1023)."""
     from PySide6.QtQuick import QQuickWindow
-    QQuickWindow.setTextRenderType(QQuickWindow.TextRenderType.CurveTextRendering)
+    QQuickWindow.setTextRenderType(QQuickWindow.TextRenderType.NativeTextRendering)
 
 
-def draw_in_software(tour: bool, windows: bool = os.name == "nt", env=None) -> bool:
+def draw_in_software(tour: bool, env=None) -> bool:
     """Choose Qt Quick's software backend where this start draws with it (draws_in_software), and
-    say whether it was chosen; a start that draws with the graphics card's draws its text as
-    curves (draw_text_as_curves). Before the first window is made.
+    say whether it was chosen; every start, the tour's too, draws its text natively
+    (draw_text_natively), and so lays it out alike. Before the first window is made.
 
     The choice is made in Qt, for this process alone, and nothing is written to the environment.
     It was `QT_QUICK_BACKEND=software` in AppKata's own environment, which every app AppKata
@@ -522,8 +521,8 @@ def draw_in_software(tour: bool, windows: bool = os.name == "nt", env=None) -> b
     and with the parts that need the graphics card blank, while the same app from the Start menu
     was fine (PR #970's review, P2-3). Qt takes what is set here over the environment's names,
     so it is set only where neither is there."""
-    if not draws_in_software(tour, windows, env):
-        draw_text_as_curves()
+    draw_text_natively()
+    if not draws_in_software(tour, env):
         return False
     from PySide6.QtQuick import QQuickWindow
     QQuickWindow.setSceneGraphBackend("software")

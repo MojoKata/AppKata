@@ -1143,6 +1143,15 @@ def test_markdowns_code_is_drawn_in_the_windows_own_monospace_font_wherever_mark
                 assert all("root.d.readme ? Text.MarkdownText : Text.PlainText" in u for u in uses), (name, uses)
                 assert not uses or "MarkdownText {      // README (R3.4)\n" in source, name
     assert "Code in rendered Markdown" in reqdocs.item("R5.2.2") and "`Theme.qml`'s" in reqdocs.item("R5.2.2")
+    # PR #1040's review, P1-3: the reason given for the rule is what it does. Theme.qml's monospace font is one font on
+    # Windows and another elsewhere, so code doesn't look the same on every system: it is in the font the window's
+    # other monospace text has on that system, which the requirement and the function name as Theme.qml has them.
+    from appkata import backend
+    with open(os.path.join(qml, "Theme.qml"), encoding="utf-8") as f:
+        windows, elsewhere = re.search(r'mono: Qt\.platform\.os === "windows" \? "([^"]+)" : "([^"]+)"', f.read()).groups()
+    for says in (" ".join(reqdocs.item("R5.2.2").split()), " ".join(backend.markdown_code_font.__doc__.split())):
+        assert f"the one the window's other monospace text has ({windows} on Windows, {elsewhere} elsewhere)" in says, says
+        assert "the same on every system" not in says, says
 
 
 # CR1 #1033 and #1034 (#1022's VM recheck, Dec 28): two texts of rendered Markdown that were given a way to fit that
