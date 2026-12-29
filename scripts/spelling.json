@@ -1,0 +1,118 @@
+{
+  "words": {
+    "centre": "center", "centres": "centers", "centred": "centered", "centring": "centering",
+    "recentre": "recenter", "recentred": "recentered",
+    "metre": "meter", "metres": "meters", "kilometre": "kilometer", "kilometres": "kilometers",
+    "centimetre": "centimeter", "centimetres": "centimeters", "millimetre": "millimeter", "millimetres": "millimeters",
+    "litre": "liter", "litres": "liters", "fibre": "fiber", "fibres": "fibers",
+    "theatre": "theater", "theatres": "theaters", "calibre": "caliber", "spectre": "specter", "sombre": "somber",
+    "manoeuvre": "maneuver", "manoeuvres": "maneuvers",
+
+    "licence": "license", "licences": "licenses", "licenced": "licensed",
+    "defence": "defense", "defences": "defenses", "offence": "offense", "offences": "offenses",
+    "pretence": "pretense",
+
+    "labelled": "labeled", "labelling": "labeling", "unlabelled": "unlabeled", "relabelled": "relabeled",
+    "relabelling": "relabeling", "labeller": "labeler",
+    "travelled": "traveled", "travelling": "traveling", "traveller": "traveler", "travellers": "travelers",
+    "modelled": "modeled", "modelling": "modeling", "modeller": "modeler",
+    "totalled": "totaled", "totalling": "totaling",
+    "marshalled": "marshaled", "marshalling": "marshaling", "unmarshalled": "unmarshaled", "unmarshalling": "unmarshaling",
+    "signalled": "signaled", "signalling": "signaling",
+    "levelled": "leveled", "levelling": "leveling",
+    "channelled": "channeled", "channelling": "channeling",
+    "tunnelled": "tunneled", "tunnelling": "tunneling",
+    "funnelled": "funneled", "funnelling": "funneling",
+    "fuelled": "fueled", "fuelling": "fueling",
+    "dialled": "dialed", "dialling": "dialing",
+    "initialled": "initialed", "initialling": "initialing",
+    "equalled": "equaled", "equalling": "equaling",
+    "panelled": "paneled", "pencilled": "penciled", "quarrelled": "quarreled", "unravelled": "unraveled",
+    "counsellor": "counselor", "counsellors": "counselors", "jewellery": "jewelry", "marvellous": "marvelous",
+    "woollen": "woolen",
+
+    "fulfil": "fulfill", "fulfils": "fulfills", "fulfilment": "fulfillment",
+    "enrol": "enroll", "enrols": "enrolls", "enrolment": "enrollment",
+    "instalment": "installment", "instalments": "installments", "skilful": "skillful", "wilful": "willful",
+
+    "grey": "gray", "greys": "grays", "greyed": "grayed", "greying": "graying", "greyish": "grayish",
+    "greyscale": "grayscale", "greyer": "grayer",
+    "catalogue": "catalog", "catalogues": "catalogs", "catalogued": "cataloged", "cataloguing": "cataloging",
+    "analogue": "analog", "analogues": "analogs",
+    "artefact": "artifact", "artefacts": "artifacts",
+    "programme": "program", "programmes": "programs",
+    "whilst": "while", "amongst": "among",
+    "judgement": "judgment", "judgements": "judgments",
+    "acknowledgement": "acknowledgment", "acknowledgements": "acknowledgments",
+    "spelt": "spelled", "misspelt": "misspelled", "learnt": "learned",
+    "analyse": "analyze", "analysed": "analyzed", "analysing": "analyzing", "analyser": "analyzer",
+    "analysers": "analyzers", "paralyse": "paralyze", "paralysed": "paralyzed",
+    "practise": "practice", "practised": "practiced", "practising": "practicing",
+    "enquiry": "inquiry", "enquiries": "inquiries", "enquire": "inquire", "enquired": "inquired",
+    "focussed": "focused", "focussing": "focusing", "focusses": "focuses",
+    "orientate": "orient", "orientated": "oriented", "orientates": "orients",
+    "ageing": "aging", "cosy": "cozy", "sceptic": "skeptic", "sceptics": "skeptics", "sceptical": "skeptical",
+    "scepticism": "skepticism", "mould": "mold", "moulds": "molds", "plough": "plow", "ploughs": "plows",
+    "tyre": "tire", "tyres": "tires", "kerb": "curb", "cheque": "check", "cheques": "checks",
+    "storey": "story", "storeys": "stories", "aluminium": "aluminum", "sulphur": "sulfur",
+    "draught": "draft", "draughts": "drafts", "pyjamas": "pajamas", "speciality": "specialty",
+    "specialities": "specialties", "maths": "math", "useable": "usable", "cypher": "cipher", "cyphers": "ciphers",
+    "anticlockwise": "counterclockwise", "aeroplane": "airplane", "aeroplanes": "airplanes"
+  },
+  "stems": [
+    {
+      "stems": {
+        "behaviour": "behavior", "colour": "color", "favour": "favor", "honour": "honor",
+        "neighbour": "neighbor", "flavour": "flavor", "labour": "labor", "humour": "humor",
+        "rumour": "rumor", "harbour": "harbor", "endeavour": "endeavor", "armour": "armor",
+        "vapour": "vapor", "odour": "odor", "savour": "savor", "saviour": "savior", "tumour": "tumor",
+        "parlour": "parlor", "rigour": "rigor", "vigour": "vigor", "valour": "valor", "candour": "candor",
+        "clamour": "clamor", "fervour": "fervor", "rancour": "rancor", "splendour": "splendor",
+        "demeanour": "demeanor"
+      },
+      "endings": ["", "s", "ed", "ing", "al", "ally", "able", "ably", "ful", "fully", "less", "ite", "ites",
+                  "itism", "ism", "hood", "hoods", "ly", "er", "ers", "y"],
+      "prefixes": ["", "mis", "dis", "un", "re", "non", "multi"]
+    },
+    {
+      "stems": {
+        "recognis": "recogniz", "organis": "organiz", "initialis": "initializ", "normalis": "normaliz",
+        "serialis": "serializ", "summaris": "summariz", "prioritis": "prioritiz", "minimis": "minimiz",
+        "maximis": "maximiz", "optimis": "optimiz", "apologis": "apologiz", "customis": "customiz",
+        "specialis": "specializ", "synchronis": "synchroniz", "utilis": "utiliz", "categoris": "categoriz",
+        "authoris": "authoriz", "finalis": "finaliz", "standardis": "standardiz", "generalis": "generaliz",
+        "emphasis": "emphasiz", "realis": "realiz", "visualis": "visualiz", "localis": "localiz",
+        "capitalis": "capitaliz", "centralis": "centraliz", "criticis": "criticiz", "sanitis": "sanitiz",
+        "tokenis": "tokeniz", "parameteris": "parameteriz", "randomis": "randomiz", "memoris": "memoriz",
+        "modernis": "moderniz", "familiaris": "familiariz", "characteris": "characteriz",
+        "canonicalis": "canonicaliz", "virtualis": "virtualiz", "anonymis": "anonymiz", "stabilis": "stabiliz",
+        "neutralis": "neutraliz", "itemis": "itemiz", "formalis": "formaliz", "equalis": "equaliz",
+        "personalis": "personaliz", "scrutinis": "scrutiniz", "penalis": "penaliz", "harmonis": "harmoniz",
+        "symbolis": "symboliz", "digitis": "digitiz", "legalis": "legaliz", "mobilis": "mobiliz",
+        "theoris": "theoriz", "sympathis": "sympathiz", "jeopardis": "jeopardiz", "externalis": "externaliz",
+        "internalis": "internaliz", "nationalis": "nationaliz", "containeris": "containeriz",
+        "alphabetis": "alphabetiz", "hypothesis": "hypothesiz", "patronis": "patroniz", "monetis": "monetiz"
+      },
+      "endings": ["e", "ed", "es", "ing", "er", "ers", "able", "ation", "ations"],
+      "prefixes": ["", "un", "re", "de", "dis", "mis", "pre", "non", "over", "sub"]
+    }
+  ],
+  "keep": [
+    {"word": "cancelled", "reason": "The rule's one exception, the owner's: it stays as it is, in AppKata's own text as in Windows' ERROR_CANCELLED."},
+    {"word": "cancelling", "reason": "The same exception as cancelled."}
+  ],
+  "allow": [
+    {"text": "A note taking and to-do application with synchronisation", "reason": "Joplin's own summary on Flathub, which the demo data and the mockups show as Flathub gives it."}
+  ],
+  "exclude": [
+    {"path": "tests/durations/*.json", "reason": "Recorded output: CI makes these again from the tests' names (scripts/ci_times.py durations), so a renamed test's old name leaves at the next run."},
+    {"path": "docs/hardening/mutation/*", "reason": "Recorded output: a mutation run's records quote the source as it was at that run."},
+    {"path": "packaging/licenses/*", "reason": "Other projects' license texts, carried word for word."},
+    {"path": "LICENSE", "reason": "The GPL's own text, word for word."},
+    {"path": "tests/data/channels/*", "reason": "Recorded answers of other programs (apt, dnf, AppStream catalogs), in the languages they came in."},
+    {"path": "tests/data/demo/*", "reason": "The demo data's snapshot: other projects' own descriptions, release notes and READMEs as their forges gave them."},
+    {"path": "scripts/spelling.py", "reason": "The command itself: its description gives British forms as examples."},
+    {"path": "scripts/spelling.json", "reason": "This file: the British forms are its content."},
+    {"path": "tests/test_spelling.py", "reason": "The matcher's tests, which are made of British forms."}
+  ]
+}

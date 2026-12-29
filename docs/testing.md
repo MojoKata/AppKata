@@ -32,6 +32,24 @@ A skip that comes and goes with the machine (a VM that can't resolve names, a to
 image) is a fault of the run, not an entry for the list: the DNS test waits a minute for the
 resolver before it skips.
 
+### Spelling
+
+AppKata's text is in US English (the owner's rule, in the shared [`agents/CLAUDE.md`](../agents/CLAUDE.md)):
+code and its identifiers, comments, documents, test names and UI text. "cancelled" and "cancelling"
+are the one exception, and another program's own names and messages stay as it spells them.
+[`scripts/spelling.py`](../scripts/spelling.py) holds it:
+
+- `python3 scripts/spelling.py check` lists every British form left in the files git tracks, as
+  `file:line:word`, and exits 1 if there are any. `tests/test_spelling.py` runs it in tier 1.
+- `python3 scripts/spelling.py fix [PATH...]` rewrites them, keeping each word's case, in every
+  tracked text file or only in the paths given. Run it after merging work begun before the rule,
+  then read the diff: a string something outside reads (a registry value, a file's name on disk, a
+  protocol's word) stays, and goes in the allow list.
+
+The forms, the allow list (each outside text with its reason) and the files not read (recorded
+output that quotes text as it was, and other projects' own text) are in
+[`scripts/spelling.json`](../scripts/spelling.json).
+
 ## Environments
 
 Run times are measured where a number is given plainly, and estimated where it says "est.".
