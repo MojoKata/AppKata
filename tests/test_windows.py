@@ -5579,6 +5579,7 @@ def test_on_windows_qts_caches_are_kept_in_the_data_folder_and_the_uninstaller_r
     from appkata import app
     from appkata_core import platform
     users = {"USERNAME": "u", "LOCALAPPDATA": str(tmp_path / "Local")}
+    monkeypatch.setattr(platform, "windows_environment", lambda: dict(os.environ))      # on Windows: its own copy is this stand-in too
     for given, data in (({}, None), ({"APPKATA_DATA": str(tmp_path / "demo")}, str(tmp_path / "demo"))):
         monkeypatch.setattr(os, "environ", {**users, **given})
         monkeypatch.setattr(platform, "_own", {})
@@ -5641,6 +5642,7 @@ def test_install_selfs_platform_is_this_processs_own_and_the_appimage_trace_choo
     render = inspect.getsource(selfinstall._render_png)
     assert 'set_own("QT_QPA_PLATFORM", "offscreen", unless_set=True)' in render and "os.environ" not in render
     # what the write is to the AppKata `--install-self` then starts: the user's own, with a platform named or none
+    monkeypatch.setattr(platform, "windows_environment", lambda: dict(os.environ))      # on Windows: its own copy is this stand-in too
     for users in ({"HOME": "/home/u"}, {"HOME": "/home/u", "QT_QPA_PLATFORM": "wayland"}):
         monkeypatch.setattr(os, "environ", dict(users))
         monkeypatch.setattr(platform, "_own", {})
@@ -6862,11 +6864,13 @@ def test_a_log_windows_says_is_read_only_loses_its_line_at_once_and_one_another_
     assert not applog._held(PermissionError(13, "Permission denied"), str(cur)) and asked == []
 
 
-@pytest.mark.skipif(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs a file its own user can't write")
+@pytest.mark.skipif(os.name == "nt", reason="a file made read-only by its mode, which Windows doesn't have")
 @pytest.mark.parametrize("what", ["the file", "the folder"])
 def test_a_read_only_app_log_loses_its_line_at_once_and_waits_for_nothing(tmp_path, monkeypatch, what):
     import logging
     from appkata_core import applog
+    if os.geteuid() == 0:
+        pytest.skip("root writes a file whatever its mode says")
     timers = []
     monkeypatch.setattr(applog.threading, "Timer", lambda *a: timers.append(a) or type("Timer", (), {"start": lambda self: None, "cancel": lambda self: None})())
     h, lost = applog.TwoFileHandler(str(tmp_path / "logs"), limit=100000), []

@@ -6315,6 +6315,7 @@ def test_a_folder_and_a_link_are_opened_by_a_program_given_the_users_environment
     from appkata_core import desktop, platform
     monkeypatch.setattr(os, "environ", dict(_USERS))
     monkeypatch.setattr(platform, "_own", {})
+    monkeypatch.setattr(platform, "windows_environment", lambda: dict(os.environ))      # on Windows: its own copy is this stand-in too
     platform.set_own("APPKATA_DATA", "/tmp/demo")                               # `--data-dir /tmp/demo`
     platform.set_own("QT_QPA_PLATFORM", "offscreen")
     os.environ.update({"APPKATA_SET": "PYTHONPATH PYTHONNOUSERSITE", "PYTHONPATH": "/tmp/.mount/usr/lib", "PYTHONNOUSERSITE": "1"})     # AppRun's
@@ -6348,9 +6349,9 @@ def test_every_link_the_window_opens_goes_through_the_backends_one_slot():
     AppKata's releases page) are the one function, and R1.3 names the two programs."""
     import ast
     import inspect
-    from appkata import backend
+    from appkata import app                     # (the backend's source is read, never imported: it needs Qt)
     from appkata_core import desktop
-    qml = os.path.join(os.path.dirname(inspect.getsourcefile(backend)), "qml")
+    qml = os.path.join(os.path.dirname(inspect.getsourcefile(app)), "qml")
     opened = {}
     for name in sorted(n for n in os.listdir(qml) if n.endswith(".qml")):
         with open(os.path.join(qml, name), encoding="utf-8") as f:
@@ -6359,7 +6360,8 @@ def test_every_link_the_window_opens_goes_through_the_backends_one_slot():
         if n := len(re.findall(r"\bbackend\.openLink\(", text)):
             opened[name] = n
     assert opened == {"AppDetail.qml": 5, "ExploreDialog.qml": 1, "Main.qml": 1, "ReviewDialog.qml": 1, "SourcesView.qml": 1}
-    source = inspect.getsource(backend)
+    with open(os.path.join(os.path.dirname(qml), "backend.py"), encoding="utf-8") as f:
+        source = f.read()
     assert "QDesktopServices" not in source and "openUrl(" not in source
     slot = next(n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == "openLink")
     assert [ast.unparse(n) for n in ast.walk(slot) if isinstance(n, ast.Call)] == ["Slot(str)", "desktop.open_link(url)"]
