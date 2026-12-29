@@ -831,7 +831,13 @@
     "tests/test_backend.py",
     "tests/test_windows.py",
     "scripts/build-appimage.sh",
-    "packaging/windows/appkata.spec"
+    "packaging/windows/appkata.spec",
+    "docs/requirements/R5-main-window.md",
+    "packaging/licenses/SOURCES",
+    "packaging/licenses/pyside.txt",
+    "packaging/licenses/qt.txt",
+    "src/appkata/backend.py",
+    "src/appkata/qml/MarkdownText.qml"
    ],
    "depends_on": [
     "U60"
