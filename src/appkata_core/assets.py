@@ -140,7 +140,9 @@ OTHER_OS = re.compile(r"android|\.apk$|\.aab$|(?<![a-z0-9])ios(?![a-z0-9])|\.ipa
 FILTER_MEMORY = 1 << 16
 FILTER_LENGTH = 256
 FILTERS_KEPT = 4096
-NO_MEMORY = "AppKata had no memory to read it; restart AppKata to have it read"
+# ("restart AppKata": it is shown with no Restart button, where "restart" alone, in a message about memory,
+# reads as the computer; R5.5.2 keeps the name for that, and #1025's review, P1-4, found it dropped here)
+NO_MEMORY = "not enough memory to read it (restart AppKata to have it read)"
 NOT_VALID = "the download filter isn't valid RE2 syntax"        # why a release has no file, with a filter that isn't valid
 NOT_READ = f"the download filter wasn't read: {NO_MEMORY}"      # and with one RE2 had no memory to read
 
@@ -252,7 +254,7 @@ def name_filter(pattern: str) -> Callable[[str], bool]:
     if not isinstance(pattern, str):    # a stored value of another type, as a file from outside can give one
         raise FilterError("not text")
     if len(pattern) > FILTER_LENGTH:    # before anything is done with its text, or kept of it
-        raise FilterError(f"longer than the {FILTER_LENGTH} characters a filter may have")
+        raise FilterError(f"must be {FILTER_LENGTH} characters or less")
     memory = FILTER_MEMORY
     # A filter RE2 had no memory to read isn't valid, as one it refuses isn't: a `MemoryError` went
     # past everything that checks a filter, each of which expects a FilterError, and ended the

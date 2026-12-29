@@ -14,7 +14,7 @@ Dialog {
     Text { text: (root.src.host || "") + "/" + (root.src.repo || ""); color: Theme.muted; font.pixelSize: 12; font.family: Theme.mono }
     Text {
         width: parent.width; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 14; lineHeight: 1.2
-        text: root.installed ? (root.src.name + " " + root.src.installed + " was installed by AppKata. You can uninstall it too, or keep it installed.")
+        text: root.installed ? (root.src.name + " " + root.src.installed + " is installed. You can uninstall it too, or keep it installed.")
                              : "It will no longer be one of your sources."
     }
     Rectangle {     // R7.3.2
@@ -27,7 +27,7 @@ Dialog {
             Text {
                 anchors.verticalCenter: parent.verticalCenter; color: Theme.text; font.pixelSize: 13
                 text: root.trusts > 0 ? "Also listed by " + root.trusts + " trust" + (root.trusts > 1 ? "s" : "") + ", so it stays in the Catalog."
-                                      : "If you keep it, it won’t get any more updates through AppKata."
+                                      : "If you keep it, it won’t get any more updates here."
             }
         }
     }

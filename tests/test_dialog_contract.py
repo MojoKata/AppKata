@@ -934,7 +934,7 @@ def test_the_card_of_a_flatpak_bundle_says_it_is_a_per_user_package_installed_fo
     assert not any("flatpak --user" in t for t in seen), seen
     assert {t for t in seen if t.startswith("Installed for all users")} \
         == ({"Installed for all users with apt; needs your admin password."} if "System package" in cards else set())
-    assert f"This release can be installed {ways} ways on Linux x86_64. Choose one; AppKata keeps to it for updates." in seen
+    assert f"This release can be installed {ways} ways on Linux x86_64. Choose one; updates keep to it." in seen
     req = open(os.path.join(os.path.dirname(HARNESS), "..", "..", "docs", "requirements", "R4-installing-updating-and-uninstalling.md"),
                encoding="utf-8").read()
     r492 = " ".join(req[req.index("R4.9.2. "):req.index("R4.9.3. ")].split())                # the dialog's words are R4.9.2's
@@ -982,12 +982,12 @@ def test_the_dialog_of_a_close_call_shows_a_card_for_each_file_and_installs_the_
     dlg = _dialog(ui, "install")
     _call(dlg, "openWith", plan, False)
     seen = _seen(dlg)
-    says = (f"AppKata can't tell by their names which of this release's files for {plan['os']} is the one to install. "
-            "Choose one; AppKata keeps to it for updates.")
+    says = (f"Their names don't tell which of this release's files for {plan['os']} is the one to install. "
+            "Choose one; updates keep to it.")
     if heading == "close":
         assert says in seen, seen
     else:           # asked about R4.2.1's kinds too: that is what the dialog says, and the close files still have their cards
-        assert "This release can be installed three ways on Linux x86_64. Choose one; AppKata keeps to it for updates." in seen and says not in seen
+        assert "This release can be installed three ways on Linux x86_64. Choose one; updates keep to it." in seen and says not in seen
     shown = [_prop(a.parentItem(), "c")["name"] for a in _items(dlg) if a.objectName() == "cardArea"]
     assert sorted(shown) == sorted(c["name"] for c in plan["cards"]) and all(name in seen for name in files)        # a card each, by its file's name
     assert "Recommended" not in seen
@@ -1003,14 +1003,14 @@ def test_the_dialog_of_a_close_call_shows_a_card_for_each_file_and_installs_the_
     _call(dlg, "close")
 
 
-CANT_TELL_WHICH = "AppKata can't tell by their names which of this release's files for Linux x86_64 is the one to install. Choose one; AppKata keeps to it for updates."
-CANT_TELL_WHAT = "AppKata couldn't tell whether this download is a portable program or an installer."
-TWO_WAYS = "This release can be installed two ways on Linux x86_64. Choose one; AppKata keeps to it for updates."
+CANT_TELL_WHICH = "Their names don't tell which of this release's files for Linux x86_64 is the one to install. Choose one; updates keep to it."
+CANT_TELL_WHAT = "Whether this download is a portable program or an installer couldn't be told."
+TWO_WAYS = "This release can be installed two ways on Linux x86_64. Choose one; updates keep to it."
 
 
 @pytest.mark.parametrize("reasons, says", [([], ""), (["exe"], CANT_TELL_WHAT), (["close"], CANT_TELL_WHICH), (["close", "exe"], CANT_TELL_WHICH),
                                            (["both"], TWO_WAYS), (["both", "close"], TWO_WAYS), (["both", "exe", "close"], TWO_WAYS),
-                                           (["channels", "close"], "Demo can be installed two ways on Linux x86_64. Choose one; AppKata keeps to it for updates.")],
+                                           (["channels", "close"], "Demo can be installed two ways on Linux x86_64. Choose one; updates keep to it.")],
                          ids=lambda v: "+".join(v) or "nothing to ask" if isinstance(v, list) else None)
 def test_the_install_dialog_says_why_it_asks_and_nothing_when_it_has_nothing_to_ask(ui, be, reasons, says):
     # With no reason to ask, which is how Install options… opens for most apps, the dialog's first
@@ -1159,8 +1159,8 @@ ApplicationWindow {
     ConfirmDialog { objectName: "confirm" }
 }
 """
-BROUGHT_FLATHUB = ("This Flatpak bundle set up a remote of its own on this computer, flathub (https://dl.flathub.org/repo/). AppKata took it "
-                   "out again, with what was installed from it, and didn't install the app")
+BROUGHT_FLATHUB = ("This Flatpak bundle set up a remote of its own on this computer, flathub (https://dl.flathub.org/repo/). It was taken "
+                   "out again, with what was installed from it, and the app wasn't installed")
 
 
 @pytest.fixture
@@ -1199,8 +1199,8 @@ def test_add_flathub_sends_each_askers_answer_and_a_bundles_no_ends_with_its_ins
     assert running(lambda: confirm.property("opened"), 5)[0]
     # the same dialog, and its words (R16.3.4), whoever asks
     assert confirm.property("title") == "Add Flathub?" and "Add Flathub" in _seen(confirm) and "Cancel" in _seen(confirm)
-    assert ("Demo comes from Flathub, which isn't set up for your account yet. AppKata adds it for you only (flatpak remote-add --user "
-            "flathub), then installs. No admin password is needed.") in _seen(confirm)
+    assert ("Demo comes from Flathub, which isn't set up for your account yet. It is added for you only (flatpak remote-add --user "
+            "flathub), then the app is installed. No admin password is needed.") in _seen(confirm)
     if closed_by == "Esc":
         QTest.keyClick(window, Qt.Key.Key_Escape)
     else:

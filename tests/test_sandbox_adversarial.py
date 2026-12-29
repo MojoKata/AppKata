@@ -255,7 +255,7 @@ def test_another_folder_apps_are_installed_in_is_refused_and_never_bound_however
     apps, own = "/home/kata/Apps", sb.Own(roots=("/home/kata/Apps", "/home/kata/OldApps"))
     for mode in ("rw", "ro"):
         gs = sb.apply_overrides(sb.resolve_template("standard"), {"folders": {"+" + path: mode, "+~/Notes": mode}})
-        assert sb.protected_folder(path, apps, own) == "AppKata's installed apps", path
+        assert sb.protected_folder(path, apps, own) == "the installed apps", path
         text = sb.build_launcher("app", "App", apps + "/app/1", "bin/app", gs, apps_root=apps, own=own)
         subprocess.run(["sh", "-n"], input=text, text=True, check=True)
         words = _bwrap_words(text)

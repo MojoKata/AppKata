@@ -94,7 +94,7 @@ Item {
             { key: "page", icon: "open", text: "Open project page" },
             { type: "separator" },
             { key: "remove", icon: "trash", text: "Remove source", danger: true, enabled: !root.menuSrc.builtin,
-              note: root.menuSrc.builtin ? "AppKata's own Source is built in" : "" }]
+              note: root.menuSrc.builtin ? "Built in" : "" }]
         onTriggered: key => {
             if (key === "pin") backend.setPinned(root.menuSrc.url, !root.menuSrc.pinned)
             else if (key === "settings") root.sourceSettings(root.menuSrc.url)

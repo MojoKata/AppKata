@@ -117,8 +117,9 @@ large for the 64 KiB of memory a filter may use. Nor is one longer than 256 char
 AppKata never gives to RE2. A filter RE2 had no memory to read isn't valid either, until AppKata
 is started again: AppKata doesn't have RE2 read it a second time, since RE2 ends the program
 after some 30 readings that failed for memory. That is the computer's state and no fault of the
-filter's, so AppKata says it as that wherever it says why ("AppKata had no memory to read it;
-restart AppKata to have it read"), and loses no filter for it: the one a Source already has
+filter's, so AppKata says it as that wherever it says why ("not enough memory to read it (restart
+AppKata to have it read)", named there since nothing but a restart of AppKata clears it, R5.5.2), and
+loses no filter for it: the one a Source already has
 stays, and the dialog saves the Source's other settings beside it (R2.6.7); an import keeps one
 as written (R11.2), and so does a Trust's file (R10.3.1); only a new one, typed into the dialog
 or given with Add source, isn't kept. Until the restart it chooses no file: an app with such a
@@ -149,7 +150,7 @@ before the Source is saved (R7.2). It holds, as label-and-hint rows like Setting
 - **Track only** (R2.6.1), a switch.
 - **Include pre-releases**: Default (Settings' value, as On or Off), Yes, No.
 - **Download filter for <OS> <arch>** (R2.6.4): a regex field and a live preview of the file it
-  picks from the latest release ("AppKata's choice" when empty), or why nothing matches; a
+  picks from the latest release ("The default choice" when empty), or why nothing matches; a
   filter that isn't valid RE2 syntax shows "Not valid RE2 syntax" with RE2's reason, and disables
   **Save**. One AppKata had no memory to read (R2.6.4) shows "Not read" with that reason, and
   disables **Save** only when it isn't the filter the Source already has: that one stays as it
@@ -217,7 +218,7 @@ version. It has no Uninstall or Open button; the App Detail panel explains why.
 R2.11.3. **Run as an AppImage**, AppKata adopts its own file on first start: it records it as the
 current version (marked as adopted, so it is never deleted by version retention, R4.3.1.5).
 Updates install into the install folder (R4.3.1) like any portable app. After an update AppKata
-shows "AppKata X installed. Restart AppKata to use it." and a **Restart AppKata** button in its
+shows "AppKata X installed. Restart to use it." and a **Restart AppKata** button in its
 App Detail panel, which starts the new version and quits.
 
 R2.11.3.1. **First start of a downloaded AppImage.** When the AppImage runs from outside the install
@@ -281,7 +282,7 @@ window next opens after a start; then it is dropped. It keeps the setup's exit c
 whenever it quits after the setup has ended and before it has said so, whatever quit it (a Quit in the
 wait for the setup's reason, which asks nothing; the session's end). A window closed to the tray
 (R1.7.1) is no window to say it in either: wherever AppKata stays open and says so, below, with its
-window closed, what it says is kept the same way and said once when the window is next opened. A minimized window is none either. What was kept is said as a message that stays until it is closed, where a message about what AppKata is doing now goes by itself after a few seconds. A setup that is gone, can't be opened, or is no
+window closed, what it says is kept the same way and said once when the window is next opened. A minimized window is none either. What was kept is said as a message that stays until it is closed, one message with a count of any others kept, "(+N more in the App log)" (R5.5.1), where a message about what AppKata is doing now goes by itself after a few seconds. A setup that is gone, can't be opened, or is no
 longer the file that was verified, is not run: AppKata stays open and says so, forgets that
 download, and offers the update again. A setup AppKata couldn't check just then (another program
 has the file open, which is Windows' sharing or lock violation when the file is opened and no other
@@ -299,8 +300,7 @@ that installed: a setup that ends with it and leaves AppKata open has installed 
 and AppKata says "Restart to finish update"; it keeps nothing of that setup, and **Restart AppKata** then starts the installed version without running a setup again. The setup changes nothing while AppKata is open in another
 account (R15.10), whose AppKata it can't close: it asks before it replaces or deletes a file, ends
 with the installed version as it was, and tells the AppKata that waits for it why (it starts `appkata.exe
---setup-stopped=other-account` as the user who pressed the button, which hands the reason over), where it says "AppKata is open
-in another account" and the setup waits for the next restart. That reason opens no window and brings none to the front: a window that is closed or minimized says it when the user opens it, as above. AppKata gives that reason half a minute to
+--setup-stopped=other-account` as the user who pressed the button, which hands the reason over), where it says "Update not installed: open in another account. Quit it there, then Restart to try again" and the setup waits for the next restart. That reason opens no window and brings none to the front: a window that is closed or minimized says it when the user opens it, as above. AppKata gives that reason half a minute to
 arrive after the setup has ended, and says the setup's exit code only when none came. When no
 AppKata is open to take the reason (a Quit that waited for the setup goes ahead when the setup ends,
 which is before that start arrives), that start opens no window: it keeps the reason in AppKata's

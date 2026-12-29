@@ -112,7 +112,7 @@ Dialog {
                                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.setPref("theme", modelData[0]) } } } }
                 }
             }
-            SettingRow { label: "Start in the tray at login"; hint: "Keeps checking for updates; closing the window always leaves AppKata in the tray."
+            SettingRow { label: "Start in the tray at login"; hint: "Keeps checking for updates; closing the window always leaves it in the tray."
                 Toggle { checked: root.loc.windows ? !!root.loc.autostartOn : !!root.p.startInTray; onToggled: backend.setPref("startInTray", checked) } }
             SettingRow { label: "Open appkata:// links"; hint: "A “Get it on AppKata” link opens Add source with the project filled in."
                 Toggle { checked: !!root.loc.linksRegistered; onToggled: backend.registerLinks(checked) } }
@@ -164,7 +164,7 @@ Dialog {
                 hint: root.loc.windows ? "<app>\\current → the current version's folder, so shortcuts and command links survive updates."
                                        : "LocalSend.AppImage → LocalSend-1.18.2-x86_64.AppImage, so launchers and links survive updates."
                 Toggle { checked: root.p.stableName !== false; onToggled: backend.setPref("stableName", checked) } }
-            SettingRow { label: "Command links"; hint: root.loc.windows ? "A short command per app (e.g. localsend.cmd) in a folder AppKata adds to your PATH."
+            SettingRow { label: "Command links"; hint: root.loc.windows ? "A short command per app (e.g. localsend.cmd) in a folder that is added to your PATH."
                                                                        : "A short command per app (e.g. localsend) in a folder on your PATH."
                 Toggle { checked: root.p.commandLinks !== false; onToggled: backend.setPref("commandLinks", checked) } }
             SettingRow { label: "Command links folder"; visible: root.p.commandLinks !== false
@@ -201,12 +201,12 @@ Dialog {
                     // A missing tool is named after the status: bubblewrap makes it "unsupported"; xdg-dbus-proxy
                     // only takes Standard apps' desktop services (review 2, F12: it said bubblewrap when only the proxy was)
                     hint: (({ "ok": root.sb.innerSandbox === false
-                                   ? "Ready, under this system's own AppArmor profile for bubblewrap. Apps that bring their own sandbox (Chromium, Electron) run without it here, inside AppKata's."
+                                   ? "Ready, under this system's own AppArmor profile for bubblewrap. Apps that bring their own sandbox (Chromium, Electron) run without it here, inside the one they are given."
                                    : "Ready — the sandbox can run on this system.",
                              "setup-needed": "This system needs a one-time setup before the sandbox can run (asks for your password once). It lets programs use bubblewrap to create user namespaces again, which this system otherwise restricts."
                                              + (root.sb.declined ? " You chose Not now at an install, so installs don't ask; Set up… still does it." : "")
                                              + (root.sb.waitingNote ? " " + root.sb.waitingNote : ""),
-                             "conflict": "AppKata's AppArmor profile, set up before this system was upgraded, now sits beside the system's own profile for bubblewrap, and no sandbox can start. Repair removes AppKata's (asks for your password once); sandboxes then run under the system's.",
+                             "conflict": "The AppArmor profile set up before this system was upgraded now sits beside the system's own profile for bubblewrap, and no sandbox can start. Repair removes the old one (asks for your password once); sandboxes then run under the system's.",
                              "unsupported": "",
                              "n/a": "" })[root.sb.status] || "") + (root.sb.status !== "unsupported" && root.sb.toolsHint ? " " : "")
                           + (root.sb.toolsHint || (root.sb.status === "unsupported" ? "bubblewrap isn't installed, so apps run without a sandbox." : ""))

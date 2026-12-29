@@ -344,7 +344,7 @@ def test_app_detail_says_appkata_updates_a_self_updating_app_while_it_runs_sandb
     ("ok", False, [], "Ready", "Ready, under this system's own AppArmor profile for bubblewrap.", None, None),
     ("ok", True, ["xdg-dbus-proxy"], "Ready", "Ready — the sandbox can run on this system. xdg-dbus-proxy isn't installed, so sandboxed apps get no desktop services", None, None),
     ("setup-needed", None, [], "Not enabled", "This system needs a one-time setup", "Set up…", "setup"),
-    ("conflict", None, [], "Needs repair", "AppKata's AppArmor profile, set up before this system was upgraded", "Repair…", "repair"),
+    ("conflict", None, [], "Needs repair", "The AppArmor profile set up before this system was upgraded", "Repair…", "repair"),
     ("unsupported", None, ["bubblewrap"], "Unavailable", "bubblewrap isn't installed, so apps run without a sandbox. Install it (sudo ", None, None),
     ("unsupported", None, ["bubblewrap", "xdg-dbus-proxy"], "Unavailable", "bubblewrap and xdg-dbus-proxy aren't installed, so apps run without a sandbox.", None, None),
 ])
@@ -422,7 +422,7 @@ def test_the_setup_prompt_says_what_it_does_and_its_answers_reach_the_backend(ui
     _call(dlg, "ask", "sandboxSetup", {"url": URL, "name": "Demo", "version": "", "choice": {}})
     seen = _seen(dlg)
     assert not _has(seen, "Set up the sandbox?", "Demo runs in a sandbox, but this system blocks it until a one-time setup",
-                    "Not now installs it to run unsandboxed, and AppKata won't ask again", "Set up now", "Not now", "Cancel"), seen
+                    "Not now installs it to run unsandboxed, and this isn't asked again", "Set up now", "Not now", "Cancel"), seen
     _press(dlg, button)
     assert installs == [True] and calls == (["setup"] if now else [])
     assert bool(be._prefs.get("sandboxSetupDeclined")) is not now

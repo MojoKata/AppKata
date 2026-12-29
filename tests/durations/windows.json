@@ -1,5 +1,5 @@
 {
- "short": 0.198,
+ "short": 0.195,
  "tests": {
   "tests/test_windows.py::test_a_refused_portable_install_leaves_everything_as_it_was[the shortcut-a first install]": 1.0,
   "tests/test_windows.py::test_a_signature_check_that_gives_no_answer_is_no_changed_setup[NotSigned-Valid-run]": 1.1

@@ -159,8 +159,8 @@ app-menu entry and no command, and the install says why; its option stays on, so
 at a later update or start of AppKata once the name is free, and a link whose name has since become
 a command is removed then. AppKata never replaces or removes a file there that isn't a link it made
 (a link that leads into the install folder), whether or not it made a link at that place before: an
-install or update stops with an error instead ("… exists and isn't a link AppKata made; not
-replacing it"), whatever the `PATH` and whether or not that file answers as a command, and
+install or update stops with an error instead ("… is in the way: not one of this app's links (move
+it aside)"), whatever the `PATH` and whether or not that file answers as a command, and
 uninstalling leaves it. A change to an installed
 app's sandbox, and the launcher AppKata rewrites at its start (R17.4), don't stop there: they are
 made in full, without the command link, which is made at a later start or update once its place is
@@ -188,8 +188,8 @@ A bundle can name a repository to get its runtime from, and flatpak sets that up
 the user's without asking. AppKata adds no remote but Flathub (R16.1.2), and a bundle adds none
 either: a remote that is there after the install and wasn't before it is taken out again, with
 everything installed from it, and the install fails with "This Flatpak bundle set up a remote of
-its own on this computer, <remote> (<address>). AppKata took it out again, with what was installed
-from it, and didn't install the app". Where flatpak's install failed as well, the error gives
+its own on this computer, <remote> (<address>). It was taken out again, with what was installed
+from it, and the app wasn't installed". Where flatpak's install failed as well, the error gives
 flatpak's own error first. The one remote that stays is the one flatpak keeps the bundle's own app
 under. A bundle that names a repository the user already has adds nothing, and
 installs.
@@ -212,7 +212,7 @@ time the remote is there to see, and nothing takes that back. The remote alone i
 The app stays as flatpak updated it, with what flatpak installed for it from that remote, which
 nothing updates from then on, and the update is recorded like any other. The install's notice says
 so after "installed": "This Flatpak bundle set up a remote of its own on this computer, <remote>
-(<address>). AppKata took the remote out again. The update is kept: the app was installed before,
+(<address>). The remote was taken out again. The update is kept: the app was installed before,
 and flatpak had updated it by then", and names what flatpak installed from that remote. Where the
 remote couldn't be taken out, or flatpak couldn't list the remotes afterwards, the notice says that
 in its place, and the update is kept and recorded all the same.
@@ -262,7 +262,7 @@ Downloads are made over `https:` only. A release's file, the first bytes AppKata
 Windows `.exe` to tell its kind (R4.2.1) and a checksum file are fetched from no other kind of
 address (`http:`, `file:`, `ftp:`, `data:`), and a redirect is followed only to another `https:`
 address. An install whose file is at another kind of address, or is sent on to one, stops and says
-so ("AppKata downloads over https: only, and this isn't an https: address (…)"); a checksum file
+so ("Download address unsupported: must be an https: address (…)", or of the address it was sent on to, "a redirect must go to an https: address (…)"); a checksum file
 there is one that couldn't be read. The one exception is plain `http:` to this computer itself
 (`localhost` or a loopback address, as AppKata's own tests use), never as where a redirect from
 `https:` leads, and never through a proxy: such a request is made to this computer directly,
@@ -273,13 +273,13 @@ escapes (`ex%C3%A4mple.org`), is asked for in its
 IDNA form (`xn--exmple-cua.org`), as an image's address is (R3.1.1), so it is
 downloaded from like any other. A name that IDNA 2003 and IDNA 2008 read as two different hosts
 (one with `ß`, `ς` or a zero-width joiner or non-joiner in it) is not downloaded from, and the
-install says so: written in its IDNA 2008 form (`xn--…`), it is one host. Nor is a name whose IDNA
+install says so, and to write the host in its IDNA 2008 form (`xn--…`), in which it is one host. Nor is a name whose IDNA
 form changes when the name is written in lower case (`ȺB.example`), which is no host an image is
 asked from either (R3.1.1): the install says so, and written in lower case it is one host, and is downloaded from, where its small letter is one every reading of IDNA maps alike (`ɐ.example` for `Ɐ.example`). Nor is a name with a character that is no letter, mark or digit every reading of IDNA maps alike (a letter IDNA 2003 doesn't know, as in `aꮀb.example`; a symbol; another script's dot), the one rule a Trust's address has too (R7.6.1): written in its IDNA form (`xn--…`) each is one host, and is
 downloaded from. Nor is an `https:` address whose host part has a character that ends or divides it written as a `%` escape (`:`, `@`, `/`, `\`, `?`, `#`, `[` or `]`, as in `example.org%3A443`), which Http asks for nowhere either (R3.1.1): the install says so. Only an `https:` address is
 read so, and only a name: a host that IDNA would make an address of (full-width digits) is left as
 written, and plain `http:` is this computer's by its own words alone. The address a redirect
-names is read the same way, and refused or rewritten as a first address is. Nor is an `https:` address with a user part before its host, a host name of more than 253 characters, or a host part in ASCII that is no host name or address and its port (`a+b.example`), none of which Http asks for either (R3.1.1): the install says so.
+names is read the same way, and refused or rewritten as a first address is. Nor is an `https:` address with a user part before its host, a host name of more than 253 characters, or a host part in ASCII that is no host name or address and its port (`a+b.example`), none of which Http asks for either (R3.1.1): the install says what works, "Download address unsupported: user name is not allowed", "host name must be less than 254 characters" or "host must be a name or an address:port".
 
 A signature a publisher puts beside a release's file (a GPG `.asc` or `.sig`, a minisign
 `.minisig`, a sigstore bundle) is not checked.
@@ -296,8 +296,8 @@ installer AppKata elevates, R15.7.5) is in a folder the user's other programs ca
 read again after the dry run and the password or UAC prompt. So the command that runs with those
 rights takes its own copy of the file, in a folder only administrators can change, compares the
 copy's SHA-256 with the one AppKata took of the download, and installs that copy. A file that
-changed after AppKata's check is not installed: "the downloaded file changed after AppKata checked
-it; nothing was installed".
+changed after AppKata's check is not installed: "the downloaded file changed after it was checked;
+nothing was installed".
 
 The chip of an installed app is the result of its own install, kept in its install record: a
 later release changes nothing in it. A file that isn't installed yet, the one Install or Update
@@ -324,7 +324,7 @@ AppKata, unless the user adopts one that a package channel matches exactly (R16.
 
 R4.5.3. AppKata does not install on top of a foreign install. The Install button is replaced
 by a disabled **Installed outside AppKata** button with the note "Uninstall the existing copy
-first to manage it with AppKata." When a package channel matches it exactly, the button is
+first to manage it here." When a package channel matches it exactly, the button is
 **Adopt** instead (R16.4.2).
 
 R4.5.4. Adding a Source for a foreign-installed app is allowed, and the row is flagged
@@ -392,8 +392,8 @@ R4.9.2. **The dialog**, titled "Install <App> <version>":
   a portable `.exe` and an installer `.exe` are two kinds (R15.3). When the call is close
   (R4.9.1), each file that ranks the same as the first card's has a card of its own, right after
   it, and none of those cards is Recommended; where the dialog isn't asking about a channel or
-  about R4.2.1's kinds too, it says "AppKata can't tell by their names which of this release's
-  files for <OS> <arch> is the one to install. Choose one; AppKata keeps to it for updates."
+  about R4.2.1's kinds too, it says "Their names don't tell which of this release's
+  files for <OS> <arch> is the one to install. Choose one; updates keep to it."
   On Linux,
   one card per package channel too (R16.3.1). Each
   shows the kind (AppImage, `.rpm` package…), a **Portable**, **Per-user package** or **System
@@ -416,9 +416,9 @@ R4.9.2. **The dialog**, titled "Install <App> <version>":
   and its summary chips, **Change…** (the Sandbox dialog, R17.3), the reviewers' suggestion with
   **Use theirs** when it differs (R17.3.2, R17.11), and for an AppImage the cost of unpacking it (R17.7).
 - **This app updates itself** (R4.10), checked when a Trust says so, with "<Trust> says it updates
-  itself", and the hint "AppKata installs it and shows new releases, but leaves updating to the
-  app. AppKata can't turn an app's own updater off." — with, when it will run sandboxed, "While it
-  runs sandboxed it can't update itself, so AppKata updates it." (R4.10.5)
+  itself", and the hint "It is installed and its new releases are shown, but updating is left to
+  the app. An app's own updater can't be turned off." — with, when it will run sandboxed, "While it
+  runs sandboxed it can't update itself, so its updates are installed for it." (R4.10.5)
 - "You can change this later from the app's ⋯ menu.", **Cancel** and **Install**.
 
 R4.9.3. **The answer is saved** with the app (the kind of file and the file's name, what an `.exe`
