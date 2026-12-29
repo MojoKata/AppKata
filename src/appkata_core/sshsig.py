@@ -326,12 +326,23 @@ def _key(pub: bytes) -> tuple[str, tuple]:
     return kind, parts
 
 
+def _opened(armored: str) -> _Reader:
+    """A signature's reader, after its first bytes and its version: what `verify` and `signer_blob` both read first,
+    here once so that the two can't differ. Each cause has its own reason. One that doesn't start with SSHSIG isn't
+    what its format asks and can't be read (R10.8): its version was never read, and both causes were told the
+    version's reason (#1038's review, P1-1). Only a version that was read and isn't 1 is told what works (R7.6.1)."""
+    r = _Reader(parse_armor(armored))
+    if r.take(6) != MAGIC:
+        raise SshSigError(UNREADABLE)
+    if r.u32() != 1:
+        raise SshSigError(VERSION)
+    return r
+
+
 def signer_blob(armored: str) -> bytes:
     """The public key blob embedded in a signature (who claims to have signed): of a signature that
     didn't verify too, but only a key that can be read (`_key`)."""
-    r = _Reader(parse_armor(armored))
-    if r.take(6) != MAGIC or r.u32() != 1:
-        raise SshSigError(VERSION)
+    r = _opened(armored)
     pub = r.string()
     _key(pub)
     return pub
@@ -339,9 +350,7 @@ def signer_blob(armored: str) -> bytes:
 
 def verify(armored: str, message: bytes, namespace: str = "git") -> bytes:
     """Verify an SSHSIG over `message`; return the signer's public key blob. Raises SshSigError."""
-    r = _Reader(parse_armor(armored))
-    if r.take(6) != MAGIC or r.u32() != 1:
-        raise SshSigError(VERSION)
+    r = _opened(armored)
     pub = r.string()
     ns = r.text()
     reserved = r.string()

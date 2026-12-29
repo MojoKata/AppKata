@@ -436,7 +436,7 @@ MALFORMED = {
     "no last line": (ED25519.signature().replace(sshsig.ARMOR_END, ""), "not an SSH signature"),
     "an OpenPGP signature": ("-----BEGIN PGP SIGNATURE-----\n\niHUEABYKAB0=\n-----END PGP SIGNATURE-----", "not an SSH signature"),
     "no text at all": ("", "not an SSH signature"),
-    "other first bytes": (armor(b"SSHSIH" + unarmor(ED25519.signature())[6:]), "SSH signature version must be 1"),
+    "other first bytes": (armor(b"SSHSIH" + unarmor(ED25519.signature())[6:]), "can't be read"),
     "version 2": (armor(b"SSHSIG" + (2).to_bytes(4, "big") + unarmor(ED25519.signature())[10:]), "SSH signature version must be 1"),
     "a namespace that isn't text": (with_names(namespace=NOT_TEXT), "can't be read"),        # CR1 #229's second: a UnicodeDecodeError
     "a hash name that isn't text": (with_names(hash_name=NOT_TEXT), "can't be read"),
@@ -456,6 +456,26 @@ def test_a_malformed_signature_is_refused_as_one(signature, reason):
     # always sshsig's own error: any other kind was caught by nobody and ended the Sync (CR1 #229)
     with pytest.raises(sshsig.SshSigError, match=reason):
         sshsig.verify(signature, MESSAGE, "git")
+
+
+# #1038's review, P1-1: one test checked the six first bytes and the version and gave the version's reason for both, so a
+# signature that doesn't start with SSHSIG, whose version nobody read, was told "SSH signature version must be 1" in a
+# Trust's problem. It slipped past because the row above held the reason the code gave, and the two causes had one row
+# each with the same text. Each cause has its own reason, from verify and from signer_blob alike.
+@pytest.mark.parametrize("read", [lambda s: sshsig.verify(s, MESSAGE, "git"), sshsig.signer_blob], ids=["verify", "signer_blob"])
+def test_other_first_bytes_cant_be_read_and_only_a_version_that_was_read_is_told_the_version(read):
+    body = unarmor(ED25519.signature())
+    assert body[:10] == b"SSHSIG\x00\x00\x00\x01"
+    unreadable = {"other first bytes": b"SSHSIH" + body[6:], "other first bytes and another version": b"NOTSSH" + (2).to_bytes(4, "big") + body[10:],
+                  "other first bytes alone": b"NOTSSH"}
+    for what, blob in unreadable.items():
+        with pytest.raises(sshsig.SshSigError) as e:
+            read(armor(blob))
+        assert str(e.value) == sshsig.UNREADABLE == "the signature can't be read", what
+    for version in (0, 2, 2 ** 32 - 1):
+        with pytest.raises(sshsig.SshSigError) as e:
+            read(armor(b"SSHSIG" + version.to_bytes(4, "big") + body[10:]))
+        assert str(e.value) == sshsig.VERSION == "SSH signature version must be 1", version
 
 
 NO_KEY = list(MALFORMED)[:list(MALFORMED).index("version 2") + 1] + ["a key type that isn't text"]
