@@ -1781,7 +1781,8 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
         except OSError as e:
             log.warning("couldn't read msiexec's log %s: %s", msi_log, e)
         raise InstallError(f"the installer exited with code {code}")
-    entry = windows.changed_entry(before, windows.uninstall_entries(), [app["name"], app.get("repo", "").rsplit("/", 1)[-1]])
+    entry = windows.changed_entry(before, windows.uninstall_entries(), [app["name"], app.get("repo", "").rsplit("/", 1)[-1]],
+                                  prev.get("entry"))
     entry = entry or prev.get("entry")
     rec = {"installer": exe_kind if kind == "exe" else "msi", "entry": entry, "restart": meaning == "restart"}
     if entry:

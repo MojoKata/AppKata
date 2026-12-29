@@ -268,20 +268,26 @@ def _name_forms(display: str) -> set[str]:
     return {_norm(display), _norm(re.sub(r"\s+(version\s+)?\(?(x64|64-bit|\d[\d.]*)\)?.*$", "", display or "", flags=re.I))} - {""}
 
 
-def changed_entry(before: dict[str, dict], after: dict[str, dict], names: list[str]) -> dict | None:
+def changed_entry(before: dict[str, dict], after: dict[str, dict], names: list[str], recorded: dict | None = None) -> dict | None:
     """The Uninstall entry of the app an installer installed. It is the one the installer made or
     changed: new, or with a new version; the one whose name matches the app when there are several.
 
-    An installer that puts back the version already there changes no entry, so an app that was
-    installed before AppKata had a record of it got none, and couldn't be uninstalled (CR1, #999).
-    The entry is then the one that was there, known by the app's name alone: its display name is
-    one of `names`, whole or without the version it ends in, as an installed app is known
-    (:func:`inventory`). That is a closer match than among the changed ones, since nothing else
+    An installer that puts back the version already there changes no entry. The app's entry is
+    then `recorded`, the one its record has, while it is still there: it was the installer's own
+    when it was taken, and its name needn't be the app's ("Foo Tool"), so a name never comes
+    before it (PR #1037's review, P1-1).
+
+    An app that was installed before AppKata had a record of it got none that way, and couldn't
+    be uninstalled (CR1, #999). The entry is then the one that was there, known by the app's name
+    alone: its display name is one of `names`, whole or without the version it ends in, as an
+    installed app is known (:func:`inventory`). That is a closer match than among the changed ones, since nothing else
     says the installer wrote it. Several such entries: unknown."""
     wants = [_norm(n) for n in names if _norm(n)]
     changes = [e for k, e in after.items() if k not in before or before[k].get("DisplayVersion") != e.get("DisplayVersion")]
     changes = [e for e in changes if not e.get("SystemComponent")] or changes
     if not changes:
+        if recorded and recorded.get("hive") and recorded.get("key") and entry_id(recorded) in after:
+            return after[entry_id(recorded)]
         same = [e for e in after.values() if _name_forms(e.get("DisplayName", "")) & set(wants)]
         same = [e for e in same if not e.get("SystemComponent")] or same
         return same[0] if len(same) == 1 else None

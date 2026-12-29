@@ -131,6 +131,41 @@ def test_an_installer_that_puts_back_the_same_version_still_has_its_entry():
     assert w.changed_entry(there, {**there, "HKCU\\kpx": new}, ["Git", "git"]) == new
 
 
+def _installer_ran(monkeypatch, tmp_path, entries, prev, app=None):
+    """install.py's record of an installer run that changed no Uninstall entry: `entries` are
+    there before and after it."""
+    import types
+    from appkata_core import install
+    monkeypatch.setattr(w, "uninstall_entries", lambda: {k: dict(e) for k, e in entries.items()})
+    monkeypatch.setattr(w, "run_held", lambda file, sha256, prog, args="": 0)
+    return install._run_installer(app or {"name": "Foo", "repo": "x/foo"}, str(tmp_path / "Foo-Setup.exe"), "0" * 64, "exe", "inno",
+                                  types.SimpleNamespace(scope="me"), prev, str(tmp_path))
+
+
+def test_a_reinstall_that_changes_no_entry_keeps_the_apps_recorded_entry(monkeypatch, tmp_path):
+    """R15.8.1 (PR #1037's review, P1-1): the entry recorded with the install is the app's. A
+    first install can take one whose name only holds the app's ("Foo Tool", a setup for the user
+    beside a machine-wide "Foo"), and an installer that then puts the same version back changes
+    no entry: the name-only guess came first, the record took the other product's entry and its
+    scope, and Uninstall would have run that one's uninstaller."""
+    own, other = entry("HKCU", "{A}", "Foo Tool", "1.0"), entry("HKLM", "Foo_is1", "Foo", "1.0")
+    there = {"HKCU\\{A}": own, "HKLM\\Foo_is1": other}
+    rec = _installer_ran(monkeypatch, tmp_path, there, {"entry": dict(own)})
+    assert rec["entry"] == own and rec["scope"] == "me"
+    assert w.changed_entry(there, dict(there), ["Foo", "foo"], own) == own
+    # what the entry says now is recorded, not what the record held of it
+    assert w.changed_entry(there, dict(there), ["Foo", "foo"], {"hive": "HKCU", "key": "{A}"}) == own
+    # a recorded entry that is gone: the one by the app's name, as with no record
+    assert w.changed_entry({"HKLM\\Foo_is1": other}, {"HKLM\\Foo_is1": other}, ["Foo", "foo"], own) == other
+    assert _installer_ran(monkeypatch, tmp_path, {"HKLM\\Foo_is1": other}, {"entry": dict(own)})["entry"] == other
+    assert _installer_ran(monkeypatch, tmp_path, {"HKLM\\Foo_is1": other}, {})["scope"] == "everyone"
+    # a record with an entry that names no key (never written so) is no entry to keep
+    assert w.changed_entry(there, dict(there), ["Foo", "foo"], {"DisplayName": "Foo Tool"}) == other
+    # and an entry the installer did change still comes before the recorded one
+    newer = entry("HKLM", "Foo_is1", "Foo", "1.1")
+    assert w.changed_entry(there, {**there, "HKLM\\Foo_is1": newer}, ["Foo", "foo"], own) == newer
+
+
 def test_uninstall_commands():
     assert w.split_command('"C:\\P F\\unins000.exe" /SILENT') == ("C:\\P F\\unins000.exe", "/SILENT")
     assert w.split_command("C:\\Apps\\x\\uninst.exe") == ("C:\\Apps\\x\\uninst.exe", "")

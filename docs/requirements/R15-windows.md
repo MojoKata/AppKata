@@ -297,9 +297,9 @@ R15.8.1. AppKata reads the Uninstall registry keys (HKCU, and HKLM in its 64-bit
 views) before and after running an installer. The entry that is new or changed is recorded with
 the install (R4.1): its key, `DisplayName`, `DisplayVersion`, `QuietUninstallString`,
 `UninstallString`, and for MSI the product code. Its hive gives the real scope (R15.4). An
-installer that puts back the version already there changes no entry: the one that was there is
-then recorded, when it is the only one with the app's name, whole or without the version or
-architecture it ends in. If no entry is found, the install still succeeds, with a note that
+installer that puts back the version already there changes no entry: the entry the app's record
+has is then kept while it is still there. With none, the one that was there is recorded, when it
+is the only one with the app's name, whole or without the version or architecture it ends in. If no entry is found, the install still succeeds, with a note that
 AppKata can't uninstall it.
 
 R15.8.2. Uninstalling runs `QuietUninstallString`, else `UninstallString` with the silent
