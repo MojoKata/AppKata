@@ -7,7 +7,7 @@ Rectangle {
     // one that stays until it is closed, for what was kept to be said (R2.11.5), where another hides by itself
     property bool stays: false
     // what it says, and how many more were kept and not said (R5.5.1): the count is written after the message, "(+N more)",
-    // as a link in the text's own colour, underlined so that it shows on the red of an error too
+    // as a link in the text's own color, underlined so that it shows on the red of an error too
     property string message: ""
     property int more: 0
     readonly property string text: message + (more > 0 ? " (+" + more + " more)" : "")

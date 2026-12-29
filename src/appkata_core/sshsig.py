@@ -23,7 +23,7 @@ class SshSigError(ValueError):
 
 
 # What a signature that can't be read at all is refused with, whatever makes it so: cut short, anywhere, or not what
-# its format asks (R10.8, which lists this reason). One cut short said "truncated SSH signature" and an armour
+# its format asks (R10.8, which lists this reason). One cut short said "truncated SSH signature" and an armor
 # without one of its lines "not an SSH signature", texts R10.8 doesn't have (#1038's review, P1-6).
 UNREADABLE = "the signature can't be read"
 

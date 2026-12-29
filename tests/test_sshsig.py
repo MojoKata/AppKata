@@ -483,12 +483,12 @@ def test_other_first_bytes_cant_be_read_and_only_a_version_that_was_read_is_told
 
 
 # #1038's review, P1-6: a signature cut short inside a field was told "truncated SSH signature", and one without its
-# armour's last line "not an SSH signature", in a Trust's problem and Add trust's message, where R10.8 gives a signature
+# armor's last line "not an SSH signature", in a Trust's problem and Add trust's message, where R10.8 gives a signature
 # that can't be read at all, "cut short, or not what its format asks", one reason: "the signature can't be read", as
 # every other malformed form already had. It slipped past because the rows above held the texts the code gave, by a part
 # of each, and no test took the reason of a signature cut at each place.
 # The class: a way a signature can't be read that has a reason of its own. Whatever a signature is cut down to, at any
-# byte of any key type's, has the one reason, and so has an armour that lacks a line.
+# byte of any key type's, has the one reason, and so has an armor that lacks a line.
 @pytest.mark.parametrize("made", ONE_EACH)
 def test_a_signature_cut_short_anywhere_cant_be_read_and_has_that_one_reason(made):
     whole = unarmor(made.signature())
@@ -508,10 +508,10 @@ def test_a_signature_cut_short_anywhere_cant_be_read_and_has_that_one_reason(mad
 
 
 @pytest.mark.parametrize("what", ["no first line", "no last line", "an OpenPGP signature", "no text at all", "nothing inside"])
-def test_an_armour_that_lacks_a_line_or_holds_nothing_cant_be_read_and_has_that_one_reason(what):
+def test_an_armor_that_lacks_a_line_or_holds_nothing_cant_be_read_and_has_that_one_reason(what):
     for read in (lambda s: sshsig.verify(s, MESSAGE, "git"), sshsig.signer_blob, sshsig.parse_armor):
         if what == "nothing inside" and read is sshsig.parse_armor:
-            assert read(MALFORMED[what][0]) == b""          # (its armour is whole: what can't be read is inside)
+            assert read(MALFORMED[what][0]) == b""          # (its armor is whole: what can't be read is inside)
             continue
         with pytest.raises(sshsig.SshSigError) as e:
             read(MALFORMED[what][0])

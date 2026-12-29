@@ -5613,8 +5613,8 @@ def _toast_x(toast):
 
 
 def _toast_runs(toast):
-    """A toast's text as it is drawn: its plain text, and each run of it as (text, is a link, underlined, colour), the
-    colour None where the run has none of its own and is drawn in the text's."""
+    """A toast's text as it is drawn: its plain text, and each run of it as (text, is a link, underlined, color), the
+    color None where the run has none of its own and is drawn in the text's."""
     from PySide6.QtCore import QObject
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QTextDocument
@@ -5657,7 +5657,7 @@ def test_every_toast_has_an_x_that_closes_it_and_text_that_is_selected_with_the_
         assert now_.property("height") == 44 and label.property("lineCount") == 1
         assert abs(label.property("y") + label.property("height") / 2 - 22) <= 0.5 and abs(x.property("y") + x.property("height") / 2 - 22) <= 1
         assert label.property("x") + label.property("width") <= x.property("x") and x.property("x") + x.property("width") == now_.property("width") - 18
-        # the text is the toast's own: its font, colour and bold, read-only
+        # the text is the toast's own: its font, color and bold, read-only
         font = label.property("font")
         assert (font.pixelSize(), font.bold(), label.property("readOnly"), label.property("selectByMouse")) == (13, True, True, True)
         assert label.property("color") == now_.property("ink") and _toast_runs(now_) == (says, [(says, False, False, None)])
