@@ -7249,3 +7249,50 @@ def test_a_windows_start_puts_the_console_on_every_output_it_has_none_of_and_qt_
         raise OSError("no such call")
     assert app.use_the_console(attach=fails, c_stderr_to_console=fails, opens=lambda name, mode: (name, mode)) == ""
     assert app.use_the_console(attach=lambda: True, c_stderr_to_console=fails, opens=lambda name, mode: (name, mode)) == "stdout, stderr, Qt told"
+
+
+# #1042's review, P1-C211 (security, Med, latent): Git for Windows' gpg was looked for under whatever
+# `git --exec-path` printed. A git that failed or printed nothing left that empty, and the file looked for was then
+# `usr\bin\gpg.exe` under AppKata's current folder: a planted one went on to verify a Trust's signatures. Its exit
+# code was never read, and a git that didn't end in its time left as a TimeoutExpired. How it slipped past: no test
+# called git_gpg (a Windows run has a real Git, which answers). The class is test_trust.py's: a program whose answer
+# is trusted, found by a rule that reads the current folder. Its other half, the PATH, is held there.
+def test_git_for_windows_gpg_is_found_only_under_the_folder_git_names(monkeypatch, tmp_path):
+    import subprocess
+    here, git = tmp_path / "started in", tmp_path / "Git"
+    for root in (here, git):
+        (root / "usr" / "bin").mkdir(parents=True)
+        (root / "usr" / "bin" / "gpg.exe").write_text("")
+    (git / "mingw64" / "libexec" / "git-core").mkdir(parents=True)
+    monkeypatch.chdir(here)
+    answers = []
+    monkeypatch.setattr(w, "run_hidden", lambda cmd, **kw: answers.pop(0)(cmd, kw))
+
+    def git_says(out, code=0):
+        def run(cmd, kw):
+            assert cmd == ["git", "--exec-path"] and kw["timeout"] == 10
+            return subprocess.CompletedProcess(cmd, code, out if kw.get("text", True) else out.encode(), "" if kw.get("text", True) else b"")
+        return run
+
+    def raises(error):
+        def run(cmd, kw):
+            raise error
+        return run
+    exec_path = str(git / "mingw64" / "libexec" / "git-core")
+    for answer in (git_says(""), git_says("\n"), git_says("", 1), git_says(exec_path + "\n", 1), git_says(".\n"), git_says("usr\n"),
+                   git_says(os.path.join("..", "Git", "mingw64") + "\n"), raises(FileNotFoundError(2, "no git")),
+                   raises(subprocess.TimeoutExpired(["git", "--exec-path"], 10))):
+        answers.append(answer)
+        assert w.git_gpg() == ""
+    answers.append(git_says(exec_path + "\n"))
+    found = w.git_gpg()
+    assert found == str(git / "usr" / "bin" / "gpg.exe") and os.path.isabs(found)
+    answers.append(git_says(exec_path.replace(os.sep, "/") + "\n"))               # git writes its folder with `/`
+    assert w.git_gpg() == found
+    os.remove(found)
+    answers.append(git_says(exec_path + "\n"))
+    assert w.git_gpg() == "" and answers == []                                    # none under git's folder: not the current folder's
+    import reqdocs
+    assert ("On every system the gpg that verifies a signature is one in a folder the user's PATH names by an absolute path, or Git for "
+            "Windows' own under the folder git names: never one in the folder AppKata was started in, unless the PATH names that "
+            "folder so.") in " ".join(reqdocs.item("R15.15").split())

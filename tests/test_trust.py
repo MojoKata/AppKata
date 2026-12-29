@@ -7764,3 +7764,62 @@ def test_add_trust_counts_every_signed_commit_toward_the_limit_where_a_sync_coun
     assert [s["commit"] for s in sync.preview_trust(Http(), repo.url).signers] == [top]
     r = " ".join(reqdocs.item("R10.7.1").split())
     assert "Every signed commit counts toward the 16 here, whatever key it names, where a sync counts the ones that name an Authority's key" in r
+
+
+# #1042's review, P1-C211 (security, Med, latent). The gpg that says whether a Trust's OpenPGP signatures are good
+# was looked for with `shutil.which("gpg")`, which on Windows looks in the current folder before any folder of the
+# PATH, and on every system takes an empty or relative entry of the PATH as the current folder; and Git for Windows'
+# own was looked for under whatever `git --exec-path` printed, the current folder when it printed nothing. So a
+# `gpg.exe` in the folder AppKata was started in verified every signature. How it slipped past: every test of a gpg
+# check names its program itself (`gpg_program` replaced, or the one on this machine's PATH); none asked where the
+# program is looked for. The class: a program whose answer is trusted, found by a rule that reads the current
+# folder. So the rule is held here: an absolute entry of the PATH, in its order, or nothing.
+def test_the_gpg_that_verifies_is_never_one_found_in_the_current_folder(monkeypatch, tmp_path):
+    def program(folder, name="gpg"):
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, name + (".exe" if os.name == "nt" else ""))
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(path, 0o755)
+        return path
+    here, first, second = str(tmp_path / "started in"), str(tmp_path / "first"), str(tmp_path / "second")
+    planted = program(here)
+    program(os.path.join(here, "bin"))
+    os.makedirs(first)
+    monkeypatch.chdir(here)
+    if os.name == "nt":
+        from appkata_core import windows
+        monkeypatch.setattr(windows, "git_gpg", lambda: "")
+    # no folder of the PATH has one: the current folder's isn't found, by Windows' own rule or by an entry that means it
+    for path in ("", first, os.pathsep.join(["", first]), os.pathsep.join([first, ""]), os.pathsep.join([".", first]), os.pathsep.join([first, "bin"]),
+                 os.pathsep.join(["bin", ".", first, os.curdir + os.sep])):
+        monkeypatch.setenv("PATH", path)
+        assert gitsig.gpg_program() == "" and gitsig.program_on_the_path("gpg") == "", path
+    # one that has: that one, by its absolute path, the first in the PATH's order, behind whatever names the current folder
+    real = program(second)
+    for path in (second, os.pathsep.join(["", ".", "bin", first, second]), os.pathsep.join([first, second, ""])):
+        monkeypatch.setenv("PATH", path)
+        assert gitsig.gpg_program() == real and os.path.isabs(real), path
+    earlier = program(first)
+    monkeypatch.setenv("PATH", os.pathsep.join([".", first, second]))
+    assert gitsig.gpg_program() == earlier
+    # a file there that the user can't run is no program (a mode is POSIX's), nor is a folder of that name
+    if os.name != "nt":
+        os.chmod(earlier, 0o644)
+        assert gitsig.gpg_program() == (earlier if os.geteuid() == 0 else real)
+    os.remove(earlier)
+    os.makedirs(earlier)
+    assert gitsig.gpg_program() == real
+    # the current folder is searched where the user's PATH names it by its absolute path: the user's own word
+    monkeypatch.setenv("PATH", os.pathsep.join([here, second]))
+    assert gitsig.gpg_program() == planted
+    # and whatever Git for Windows' lookup says, only an absolute path is a program's
+    monkeypatch.setenv("PATH", first)
+    monkeypatch.setattr(gitsig.os, "name", "nt")
+    from appkata_core import windows
+    for said, taken in (("usr\\bin\\gpg.exe", ""), ("gpg.exe", ""), ("", ""), (real, real)):
+        monkeypatch.setattr(windows, "git_gpg", lambda said=said: said)
+        monkeypatch.setenv("PATHEXT", ".EXE")
+        assert gitsig.gpg_program() == taken, said
+    import inspect
+    assert "which(" not in inspect.getsource(gitsig.gpg_program).split('"""')[2]

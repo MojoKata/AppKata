@@ -850,12 +850,35 @@ def check_commit(repo: str, commit: str, gpg_keys: list[str] | None = None) -> C
 
 
 def gpg_program() -> str:
-    """gpg on the PATH, else Git for Windows' own (R15.15)."""
-    found = shutil.which("gpg") or ""
+    """gpg on the user's PATH, else Git for Windows' own (R15.15): always a file by its absolute path, or "".
+
+    The program that says whether a Trust's signatures are good is never one found in the current folder.
+    `shutil.which("gpg")` looked there: on Windows first of all, whatever the PATH, and anywhere for a PATH
+    with an empty or relative entry; and `windows.git_gpg` gave `usr\\bin\\gpg.exe` under the current folder
+    when git printed nothing. A `gpg.exe` in the folder AppKata was started in (a Downloads folder, from a
+    terminal) then verified every OpenPGP signature (#1042's review, P1-C211). So the PATH is walked here, its
+    absolute entries alone, in its order: the PATH the program is then started with (platform.child_env)."""
+    found = program_on_the_path("gpg")
     if not found and os.name == "nt":
         from .windows import git_gpg
         found = git_gpg()
-    return found
+    return found if os.path.isabs(found) else ""
+
+
+def program_on_the_path(name: str) -> str:
+    """The first file of that name a user may run in the folders the user's PATH names by an absolute path, or
+    "". An empty entry, `.` and any other relative one are the current folder's and are passed over, and the
+    current folder is searched only where the PATH names it so."""
+    users = {key.upper(): value for key, value in child_env().items()}             # (Windows' own names are `Path` and the like)
+    ends = [e for e in users.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep) if e] if os.name == "nt" else [""]
+    for folder in users.get("PATH", "").split(os.pathsep):
+        if not os.path.isabs(folder):
+            continue
+        for end in ends:
+            found = os.path.join(folder, name + end)
+            if os.path.isfile(found) and os.access(found, os.X_OK):
+                return found
+    return ""
 
 
 def _gpg(gpg: str, home: str, *args: str, input: bytes = b"") -> subprocess.CompletedProcess:

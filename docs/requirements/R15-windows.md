@@ -400,7 +400,9 @@ R15.14. **Registering with Windows.** All of this is under HKCU and needs no UAC
 
 R15.15. **git and gpg** (R1.4). When git is missing, AppKata suggests `winget install Git.Git`.
 AppKata looks for `gpg` on the PATH, then in Git for Windows' `usr\bin` (found from
-`git --exec-path`).
+`git --exec-path`). On every system the gpg that verifies a signature is one in a folder the
+user's PATH names by an absolute path, or Git for Windows' own under the folder git names: never
+one in the folder AppKata was started in, unless the PATH names that folder so.
 
 R15.16. **Files and processes.**
 

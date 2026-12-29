@@ -2395,12 +2395,19 @@ def msvcrt_installed() -> str:
 
 # ---------------------------------------------------------------- git's gpg (R15.15)
 def git_gpg() -> str:
-    """gpg.exe from Git for Windows (its usr\\bin isn't on the PATH)."""
+    """gpg.exe from Git for Windows (its usr\\bin isn't on the PATH), by its absolute path, or "".
+
+    Only under the folder git itself names: a git that failed or printed nothing left `d` empty, and the
+    file looked for was then `usr\\bin\\gpg.exe` under AppKata's current folder, which went on to verify a
+    Trust's signatures (#1042's review, P1-C211). A git that doesn't end in its time names none either:
+    its TimeoutExpired left here as it was, and a Trust's row showed it."""
     try:
         p = run_hidden(["git", "--exec-path"], timeout=10)
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return ""
-    d = p.stdout.strip().replace("/", "\\")
+    d = os.path.normpath(p.stdout.strip()) if p.returncode == 0 and p.stdout.strip() else ""
+    if not os.path.isabs(d):
+        return ""
     for _ in range(4):
         cand = os.path.join(d, "usr", "bin", "gpg.exe")
         if os.path.isfile(cand):
