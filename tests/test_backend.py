@@ -5114,6 +5114,37 @@ def test_a_start_the_running_appkata_takes_is_a_line_in_the_app_log_that_says_wh
             "tray, the setup's reason), and never the link itself.") in " ".join(reqdocs.item("R14.2").split())
 
 
+# CR1 #1016 (found in #1002's test). The line above says a reason by its kind, and the backend's own line of the
+# same reason, one call later, wrote the text as it came over the socket: any process that reaches AppKata's socket
+# could write a line of its choosing into the App log, of any length, and with a line break start lines that read as
+# AppKata's own ("2026-12-28 10:00:00 INFO appkata: ..."). How it slipped past: #1002's test filtered the records
+# to the hand-over's line and said in a comment that the backend's is "its own line", which nobody read. The class
+# is #955's, someone else's text written into a line-based record as it came, so every line the App log gets from a
+# hand-over is read here, for reasons that are long, of several lines, and no text at all.
+@pytest.mark.parametrize("why", ["x\n2026-12-28 10:00:00 INFO    appkata: the update was installed", "other-account\r\nsecond line",
+                                 "a" * 100_000, "\u2028a line separator", "https://example.org/private/repo", ["other-account"], {"a": "\n"}, 7],
+                         ids=["a line of its own", "a known reason and a line", "long", "a line separator", "a link", "a list", "an object", "a number"])
+def test_a_setups_reason_this_version_doesnt_know_is_in_the_app_log_by_its_kind_and_never_as_it_came(be, caplog, why):
+    import logging
+    from appkata import app
+    from appkata_core import install
+    with caplog.at_level(logging.DEBUG):
+        app.from_other({"setupStopped": why}, be, lambda view="": None, lambda link: None)
+    said = [r.getMessage() for r in caplog.records]
+    assert "a start was handed over: a setup's reason this version doesn't know" in said
+    assert "AppKata's setup installed nothing: a reason this version doesn't know" in said
+    for line in said:               # nothing of the reason is in any line, and no line is more than one
+        assert len(line) < 300 and line == install.one_line(line), line
+        assert "example.org" not in line and "aaaa" not in line and "second line" not in line and "was installed" not in line
+
+
+def test_a_setups_reason_this_version_knows_is_in_the_app_log_by_its_name(be, caplog):
+    import logging
+    with caplog.at_level(logging.DEBUG):
+        be.setupStopped("other-account")
+    assert "AppKata's setup installed nothing: other-account" in [r.getMessage() for r in caplog.records]
+
+
 @pytest.mark.parametrize("waits_for", ["an install", "AppKata's own setup"])
 def test_while_a_quit_waits_a_second_start_is_shown_that_appkata_is_quitting_and_nothing_is_taken_on(be, slow, pending, waits_for, monkeypatch):
     from appkata import app

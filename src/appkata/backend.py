@@ -1173,11 +1173,17 @@ class Backend(QObject):
     def setupStopped(self, why: str) -> None:
         """AppKata's own setup installed nothing and started AppKata again, saying why (`--setup-stopped`,
         app.py), which reaches this AppKata, still open: the user who pressed Restart AppKata is told.
-        The setup still waits, so the button is there to press again (R2.11.5; CR1, #671)."""
+        The setup still waits, so the button is there to press again (R2.11.5; CR1, #671).
+
+        The App log names the reason only where it is one this version knows, and says of any other that it
+        is one it doesn't know, as the line of the hand-over does (app.brought). The reason is whatever came
+        over AppKata's socket, and it was written as it came: any process that reaches the socket could put a
+        line of its choosing into the App log, as long as it liked and with line breaks of its own, each one
+        starting a line that reads as AppKata's (CR1 #1016)."""
         with self.db.lock:              # the worker's own note for a Quit that waits, if it comes, comes before this one
             self._setup_said = True
         self._setup_reason.set()
-        log.warning("AppKata's setup installed nothing: %s", why)
+        log.warning("AppKata's setup installed nothing: %s", why if why in install.SETUP_STOPPED else "a reason this version doesn't know")
         self._tell(install.SETUP_STOPPED.get(why) or "Update not installed: setup ended without installing. Restart to try again")
 
     @Property(str, constant=True)
