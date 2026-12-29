@@ -14,6 +14,24 @@ Rectangle {
     readonly property alias hiding: hide.running
     readonly property color ink: kind === "error" ? "#ffffff" : Theme.tipFg
     property bool up: false
+    // A press on the text gives it the keyboard, so that Ctrl+C copies what is selected. When the toast goes, by its x,
+    // its link or its timer, the keyboard goes back to the item that had it before the press, or the keys typed next
+    // would be the hidden text's. `before` is the window's last item with the keyboard that is no toast's text: with
+    // two toasts' texts pressed in turn it is still the item before both.
+    property Item before: null
+    onUpChanged: if (!up) giveBack()
+    function giveBack() {
+        if (!label.activeFocus) return
+        if (before && before.visible && before.enabled) before.forceActiveFocus()
+        else label.focus = false                // the item is gone or hidden: nothing to give the keyboard to
+    }
+    Connections {
+        target: root.Window.window
+        function onActiveFocusItemChanged() {
+            var item = root.Window.window.activeFocusItem
+            if (item && !item.toastText) root.before = item
+        }
+    }
     // told when it is closed, by its x or by its link: until then a newer kept message only adds to the count of one
     // that stays (R5.5.1)
     signal closed()
@@ -43,6 +61,7 @@ Rectangle {
     Icon { id: sign; x: 18; y: label.y + (root.line - height) / 2; name: root.kind === "error" ? "warn" : "info"; color: root.ink }
     TextEdit {
         id: label; objectName: "label"
+        readonly property bool toastText: true
         x: sign.x + sign.width + 10; y: (root.height - height) / 2
         width: Math.min(implicitWidth, root.parent.width - 80 - sign.width - shut.width - 56)
         readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap

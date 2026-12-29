@@ -62,7 +62,9 @@ bottom of the window. It goes by itself after a few seconds, and waits while the
 it: its time starts again when the pointer leaves. Every message has an x at its right side that
 closes it, and a click anywhere else on it closes nothing, so its text can be selected with the
 mouse and copied. A text wider than the window less 80 wraps, and the message grows taller with
-it, the x at its upper right, beside the first line.
+it, the x at its upper right, beside the first line. A message whose text was clicked has the
+keyboard, so that what is selected can be copied with it, and gives it back when it goes, however
+it goes, to what had it before the click.
 
 R5.5.1. **A window nobody sees.** No message is shown in a window that isn't on screen: one
 closed to the tray (R1.7.1), minimized, made and not opened yet after a start in the tray, or

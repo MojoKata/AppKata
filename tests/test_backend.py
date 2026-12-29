@@ -5733,6 +5733,91 @@ def test_every_toast_has_an_x_that_closes_it_and_text_that_is_selected_with_the_
             "right, beside the first line.") in r
 
 
+# #1038's review, P1-4: the text that selects is a TextEdit, which takes the keyboard focus when it is pressed (so that
+# Ctrl+C copies a selection), and nothing gave it back: a toast closed by its x, its link or its timer was hidden and
+# still had the focus, and every key typed after it went to the hidden text until something was clicked. The toast's
+# earlier text took no focus, so no test typed after a click on one.
+# The class: an item that takes the focus and then goes. The toast gives the focus back to the item that had it.
+def test_a_toast_whose_text_was_clicked_gives_the_keyboard_back_to_the_item_that_had_it_however_it_closes(be, monkeypatch):
+    from PySide6.QtCore import QObject, QPoint, QPointF, Qt
+    from PySide6.QtQuick import QQuickItem
+    from PySide6.QtTest import QTest
+    from appkata_core import applog
+    left, none = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    monkeypatch.setattr(applog, "combined", lambda: "the joined log")       # (no real log is joined, and no editor started)
+    monkeypatch.setattr(applog, "open_in_editor", lambda path: None)
+    engine, win = _main_window(be)
+    try:
+        kept, now_ = win.findChild(QObject, "keptToast"), win.findChild(QObject, "toast")
+        win.show(), win.requestActivate()
+        assert wait(lambda: be._window_open and win.isActive())
+        field = next(i for i in win.findChildren(QQuickItem) if i.inherits("QQuickTextInput") and i.isVisible() and i.width() > 40)
+        typed = []
+
+        def middle(item):
+            return item.mapToScene(QPointF(item.width() / 2, item.height() / 2)).toPoint()
+
+        def type_(key):
+            typed.append(key)
+            QTest.keyClick(win, key)
+            # (in any order: a field that loses the keyboard puts its cursor at its start, to show where a long path starts)
+            return wait(lambda: sorted(field.property("text")) == sorted(typed), 1)
+        QTest.mouseClick(win, left, none, middle(field))
+        assert wait(lambda: win.activeFocusItem() is field) and type_("a")
+
+        def clicked(toast):
+            """The toast's text, clicked: it has the keyboard, as a selection's copy needs, and the key isn't the field's."""
+            label = toast.findChild(QObject, "label")
+            assert wait(lambda: toast.property("opacity") == 1)
+            QTest.mouseClick(win, left, none, middle(label))
+            assert wait(lambda: win.activeFocusItem() is label) and toast.property("opacity") == 1
+            return label
+
+        def given_back(toast, how):
+            assert wait(lambda: not toast.property("up"), 8), how
+            assert wait(lambda: win.activeFocusItem() is field, 1), (how, win.activeFocusItem())
+            assert type_("b"), (how, field.property("text"))                # the next key is the field's
+            assert wait(lambda: toast.property("opacity") == 0)
+        # its x
+        be.toast.emit("info", "Demo 1.0 installed.")
+        clicked(now_)
+        QTest.mouseClick(win, left, none, _toast_x(now_))
+        given_back(now_, "x")
+        # its timer, which starts again when the pointer leaves it
+        be.toast.emit("info", "Demo 1.1 updated.")
+        clicked(now_)
+        QTest.mouseMove(win, QPoint(5, 5))
+        assert wait(lambda: now_.property("hiding"))
+        given_back(now_, "timer")
+        # the kept one's x, and its link
+        be.windowHidden(), be._toast.emit("info", "Other 2.0 updated."), be._toast.emit("info", "Demo 1.2 updated."), be.windowShown()
+        clicked(kept)
+        QTest.mouseClick(win, left, none, _toast_x(kept))
+        given_back(kept, "kept x")
+        be.windowHidden(), be._toast.emit("info", "Other 2.1 updated."), be._toast.emit("info", "Demo 1.3 updated."), be.windowShown()
+        clicked(kept)
+        QTest.mouseClick(win, left, none, _toast_link(engine, kept))
+        given_back(kept, "link")
+        # both on screen, each one's text clicked in turn: the item is the one that had the keyboard before either
+        be.windowHidden(), be._toast.emit("info", "Other 2.2 updated."), be.windowShown()
+        be.toast.emit("info", "Demo 1.4 updated.")
+        clicked(kept), clicked(now_)
+        QTest.mouseClick(win, left, none, _toast_x(kept))       # (the one without the keyboard closes: nothing moves)
+        assert wait(lambda: kept.property("opacity") == 0) and win.activeFocusItem() is now_.findChild(QObject, "label")
+        QTest.mouseClick(win, left, none, _toast_x(now_))
+        given_back(now_, "the second of two")
+        # a toast that closes without the keyboard takes it from nobody
+        be.toast.emit("info", "Demo 1.5 updated.")
+        assert wait(lambda: now_.property("opacity") == 1) and type_("c")
+        QTest.mouseClick(win, left, none, _toast_x(now_))
+        assert wait(lambda: now_.property("opacity") == 0) and win.activeFocusItem() is field and type_("d")
+    finally:
+        _close_main_window(engine, win)
+    import reqdocs
+    assert ("A message whose text was clicked has the keyboard, so that what is selected can be copied with it, and gives it back when it goes, "
+            "however it goes, to what had it before the click.") in " ".join(reqdocs.item("R5.5").split())
+
+
 # The owner, Dec 29: the count is a link to the App log, and its text is "(+N more)". It was "(+N more in the App log)",
 # words that named a place and left finding it (the ⋮ menu's Show app log) to the reader. The backend gives the count
 # apart from the message and the window writes it, so the link is the window's own markup and a message stays text.
