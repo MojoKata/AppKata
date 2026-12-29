@@ -6522,6 +6522,47 @@ def test_no_start_in_the_source_is_given_this_processs_own_environment():
     assert found == set(_TAKES_THE_ENVIRONMENT_WHOLE), found ^ set(_TAKES_THE_ENVIRONMENT_WHOLE)
 
 
+def _environments_written_out_in(source: str) -> list[str]:
+    """The functions of a source that name an environment at a call (`env={...}`) without making it from the user's:
+    a dict written out there that has no `**child_env()` or `**git_env(...)` in it. `git(..., env={...})` is none:
+    gitsig.git's `env` is the run's own settings, which it lays over git_env itself."""
+    import ast
+    tree, found = ast.parse(source), []
+    for function in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.Lambda))):
+        for call in (n for n in ast.walk(function) if isinstance(n, ast.Call)):
+            if getattr(call.func, "id", getattr(call.func, "attr", "")) == "git":
+                continue
+            for keyword in call.keywords:
+                if keyword.arg == "env" and isinstance(keyword.value, ast.Dict) and not any(
+                        key is None and re.search(r"\b(child_env|git_env)\(", ast.unparse(value))
+                        for key, value in zip(keyword.value.keys, keyword.value.values)):
+                    found.append(getattr(function, "name", "lambda"))
+    return sorted(set(found))
+
+
+# #1042's review, P1-256: the audit above reads `os.environ` taken whole, so an environment written out at a call
+# from a few of its names (forges._git_out's `{"GIT_TERMINAL_PROMPT": "0", "PATH": ..., "HOME": ...}`, the base's
+# from `os.environ.get`, #1027's from child_env) passed it, and P1-203 couldn't be seen by the test meant to hold
+# R1.3's sentence. Its class is the audit's own, a check that reads less than it says: so the forms come first.
+def test_no_start_in_the_source_is_given_an_environment_written_out_at_the_call():
+    forms = {"def f():\n    run(cmd, env={'GIT_TERMINAL_PROMPT': '0', 'PATH': users.get('PATH', ''), 'HOME': users.get('HOME', '')})": ["f"],
+             "import os\ndef f():\n    run(cmd, env={'PATH': os.environ.get('PATH', '')})": ["f"],
+             "def f():\n    Popen(cmd, env={})": ["f"], "def f():\n    sp.run(cmd, env={**settings, 'LC_ALL': 'C'})": ["f"],
+             "g = lambda: run(cmd, env={'A': '1'})": ["lambda"],
+             "def f():\n    run(cmd, env={**child_env(), 'LC_ALL': 'C'})": [], "def f():\n    run(cmd, env={**git_env(), 'LC_ALL': 'C'})": [],
+             "def f():\n    run(cmd, env={**platform.child_env(), **(env or {})})": [], "def f():\n    run(cmd, env=git_env({'LC_ALL': 'C'}))": [],
+             "def f():\n    git(repo, 'log', env={'GNUPGHOME': home})\n    gitsig.git(repo, 'log', env={'GNUPGHOME': home})": []}
+    for source, functions in forms.items():
+        assert _environments_written_out_in(source) == functions, source
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+    found = set()
+    for folder, _dirs, files in os.walk(src):
+        for file in (f for f in files if f.endswith(".py")):
+            with open(os.path.join(folder, file), encoding="utf-8") as f:
+                found |= {(os.path.relpath(os.path.join(folder, file), src).replace(os.sep, "/"), name) for name in _environments_written_out_in(f.read())}
+    assert found == set(), found
+
+
 def test_appkatas_start_opens_the_door_before_anything_is_started_and_r1_3_names_the_commands():
     import ast
     import inspect

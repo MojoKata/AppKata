@@ -2849,6 +2849,36 @@ def test_with_no_git_on_the_path_there_is_no_answer_from_it(monkeypatch, tmp_pat
     assert forges._git_out(["--version"]) == ""
 
 
+# #1042's review, P1-203 and P1-256. #1027 named `forges._git_out` among the commands that were to be given the
+# user's environment, and its change there kept three names (`GIT_TERMINAL_PROMPT`, `PATH`, `HOME`) and only read them
+# from child_env: a proxy the environment names, `SSL_CERT_FILE`, `SSH_AUTH_SOCK` and, on Windows, `SystemRoot` never
+# reached this git. How it slipped past: every test but two replaces `_git_out`, those two look at what it returns,
+# and #1027's audit judged an `env=` only by whether it was `os.environ` whole. The class: a rule ("the user's
+# environment") written out again at one call, differently. So this holds what this git is given, and the audit
+# (tests/test_install_review.py) now refuses an environment written out at a call.
+def test_the_forges_git_is_given_the_users_environment_and_no_repository_of_its(monkeypatch):
+    from appkata_core import platform
+    users = {"HOME": "/home/u", "PATH": "/usr/local/bin:/usr/bin", "https_proxy": "http://proxy.example:3128", "NO_PROXY": "localhost",
+             "SSL_CERT_FILE": "/etc/ssl/own.pem", "SSH_AUTH_SOCK": "/run/user/1000/agent", "XDG_CONFIG_HOME": "/home/u/.config",
+             "SystemRoot": "C:\\Windows", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"}
+    monkeypatch.setattr(os, "environ", {**users, "GIT_DIR": "/home/u/work/.git", "GIT_WORK_TREE": "/home/u/work", "GIT_CONFIG_COUNT": "1",
+                                        "GIT_CONFIG_KEY_0": "http.proxy", "GIT_CONFIG_VALUE_0": "http://other.example",
+                                        "GIT_ASKPASS": "/usr/bin/ksshaskpass", "SSH_ASKPASS": "/usr/bin/ksshaskpass",
+                                        "APPKATA_SET": "PYTHONPATH PYTHONNOUSERSITE", "PYTHONPATH": "/tmp/.mount/usr/lib", "PYTHONNOUSERSITE": "1"})
+    monkeypatch.setattr(platform, "_own", {})
+    monkeypatch.setattr(platform, "windows_environment", lambda: dict(os.environ))      # on Windows: its own copy is this stand-in too
+    platform.set_own("APPKATA_DATA", "/tmp/demo")
+    given = []
+
+    def run(cmd, **kw):
+        given.append((cmd, kw["env"]))
+        return subprocess.CompletedProcess(cmd, 0, "ref: refs/heads/main\tHEAD\n", "")
+    monkeypatch.setattr(forges._sp, "run", run)
+    assert forges._git_out(["ls-remote", "--symref", "https://example.org/o/r", "HEAD"]) == "ref: refs/heads/main\tHEAD\n"
+    assert given == [(["git", "ls-remote", "--symref", "https://example.org/o/r", "HEAD"],
+                      {**users, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS": ""})]
+
+
 # ---- a whole Sync
 FORGEJO = {"https://code.example.net:3000/o/r": "https://code.example.net:3000/api/v1/repos/o/r"}
 PLACES = {      # where in an app's sync: what its address ends in

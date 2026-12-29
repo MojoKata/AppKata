@@ -7895,9 +7895,9 @@ def test_a_git_appkata_runs_reads_the_repository_appkata_names_whatever_the_envi
                 if lists:
                     calls = [n for n in ast.walk(function) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "git_env"]
                     starts[f"{name}:{function.name}"] = (len(lists), len(calls))
-    assert starts.pop("forges.py:_git_out") == (1, 0)                          # P1-203's, which is next
     assert all(calls >= lists for lists, calls in starts.values()), starts
-    assert {"gitsig.py:git", "gitsig.py:is_ancestor", "gitsig.py:check_commit", "gitsig.py:_check_gpg", "windows.py:git_gpg"} <= set(starts), starts
+    assert {"gitsig.py:git", "gitsig.py:is_ancestor", "gitsig.py:check_commit", "gitsig.py:_check_gpg", "windows.py:git_gpg",
+            "forges.py:_git_out"} <= set(starts), starts
     said = " ".join(reqdocs.item("R1.3").split())
     assert ("A git AppKata runs is given none of the names by which an environment tells git which repository it is in or gives it "
             "configuration (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG_COUNT` and their like): it reads the repository "
