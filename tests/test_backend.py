@@ -4091,6 +4091,12 @@ print(json.dumps({"software": software, "text": QQuickWindow.textRenderType().na
 # every test then passes or fails on a Qt that no build carries. The class is a test of Qt's behavior run on a Qt
 # other than the pinned one. So the tests' PySide6 and its shiboken6 are asked to be versions.env's PYSIDE, or the
 # environment's PYSIDE where it names one to try (as the builds take it), with what to do when they aren't.
+# PR #1040's review, P1-4 (the owner's answer, A): what AppKata says it runs on, pyproject.toml's range, takes the pin
+# and leaves out every release R5.2.2 names as ending AppKata with native text, so a bare `pip install -e .` or an old
+# .venv never meets it. How it slipped past: the range was read by no test.
+QT_ENDS_NATIVE_TEXT = ("6.12.0",)
+
+
 def test_the_tests_run_on_the_pyside6_the_builds_carry():
     import PySide6
     import shiboken6
@@ -4101,6 +4107,15 @@ def test_the_tests_run_on_the_pyside6_the_builds_carry():
     assert (PySide6.__version__, shiboken6.__version__) == (pinned, pinned), (
         f"PySide6 {PySide6.__version__} unsupported: the builds carry {pinned} "
         "(run docs/build.md's pip install line again)")
+    import tomllib
+    from packaging.requirements import Requirement
+    with open(os.path.join(here, "pyproject.toml"), "rb") as f:
+        takes = [Requirement(d) for d in tomllib.load(f)["project"]["dependencies"]]
+    takes = next(r.specifier for r in takes if r.name == "PySide6-Essentials")
+    import reqdocs
+    for version in QT_ENDS_NATIVE_TEXT:
+        assert f"on {version} it had the same fault" in " ".join(reqdocs.item("R5.2.2").split())
+    assert takes.contains(pinned) and not any(takes.contains(v) for v in QT_ENDS_NATIVE_TEXT), str(takes)
 
 
 # PR #1040's review, P1-2: the test above takes the environment's PYSIDE, as the builds do, and scripts/test-tier1.sh
