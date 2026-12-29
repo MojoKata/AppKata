@@ -6012,6 +6012,159 @@ def test_nothing_in_the_backend_says_a_toast_but_the_one_rule():
             assert not re.search(r"\btoast\.emit\(", f.read()), name
 
 
+# CR1 #1020 (found during #961's sweep). Several of the backend's toasts had no text test: the old AppArmor profile's,
+# "is now tracked", the refusals to uninstall the running app and to remove the built-in Source, and the restart's
+# "new version not found". Rewording them in #961 failed nothing, so a later change of what one says would pass
+# unseen. How it slipped past: a toast gets a text test when its feature does, and nothing asks whether every toast
+# has one. The class is "a text the user reads that no test holds", so every text written where the backend says
+# it is in the table here, by the function that says it, with `{}` for each value: a new toast, a reworded one and
+# one that is gone each fail it. A text made elsewhere (an error's own words, a helper's) is counted by function,
+# and is held where it is made. The five the finding names are also said here, each by its own road.
+def _toasts_written_in(src):
+    """[(function, text)] for each toast the source says (an emit of `toast` or `_toast`, `_tell`, `_say`), in the
+    order they are written: the text's words with `{}` for each value and `{a|b}` for a choice between two, or None
+    where none of the text is written at the call."""
+    def words(a):
+        if isinstance(a, ast.Constant) and isinstance(a.value, str):
+            return a.value
+        if isinstance(a, ast.JoinedStr):
+            return "".join(v.value if isinstance(v, ast.Constant) else "{}" for v in a.values)
+        if isinstance(a, ast.BinOp) and isinstance(a.op, ast.Add):
+            left, right = words(a.left), words(a.right)
+            return ("{}" if left is None else left) + ("{}" if right is None else right)
+        if isinstance(a, (ast.IfExp, ast.BoolOp)):
+            parts = [words(v) for v in ([a.body, a.orelse] if isinstance(a, ast.IfExp) else a.values)]
+            return "{" + "|".join(p or "" for p in parts) + "}" if any(p is not None for p in parts) else None
+        return None
+    by_place = {}
+    for f in (n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef)):       # (the outer function of two first)
+        for call in (n for n in ast.walk(f) if isinstance(n, ast.Call) and n.args):
+            said = ast.unparse(call.func)
+            if said in ("self._toast.emit", "self.toast.emit", "self._tell", "self._say"):
+                by_place.setdefault((call.lineno, call.col_offset), (f.name, words(call.args[0] if said in ("self._tell", "self._say") else call.args[-1])))
+    return [by_place[place] for place in sorted(by_place)]
+
+
+_TOASTS = [
+    ("_install_self", 'AppKata not installed: {}'),
+    ("_taken", '{} is being uninstalled.'),
+    ("_taken", '{} has an install running or waiting: cancel it, or wait for it to end.'),
+    ("quitConfirmed", 'Restarting as soon as {} has finished.'),
+    ("_restart_self", 'Update starting: the app closes while it installs, and opens again.'),
+    ("_restart_self", 'Restart failed: new version not found'),
+    ("_say_setup_end", 'Update not installed: setup not started ({}). Restart to try again'),
+    ("_say_setup_end", "Update not installed: Windows' prompt declined. Restart to try again"),
+    ("_say_setup_end", 'Restart to finish update'),
+    ("setupStopped", '{|Update not installed: setup ended without installing. Restart to try again}'),
+    ("setPref", "Couldn't change start at login: {}"),
+    ("setToken", 'No token kept for {}: {}; typed in its IDNA 2008 form (xn--…), it is'),
+    ("syncNow", 'Sync failed: {}'),
+    ("installWith", "That sandbox choice can't be applied: {}."),
+    ("flathubDeclined", '{}: {}'),
+    ("_install_channel", '{} {} {}.'),
+    ("_install_channel", '{}: {}'),
+    ("_install_channel", '{}: {}'),
+    ("adopt", '{} is now tracked.'),
+    ("_install", '{} is installed another way (uninstall that copy first).'),
+    ("_install", 'Restart Windows to finish installing {}.'),
+    ("_install", 'AppKata {} installed. Restart to use it.'),
+    ("_install", '{} {} installed{ and pinned.|.}{}{ {}.|}'),
+    ("_install", '{}: {}'),
+    ("_install", '{}: {}'),
+    ("_install", '{}: {}'),
+    ("installMsvcrt", 'Microsoft Visual C++ Run-time installed.{ Restart Windows to finish.|}'),
+    ("installMsvcrt", 'Visual C++ run-time: cancelled.'),
+    ("installMsvcrt", 'Visual C++ run-time: {}'),
+    ("update", '{} updates itself.'),
+    ("update", '{} is updated by {}.'),
+    ("_uninstall", 'Uninstall unsupported: this is the running app'),
+    ("_uninstall", '{} uninstalled.{}'),
+    ("_uninstall", '{}: cancelled.'),
+    ("openApp", "{} didn't start (exit {}){: {}|}. See the App log."),
+    ("addSourceWith", 'Not added: {}.'),
+    ("setSourceSettings", 'Not saved: {}.'),
+    ("removeSource", 'Source not removed: built in'),
+    ("removeSource", '{} uninstalled.{}'),
+    ("addTrustScored", 'That Trust is already added.'),
+    ("setSandbox", "That sandbox choice can't be applied: {}."),
+    ("setSandbox", 'Not shared: {}. No app is ever given these folders.'),
+    ("_apply_sandbox", "Couldn't change the sandbox of {}: {}. It couldn't all be put back either: {} {}'t as {}."),
+    ("_apply_sandbox", "Couldn't change the sandbox of {}, so it runs as it did: {}"),
+    ("_run_setup", 'Sandbox support is set up. Sandboxed apps will now run contained.'),
+    ("_run_setup", 'Sandbox setup: {}'),
+    ("repairSandboxSupport", "Old AppArmor profile removed: sandboxes run under the system's own."),
+    ("repairSandboxSupport", 'Sandbox repair: {}'),
+    ("exportTo", 'Exported {} sources and {} trusts.'),
+    ("exportTo", 'Export failed: {}'),
+    ("importFrom", '{}{; {} problems (see the app log)|.}'),
+    ("importFrom", 'Import failed: {}'),
+    ("importFrom", 'Import failed: {}'),
+    ("showAppLog", 'App log not opened: {}'),
+]
+# ...and how many each function says with a text made elsewhere
+_TOASTS_MADE_ELSEWHERE = {"_say_cancelled": 1, "_say": 1, "_say_stopped": 1, "_say_setup_end": 3, "_tell": 1, "adopt": 1, "_install": 1, "_uninstall": 1, "openApp": 1, "setPinned": 1, "addSourceWith": 1, "removeSource": 1, "_tell_sandboxed": 1, "openFolder": 1, "importFrom": 1}
+
+
+def test_every_toast_the_backend_writes_is_held_to_its_words():
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "src", "appkata", "backend.py"), encoding="utf-8") as f:
+        said = _toasts_written_in(f.read())
+    assert [(name, text) for name, text in said if text is not None] == _TOASTS
+    elsewhere = {}
+    for name, text in said:
+        if text is None:
+            elsewhere[name] = elsewhere.get(name, 0) + 1
+    assert elsewhere == _TOASTS_MADE_ELSEWHERE
+    # the reader reads each form a text is written in, and a new emit is a new row
+    forms = {'self._toast.emit("info", "Done.")': "Done.", 'self.toast.emit(kind, f"{name} installed.")': "{} installed.",
+             'self._tell("Restart to finish update")': "Restart to finish update", 'self._say("a" + str(e))': "a{}",
+             'self._toast.emit("error", f"{n}: {e}" + (" Again." if again else ""))': "{}: {}{ Again.|}",
+             'self._tell(known.get(why) or "Update not installed")': "{|Update not installed}", 'self._toast.emit("error", str(e))': None}
+    for call, text in forms.items():
+        assert _toasts_written_in(f"class B:\n    def f(self):\n        {call}\n") == [("f", text)], call
+    assert len(_toasts_written_in("class B:\n    def f(self):\n        self._toast.emit('info', 'One.')\n        self._toast.emit('info', 'One.')\n")) == 2
+
+
+def test_the_five_toasts_that_had_no_text_test_say_their_words_each_by_its_own_road(be, monkeypatch):
+    from appkata_core import APPKATA_REPO
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+
+    def said():
+        assert wait(lambda: toasts)
+        got = list(toasts)
+        del toasts[:]
+        return got
+    # the running app isn't uninstalled, and the built-in Source isn't removed, with or without its app
+    be.uninstall(APPKATA_REPO)
+    assert said() == [("error", "Uninstall unsupported: this is the running app")]
+    for and_uninstall in (False, True):
+        be.removeSource(APPKATA_REPO, and_uninstall)
+        assert said() == [("error", "Source not removed: built in")]
+    assert be.db.one("SELECT url FROM sources WHERE url=?", (APPKATA_REPO,))
+    # a copy installed outside that a channel matches is tracked, by the app's name
+    source(be, release("1.0"))
+    monkeypatch.setattr(foreign, "adopt", lambda db, url: {"flatpak": "org.example.Demo"})
+    be.adopt(URL)
+    assert said() == [("info", "Demo is now tracked.")]
+    monkeypatch.setattr(foreign, "adopt", lambda db, url: (_ for _ in ()).throw(ValueError("Demo: no channel has this copy")))
+    be.adopt(URL)
+    assert said() == [("error", "Demo: no channel has this copy")]
+    # a restart with no new version at the installed copy's path
+    assert be._restart_self() is False
+    assert said() == [("error", "Restart failed: new version not found")]
+    # the AppArmor profile set up before the system had its own is removed, or the repair says why it wasn't
+    removed = []
+    monkeypatch.setattr(sandbox, "other_bwrap_profiles", lambda: ["bwrap-userns-restrict"])
+    monkeypatch.setattr(sandbox, "remove_profile", lambda: removed.append(1))
+    monkeypatch.setattr(be, "_heal_launchers", lambda actor="system": [])
+    be.repairSandboxSupport()
+    assert said() == [("info", "Old AppArmor profile removed: sandboxes run under the system's own.")] and removed == [1]
+    monkeypatch.setattr(sandbox, "remove_profile", lambda: (_ for _ in ()).throw(sandbox.SandboxError("the profile is still loaded")))
+    be.repairSandboxSupport()
+    assert said() == [("error", "Sandbox repair: the profile is still loaded")]
+
+
 # CR1 #961 (the owner's walk thru of Dec 27). About a hundred messages named the app ("The downloaded AppKata setup
 # can't be opened ...", "AppKata doesn't download from this address ..."), against the owner's rule for a message,
 # which was written nowhere in the project: each was worded by whoever wrote its code. How it slipped past: a text
