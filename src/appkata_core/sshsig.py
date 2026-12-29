@@ -22,27 +22,10 @@ class SshSigError(ValueError):
     and ended the whole Sync (CR1 #229)."""
 
 
+# What a signature that can't be read at all is refused with, whatever makes it so: cut short, anywhere, or not what
+# its format asks (R10.8, which lists this reason). One cut short said "truncated SSH signature" and an armour
+# without one of its lines "not an SSH signature", texts R10.8 doesn't have (#1038's review, P1-6).
 UNREADABLE = "the signature can't be read"
-
-
-# The most characters of a name a reason quotes (`_name`): the longest key type OpenSSH has is 43
-_NAME_MOST = 64
-
-
-def _name(text: str) -> str:
-    """A name the signature gives as a reason quotes it (its namespace: no reason quotes its key
-    type, signature type or hash any more, each says what works instead): one line of
-    `_NAME_MOST` characters at most, its start and its end with `…` for its middle. The name is its
-    writer's, whoever pushed the commit, of any length and with any characters, and the reason goes
-    into Add trust's message, a Trust's stored problem and an import's: quoted as read, a key type of
-    3,000,000 characters was a message as long, and a line break in one started a line (CR1 #971).
-    Every character that isn't printable (a control character, a line or paragraph separator, a
-    direction mark) becomes a space, and each run of spaces one."""
-    line = " ".join("".join(c if c.isprintable() else " " for c in text).split())
-    if len(line) <= _NAME_MOST:
-        return line
-    start = (_NAME_MOST - 1) // 2
-    return line[:start] + "…" + line[len(line) - (_NAME_MOST - 1 - start):]
 
 
 # ---------------------------------------------------------------- wire format
@@ -56,7 +39,7 @@ class _Reader:
 
     def take(self, n: int) -> bytes:
         if self.i + n > len(self.d):
-            raise SshSigError("truncated SSH signature")
+            raise SshSigError(UNREADABLE)
         out = self.d[self.i:self.i + n]
         self.i += n
         return out
@@ -227,7 +210,7 @@ RSA_MIN_BITS, RSA_MAX_BITS, RSA_EXPONENT_BITS = 2048, 16384, 32
 def _rsa_verify(e: int, n: int, msg: bytes, sig: bytes, hname: str) -> bool:
     bits = n.bit_length()
     if not RSA_MIN_BITS <= bits <= RSA_MAX_BITS:
-        raise SshSigError(f"an RSA key of {bits} bits isn't accepted ({RSA_MIN_BITS} to {RSA_MAX_BITS} bits are)")
+        raise SshSigError(f"RSA key must be {RSA_MIN_BITS} to {RSA_MAX_BITS} bits")
     if e < 3 or e % 2 == 0 or e.bit_length() > RSA_EXPONENT_BITS:
         raise SshSigError(f"the RSA key's exponent must be odd, 3 or more, and {RSA_EXPONENT_BITS} bits at most")
     k = (bits + 7) // 8
@@ -291,7 +274,7 @@ def _p256_verify(q: bytes, msg: bytes, r: int, s: int) -> bool:
 def parse_armor(armored: str) -> bytes:
     body = armored.strip()
     if ARMOR_BEGIN not in body or ARMOR_END not in body:
-        raise SshSigError("not an SSH signature")
+        raise SshSigError(UNREADABLE)
     inner = body.split(ARMOR_BEGIN, 1)[1].split(ARMOR_END, 1)[0]
     try:
         return base64.b64decode("".join(inner.split()), validate=True)
@@ -304,9 +287,14 @@ SIGNATURE_TYPES = {"ssh-ed25519": ("ssh-ed25519",), "ssh-rsa": ("rsa-sha2-256", 
                    "ecdsa-sha2-nistp256": ("ecdsa-sha2-nistp256",)}
 
 
-# What a signature with another key type, or another hash, is refused with: what works, and nothing
-# of the signature's own (R5.5.2; the owner's answer to #1025's review, P1-11). They quoted the
-# value refused ("unsupported key type <x>", "unsupported hash <x>"), which is its writer's text.
+# The reasons that say what works, and quote nothing of the signature (R7.6.1, which lists their texts; R5.5.2):
+# these three, and the four written where they are raised, for a signature type that doesn't go with its key
+# type, an RSA key's size and its exponent, and the namespace. A signature that can't be read at all has UNREADABLE (R10.8).
+# A signature's names and numbers are its writer's, whoever pushed the commit, of any length and with any
+# characters, and a reason goes into Add trust's message, a Trust's stored problem and an import's. They quoted
+# the value refused ("unsupported key type <x>", "unsupported hash <x>"): a key type of 3,000,000 characters
+# was a message as long, and a line break in one started a line (CR1 #971).
+VERSION = "SSH signature version must be 1"
 KEY_TYPE = "key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256"
 HASH = "hash must be sha256 or sha512"
 
@@ -338,12 +326,23 @@ def _key(pub: bytes) -> tuple[str, tuple]:
     return kind, parts
 
 
+def _opened(armored: str) -> _Reader:
+    """A signature's reader, after its first bytes and its version: what `verify` and `signer_blob` both read first,
+    here once so that the two can't differ. Each cause has its own reason. One that doesn't start with SSHSIG isn't
+    what its format asks and can't be read (R10.8): its version was never read, and both causes were told the
+    version's reason (#1038's review, P1-1). Only a version that was read and isn't 1 is told what works (R7.6.1)."""
+    r = _Reader(parse_armor(armored))
+    if r.take(6) != MAGIC:
+        raise SshSigError(UNREADABLE)
+    if r.u32() != 1:
+        raise SshSigError(VERSION)
+    return r
+
+
 def signer_blob(armored: str) -> bytes:
     """The public key blob embedded in a signature (who claims to have signed): of a signature that
     didn't verify too, but only a key that can be read (`_key`)."""
-    r = _Reader(parse_armor(armored))
-    if r.take(6) != MAGIC or r.u32() != 1:
-        raise SshSigError("unsupported SSH signature version")
+    r = _opened(armored)
     pub = r.string()
     _key(pub)
     return pub
@@ -351,9 +350,7 @@ def signer_blob(armored: str) -> bytes:
 
 def verify(armored: str, message: bytes, namespace: str = "git") -> bytes:
     """Verify an SSHSIG over `message`; return the signer's public key blob. Raises SshSigError."""
-    r = _Reader(parse_armor(armored))
-    if r.take(6) != MAGIC or r.u32() != 1:
-        raise SshSigError("unsupported SSH signature version")
+    r = _opened(armored)
     pub = r.string()
     ns = r.text()
     reserved = r.string()
@@ -361,7 +358,7 @@ def verify(armored: str, message: bytes, namespace: str = "git") -> bytes:
     sigwrap = _Reader(r.string())
     r.end()
     if ns != namespace:
-        raise SshSigError(f"signature namespace is '{_name(ns)}', expected '{namespace}'")
+        raise SshSigError(f"namespace must be {namespace}")
     if halg not in ("sha256", "sha512"):
         raise SshSigError(HASH)
     signed = MAGIC + _string(ns.encode()) + _string(reserved) + _string(halg.encode()) + \

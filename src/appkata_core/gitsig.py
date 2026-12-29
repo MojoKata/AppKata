@@ -825,7 +825,7 @@ def check_commit(repo: str, commit: str, gpg_keys: list[str] | None = None) -> C
                                                    meta[0], base["author_email"]), **base)
     if "BEGIN PGP SIGNATURE" in sig:
         return _check_gpg(repo, commit, gpg_keys or [], base)
-    return Check(status="bad", reason="unknown signature format", **base)
+    return Check(status="bad", reason="signature must be SSH or OpenPGP", **base)     # an X.509 one, say (R10.8)
 
 
 def gpg_program() -> str:

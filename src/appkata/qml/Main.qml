@@ -44,7 +44,7 @@ ApplicationWindow {
         target: backend
         function onPrefsChanged() { if (!themeOverride) Theme.mode = backend.prefs.theme || "system" }
         function onToast(kind, text) { toast.show(kind, text) }
-        function onToastKept(kind, text) { keptToast.show(kind, text) }
+        function onToastKept(kind, text, more) { keptToast.show(kind, text, more) }
         function onInUse(info) { win.show(); win.raise(); confirm.ask("inUse", info) }      // R15.9
         function onMsvcrtNeeded(info) { win.show(); win.raise(); confirm.ask("msvcrt", info) }    // R15.18.3
         function onFlathubNeeded(info) { win.show(); win.raise(); confirm.ask("flathub", info) }  // R16.3.4
@@ -157,8 +157,11 @@ ApplicationWindow {
     SourceSettingsDialog { id: sourceSettingsDialog }
     Toast { id: toast; objectName: "toast"; z: 20 }
     // what was kept from an earlier run, or from while the window was closed, stays until it is closed (R2.11.5)
-    // (one message and a count of the others, "(+N more in the App log)": the backend is told of its closing, R5.5.1)
-    Toast { id: keptToast; objectName: "keptToast"; z: 20; stays: true; anchors.bottomMargin: 84; onClosed: backend.keptToastClosed() }
+    // (one message and a count of the others, "(+N more)", a link that shows the App log, where each of the others is,
+    // and closes the toast: the backend is told of its closing, R5.5.1)
+    // It is above a toast of now, however tall that one's text makes it.
+    Toast { id: keptToast; objectName: "keptToast"; z: 20; stays: true; anchors.bottomMargin: 40 + (toast.visible ? toast.height : 44)
+            onClosed: backend.keptToastClosed(); onMoreClicked: backend.showAppLog() }
     // While a Quit waits for what can't be stopped, the window a second start brings back shows only that, and
     // takes nothing on (R1.7.3): over the header too, whose menu has Quit and Install AppKata, with the views
     // under it disabled so that no key reaches a button either. It was a whole window under a toast, and its

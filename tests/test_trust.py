@@ -1469,7 +1469,7 @@ def test_a_signature_of_no_known_format_is_bad(env):
     new = subprocess.run(["git", "-C", repo, "hash-object", "-t", "commit", "-w", "--stdin"], input=signed, capture_output=True,
                          check=True).stdout.decode().strip()
     chk = gitsig.check_commit(repo, new)
-    assert (chk.status, chk.signer, chk.reason) == ("bad", None, "unknown signature format")
+    assert (chk.status, chk.signer, chk.reason) == ("bad", None, "signature must be SSH or OpenPGP")
 
 
 # ---------------------------------------------------------------- an SSH signature that can't be read (CR1 #229)
@@ -1537,6 +1537,25 @@ def test_an_ssh_signature_that_cannot_be_read_is_a_bad_signature(env, signature)
     assert "couldn't be verified" in p.error and not p.signers
 
 
+# #1038's review, P1-6: the test above takes any reason, so a signature cut short said "truncated SSH signature" in a
+# Trust's problem and one without its last line "not an SSH signature", where R10.8 lists "the signature can't be read".
+@pytest.mark.parametrize("what", [name for name in UNREADABLE if name != "another version"])
+def test_an_ssh_signature_that_cannot_be_read_says_so_in_the_trusts_problem_and_add_trusts_message(env, what):
+    repo, db, root = env
+    tid, first = trust_of(env, TABLE + row("Xz", 5), ssh_seed=A)
+    write(repo, TABLE + row("Xz", 0))
+    devtools.commit(repo, "second")
+    hostile = with_signature(repo, UNREADABLE[what])
+    chk = gitsig.check_commit(repo, hostile)
+    assert (chk.status, chk.reason) == ("bad", "the signature can't be read")
+    t = synced(env, tid)
+    assert t["problem_detail"] == f"Commit {hostile[:7]}, which last changed AppKata.md: the signature can't be read. Nothing newer is applied."
+    p = sync.preview_trust(Http(), repo.url)
+    assert p.error == f"The signature on {hostile[:7]}, which last changed AppKata.md, couldn't be verified: the signature can't be read."
+    r = " ".join(reqdocs.item("R10.8").split())
+    assert "and one that can't be read at all (cut short, or not what its format asks)" in r and "the signature doesn't match, the signature can't be read, signature must be SSH or OpenPGP, or one of" in r
+
+
 @pytest.mark.parametrize("error", [ValueError("not a number"), UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
                                    __import__("struct").error("unpack requires a buffer of 4 bytes")], ids=lambda e: type(e).__name__)
 def test_a_verifier_that_fails_on_a_signature_makes_it_a_bad_one(env, monkeypatch, error):
@@ -1581,13 +1600,13 @@ def test_a_signature_by_an_ssh_key_of_a_type_that_is_not_checked_is_not_applied_
 # test asked the one place it was written for. The class is "text of the signature's writer quoted into a message
 # with no bound", so it is bounded where the reason is made, and each of the three names is long and of several
 # lines here, in each place a reason goes: the check, Add trust's error and a sync's detail.
-# (Since the owner's answer to #1025's P1-11 a reason says the key types and hashes that work and quotes neither: of
-# the three names only the namespace is still quoted, and bounded.)
+# (Since the owner's answers to #1025's P1-11 a reason says the key types, the hashes and the namespace that work and
+# quotes none of the three: nothing of a name reaches a reason.)
 LONG_NAMES = {"a key type": (dict(key_type=b"k" * 100_000, signature_type=b"k" * 100_000), "key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256"),
               "a key type of several lines": (dict(key_type=b"k\nERROR forged\r\n\x1b[2Jx\xe2\x80\xa8y\xe2\x80\xaez"), "key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256"),
               "a signature type": (dict(signature_type=b"s\nERROR forged" + b"s" * 100_000), "signature type must be ssh-ed25519 for an ssh-ed25519 key"),
               "a hash": (dict(hash_name=b"sha\n512" + b"h" * 100_000), "hash must be sha256 or sha512"),
-              "a namespace": (dict(namespace=b"git\n" + b"n" * 100_000), "signature namespace is 'git " + "n" * 27 + "…" + "n" * 32 + "', expected 'git'")}
+              "a namespace": (dict(namespace=b"git\n" + b"n" * 100_000), "namespace must be git")}
 
 
 @pytest.mark.parametrize("what", list(LONG_NAMES))
@@ -1607,9 +1626,10 @@ def test_a_signatures_reason_is_one_bounded_line_whatever_the_signature_names(en
     p = sync.preview_trust(Http(), repo.url)
     assert p.error == f"The signature on {theirs[:7]}, which last changed AppKata.md, couldn't be verified: {reason}." and not p.signers
     r = " ".join(reqdocs.item("R7.6.1").split())
-    assert ("A signature's reason says what works and quotes neither its key type, its signature type nor its hash (\"hash must be sha256 or sha512\", "
-            "\"key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256\", \"signature type must be rsa-sha2-256 or rsa-sha2-512 for an ssh-rsa "
-            "key\"); a namespace it quotes is 64 characters of it at most, its start and its end, on one line, in Add trust's message and in a "
+    assert ("A signature's reason says what works and quotes nothing of the signature, neither its key type, its signature type, its hash nor its "
+            "namespace (\"hash must be sha256 or sha512\", \"key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256\", \"signature type must be "
+            "rsa-sha2-256 or rsa-sha2-512 for an ssh-rsa key\", \"RSA key must be 2048 to 16384 bits\", \"the RSA key's exponent must be odd, 3 or "
+            "more, and 32 bits at most\", \"namespace must be git\", \"SSH signature version must be 1\"), in Add trust's message and in a "
             "Trust's problem (R10.8).") in r
 
 
@@ -1625,7 +1645,7 @@ def test_a_commit_signed_with_an_rsa_key_too_large_to_check_is_refused_with_its_
                                            + ssh_string(b"sha512") + ssh_string(ssh_string(b"rsa-sha2-512") + ssh_string(b"\x01" * 32768))))
     t = synced(env, tid)
     assert (t["problem"], t["verified_commit"]) == ("bad", first) and rows(db, tid)["Xz"]["trust"] == 5
-    assert t["problem_detail"] == f"Commit {hostile[:7]}, which last changed AppKata.md: an RSA key of 262144 bits isn't accepted (2048 to 16384 bits are). Nothing newer is applied."
+    assert t["problem_detail"] == f"Commit {hostile[:7]}, which last changed AppKata.md: RSA key must be 2048 to 16384 bits. Nothing newer is applied."
 
 
 def two_trusts(tmp_path, monkeypatch, serve):
@@ -7271,13 +7291,12 @@ def test_a_problem_of_an_import_keeps_the_commit_and_what_is_wrong_whatever_a_si
     devtools.commit(repo, "first", ssh_seed=A)
     name, auths = "N" * 176, {"authorities": exported(keys, 0)}
     assert (len(at), len(deep)) == (132, 498)
-    # (each name a reason quotes is 64 characters of it at most, on one line, since CR1 #971 bounded them where the
-    # reason is made: the reason is then under an import's own bound of 200, which stays as the net it was)
-    # (...and since #1025's P1-11 only a namespace is quoted: a key type's and a hash's reason say what works)
+    # (no reason quotes a name since #1025's P1-11, a key type's, a hash's and a namespace's each say what works: the
+    # reason is then under an import's own bound of 200, which stays as the net it was)
     long = {"a key type": (dict(key_type=b"k" * 400, signature_type=b"k" * 400), "key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256"),
             "a key type of several lines": (dict(key_type=b"k\nERROR forged\n" + b"k" * 100_000), "key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256"),
             "a hash": (dict(hash_name=b"h" * 3000), "hash must be sha256 or sha512"),
-            "a namespace": (dict(namespace=b"n" * 3000), "signature namespace is '" + "n" * 31 + "…" + "n" * 32 + "', expected 'git'")}
+            "a namespace": (dict(namespace=b"n" * 3000), "namespace must be git")}
     for what, (fields, reason) in long.items():
         for path in (at, deep):
             write(repo, TABLE + row("Xz", 4) + f"\n{what}\n", path)

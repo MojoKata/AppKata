@@ -191,7 +191,9 @@ class Backend(QObject):
     prefsChanged = Signal()
     busyChanged = Signal()
     toast = Signal(str, str)                     # kind, text
-    toastKept = Signal(str, str)                 # the same, for what was kept to be said: it stays until it is closed (windowShown)
+    # the same, for what was kept to be said: it stays until it is closed (windowShown). Its count of the others kept
+    # goes apart from the message: the window writes "(+N more)" after it, as a link to the App log (R5.5.1)
+    toastKept = Signal(str, str, int)
     sourcePreview = Signal("QVariant")
     trustPreview = Signal("QVariant")
     reviewSaved = Signal("QVariant")
@@ -255,7 +257,7 @@ class Backend(QObject):
         # with its kind, in the order they first came
         self._kept_said: dict[str, str] = {}
         # the kept message the window says now, (kind, text), until its toast is closed (keptToastClosed),
-        # and how many more its "(+N more in the App log)" counts (_say_kept)
+        # and how many more its "(+N more)" counts (_say_kept)
         self._kept_shown: tuple[str, str] | None = None
         self._kept_count = 0
         # AppKata's own setup is running, started by Restart AppKata, and closes this AppKata when it
@@ -1099,8 +1101,11 @@ class Backend(QObject):
         One message and a count, never several joined (the owner's answer to #1025's review, P1-12:
         "don't join messages, just start adding '(+N more in the App log)' when a second message
         arrives"). The window says the first error among them, else the first of them; every other
-        one only counts, in "(+N more in the App log)" after it. While that toast is still on screen
-        (it stays until it is clicked, through any closing and opening of the window:
+        one only counts, in "(+N more)" after it, which the window writes from the count given
+        apart from the message, as a link that runs Show app log (showAppLog) and closes the toast
+        (the owner, Dec 29: "reduce the text to '(+N more)'", the count a link to the App log).
+        While that toast is still on screen
+        (it stays until it is closed, through any closing and opening of the window:
         keptToastClosed), what is kept meanwhile is not said in its place at the next opening, as
         it was (`keptToast.show` wrote the newer text over one nobody had closed): the text stays
         and N counts up. The App log has each message that only counted, as not said. They were
@@ -1150,12 +1155,12 @@ class Backend(QObject):
             log.info("not said in the window, which says one message and counts this one: %s", t)
         self._kept_count += len(unsaid)
         if first or unsaid:
-            self.toastKept.emit(self._kept_shown[0], self._kept_shown[1] + (f" (+{self._kept_count} more in the App log)" if self._kept_count else ""))
+            self.toastKept.emit(self._kept_shown[0], self._kept_shown[1], self._kept_count)
 
     @Slot()
     def keptToastClosed(self) -> None:
-        """The message that stays was closed, by its click (Main.qml): the next opening with something
-        kept says a message of its own, and counts from nothing."""
+        """The message that stays was closed, by its x or by its count's link (Main.qml): the next
+        opening with something kept says a message of its own, and counts from nothing."""
         self._kept_shown, self._kept_count = None, 0
 
     @Slot()
@@ -3991,7 +3996,7 @@ class Backend(QObject):
         try:
             applog.open_in_editor(applog.combined())
         except OSError as e:
-            self._toast.emit("error", f"Couldn't open the log: {e}")
+            self._toast.emit("error", f"App log not opened: {e}")
 
     # ---------------------------------------------------------------- tour hooks
     @Slot(bool)
