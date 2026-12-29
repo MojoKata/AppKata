@@ -5728,9 +5728,13 @@ def test_every_toast_has_an_x_that_closes_it_and_text_that_is_selected_with_the_
     import reqdocs
     r = " ".join(reqdocs.item("R5.5").split())
     assert ("It goes by itself after a few seconds, and waits while the pointer is over it: its time starts again when the pointer leaves. Every "
-            "message has an x at its right side that closes it, and a click anywhere else on it closes nothing, so its text can be selected "
-            "with the mouse and copied. A text wider than the window less 80 wraps, and the message grows taller with it, the x at its upper "
+            "message has an x at its right side that closes it. A click on its text closes nothing, so the text can be selected with the mouse "
+            "and copied: only a click on the x closes a message, or one on the count of a kept message, a link that shows the App log and then "
+            "closes the message (R5.5.1). A text wider than the window less 80 wraps, and the message grows taller with it, the x at its upper "
             "right, beside the first line.") in r
+    # R5.5 said "a click anywhere else on it closes nothing", which R5.5.1's link, in the text, does not hold to (#1038's
+    # review, P1-5): the two items say the same of the link, as the window does (the test below)
+    assert "anywhere else" not in r and "a link that shows the App log (R14.5) and closes the message, as its x does" in " ".join(reqdocs.item("R5.5.1").split())
 
 
 # #1038's review, P1-4: the text that selects is a TextEdit, which takes the keyboard focus when it is pressed (so that
