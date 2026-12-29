@@ -555,10 +555,14 @@ def product_sources() -> dict[str, str]:
 
 
 def methods_of_owned_nothing_asks(sources: dict[str, str]) -> list[str]:
-    """The methods of `Owned` that no code of the product reaches, read from its syntax: a method is asked where a
-    function outside the class calls it on a value that is an `Owned` there, one it made (`owned = Owned(...)`) or
-    was given as one (`owned: Owned`), and a method only the class calls is reached when one that calls it is
-    (making one reaches `__init__`)."""
+    """The methods of `Owned` that no function of the product calls, outside the class or from a method that is
+    called so, read from its syntax: a method is asked where a function outside the class calls it on a value that
+    is an `Owned` there, one it made (`owned = Owned(...)`) or was given as one (`owned: Owned`), and a method only
+    the class calls counts when one that calls it does (making one calls `__init__`).
+
+    It holds no more than that. Calls are followed inside the class and not outside it, so a function of src that
+    calls a method counts whether or not anything calls that function: a method whose one caller nothing runs is
+    not named (CR1 #1014)."""
     import ast
     asked, calls = set(), {}
     for text in sources.values():
@@ -614,6 +618,26 @@ def test_each_method_of_owned_is_asked_by_the_product():
     assert methods_of_owned_nothing_asks(made_up) == ["idle", "start"]
     made_up["b.py"] += "def use(owned: a.Owned):\n    return owned.start()\n"
     assert methods_of_owned_nothing_asks(made_up) == ["idle"]
+
+
+def test_the_owned_check_counts_a_caller_nothing_calls_and_says_so():
+    """CR1 #1014 (#1011's pass 1). The check's first line said it finds the methods "no code of the product reaches",
+    and it follows calls only inside the class: `use` above, which nothing calls, is what takes `start` off its list.
+    P2-5's class was code of the product that only its tests run, and a caller nothing runs is that case one level
+    up, so the line promised the class's whole answer where the check gives one level of it. How it slipped past: the
+    rewrite (#974) narrowed what the text search passed, and its first line kept the search's claim. The class is
+    "a check that says more than it holds", as #1012's, so what it holds is in its own words and is held here: a
+    caller nothing calls counts, and one through an attribute doesn't (which only fails the test, the safe side)."""
+    doc = " ".join(methods_of_owned_nothing_asks.__doc__.split())
+    assert doc.startswith("The methods of `Owned` that no function of the product calls, outside the class or from a method that is called so,")
+    assert "a function of src that calls a method counts whether or not anything calls that function" in doc and "reaches" not in doc
+    owned = "class Owned:\n    def start(self): pass\n    def way(self): pass\n    def built(self): self.way()\n"
+    assert methods_of_owned_nothing_asks({"a.py": owned}) == ["built", "start", "way"]
+    dead = "import a\ndef dead(owned: 'a.Owned'):\n    owned.start()\n    owned.built()\n"
+    assert "dead(" not in (owned + dead).replace("def dead(", "")                    # nothing calls it
+    assert methods_of_owned_nothing_asks({"a.py": owned, "b.py": dead}) == []
+    held = "import a\nclass Holder:\n    def __init__(self, owned: 'a.Owned'):\n        self.owned = owned\n    def go(self):\n        self.owned.start()\n"
+    assert methods_of_owned_nothing_asks({"a.py": owned, "b.py": held}) == ["built", "start", "way"]
 
 
 def test_a_files_owners_are_the_requirements_rule_on_generated_histories(tmp_path, monkeypatch):
