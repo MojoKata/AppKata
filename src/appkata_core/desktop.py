@@ -10,6 +10,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from urllib.parse import quote
 
 from .platform import OS, child_env
 
@@ -133,18 +134,49 @@ def open_folder(path: str) -> None:
     _open(path)
 
 
+# What no link's text holds: a space or any other blank, a control character, a `"`, the other characters a URL
+# never has as they are (`<`, `>`, `\`, `^`, `` ` ``, `{`, `|`, `}`), and a `%` that escapes nothing.
+_NOT_IN_A_LINK = re.compile(r'[\x00-\x20"<>\\^`{|}\x7f-\x9f]|\s|%(?![0-9A-Fa-f]{2})')
+
+
 def open_link(url: str) -> bool:
     """The user's program for a link, their browser for a web address; False, and nothing started, for a text
-    with no scheme (a scheme has two characters at least: `C:` begins a file's path on Windows). The one road by
-    which AppKata opens a link, from its window as from its own code (Backend.openLink)."""
-    if not re.match(r"[A-Za-z][A-Za-z0-9+.-]+:", url):
+    that is no link as it is written (link_address). The one road by which AppKata opens a link, from its
+    window as from its own code (Backend.openLink).
+
+    What the desktop is handed is never the text but its address in visible ASCII, which nothing in it can
+    end. A README, the notes of a release and a review are a third party's text, and Windows' shell writes
+    the address into the registered program's command line as it gets it (`"app.exe" "%1"`): a `"` in a
+    link's raw text added arguments of the link's own (#1042's review, P1-251; Qt's own open, which this
+    replaced in #1015, encoded the text or opened nothing). One rule on every system, though `xdg-open` and
+    `open` take the address as one argument."""
+    address = link_address(url)
+    if not address:
+        if url:
+            log.warning("a link was not opened: it is not a URL as it is written")       # (never the text: a third party's)
         return False
     try:
-        _open(url)
+        _open(address)
     except OSError as e:
         log.warning("no program was started for a link: %s", e)
         return False
     return True
+
+
+def link_address(url: str) -> str:
+    """What the desktop is handed for a link's text, or "" for a text that is no link. A link has a scheme
+    (two characters at least: `C:` begins a file's path on Windows) and none of what no URL holds as it is
+    (_NOT_IN_A_LINK): such a text is refused, never mended, since a link is opened as its writer wrote it or
+    not at all. A character outside ASCII is handed on as the escapes of its UTF-8, in a host too (a browser
+    reads them back, and makes the name's IDNA form itself): a program that reads its command line in
+    Windows' own code page would be given the page's nearest character for one, a `"` for `＂`. So what
+    this returns is visible ASCII with no `"`, whatever the text."""
+    if not re.match(r"[A-Za-z][A-Za-z0-9+.-]+:", url) or _NOT_IN_A_LINK.search(url):
+        return ""
+    try:
+        return re.sub(r"[^\x00-\x7f]+", lambda m: quote(m.group(0), safe=""), url)
+    except UnicodeEncodeError:              # half of a surrogate pair: no character
+        return ""
 
 
 def _open(what: str) -> None:

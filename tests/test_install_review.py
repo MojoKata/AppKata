@@ -6344,6 +6344,57 @@ def test_a_folder_and_a_link_are_opened_by_a_program_given_the_users_environment
         desktop.open_folder(folder)
 
 
+# #1042's review, P1-251 (security, Med, a regression of #1015's own). #1015 took a link's opening from Qt
+# (`Qt.openUrlExternally`, which parses the text into a QUrl and hands the desktop its encoded form, or nothing) and
+# gave the raw text to the desktop. On Windows that is `os.startfile`, the shell, which writes the address into the
+# registered program's command line as it gets it: `[x](myapp:a" --flag="b)` in a README added arguments of its own to
+# a program registered as `"app.exe" "%1"`. How it slipped past: #1015's test held who is started and with what
+# environment, and its rows of "no link" were texts with no scheme; nothing asked what a link's own characters do to
+# the one argument. The class: a third party's text handed to a program as an argument it can end. So the rule is the
+# road's, on every system: a link's text holds nothing a URL doesn't, and what is handed on is visible ASCII.
+@pytest.mark.parametrize("system", ["windows", "linux", "macos"])
+def test_a_link_is_handed_to_the_desktop_fully_encoded_or_not_at_all(monkeypatch, system):
+    import contextlib
+    import inspect
+    import subprocess
+    from appkata_core import desktop, platform
+    monkeypatch.setattr(os, "environ", dict(_USERS))
+    monkeypatch.setattr(platform, "_own", {})
+    monkeypatch.setattr(platform, "windows_environment", lambda: dict(os.environ))
+    handed = []
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: handed.append(cmd[-1]))
+    monkeypatch.setattr(os, "startfile", handed.append, raising=False)
+    if system == "windows":
+        from appkata_core import windows
+        monkeypatch.setattr(windows, "as_a_started_program", contextlib.nullcontext)
+    monkeypatch.setattr(desktop, "OS", system)
+    refused = ['myapp:a" --flag="b', 'myapp://x" --inject', 'https://example.org/" --flag="a b', "https://example.org/a b",
+               "https://example.org/a\tb", "https://example.org/a\nb", "https://example.org/a\x00b", "https://example.org/a\x7fb",
+               "https://example.org/%zz", 'mailto:jo@example.org" /x', "https://example.org/a\u00a0b\u2028"[:21] + " "]
+    for text in refused:
+        assert desktop.open_link(text) is False and desktop.link_address(text) == "", text
+    assert handed == []
+    as_handed = {"https://example.org/jo/app/releases": "https://example.org/jo/app/releases",
+                 "https://example.org/a%20b?q=%22x%22#top": "https://example.org/a%20b?q=%22x%22#top",       # escaped already: as it is
+                 "https://ex\u00e4mple.org/stra\u00dfe": "https://ex%C3%A4mple.org/stra%C3%9Fe",           # no letter outside ASCII is handed on
+                 "myapp:a\uff02b": "myapp:a%EF%BC%82b",                    # nor a `"` in the making (U+FF02)
+                 "https://[2001:db8::1]:8443/it's?a=b&c=(d)": "https://[2001:db8::1]:8443/it's?a=b&c=(d)",
+                 "mailto:jo@example.org": "mailto:jo@example.org", "flathub:org.example.App": "flathub:org.example.App",
+                 "appkata://add/https%3A%2F%2Fexample.org%2Fjo%2Fapp": "appkata://add/https%3A%2F%2Fexample.org%2Fjo%2Fapp"}
+    for text, address in as_handed.items():
+        assert desktop.open_link(text) is True, text
+    assert handed == list(as_handed.values())
+    # the rule itself, whatever the text: what is handed on is visible ASCII with no `"`
+    for text in refused + list(as_handed):
+        assert re.fullmatch(r'[!#-~]*', desktop.link_address(text)), text
+    source = inspect.getsource(desktop._open)
+    assert source.count("os.startfile(what)") == 1 and "link_address(url)" in inspect.getsource(desktop.open_link)
+    said = " ".join(reqdocs.item("R1.3").split())
+    assert ("The program a link opens in is handed the link's address and nothing else. A link is opened as it is written or not at "
+            "all: a text with a space, a `\"`, a control character, anything else no URL holds as it is, or no scheme opens nothing, "
+            "and a character outside ASCII is handed on as the escapes of its UTF-8.") in said
+
+
 def test_every_link_the_window_opens_goes_through_the_backends_one_slot():
     """The class's other half: no QML file opens a link by Qt, the backend's slot and its own link (a self-managed
     AppKata's releases page) are the one function, and R1.3 names the two programs."""
@@ -6367,7 +6418,7 @@ def test_every_link_the_window_opens_goes_through_the_backends_one_slot():
     assert [ast.unparse(n) for n in ast.walk(slot) if isinstance(n, ast.Call)] == ["Slot(str)", "desktop.open_link(url)"]
     install = next(n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == "_install")
     assert "desktop.open_link(url + '/releases')" in ast.unparse(install)
-    assert "_open(url)" in inspect.getsource(desktop.open_link) and "_open(path)" in inspect.getsource(desktop.open_folder)
+    assert "_open(address)" in inspect.getsource(desktop.open_link) and "_open(path)" in inspect.getsource(desktop.open_folder)
     said = " ".join(reqdocs.item("R1.3").split())
     assert ("A program AppKata starts that isn't AppKata (an installed app by **Open**, a setup or an uninstaller, the editor a log "
             "opens in, the file manager a folder opens in, the program a link opens in) is given the user's environment") in said
