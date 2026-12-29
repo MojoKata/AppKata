@@ -6,6 +6,7 @@ import ctypes
 import errno
 import os
 import platform as _p
+import re
 import shutil
 import sys
 
@@ -428,6 +429,33 @@ def start_programs_as_the_users() -> None:
             orig(self, *args, **kw)
     init._appkata_starts = True
     subprocess.Popen.__init__ = init
+
+
+# The names by which an environment tells git which repository it is in, and gives it configuration of its own:
+# git's own list of them (`git rev-parse --local-env-vars`, which git takes out for what a hook starts in another
+# repository), a repository's namespace, and the numbered names `GIT_CONFIG_COUNT` counts.
+GITS_REPOSITORY = frozenset({
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX", "GIT_NAMESPACE", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"})
+_GITS_NUMBERED = re.compile(r"GIT_CONFIG_(KEY|VALUE)_\d+")
+
+
+def git_env(settings: dict | None = None, env: dict | None = None) -> dict[str, str]:
+    """The environment of a git AppKata runs: the user's (child_env), without the names that tell git which
+    repository it is in (GITS_REPOSITORY), and with the run's own settings over it.
+
+    AppKata names the repository of every git it runs (`-C`, a clone's folder, an address), and git reads these
+    names before that: started from a shell that has `GIT_DIR` (a hook, a rebase's `exec` line, a tool that sets
+    one for a folder), every git of a Trust read and wrote the user's repository in place of the Trust's clone.
+    A fetch of a Trust came back with the user's tip, whose file was then judged by that Trust's Authorities, a
+    wrong verdict, and the same fetch wrote into the user's repository (#1042's review, P1-255). The user's
+    other git names (a proxy, an SSH command, where the user's configuration is) are the user's environment
+    and stay. `env` is a test's: the environment in child_env's place."""
+    users = child_env() if env is None else env
+    kept = {name: value for name, value in users.items()
+            if (key := name.upper() if OS == "windows" else name) not in GITS_REPOSITORY and not _GITS_NUMBERED.fullmatch(key)}
+    return {**kept, **(settings or {})}
 
 
 def desktop_dir() -> str:

@@ -2402,7 +2402,8 @@ def git_gpg() -> str:
     Trust's signatures (#1042's review, P1-C211). A git that doesn't end in its time names none either:
     its TimeoutExpired left here as it was, and a Trust's row showed it."""
     try:
-        p = run_hidden(["git", "--exec-path"], timeout=10)
+        from .platform import git_env
+        p = run_hidden(["git", "--exec-path"], timeout=10, env=git_env())
     except (OSError, subprocess.TimeoutExpired):
         return ""
     d = os.path.normpath(p.stdout.strip()) if p.returncode == 0 and p.stdout.strip() else ""
