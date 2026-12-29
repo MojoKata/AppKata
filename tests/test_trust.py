@@ -5185,7 +5185,8 @@ def test_an_https_host_over_a_limit_of_a_name_is_told_that_limit_and_nothing_els
     assert len(said) <= 110 and "AppKata" not in said and gitsig._over_a_limit(host) == said
     assert re.fullmatch(r"Trust address unsupported: (host name|each part of the host name) must (be less than (254|64) characters( in its IDNA form)?"
                         r"|have at least one character)", said) and " over " not in said
-    for url in (f"https://{host}/jo/reviews.git", f"https://git@{host}:8443/jo/AppKata.md", f"https://{host}"):
+    for url in (f"https://{host}/jo/reviews.git", f"https://git@{host}:8443/jo/AppKata.md", f"https://git@{host}:8443/jo/reviews.git/AppKata.md",
+                f"https://{host}"):
         with pytest.raises(gitsig.GitError) as e:
             gitsig.locate(url)
         assert str(e.value) == said and gitsig.https_target(url) is None
@@ -6051,6 +6052,71 @@ def test_the_addresses_a_trust_may_have():
                 "ssh://deploy@reviews/~jo/a@b/x[1].git", "git@example.org:a@b/x.git", "ssh://example.org/my%20reviews.git"):
         assert gitsig.locate(url) == loc(url, "") == gitsig.locate(f"  {url}\n"), url
     assert gitsig.locate("https://github.com/jo/reviews/blob/main/docs/AppKata.md") == loc("https://github.com/jo/reviews.git", "docs/AppKata.md", "main")
+
+
+# CR1 #1010 (found after #976; the owner's answer A, Dec 28). An https address of a file without a forge's words
+# was split at the first `/` after its host: `https://example.org/jo/reviews.git/docs/AppKata.md` and
+# `https://example.org/jo/reviews/AppKata.md` both gave a repository at `https://example.org`, with the rest as the
+# file's path, so the Trust was fetched from an address that is no repository's. How it slipped past: the one test of
+# an address of a file is a forge's, with its words, and #976 left this form as "a case of its own". The class is
+# "an address read by where a pattern happens to stop", so the rule is said (R7.6.1): the repository ends at the
+# first part that ends in `.git`, an address without one is refused with what it needs, and both are held here
+# for each shape of such an address.
+A_FILE_WITHOUT_A_FORGES_WORDS = {
+    "in-the-repository": ("https://example.org/jo/reviews.git/AppKata.md", "https://example.org/jo/reviews.git", "AppKata.md"),
+    "in-a-folder": ("https://example.org/jo/reviews.git/docs/AppKata.md", "https://example.org/jo/reviews.git", "docs/AppKata.md"),
+    "a-repository-at-the-host": ("https://example.org/reviews.git/AppKata.md", "https://example.org/reviews.git", "AppKata.md"),
+    "a-user-and-a-port": ("https://git@example.org:8443/a/b/c/reviews.git/x/y/AppKata.md", "https://git@example.org:8443/a/b/c/reviews.git", "x/y/AppKata.md"),
+    "the-first-such-part": ("https://example.org/jo/reviews.git/mirror.git/AppKata.md", "https://example.org/jo/reviews.git", "mirror.git/AppKata.md"),
+    "in-capitals": ("https://example.org/jo/Reviews.GIT/APPKATA.MD", "https://example.org/jo/Reviews.GIT", "APPKATA.MD"),
+    "percent-encoded-in-the-file": ("https://example.org/jo/reviews.git/my%20docs/AppKata.md", "https://example.org/jo/reviews.git", "my docs/AppKata.md"),
+    "a-host-of-another-script": ("https://münchen.example/jo/reviews.git/AppKata.md", "https://münchen.example/jo/reviews.git", "AppKata.md"),
+    "a-file-named-as-a-repository-is": ("https://example.org/jo/reviews.git/notes.git.md", "https://example.org/jo/reviews.git", "notes.git.md"),
+}
+NO_PART_ENDS_THE_REPOSITORY = {
+    "no-such-part": "https://example.org/jo/reviews/AppKata.md", "a-file-at-the-host": "https://example.org/AppKata.md",
+    "git-in-a-name": "https://example.org/jo/reviews.github/AppKata.md", "the-ending-alone": "https://example.org/jo/.git/AppKata.md",
+    "the-file-is-the-part": "https://example.org/jo/AppKata.git.md", "the-ending-is-the-files": "https://example.org/jo/reviews/x.git.md",
+    "a-long-path": "https://example.org/" + "a/b/" * 40_000 + "AppKata.md",
+}
+
+
+@pytest.mark.parametrize("url, repository, path", [pytest.param(*case, id=name) for name, case in A_FILE_WITHOUT_A_FORGES_WORDS.items()])
+def test_an_https_address_of_a_file_ends_its_repository_at_the_first_part_that_ends_in_git(url, repository, path):
+    assert gitsig.locate(url) == gitsig.Location(repository, path) == gitsig.locate(f" {url}\n")
+    assert gitsig.https_target(repository) is not None          # the repository is an address git is given
+
+
+@pytest.mark.parametrize("url", [pytest.param(url, id=name) for name, url in NO_PART_ENDS_THE_REPOSITORY.items()])
+def test_an_https_address_of_a_file_that_names_no_repository_is_refused_with_what_it_needs(tmp_path, url):
+    from appkata_core import transfer
+    said = gitsig.FILE_WITHOUT_ITS_REPOSITORY
+    # the owner's rule for a message: never the app's name, "<thing> <state>: <cause> (<action>)", and what works
+    assert said == ('Trust address unsupported: the address of a file must name its repository with ".git" at its end '
+                    "(https://host/path/name.git/file.md)")
+    assert "AppKata" not in said and not re.search(r"\b(isn't|not|no|cannot|can't|without)\b", said)
+    started = time.monotonic()
+    with pytest.raises(gitsig.GitError) as e:
+        gitsig.locate(url)
+    assert str(e.value) == said and time.monotonic() - started < 2
+    assert sync.preview_trust(Http(), url).error == said + "."
+    out = transfer.apply(DB(str(tmp_path / "appkata.db")), Http(), {"trusts": [{"url": url, "name": "One"}]}, str(tmp_path))
+    assert out == {**out, "trusts": 0, "problems": [f"One: {transfer._said(said)}" if len(url) < 500 else out["problems"][0]]}
+    assert len(out["problems"]) == 1 and out["problems"][0].startswith("One: Trust address unsupported: the address of a file must")
+
+
+def test_r7_6_1_says_where_the_repository_of_a_files_address_ends_and_other_addresses_are_read_as_before():
+    said = " ".join(reqdocs.item("R7.6.1").split())
+    assert ("Any other `https` address of a file (one that ends in `.md`) names its repository by a part of its path that ends in "
+            "`.git`: the repository ends at the first such part, and what follows is the file's path in it") in said
+    assert gitsig.FILE_WITHOUT_ITS_REPOSITORY in said
+    loc = gitsig.Location
+    # a forge's address of a file, by its words; a repository, whatever it ends in; and an SSH address, which names no file
+    assert gitsig.locate("https://example.org/jo/reviews/src/branch/main/AppKata.md") == loc("https://example.org/jo/reviews", "AppKata.md", "main")
+    assert gitsig.locate("https://gitlab.com/jo/reviews/-/blob/main/docs/AppKata.md") == loc("https://gitlab.com/jo/reviews", "docs/AppKata.md", "main")
+    for url in ("https://example.org/jo/notes.md.git", "https://example.org/jo/reviews.git", "ssh://git@example.org/jo/reviews.git/AppKata.md",
+                "git@example.org:jo/reviews/AppKata.md"):
+        assert gitsig.locate(url) == loc(url, "")
 
 
 # ---------------------------------------------------------------- nothing but https and ssh (the owner's decision 5 on #839)

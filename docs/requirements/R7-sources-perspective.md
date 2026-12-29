@@ -130,7 +130,13 @@ limit only where it is refused for that limit: a part's 63 as it is written is c
 IDNA's other dots (`。`, `．`, `｡`) too, as the host's IDNA form is made. A web address of a
 file on a forge is read as a browser shows it: the
 percent-encoded characters in its branch and its path (`%20` for a space, `%C3%A9` for é) stand
-for the characters themselves. When the URL points to a file, that file must exist in the
+for the characters themselves. Any other `https` address of a file (one that ends in `.md`)
+names its repository by a part of its path that ends in `.git`: the repository ends at the first
+such part, and what follows is the file's path in it
+(`https://example.org/jo/reviews.git/docs/AppKata.md` is `docs/AppKata.md` in
+`https://example.org/jo/reviews.git`). Without such a part nothing says where the repository
+ends, and the address is refused: "Trust address unsupported: the address of a file must name
+its repository with ".git" at its end (https://host/path/name.git/file.md)". When the URL points to a file, that file must exist in the
 repository, its name matched without regard to case: AppKata never takes another `AppKata.md` in
 its place.
 

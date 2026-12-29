@@ -156,6 +156,9 @@ NOT_AN_HTTPS_ADDRESS = ("Trust address unsupported: an https address must be htt
 # said "at most 253 characters" of one that is 230 as written and 254 in its IDNA form (P2-1).
 # Each in the owner's form for a message, "<thing> <state>: <cause>", and saying what works, not what the host is
 # over (CR1 #1009; the wording is the owner's).
+# ...and an https address of a file that no forge's words (`blob`, `raw`, `src/branch`) split: where its repository ends (CR1 #1010)
+FILE_WITHOUT_ITS_REPOSITORY = ('Trust address unsupported: the address of a file must name its repository with ".git" at its end '
+                               "(https://host/path/name.git/file.md)")
 HOST_TOO_LONG = "Trust address unsupported: host name must be less than 254 characters"
 HOST_TOO_LONG_AS_SENT = "Trust address unsupported: host name must be less than 254 characters in its IDNA form"
 PART_TOO_LONG = "Trust address unsupported: each part of the host name must be less than 64 characters"
@@ -344,9 +347,19 @@ def locate(url: str) -> Location:
     m = re.match(r"^(https://[^/]+/.+?)/(?:-/)?(?:blob|raw|src/branch)/([^/]+)/(.+\.md)$", u, re.I) if a_file else None
     if m:
         return Location(m.group(1) + ".git" if "github.com" in m.group(1) else m.group(1), _named(m.group(3)), _named(m.group(2)))
-    m = re.match(r"^(https://.+?)/(.+\.md)$", u, re.I) if a_file else None
-    if m:
-        return Location(m.group(1), _named(m.group(2)))
+    if a_file and u.startswith("https://"):
+        # An https address of a file without a forge's words: its repository ends at the first part of its path that
+        # ends in `.git`, and the rest is the file's path. It was split at the first `/` after the host, so
+        # `https://example.org/jo/reviews.git/docs/AppKata.md` gave a repository at `https://example.org`, which
+        # is no repository's address, and nothing in `https://example.org/jo/reviews/AppKata.md` says where the
+        # repository ends: such an address is refused, with what a file's address needs (CR1 #1010; the owner's
+        # answer A). No pattern reads the path: its parts are looked at once each.
+        host, _, path = u[len("https://"):].partition("/")
+        parts = path.split("/")
+        ends = next((n for n, part in enumerate(parts[:-1]) if len(part) > 4 and part[-4:].lower() == ".git"), None)
+        if ends is None:
+            raise GitError(FILE_WITHOUT_ITS_REPOSITORY)
+        return Location(f"https://{host}/" + "/".join(parts[:ends + 1]), _named("/".join(parts[ends + 1:])))
     return Location(u, "")
 
 
