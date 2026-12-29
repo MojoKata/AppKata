@@ -180,7 +180,7 @@ Dialog {
         width: parent.width; height: 26
         Text { text: "Review"; color: Theme.muted; font.bold: true; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
         Rectangle {
-            id: tabs
+            id: tabs; objectName: "tabs"
             property bool preview: false
             anchors.right: parent.right; width: 150; height: 28; radius: 8; color: Theme.track
             Row { x: 3; y: 3
@@ -208,7 +208,7 @@ Dialog {
             x: 2; y: 34; width: parent.width - 4; height: parent.height - 36
             visible: !tabs.preview
             TextArea {
-                id: editorArea
+                id: editorArea; objectName: "editor"
                 background: null; color: Theme.text; wrapMode: TextArea.Wrap
                 font.family: Theme.mono; font.pixelSize: 13; leftPadding: 14; rightPadding: 14; topPadding: 10
                 placeholderText: "What should people who trust you know about this app? Markdown works."
@@ -216,9 +216,14 @@ Dialog {
             }
         }
         ScrollView {
+            id: previewView; objectName: "previewView"
             x: 16; y: 44; width: parent.width - 32; height: parent.height - 52
             visible: tabs.preview
-            MarkdownText { width: parent.width; text: editorArea.text; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 13 }
+            contentWidth: availableWidth        // nothing to scroll sideways: the text wraps, and only its height is the content's
+            // As wide as the view shows: the text's parent in a ScrollView is the view's content, which is as wide as the
+            // text itself, so `parent.width` gave it no width to wrap at and a long paragraph ran off the right edge (CR1 #1033).
+            MarkdownText { objectName: "previewText"; width: previewView.availableWidth; text: editorArea.text; wrapMode: Text.WordWrap
+                           color: Theme.text; font.pixelSize: 13 }
         }
     }
     // what I have installed (R8.4.5.1)

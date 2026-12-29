@@ -1145,6 +1145,58 @@ def test_markdowns_code_is_drawn_in_the_windows_own_monospace_font_wherever_mark
     assert "Code in rendered Markdown" in reqdocs.item("R5.2.2") and "`Theme.qml`'s" in reqdocs.item("R5.2.2")
 
 
+# CR1 #1033 and #1034 (#1022's VM recheck, Dec 28): two texts of rendered Markdown that were given a way to fit that
+# they don't take. The review dialog's preview was as wide as `parent.width`, and a ScrollView's child has the view's
+# content for its parent, which is as wide as the child: the first paragraph had no width to wrap at and ran off the
+# right edge, its end cut. App Detail's "What's new" was folded with `maximumLineCount: 6`, which a rich text doesn't
+# take: the whole notes showed, and Show more changed only its own label. How they slipped past: each was seen with
+# short text (the tour's review is a few words, its notes four lines), and no test laid either out with a long one.
+# The class is "a text sized by a property that doesn't apply to it", so both are laid out here with long text and
+# asked for the size they have: the preview no wider than the view, wrapped; the notes six lines high until Show more.
+REVIEW = """import QtQuick
+import QtQuick.Controls.Basic
+import "../../src/appkata/qml"
+ApplicationWindow {
+    width: 1920; height: 1040; visible: true
+    ReviewDialog { objectName: "review" }
+}
+"""
+
+
+def test_a_reviews_preview_wraps_a_long_paragraph_at_the_width_the_dialog_shows(qapp, be):
+    from PySide6.QtCore import QCoreApplication, QEvent, QObject, QUrl
+    from PySide6.QtQml import QQmlApplicationEngine
+    engine = QQmlApplicationEngine()
+    for name, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", False), ("platformOs", "linux")):
+        engine.rootContext().setContextProperty(name, value)
+    engine.loadData(REVIEW.encode(), QUrl.fromLocalFile(HARNESS))
+    assert engine.rootObjects(), "the review dialog did not load"
+    root = engine.rootObjects()[0]
+    try:
+        dlg = _dialog(root, "review")
+        dlg.setProperty("visible", True)
+        editor, tabs = dlg.findChild(QObject, "editor"), dlg.findChild(QObject, "tabs")
+        view, text = dlg.findChild(QObject, "previewView"), dlg.findChild(QObject, "previewText")
+        assert None not in (editor, tabs, view, text)
+        one_line = "Works well with PowerShell, the Windows Terminal and cmd.exe"
+        long = " ".join([one_line] * 12) + "\n\nA second paragraph, short."
+        editor.setProperty("text", one_line)
+        tabs.setProperty("preview", True)
+        assert running(lambda: view.property("visible") and text.property("width") > 0, 2)
+        short = text.property("implicitHeight")
+        editor.setProperty("text", long)
+        assert running(lambda: text.property("text") == long and text.property("implicitHeight") > short, 2)
+        # as wide as the view shows, and every line inside it: the paragraph is several lines, and nothing is past the right edge
+        assert 600 < view.property("width") < 780 and text.property("width") == view.property("availableWidth") <= view.property("width")
+        assert text.property("contentWidth") <= text.property("width") + 0.5
+        assert text.property("implicitHeight") >= 4 * short                     # twelve times the line, in a view some seven wide
+        assert view.property("contentWidth") <= view.property("width") + 0.5    # and the view has nothing to scroll sideways
+    finally:
+        root.deleteLater()
+        engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
 # ---------------------------------------------------------------- "Add Flathub?" for a release's Flatpak bundle (R4.3.2, R16.3.4; B1-1's follow-on)
 # The owner's decision of 2026-12-23: a release's Flatpak bundle that brings the real Flathub, for a user who has none, is
 # asked "Add Flathub?", in the dialog a Flatpak on Flathub has and in its words. How it slipped past: the dialog had one
