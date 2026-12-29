@@ -5375,8 +5375,8 @@ def test_on_windows_appkata_draws_with_qt_quicks_software_backend_unless_the_env
             "backend the user didn't set. How text is drawn with the graphics card's backend, there as on any system, "
             "is R5.2.2's.") in " ".join(reqdocs.item("R15.13").split())           # tests/test_backend.py holds that one
     chooses = open(app.__file__, encoding="utf-8").read().split("def draw_in_software(")[1].split("\ndef ")[0]
-    assert chooses.count("draw_text_as_curves()") == 1         # ...made where the backend is chosen, for every start that isn't software's
-    assert chooses.index("draw_text_as_curves()") < chooses.index("return False") < chooses.index('setSceneGraphBackend("software")')
+    assert chooses.count("draw_text_natively()") == 1          # ...made where the backend is chosen, for every start that isn't software's
+    assert chooses.index("draw_text_natively()") < chooses.index("return False") < chooses.index('setSceneGraphBackend("software")')
 
 
 # Every name the source writes to its own process's environment, which every app started later is given, and why that

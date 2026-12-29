@@ -18,16 +18,16 @@ taskbar or Linux Mint's panel at 100% scaling. The screenshots and the tour's la
 at that size, and smaller windows aren't tested.
 
 R5.2.2. **Text.** With the graphics card's backend, on any system, AppKata asks Qt to draw its text
-as curves (Qt's curve renderer). Qt 6.12's other text rendering (distance field, its default, and
-native on 6.12.0) ends AppKata when a text is laid out again after it was drawn: its text, color or
-width changed, or a text of more than 10,000 characters moved (a fault of Qt's). Curves are what
-AppKata asks for, not all Qt draws: color glyphs (emoji) and fonts that don't scale smoothly
-(bitmap fonts) Qt still draws natively. That backend is every system's default but Windows'
-(R15.13).
+natively (Qt's native text rendering, the system's own glyphs). Qt 6.12's default text rendering
+(distance field) ends AppKata when a text is laid out again after it was drawn: its text, color or
+width changed, or a text of more than 10,000 characters moved (a fault of Qt's). Native text holds
+from Qt 6.12.1, the version AppKata carries; on 6.12.0 it had the same fault. That backend is every
+system's default but Windows' (R15.13).
 
 Code in rendered Markdown (a README, release notes, a review, a review's preview) is drawn in the
 window's own monospace font, `Theme.qml`'s, with the system's default fixed font only where that one
-isn't installed: Windows' default, Courier New, is too thin to read where text is drawn as curves.
+isn't installed, so that code looks the same on every system: Windows' default fixed font is Courier
+New, whatever the user set.
 
 R5.3. **Header bar.** The window draws its own header bar instead of a system title bar. Dragging
 it moves the window, and double-clicking maximizes or restores. It holds:

@@ -3962,12 +3962,12 @@ def test_the_software_backend_is_chosen_in_qt_and_an_app_started_on_windows_is_g
     lines = [json.loads(line) for line in ran.stdout.strip().splitlines() if line.startswith("{")]
     assert lines, ran.stderr
     said, drawn = lines[0], (lines[1]["drawn in software"] if len(lines) > 1 else None)
-    # PR #1022's review, P1-4: a Windows start with a backend named was held to curve text (R5.2.2) only by where the
+    # PR #1022's review, P1-4: a Windows start with a backend named was held to its text rendering (R5.2.2) only by where the
     # call sits in draw_in_software's source, which a condition on `windows` around it would still pass. This is that
     # start, run: the text rendering Qt was told is asked too. The software start leaves Qt's default, which the
     # software backend never reads.
     if users:           # the user's choice is the way back, and it is the started app's too, as the user set it
-        assert said == {"chose": False, "qt": "", "text": "CurveTextRendering", "given": users, "own": users}
+        assert said == {"chose": False, "qt": "", "text": "NativeTextRendering", "given": users, "own": users}
         # CR1, #989: what the window is drawn with is asked here, where it can tell the cases apart. This test's
         # platform (offscreen) draws in software whenever no backend is named, chosen or not, so "drawn in software"
         # in the default case was true with draw_in_software() taken out, and proved nothing; with the user's
@@ -3981,7 +3981,7 @@ def test_the_software_backend_is_chosen_in_qt_and_an_app_started_on_windows_is_g
 
 # CR1, #933 (U60): what ended AppKata on Windows about a second after Install, with the graphics card's backend. Qt
 # 6.12 keeps a Text's glyph nodes when its glyphs are laid out again and empties each where it is, still in the
-# renderer's batch (app.draw_text_as_curves has the two faults that follow, one still in 6.12.1). App Detail's README
+# renderer's batch (app.draw_text_natively has the two faults that follow, one still in 6.12.1). App Detail's README
 # is laid out again whenever it moves, being over 10,000 characters: the row that appears above it as an install
 # starts was enough, and so is a scroll. It is no fault of Windows': the same start, from the same sources, ended
 # with a segmentation fault here on Linux, and Linux draws with the graphics card's backend by default.
@@ -3994,6 +3994,10 @@ def test_the_software_backend_is_chosen_in_qt_and_an_app_started_on_windows_is_g
 # runs the whole batch renderer and draws nothing: a long README with what READMEs have (a table, code in a block
 # and in a line, a link), under a row that comes and goes, its color changed as a change of theme does, and
 # scrolled. Before the fix this process ended with SIGSEGV at the row's first appearance, 3 of 3.
+#
+# U64 (#1023): native text in place of U60's curves. On Qt 6.12.0 this process ends with SIGSEGV 3 of 3 with native
+# text, as with the default (the reset matrix); on 6.12.1 it passes with either here, since the distance-field
+# fault's pure virtual call is Windows' (the VM's to show), so the rendering asked is held below by name.
 _LAYS_A_LONG_README_OUT_AGAIN = r"""
 import json, sys
 from appkata import app
@@ -4095,26 +4099,24 @@ def test_a_long_readme_laid_out_again_under_the_graphics_cards_backend_doesnt_en
     # the README is App Detail's own kind of text, which lays it out once more to put its code in the window's font
     # (PR #1022's VM run, finding 1): 4 runs of code a section, once the text is made
     assert said.pop("runs of code in the window's font")[-1] == 4 * 45
-    assert said == {"software": False, "text": "CurveTextRendering", "batch renderer": True, "changes": 19}
+    assert said == {"software": False, "text": "NativeTextRendering", "batch renderer": True, "changes": 19}
     # the rule is the main window's, for every system (PR #1022's review, P1-3), with Windows' default beside it
     import reqdocs
     text = " ".join(reqdocs.item("R5.2.2").split())
     # ...naming the renderings that have the fault, and every change that sets it off: only a move needs a long text (P1-2)
-    assert ("With the graphics card's backend, on any system, AppKata asks Qt to draw its text as curves (Qt's curve "
-            "renderer). Qt 6.12's other text rendering (distance field, its default, and native on 6.12.0) ends AppKata "
+    assert ("With the graphics card's backend, on any system, AppKata asks Qt to draw its text natively (Qt's native "
+            "text rendering, the system's own glyphs). Qt 6.12's default text rendering (distance field) ends AppKata "
             "when a text is laid out again after it was drawn: its text, color or width changed, or a text of more "
-            "than 10,000 characters moved (a fault of Qt's). Curves are what AppKata asks for, not all Qt draws: color "
-            "glyphs (emoji) and fonts that don't scale smoothly (bitmap fonts) Qt still draws natively. That backend is "
-            "every system's default but Windows' (R15.13).") in text
-    # P1-1: "every Text is drawn as curves" claimed more than Qt does. The function's own words say what is asked, which
-    # glyphs Qt keeps native and uses again, and how far each fault reaches them
+            "than 10,000 characters moved (a fault of Qt's). Native text holds from Qt 6.12.1, the version AppKata "
+            "carries; on 6.12.0 it had the same fault.") in text
+    # P1-1: the function's own words say what is asked, and how far each fault reaches it (U64: on the Qt carried)
     from appkata import app
-    says = " ".join(app.draw_text_as_curves.__doc__.split())
-    assert says.startswith("Ask Qt to draw every Text as curves") and "It is a preference" in says
-    for words in ("every color font (an emoji in a README", "kept and used again as before", "on Qt 6.12.0 alone",
-                  "a Text of color or bitmap glyphs alone"):
+    says = " ".join(app.draw_text_natively.__doc__.split())
+    assert says.startswith("Ask Qt to draw every Text natively")
+    for words in ("Qt 6.12.0 and 6.12.1, the default text rendering, which is why it isn't used",
+                  "6.12.1, the version AppKata carries, has the fix", "A native glyph node keeps its material"):
         assert words in says, words
-    assert "R5.2.2" in reqdocs.item("R15.13") and "curve" not in reqdocs.item("R15.13")       # said once, with a pointer each way
+    assert "R5.2.2" in reqdocs.item("R15.13") and "natively" not in reqdocs.item("R15.13")    # said once, with a pointer each way
     # ...and no text of AppKata's asks for a rendering of its own, which Qt takes over the window's
     files = [n for n in sorted(os.listdir(qml)) if n.endswith(".qml")]
     assert len(files) > 40
