@@ -1329,29 +1329,92 @@ def test_a_host_that_is_not_one_name_in_every_reading_of_idna_is_asked_for_nowhe
 # side by side, and nothing asked where the rule lives. The class is "one rule, or one number, with two homes", so
 # the rule's parts are each one object under http.py, gitsig's being the same ones, Http's module brings in no
 # module that reads it, and a name's two limits are each written once in src.
+def homes_of_a_names_limits(sources: dict[str, str]) -> list[tuple[str, str]]:
+    """Where src writes a name's two limits, read from its syntax, as (file, what is written): every assignment of
+    253 or 63, or to one of the limits' two names (a plain one, an annotated one, one made inside an expression,
+    and a parameter's default), and every comparison with either number or the one after it."""
+    import ast
+
+    def is_one(node, numbers=(253, 63)):
+        return isinstance(node, ast.Constant) and type(node.value) is int and node.value in numbers
+
+    found = []
+    for name, text in sorted(sources.items()):
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                named = [t for target in targets for t in ast.walk(target)
+                         if getattr(t, "id", getattr(t, "attr", "")) in ("_LONGEST_NAME", "_LONGEST_PART")]
+                if named or node.value is not None and is_one(node.value):
+                    found.append((name, ast.unparse(node)))
+            elif isinstance(node, ast.arguments):
+                found += [(name, ast.unparse(d)) for d in node.defaults + node.kw_defaults if d is not None and is_one(d)]
+            elif isinstance(node, ast.Compare) and any(is_one(c, (253, 63, 254, 64)) for c in [node.left, *node.comparators]):
+                found.append((name, ast.unparse(node)))
+    return found
+
+
 def test_the_host_rule_and_a_names_limits_have_one_home_under_http():
     import ast
     from appkata_core import gitsig, http as http_module
     assert gitsig._a_host is http_module._a_host and http_module._a_host.__module__ == "appkata_core.http"
     assert (gitsig._LONGEST_NAME, gitsig._LONGEST_PART) == (http_module._LONGEST_NAME, http_module._LONGEST_PART) == (253, 63)
-    src = os.path.dirname(http_module.__file__)
-    trees = {}
-    for name in sorted(os.listdir(src)):
-        if name.endswith(".py"):
-            with open(os.path.join(src, name), encoding="utf-8") as f:
-                trees[name] = ast.parse(f.read())
+    with open(http_module.__file__, encoding="utf-8") as f:
+        tree = ast.parse(f.read())
     # Http's module brings in nothing of this package but the package's own names, at the top or inside a function
-    brought = [(node.module, node.level) for node in ast.walk(trees["http.py"]) if isinstance(node, ast.ImportFrom) and node.level]
+    brought = [(node.module, node.level) for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.level]
     assert brought == [(None, 1)]
-    assert not [node for node in ast.walk(trees["http.py"]) if isinstance(node, ast.Import) and any("appkata" in a.name for a in node.names)]
-    # and each limit is one assignment in src: a name for it anywhere else is that one, brought in
-    homes = [(name, target.id) for name, tree in trees.items() for node in ast.walk(tree) if isinstance(node, ast.Assign)
-             for target in node.targets if isinstance(target, ast.Name) and target.id in ("_LONGEST_NAME", "_LONGEST_PART")]
-    assert homes == [("http.py", "_LONGEST_NAME"), ("http.py", "_LONGEST_PART")]
-    # (nor is either number written out where a host is measured: a comparison with 253 or 63 in the two modules)
-    numbers = [(name, node.lineno) for name in ("gitsig.py", "http.py") for node in ast.walk(trees[name]) if isinstance(node, ast.Compare)
-               for c in [node.left, *node.comparators] if isinstance(c, ast.Constant) and c.value in (253, 63, 254, 64)]
-    assert numbers == []
+    assert not [node for node in ast.walk(tree) if isinstance(node, ast.Import) and any("appkata" in a.name for a in node.names)]
+    # and each limit is one assignment in all of src: a name for it anywhere else is that one, brought in. Nor is
+    # either number written out where something is measured, in any module: the one comparison there is with such
+    # a number is an Ed25519 signature's 64 bytes.
+    sources = sources_of_src()
+    assert len(sources) >= 44 and {os.path.join("appkata", "backend.py"), os.path.join("appkata_core", "install.py"),
+                                  os.path.join("appkata", "single.py")} <= set(sources)
+    core = os.path.join("appkata_core", "")
+    assert homes_of_a_names_limits(sources) == [(core + "http.py", "_LONGEST_NAME = 253"), (core + "http.py", "_LONGEST_PART = 63"),
+                                                (core + "sshsig.py", "len(sig) != 64")]
+
+
+def sources_of_src() -> dict[str, str]:
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+    sources = {}
+    for folder, _, files in os.walk(src):
+        for name in files:
+            if name.endswith(".py"):
+                with open(os.path.join(folder, name), encoding="utf-8") as f:
+                    sources[os.path.relpath(os.path.join(folder, name), src)] = f.read()
+    return sources
+
+
+# CR1 #1012 (#1011's pass 1). The test above said a name's two limits are each written once in src, and read less:
+# the top folder of src/appkata_core alone (34 of src's 44 files, none of src/appkata), a second home only as a plain
+# assignment to one of the two names, and a number written out in a comparison only in gitsig.py and http.py. So
+# `if len(name) - name.endswith(".") > 253:` in install.py, the third place the rule is asked and the second home
+# #968 found, passed it, and so did `_MAX_HOST = 253` anywhere. How it slipped past: the test was written beside
+# the two modules #968 named, and nothing held it to finding a second home. The class is "a check that reads less
+# than it says", so the check reads every file of src, and is held here to naming each second home on made-up
+# sources: the test above is then the same check of the real ones.
+SECOND_HOMES = {
+    "a-comparison-in-install": ("appkata_core/install.py", "def f(name):\n    if len(name) - name.endswith('.') > 253:\n        raise ValueError\n",
+                                "len(name) - name.endswith('.') > 253"),
+    "a-comparison-in-the-ui": ("appkata/backend.py", "def f(part):\n    return len(part) <= 63\n", "len(part) <= 63"),
+    "a-comparison-with-the-one-after": ("appkata_core/sandbox/run.py", "def f(host):\n    return 254 > len(host)\n", "254 > len(host)"),
+    "another-name-for-it": ("appkata_core/urls.py", "_MAX_HOST = 253\n", "_MAX_HOST = 253"),
+    "an-annotated-one": ("appkata_core/urls.py", "_LONGEST_PART: int = 63\n", "_LONGEST_PART: int = 63"),
+    "the-name-given-another-value": ("appkata_core/urls.py", "_LONGEST_NAME = 0xFD + 0\n", "_LONGEST_NAME = 253 + 0"),
+    "an-attribute-of-a-class": ("appkata/app.py", "class A:\n    def __init__(self):\n        self.longest = 63\n", "self.longest = 63"),
+    "inside-an-expression": ("appkata/app.py", "def f(host):\n    return len(host) < (most := 253) or most\n", "(most := 253)"),
+    "a-parameters-default": ("appkata/app.py", "def f(host, most=253):\n    return len(host) < most\n", "253"),
+}
+
+
+@pytest.mark.parametrize("file, text, written", [pytest.param(*case, id=name) for name, case in SECOND_HOMES.items()])
+def test_a_second_home_of_a_names_limit_is_named_wherever_in_src_it_is_written(file, text, written):
+    assert homes_of_a_names_limits({file: text}) == [(file, written)]
+    # (the name brought in and used is no home, nor are the numbers where nothing is assigned or measured)
+    used = "from .http import _LONGEST_NAME\n\n\ndef f(name, sig):\n    return len(name) > _LONGEST_NAME or sig[:64] or True == 1 or range(63)\n"
+    assert homes_of_a_names_limits({"appkata_core/install.py": used, file: text}) == [(file, written)]
 
 
 # The review's pass 5, P5-1 and P5-2: the rule above judged a name by Python's \w, after .lower(),
