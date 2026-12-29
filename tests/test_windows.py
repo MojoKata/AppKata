@@ -5385,7 +5385,6 @@ _WRITTEN_TO_THE_ENVIRONMENT = {
     # the one way to write a setting of this process's own: it remembers what was there, and no started app is given it
     # (platform.set_own and child_env; CR1, #982). `--data-dir` and the tour's platform are written through it.
     ("appkata_core/platform.py", "(a name made at run time)"),
-    ("appkata_core/selfinstall.py", "QT_QPA_PLATFORM"),     # `--install-self` alone, with no display: it starts AppKata, and no app
     # Windows' own copy of this process's environment, for the moment of a start through the shell, where it is made the
     # started program's and put back (windows.as_a_started_program): the one write that is for a started app
     ("appkata_core/windows.py", "(a name made at run time)"),
@@ -5565,6 +5564,39 @@ def test_no_setting_for_appkata_alone_is_written_to_the_environment_its_started_
             with open(path, encoding="utf-8") as f:
                 found |= _environment_writes(f.read(), os.path.relpath(path, src).replace(os.sep, "/"))
     assert found == _WRITTEN_TO_THE_ENVIRONMENT
+
+
+# CR1 #1017 (found by U61's implementer). Two leftovers of #982, which made `platform.set_own` the one way the source
+# writes its own environment and moved the style from the environment into Qt. `--install-self` still wrote
+# `QT_QPA_PLATFORM` with `os.environ.setdefault`, listed above as an exception "that starts AppKata, and no app":
+# the AppKata it starts is a program it starts, and was given `offscreen` where the user's environment named no
+# platform. And the AppImage trace's probe still set `QT_QUICK_CONTROLS_STYLE=Basic` "as AppKata sets it", which
+# AppKata no longer does, so the trace didn't run Qt as AppKata starts it. How it slipped past: the exception was
+# judged by what it starts, with no test of what that is given, and nothing reads the trace against app.py. The
+# class is #982's own, and the list above now has no exception; the trace's probe is held to app.py's way.
+def test_install_selfs_platform_is_this_processs_own_and_the_appimage_trace_chooses_the_style_as_appkata_does(monkeypatch):
+    import ast
+    import inspect
+    from appkata import app
+    from appkata_core import platform, selfinstall
+    render = inspect.getsource(selfinstall._render_png)
+    assert 'set_own("QT_QPA_PLATFORM", "offscreen", unless_set=True)' in render and "os.environ" not in render
+    # what the write is to the AppKata `--install-self` then starts: the user's own, with a platform named or none
+    for users in ({"HOME": "/home/u"}, {"HOME": "/home/u", "QT_QPA_PLATFORM": "wayland"}):
+        monkeypatch.setattr(os, "environ", dict(users))
+        monkeypatch.setattr(platform, "_own", {})
+        platform.set_own("QT_QPA_PLATFORM", "offscreen", unless_set=True)
+        assert os.environ.get("QT_QPA_PLATFORM") == users.get("QT_QPA_PLATFORM", "offscreen")
+        assert platform.child_env(frozen_home="") == users
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "scripts", "appimage_trace.sh"), encoding="utf-8") as f:
+        probe = f.read().split("cat > /tmp/probe.py <<'PY'\n")[1].split("\nPY\n")[0]
+    tree = ast.parse(probe)
+    assert _environment_writes(probe, "probe.py") == set()
+    chosen = [ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Call) and "setStyle" in ast.unparse(n.func)]
+    assert chosen == ["QQuickStyle.setStyle('Basic')"] and 'QQuickStyle.setStyle("Basic")' in inspect.getsource(app.basic_style)
+    # ...before the application is made, as app.main does
+    assert probe.index("QQuickStyle.setStyle(") < probe.index("QApplication([])")
 
 
 # CR1, #982, on Windows: an app opened with Open was given AppKata's own environment (PR #970's VM run 2;
