@@ -1553,7 +1553,7 @@ def test_an_ssh_signature_that_cannot_be_read_says_so_in_the_trusts_problem_and_
     p = sync.preview_trust(Http(), repo.url)
     assert p.error == f"The signature on {hostile[:7]}, which last changed AppKata.md, couldn't be verified: the signature can't be read."
     r = " ".join(reqdocs.item("R10.8").split())
-    assert "and one that can't be read at all (cut short, or not what its format asks)" in r and "the signature can't be read)" in r
+    assert "and one that can't be read at all (cut short, or not what its format asks)" in r and "the signature doesn't match, the signature can't be read, or one of" in r
 
 
 @pytest.mark.parametrize("error", [ValueError("not a number"), UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
@@ -1628,8 +1628,9 @@ def test_a_signatures_reason_is_one_bounded_line_whatever_the_signature_names(en
     r = " ".join(reqdocs.item("R7.6.1").split())
     assert ("A signature's reason says what works and quotes nothing of the signature, neither its key type, its signature type, its hash nor its "
             "namespace (\"hash must be sha256 or sha512\", \"key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256\", \"signature type must be "
-            "rsa-sha2-256 or rsa-sha2-512 for an ssh-rsa key\", \"RSA key must be 2048 to 16384 bits\", \"namespace must be git\", "
-            "\"SSH signature version must be 1\"), in Add trust's message and in a Trust's problem (R10.8).") in r
+            "rsa-sha2-256 or rsa-sha2-512 for an ssh-rsa key\", \"RSA key must be 2048 to 16384 bits\", \"the RSA key's exponent must be odd, 3 or "
+            "more, and 32 bits at most\", \"namespace must be git\", \"SSH signature version must be 1\"), in Add trust's message and in a "
+            "Trust's problem (R10.8).") in r
 
 
 def test_a_commit_signed_with_an_rsa_key_too_large_to_check_is_refused_with_its_reason(env):

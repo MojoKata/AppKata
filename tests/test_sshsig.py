@@ -536,8 +536,49 @@ def test_the_reasons_that_say_what_works_are_r7_6_1s_list_and_the_code_cites_it(
     listed = re.findall(r'"([^"]+)"', listed[:listed.index("in Add trust's message and in a Trust's problem (R10.8)")])
     rsa = " or ".join(sshsig.SIGNATURE_TYPES["ssh-rsa"])
     assert listed == [sshsig.HASH, sshsig.KEY_TYPE, f"signature type must be {rsa} for an ssh-rsa key",
-                      f"RSA key must be {sshsig.RSA_MIN_BITS} to {sshsig.RSA_MAX_BITS} bits", "namespace must be git", sshsig.VERSION]
+                      f"RSA key must be {sshsig.RSA_MIN_BITS} to {sshsig.RSA_MAX_BITS} bits",
+                      f"the RSA key's exponent must be odd, 3 or more, and {sshsig.RSA_EXPONENT_BITS} bits at most", "namespace must be git",
+                      sshsig.VERSION]
     assert sshsig.KEY_TYPE == "key type must be " + ", ".join(list(sshsig.SIGNATURE_TYPES)[:-1]) + " or " + list(sshsig.SIGNATURE_TYPES)[-1]
+
+
+# #1038's review, P1-7, the owner's question answered A: R10.8's list of a bad signature's reasons is the complete set.
+# It had four, and R7.6.1 said six more go into a Trust's problem; R10.8 now points to R7.6.1's list, the one copy of
+# those texts. A seventh, the RSA exponent's, was in neither, since nothing held the lists to the code.
+# The class: a reason the code gives that no requirement lists. Every reason sshsig.py can raise, read from its source,
+# is one R10.8 names, one R7.6.1 lists (a signature type's for each key type, in the form of the one it lists), or one
+# of the two a point's reading raises, which ed25519_verify takes as a signature that doesn't match.
+def test_every_reason_a_signature_is_refused_with_is_one_the_requirements_list():
+    import ast
+    import re
+    source = inspect.getsource(sshsig)
+    raised, inside = set(), {}
+    for function in [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef)]:
+        for node in ast.walk(function):
+            if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and getattr(node.exc.func, "id", "") == "SshSigError":
+                code = compile(ast.Expression(node.exc.args[0]), "reason", "eval")
+                for key_type in sshsig.SIGNATURE_TYPES:
+                    reason = eval(code, vars(sshsig), {"namespace": "git", "key_alg": key_type})
+                    raised.add(reason), inside.setdefault(reason, set()).add(function.name)
+    assert source.count("SshSigError(") == 1 + source.count("raise SshSigError(") and len(raised) >= 13, raised      # (the class's own line)
+    r10 = " ".join(reqdocs.item("R10.8").split())
+    listed = r10[r10.index('the signing key was revoked. Nothing newer is applied." (or: '):]
+    listed = listed[listed.index("(or: ") + 5:listed.index(")")]
+    assert listed == ("the signing key has expired, the signature has expired, the signature doesn't match, the signature can't be read, or one "
+                      "of an SSH signature's reasons that say what works, which R7.6.1 lists")
+    named = {"the signature doesn't match", sshsig.UNREADABLE}
+    assert all(reason in listed.split(", ") for reason in named)
+    r7 = " ".join(reqdocs.item("R7.6.1").split())
+    r7 = r7[r7.index("A signature's reason says what works"):]
+    works = set(re.findall(r'"([^"]+)"', r7[:r7.index("in Add trust's message and in a Trust's problem (R10.8)")]))
+    types = {f"signature type must be {' or '.join(types)} for an {key_type} key" for key_type, types in sshsig.SIGNATURE_TYPES.items()}
+    assert len(works) == 7 and len(works & types) == 1
+    point = {"bad ed25519 point", "point not on curve"}
+    assert raised == named | works | types | point
+    assert all(inside[reason] == {"_dec"} for reason in point)
+    for not_a_point in (b"\xff" * 32, b"\x02" + b"\x00" * 31, b""):          # no point's reason leaves ed25519_verify
+        assert sshsig.ed25519_verify(not_a_point, MESSAGE, b"\x01" * 64) is False
+        assert sshsig.ed25519_verify(ED25519.blob[-32:], MESSAGE, not_a_point.ljust(32, b"\xff") + b"\x00" * 32) is False
 
 
 NO_KEY = list(MALFORMED)[:list(MALFORMED).index("version 2") + 1] + ["a key type that isn't text"]

@@ -120,10 +120,12 @@ part of it less than 64, as it is written or "in its IDNA form", or each part wi
 character. A signature's reason says what works and quotes nothing of the signature, neither its
 key type, its signature type, its hash nor its namespace ("hash must be sha256 or sha512", "key
 type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256", "signature type must be rsa-sha2-256 or
-rsa-sha2-512 for an ssh-rsa key", "RSA key must be 2048 to 16384 bits", "namespace must be git",
-"SSH signature version must be 1"), in Add trust's message and in a Trust's problem (R10.8). The SSH message and the https one say that the scheme is written in small
-letters, and an address whose scheme isn't is told the one for its form; a limit's message is
-given only to an address whose scheme is, and says nothing of it. An `https` host is told a
+rsa-sha2-512 for an ssh-rsa key", "RSA key must be 2048 to 16384 bits", "the RSA key's exponent
+must be odd, 3 or more, and 32 bits at most", "namespace must be git", "SSH signature version must
+be 1"), in Add trust's message and in a Trust's problem (R10.8). The SSH message and the https one
+say that the scheme is written in small letters, and an address whose scheme isn't is told the
+one for its form; a limit's message is given only to an address whose scheme is, and says nothing
+of it. An `https` host is told a
 limit only where it is refused for that limit: a part's 63 as it is written is counted between
 IDNA's other dots (`。`, `．`, `｡`) too, as the host's IDNA form is made. A web address of a
 file on a forge is read as a browser shows it: the

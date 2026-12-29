@@ -288,8 +288,8 @@ SIGNATURE_TYPES = {"ssh-ed25519": ("ssh-ed25519",), "ssh-rsa": ("rsa-sha2-256", 
 
 
 # The reasons that say what works, and quote nothing of the signature (R7.6.1, which lists their texts; R5.5.2):
-# these three, and the three written where they are raised, for a signature type that doesn't go with its key
-# type, an RSA key's size and the namespace. A signature that can't be read at all has UNREADABLE (R10.8).
+# these three, and the four written where they are raised, for a signature type that doesn't go with its key
+# type, an RSA key's size and its exponent, and the namespace. A signature that can't be read at all has UNREADABLE (R10.8).
 # A signature's names and numbers are its writer's, whoever pushed the commit, of any length and with any
 # characters, and a reason goes into Add trust's message, a Trust's stored problem and an import's. They quoted
 # the value refused ("unsupported key type <x>", "unsupported hash <x>"): a key type of 3,000,000 characters
