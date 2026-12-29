@@ -114,7 +114,8 @@ def markdown_code_font(text_item, family: str) -> int:
     filled a glyph's outline as it is, with no hinting to bring a stroke up to a pixel, and at the
     README's size it was faint with strokes missing, "default" read as "defaulL" (PR #1022's Windows
     VM run, finding 1). Text is drawn natively now (app.draw_text_natively), and code stays in the
-    window's own monospace font, so it looks the same on every system. The system's font stays the
+    window's own monospace font, `Theme.mono`, the one the window's other monospace text has (Consolas on
+    Windows, DejaVu Sans Mono elsewhere), by the owner's decision (U64). The system's font stays the
     fallback where `family` isn't installed.
 
     A Text has no property for it: the font is set in the document Qt keeps for a rich text, a

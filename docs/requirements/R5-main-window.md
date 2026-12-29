@@ -25,9 +25,10 @@ from Qt 6.12.1, the version AppKata carries; on 6.12.0 it had the same fault. Th
 system's default, Windows' included (R15.13).
 
 Code in rendered Markdown (a README, release notes, a review, a review's preview) is drawn in the
-window's own monospace font, `Theme.qml`'s, with the system's default fixed font only where that one
-isn't installed, so that code looks the same on every system: Windows' default fixed font is Courier
-New, whatever the user set.
+window's own monospace font, `Theme.qml`'s, the one the window's other monospace text has (Consolas on
+Windows, DejaVu Sans Mono elsewhere), with the system's default fixed font only where that one isn't
+installed. Qt would give it the system's default fixed font, on Windows Courier New whatever the user
+set.
 
 R5.3. **Header bar.** The window draws its own header bar instead of a system title bar. Dragging
 it moves the window, and double-clicking maximizes or restores. It holds:
