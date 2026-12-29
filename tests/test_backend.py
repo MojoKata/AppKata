@@ -4827,7 +4827,9 @@ def test_the_first_thing_the_setup_changes_is_the_file_windows_wont_replace_unde
     assert older, "the setup has no DeleteOlder"
     body = older.group(0)
     assert re.search(r"if Open\(False\) then\s+Log\([^;]*\)\s+else\s+DelTree\(ExpandConstant\('\{app\}\\_internal'\), True, True, True\);", body)
-    assert iss.count("DelTree(") == 2                   # this one, and the uninstaller's of the user's data, which asks
+    # this one, and the uninstaller's: Qt's caches in their two places, which are no data of the user's (CR1 #1026), and
+    # the user's data, which asks
+    assert iss.count("DelTree(") == 4 and iss.count("DelTree(Data") == 3 and iss.index("procedure DeleteOlder;") < iss.index("DelTree(Data")
 
 
 def test_appkata_takes_no_reason_for_a_stopped_setup_that_it_doesnt_know(capsys):
