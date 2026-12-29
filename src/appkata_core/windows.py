@@ -271,11 +271,19 @@ def _norm(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 
+# The version and architecture words a display name ends in: " 2.16.58.2 x64", " version 2.47.1", " (64-bit)".
+NAME_END = re.compile(r"(\s+(version\s+)?\(?(x64|x86|64-bit|32-bit|\d[\d.]*)\)?)+\s*$", re.I)
+
+
 def _name_forms(display: str) -> set[str]:
     """An Uninstall entry's display name as an app is known by it: whole, and without the
     architecture or version it ends in ("WinMerge 2.16.58.2 x64", and Inno Setup's own form when
-    a setup names none, "Git version 2.47.1")."""
-    return {_norm(display), _norm(re.sub(r"\s+(version\s+)?\(?(x64|64-bit|\d[\d.]*)\)?.*$", "", display or "", flags=re.I))} - {""}
+    a setup names none, "Git version 2.47.1").
+
+    Only what it ends in: the cut ran from the first number or architecture anywhere in the name,
+    so "Paint 3D" was also "paint" and "Notepad 2 Plus" "notepad", the names of other products
+    (CR1, #363; PR #1037's review, P1-3)."""
+    return {_norm(display), _norm(NAME_END.sub("", display or ""))} - {""}
 
 
 def changed_entry(before: dict[str, dict], after: dict[str, dict], names: list[str], recorded: dict | None = None) -> dict | None:

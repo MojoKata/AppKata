@@ -233,6 +233,40 @@ def test_an_uninstall_entry_whose_name_isnt_text_is_an_entry_without_one(monkeyp
     assert w.inventory() == {"git": ("Windows apps (Git)", "2.47.1")}
 
 
+@pytest.mark.parametrize("display, forms", [
+    # the version or architecture a name ends in goes, in any of the ways setups write them
+    ("Git", {"git"}), ("Git version 2.47.1", {"gitversion2471", "git"}), ("Git 2.47.1 (x64)", {"git2471x64", "git"}),
+    ("WinMerge 2.16.58.2 x64", {"winmerge216582x64", "winmerge"}), ("git (64-bit)", {"git64bit", "git"}), ("Tool (X64)", {"toolx64", "tool"}),
+    ("7-Zip 24.08 (x64)", {"7zip2408x64", "7zip"}), ("KeePassXC 2.7.9", {"keepassxc279", "keepassxc"}), ("Tool 1.2 (x86)", {"tool12x86", "tool"}),
+    ("Tool (32-bit) ", {"tool32bit", "tool"}), ("Notepad 2", {"notepad2", "notepad"}), ("Paint Tool 2.0", {"painttool20", "painttool"}),
+    # a number or an architecture inside a name is part of it: nothing after it is a version
+    ("Paint 3D", {"paint3d"}), ("Notepad 2 Plus", {"notepad2plus"}), ("Microsoft 365 Apps for enterprise - en-us", {"microsoft365appsforenterpriseenus"}),
+    ("Foo x64 Tools", {"foox64tools"}), ("Foo (64-bit) Helper", {"foo64bithelper"}), ("Windows 10 Update Assistant", {"windows10updateassistant"}),
+    ("Foo 3D Studio", {"foo3dstudio"}), ("Python 3 Docs", {"python3docs"}),
+    # and inside one that ends in a version too, only the end goes
+    ("Python 3 Docs 1.2", {"python3docs12", "python3docs"}), ("Foo x64 Tools 2.0 (x64)", {"foox64tools20x64", "foox64tools"}),
+    ("2.0", {"20"}), ("", set()), ("--", set()),
+])
+def test_an_entrys_name_is_known_whole_and_without_the_version_or_architecture_it_ends_in(monkeypatch, tmp_path, display, forms):
+    """R15.8.1, R15.12 (PR #1037's review, P1-3; CR1, #363's first half): the cut went from the
+    first number or architecture anywhere in a name to its end, so "Paint 3D" was also "paint"
+    and "Notepad 2 Plus" "notepad": another product, said to be installed outside AppKata
+    (inventory), and since #999 the entry a same-version install recorded and would uninstall."""
+    import reqdocs
+    import re
+    assert "whole or without the version or architecture it ends in" in re.sub(r"\s+", " ", reqdocs.item("R15.8.1"))
+    assert w._name_forms(display) == forms
+    there = {"HKLM\\x": entry("HKLM", "x", display)}
+    for name in ("Paint", "Notepad", "Microsoft", "Foo", "Windows", "Python", "Git", "Tool"):
+        assert (w.changed_entry(there, dict(there), [name]) is not None) == (w._norm(name) in forms), name
+    monkeypatch.setattr(w, "uninstall_entries", lambda: there)
+    monkeypatch.setattr(w, "powershell", lambda *a, **kw: "[]")
+    monkeypatch.setattr(w, "start_menu", lambda scope: str(tmp_path / scope))
+    monkeypatch.setenv("ProgramData", str(tmp_path / "data"))
+    monkeypatch.setenv("HOME", str(tmp_path)), monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    assert set(w.inventory()) == forms
+
+
 def test_uninstall_commands():
     assert w.split_command('"C:\\P F\\unins000.exe" /SILENT') == ("C:\\P F\\unins000.exe", "/SILENT")
     assert w.split_command("C:\\Apps\\x\\uninst.exe") == ("C:\\Apps\\x\\uninst.exe", "")
