@@ -1469,7 +1469,7 @@ def test_a_signature_of_no_known_format_is_bad(env):
     new = subprocess.run(["git", "-C", repo, "hash-object", "-t", "commit", "-w", "--stdin"], input=signed, capture_output=True,
                          check=True).stdout.decode().strip()
     chk = gitsig.check_commit(repo, new)
-    assert (chk.status, chk.signer, chk.reason) == ("bad", None, "the signature can't be read")
+    assert (chk.status, chk.signer, chk.reason) == ("bad", None, "signature must be SSH or OpenPGP")
 
 
 # ---------------------------------------------------------------- an SSH signature that can't be read (CR1 #229)
@@ -1553,7 +1553,7 @@ def test_an_ssh_signature_that_cannot_be_read_says_so_in_the_trusts_problem_and_
     p = sync.preview_trust(Http(), repo.url)
     assert p.error == f"The signature on {hostile[:7]}, which last changed AppKata.md, couldn't be verified: the signature can't be read."
     r = " ".join(reqdocs.item("R10.8").split())
-    assert "and one that can't be read at all (cut short, or not what its format asks)" in r and "the signature doesn't match, the signature can't be read, or one of" in r
+    assert "and one that can't be read at all (cut short, or not what its format asks)" in r and "the signature doesn't match, the signature can't be read, signature must be SSH or OpenPGP, or one of" in r
 
 
 @pytest.mark.parametrize("error", [ValueError("not a number"), UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),

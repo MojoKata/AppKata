@@ -564,8 +564,8 @@ def test_every_reason_a_signature_is_refused_with_is_one_the_requirements_list()
     r10 = " ".join(reqdocs.item("R10.8").split())
     listed = r10[r10.index('the signing key was revoked. Nothing newer is applied." (or: '):]
     listed = listed[listed.index("(or: ") + 5:listed.index(")")]
-    assert listed == ("the signing key has expired, the signature has expired, the signature doesn't match, the signature can't be read, or one "
-                      "of an SSH signature's reasons that say what works, which R7.6.1 lists")
+    assert listed == ("the signing key has expired, the signature has expired, the signature doesn't match, the signature can't be read, "
+                      "signature must be SSH or OpenPGP, or one of an SSH signature's reasons that say what works, which R7.6.1 lists")
     named = {"the signature doesn't match", sshsig.UNREADABLE}
     assert all(reason in listed.split(", ") for reason in named)
     r7 = " ".join(reqdocs.item("R7.6.1").split())
