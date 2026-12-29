@@ -435,7 +435,7 @@ app needs the run-time, and AppKata records that with the install. Trusts don't 
 AppKata.md: the app's own files decide.
 
 R15.18.2. **Showing it.** An app that needs it has an **MSVCRT** chip (tooltip "Microsoft Visual
-C++ Run-time") on its Apps row and in the App Detail panel. The chip is in the warning colour
+C++ Run-time") on its Apps row and in the App Detail panel. The chip is in the warning color
 when the run-time is missing from this computer, and clicking it then offers to install it
 (R15.18.3). AppKata finds an installed copy from the registry
 (`HKLM\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64`, `Installed` and `Version`), or

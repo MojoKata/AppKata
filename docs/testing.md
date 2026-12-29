@@ -10,7 +10,7 @@ together; Fedora, RHEL and its rebuilds come back if RPM packaging is taken up a
 |---|---|---|
 | 1 | every change | the whole suite in one container: the gate for every commit (about 2 minutes); CI runs it too, with both builds, on every pull request and push to `master` |
 | 2 | before pushing, with a CI build in parallel | fast checks of what most changes can break, side by side (about 5 minutes) |
-| 3 | in parallel, "just to be sure" | slower or specialised environments, side by side (about 15 minutes; the two Ubuntu VMs one after the other, since they share files) |
+| 3 | in parallel, "just to be sure" | slower or specialized environments, side by side (about 15 minutes; the two Ubuntu VMs one after the other, since they share files) |
 
 CI ([`github-workflows.md`](github-workflows.md)) runs tier 1 (in 7 parts, measured by coverage.py),
 the package channels' containers, the sandbox's `launcher` and `launcher-lmde7` containers, the
@@ -122,7 +122,7 @@ Each release gets one **tracking issue**, and each environment a **sub-issue** o
 - **A run is a comment** on its sub-issue: the run's `report.md`, which is Markdown already
   (`gh issue comment <n> --body-file appkata-fieldtest-…/report.md`), and its `.tar.gz`, attached
   through the web page (`gh` can't attach files). The tester ticks each box the run answered "yes".
-- **A "no" is a bug**: its own issue, labelled `bug`, linked from the box it leaves unticked. The
+- **A "no" is a bug**: its own issue, labeled `bug`, linked from the box it leaves unticked. The
   box is ticked once a later run, after the fix, answers "yes".
 - **Review files record the outcome only**: the release's issue number and how it closed.
 

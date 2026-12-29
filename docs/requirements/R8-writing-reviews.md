@@ -35,24 +35,24 @@ R8.4.2. **Tags**: a multi-select dropdown.
 - It lists the predefined tags (R10.4), then tags already used in any Trust file.
 - The user can also type a new tag. Tags are validated as identifiers (R10.4.1).
 - Warning tags (`spyware`, `malware`, `ads`, `tracking`, `knownvuln`) are shown in the
-  warning colour.
+  warning color.
 
 R8.4.3. **Trust**: a row of clickable symbols, `–★★★★★`.
 
-- Clicking `–` sets **0, Avoid**, and the row turns the error colour.
+- Clicking `–` sets **0, Avoid**, and the row turns the error color.
 - Clicking a star sets 1–5.
 - A small × clears the value (no opinion).
 
 The current value is spelled out next to it, for example "3 · Trusted with reservations".
 
 R8.4.4. **Rating**: the same control as Trust, but `–` means 0 stars and has no veto meaning
-and no special colour.
+and no special color.
 
 R8.4.4.1. Trust and Rating sit side by side on one line, each with a one-line hint under it
 ("How far you trust this app and its authors", "How much you like it"); the Avoid warning
 replaces the Trust hint. The dialog is wide enough for both (about 780 px).
 
-R8.4.4.2. In the Tags box, the tag chips and the input are vertically centred.
+R8.4.4.2. In the Tags box, the tag chips and the input are vertically centered.
 
 R8.4.5. A **Markdown editor** for the review's text (the `# <App>` or `## <App>[<version>]` text),
 with Edit and Preview tabs.

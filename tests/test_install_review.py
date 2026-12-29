@@ -1824,8 +1824,8 @@ def _spellings(address):
     rest, (user, at, host_port) = address[len(before) + len(host_part):], host_part.rpartition("@")
     name, colon, port = host_port.partition(":")
     escaped = lambda keep, case: "".join(c if keep(c) else "".join(getattr(f"%{b:02X}", case)() for b in c.encode()) for c in name)
-    return {before + user + at + spelt + colon + port + rest
-            for spelt in (escaped(str.isascii, "upper"), escaped(str.isascii, "lower"), escaped(lambda c: False, "upper"))}
+    return {before + user + at + spelled + colon + port + rest
+            for spelled in (escaped(str.isascii, "upper"), escaped(str.isascii, "lower"), escaped(lambda c: False, "upper"))}
 
 
 def _ends(address):
@@ -1949,9 +1949,9 @@ def test_a_host_written_with_escapes_is_the_host_it_is_without_them(no_network, 
     if raw[0] != "TwoHosts":
         sent = raw[1].rpartition("@")[2]                        # what urllib looks up, checks the certificate for and sends as Host
         assert sent.isascii() and "%" not in sent and "xn--" in sent
-    spelt = _spellings(address)
-    assert len(spelt) == 3
-    for one in spelt:
+    spelled = _spellings(address)
+    assert len(spelled) == 3
+    for one in spelled:
         assert _ends(one) == raw, (ascii(one), raw)
     assert no_network == []
 
@@ -2084,13 +2084,13 @@ def test_what_a_download_sends_for_any_spelling_of_a_host_part_has_no_escape_lef
     # the docstring's own words, as an invariant: "the form written back has no % in it, so what is judged here is what is sent"
     for address in _HOSTS_RAW:
         host_part = address.split("//")[1].split("/")[0]
-        for spelt in {address, *_spellings(address), address.replace(host_part, host_part.replace(":", "%3A")),
+        for spelled in {address, *_spellings(address), address.replace(host_part, host_part.replace(":", "%3A")),
                       address.replace(host_part, host_part + "%3A443")}:
             try:
-                req = install._request(spelt)
+                req = install._request(spelled)
             except install.NotFetched:
                 continue
-            assert "%" not in req.host and req.host.isascii(), (ascii(spelt), req.host)
+            assert "%" not in req.host and req.host.isascii(), (ascii(spelled), req.host)
     assert no_network == []
 
 
@@ -3069,7 +3069,7 @@ def test_a_flatpak_bundle_is_refused_as_before_where_adding_flathub_isnt_what_it
 
 @linux_only
 def test_an_update_through_a_bundle_that_brings_flathub_is_kept_as_any_other_and_asks_nothing(env, server, flatpak_stub):
-    # P1-3's road keeps its behaviour: the app was installed before, flatpak has updated it, and the remote alone is taken out
+    # P1-3's road keeps its behavior: the app was installed before, flatpak has updated it, and the remote alone is taken out
     will, state = flatpak_stub
     will(**WITH_ITS_RUNTIME)
     first = _bundle(server)
@@ -6134,7 +6134,7 @@ def test_an_appkata_started_by_appkata_begins_from_the_users_environment_and_kee
 # environment and is told `--data-dir`'s folder by argument) and wrote it nowhere. R1.3 speaks of programs that
 # aren't AppKata and, since P1-4, of the AppKatas its setup starts, so nothing held this start to a text and a later
 # change could drop it unseen. How it slipped past: the fix's test asks what the code does and no requirement what
-# it should. The class is behaviour a fix adds with no sentence to trace it to. So R1.3 says it, and this holds the
+# it should. The class is behavior a fix adds with no sentence to trace it to. So R1.3 says it, and this holds the
 # sentence to the one function both roads call.
 def test_r1_3_says_an_appkata_that_appkata_starts_begins_from_the_users_environment_with_data_dir_as_an_argument():
     import ast

@@ -878,7 +878,7 @@ def test_a_grant_that_would_show_the_session_bus_socket_is_refused_wherever_it_l
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", f"unix:path={folder}/dbus-MZ8lHbtZ8K,guid=bc7bc2c1f523f8307163d71b6b05ecdf")
     assert sb.protected_folder(str(folder)) == "a folder above the session bus's socket"
     assert sb.protected_folder(str(folder / "dbus-MZ8lHbtZ8K")) == "the session bus's socket"
-    assert sb.protected_folder(str(folder / "project")) == ""                      # the file is protected, not its neighbours
+    assert sb.protected_folder(str(folder / "project")) == ""                      # the file is protected, not its neighbors
     assert sb.strip_protected(sb.apply_overrides(sb.resolve_template("standard"), {"folders": {f"+{folder}": "rw"}}))[1] == \
         [(sb.folder_path(str(folder)), "a folder above the session bus's socket")]      # named as every grant is (CR1.5-16)
     # each socket file a list names, unescaped, as libdbus reads it; an abstract socket has none
@@ -1483,7 +1483,7 @@ def test_a_grant_that_a_link_in_another_granted_folder_leads_to_is_refused_when_
     assert judged({"~/Docs": "rw", "~/Docs/letters": "ro", "~/Music": "ro", "~/Music/albums": "rw"}) == {}
     # a folder that is refused anyway is not the app's, so a link in it refuses nothing
     assert judged({"~": "rw", "~/Docs": "rw"}) == {"~": "your whole home folder"}
-    # one judgement in every place a set is read
+    # one judgment in every place a set is read
     gs = sb.apply_overrides(sb.resolve_template("standard"), {"folders": {"+" + p: m for p, m in both.items()}})
     assert f"~/Projects/sub/deep · refused: {why}" in sb.summary(gs, apps) and "~/Projects" in sb.summary(gs, apps)
     kept, refused = sb.strip_protected(gs, apps)

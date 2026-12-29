@@ -241,8 +241,8 @@ and published by GitHub Actions on each push to `master`. It has three pages:
   step's findings, the issues below it at any depth, with their severity (a body's "severity High",
   "Med" or "Low"), area (the `area:` label, else the step's) and state (open; waiting on the owner
   while it carries `refine`, `dismiss` or `question`; fixed; closed), a question answered (closed,
-  and labelled `question`) left out; the coverage and findings by area; and the
-  open issues labelled `gap` or `question` that aren't findings. With no sweep label on any issue the
+  and labeled `question`) left out; the coverage and findings by area; and the
+  open issues labeled `gap` or `question` that aren't findings. With no sweep label on any issue the
   page shows no sweeps and the rest as usual. It reads the issues, not the project board. Only an
   issue's number, title, labels, state and severity reach the page; its body text doesn't.
   A closed step shows what changed in its areas at its pull request's merge, from the history.

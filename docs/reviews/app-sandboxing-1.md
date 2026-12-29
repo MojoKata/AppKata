@@ -107,7 +107,7 @@ fails on the code before it.
 | f3ccf8a | *(suspicion disproved)* Standard apps do run without a session bus: xdg-dbus-proxy listens before it connects upstream. Tests only. |
 | b20827f | Unquoted env/display words: an empty variable broke the launch and spaces split values. Run-time words are now passed via quoted `"$@"`. |
 | 48dc49e | The tray capability's `StatusNotifierItem-*` made xdg-dbus-proxy exit, so messenger-template apps couldn't start. The exact names are owned instead. |
-| 2a3d201 | The camera grant did nothing; it now binds `/dev/video*` and `/dev/media*`. Play-only sound can also record (verified on PipeWire 1.0.5 / WirePlumber 0.4.17), so it's labelled honestly and enforcement is deferred (17.18). |
+| 2a3d201 | The camera grant did nothing; it now binds `/dev/video*` and `/dev/media*`. Play-only sound can also record (verified on PipeWire 1.0.5 / WirePlumber 0.4.17), so it's labeled honestly and enforcement is deferred (17.18). |
 | c97ef39 | An `off` review stripped every grant when merged; it now adds no limit of its own. |
 | 4213838 | No `/sys`, so GPUs couldn't be identified (software rendering). Shown on the VM's virtio GPU. |
 | 7e353c1 | *(regression from b20827f)* bwrap warned about two `--chdir` options on every CLI-tool run. |
@@ -280,7 +280,7 @@ instance's records under `$XDG_RUNTIME_DIR/.flatpak/`; otherwise it returns an e
 refuses the request. So on Ubuntu 24.04 / Mint 22 — the platforms the AppArmor work targets — **no
 portal answers a sandboxed app at all**: no file chooser, no notifications, no OpenURI. Mint 21.3's
 1.14 behaves as the design assumed. The earlier "recognition confirmed" (round 3) only showed that the
-marker changed the portal's behaviour, not that requests succeed.
+marker changed the portal's behavior, not that requests succeed.
 
 **This is not a code fix; the author/owner must choose** (recorded as requirement 17.6.1):
 - (a) Present the app to portals *without* the marker, i.e. as a host app, and narrow the proxy from
@@ -615,7 +615,7 @@ dash's `printf` takes a format starting with `---` as options (`printf --`). Tes
 `test_launcher_keeps_its_stderr_when_nothing_else_shows_it`,
 `test_the_menu_entry_passes_the_menu_word_only_to_a_launcher`; 7 local and the tier-2 one fail on the
 previous code. Tier 2 is 42 passed, 1 skipped. 14.2.1 and the design doc's Limits describe the
-behaviour, including that an older desktop entry gains the word at its next rewrite.
+behavior, including that an older desktop entry gains the word at its next rewrite.
 
 `install.launch` (`src/appkata_core/install.py:819-837`) is only reached from Open in AppKata. The
 `.desktop` `Exec=` and the command link run `~/bin/apps/<app>/run` directly, so a bwrap refusal there
@@ -656,7 +656,7 @@ them"). Decided: off means reviews play no part — `_resolved_sandbox` treats t
 badges; the dialog still shows the suggestion and offers "Use theirs" as an explicit choice.
 17.15 says so. Test: `test_follow_reviewers_off_uses_the_users_default_and_never_badges` in
 `tests/test_sandbox_backend.py`; fails on the previous `backend.py`. The owner can reverse the
-decision by flipping the two `follow` uses; the test documents the intended behaviour either way.
+decision by flipping the two `follow` uses; the test documents the intended behavior either way.
 
 With `followReviewerSandbox` off, `_resolved_sandbox` (`:1650-1673`) drops the reviews but still
 computes `reviewed=True`, so `default_template` gives the `standard` baseline rather than the user's
@@ -700,7 +700,7 @@ both now say the view exists as soon as the portal runs. Test:
 `tests/test_sandbox_run.py` (first launch with nothing exported: `$XDG_RUNTIME_DIR/doc` present; a
 file exported while the app runs is readable at once). The nested-grant probe became
 `test_nested_folder_grants_cannot_reopen_the_symlink_hole` in the same file and the one-line
-explanation sits above `_GUARD_FN`. No behaviour change.
+explanation sits above `_GUARD_FN`. No behavior change.
 
 `build_launcher` (`sandbox.py:942-947`) says the `by-app/<id>` dir "only exists once the document
 portal is running and has exported something for that id", which would make `--bind-try` skip the
@@ -762,7 +762,7 @@ thread, and the identity marker on uninstall"); the finding-0 note is now in fin
 All ten items above are fixed, one commit each, in order of severity, on 2026-10-10: c8cdbe3 (R1),
 9949108 (R2), 77fb0a5 (R3), 4d4aa54 (R4), fee3657 (R5), 05c4b5e (R6), 2b51b40 (R7), 708f035 (R8),
 4ba1cc4 (R9), c4dd595 (R10). Each message says what it changed, which tests it added and which of
-them fail on the code before it; each **Status** line above summarises that and names the tests.
+them fail on the code before it; each **Status** line above summarizes that and names the tests.
 Two of the items were decisions rather than straight fixes and are reversible: R6 (reviews are out
 of sandboxing altogether when "Follow reviewers' suggestions" is off) and R7 (file arguments are
 handed over through the document portal rather than stated as a limit).
@@ -815,7 +815,7 @@ only broadcasts need a rule. The portal's `open-uri.c` (1.20) was read for host-
 the app chooser and content-type logic apply to host callers too, only the writable-fd check is
 relaxed. Properties are denied because Chromium/Electron switch to the portal file chooser whenever
 they can read FileChooser's `version`; GLib's NetworkMonitor uses `DO_NOT_LOAD_PROPERTIES`, and
-GTK/Qt probe versions only when told to use the portals. This Chromium behaviour was not exercised
+GTK/Qt probe versions only when told to use the portals. This Chromium behavior was not exercised
 with a real Electron app here (no display in the launcher container) — worth one manual check with
 an Electron AppImage in the session container: its Open dialog should be GTK's, showing the private
 home.
@@ -1065,7 +1065,7 @@ All six items above are fixed, one commit each, on 2026-10-11: ea1cfa9 (R3-2), 3
 7fd3625 (R3-3), 2da76d5 (R3-1), 75269dd (R3-4), 03305dc (R3-5). Each message says what it changed,
 which tests it added and which of them fail on the code before it. One was a decision and is
 reversible: R3-6 (the Notification and Inhibit portals come with their capabilities rather than
-being open to every Standard app). R3-2's dialog behaviour (Strict flips to Standard when a widening
+being open to every Standard app). R3-2's dialog behavior (Strict flips to Standard when a widening
 grant is added) is a UI choice the owner may prefer as disabled controls instead; `normalize()`'s
 rule stands either way.
 
@@ -1396,11 +1396,11 @@ a careless review line or a picker click.
   chooser and content-type logic (only the writable-fd check is relaxed), as finding 0's account
   says; `OpenURI`/`OpenFile` for a host caller is therefore not a silent "open anything with
   anything".
-- xdg-dbus-proxy honours a `--call … org.freedesktop.DBus.Properties.*@/org/freedesktop/portal/desktop`
+- xdg-dbus-proxy honors a `--call … org.freedesktop.DBus.Properties.*@/org/freedesktop/portal/desktop`
   rule when one is added (the `gdbus` probe: `version` answered, `OpenFile` still denied), so the
   per-interface rule shape of finding 0 composes as expected.
 - GTK3's, GTK4's and Qt 6.4's file dialogs inside a generated launcher are their own, with the real
-  portal running on the host (R4-5): the behaviour the design wants, now shown rather than inferred.
+  portal running on the host (R4-5): the behavior the design wants, now shown rather than inferred.
 - The CLI tool's working-directory rule, the forward helper's visibility list and the guard were
   re-read against the tests; nothing further. The forward helper hands over a file named from a
   protected folder (`tool ~/.ssh/config`) as well — that is the user naming the file, as Flatpak's
@@ -1428,7 +1428,7 @@ All nine items above are fixed, one commit each, on 2026-10-11, in severity orde
 bbdce73 (R4-2), 906e44f (R4-3), 6e75ca7 (R4-4), 242ddee (R4-5), 9d92b1a (R4-6), 5664cf5 (R4-7),
 568f1a0 (R4-8), 667f545 (R4-9); e43d2cf recorded the findings first. Each message says what it
 changed, which tests it added and which of them fail on the code before it; each **Status** line
-above summarises that and names the tests. Two were decisions and are reversible: R4-4 (the
+above summarizes that and names the tests. Two were decisions and are reversible: R4-4 (the
 startup pass compares each launcher with today's text rather than stamping a format number;
 `launcher_is_current` is the one place to change) and R4-8 (documented and tested rather than
 closed, since no namespace shares the network without its abstract sockets). R4-5 corrected a
@@ -1641,7 +1641,7 @@ filter, the helper and the shim already did. Tests:
 fails on the previous `sandbox.py`: same inode) and
 `test_a_launcher_rewritten_while_the_app_runs_still_tears_down_and_reports_its_status`
 (`tests/test_sandbox_run.py`, tier 2: the app sleeps, the launcher is regenerated with other grants,
-the app's `exit 7` comes out as 7 and no socket remains; the behavioural guarantee, not shown
+the app's `exit 7` comes out as 7 and no socket remains; the behavioral guarantee, not shown
 failing before since the old fault depends on the read-boundary layout). Tier 1: 1,975 passed, 67 skipped; tier 2: 60 passed, 1 skipped.
 
 **Where:** `write_launcher()` (`sandbox.py:1380-1393`) opens `~/bin/apps/<app>/run` with `"w"`
@@ -1855,7 +1855,7 @@ invariant test):
 | **The unknown input.** A list is tested on its members; the policy for a non-member is the safeguard, and it defaults to "allowed" or "clear" | R5-1 (an unlisted compositor is "clear"), R5-2 (an unlisted path is shared); R3 and R4-9 were the same shape | **Covered** ("Derive the protected list's expectation from the platform"): the negative space for the warning is R5-1's matrix (an unheard-of compositor must warn) and for the filter the existing unknown-machine case; for the list, `test_every_file_the_distributions_default_bashrc_sources_is_refused` (`tests/test_sandbox_run.py`, tier 2) parses the host's default shell files (`/etc/skel/.bashrc` and kin) for what they source and asserts each is refused — on Mint it finds `~/.bash_aliases`, and with R5-2 reverted it fails on exactly that; on a host whose skel sources nothing it says so and skips. Tier 1: 1,976 passed, 74 skipped; tier 2: 67 passed, 1 skipped. |
 | **AppKata acting while an app runs.** Every run test starts a launcher and waits for it; nothing changes AppKata-side state mid-run | R5-3; also where uninstall, update, switch-to-Off and the heal pass act | **Covered** ("Act on an app while it runs: the writers invariant and the mid-run operations"): `test_every_file_a_running_app_may_hold_open_is_replaced_never_truncated` (`tests/test_sandbox.py`) holds each of the five writers' outputs open across a rewrite and fails on any writer that truncates in place (R5-3 re-introduced: fails); `test_appkata_can_act_on_an_app_while_it_runs_and_the_run_still_ends_cleanly` (`tests/test_sandbox_run.py`, tier 2) runs switch-to-Off, uninstall keeping and removing the home, and the heal pass while the app sleeps, and asserts the app's own status, its output and no socket left. Tier 1: 1,976 passed, 72 skipped; tier 2: 65 passed, 1 skipped. |
 | **The Strict counterpart.** Every link, file, portal and notification test runs at Standard; Strict is tested for what it withholds, never for what the app does instead | R5-4 (the fallback into the host's `xdg-open` and browser on `PATH`) | **Covered** ("Try every desktop road from a Strict app"): `test_a_strict_app_fails_fast_on_every_desktop_road_and_never_falls_back_inside` (`tests/test_sandbox_run.py`, tier 2) runs eight roads — `xdg-open` on a link and a file, `gio open` on both, `gio launch` of a desktop entry, the Notification portal, `notify-send`, the secret service — from a Strict app under no known desktop, and asserts each fails within a bound with a line on stderr and that neither the host's handler nor the stand-in browser ran inside. Tier 1: 1,976 passed, 73 skipped; tier 2: 66 passed, 1 skipped. |
-| **Doc claims about third parties.** A sentence in the spec describing someone else's behaviour, written from reading source or from a stand-in | R5-5, R5-6, the Chromium sentence in R5-2; R3-1, R3-4, R4-5 earlier | **Covered** ("Mark every third-party claim in the design doc with its evidence"): "Claims and their evidence" in `docs/app-sandboxing.md`, 28 rows over 17.3.1, 17.4, 17.5, 17.6.x, 17.7, 17.8, 17.9 and 17.10, each marked run (which harness, which version), read (which source) or inferred. Seven are inferred or part-inferred today: Qt ≥ 6.5 behind a launcher, a real Qt app's OpenURI road, Electron itself, the camera portal's prompt, kwin's protocol gating, the Xwayland cookie on real desktops, Fedora's `~/.bashrc.d` — the next round's list |
+| **Doc claims about third parties.** A sentence in the spec describing someone else's behavior, written from reading source or from a stand-in | R5-5, R5-6, the Chromium sentence in R5-2; R3-1, R3-4, R4-5 earlier | **Covered** ("Mark every third-party claim in the design doc with its evidence"): "Claims and their evidence" in `docs/app-sandboxing.md`, 28 rows over 17.3.1, 17.4, 17.5, 17.6.x, 17.7, 17.8, 17.9 and 17.10, each marked run (which harness, which version), read (which source) or inferred. Seven are inferred or part-inferred today: Qt ≥ 6.5 behind a launcher, a real Qt app's OpenURI road, Electron itself, the camera portal's prompt, kwin's protocol gating, the Xwayland cookie on real desktops, Fedora's `~/.bashrc.d` — the next round's list |
 
 **Categories no round has looked at yet.** Asked after round five what else a reviewer could
 find that none of the five rounds' tests reach — not because the code is suspected, but because
@@ -1998,7 +1998,7 @@ was tried first and changed nothing: a marked process asks regardless). Shown on
 dialog; GTK3 and Qt unchanged. `consumers` gains a GTK4 link (`GtkUriLauncher`): with GTK's portal
 road off it goes through GLib, which asks the OpenURI portal when no handler is in view, and the
 host handler ran. 17.4, 17.6.3, the recipe, the test plan's launcher shape and the claims table say
-it, with the cost (GTK4's print and colour dialogs are the in-sandbox ones). Unit test:
+it, with the cost (GTK4's print and color dialogs are the in-sandbox ones). Unit test:
 `test_standard_launcher_binds_the_apps_document_portal_view` asserts the word after `--clearenv`,
 at Strict too; six goldens gain the line. `filedialogs` and `filedialogs-qt68`: `EXPECTED: ok` (16 lines each); `consumers`: `EXPECTED: ok` (12 lines). Tier 1: 2,039 passed, 84 skipped; tier 2: 76
 passed, 1 skipped.
@@ -2036,7 +2036,7 @@ asserted the variable was not set, and `filedialogs`' expected verdicts.
 
 All four items are fixed, one commit each, on 2026-10-12: 04eae96 (R6-1), 86847ef (R6-2),
 f287c44 (R6-3), 09626af (R6-4); ff317ff recorded the first two findings. Each message says what changed, which
-tests it added and which fail on the code before it; the Status lines above summarise that.
+tests it added and which fail on the code before it; the Status lines above summarize that.
 
 ---
 

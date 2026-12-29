@@ -2,7 +2,7 @@ import QtQuick
 import "."
 
 // A small icon-only button whose label is a tooltip, shown to its left on hover (so it stays
-// inside clipped lists). accent: the main action's colours.
+// inside clipped lists). accent: the main action's colors.
 Rectangle {
     id: root
     property string icon
@@ -11,7 +11,7 @@ Rectangle {
     property bool danger: false          // a red icon (remove)
     property bool enabledButton: true
     property bool showTip: false        // the screenshot tour
-    property real tipOffset: 0          // extra room to the left, to clear neighbouring buttons
+    property real tipOffset: 0          // extra room to the left, to clear neighboring buttons
     signal clicked()
     width: 32; height: 32; radius: 9
     readonly property bool hot: area.containsMouse && enabledButton

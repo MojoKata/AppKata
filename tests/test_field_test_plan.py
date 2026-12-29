@@ -184,7 +184,7 @@ def test_each_environments_checklist_is_what_the_field_test_asks_there():
 
 
 def test_the_release_issues_template_names_the_same_environments():
-    """.github/ISSUE_TEMPLATE/field-test.yml, for opening a release's issue by hand: labelled
+    """.github/ISSUE_TEMPLATE/field-test.yml, for opening a release's issue by hand: labeled
     field-test, its environments testing.md's, in its order (read as text: tier 1 has no YAML)."""
     sys.path.insert(0, os.path.join(ROOT, "scripts", "sandbox"))
     import fieldtest_questions as fq

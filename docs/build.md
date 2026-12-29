@@ -442,7 +442,7 @@ It uses the shared VM (below), starting it if needed, and:
    (`scripts/windows-display.ps1`, not saved, since the VM can be shared), and the screens must
    come back 1920 × 1040. It prints the tour's `layout.txt` and fails if the tour found a text
    drawn outside its box, after uninstalling. Session 0 (plain SSH) has no real
-   display: there the dialogs land off-centre. The demo data was made on Linux, so its installed apps show
+   display: there the dialogs land off-center. The demo data was made on Linux, so its installed apps show
    Linux file kinds (AppImage, .deb); the Windows-only screens are `W01` to `W03`, and the
    Linux-only ones (`LINUX_ONLY` in `tour.py`: the sandbox, package channels, the AppImage's first
    start) are left out.

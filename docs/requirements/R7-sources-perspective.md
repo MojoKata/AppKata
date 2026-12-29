@@ -147,7 +147,7 @@ R7.6.2. **Adding a Trust.** The **+ Add trust** button opens a dialog:
 R7.6.3. **Trust rows** form a vertical scrolling list. Each row shows:
 
 - The Trust's name: the repo owner and name, or the file's title.
-- Its Score (R7.6.8) as 1–5 stars in the accent colour.
+- Its Score (R7.6.8) as 1–5 stars in the accent color.
 - The number of apps it lists.
 - When it was last synced.
 - Partly overlapping avatars of its enabled Authorities. After four, a "+N" chip is shown
@@ -207,11 +207,11 @@ R7.7.2. A search box with a **Search** button. Searches use each service's publi
 
 R7.7.3. Each match is a minimal summary: owner and name, description (one line), stars,
 language, last activity, and **Archived** or **In your trusts** chips when they apply. Each has
-two small icon-only buttons, labelled by tooltips so they don't outweigh the matches:
+two small icon-only buttons, labeled by tooltips so they don't outweigh the matches:
 
 - **Project page** (open icon): opens it in the browser (tooltip "Open on gitworkshop.dev" for
   ngit).
-- **Add source** (plus icon, in the accent colour): opens Add source (R7.2) with its URL. When
+- **Add source** (plus icon, in the accent color): opens Add source (R7.2) with its URL. When
   the project is already a Source it shows a check, is disabled, and its tooltip says
   "Already a source". For ngit it is disabled until ngit Sources exist (R2.4.3), and its tooltip
   says so.

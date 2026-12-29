@@ -5339,7 +5339,7 @@ def test_a_limit_a_host_is_told_is_a_limit_the_rule_refuses_it_for():
     assert ("An `https` host is told a limit only where it is refused for that limit: a part's 63 as it is written is counted between IDNA's other "
             "dots (`。`, `．`, `｡`) too, as the host's IDNA form is made.") in " ".join(reqdocs.item("R7.6.1").split())
     assert {h: said for h, said in told.items() if said and not refused_for[said](h)} == {}
-    # and the host of the finding, with its neighbours: `.` for the `。` is a name, and one `a` more on either side is a part of 64
+    # and the host of the finding, with its neighbors: `.` for the `。` is a name, and one `a` more on either side is a part of 64
     host = "a" * 40 + "。" + "a" * 23 + ".example"
     assert gitsig._over_a_limit(host) == "" and gitsig.https_target(f"https://{host}/x") is None
     assert gitsig.https_target(f"https://{host.replace('。', '.')}/x") == ("", host.replace("。", "."), "")

@@ -479,7 +479,7 @@ def draw_text_as_curves() -> None:
     graphics card's backend (R5.2.2). Before the first window is made, and for this process alone.
     It is a preference, and Qt keeps two kinds of glyphs out of it (the last paragraph).
 
-    Qt 6.12 keeps a Text's glyph nodes when its glyphs are laid out again (the text, its colour or
+    Qt 6.12 keeps a Text's glyph nodes when its glyphs are laid out again (the text, its color or
     its width changed, or a text of more than 10,000 characters moved: App Detail's README, when
     the row above it appears as an install starts, and at every step of a scroll), and uses them
     again. Each kept node is first emptied where it is, still in the scene graph and in the
@@ -498,13 +498,13 @@ def draw_text_as_curves() -> None:
     nothing to it.
 
     Not every glyph becomes a curve. Qt draws a run natively, whatever is asked, where its font's
-    outlines can't be relied on, which is every colour font (an emoji in a README, from Noto
+    outlines can't be relied on, which is every color font (an emoji in a README, from Noto
     Color Emoji, Apple Color Emoji or Segoe UI Emoji), or where the font doesn't scale smoothly
     (a bitmap font) (`QSGInternalTextNode::addGlyphs`). Those native nodes have no children and
     are kept and used again as before. The first fault doesn't reach them: they keep their
     material. The second does, on Qt 6.12.0 alone, and only where nothing makes the renderer
     visit the Text's nodes again: in a Text that also has glyphs drawn as curves, their nodes,
-    new at every layout, do. What is left is a Text of colour or bitmap glyphs alone, which
+    new at every layout, do. What is left is a Text of color or bitmap glyphs alone, which
     didn't end the process in any shape tried (PR #1022's review, P1-1), and Qt 6.12.1 has that
     fault's fix (#1023)."""
     from PySide6.QtQuick import QQuickWindow

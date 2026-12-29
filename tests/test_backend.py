@@ -3990,7 +3990,7 @@ def test_the_software_backend_is_chosen_in_qt_and_an_app_started_on_windows_is_g
 # a text laid out again after it was drawn, under the batch renderer. Here a start that chooses the graphics card's
 # backend, as app.draw_in_software makes the choice, draws App Detail's shape with Qt's "null" graphics card, which
 # runs the whole batch renderer and draws nothing: a long README with what READMEs have (a table, code in a block
-# and in a line, a link), under a row that comes and goes, its colour changed as a change of theme does, and
+# and in a line, a link), under a row that comes and goes, its color changed as a change of theme does, and
 # scrolled. Before the fix this process ended with SIGSEGV at the row's first appearance, 3 of 3.
 _LAYS_A_LONG_README_OUT_AGAIN = r"""
 import json, sys
@@ -4082,8 +4082,8 @@ def test_a_long_readme_laid_out_again_under_the_graphics_cards_backend_doesnt_en
     # ...naming the renderings that have the fault, and every change that sets it off: only a move needs a long text (P1-2)
     assert ("With the graphics card's backend, on any system, AppKata asks Qt to draw its text as curves (Qt's curve "
             "renderer). Qt 6.12's other text rendering (distance field, its default, and native on 6.12.0) ends AppKata "
-            "when a text is laid out again after it was drawn: its text, colour or width changed, or a text of more "
-            "than 10,000 characters moved (a fault of Qt's). Curves are what AppKata asks for, not all Qt draws: colour "
+            "when a text is laid out again after it was drawn: its text, color or width changed, or a text of more "
+            "than 10,000 characters moved (a fault of Qt's). Curves are what AppKata asks for, not all Qt draws: color "
             "glyphs (emoji) and fonts that don't scale smoothly (bitmap fonts) Qt still draws natively. That backend is "
             "every system's default but Windows' (R15.13).") in text
     # P1-1: "every Text is drawn as curves" claimed more than Qt does. The function's own words say what is asked, which
@@ -4091,8 +4091,8 @@ def test_a_long_readme_laid_out_again_under_the_graphics_cards_backend_doesnt_en
     from appkata import app
     says = " ".join(app.draw_text_as_curves.__doc__.split())
     assert says.startswith("Ask Qt to draw every Text as curves") and "It is a preference" in says
-    for words in ("every colour font (an emoji in a README", "kept and used again as before", "on Qt 6.12.0 alone",
-                  "a Text of colour or bitmap glyphs alone"):
+    for words in ("every color font (an emoji in a README", "kept and used again as before", "on Qt 6.12.0 alone",
+                  "a Text of color or bitmap glyphs alone"):
         assert words in says, words
     assert "R5.2.2" in reqdocs.item("R15.13") and "curve" not in reqdocs.item("R15.13")       # said once, with a pointer each way
     # ...and no text of AppKata's asks for a rendering of its own, which Qt takes over the window's
@@ -5205,8 +5205,8 @@ def test_the_window_brought_back_while_a_quit_waits_shows_only_that_and_offers_n
         QMetaObject_call(win, "requestQuit")                      # the shortcut, and the tray's Quit AppKata: asked and answered already
         assert not wait(lambda: confirm.property("visible"), 0.3) and did.quits == [] and win.isVisible()
         close = cover.findChild(QObject, "quittingClose")         # Close window closes the window again, and nothing else
-        centre = close.mapToScene(close.boundingRect().center()).toPoint()
-        QTest.mouseClick(win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, centre)
+        center = close.mapToScene(close.boundingRect().center()).toPoint()
+        QTest.mouseClick(win, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, center)
         assert wait(lambda: not win.isVisible()) and did.quits == []
         slow.let(URL, "placed"), did.over.set()                   # what it waited for ends: AppKata goes
         assert wait(lambda: did.quits == [1])

@@ -135,7 +135,7 @@ def has_remote(name: str = FLATHUB, system: bool = False) -> bool:
     and a remote of that name with any other address is not it (`not_flathub`). It was known by
     its name alone, and a name is anyone's to take: flatpak names the remote a bundle brings after
     the file its address ends in, so `https://elsewhere.example/flathub.flatpakrepo` became the
-    user's `flathub`, and every Flathub install after it came from there, labelled Flathub's
+    user's `flathub`, and every Flathub install after it came from there, labeled Flathub's
     (pr-review of #779, B1-1)."""
     if name == FLATHUB:
         return is_flathub(remote_urls(system).get(name, ""))

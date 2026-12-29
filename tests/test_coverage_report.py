@@ -18,7 +18,7 @@ def files():
     }
 
 
-def test_files_are_totalled_by_area_in_the_areas_order():
+def test_files_are_totaled_by_area_in_the_areas_order():
     by = cr.totals(files())
     assert list(by) == ["trust", "scripts"]
     assert by["trust"] == {"files": 2, "lines": 75.0, "branches": 75.0, "lineCount": 8, "linesReached": 6,

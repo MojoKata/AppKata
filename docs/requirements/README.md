@@ -11,7 +11,7 @@ takes more than a sentence, is in the [architecture](../architecture/README.md).
 [`../requirements-trace.md`](../requirements-trace.md) maps the sentences of R17 to the tests that
 show them.
 
-**How the requirements are organised.** Each section below has a file of its own, R1 to R17. A
+**How the requirements are organized.** Each section below has a file of its own, R1 to R17. A
 section's items are numbered within it: `R17.4` is item 4 of the app sandboxing section, and
 `R17.6.2` item 2 under it. A reference names an item by its id, and the doc check
 (`tests/test_doccheck.py`) fails on an id that names nothing.
@@ -27,9 +27,9 @@ section's items are numbered within it: `R17.4` is item 4 of the app sandboxing 
    present tense, and carry no dates, versions or status of their own; git holds their
    history, and the repository's README says where the build stands.
 4. **Questions, gaps and other issues** are GitHub issues, cited by number and linked to the
-   issue: `[Q#n]` a question that waits on a decision (labelled `question`), `[G#n]` a gap, a
+   issue: `[Q#n]` a question that waits on a decision (labeled `question`), `[G#n]` a gap, a
    part not yet specified or built, and `[#n]` any other issue. The open ones are the
-   [issues labelled `gap`](https://github.com/MojoKata/AppKata/issues?q=is%3Aissue+is%3Aopen+label%3Agap)
+   [issues labeled `gap`](https://github.com/MojoKata/AppKata/issues?q=is%3Aissue+is%3Aopen+label%3Agap)
    and [`question`](https://github.com/MojoKata/AppKata/issues?q=is%3Aissue+is%3Aopen+label%3Aquestion).
 
 # 1. Platform and architecture

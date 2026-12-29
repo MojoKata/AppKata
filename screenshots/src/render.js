@@ -260,7 +260,7 @@ function tipBtn(x, y, ic, T, o = {}) {      // a 32 px icon-only button; o: acce
   const fg = o.disabled ? T.faint : o.accent ? '#ffffff' : o.danger ? T.err : T.muted;
   return rect(x, y, sz, sz, 9, fill, o.accent || o.disabled ? {} : { stroke: T.border }) + icon(ic, x + (sz - 16) / 2, y + (sz - 16) / 2, 16, fg);
 }
-function tipLeft(xr, cy, label, T) {          // a tooltip ending at xr, centred on cy
+function tipLeft(xr, cy, label, T) {          // a tooltip ending at xr, centered on cy
   const w = tw(label, 12, { bold: true }) + 20;
   return rect(xr - w, cy - 13, w, 26, 7, T.tipBg) + text(xr - w / 2, cy + 4.5, label, { size: 12, weight: 700, fill: T.tipFg, anchor: 'middle' });
 }
@@ -740,7 +740,7 @@ function catalogTile(x, y, w, h, key, T, o = {}) {
   const dim = a.veto;
   s += rect(x, y, w, h, 16, T.surface, { filter: 'card' });
   s += rect(x + 0.5, y + 0.5, w - 1, h - 1, 16, 'none', { stroke: o.selected ? T.accent : a.veto ? T.err : T.border, sw: o.selected ? 2 : 1 });
-  // soft glow of the icon colours behind the icon
+  // soft glow of the icon colors behind the icon
   const glow = linGrad([[0, a.grad[0], T.dark ? 0.16 : 0.12], [1, a.grad[1], 0]], 1, 1);
   s += rect(x + 1, y + 1, w - 2, 88 * k, 15, `url(#${glow})`);
   const g = dim ? `<g opacity="0.55">` : '<g>';
@@ -1901,7 +1901,7 @@ function exploreDialog(T) {
     s += text(x0 + 14, y + 44, dl[0], { size: 12, fill: T.muted });
     s += icon('star', x0 + 14, y + 52, 12, T.star);
     s += text(x0 + 30, y + 62, `${stars}   ${lang}   updated ${upd}`, { size: 11, fill: T.faint });
-    // icon-only actions, labelled by tooltips (R7.7.3)
+    // icon-only actions, labeled by tooltips (R7.7.3)
     const added = flag === 'source', bx = x0 + iw - 12 - 32, by = y + 21;
     s += added ? rect(bx, by, 32, 32, 9, T.track) + icon('check', bx + 8, by + 8, 16, T.faint)
                : rect(bx, by, 32, 32, 9, T.accent) + icon('plus', bx + 8, by + 8, 16, '#ffffff');
@@ -1944,7 +1944,7 @@ function versionsDetail(T) {
     if (flag === 'kept') s += pill(x0 + 30 + tw(v, 13, { mono: true }) + 8, ry + 9, 'Kept', { bg: T.track, fg: T.muted, size: 10, h: 18 }).s;
     s += text(x0 + pw - 86, ry + 23, d, { size: 12, fill: T.faint, anchor: 'end' });
     if (mine) s += text(x0 + pw - 14, ry + 23, 'Installed', { size: 12, weight: 700, fill: T.ok, anchor: 'end' });
-    else {      // icon-only, labelled by tooltips (R5.7.5.1)
+    else {      // icon-only, labeled by tooltips (R5.7.5.1)
       const kept = flag === 'kept';
       s += tipBtn(x0 + pw - (kept ? 72 : 38), ry + 4, top ? 'update' : 'download', T, { accent: top, size: 28 });
       if (kept) s += tipBtn(x0 + pw - 38, ry + 4, 'trash', T, { danger: true, size: 28 });

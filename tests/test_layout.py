@@ -104,7 +104,7 @@ Window {
         x: 10; y: 120; width: 200; height: 60; color: "white"
         Flickable { anchors.fill: parent; clip: true; contentY: 100; contentHeight: 400
                     Text { text: "scrolled out of view, past the card's top" }
-                    Rectangle { y: 300; width: 150; height: 30; color: "grey"
+                    Rectangle { y: 300; width: 150; height: 30; color: "gray"
                                 Text { text: "a card scrolled out of view, still too narrow for this" } } }
     }
 }

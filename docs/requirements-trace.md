@@ -192,7 +192,7 @@ differ from its list (review 3, harness B).
 | R17.6.3 | GTK4 is told not to ask: the launcher | harness:filedialogs-lmde7, claim |
 | R17.6.3 | The flag is GTK's alone: | statement |
 | R17.6.3 | GTK3 ignores it and never asked, and GLib's | harness:filedialogs, harness:consumers, claim |
-| R17.6.3 | GTK4's other portal dialogs (print, colour) are the | statement |
+| R17.6.3 | GTK4's other portal dialogs (print, color) are the | statement |
 | R17.6.3 | Qt 6.5+ reads the marker and probes the | harness:filedialogs-lmde7, claim |
 | R17.6.3 | Qt up to 6.4 looks for the runtime-dir | harness:filedialogs, claim |
 | R17.6.3 | Chromium/Electron reads version first, which is denied, and | harness:consumers, claim |

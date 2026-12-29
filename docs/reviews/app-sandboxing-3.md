@@ -53,7 +53,7 @@ Nothing of review 3 is open (2026-10-24).
 
 | 3 | `docs/sandbox-exposure.md`, `scripts/sandbox/exposure.py`, `tests/test_sandbox_exposure.py`; the field test's EXP check | the sandbox shows something nobody listed | 1c2c005 | F18: with its rows taken out, tier 1 flags the five `/sys` binds and a run flags the MAC addresses. Also re-introduced and flagged: an agent socket passed into the environment, round three's R3-1 (the desktop entries back in view), the runtime folder bound whole | R3-7 to R3-12 |
 
-| 4 | `tests/test_sandbox_one_fact.py` | one fact decided in two places; with H, a name standing in for behaviour | 58e8d3b | F7: Budgie:GNOME and Phosh:GNOME, run against the compositors' globals. Also re-introduced and flagged: round seven's R7-1 (KDE on the allowlist) and round one's `$cwd` bind with no rule | R3-13; R2-F12 again, from the support status |
+| 4 | `tests/test_sandbox_one_fact.py` | one fact decided in two places; with H, a name standing in for behavior | 58e8d3b | F7: Budgie:GNOME and Phosh:GNOME, run against the compositors' globals. Also re-introduced and flagged: round seven's R7-1 (KDE on the allowlist) and round one's `$cwd` bind with no rule | R3-13; R2-F12 again, from the support status |
 
 | 5 | `tests/test_sandbox_surfaces.py` | a surface narrower than the grant set it shows | 04551d2 | F9, F10 and F11, each found on its first run. Also re-introduced and flagged: round three's R3-2 (a Strict set's folder shown, never bound) and a chip dropped | R3-14, R3-15 |
 
@@ -484,7 +484,7 @@ Mint 21.3, Ubuntu 25.04):
 - the host name. The UTS namespace is new, but bwrap keeps the name.
 
 Together with F18's values from `/sys` (MAC addresses, USB serials, the hardware model), any app can
-recognise the machine, and a networked one can report it. 17.4 says "/etc read-only", which hides the
+recognize the machine, and a networked one can report it. 17.4 says "/etc read-only", which hides the
 machine-id inside a folder name. 17.17 names none of them.
 
 **How it slipped past.** As F18: nothing listed what is in view.
@@ -730,7 +730,7 @@ The launcher is a `/bin/sh` script. It passes each allow-listed variable that it
 Bash sets `TERM=dumb` when `TERM` is unset, even when it runs as `sh`; dash, Debian and Ubuntu's
 `/bin/sh`, doesn't. So on RHEL, AlmaLinux, Rocky and Fedora, an app started from the menu, a
 shortcut or AppKata gets `TERM=dumb`, which it was never given. A terminal inside it, or a tool it
-runs, then turns off colour and line editing.
+runs, then turns off color and line editing.
 
 Shown in the Rocky 9 tier: a launcher started with no `TERM` gave the app `TERM=dumb`. The field
 test's exposure check flagged it as a variable never set at launch. The inventory now judges a
@@ -1182,7 +1182,7 @@ The owner took five decisions in a walk thru, one item at a time, then approved 
 | R3-7 | State the machine-id, boot id and host name in 17.17, with F18's `/sys` values | a machine-id per app, together with narrowing `/sys` once real GPUs show it's safe |
 | R3-8 | State the general case in 17.9 and 17.17, and warn in Settings → Sandbox and App Detail when the session bus is abstract and the app has network | each networked app on a network of its own (`pasta`, `slirp4netns`) |
 | R3-15 | A "No XWayland" chip, shown only when the grant is off | — |
-| R3-16 | Hand over option values (`--name=VALUE`, and `-oVALUE` with an absolute path) and folders, where the portal can, with today's behaviour as the fallback; 17.6.2 says exactly what is handed over | files still to be made |
+| R3-16 | Hand over option values (`--name=VALUE`, and `-oVALUE` with an absolute path) and folders, where the portal can, with today's behavior as the fallback; 17.6.2 says exactly what is handed over | files still to be made |
 | R3-18, F15 | Pass `TZ`, every `LC_*`, Qt's scaling and the input-method variables; the proxy variables only with the network grant; let Standard apps reach the IBus and Fcitx portals, if a run in the session image shows they work | accessibility, through a filtered AT-SPI proxy |
 
 **A second walk thru (2026-10-18)** took what review 2 left open, after the fix pass, nine items

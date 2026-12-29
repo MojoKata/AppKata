@@ -71,7 +71,7 @@ R3.3. **Hero image.** AppKata uses the first one it finds:
 3. Fastlane `featureGraphic.png`.
 4. The forge's social-preview image.
 5. The first non-badge image in the README.
-6. A generated banner from the icon's colours.
+6. A generated banner from the icon's colors.
 
 R3.4. **README.**
 

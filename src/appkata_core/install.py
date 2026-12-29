@@ -2414,7 +2414,7 @@ def _install_bundle(file: str, add_flathub: bool = False, had_it: bool = False) 
     even when the install then fails. It names the remote after the file the address ends in, so
     a release's bundle that named `https://elsewhere.example/flathub.flatpakrepo` left a user
     without Flathub of their own, as Linux Mint ships it, a remote `flathub` that isn't Flathub,
-    and AppKata installed every Flathub app after it from there, labelled Flathub's and signed
+    and AppKata installed every Flathub app after it from there, labeled Flathub's and signed
     (pr-review of #779, B1-1); any other name a link can use (R16.1.3) could be taken the same way.
 
     So the user's remotes are read before and after, and what the bundle added is taken out again,

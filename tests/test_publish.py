@@ -167,7 +167,7 @@ def _field_test(tmp_path, **env):
 def test_field_test_opens_the_release_issue_and_one_under_it_per_environment(tmp_path):
     """publish.sh field-test (the walk thru of 2026-10-30, item 4): the release's issue, then one per
     environment docs/testing.md names, with field-test.sh --issue-body's checklist, each made a
-    sub-issue of the release's; all labelled field-test."""
+    sub-issue of the release's; all labeled field-test."""
     import sys
     sys.path.insert(0, os.path.join(ROOT, "scripts", "sandbox"))
     import fieldtest_questions as fq
