@@ -260,5 +260,21 @@ def _runs(pid: int) -> bool:
 
 def launch(rec: dict) -> None:
     """Start the installed copy (the GUI then quits)."""
-    subprocess.Popen([rec["exec"]], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     env={k: v for k, v in os.environ.items() if k not in ("APPIMAGE", "APPDIR", "ARGV0", "OWD")})
+    start_again(rec["exec"])
+
+
+def start_again(exe: str) -> None:
+    """Start AppKata from this AppKata, which then quits: the installed copy, or the new version at
+    a restart. It begins as a start by the user does: with the user's environment, and what this
+    start was told that the next is to keep as arguments (`--data-dir`).
+
+    It was given this process's whole environment, the names this process wrote for itself
+    (platform.set_own) among them. In the new process those were names the user had set: nothing
+    recorded them as its own, so every app it opened was given `QT_FORCE_STDERR_LOGGING` (a Qt
+    app then writes its messages to a standard error that goes nowhere) and `--data-dir`'s
+    `APPKATA_DATA` (PR #1018's review, P1-5). Begun from the user's environment, the new process
+    writes and records its own again, as any start does, and the packaging's start records its
+    (AppRun; the Windows build's first hook)."""
+    from .platform import child_env, own_data_dir
+    kept = ["--data-dir", own_data_dir()] if own_data_dir() else []
+    subprocess.Popen([exe, *kept], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=child_env())

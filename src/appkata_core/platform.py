@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import errno
 import os
 import platform as _p
@@ -50,6 +51,192 @@ def data_dir() -> str:
     return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "appkata")
 
 
+# ---------------------------------------------------------------- what a started app inherits (CR1, #982)
+# What this process wrote into its own environment after it began (set_own): each name, and what was there (None: nothing).
+_own: dict[str, str | None] = {}
+# What the packaging's start wrote before any of AppKata's code ran (the AppImage's AppRun; the Windows build's
+# first hook, packaging/windows/rth_users_environment.py, for what PyInstaller's then write): it names what is set
+# in APPKATA_SET, and keeps what the user's environment held under each name in APPKATA_WAS_<name>.
+SET_BY_START, WAS = "APPKATA_SET", "APPKATA_WAS_"
+# What an AppImage's runtime gives the program in it, which is AppKata and no program AppKata starts.
+APPIMAGE_RUNTIME = ("APPIMAGE", "APPDIR", "ARGV0", "OWD")
+# What the Windows build's start writes for the program in it, beyond what its first hook records: PyInstaller's
+# bootloader's own names, and lists the start puts its own folder into.
+FROZEN_PREFIX = "_PYI_"
+FROZEN_LISTS = ("PATH",)
+# What a library AppKata imports writes into the environment by being imported, where the user's holds none or an
+# empty one, and the modules whose import does it: PySide6's own default for its enums (shiboken's support package).
+WRITTEN_AT_IMPORT = {"PYSIDE6_OPTION_PYTHON_ENUM": ("PySide6", "shiboken6")}
+
+
+def set_own(name: str, value: str, unless_set: bool = False) -> None:
+    """Write a setting for this process into its environment, and remember what was there, so that
+    no app it starts is given it (child_env). `unless_set`: only where the user's environment has
+    none of that name. The one way the source writes to the environment: a write anywhere else
+    reaches every app started later, as `QT_QUICK_BACKEND=software` did (PR #970's review, P2-3)."""
+    if unless_set and name in os.environ:
+        return
+    _own.setdefault(name, os.environ.get(name))
+    os.environ[name] = value
+
+
+def note_before_imports(env=None, imported=None) -> None:
+    """Remember what the user's environment holds under each name an import is about to write
+    (`WRITTEN_AT_IMPORT`), as set_own remembers what it writes over, so that child_env gives a
+    started program the user's. Called by the `appkata` package as it is first imported, which
+    every entry does before any of Qt: `python -m appkata` from source and in the AppImage, and
+    the Windows build's own script.
+
+    PySide6 writes `PYSIDE6_OPTION_PYTHON_ENUM=True` at its first import. The Windows build's
+    first hook records the name, but AppRun doesn't and a run from source records nothing, so
+    there every program AppKata started was given it where the user had none (PR #1018's review,
+    P2-7). A name the packaging's start recorded already is left to that record, and one whose
+    module is imported already can't be told from the user's own and is left as it is.
+
+    `env` and `imported` are this process's, given by a test."""
+    env = os.environ if env is None else env
+    imported = sys.modules if imported is None else imported
+    for name, modules in WRITTEN_AT_IMPORT.items():
+        if name in _own or name in env.get(SET_BY_START, "").split() or any(m in imported for m in modules):
+            continue
+        _own[name] = env.get(name)
+
+
+def own_data_dir() -> str:
+    """The data folder this start was given with `--data-dir`, "" where it was given none. It is
+    this process's own (set_own), so no program it starts is given it in its environment; an
+    AppKata it starts, or has its setup start, is given it as that argument again (PR #1018's
+    review, P1-4 and P1-5)."""
+    return os.environ.get("APPKATA_DATA", "") if "APPKATA_DATA" in _own else ""
+
+
+def _environment_block(address: int) -> dict[str, str]:
+    """The names and values of an environment as Windows keeps one, at that address: UTF-16
+    texts `name=value`, each ended by a zero and the last by one more. A name may begin with `=`
+    (Windows' own, the folder each drive is at), so its `=` is looked for from the second
+    character, as Python does for `os.environ`."""
+    units, count = ctypes.cast(address, ctypes.POINTER(ctypes.c_uint16)), 0
+    while units[count] or units[count + 1]:
+        count += 1
+    names = {}
+    for entry in ctypes.string_at(address, count * 2).decode("utf-16-le", "surrogatepass").split("\0"):
+        name, equals, value = entry[1:].partition("=")
+        if entry and equals:
+            names[entry[0] + name] = value
+    return names
+
+
+def windows_environment() -> dict[str, str]:
+    """Windows' own copy of this process's environment, each name in the case it was set in
+    (`Path`, `SystemRoot`, `windir`): what a program started through the shell is given, and
+    what one from Explorer has. Python's `os.environ` holds the same names in capitals."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetEnvironmentStringsW.argtypes, kernel32.GetEnvironmentStringsW.restype = [], ctypes.c_void_p
+    kernel32.FreeEnvironmentStringsW.argtypes, kernel32.FreeEnvironmentStringsW.restype = [ctypes.c_void_p], ctypes.c_int
+    block = kernel32.GetEnvironmentStringsW()
+    if not block:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return _environment_block(block)
+    finally:
+        kernel32.FreeEnvironmentStringsW(block)
+
+
+def _inside(path: str, folder: str) -> bool:
+    path, folder = os.path.normcase(os.path.abspath(path)), os.path.normcase(os.path.abspath(folder))
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def child_env(env=None, own: dict | None = None, frozen_home: str | None = None, no_case: bool | None = None) -> dict[str, str]:
+    """The environment for a program AppKata starts that isn't AppKata: this process's, less what
+    AppKata's packaging and its start added for AppKata alone, each name as the user's environment
+    had it (CR1, #982). An app opened from AppKata is given what the same app is given from the
+    app menu or the Start menu.
+
+    They were all passed on. On Windows an app opened with Open had `QT_PLUGIN_PATH` and
+    `QML2_IMPORT_PATH` pointing into AppKata's own folder, `_PYI_ARCHIVE_FILE` and
+    `_PYI_PARENT_PROCESS_LEVEL`, AppKata's folder first in `PATH` and
+    `QT_QUICK_CONTROLS_STYLE=Basic`, and from the Start menu none of them (PR #970's VM run 2):
+    a Qt app then looks for its plugins among another Qt's, and a Qt Quick Controls app that
+    names no style draws in Basic. On Linux an app with no launcher had the AppImage's
+    `PYTHONPATH`, `PYTHONNOUSERSITE` and `PYTHONDONTWRITEBYTECODE` (a Python program then sees
+    none of the user's own packages), and the runtime's `APPIMAGE`, `APPDIR`, `ARGV0` and `OWD`.
+    And `--data-dir` reached every one as `APPKATA_DATA`.
+
+    Four kinds, each taken out by what made it:
+    - what this process wrote (set_own), or a library it imports wrote at its import
+      (note_before_imports): the name is as it was before;
+    - what the packaging's start wrote (AppRun; the Windows build's first hook, for Qt's names
+      that PyInstaller's hook then assigns): the names in `APPKATA_SET`, each as
+      `APPKATA_WAS_<name>` kept it, and those names of AppKata's own;
+    - the AppImage runtime's four, where this AppKata is the program of the AppImage they name;
+    - the Windows build's (`frozen_home`, PyInstaller's folder): the bootloader's own names, and
+      that folder's entries in `PATH`.
+
+    The Windows build's Qt names were judged here by where they point: dropped when into
+    PyInstaller's folder. But PyInstaller's hook assigns them outright before AppKata runs, so
+    what a user had set was gone by then, and an app was given none of it (PR #1018's review,
+    P1-6). They are recorded before that hook now, and given back as AppRun's are: one way for
+    both builds.
+
+    On Windows it is made from Windows' own copy of the environment, which has each name in
+    the case it was set in, and a name is found in it whatever its case, as Windows finds one.
+    It was made from `os.environ`, where Python keeps Windows' names in capitals: an app opened
+    by Open had `PATH`, `SYSTEMROOT` and `WINDIR` where Explorer, and a start through the shell,
+    give it `Path`, `SystemRoot` and `windir` (PR #1018's Windows VM run at 0a24ee4, item 2).
+    Windows itself reads them alike, but a program that lists its environment, or passes it on
+    to one that tells them apart, saw other names by the road it was opened.
+
+    `env`, `own` and `frozen_home` are this process's, and `no_case` whether its names have no
+    case, given by a test."""
+    no_case = OS == "windows" if no_case is None else no_case
+    if env is None:
+        env = os.environ
+        if OS == "windows":
+            try:
+                env = windows_environment()
+            except Exception:       # noqa: BLE001 — Python's copy then: the same names and values, in capitals
+                pass
+    theirs = dict(env)              # a copy: this process's own is never changed here
+    cased = {name.upper(): name for name in theirs} if no_case else {}
+
+    def at(name: str) -> str:
+        """The name as this environment has it."""
+        return cased.get(name.upper(), name) if no_case else name
+
+    def put(name: str, value: str | None) -> str | None:
+        """Set the name, or (None) take it out; what it held."""
+        held = theirs.get(at(name))
+        if value is None:
+            theirs.pop(at(name), None)
+        else:
+            theirs[at(name)] = value            # in its place, where it is there
+            if no_case:
+                cased.setdefault(name.upper(), name)
+        return held
+
+    for name, was in (_own if own is None else own).items():
+        put(name, was)
+    for name in (put(SET_BY_START, None) or "").split():
+        put(name, put(WAS + name, None))
+    for name in [n for n in theirs if (n.upper() if no_case else n).startswith(WAS)]:
+        del theirs[name]
+    appdir = theirs.get("APPDIR") or ""
+    if appdir and _inside(os.path.realpath(__file__), os.path.realpath(appdir)):
+        for name in APPIMAGE_RUNTIME:
+            theirs.pop(name, None)
+    home = getattr(sys, "_MEIPASS", None) if frozen_home is None else frozen_home
+    if home:
+        # Windows' names have no case: the environment may hold `Path`
+        for name in list(theirs):
+            upper = name.upper()
+            if upper.startswith(FROZEN_PREFIX):
+                del theirs[name]
+            elif upper in FROZEN_LISTS:
+                theirs[name] = os.pathsep.join(p for p in theirs[name].split(os.pathsep) if not (p and _inside(p, home)))
+    return theirs
+
+
 # ---------------------------------------------------------------- the data folder's lock (R1.9)
 # The byte Windows' lock is on: far past anything the file will hold, and past what a read can ask for. A read is
 # refused when the bytes it asks for meet a locked one, and it asks for its buffer's size, at most 4 GB from where
@@ -57,25 +244,65 @@ def data_dir() -> str:
 LOCK_AT = 0x7FFFFFFF00000000
 
 
+class Overlapped(ctypes.Structure):
+    """Windows' OVERLAPPED, which carries the offset of a lock on bytes: two fields the size of a
+    pointer, the offset's low and high 32 bits, and a handle. Declared here, with widths that are
+    the same on every system (`wintypes.DWORD` is 8 bytes off Windows), so that a test anywhere
+    holds its layout (CR1, #1008)."""
+    _fields_ = [("Internal", ctypes.c_void_p), ("InternalHigh", ctypes.c_void_p), ("Offset", ctypes.c_uint32),
+                ("OffsetHigh", ctypes.c_uint32), ("hEvent", ctypes.c_void_p)]
+
+
+# The two calls as kernel32 declares them: HANDLE, DWORDs and the OVERLAPPED's address in, BOOL out.
+_LOCK_FILE_EX = ([ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(Overlapped)], ctypes.c_int)
+_UNLOCK_FILE_EX = ([ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(Overlapped)], ctypes.c_int)
+_LOCK_VIOLATION = 33            # ERROR_LOCK_VIOLATION: another handle has the byte
+
+
+def _kernel32():
+    """kernel32 with its two calls for a lock on bytes declared, and with Windows' error kept for
+    `ctypes.get_last_error` (`use_last_error`): without it the error read after a refusal is some
+    earlier call's, a held lock is no longer told from no lock at all, and every second start goes
+    by the socket alone (the race of PR #970's P1-2)."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.LockFileEx.argtypes, kernel32.LockFileEx.restype = _LOCK_FILE_EX
+    kernel32.UnlockFileEx.argtypes, kernel32.UnlockFileEx.restype = _UNLOCK_FILE_EX
+    return kernel32
+
+
 def _lock_far_byte(fd: int) -> None:
     """Windows' lock on the one byte at LOCK_AT of an open file, for this handle alone and without
-    waiting (LockFileEx; `msvcrt.locking` reaches no byte past 2 GB). An OSError when it isn't had:
-    EACCES when another handle has it."""
-    import ctypes
-    import msvcrt
-    from ctypes import wintypes
+    waiting (LockFileEx, which takes the byte's place with the call: the handle's own position
+    stays where it is, and UnlockFileEx names the same byte). An OSError when it isn't had: EACCES
+    when another handle has it.
 
-    class Overlapped(ctypes.Structure):
-        _fields_ = [("Internal", ctypes.c_void_p), ("InternalHigh", ctypes.c_void_p), ("Offset", wintypes.DWORD),
-                    ("OffsetHigh", wintypes.DWORD), ("hEvent", wintypes.HANDLE)]
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.LockFileEx.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(Overlapped)]
-    kernel32.LockFileEx.restype = wintypes.BOOL
+    This said `msvcrt.locking` reaches no byte past 2 GB, as the reason for ctypes. It does: after
+    a seek to that byte it locks it, and a LockFileEx there by another handle is then refused
+    (PR #970's VM run 4; CR1, #1008)."""
+    import msvcrt
     at = Overlapped(Offset=LOCK_AT & 0xFFFFFFFF, OffsetHigh=LOCK_AT >> 32)
     exclusive_at_once = 0x2 | 0x1               # LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY
-    if not kernel32.LockFileEx(msvcrt.get_osfhandle(fd), exclusive_at_once, 0, 1, 0, ctypes.byref(at)):
+    if not _kernel32().LockFileEx(msvcrt.get_osfhandle(fd), exclusive_at_once, 0, 1, 0, ctypes.byref(at)):
         code = ctypes.get_last_error()
-        raise OSError(errno.EACCES if code == 33 else errno.EIO, f"LockFileEx: Windows' error {code}")      # 33: ERROR_LOCK_VIOLATION
+        raise OSError(errno.EACCES if code == _LOCK_VIOLATION else errno.EIO, f"LockFileEx: Windows' error {code}")
+
+
+def release_lock(fd: int, windows: bool = os.name == "nt") -> None:
+    """Give back a lock hold_lock took, on purpose and before the process ends: unlock, then close
+    the file. On Windows the unlock is its own call, on the byte that was locked (UnlockFileEx at
+    LOCK_AT): a closed handle's locks are the system's to let go, "however, the time it takes for
+    the operating system to unlock these locks depends upon available system resources"
+    (Microsoft's LockFileEx page, which says to unlock before closing), and a start made right
+    after one that gave the lock back would find it held (CR1, #986). An unlock that fails changes
+    nothing: the close follows, and is the lock's end as before. `flock`'s lock ends with its
+    open file, at the close."""
+    try:
+        if windows:
+            import msvcrt
+            at = Overlapped(Offset=LOCK_AT & 0xFFFFFFFF, OffsetHigh=LOCK_AT >> 32)
+            _kernel32().UnlockFileEx(msvcrt.get_osfhandle(fd), 0, 1, 0, ctypes.byref(at))
+    finally:
+        os.close(fd)
 
 
 def _lock(fd: int, windows: bool = os.name == "nt") -> bool | None:

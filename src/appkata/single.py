@@ -11,11 +11,11 @@ import json
 import os
 import time
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Signal, qInstallMessageHandler
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
 from appkata_core.db import private_dir
-from appkata_core.platform import data_dir, hold_lock
+from appkata_core.platform import data_dir, hold_lock, release_lock
 
 
 def _user() -> str:
@@ -89,11 +89,33 @@ def be_first() -> bool | None:
 
 def let_go() -> None:
     """Give the data folder's lock back before the process ends: a start that held it to keep
-    something and opens no AppKata (app.py, the setup's own start). The file stays (be_first)."""
+    something and opens no AppKata (app.py, the setup's own start). The file stays (be_first).
+    Unlocked, then closed (platform.release_lock): the next start may be made at once, and is to
+    find the lock free. An AppKata that quits gives nothing back by hand: its lock is its
+    process's to the end (R1.9), so that no start opens beside a process that is still ending."""
     global _first
     if _first is not None:
-        os.close(_first[1])
-        _first = None
+        fd, _first = _first[1], None
+        release_lock(fd)
+
+
+# ---------------------------------------------------------------- Qt's messages in Python, and the hand-overs they must not meet
+_handler = None         # the handler in Python for Qt's messages that this process installed (install_message_handler)
+
+
+def install_message_handler(handler) -> None:
+    """Install the process's one handler in Python for Qt's messages (app.py's, R14.2): once, for
+    the process's life, and after its last hand-over. The one place the source installs one, so
+    that hand_over knows of it.
+
+    A second one is refused: installing another, or none, makes PySide forget the first while a
+    thread of Qt's may be on its way into it, and the process ends with a segmentation fault
+    (hand_over has it; PR #970's round 3)."""
+    global _handler
+    if _handler is not None:
+        raise RuntimeError("Qt's message handler is installed already: one is installed, once, and never replaced or taken out")
+    _handler = handler
+    qInstallMessageHandler(handler)
 
 
 # What a hand-over came to (hand_over): the running AppKata answered that it took the message, or
@@ -129,7 +151,8 @@ def hand_over(msg: dict, timeout_ms: int = 800, answer_ms: int = 3000) -> str:
     open, and any other failure to connect is an AppKata that is there.
 
     A hand-over is made while Qt's messages go to no Python: the caller installs its handler for
-    them (app.py, qt_messages) only once its hand-overs are over. Every call of QLocalSocket's
+    them (app.py, qt_messages; install_message_handler) only once its hand-overs are over, and
+    one asked for after that is refused with a RuntimeError. Every call of QLocalSocket's
     holds Python's lock for as long as it takes (none of them releases it in PySide6 6.12, the three
     waits included: its typesystem releases it for QIODevice's and QAbstractSocket's waits, and
     QLocalSocket's own aren't among them), and a message handler in Python needs that lock on
@@ -162,7 +185,20 @@ def hand_over(msg: dict, timeout_ms: int = 800, answer_ms: int = 3000) -> str:
     5 + 0.8 + 3 = 8.8 s; or none did, and it is UNANSWERED after those 5 s. It is rare, and it is
     Qt's wait: this text said every wait had a bound of this function's, which on Windows that one
     hasn't (#845's review, P6-4; CR1, #939)."""
+    _before_the_handler()
     return _hand_over(msg, timeout_ms, answer_ms)       # the socket is gone when this returns: it is its own
+
+
+def _before_the_handler() -> None:
+    """Refuse a hand-over once this process has a handler in Python for Qt's messages. Safe for any
+    caller, and not by its callers' order: hand_over took the handler out itself, which is the
+    crash its docstring has, and since then only main()'s order kept a hand-over and the handler
+    apart, with nothing to check it. A caller after the install (ask_again once the window is
+    open, an action that asks the running AppKata something) would be #932's hang, with every
+    test passing (CR1, #993)."""
+    if _handler is not None:
+        raise RuntimeError("hand-over refused: Qt's message handler in Python is installed (a start makes its hand-overs before "
+                           "single.install_message_handler)")
 
 
 # How a connect fails when no AppKata is there: no socket of that name, or one nobody listens on (a crash's).
@@ -223,6 +259,7 @@ def ask_again(msg: dict, seconds: float | None = None) -> str:
     Each asking is a new connection, and an AppKata that was held reads them all when it is free:
     the message's `start` (start_id) lets it act on the first and only answer the rest. Each wait is
     short, so that a quitting AppKata's end is seen soon after it."""
+    _before_the_handler()       # at once, and not only when an asking is made: the lock may be this start's first
     until = time.monotonic() + (ASK_AGAIN_S if seconds is None else seconds)
     while True:
         left = until - time.monotonic()
@@ -275,9 +312,24 @@ class Server(QObject):
                             self.received.emit(msg)     # acted on here and now (app.py, from_other)...
                             if start is not None:
                                 self._acted.append(start)
-                        sock.write(_ANSWER)         # ...and only then answered: the start that sent it knows it was taken
-                        sock.flush()
-                    sock.disconnectFromServer()
+                        # ...and only then answered: the start that sent it knows it was taken. The write is the last
+                        # call Python makes on this socket: Qt deletes it, which closes it, once the answer is written
+                        sock.bytesWritten.connect(sock.deleteLater)
+                        sock.write(_ANSWER)
+                    else:
+                        sock.disconnectFromServer()     # nothing to answer, and nothing written that a thread of Qt's could be at
+            # What follows the answer's write is Qt's own, connected signal to slot, with no Python in it: to
+            # `deleteLater`, which is a slot of Qt's (`disconnectFromServer` is none, and PySide makes one of it in
+            # Python, or for a socket Qt made, as these are, makes none and warns). It was
+            # `flush()` and `disconnectFromServer()` called from here, each of which waits for the pipe writer's mutex
+            # with Python's lock held; and on Windows that writer warns from a thread of the system's pool, under
+            # its mutex, when the start at the other end has gone ("QWindowsPipeWriter: write failed."), which with
+            # the handler in (this AppKata has it for its life) waits for Python's lock: each for the other, and an
+            # AppKata held for good, there and silent to every later start. #932's class, on the answering side
+            # (CR1, #997). PR #970's VM run 3 met the warning for every client that closed 1 to 7 ms after its
+            # write, 701 lines over 2,800 clients, and no hang: the moment is narrow, and nothing bounds it.
+            # The socket is deleted when it is disconnected: each one stayed, the server's, for the AppKata's life.
+            sock.disconnected.connect(sock.deleteLater)
             sock.readyRead.connect(read)
             if sock.bytesAvailable():
                 read()

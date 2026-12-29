@@ -33,6 +33,18 @@ update or uninstall needs administrator rights, AppKata asks for them for that a
 - `pkexec` on Linux.
 - UAC on Windows (R15.2).
 
+A program AppKata starts that isn't AppKata (an installed app by **Open**, a setup or an
+uninstaller, the editor a log opens in) is given the user's environment, as the app menu or the
+Start menu gives it: what AppKata's packaging and its own start set for AppKata alone isn't passed
+on (the AppImage's Python settings and its runtime's `APPIMAGE`, `APPDIR`, `ARGV0` and `OWD`; the
+Windows build's Qt and PyInstaller names, and its own folder in `PATH` and as the first place
+Windows looks for a program's libraries; `--data-dir`'s folder), and a name the user had set is as
+the user set it. AppKata's own setup is such a program too: an
+AppKata it starts is given `--data-dir`'s folder as that argument (R2.11.5).
+An AppKata that AppKata starts itself (**Restart AppKata** to a new version, and the installed
+copy's first start) begins from the user's environment as well, and is given `--data-dir`'s folder
+as that argument.
+
 R1.4. Git operations use the system `git`, which must be 2.34 or newer for SSH signature
 verification. If `git` is missing, AppKata explains how to install it.
 
@@ -120,7 +132,7 @@ local socket (`QLocalServer`), one per user and data folder, and exits. It is on
 system's number for the user where it has no name for it (a container run as a bare user id), so
 AppKata starts there too. The first start on a data folder takes the folder's lock and holds it until
 its process ends, and only the start that holds it opens: starts made at the same moment leave one
-AppKata, and while a process holds the lock an AppKata is there, whatever its socket says. The lock is the system's own, on a file the process keeps open (`appkata.lock`): it ends with the process, however that ends, and what the file holds says nothing. The lock stops no other program reading or copying that file while AppKata runs, so a copy of the data folder made then is whole. The running AppKata shows its window, and for a
+AppKata, and while a process holds the lock an AppKata is there, whatever its socket says. Where the data folder takes no lock (a folder that can't be written, a file system without locks), the socket alone says whether an AppKata is there, starts made at the same moment can leave two, and the App log says that no lock could be made. The lock is the system's own, on a file the process keeps open (`appkata.lock`): it ends with the process, however that ends, and what the file holds says nothing. The lock stops no other program reading or copying that file while AppKata runs. The data folder is backed up with AppKata closed: while AppKata runs its database (`appkata.db`, with its `-wal` and `-shm` files) is open and written to, and a copy of the folder made then can stop at those files on Windows, or hold a database that isn't the one AppKata had. The running AppKata shows its window, and for a
 link the Add source dialog; while a Quit waits for what can't be stopped, its window says only that
 it is quitting, and nothing is taken on (R1.7.3). AppKata's own Windows setup hands over the same
 way why it installed nothing, which the running AppKata says (R2.11.5). The running AppKata answers

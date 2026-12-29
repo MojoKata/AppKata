@@ -375,7 +375,7 @@ like any other Windows window:
 - Its edges resize it, and it keeps its size when moved between monitors with different scaling.
 - Double-clicking the header bar maximizes or restores it, and Alt+Space opens the system menu.
 
-Closing still leaves AppKata in the tray (R1.7.1). On Windows AppKata draws its window with Qt Quick's software backend, not the graphics card's, unless `QT_QUICK_BACKEND` is set in the environment. The choice is AppKata's alone: an app it starts is given no backend the user didn't set. How text is drawn with the graphics card's backend, there as on any system, is R5.2.2's.
+Closing still leaves AppKata in the tray (R1.7.1). On Windows AppKata draws its window with Qt Quick's software backend, not the graphics card's, unless `QT_QUICK_BACKEND`, or Qt's older name for it, `QMLSCENE_DEVICE`, is set in the environment. The choice is AppKata's alone: an app it starts is given no backend the user didn't set. How text is drawn with the graphics card's backend, there as on any system, is R5.2.2's.
 
 R15.14. **Registering with Windows.** All of this is under HKCU and needs no UAC prompt.
 
@@ -402,7 +402,14 @@ R15.16. **Files and processes.**
 - Paths longer than 260 characters use the `\\?\` prefix, so deep archives and Trust clones work
   without Windows' long-path setting.
 - An app AppKata opens is started detached (`DETACHED_PROCESS`), so it keeps running when
-  AppKata quits.
+  AppKata quits. It is given the user's environment (R1.3), also when Windows' shell starts it (a
+  download Windows marked, a setup, an uninstaller): the shell gives a program the environment of
+  the process that asks, which for the moment of that start is the user's. Starts made at the
+  same moment share that change and none waits for another's prompt from Windows; AppKata's own
+  libraries are loaded before the first one, so none is looked for in the user's `PATH` meanwhile.
+  For that moment, and for every start of a program (the shell's or not), nor is AppKata's own
+  folder the first place Windows looks for a started program's libraries, which is Windows' own
+  order, as from Explorer.
 
 R15.17. **TLS certificates** are checked by Windows itself (`truststore`). Python's own check sees
 only the root certificates already in Windows' store, while Windows fetches missing roots when

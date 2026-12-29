@@ -935,9 +935,8 @@ class Backend(QObject):
         if not exe or not os.path.exists(exe):
             self._toast.emit("error", "Restart failed: new version not found")
             return False
-        import subprocess
         log.info("restarting into %s", exe)
-        subprocess.Popen([exe], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        selfinstall.start_again(exe)            # as a start by the user: nothing this process set for itself goes with it
         return self._quit()
 
     def _setup_ended(self, end) -> None:
@@ -1973,8 +1972,8 @@ class Backend(QObject):
 
         def work():
             self._install_lock.acquire()
-            was = a["installed"]
-            try:
+            try:        # at once: whatever is raised after the lock is taken gives it back (CR1, #983)
+                was = a["installed"]
                 # taken out of the queue while it waited its turn (R4.8.3), or AppKata is quitting (R1.7.3). The
                 # package manager isn't interrupted once it runs, so a queued install that was cancelled went on
                 # and installed: nothing asked here, as _install does

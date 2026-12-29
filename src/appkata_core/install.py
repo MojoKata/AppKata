@@ -34,7 +34,7 @@ from .assets import checksums_for, shown, tools_missing
 from .db import DB, now
 from .forges import Asset
 from .http import UA
-from .platform import OS, apps_dir, data_dir, desktop_dir
+from .platform import OS, apps_dir, child_env, data_dir, desktop_dir
 
 
 log = logging.getLogger("appkata.install")
@@ -1899,7 +1899,24 @@ def start_own_setup(rec: dict, args: str) -> int:
             if not status:              # Windows' check gave no answer (windows.authenticode logs why)
                 raise SetupUnchecked("Update not installed: downloaded setup's digital signature couldn't be checked. Restart to try again")
             raise SetupChanged("Update not installed: downloaded setup's digital signature changed after it was checked. Update again")
-        return windows.shell_execute(setup, args, elevate=False, wait=True, timeout=float("inf"))
+        return windows.shell_execute(setup, own_setup_arguments(args), elevate=False, wait=True, timeout=float("inf"))
+
+
+def own_setup_arguments(args: str) -> str:
+    """The setup's arguments, with the data folder this AppKata was started with (`--data-dir`), if
+    any, as `/DATADIR="<folder>"`: the setup gives it, as `--data-dir`, to each AppKata it starts
+    (appkata.iss, DataDirArgument).
+
+    The setup is started as any program is, with the user's environment, which has nothing of
+    `--data-dir` (platform.child_env), and the AppKatas it starts are given the setup's. So from
+    an AppKata on a folder of its own, the setup's `--setup-stopped` start looked for the AppKata
+    of the default folder, found none, and kept the reason there, where the one waiting for it
+    never read it; and `--after-update` opened AppKata on the default folder (PR #1018's review,
+    P1-4). No folder's name holds a `"` on Windows, and Inno Setup reads a quoted value to its
+    closing quote, a backslash before it included."""
+    from .platform import own_data_dir
+    folder = own_data_dir()
+    return f'{args} /DATADIR="{folder}"' if folder else args
 
 
 # Why AppKata's own setup installed nothing, as the setup says it to the AppKata it starts again
@@ -3053,7 +3070,11 @@ def launch(db: DB, url: str, on_failed=None, grace: float = applog.GRACE):
     is called when it fails to start (R14.2, :func:`applog.watch`): a sandboxed launch can
     fail before the app runs — bwrap refused, the AppImage didn't unpack, a CLI tool refused its
     folder — and the user should see why rather than nothing happening. Returns the watching thread
-    for a portable app (tests join it), else None."""
+    for a portable app (tests join it), else None.
+
+    Every road gives the app the user's environment and nothing of AppKata's own (platform.child_env;
+    CR1, #982): the plain start here, `flatpak run`, a package's menu entry (_launch_package), and on
+    Windows the program itself or the shell's start of it (windows.launch)."""
     row = db.one("SELECT * FROM installs WHERE url=?", (url,))
     if not row:
         raise InstallError("not installed")
@@ -3065,10 +3086,10 @@ def launch(db: DB, url: str, on_failed=None, grace: float = applog.GRACE):
         with out:
             since = out.tell()
             p = subprocess.Popen([rec["exec"]], start_new_session=True, stdin=subprocess.DEVNULL,
-                                 stdout=out, stderr=subprocess.STDOUT)
+                                 stdout=out, stderr=subprocess.STDOUT, env=child_env())
         return applog.watch(p, row["name"], logfile, on_failed, grace, since=since, launcher=bool(rec.get("launcher")))
     elif rec.get("flatpak"):
-        subprocess.Popen(["flatpak", "run", rec["flatpak"]], start_new_session=True)
+        subprocess.Popen(["flatpak", "run", rec["flatpak"]], start_new_session=True, env=child_env())
     elif rec.get("package"):
         from .platform import linux_family
         _launch_package(row["name"], rec["package"], rec.get("manager") or ("apt" if linux_family() == "debian" else "dnf"))
@@ -3372,7 +3393,8 @@ def _launch_package(name: str, package: str, manager: str) -> None:
         cmd = ["gtk-launch", os.path.basename(entries[0])]
     else:
         raise InstallError(f"couldn't open {name}: neither gio nor gtk-launch is on this computer")
-    subprocess.Popen(cmd, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.Popen(cmd, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     env=child_env())
 
 
 def _launch_windows(name: str, rec: dict) -> None:
@@ -3384,7 +3406,8 @@ def _launch_windows(name: str, rec: dict) -> None:
         if rec.get("msix"):
             windows.powershell("$p=Get-AppxPackage | ? PackageFullName -eq $env:AK_N | Select -First 1;"
                                "$id=@((Get-AppxPackageManifest $p).Package.Applications.Application)[0].Id;"
-                               "Start-Process ('shell:AppsFolder\\' + $p.PackageFamilyName + '!' + $id)", {"AK_N": rec["msix"]})
+                               "Start-Process ('shell:AppsFolder\\' + $p.PackageFamilyName + '!' + $id)", {"AK_N": rec["msix"]},
+                               started=True)        # the app's start: the user's environment, as every road's (CR1, #982)
             return
         icon = ((rec.get("entry") or {}).get("DisplayIcon") or "").split(",")[0].strip('"')
         if icon.lower().endswith(".exe") and os.path.isfile(icon) and not re.search(r"unins|uninstall", icon, re.I):

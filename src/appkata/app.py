@@ -37,6 +37,50 @@ def parser() -> argparse.ArgumentParser:
     return ap
 
 
+# Qt's own options that take their value as the next argument (QApplication's and QGuiApplication's, and the xcb
+# platform's own, Qt 6.12), by name, without their dash. Each is taken with `=` too (`-style=fusion`), which is one
+# argument and needs no list. `title` and `icon` (QGuiApplication's, on xcb) and `name` and `visual` (the xcb
+# platform's) were missing, and `appkata -title Notes` read `Notes` as the link (PR #1018's review, P1-11): a
+# test reads the options out of Qt's own libraries now, and a new one fails it until it is put here or judged.
+QT_TAKES_A_VALUE = frozenset({"style", "stylesheet", "platform", "platformpluginpath", "platformtheme", "plugin", "qwindowgeometry",
+                              "qwindowicon", "qwindowtitle", "session", "display", "geometry", "qmljsdebugger",
+                              "title", "icon", "name", "visual"})
+
+
+def qt_options(argv: list[str]) -> tuple[list[str], list[str]]:
+    """The arguments less Qt's own options that have their value apart, and those options with
+    their values, for Qt. `-style fusion` lost its value: `-style` was left to Qt as an argument
+    AppKata doesn't know, and `fusion`, alone, was read as the link (CR1, #1004). Qt takes two
+    dashes as one. Everything after `--` is AppKata's own."""
+    ours, qts, at = [], [], 0
+    while at < len(argv):
+        arg = argv[at]
+        if arg == "--":
+            ours += argv[at:]
+            break
+        if arg.startswith("-") and arg.lstrip("-") in QT_TAKES_A_VALUE and len(arg) - len(arg.lstrip("-")) <= 2 and at + 1 < len(argv):
+            qts += [arg, argv[at + 1]]
+            at += 2
+        else:
+            ours.append(arg)
+            at += 1
+    return ours, qts
+
+
+def brought(msg: dict) -> str:
+    """What a start handed over, for the App log's line of it (from_other): what kind of thing,
+    never the thing itself. A link names a Source the user may not want in a log, and what the
+    message holds is whatever the other end wrote. The setup's reason is said by its name only
+    where it is one this version knows."""
+    from appkata_core.install import SETUP_STOPPED
+    why = msg.get("setupStopped")
+    if why:
+        return f"the setup's reason ({why})" if isinstance(why, str) and why in SETUP_STOPPED else "a setup's reason this version doesn't know"
+    if msg.get("link"):
+        return "a link"
+    return "a start in the tray" if msg.get("tray") else "a start"
+
+
 def from_other(msg: dict, backend, show_window, open_link) -> None:
     """What the running AppKata does with what a second start hands over (R1.9): its window, and for a
     link the Add source dialog. While a Quit waits for an install to end (R1.7.3) the window says so and
@@ -64,7 +108,13 @@ def from_other(msg: dict, backend, show_window, open_link) -> None:
     open, and kept for one that is closed to the tray or minimized, which says it when the user
     opens it, as a message that stays (backend._tell; R2.11.5). The window was shown for it first:
     a minimized AppKata came up over whatever the user was doing, and the one telling of why the
-    update didn't install was a toast that went after 4.5 s (PR #970's VM run, V5)."""
+    update didn't install was a toast that went after 4.5 s (PR #970's VM run, V5).
+
+    Each hand-over that is acted on is a line in the App log, saying what it brought (brought).
+    There was none: of 20 hand-overs taken on the VM none was logged, so a log read after the
+    fact couldn't say that a start was handed over, or with what (CR1, #1002). A start that asks
+    again is acted on once (single.Server), and is one line."""
+    logging.getLogger("appkata").info("a start was handed over: %s", brought(msg))
     starts_that_never_ended(backend.db)
     if msg.get("setupStopped"):
         backend.setupStopped(str(msg["setupStopped"]))
@@ -480,23 +530,115 @@ def draw_in_software(tour: bool, windows: bool = os.name == "nt", env=None) -> b
     return True
 
 
+def _attach_console() -> bool:
+    import ctypes
+    return bool(ctypes.windll.kernel32.AttachConsole(-1))        # ATTACH_PARENT_PROCESS
+
+
+def _c_stderr_to_console() -> bool:
+    """Open the console as the C runtime's own standard error, unbuffered: `freopen("CONOUT$", "w",
+    stderr)` in the runtime Qt and Python share (ucrtbase). A windowed program starts with a
+    standard error that is no file at all, and Python's `sys.stderr` is another object."""
+    import ctypes
+    ucrt = ctypes.CDLL("ucrtbase")
+    ucrt.__acrt_iob_func.argtypes, ucrt.__acrt_iob_func.restype = [ctypes.c_uint], ctypes.c_void_p
+    ucrt.freopen.argtypes, ucrt.freopen.restype = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p], ctypes.c_void_p
+    ucrt.setvbuf.argtypes, ucrt.setvbuf.restype = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_size_t], ctypes.c_int
+    c_stderr = ucrt.__acrt_iob_func(2)
+    if not ucrt.freopen(b"CONOUT$", b"w", c_stderr):
+        return False
+    ucrt.setvbuf(c_stderr, None, 4, 0)          # _IONBF: a line is on the console when it is written
+    return True
+
+
+def use_the_console(attach=_attach_console, c_stderr_to_console=_c_stderr_to_console, opens=open) -> str:
+    """Windows, at the very start: give the windowed `appkata.exe`, which starts with no output of
+    its own, the console it was started from, for each of its two outputs that is none. Says what
+    it did, for a test: "" when nothing was to do.
+
+    - An output the start was given (`> file`, `2> file`, `Start-Process -RedirectStandard...`)
+      stays what it was given. Both were replaced by the console whenever standard output was
+      none, so with `2> file` everything after Qt's first line left the file for the console
+      (PR #970's VM run 4).
+    - Where standard error is none, the console is put on Python's `sys.stderr` and on the C
+      runtime's, which is where Qt's own handler writes what Qt says before AppKata's handler is
+      in (R14.2). Only Python's was: Qt saw a console, wrote to a standard error that was no
+      file, and the line was lost, on the console of all places (CR1, #1007; `-style=nosuch`
+      from cmd).
+    - Qt's own handler writes to standard error only where it sees a console, and otherwise to
+      the debugger output, whatever standard error is. So where this start has a standard error
+      (the console's, or one it was given) Qt is told to use it (`QT_FORCE_STDERR_LOGGING`, this
+      process's own: platform.set_own): a start with both outputs given and no console had its
+      first line in the debugger output and the rest in the file.
+
+    Nothing here stops a start: with no console to attach to, or a C runtime that won't reopen
+    its standard error, the start goes on as it was."""
+    from appkata_core.platform import set_own
+    did = []
+    if sys.stdout is None or sys.stderr is None:
+        try:
+            attached = attach()
+        except Exception:       # noqa: BLE001
+            attached = False
+        if attached:
+            if sys.stdout is None:
+                sys.stdout = opens("CONOUT$", "w")
+                did.append("stdout")
+            if sys.stderr is None:
+                sys.stderr = opens("CONOUT$", "w")
+                did.append("stderr")
+                try:
+                    if c_stderr_to_console():
+                        did.append("the C runtime's stderr")
+                except Exception:       # noqa: BLE001
+                    pass
+    if sys.stderr is not None:
+        set_own("QT_FORCE_STDERR_LOGGING", "1", unless_set=True)
+        did.append("Qt told")
+    return ", ".join(did)
+
+
+def names_a_style(qt_args: list[str]) -> bool:
+    """Whether the arguments left to Qt name a style (`-style=fusion`, `-style fusion`; Qt takes
+    two dashes as one)."""
+    return any(arg.lstrip("-") == "style" or arg.lstrip("-").startswith("style=") for arg in qt_args if arg.startswith("-"))
+
+
+def basic_style(qt_args: list[str], env=None) -> bool:
+    """Choose Qt Quick Controls' Basic style, which AppKata's own controls are drawn for, unless the
+    user named one (`QT_QUICK_CONTROLS_STYLE`, or Qt's `-style`), and say whether it was chosen.
+    Before any QML is loaded.
+
+    In Qt, for this process alone, as the backend is (draw_in_software). It was
+    `QT_QUICK_CONTROLS_STYLE=Basic` in AppKata's own environment, which every app AppKata starts
+    was given: a Qt Quick Controls app that names no style in its code drew in Basic when opened
+    from AppKata, and in its platform's style from the app menu (CR1, #982, #634). What is set
+    here wins over the environment and the argument in Qt, so it is set only where neither is."""
+    env = os.environ if env is None else env
+    if "QT_QUICK_CONTROLS_STYLE" in env or names_a_style(qt_args):
+        return False
+    from PySide6.QtQuickControls2 import QQuickStyle
+    QQuickStyle.setStyle("Basic")
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
-    if os.name == "nt" and sys.stdout is None:      # the windowed appkata.exe: print to the console it was started from
-        import ctypes
-        if ctypes.windll.kernel32.AttachConsole(-1):
-            sys.stdout = open("CONOUT$", "w")
-            sys.stderr = open("CONOUT$", "w")
+    if os.name == "nt":
+        use_the_console()
     ap = parser()
-    a, qt_args = ap.parse_known_args(argv)
-    if a.data_dir:
-        os.environ["APPKATA_DATA"] = os.path.abspath(a.data_dir)
+    ours, with_values = qt_options(sys.argv[1:] if argv is None else list(argv))
+    a, qt_args = ap.parse_known_args(ours)
+    qt_args = with_values + qt_args
+    from appkata_core.platform import set_own
+    if a.data_dir:              # this process's own, as each name set here is: no app it starts is given it (platform.child_env)
+        set_own("APPKATA_DATA", os.path.abspath(a.data_dir))
 
     if a.install_self:          # before the one-AppKata hand-off (R1.9): it never reaches a running AppKata
         return install_self()
 
     if a.tour and os.name != "nt":
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
+        set_own("QT_QPA_PLATFORM", "offscreen", unless_set=True)
+    basic_style(qt_args)        # in Qt, never in the environment
 
     from PySide6.QtCore import QMetaObject, Q_ARG, QTimer, QUrl
     from PySide6.QtGui import QIcon
@@ -509,14 +651,12 @@ def main(argv: list[str] | None = None) -> int:
     from appkata_core import applog
     import logging
     applog.setup()
-    from PySide6.QtCore import QtMsgType, qInstallMessageHandler
+    from PySide6.QtCore import QtMsgType
     qtlog = logging.getLogger("appkata.qt")
     levels = {QtMsgType.QtDebugMsg: logging.DEBUG, QtMsgType.QtInfoMsg: logging.INFO, QtMsgType.QtWarningMsg: logging.WARNING,
               QtMsgType.QtCriticalMsg: logging.ERROR, QtMsgType.QtFatalMsg: logging.CRITICAL}
 
-    def qt_messages(mode, context, message):        # Qt and QML warnings go to the App log (R14.2)
-        if message.startswith("qt.qpa"):
-            return
+    def qt_messages(mode, context, message):        # Qt and QML warnings go to the App log (R14.2), the platform plugin's too
         qtlog.log(levels.get(mode, logging.INFO), "%s", message)
         if mode != QtMsgType.QtDebugMsg:
             print(message, file=sys.stderr)
@@ -554,11 +694,12 @@ def main(argv: list[str] | None = None) -> int:
     # waiting for Python's lock, calls the one PySide has just forgotten when it gets the lock, and the process
     # ends with a segmentation fault (PR #970's round 3; CI's tier 1 met it, in a start it measures). So what Qt
     # says while QApplication is made and the start asks who is there goes where Qt writes with no handler, and
-    # never to the App log (R14.2). On Linux that is stderr. On Windows it isn't, for the windowed appkata.exe
-    # (PR #970's VM run 3, finding 3: `-style=nosuch`, which QApplication warns of as it is made): started by
-    # Explorer, with no console, the line is in the debugger output alone (OutputDebugString, what DebugView
-    # shows); started from cmd it is nowhere, not on the console main() attaches to, not in the debugger output.
-    qInstallMessageHandler(qt_messages)
+    # never to the App log (R14.2). On Linux that is stderr. On Windows it is the start's standard error where it
+    # has one, the console it was started from or a file it was given (use_the_console), and for the windowed
+    # appkata.exe started with neither (Explorer, the Start menu) the debugger output alone (OutputDebugString,
+    # what DebugView shows; PR #970's VM run 3, finding 3: `-style=nosuch`, which QApplication warns of as it is made).
+    from .single import install_message_handler
+    install_message_handler(qt_messages)        # through single, which refuses a hand-over from here on (CR1, #993)
     if not a.tour:
         server = listen()
         if not server.listening:        # no later start could reach this AppKata, and it would never know
