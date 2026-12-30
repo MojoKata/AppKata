@@ -5631,6 +5631,16 @@ def test_on_windows_qts_caches_are_kept_in_the_data_folder_and_the_uninstaller_r
         said = " ".join(f.read().split())
     assert ("Qt's caches (compiled QML, the graphics pipeline) are kept in the data folder, under `qt-cache`, also when `--data-dir` names another "
             "folder, and the uninstaller removes them from `%LOCALAPPDATA%\\AppKata` whatever is answered.") in said
+    # ...and then the two folders, each only where it is empty (Inno Setup's RemoveDir removes no other), Qt's own
+    # first, before the question: an emptied data folder is gone and nothing is asked. The two lines were in no
+    # requirement and no test, so taking them out broke nothing the repository knew of (#1042's review, P1-257).
+    order = ["Data := ExpandConstant('{localappdata}\\AppKata');", "DelTree(Data + '\\qt-cache', True, True, True);",
+             "DelTree(Data + '\\AppKata\\cache', True, True, True);", "RemoveDir(Data + '\\AppKata');", "RemoveDir(Data);",
+             "if DirExists(Data) and not UninstallSilent then"]
+    assert [step.count(line) for line in order] == [1] * 6 and [step.index(line) for line in order] == sorted(step.index(line) for line in order)
+    assert step.count("RemoveDir(") == 2 and step.count("DelTree(") == 3              # (the third is the data's, after its question)
+    assert ("A `%LOCALAPPDATA%\\AppKata` that is empty once they are gone is removed with them, and nothing is then asked about the "
+            "data.") in said
 
 
 # CR1 #1017 (found by U61's implementer). Two leftovers of #982, which made `platform.set_own` the one way the source

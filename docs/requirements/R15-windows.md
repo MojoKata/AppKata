@@ -332,7 +332,9 @@ overrides allowed:
 - Its uninstaller removes AppKata, offers to remove `%LOCALAPPDATA%\AppKata`, and leaves the
   apps AppKata installed in place, saying so. Qt's caches (compiled QML, the graphics pipeline) are
   kept in the data folder, under `qt-cache`, also when `--data-dir` names another folder, and the
-  uninstaller removes them from `%LOCALAPPDATA%\AppKata` whatever is answered.
+  uninstaller removes them from `%LOCALAPPDATA%\AppKata` whatever is answered. A
+  `%LOCALAPPDATA%\AppKata` that is empty once they are gone is removed with them, and nothing is
+  then asked about the data.
 - It deletes or replaces no file of an installed AppKata while that AppKata is open, in any
   account. It closes the one in its own session (Restart Manager). Then `appkata.exe` is the first
   file it replaces, which Windows refuses while an AppKata of that folder runs, and the older
