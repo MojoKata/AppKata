@@ -4,6 +4,7 @@ import email
 import errno
 import hashlib
 import http.server
+import inspect
 import io
 import json
 import logging
@@ -6460,6 +6461,16 @@ def test_once_appkata_has_started_a_command_it_runs_to_its_end_is_given_the_user
     assert os.environ["PYTHONNOUSERSITE"] == "1" and os.environ["APPKATA_DATA"] == str(tmp_path / "demo")       # AppKata's own is as it was
     # one that names its own is given that one
     assert json.loads(subprocess.run(said, capture_output=True, text=True, env={"ONLY": "this"}).stdout).get("ONLY") == "this"
+    # `None` named is no environment named, by keyword and by position: the user's. By position it was left alone, and
+    # the program inherited this process's own, what the door is there to stop (#1042's review, P1-254; no start in
+    # src passes eleven arguments by position, so nothing asked). An environment given by position is that one.
+    at = list(inspect.signature(subprocess.Popen).parameters).index("env")
+    assert at == 10
+    by_position = lambda env: subprocess.Popen(said, -1, None, None, subprocess.PIPE, None, None, True, False, None, env, True).communicate()[0]
+    for run in (lambda: subprocess.run(said, capture_output=True, text=True, check=True, env=None).stdout, lambda: by_position(None)):
+        given = json.loads(run())
+        assert {name: given.get(name) for name in theirs} == theirs and not {"APPKATA_SET", "PYTHONNOUSERSITE", "APPKATA_DATA", "APPKATA_WAS_PYTHONPATH"} & set(given)
+    assert json.loads(by_position({**users, "ONLY": "this"})).get("ONLY") == "this"
     # git, which makes its own from the user's: a program git runs (here an alias) has the user's Python names, and git's own
     alias = "!" + " ".join(f"'{part}'" for part in said)
     given = json.loads(gitsig.git(None, "-c", f"alias.said={alias}", "said"))

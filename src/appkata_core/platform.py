@@ -430,8 +430,14 @@ def start_programs_as_the_users() -> None:
         if OS == "windows" and not kw.get("creationflags"):
             kw["creationflags"] = 0x08000000        # CREATE_NO_WINDOW
         with as_a_started_program():
-            if len(args) <= env_at and kw.get("env") is None:
-                kw["env"] = child_env()         # (inside the swap: Windows' copy, which it is made from, is whole there)
+            # No environment named, or `None` named, by keyword or by position: the user's. `None` to Popen means this
+            # process's own, which is what the door is here to stop, and a start that gave it by position was left
+            # alone (#1042's review, P1-254). (Made inside the swap: Windows' copy, which it is made from, is whole there.)
+            if len(args) > env_at:
+                if args[env_at] is None:
+                    args = (*args[:env_at], child_env(), *args[env_at + 1:])
+            elif kw.get("env") is None:
+                kw["env"] = child_env()
             orig(self, *args, **kw)
     init._appkata_starts = True
     subprocess.Popen.__init__ = init

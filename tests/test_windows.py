@@ -7354,7 +7354,7 @@ def test_an_environment_made_while_a_start_changes_windows_copy_is_the_users_who
     assert {name.upper(): value for name, value in copy.items()} == os.environ          # and AppKata's own is as it was
     # the door makes a start's environment inside the swap, where the copy is whole
     door = inspect_source(platform.start_programs_as_the_users)
-    assert door.index("with as_a_started_program():") < door.index('kw["env"] = child_env()') < door.index("orig(self, *args, **kw)")
+    assert door.index("with as_a_started_program():") < door.index("child_env()") < door.index('kw["env"] = child_env()') < door.index("orig(self, *args, **kw)")
 
 
 def inspect_source(what) -> str:
