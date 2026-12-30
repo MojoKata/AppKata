@@ -15,6 +15,7 @@ the release checklist, in [`RELEASE.md`](RELEASE.md); what users can check a dow
 | A push to `master` | the same, then `pages` | the site, published at the repository's GitHub Pages ("The Pages site", below), with this push's tour |
 | A `v*` tag | the same, built without the caches (but the tour's demo data), and `version`; then, once the owner approves, `sign` and `release` | a **draft** release: the AppImage, its `.sha256` and `.asc`, `setup.exe` and its `.sha256`; the release's tour (`tour`), which the site keeps once the release is published |
 | By hand, [`mutate.yml`](../.github/workflows/mutate.yml) (and a trial on a pull request that changes it or its tools) | `plan`, then a `mutate` job per 1000 code lines or so, 14 at once: mutation testing ([`testing.md`](testing.md#mutation-testing)) | each job's outcomes, survivors and log (`mutation-<job>`, 90 days), which `scripts/mutate.py gather` turns into the areas' baselines |
+| A pull request that changes the pins, the trim list or its tools, or by hand: [`appimage-trace.yml`](../.github/workflows/appimage-trace.yml) | `trace`: both AppImages built and traced ("The trim's trace", below) | each run's output and the check of it (`appimage-trace`, 30 days) |
 
 All of it runs on GitHub's hosted `ubuntu-24.04` runners, free for a public repository. Each job runs
 the script it would run on a development machine, so a CI failure reproduces locally:
@@ -224,6 +225,17 @@ shows its times an hour behind UTC, since the Audit's day has no room for today'
 
 The Windows screenshots and the mockups stay committed; the Windows VM makes the Windows set
 ([`build.md`](build.md), "Windows"), never a GitHub runner.
+
+## The trim's trace
+
+`appimage-trace.yml` proves the AppImage's trim (`packaging/appimage-trim.txt`) on a runner, in the
+Mint 22.3 desktop image: the demo data as the tour makes it, then the AppImage built twice, trimmed
+and with nothing left out (`APPKATA_TRIM=0`), then `scripts/test-appimage.sh`'s `trace` and
+`untrimmed` steps ([`build.md`](build.md#linux)). A run fails when AppKata used a file the trim
+leaves out. A pull request that changes `packaging/versions.env`, the trim list, the AppImage's
+build or test scripts, the trace's tools or the workflow runs it, and so does Run workflow on the
+Actions page. It isn't part of `ci`: a failure shows on the pull request's checks, and
+holds no merge by itself.
 
 ## The Pages site
 

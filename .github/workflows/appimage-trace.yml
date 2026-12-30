@@ -1,0 +1,72 @@
+# The AppImage trim's trace (docs/github-workflows.md, "The trim's trace"): both AppImages built,
+# the trimmed one and one that leaves nothing out (APPKATA_TRIM=0), and each traced in the Mint 22.3
+# desktop image (scripts/test-appimage.sh's trace and untrimmed steps: scripts/appimage_trace.sh,
+# then scripts/appimage_trim.py check), so a Qt or Python bump that makes AppKata load a file the
+# trim leaves out (packaging/appimage-trim.txt) fails here. A pull request that changes the pins,
+# the trim list or the tools runs it; else by hand (Actions, appimage-trace, Run workflow).
+# Each action is pinned by its commit SHA (tests/test_pinned_inputs.py).
+name: appimage-trace
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/appimage-trace.yml
+      - packaging/versions.env
+      - packaging/appimage-trim.txt
+      - scripts/build-appimage.sh
+      - scripts/test-appimage.sh
+      - scripts/appimage_trace.sh
+      - scripts/appimage_trim.py
+
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash      # bash -eo pipefail: a script piped through tee fails the step when it fails
+concurrency:
+  group: appimage-trace-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  trace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      COWORKER_UNATTENDED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true      # coworker/
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: build/appimage-cache
+          key: appimage-${{ hashFiles('packaging/versions.env') }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: build/tour-data
+          key: tour-data-${{ hashFiles('scripts/demo_data.py') }}
+          restore-keys: tour-data-
+      - run: coworker/bin/coworker status --no-network   # the coworker protocol (the coworker/ submodule): installed here, unattended
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: mkdir -p build && sh scripts/tour-data.sh 2>&1 | tee build/ci-trace.log
+      - run: sh scripts/build-appimage.sh 2>&1 | tee -a build/ci-trace.log
+      - run: APPKATA_TRIM=0 sh scripts/build-appimage.sh 2>&1 | tee -a build/ci-trace.log
+      - run: APPIMAGE_STEPS="trace untrimmed" sh scripts/test-appimage.sh 2>&1 | tee -a build/ci-trace.log
+      - if: failure()
+        run: sh scripts/ci-tail.sh build/ci-trace.log appimage-trace
+      - if: always()
+        run: df -h /
+      # each run's output and the check of it, for a look at what was loaded
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: appimage-trace
+          path: |
+            build/ci-trace.log
+            build/appimage-test/trace/*.txt
+            build/appimage-test/trace-untrimmed/*.txt
+          if-no-files-found: warn
+          retention-days: 30

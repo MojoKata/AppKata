@@ -265,6 +265,9 @@ more steps check what a desktop session loads (review 3, R3-31, R3-32):
   largest files no run used, the candidates for the list, and fails like `trace` if a run used a
   file the list leaves out. Run it when the list changes or Qt or Python is updated.
 
+CI's `appimage-trace` workflow runs `trace` and `untrimmed` on a GitHub runner whenever a pull
+request changes the pins, the trim list or these tools ([`github-workflows.md`](github-workflows.md#the-trims-trace)).
+
 `APPIMAGE_STEPS="mint hostlibs desktops trace"` picks the steps.
 
 appimagetool embeds the static type-2 runtime, so the AppImage needs only `fusermount` or
