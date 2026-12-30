@@ -277,7 +277,9 @@ _home_changed = []   # the real home's changes over the run, which fail it (pyte
 # folder; pytest's own, and the programs', stayed where they were. The class is the home's (issue #718): what a
 # run writes outside the place it was given. So the place is given once, here, for all three, and the run fails
 # when `tempfile` made anything outside it.
-SYSTEM_TEMP = tempfile.gettempdir()      # the system's, read as the suite loads, before the run is given its own
+# the temp place the run was started with, read as the suite loads, before the run is given its own: the system's,
+# or the one its starter named (`TMPDIR`), as scripts/test-tier1.sh names the run's own in its container
+SYSTEM_TEMP = tempfile.gettempdir()
 TESTS_TEMP = os.path.join(ROOT, "temp", "tests")
 # what names the temp place: Python reads the first of the three that is set, and a program on Windows reads the other two
 TEMP_NAMES = ("TMPDIR", "TEMP", "TMP") if os.name == "nt" else ("TMPDIR",)
@@ -355,7 +357,32 @@ def outside_on_purpose():
 # the sandbox where a folder is, and `/tmp` is one of the system's places to it. So the tests of SHORT_PATHS keep
 # a folder in the system's temp place, as before, but one that goes when the test ends, with all that is in it:
 # nothing of a run is left there. Every other test's tmp_path is pytest's own, in the run's place.
+#
+# Which place (#1057's CI run on 92b24c4): the system's own, by its path (SHORT_TEMP), never the one the run was
+# started with. scripts/test-tier1.sh starts its run with `TMPDIR` naming the run's place, so in tier 1's
+# container a SHORT_PATHS test's folder was `/src/temp/tests/ak-<8 characters>`: short enough there, and in none
+# of the system's places, which three tests of tests/test_sandbox.py ask the sandbox about (a folder below `/tmp`
+# is handed over, R17.3.3). How it slipped past: the place was read from the variable (SYSTEM_TEMP), which names
+# the system's on a developer's machine and whatever the starter chose anywhere else, and the 33 tests the change
+# was run with in the container held none of the three. The class is "the system's place, taken from what the run
+# was told": a run started inside another's (tests/test_own_home.py's), or from a shell that names a temp place
+# of its own, had the same.
 SHORT_PATHS = ("test_sandbox", "test_platform_matrix", "test_booted", "test_channels", "test_launcher_golden")   # a test file's name, or its start
+
+
+def systems_own_temp(candidates=("/tmp", "/var/tmp")):
+    """The system's own temp place, by its path, whatever names one for this run: the first of `candidates` that
+    is a folder this run can write, each of them one of the system's places to the sandbox (sandbox.SYSTEM_PLACES).
+    Where none will do, and on Windows, where a user's temp place has no path of its own, the place the run was
+    started with (SYSTEM_TEMP)."""
+    if os.name != "nt":
+        for place in candidates:
+            if os.path.isdir(place) and os.access(place, os.W_OK | os.X_OK):
+                return place
+    return SYSTEM_TEMP
+
+
+SHORT_TEMP = systems_own_temp()
 
 
 _short_bases = []    # each SHORT_PATHS test's folder of this run, removed as its test ends and once more as the run does
@@ -380,13 +407,13 @@ def _remove(folder):
 
 @pytest.fixture
 def short_base(request):
-    """The folder a SHORT_PATHS test's folders are in, `<the system's temp place>/ak-<8 characters>`: its own,
+    """The folder a SHORT_PATHS test's folders are in, `<the system's own temp place>/ak-<8 characters>`: its own,
     as pytest's `pytest-<n>` is a run's, and removed with all it holds when the test ends. None for any other test."""
     if not has_short_paths(request.module.__name__):
         yield None
         return
     with outside_on_purpose():
-        base = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix="ak-", dir=SYSTEM_TEMP)))
+        base = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix="ak-", dir=SHORT_TEMP)))
     _places.append(str(base))
     _short_bases.append(str(base))
     try:

@@ -355,7 +355,9 @@ import conftest
 
 def test_lays_a_session_out_in_its_folder(tmp_path, another_tmp_path):
     base = tmp_path.parent
-    assert (tmp_path.name, str(base.parent), base.name[:3], len(base.name)) == ("t", os.path.realpath(conftest.SYSTEM_TEMP), "ak-", 11)
+    assert (tmp_path.name, str(base.parent), base.name[:3], len(base.name)) == ("t", os.path.realpath(conftest.SHORT_TEMP), "ak-", 11)
+    if os.name != "nt":                                   # the system's own place, which this run was not started with
+        assert conftest.SHORT_TEMP in ("/tmp", "/var/tmp") and not conftest._within(base, conftest.SYSTEM_TEMP)
     assert os.environ["HOME"] == str(tmp_path) and tempfile.gettempdir() == str(tmp_path) + ".temp"
     os.rmdir(tempfile.mkdtemp())                         # its own temp place is in the folder too: nothing of it counts as outside
     if hasattr(socket, "AF_UNIX"):                        # where a launcher names its bus filter's socket, as deep and as long
@@ -380,18 +382,36 @@ def test_has_pytests_own_folder(tmp_path, another_tmp_path):
 def test_a_sandbox_tests_folder_is_a_short_one_of_the_systems_that_goes_when_the_test_ends(tmp_path, monkeypatch):
     checkout, where = tmp_path / "checkout", tmp_path / "where"
     monkeypatch.setenv("WHERE", str(where))
-    # the inner run's system has a temp place as short as a real one, which this test's own folder isn't: a folder
-    # of the real one, said so, and removed here
-    with conftest.outside_on_purpose():
-        system = os.path.realpath(tempfile.mkdtemp(prefix="ak-system-", dir=conftest.SYSTEM_TEMP))
+    # The inner run is started with a temp place named for it, as scripts/test-tier1.sh names the run's own in its
+    # container (#1057's CI run on 92b24c4: three tests of tests/test_sandbox.py had their folder there, in none
+    # of the system's places): a folder of this test's, long and in no system place. The short folder is in the
+    # system's own place all the same, by its path. On Windows a temp place has no path of its own, and the one
+    # the run is started with is the system's: a folder as short as a real one, said so, and removed here.
+    started, systems = str(tmp_path / "temp"), os.path.realpath(conftest.SHORT_TEMP)
+    if os.name == "nt":
+        with conftest.outside_on_purpose():
+            started = systems = os.path.realpath(tempfile.mkdtemp(prefix="ak-system-", dir=conftest.SHORT_TEMP))
     try:
-        rc, out, _ = _run(tmp_path, "test_lays_a_session_out_in_its_folder", inner=INNER_SHORT, checkout=checkout, name="test_sandbox_inner.py", system=system)
+        rc, out, _ = _run(tmp_path, "test_lays_a_session_out_in_its_folder", inner=INNER_SHORT, checkout=checkout, name="test_sandbox_inner.py", system=started)
         assert rc == 0 and "1 passed" in out and OUTSIDE_HEADING not in out, out
         base = where.read_text()
-        assert os.path.dirname(base) == system and not os.path.lexists(base)
-        assert os.listdir(system) == [], os.listdir(system)       # nothing of the run is left in the system's: pytest's own folders are in the checkout
+        assert os.path.dirname(base) == systems and not os.path.lexists(base)
+        assert os.listdir(started) == [], os.listdir(started)     # nothing of the run is in the place it was started with: pytest's own folders are in the checkout
     finally:
-        shutil.rmtree(system, ignore_errors=True)
+        if os.name == "nt":
+            shutil.rmtree(started, ignore_errors=True)
+    # which place is the system's own: the first of its paths this run can write, whatever names a temp place for
+    # the run, and one the sandbox reads as the system's; where none will do, the place the run was started with
+    there, file = tmp_path / "there", tmp_path / "a-file"
+    there.mkdir()
+    file.write_text("")
+    if os.name != "nt":
+        from appkata_core import sandbox
+        assert conftest.systems_own_temp((str(tmp_path / "none"), str(file), str(there), "/tmp")) == str(there)
+        assert conftest.SHORT_TEMP == conftest.systems_own_temp() and conftest.SHORT_TEMP in ("/tmp", "/var/tmp")
+        assert {"/tmp", "/var/tmp"} <= set(sandbox.SYSTEM_PLACES)
+    assert conftest.systems_own_temp((str(tmp_path / "none"), str(file))) == conftest.SYSTEM_TEMP
+    assert os.name != "nt" or conftest.systems_own_temp((str(there),)) == conftest.SYSTEM_TEMP
     # ...and any other test file's tests have pytest's own folders, in the run's place
     rc, out, _ = _run(tmp_path, "test_has_pytests_own_folder", inner=INNER_SHORT, checkout=checkout)
     assert rc == 0 and "1 passed" in out, out

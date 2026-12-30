@@ -59,9 +59,13 @@ checkout's tests left there failed another's run.
   A Unix socket's path is 107 bytes at most, those tests lay a session's sockets out under
   `tmp_path` (the bus filter's is `run/appkata/bus-<16 hex>.<pid>`), and under a checkout's
   `temp/tests` the path is past the limit, in tier 1's container too; the sandbox also reads
-  `/tmp` as one of the system's places. Each such test's folder, `ak-<8 characters>`, is removed
-  with all it holds when the test ends, and once more when the run does. A test that asks for
-  one more folder asks `another_tmp_path`, which is as short there.
+  `/tmp` as one of the system's places, which some of those tests ask it about. So the folder is
+  in the system's own place by its path (`conftest.SHORT_TEMP`: `/tmp`, or `/var/tmp` where that
+  can't be written), never in the place a run was started with: `scripts/test-tier1.sh` starts
+  its run with `TMPDIR` naming `temp/tests`, which is none of the system's. Each such test's
+  folder, `ak-<8 characters>`, is removed with all it holds when the test ends, and once more
+  when the run does. A test that asks for one more folder asks `another_tmp_path`, which is as
+  short there.
 - A run fails when the place gained a folder of Add trust's Check (`appkata-trust-*`) while it
   ran, which a program a test started left there, or another run in the same checkout.
 - The Windows tier runs the same tests in the VM's copy of the sources, so its place is that
