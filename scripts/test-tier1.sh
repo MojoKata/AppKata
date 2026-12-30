@@ -37,10 +37,16 @@ export FAKETIME APPKATA_TZ="${APPKATA_TZ:-}" APPKATA_PART="${APPKATA_PART:-}" AP
 # what a measured run writes, in build/tier1/ (/out in the container): coverage/ and durations.json
 OUT="$HERE/build/tier1"
 mkdir -p "$OUT"
+# The run's temp place is the checkout's temp/tests (tests/conftest.py, docs/testing.md "Where a run's temp
+# content goes"): pytest's own folders, Python's tempfile and the programs the tests start, by TMPDIR. The
+# container sees the checkout read-only, so that one folder is mounted over it, writable, at the same path.
+TESTS_TEMP="$HERE/temp/tests"
+mkdir -p "$TESTS_TEMP"
 [ -z "$APPKATA_COVERAGE" ] || { rm -rf "$OUT/coverage" && mkdir "$OUT/coverage"; }
 exec docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/home -e QT_QPA_PLATFORM=offscreen -e PYTHONDONTWRITEBYTECODE=1 \
     -e APPKATA_SKIPS="${APPKATA_SKIPS-tier1}" -e PYSIDE="$PYSIDE" -e FAKETIME -e APPKATA_TZ -e APPKATA_PART -e APPKATA_COVERAGE -e APPKATA_DURATIONS \
-    -v "$HERE:/src:ro" -v "$SITE:/site:ro" -v "$OUT:/out" "$IMG" sh -c \
+    -e TMPDIR=/src/temp/tests \
+    -v "$HERE:/src:ro" -v "$TESTS_TEMP:/src/temp/tests" -v "$SITE:/site:ro" -v "$OUT:/out" "$IMG" sh -c \
     'if [ -n "$FAKETIME" ]; then export LD_PRELOAD=/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1; else unset FAKETIME; fi
     if [ -n "$APPKATA_TZ" ]; then export TZ="$APPKATA_TZ"; fi
     [ -n "$APPKATA_PART" ] || unset APPKATA_PART

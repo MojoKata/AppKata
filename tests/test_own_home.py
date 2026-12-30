@@ -10,10 +10,14 @@ because nothing gave it a place of its own. The fixture gives every test one; th
 end of a run is for what the fixture can't hold: a fixture of a wider scope, a thread a test left
 running, a test that set HOME back.
 
-And every test's own temp place (#1057's review, P2-1), at the end: the same rule for the folder Add trust's
-Check makes there, which no test may leave in the system's."""
+And the run's own temp place, with every test's own folder in it (the owner's decision of Dec 30; #1057's
+review, P2-1), at the end: the same rule for what a run makes with `tempfile`, which lands in its checkout's
+`temp/tests`, and for the folder Add trust's Check makes there."""
 
+import glob
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -114,18 +118,30 @@ def test_reaches_the_real_home():
 '''
 
 
-def _run(tmp_path, *tests, inner=INNER):
-    """pytest on INNER's tests (all of them when none is named) with tests/conftest.py as its plugin, by a
-    user whose home is tmp_path/real, on a system whose temp place is tmp_path/temp."""
+def _run(tmp_path, *tests, inner=INNER, checkout=None, name="test_inner.py", system=None):
+    """pytest on INNER's tests (all of them when none is named), in a file of that `name`, with tests/conftest.py
+    as its plugin, by a user whose home is tmp_path/real, on a system whose temp place is tmp_path/temp, or the
+    folder `system`. With `checkout`, the plugin is a copy of conftest.py in that folder's `tests`, as a checkout
+    has it, so the run's own temp place is that folder's `temp/tests`; pytest is then told no place for its own
+    folders, and has the run's."""
     real = tmp_path / "real"
     real.mkdir(exist_ok=True)
-    (tmp_path / "temp").mkdir(exist_ok=True)
-    (tmp_path / "test_inner.py").write_text(inner)
+    system = system or tmp_path / "temp"
+    os.makedirs(system, exist_ok=True)
+    (tmp_path / name).write_text(inner)
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")           # its own settings: tmp_path is in a checkout, whose settings pytest would find above it
+    plugins, own = os.path.join(ROOT, "tests"), ["--basetemp", str(tmp_path / "inner-tmp")]
+    if checkout is not None:
+        plugins, own = str(checkout / "tests"), []
+        if not os.path.isdir(plugins):
+            os.makedirs(plugins)
+            for plugin_file in ("conftest.py", "parts.py"):
+                shutil.copy(os.path.join(ROOT, "tests", plugin_file), plugins)
     env = {k: v for k, v in os.environ.items() if not k.startswith("APPKATA_")}    # no list, part or measuring of the outer run's
-    env.update(HOME=str(real), USERPROFILE=str(real), PYTHONDONTWRITEBYTECODE="1", TMPDIR=str(tmp_path / "temp"),
-               PYTHONPATH=os.pathsep.join([os.path.join(ROOT, "tests"), os.path.join(ROOT, "src")]))
-    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "conftest", "--basetemp",
-                        str(tmp_path / "inner-tmp"), *([f"test_inner.py::{t}" for t in tests] or ["test_inner.py"])],
+    env.update(HOME=str(real), USERPROFILE=str(real), PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=os.pathsep.join([plugins, os.path.join(ROOT, "src")]),
+               **dict.fromkeys(conftest.TEMP_NAMES, str(system)))
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "conftest", *own,
+                        *([f"{name}::{t}" for t in tests] or [name])],
                        cwd=tmp_path, env=env, capture_output=True, text=True)
     return r.returncode, r.stdout + r.stderr, real
 
@@ -155,49 +171,236 @@ def test_another_programs_files_appearing_in_the_shared_folders_dont_fail_the_ru
     assert rc == 0 and "2 passed" in out and HEADING not in out, out
 
 
-# ---- every test's own temp place (#1057's review, P2-1) ----
-# How it slipped past: as with the home, nothing showed where a test wrote. Python's temp place was the system's
-# for every test, so the folder each Add trust's Check made there and nobody removed was one among a machine's
-# thousands. The class is the home's: a test that reaches what the machine's user owns because nothing gave it a
-# place of its own.
-def test_what_a_test_makes_in_the_temp_place_lands_in_a_folder_of_its_own(tmp_path, own_temp):
-    assert tempfile.gettempdir() == own_temp == str(tmp_path) + ".temp" and own_temp != conftest.SYSTEM_TEMP
+# ---- the run's own temp place, and every test's folder in it (the owner's decision of Dec 30; #1057's review, P2-1) ----
+# How it slipped past: as with the home, nothing showed where a test wrote. The temp place was the system's for
+# every run: pytest's own folders, Python's `tempfile`, the programs a test starts. So the folder each Add
+# trust's Check made there and nobody removed was one among a machine's thousands, and 4.1 GB of pytest's
+# folders stood beside them. The class is the home's: a test that reaches what the machine's user owns because
+# nothing gave it a place of its own.
+def test_the_runs_temp_place_is_its_checkouts_and_a_tests_own_is_a_folder_in_it(tmp_path, own_temp):
+    # this run's: the checkout's temp/tests, which git ignores, named by the variable for every program a test starts
+    assert conftest.TESTS_TEMP == os.path.join(conftest.ROOT, "temp", "tests")
+    with open(os.path.join(conftest.ROOT, ".gitignore"), encoding="utf-8") as f:
+        assert "/temp/" in f.read().split()
+    assert conftest.RUN_TEMP in (conftest.TESTS_TEMP, conftest.SYSTEM_TEMP)
+    if conftest.RUN_TEMP == conftest.TESTS_TEMP:
+        assert [os.environ[name] for name in conftest.TEMP_NAMES] == [conftest.TESTS_TEMP] * len(conftest.TEMP_NAMES)
+    else:               # a run that can't write its checkout keeps the system's (a sandbox tier's container)
+        assert not os.access(conftest.TESTS_TEMP, os.W_OK)
+    assert conftest.TEMP_NAMES == (("TMPDIR", "TEMP", "TMP") if os.name == "nt" else ("TMPDIR",))
+    # pytest's own folders are in it, and so is the test's own, beside its tmp_path
+    assert conftest._within(tmp_path, conftest.RUN_TEMP) and conftest._within(own_temp, conftest.RUN_TEMP)
+    assert tempfile.gettempdir() == own_temp == str(tmp_path) + ".temp" and own_temp != conftest.RUN_TEMP
     assert os.listdir(own_temp) == [] and not os.path.exists(tmp_path / "temp")        # beside the test's home, not in it
     made = tempfile.mkdtemp(prefix=conftest.CHECKS)
     with tempfile.TemporaryDirectory(prefix="appkata-kind-") as other:
         assert os.path.dirname(made) == os.path.dirname(other) == own_temp
     assert conftest.checks_left(own_temp) == {made} and made not in conftest.checks_left()
     assert conftest.checks_left(os.path.join(own_temp, "no such folder")) == set()
+    # ...and a program the test starts has the run's: the variable, and so Python's own answer there
+    said = subprocess.run([sys.executable, "-c", "import os, tempfile; print(os.environ.get('TMPDIR')); print(tempfile.gettempdir())"],
+                          capture_output=True, text=True, check=True).stdout.splitlines()
+    if conftest.RUN_TEMP == conftest.TESTS_TEMP:
+        assert said == [conftest.RUN_TEMP, conftest.RUN_TEMP], said
+    # what is within a place: the place, and what is under it, never a folder that only starts with its name
+    for inside in (own_temp, os.path.join(own_temp, "a", "b")):
+        assert conftest._within(inside, own_temp)
+    for outside in (own_temp + "x", os.path.dirname(own_temp), str(tmp_path)):
+        assert not conftest._within(outside, own_temp)
+    # pytest keeps its last three runs' folders, every test's (the settings docs/testing.md names)
+    import tomllib
+    with open(os.path.join(conftest.ROOT, "pyproject.toml"), "rb") as f:
+        settings = tomllib.load(f)["tool"]["pytest"]["ini_options"]
+    assert (settings["tmp_path_retention_count"], settings["tmp_path_retention_policy"]) == (3, "all")
+    with open(os.path.join(conftest.ROOT, "scripts", "test-tier1.sh"), encoding="utf-8") as f:
+        tier1 = f.read()
+    # the tier 1 command names the place too, and gives its container the one folder of the checkout it may write
+    assert 'TESTS_TEMP="$HERE/temp/tests"\nmkdir -p "$TESTS_TEMP"\n' in tier1 and "-e TMPDIR=/src/temp/tests \\\n" in tier1
+    assert '-v "$HERE:/src:ro" -v "$TESTS_TEMP:/src/temp/tests" ' in tier1
 
 
 INNER_TEMP = '''import os
+import subprocess
+import sys
 import tempfile
 import conftest
 
 
-def test_checks_in_its_own_temp_place():
+def test_makes_its_temp_files_in_its_own_place(tmp_path):
     os.mkdir(os.path.join(tempfile.mkdtemp(prefix="appkata-trust-"), "repo"))
+    with tempfile.NamedTemporaryFile(dir=str(tmp_path)):                 # in its home, which is in the run's place too
+        pass
+
+
+def test_a_program_it_starts_has_the_runs_temp_place():
+    said = subprocess.run([sys.executable, "-c", "import os, tempfile; print(os.environ['TMPDIR']); print(tempfile.gettempdir())"],
+                          capture_output=True, text=True, check=True).stdout.splitlines()
+    assert said == [conftest.RUN_TEMP, conftest.RUN_TEMP] and conftest.RUN_TEMP == conftest.TESTS_TEMP, said
+    if os.name == "nt":
+        assert os.environ["TEMP"] == os.environ["TMP"] == conftest.RUN_TEMP
 
 
 def test_another_program_writes_in_the_systems_temp_place():
-    for name in ("appkata-import-abc", "pytest-of-someone", "trust-notes"):
+    for name in ("appkata-trust-abc", "pytest-of-someone", "trust-notes"):
         os.mkdir(os.path.join(conftest.SYSTEM_TEMP, name))
 
 
-def test_checks_in_the_systems_temp_place():
-    tempfile.tempdir = conftest.SYSTEM_TEMP          # as a fixture of a wider scope has it, or a program the test starts
+def test_says_that_it_needs_the_systems_temp_place():
+    with conftest.outside_on_purpose():
+        os.rmdir(tempfile.mkdtemp(prefix="short-", dir=conftest.SYSTEM_TEMP))
+    assert conftest._on_purpose == []
+
+
+def test_sets_the_temp_place_back():
+    tempfile.tempdir = conftest.SYSTEM_TEMP
     os.mkdir(os.path.join(tempfile.mkdtemp(prefix="appkata-trust-"), "repo"))
+
+
+def test_names_the_systems_temp_place():
+    with tempfile.NamedTemporaryFile(prefix="named-", dir=conftest.SYSTEM_TEMP):
+        pass
+
+
+def test_a_program_it_starts_leaves_a_checks_folder():
+    subprocess.run([sys.executable, "-c", "import tempfile; tempfile.mkdtemp(prefix='appkata-trust-')"], check=True)
+
+
+def test_has_the_systems_temp_place():
+    up = os.path.dirname
+    assert conftest.RUN_TEMP == conftest.SYSTEM_TEMP == up(up(up(tempfile.gettempdir()))) != conftest.TESTS_TEMP     # (pytest's own folders are there too)
 '''
-TEMP_HEADING = " failed: folders of Add trust's Check left in the system's temp place during the run"
+OUTSIDE_HEADING = " failed: temp files made outside the run's temp place, "
+TEMP_HEADING = " failed: folders of Add trust's Check left in the run's temp place during the run"
+KEPT = ("test_makes_its_temp_files_in_its_own_place", "test_a_program_it_starts_has_the_runs_temp_place",
+        "test_another_program_writes_in_the_systems_temp_place", "test_says_that_it_needs_the_systems_temp_place")
 
 
-def test_a_run_that_left_a_checks_folder_in_the_systems_temp_place_fails_and_one_that_kept_to_its_own_passes(tmp_path):
-    system = tmp_path / "temp"
-    rc, out, _ = _run(tmp_path, "test_checks_in_its_own_temp_place", "test_another_program_writes_in_the_systems_temp_place", inner=INNER_TEMP)
-    assert rc == 0 and "2 passed" in out and TEMP_HEADING not in out, out
-    assert sorted(os.listdir(system)) == ["appkata-import-abc", "pytest-of-someone", "trust-notes"]      # the Check's went to the test's own
-    rc, out, _ = _run(tmp_path, "test_checks_in_its_own_temp_place", "test_checks_in_the_systems_temp_place", inner=INNER_TEMP)
-    (leaked,) = [name for name in os.listdir(system) if name.startswith("appkata-trust-")]
-    assert rc == 1 and "2 passed" in out, out                    # no test failed: the run did
-    assert "1" + TEMP_HEADING in out and "another process" in out and str(system / leaked) in out, out
-    assert "appkata-import-abc" not in out, out                  # what was there before the run is none of its
+def test_a_run_whose_temp_files_land_outside_its_checkouts_temp_place_fails_and_one_that_kept_to_it_passes(tmp_path):
+    system, checkout = tmp_path / "temp", tmp_path / "checkout"
+    place = checkout / "temp" / "tests"
+    # a run that kept to its place: its tests' temp files, pytest's own folders, and what a program it starts is given
+    rc, out, _ = _run(tmp_path, *KEPT, inner=INNER_TEMP, checkout=checkout)
+    assert rc == 0 and "4 passed" in out and OUTSIDE_HEADING not in out and TEMP_HEADING not in out and "temp place:" not in out, out
+    assert sorted(os.listdir(system)) == ["appkata-trust-abc", "pytest-of-someone", "trust-notes"]      # nothing of the run's is in the system's
+    (pytests,) = os.listdir(place)                                # pytest's own folder, and nothing else: no program left anything
+    assert pytests.startswith("pytest-of-") and os.listdir(place / pytests) and not (tmp_path / "inner-tmp").exists()
+    # ...and what stands in the system's place is none of the run's, a Check's folder there too: another checkout's run
+    # no longer fails this one
+    # a run whose tempfile lands outside: no test fails, the run does, and names each file with its test
+    rc, out, _ = _run(tmp_path, "test_makes_its_temp_files_in_its_own_place", "test_sets_the_temp_place_back", "test_names_the_systems_temp_place",
+                      inner=INNER_TEMP, checkout=checkout)
+    (leaked,) = [name for name in os.listdir(system) if name.startswith("appkata-trust-") and name != "appkata-trust-abc"]
+    assert rc == 1 and "3 passed" in out, out
+    assert "2" + OUTSIDE_HEADING + str(place) in out, out
+    assert f"{system / leaked}  (test_inner.py::test_sets_the_temp_place_back)" in out, out
+    assert f"{system / 'named-'}" in out and "(test_inner.py::test_names_the_systems_temp_place)" in out, out
+    assert "short-" not in out and "appkata-trust-abc" not in out and TEMP_HEADING not in out, out
+    # a program a test starts has the run's place and not the test's own: a Check's folder it leaves there fails the run
+    rc, out, _ = _run(tmp_path, "test_makes_its_temp_files_in_its_own_place", "test_a_program_it_starts_leaves_a_checks_folder",
+                      inner=INNER_TEMP, checkout=checkout)
+    (left,) = [name for name in os.listdir(place) if name.startswith("appkata-trust-")]
+    assert rc == 1 and "2 passed" in out, out
+    assert "1" + TEMP_HEADING in out and "another process" in out and str(place / left) in out and OUTSIDE_HEADING not in out, out
+    # ...and what was there before a run is none of its
+    rc, out, _ = _run(tmp_path, "test_makes_its_temp_files_in_its_own_place", inner=INNER_TEMP, checkout=checkout)
+    assert rc == 0 and "1 passed" in out and TEMP_HEADING not in out, out
+    # pytest keeps the last three runs' folders: this was the fourth
+    assert sorted(name for name in os.listdir(place / pytests) if name[7:].isdigit()) == ["pytest-1", "pytest-2", "pytest-3"], os.listdir(place / pytests)
+
+
+def test_a_run_that_cant_write_its_checkout_keeps_the_systems_temp_place_and_says_so(tmp_path):
+    checkout = tmp_path / "checkout"
+    _run(tmp_path, "test_makes_its_temp_files_in_its_own_place", inner=INNER_TEMP, checkout=checkout)
+    shutil.rmtree(checkout / "temp")
+
+    def keeps_the_systems():
+        rc, out, _ = _run(tmp_path, "test_makes_its_temp_files_in_its_own_place", "test_has_the_systems_temp_place", inner=INNER_TEMP, checkout=checkout)
+        assert rc == 0 and "2 passed" in out and OUTSIDE_HEADING not in out, out
+        place = checkout / "temp" / "tests"                      # nothing of the run's is in it: pytest's own folders are in the system's
+        assert (not place.is_dir() or os.listdir(place) == []) and [name for name in os.listdir(tmp_path / "temp") if name.startswith("pytest-of-")]
+        # ...and the run says which place it has, before its count, quiet as it is
+        assert f"temp place: {tmp_path / 'temp'} (the system's: {place} can't be written by this run)\n" in out, out
+    # a place that can't be made: a file stands where its folder would
+    (checkout / "temp").write_text("")
+    keeps_the_systems()
+    (checkout / "temp").unlink()
+    # ...and one that is there and can't be written, as a container sees a checkout mounted read-only (a mode
+    # stands in for the mount, where a mode stops this user)
+    (checkout / "temp" / "tests").mkdir(parents=True)
+    os.chmod(checkout / "temp" / "tests", 0o555)
+    try:
+        if not os.access(checkout / "temp" / "tests", os.W_OK):
+            keeps_the_systems()
+    finally:
+        os.chmod(checkout / "temp" / "tests", 0o755)
+
+
+# ---- the tests whose folders hold sockets keep a short folder of the system's (conftest.SHORT_PATHS) ----
+# Found as the run's temp place moved into the checkout: 156 cases of tests/test_sandbox.py failed with "AF_UNIX
+# path too long", since a launcher names the bus filter's socket 42 bytes below its runtime folder and the tests
+# make that folder in tmp_path. How it would have slipped past: the paths were 103 to 106 bytes of the 107 a
+# socket's name may have, under `/tmp/pytest-of-<user>`, and nothing said so; any longer place breaks them. The
+# class is "a test whose folders must be short, in a place that is long", so those tests are named
+# (SHORT_PATHS) and given a short folder that goes when the test ends.
+INNER_SHORT = '''import os
+import socket
+import tempfile
+import conftest
+
+
+def test_lays_a_session_out_in_its_folder(tmp_path, another_tmp_path):
+    base = tmp_path.parent
+    assert (tmp_path.name, str(base.parent), base.name[:3], len(base.name)) == ("t", os.path.realpath(conftest.SYSTEM_TEMP), "ak-", 11)
+    assert os.environ["HOME"] == str(tmp_path) and tempfile.gettempdir() == str(tmp_path) + ".temp"
+    os.rmdir(tempfile.mkdtemp())                         # its own temp place is in the folder too: nothing of it counts as outside
+    if hasattr(socket, "AF_UNIX"):                        # where a launcher names its bus filter's socket, as deep and as long
+        at = tmp_path / "run" / "appkata" / ("bus-" + "0" * 16 + ".1234567")
+        at.parent.mkdir(parents=True)
+        with socket.socket(socket.AF_UNIX) as s:
+            s.bind(str(at))
+    again = [another_tmp_path("again"), another_tmp_path("again")]
+    assert [str(p) for p in again] == [str(base / "again0"), str(base / "again1")] and all(p.is_dir() for p in again)
+    (tmp_path / "read-only").mkdir()
+    (tmp_path / "read-only" / "file").write_text("x")
+    os.chmod(tmp_path / "read-only", 0o500)              # what a test made read-only goes with the rest
+    with open(os.environ["WHERE"], "w") as f:
+        f.write(str(base))
+
+
+def test_has_pytests_own_folder(tmp_path, another_tmp_path):
+    assert conftest._within(tmp_path, conftest.RUN_TEMP) and conftest._within(another_tmp_path("again"), conftest.RUN_TEMP)
+'''
+
+
+def test_a_sandbox_tests_folder_is_a_short_one_of_the_systems_that_goes_when_the_test_ends(tmp_path, monkeypatch):
+    checkout, where = tmp_path / "checkout", tmp_path / "where"
+    monkeypatch.setenv("WHERE", str(where))
+    # the inner run's system has a temp place as short as a real one, which this test's own folder isn't: a folder
+    # of the real one, said so, and removed here
+    with conftest.outside_on_purpose():
+        system = os.path.realpath(tempfile.mkdtemp(prefix="ak-system-", dir=conftest.SYSTEM_TEMP))
+    try:
+        rc, out, _ = _run(tmp_path, "test_lays_a_session_out_in_its_folder", inner=INNER_SHORT, checkout=checkout, name="test_sandbox_inner.py", system=system)
+        assert rc == 0 and "1 passed" in out and OUTSIDE_HEADING not in out, out
+        base = where.read_text()
+        assert os.path.dirname(base) == system and not os.path.lexists(base)
+        assert os.listdir(system) == [], os.listdir(system)       # nothing of the run is left in the system's: pytest's own folders are in the checkout
+    finally:
+        shutil.rmtree(system, ignore_errors=True)
+    # ...and any other test file's tests have pytest's own folders, in the run's place
+    rc, out, _ = _run(tmp_path, "test_has_pytests_own_folder", inner=INNER_SHORT, checkout=checkout)
+    assert rc == 0 and "1 passed" in out, out
+    # which files: the sandbox's, by their names' start, and each file a launcher tier's command runs
+    assert conftest.has_short_paths("test_sandbox") and conftest.has_short_paths("test_sandbox_run") and conftest.has_short_paths("tests.test_booted")
+    assert not conftest.has_short_paths("test_trust") and not conftest.has_short_paths("test_own_home") and not conftest.has_short_paths("sandbox_helpers")
+    named = set()
+    for script in ("scripts/test-sandbox.sh", "scripts/sandbox/vm-launcher.sh", "scripts/sandbox/vm-desktop.sh"):
+        with open(os.path.join(conftest.ROOT, script), encoding="utf-8") as f:
+            named |= {name for line in f if not line.lstrip().startswith("#") for name in re.findall(r"tests/(test_\w+)\.py", line)}     # (a comment names a test too)
+    assert len(named) >= 7 and {"test_sandbox_run", "test_platform_matrix", "test_booted", "test_channels"} <= named
+    assert all(conftest.has_short_paths(name) for name in named), sorted(name for name in named if not conftest.has_short_paths(name))
+    # and every test file whose tests name a runtime folder of their own is one of them
+    for path in glob.glob(os.path.join(conftest.ROOT, "tests", "test_*.py")):
+        with open(path, encoding="utf-8") as f:
+            if "XDG_RUNTIME" + "_DIR" in f.read():                  # (written in two, so this file is none of them)
+                assert conftest.has_short_paths(os.path.basename(path)[:-3]), path

@@ -12,13 +12,19 @@ so the test that exists for their DNS skipped, and tier 1 skipped the ISO downlo
 run: its image has no curl.
 
 And every test's own home (issue #718), below: `own_home` and the check of AppKata's files in the real one.
-And its own temp place (#1057's review, P2-1): `own_temp` and the check of Add trust's Checks in the system's."""
+And the run's own temp place, in its checkout (the owner's decision of Dec 30), with every test's own folder in it
+(#1057's review, P2-1): `take_tests_temp`, `own_temp`, and the checks of what the run made outside it and of Add
+trust's Checks left in it."""
 
+import contextlib
 import functools
 import json
 import os
+import pathlib
 import re
+import shutil
 import stat
+import sys
 import tempfile
 
 import pytest
@@ -124,8 +130,11 @@ def pytest_runtest_logreport(report):
 
 def pytest_sessionfinish(session, exitstatus):
     _home_changed[:] = home_changes(_home_before, home_state())
+    for base in _short_bases:                # (what a test's thread or program made again after its folder went)
+        if os.path.lexists(base):
+            _remove(base)
     _temp_left[:] = sorted(checks_left() - _temp_before)
-    if _modules or _home_changed or _temp_left:
+    if _modules or _home_changed or _temp_left or _temp_outside:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
     if out := os.environ.get("APPKATA_DURATIONS"):
         os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
@@ -134,6 +143,8 @@ def pytest_sessionfinish(session, exitstatus):
 
 
 def pytest_terminal_summary(terminalreporter):
+    if RUN_TEMP != TESTS_TEMP:               # (said here, which a quiet run shows too: the tiers' runs are quiet)
+        terminalreporter.line(temp_place())
     if _modules:
         terminalreporter.section(f"{len(_modules)} failed: modules skipped whole, against tests/skips/", red=True)
         for line in _modules:
@@ -143,11 +154,24 @@ def pytest_terminal_summary(terminalreporter):
                                  " (a test wrote there, or another process did)", red=True)
         for line in _home_changed[:40]:
             terminalreporter.line(line)
+    if _temp_outside:
+        terminalreporter.section(f"{len(_temp_outside)} failed: temp files made outside the run's temp place, {RUN_TEMP}"
+                                 " (a test set the temp place back, or named another)", red=True)
+        for line in _temp_outside[:40]:
+            terminalreporter.line(line)
     if _temp_left:
-        terminalreporter.section(f"{len(_temp_left)} failed: folders of Add trust's Check left in the system's temp place during"
-                                 " the run (a test left them there, or another process did)", red=True)
+        terminalreporter.section(f"{len(_temp_left)} failed: folders of Add trust's Check left in the run's temp place during"
+                                 " the run (a program a test started left them there, or another process did)", red=True)
         for line in _temp_left[:40]:
             terminalreporter.line(line)
+
+
+def temp_place():
+    return f"temp place: {RUN_TEMP}" + ("" if RUN_TEMP == TESTS_TEMP else f" (the system's: {TESTS_TEMP} can't be written by this run)")
+
+
+def pytest_report_header(config):
+    return temp_place()
 
 
 # ---- every test's own home (issue #718) ----
@@ -236,32 +260,187 @@ _home_before = home_state()
 _home_changed = []   # the real home's changes over the run, which fail it (pytest_sessionfinish)
 
 
+# ---- the run's own temp place, in its checkout (the owner's decision of Dec 30; the walk thru's item 20) ----
+# A run's temp content was the system's: pytest's own folders (`/tmp/pytest-of-<user>`, 4.1 GB of them on one
+# machine on 2026-12-30), what a test's code made with `tempfile`, and what the programs a test starts make. It
+# counted against no project's disk budget, nothing of the project's cleaned it, and what one checkout's tests left
+# there failed another's run. Now a run's temp place is its checkout's `temp/tests`, which git ignores: `TMPDIR`
+# names it before pytest makes anything, so pytest's folders are there (`pytest-of-<user>/pytest-<n>`, the last
+# three runs kept: pyproject.toml), Python's `tempfile` is there, and a program a test starts is given it.
+# scripts/test-tier1.sh mounts the folder into its container, where the checkout is read-only otherwise.
+#
+# How it slipped past: a temp place is where nobody looks, and each of the three was given the system's by
+# default. Round 2 (below) gave a test's `tempfile` a folder of its own and watched the system's for one kind of
+# folder; pytest's own, and the programs', stayed where they were. The class is the home's (issue #718): what a
+# run writes outside the place it was given. So the place is given once, here, for all three, and the run fails
+# when `tempfile` made anything outside it.
+SYSTEM_TEMP = tempfile.gettempdir()      # the system's, read as the suite loads, before the run is given its own
+TESTS_TEMP = os.path.join(ROOT, "temp", "tests")
+# what names the temp place: Python reads the first of the three that is set, and a program on Windows reads the other two
+TEMP_NAMES = ("TMPDIR", "TEMP", "TMP") if os.name == "nt" else ("TMPDIR",)
+
+
+def take_tests_temp(place=TESTS_TEMP):
+    """Make `place` the run's temp place, for this process and every program it starts, and return the place the
+    run has. Where the checkout can't be written it is the system's, as before: the sandbox tiers' containers see
+    the checkout read-only and are removed with all they wrote when their run ends (scripts/test-sandbox.sh), and
+    such a run says which place it has before its count (pytest_terminal_summary)."""
+    try:
+        os.makedirs(place, exist_ok=True)
+    except OSError:
+        return SYSTEM_TEMP
+    if not os.access(place, os.W_OK | os.X_OK):
+        return SYSTEM_TEMP
+    for name in TEMP_NAMES:
+        os.environ[name] = place
+    tempfile.tempdir = None                  # (Python read the variable once, for SYSTEM_TEMP: it reads it again)
+    # A test's folders are inside this checkout now, and git looks upward from a folder for its repository: a
+    # folder of a test that is no repository would be this checkout's to every git run in it. git is told to
+    # look no higher than the run's place, where it found none above the system's.
+    os.environ["GIT_CEILING_DIRECTORIES"] = os.pathsep.join([os.path.realpath(place), *filter(None, [os.environ.get("GIT_CEILING_DIRECTORIES")])])
+    return place
+
+
+RUN_TEMP = take_tests_temp()
+CHECKS = "appkata-trust-"                # what sync._preview_trust names the folder of a Check
+
+
+def pytest_configure(config):
+    if config.option.basetemp:               # (a run told where pytest's own folders go has that place too)
+        _places.append(os.path.abspath(config.option.basetemp))
+
+
+def _within(path, folder):
+    path, folder = (os.path.normcase(os.path.realpath(p)) for p in (path, folder))
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+_places = [RUN_TEMP]
+_temp_outside = []   # what `tempfile` made outside the run's temp place, each with its test, which fails the run (pytest_sessionfinish)
+_on_purpose = []     # (a test that needs a place outside it is inside outside_on_purpose)
+
+
+def _watch_tempfile(event, args):
+    """Python's own word of every temp file and folder `tempfile` makes (an audit event with its path), whoever
+    asked for it: a test, AppKata's code, a library. One made outside the run's temp place is written down."""
+    if event in ("tempfile.mkstemp", "tempfile.mkdtemp") and not _on_purpose:
+        made = os.fsdecode(args[0])
+        if not any(_within(made, place) for place in _places):
+            _temp_outside.append(f"{made}  ({os.environ.get('PYTEST_CURRENT_TEST', 'outside any test').rpartition(' (')[0] or 'outside any test'})")
+
+
+sys.addaudithook(_watch_tempfile)
+
+
+@contextlib.contextmanager
+def outside_on_purpose():
+    """For the test that needs a temp folder outside the run's place and says so where it makes it: a folder of
+    `/tmp` itself, where that is what is tested, or a path short enough for a socket's name."""
+    _on_purpose.append(True)
+    try:
+        yield
+    finally:
+        _on_purpose.pop()
+
+
+# ---- the tests whose folders hold sockets keep a short folder of the system's ----
+# A Unix socket's path is 107 bytes at most, and the sandbox's tests lay a whole session out in tmp_path: a
+# runtime folder, where the launcher names the bus filter's socket (`run/appkata/bus-<16 hex>.<pid>`), a session
+# bus, an X server's and a compositor's. Under `/tmp/pytest-of-<user>/pytest-<n>/<test>` those paths were 103 to
+# 106 bytes; under a checkout's `temp/tests` they are past the limit wherever the checkout is, the container's
+# `/src` too, and 156 of tests/test_sandbox.py's cases failed with "AF_UNIX path too long". Those tests also ask
+# the sandbox where a folder is, and `/tmp` is one of the system's places to it. So the tests of SHORT_PATHS keep
+# a folder in the system's temp place, as before, but one that goes when the test ends, with all that is in it:
+# nothing of a run is left there. Every other test's tmp_path is pytest's own, in the run's place.
+SHORT_PATHS = ("test_sandbox", "test_platform_matrix", "test_booted", "test_channels", "test_launcher_golden")   # a test file's name, or its start
+
+
+_short_bases = []    # each SHORT_PATHS test's folder of this run, removed as its test ends and once more as the run does
+
+
+def has_short_paths(module_name):
+    return module_name.rpartition(".")[2].startswith(SHORT_PATHS)
+
+
+def _remove(folder):
+    """Remove a test's folder with all that is in it: what a test made read-only too. What still can't go stays
+    (a mount a test left), and the next run's check of the system's place is none of this one's."""
+    def again(function, path, _):
+        try:
+            os.chmod(os.path.dirname(path), 0o700)
+            os.chmod(path, 0o700)
+            function(path)
+        except OSError:
+            pass
+    shutil.rmtree(folder, onexc=again)
+
+
+@pytest.fixture
+def short_base(request):
+    """The folder a SHORT_PATHS test's folders are in, `<the system's temp place>/ak-<8 characters>`: its own,
+    as pytest's `pytest-<n>` is a run's, and removed with all it holds when the test ends. None for any other test."""
+    if not has_short_paths(request.module.__name__):
+        yield None
+        return
+    with outside_on_purpose():
+        base = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix="ak-", dir=SYSTEM_TEMP)))
+    _places.append(str(base))
+    _short_bases.append(str(base))
+    try:
+        yield base
+    finally:
+        _places.remove(str(base))
+        _remove(base)
+
+
+@pytest.fixture
+def tmp_path(tmp_path, short_base):
+    """pytest's own tmp_path, in the run's temp place; for a SHORT_PATHS test, the folder `t` of its short_base."""
+    if short_base is None:
+        return tmp_path
+    place = short_base / "t"
+    place.mkdir(mode=0o700)
+    return place
+
+
+@pytest.fixture
+def another_tmp_path(tmp_path, tmp_path_factory, short_base):
+    """One more folder for the test, by a name, each call a new one: `tmp_path_factory.mktemp(name)`, and for a
+    SHORT_PATHS test a folder beside its tmp_path, as short."""
+    made = []
+
+    def make(name):
+        if short_base is None:
+            return tmp_path_factory.mktemp(name)
+        made.append(short_base / f"{name}{len(made)}")
+        made[-1].mkdir(mode=0o700)
+        return made[-1]
+    return make
+
+
 # ---- every test's own temp place (#1057's review, P2-1) ----
 # Add trust's Check clones into a folder it makes in the temp place, and a preview that can be added keeps that
 # folder until it is added or dropped (sync.drop_preview). A test that reads a preview and adds no Trust is one
 # more holder that drops nothing, and Python's temp place was the system's, for every test: 57,535
 # `appkata-trust-*` folders stood in one machine's /tmp on 2026-12-30, and the 13 cases of one round's new tests
 # added 14, two with a whole clone. Now each test's temp place is its own, beside its tmp_path, and goes when
-# pytest clears that; and a run fails when the system's gained such a folder while it ran, whoever made it: a
-# fixture of a wider scope, a program a test started, a test that set the temp place back. Or another process,
-# which the check can't tell apart, so its heading says both.
-SYSTEM_TEMP = tempfile.gettempdir()      # read as the suite loads, before any test has a temp place of its own
-CHECKS = "appkata-trust-"                # what sync._preview_trust names the folder of a Check
-
-
+# pytest clears that; and a run fails when the run's place gained such a folder while it ran, whoever made it: a
+# fixture of a wider scope, a program a test started (which has the run's place, not the test's). Or another run
+# in this checkout, which the check can't tell apart, so its heading says both.
 @pytest.fixture(autouse=True)
 def own_temp(monkeypatch, tmp_path):
-    """Every test's temp place is a folder of its own, `<tmp_path>.temp`: what the test, or AppKata's code run in
-    it, makes with `tempfile` lands there. Beside tmp_path, not in it, which is the test's home and its to lay
-    out. Python's alone (`tempfile.tempdir`): a program the test starts keeps the temp place it is given, and a
-    test that needs the system's here too says so, by setting `tempfile.tempdir` to conftest.SYSTEM_TEMP."""
+    """Every test's temp place is a folder of its own, `<tmp_path>.temp`, in the run's (RUN_TEMP): what the test,
+    or AppKata's code run in it, makes with `tempfile` lands there. Beside tmp_path, not in it, which is the
+    test's home and its to lay out. Python's alone (`tempfile.tempdir`): a program the test starts has the run's
+    place (`TMPDIR`), whose path stays short enough for the sockets Qt and others name there. A test that needs
+    the system's says so where it makes its folder (outside_on_purpose)."""
     place = str(tmp_path) + ".temp"
     os.mkdir(place)
     monkeypatch.setattr(tempfile, "tempdir", place)
     return place
 
 
-def checks_left(place=SYSTEM_TEMP):
+def checks_left(place=RUN_TEMP):
     """The folders of Add trust's Checks that a temp place holds."""
     try:
         return {os.path.join(place, name) for name in os.listdir(place) if name.startswith(CHECKS)}
@@ -270,4 +449,4 @@ def checks_left(place=SYSTEM_TEMP):
 
 
 _temp_before = checks_left()
-_temp_left = []      # the Checks' folders the system's temp place gained over the run, which fail it (pytest_sessionfinish)
+_temp_left = []      # the Checks' folders the run's temp place gained over the run, which fail it (pytest_sessionfinish)

@@ -32,6 +32,46 @@ A skip that comes and goes with the machine (a VM that can't resolve names, a to
 image) is a fault of the run, not an entry for the list: the DNS test waits a minute for the
 resolver before it skips.
 
+### Where a run's temp content goes
+
+A test run keeps its temp content under its checkout, in `temp/tests`, which git ignores
+(`tests/conftest.py`; the owner's decision of 2026-12-30). It was the system's temp place: one
+machine's `/tmp/pytest-of-<user>` held 4.1 GB, outside every project's disk budget, and what one
+checkout's tests left there failed another's run.
+
+- `tests/conftest.py` sets `TMPDIR` to `<checkout>/temp/tests` as the suite loads, before pytest
+  makes anything, so every pytest run has it, however it was started; on Windows `TEMP` and `TMP`
+  too, which programs read there. `scripts/test-tier1.sh` sets it as well, and mounts the folder
+  into its container, which sees the rest of the checkout read-only.
+- pytest's own folders land there (`pytest-of-<user>/pytest-<n>`, each test's `tmp_path` in one).
+  pytest keeps its last three runs and removes older ones as a run starts (`pyproject.toml`).
+- Python's `tempfile` lands there: each test has a folder of its own for it, `<tmp_path>.temp`
+  beside its `tmp_path`, which goes when pytest clears that run.
+- A program a test starts is given the variable, so its temp files are in `temp/tests` itself.
+  It isn't given the test's own folder: Qt and others name sockets in the temp place, and a
+  socket's path is 107 bytes at most.
+- A run fails when `tempfile` made anything outside the place, and names each file with its test
+  (Python's audit events `tempfile.mkstemp` and `tempfile.mkdtemp`). A test that needs a folder
+  elsewhere (a folder of `/tmp` itself, a path short enough for a socket) says so where it makes
+  it, inside `conftest.outside_on_purpose()`.
+- The sandbox's tests keep a short folder of the system's temp place instead
+  (`conftest.SHORT_PATHS`: `tests/test_sandbox*.py` and the other files the launcher tiers run).
+  A Unix socket's path is 107 bytes at most, those tests lay a session's sockets out under
+  `tmp_path` (the bus filter's is `run/appkata/bus-<16 hex>.<pid>`), and under a checkout's
+  `temp/tests` the path is past the limit, in tier 1's container too; the sandbox also reads
+  `/tmp` as one of the system's places. Each such test's folder, `ak-<8 characters>`, is removed
+  with all it holds when the test ends, and once more when the run does. A test that asks for
+  one more folder asks `another_tmp_path`, which is as short there.
+- A run fails when the place gained a folder of Add trust's Check (`appkata-trust-*`) while it
+  ran, which a program a test started left there, or another run in the same checkout.
+- The Windows tier runs the same tests in the VM's copy of the sources, so its place is that
+  copy's `temp\tests` (`C:\Users\Public\appkata-test\src\temp\tests`), removed with the copy at
+  the next run.
+- Where a run can't write its checkout it keeps the system's temp place, and says so before its
+  count ("temp place: ..."): the sandbox tiers' containers (`scripts/test-sandbox.sh launcher`) see
+  the checkout read-only, run as a user of their own, and are removed with all they wrote when
+  the run ends.
+
 ### Spelling
 
 AppKata's text is in US English (the owner's rule, in the shared [`agents/CLAUDE.md`](../agents/CLAUDE.md)):
