@@ -101,7 +101,9 @@ link (R1.3), and the labels they are told after.
 - The formatter, [`src/appkata_core/messages.py`](../src/appkata_core/messages.py), is a copy of
   `agents/messages/messages.py`, since a build carries no submodule. It is never edited here: a
   change goes to agents, and after the pin moves the file is copied again
-  (`cp agents/messages/messages.py src/appkata_core/messages.py`).
+  (`cp agents/messages/messages.py src/appkata_core/messages.py`). Mutation testing leaves it out
+  (`NOT_MUTATED` in `scripts/mutate.py`): agents' own tests and `cases.json` hold it, and a
+  change of it that survives is settled there.
 - `tests/test_messages.py` holds the copy to the pinned file byte for byte and runs agents' own
   cases (`agents/messages/cases.json`) through it; holds every code a module names to its
   template, and the table to nothing else; and fails on a text of the table that is written in any

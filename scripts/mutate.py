@@ -72,8 +72,12 @@ REPO = "MojoKata/AppKata"
 COPIED = ("src", "scripts", "tests")  # copied: what mutmut mutates, and the tests it copies itself
 UNLINKED = {*COPIED, "build", "mutants"}  # not linked into mutants/
 SOURCES = ("src", "scripts")  # mutmut's source_paths: where a change's file is
-# Never mutated: mutmut's own plugin, which runs inside its sessions.
-NOT_MUTATED = ["scripts/mutate_plugin.py"]
+# Never mutated: mutmut's own plugin, which runs inside its sessions; and the message formatter, which is a
+# copy of agents' file (tests/test_messages.py holds it to the pin byte for byte) that is never edited here.
+# agents' own tests and its cases.json hold that file, and a change of it that survives is a test or a fix to
+# make there: a survivor recorded here could only be settled in another repository. The table of AppKata's own
+# messages, wording.py, is mutated as any module.
+NOT_MUTATED = ["scripts/mutate_plugin.py", "src/appkata_core/messages.py"]
 LIMIT_GB = 5.0  # the run stops past this (PSS); CI's runners give it more (--limit)
 WORKER_GB = 2.0  # one change's worker past this much of its own is stopped, the change killed
 # mutmut keeps a worker stopped so as this exit code: the signal's number, negated. Windows' Python

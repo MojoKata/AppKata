@@ -47,6 +47,14 @@ def test_every_python_file_an_area_holds_is_mutated_but_qml_and_the_plugin():
     assert found["src/appkata_core/windows.py"][0] == "windows"
     assert found["scripts/areas.py"][0] == "scripts"
     assert "scripts/mutate_plugin.py" not in found
+    # nor the message formatter (the owner's decision of Dec 30): a copy of agents' file, held to it byte for byte,
+    # whose tests and cases are agents', where a change that survives is settled. The table of AppKata's own
+    # messages beside it is mutated as any module, and so is every other file of the area.
+    assert mutate.NOT_MUTATED == ["scripts/mutate_plugin.py", "src/appkata_core/messages.py"]
+    assert "src/appkata_core/messages.py" not in found and found["src/appkata_core/wording.py"][0] == "store"
+    assert all(os.path.isfile(os.path.join(ROOT, m)) for m in mutate.NOT_MUTATED)           # (a name that left would leave nothing out)
+    with open(os.path.join(ROOT, "tests", "test_messages.py"), encoding="utf-8") as f:
+        assert "def test_the_formatter_is_agents_own_at_the_pin_byte_for_byte():" in f.read()      # what still holds the copy
     assert not [m for m in found if not m.endswith(".py")]
     held = {p for ps in mutate.areas.CODE.values() for p in ps if p.endswith(".py")}
     assert all(any(__import__("fnmatch").fnmatchcase(m, p) for p in held) for m in found)
@@ -124,7 +132,7 @@ def test_mutmuts_settings_replace_any_earlier_ones():
                            "[tool.pytest.ini_options]\nx = 1\n\n[tool.mutmut]\nold = 1\n")  # fmt: skip
     assert "old = 1" not in text and text.count("[tool.mutmut]") == 1
     assert 'only_mutate = ["src/appkata_core/windows.py"]' in text
-    assert 'do_not_mutate = ["scripts/mutate_plugin.py"]' in text
+    assert 'do_not_mutate = ["scripts/mutate_plugin.py", "src/appkata_core/messages.py"]' in text
     assert 'process_isolation = "forkserver"' in text
     assert "[tool.pytest.ini_options]\nx = 1" in text
 
