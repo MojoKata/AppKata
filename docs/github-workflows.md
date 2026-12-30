@@ -58,8 +58,11 @@ tree passed.
 
 - **Each pull request's run whose `ci` passes keeps the tree it tested**, `git rev-parse
   'HEAD^{tree}'` of its checkout (the pull request merged into `master`), as the `tested-tree`
-  artifact (one file, `tree`, 30 days). A run whose `ci` fails keeps none, so a run after a failure
-  runs everything.
+  artifact (a file, `tree`, 30 days). A run whose `ci` fails keeps none, so a run after a failure
+  runs everything. A run that passed by the shortcut built nothing: its artifact also holds `run`,
+  the id of the run whose tree it matched (`changes`' `tested_run`), so a tool after what a full run
+  built (its pages, its reports) follows `run`, through a chain of shortcuts if need be, and never
+  reads a log's words.
 - **`changes`, the run's first job**, looks for its own tree among the trees kept by the finished
   runs of `ci.yml` on the pull request's head commit and the head's parents, whatever each run's own
   conclusion: `agents/skills/pr-stack/same_tree.py` (standard library and `gh`), with `actions: read`

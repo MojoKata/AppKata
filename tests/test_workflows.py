@@ -392,7 +392,8 @@ def shortcut_faults(text, path=".github/workflows/ci.yml"):
     and `actions`), fetches the head's parents and the submodules, and runs same_tree.py on this
     workflow's own runs; every job but it and `ci` that a pull request runs (an `if` that keeps it to
     a tag or a push runs on none) needs `changes` and is skipped when it found the tree tested; and
-    `ci` needs `changes`, passes at once on it, and keeps a pull request's tree as `tested-tree`."""
+    `ci` needs `changes`, passes at once on it, and keeps a pull request's tree as `tested-tree`, with the run
+    a shortcut matched beside it (`changes`' `tested_run`, written as `run` where the tree was tested)."""
     found, faults = jobs(text), []
     changes = found.get("changes")
     if changes is None:
@@ -424,6 +425,16 @@ def shortcut_faults(text, path=".github/workflows/ci.yml"):
     kept = [st for st in rest if _uses(st, UPLOAD) and st["with"].get("name") == "tested-tree"]
     if not (kept and kept[0].get("if") == "github.event_name == 'pull_request'"):
         faults.append("ci doesn't keep a pull request's tree")
+    # a shortcut run names the run it matched: `changes` hands it on, `ci` writes it beside the tree where the tree
+    # was tested, and the artifact is the folder that holds both (the pr-stack skill since agents#48)
+    wrote = [st for st in rest if "/tested/tree" in st.get("run", "")]
+    names = any(line.split("#")[0].strip() == "tested_run: ${{ steps.tested.outputs.tested_run }}" for line in changes) \
+        and wrote and wrote[0].get("env", {}).get("TESTED_RUN") == "${{ needs.changes.outputs.tested_run }}" \
+        and wrote[0].get("env", {}).get("TESTED") == "${{ needs.changes.outputs.tested }}" \
+        and 'if [ "$TESTED" = true ]; then echo "$TESTED_RUN" > "$RUNNER_TEMP/tested/run"; fi' in wrote[0]["run"] \
+        and kept and kept[0]["with"].get("path") == "${{ runner.temp }}/tested/"
+    if not names:
+        faults.append("ci's kept tree doesn't name the run a shortcut matched")
     return faults
 
 
@@ -543,7 +554,14 @@ def test_every_job_a_pull_request_runs_is_skipped_when_its_tree_was_tested():
     assert shortcut_faults(_changed(ci, 'if [ "$TESTED" = "success true" ]; then', 'if false; then')) == [
         "ci doesn't pass at once on a tested tree"]
     assert shortcut_faults(_changed(ci, "          name: tested-tree\n", "          name: tree\n")) == [
-        "ci doesn't keep a pull request's tree"]
+        "ci doesn't keep a pull request's tree", "ci's kept tree doesn't name the run a shortcut matched"]
+    # ...or keeping the tree without the run a shortcut matched (agents#48): not handed on, not written, or left out of the artifact
+    for was, now in (("      tested_run: ${{ steps.tested.outputs.tested_run }}", "      other: ${{ steps.tested.outputs.tested_run }}"),
+                     ('          if [ "$TESTED" = true ]; then echo "$TESTED_RUN" > "$RUNNER_TEMP/tested/run"; fi\n', ""),
+                     ("          TESTED_RUN: ${{ needs.changes.outputs.tested_run }}\n", "          TESTED_RUN: ${{ github.run_id }}\n"),
+                     ("          path: ${{ runner.temp }}/tested/\n", "          path: ${{ runner.temp }}/tested/tree\n")):
+        assert shortcut_faults(_changed(ci, was, now)) == ["ci's kept tree doesn't name the run a shortcut matched"], was
+    assert "tested_run={run or ''}" in _read("agents/skills/pr-stack/same_tree.py")         # what `changes` hands on is the script's own output
     assert shortcut_faults(_changed(ci, ' --workflow .github/workflows/ci.yml\n', "\n")) == [
         "changes doesn't look in .github/workflows/ci.yml's runs"]
     assert shortcut_faults(_changed(ci, "          fetch-depth: 3 ", "          fetch-depth: 1 ")) == [
