@@ -407,11 +407,12 @@ as one error annotation: the reason shows on the pull request's Checks page and 
 (`gh api repos/OWNER/NAME/check-runs/JOB/annotations`). Steps run under `bash -eo pipefail`, so a
 script's failure isn't hidden by the `tee`.
 
-## Not yet
+## What the workflows don't do
 
-- **Signing Windows' installer** (Authenticode), and a signed `SHA256SUMS` covering every file:
-  the owner's next topic.
+- **Signing Windows' installer** (Authenticode): [G#60](https://github.com/MojoKata/AppKata/issues/60), the code-signing certificate.
+- **A signed `SHA256SUMS` covering every file**: a release has each file's `.sha256` and the
+  AppImage's `.asc`, and no list of them all ([`gpg.md`](gpg.md)).
 - **macOS**: `build.md`'s hand-off to a Mac stays as it is; a `macos-latest` job could sign and
   notarize once Apple's certificate is in secrets.
 - **AppKata checking signatures itself**: it checks a release's `.sha256`, not its `.asc`; checking
-  a publisher's signature is a feature of its own (`gpg.md`).
+  a publisher's signature is [#115](https://github.com/MojoKata/AppKata/issues/115) (`gpg.md`).
