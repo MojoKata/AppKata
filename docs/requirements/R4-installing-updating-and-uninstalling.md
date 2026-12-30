@@ -403,8 +403,9 @@ R4.9.2. **The dialog**, titled "Install <App> <version>":
   **Install** takes the file of the card that is chosen.
 - For an unclassified `.exe`: "This file is **A portable program** / **An installer**"; Install
   stays disabled until one is picked.
-- For a portable choice: where it will go (`<install folder>/<app>`), and this app's **Add to
-  the app menu** and **Command `<app>` in `<folder>`** checkboxes, starting from Settings (R11.1.4).
+- For a portable choice: where it will go (`<install folder>/<app>`), and this app's three options
+  as checkboxes, **Add to the app menu**, **Stable name link** and **Command `<app>` in
+  `<folder>`**, with the starting values R4.3.1.6 gives.
   On Linux the command checkbox is disabled and unticked when no command link would be made for
   the app's name (R4.3.1.3), with the reason as its tooltip ("No command will be added: `ls` is
   already a command on this computer (/usr/bin/ls)."); the option itself stays as it was.
@@ -422,7 +423,7 @@ R4.9.2. **The dialog**, titled "Install <App> <version>":
 - "You can change this later from the app's ⋯ menu.", **Cancel** and **Install**.
 
 R4.9.3. **The answer is saved** with the app (the kind of file and the file's name, what an `.exe`
-is, the two portable options, on Linux the app's kind and the sandbox when the card was changed,
+is, the three portable options, on Linux the app's kind and the sandbox when the card was changed,
 and on Windows who it's for) and recorded in the Audit. Updates use it without asking: an update
 takes the later release's file of that name, else its file of that kind, and where several files
 of that kind rank the same there (R4.9.1), the one of them whose name is most like the saved
