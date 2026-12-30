@@ -66,7 +66,9 @@ the Trusts (R10). When it is collapsed, it becomes a narrow rail with a shield i
 warning dot if any Trust needs attention.
 
 R7.6.1. A Trust (R2.1) is added by the URL of its git repository's root, the address git clones
-it by, which ends in `.git`, in any case, with nothing after it (no `/` either). It names no
+it by, which ends in a name and `.git`, in any case, with nothing after it (no `/` either). The
+name is what stands before `.git` in the last part of the path, so an address whose last part is
+`.git` alone is refused (`https://host/.git`, `git@host:.git`, `ssh://host/x/.git`). It names no
 file and no branch: the Trust's file is looked for in the repository (R7.6.2), on its default
 branch. The URL is an `https` or `ssh` URL, or the short SSH form with its
 user (`user@host:path`, as in `git@host:path`; any user, and a host that is an IPv6 address in
@@ -148,7 +150,8 @@ whatever its form: its `.git` ending, white space, a control character, `?`, `#`
 - "must have a path that starts with no "-", ":" or "//"" and "must have no "://" after its
   host", for the short form
 - "must have no "@[" after its host", for an SSH address
-- "must be a git repository root URL (ending in .git)"
+- "must be a git repository root URL (ending in a name and .git)", for an address that doesn't
+  end in `.git` and for one with no name before it
 - "must have no space", "must have no control character (as %00 to %1F or %7F too)"
 - "must have no "?"", "must have no "#""
 - "must have no escaped "/" or "\" (%2F, %5C)"

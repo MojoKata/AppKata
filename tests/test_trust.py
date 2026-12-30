@@ -5557,7 +5557,7 @@ HOSTS_NO_TRUST_CAN_HAVE = ["straße.example", "ὀδός.example", "نامه\u20
 def test_an_https_host_of_another_script_is_taken_when_it_is_one_name_and_git_connects_to_that_name():
     assert all(not host.isascii() for host in [*HOSTS_OF_OTHER_SCRIPTS, *HOSTS_NO_TRUST_CAN_HAVE])
     for host in HOSTS_OF_OTHER_SCRIPTS:
-        for form in ("https://{}/jo/reviews.git", "https://git@{}:8443/r.git", "https://{}/.git"):
+        for form in ("https://{}/jo/reviews.git", "https://git@{}:8443/r.git", "https://{}/a.git"):
             assert gitsig.locate(form.format(host)).clone_url == form.format(host), host
         assert gitsig.https_target(f"https://git@{host}:8443/x") == ("git", host, "8443")             # as written
     from concurrent.futures import ThreadPoolExecutor
@@ -6151,14 +6151,31 @@ def test_an_address_whose_scheme_isnt_in_small_letters_is_refused_as_git_has_no_
 # #1042's review P1-102, P1-103, P1-108, P1-152). An address is now the repository's root and nothing else: it ends
 # in `.git`, whatever its form, and the Trust's file is looked for (R7.6.2). The rows are each form that is taken,
 # and each way an address was a file's or isn't a root, with the faults it is told.
+#
+# The owner's decision of Dec 30 (the walk thru's item 6, B): a name stands before `.git`, in the last part of the
+# path. `https://host/.git`, `git@host:.git` and `ssh://host/.git` were among the roots here because they end in
+# `.git`, which is all the rule asked; they are a work tree's own folder as a server shows it, or a slip. They are
+# told the root's fault, whose words now name the name. A name is any character, one too, a dot too, and a folder
+# before the last part may be `.git`.
 ROOTS = ["https://example.org/jo/reviews.git", "https://127.0.0.1:8443/jo/reviews.git", "https://example.org/jo/Reviews.GIT", "https://example.org/jo/reviews.Git",
          "https://example.org/reviews.git", "https://git@example.org:8443/a/b/c/reviews.git", "https://example.org/jo/notes.md.git", "https://example.org/jo/reviews.git/mirror.git",
-         "https://example.org/jo/.git", "https://example.org/.git", "https://münchen.example/jo/reviews.git", "https://example.org/jo/blob/main/x.git",
+         "https://example.org/jo/r.git", "https://example.org/r.GIT", "https://münchen.example/jo/reviews.git", "https://example.org/jo/blob/main/x.git",
          "ssh://git@example.org/jo/reviews.git", "ssh://git@example.org:2222/jo/reviews.GIT", "git@example.org:jo/reviews.git",
          "jo.b-c@example.org:jo/reviews.git", "deploy@reviews:jo/reviews.git", "git@c:jo/reviews.git", "git@1:reviews.git",
-         "git@_:reviews.git", "ssh://git@[::1]/jo/reviews.git", "ssh://[2001:db8::1]:2222/jo/reviews.git", "ssh://example.org/.git",
-         "ssh://deploy@reviews/~jo/a@b/x[1].git", "git@example.org:a@b/x.git", "ssh://example.org/my%20reviews.git", "git@example.org:.git"]
+         "git@_:reviews.git", "ssh://git@[::1]/jo/reviews.git", "ssh://[2001:db8::1]:2222/jo/reviews.git", "ssh://example.org/r.git",
+         "ssh://deploy@reviews/~jo/a@b/x[1].git", "git@example.org:a@b/x.git", "ssh://example.org/my%20reviews.git", "git@example.org:r.git",
+         "https://example.org/jo/..git", "https://example.org/.git/reviews.git", "git@example.org:.git/r.git", "ssh://example.org/jo/.git.git"]
 NO_ROOT = {
+    "no-name-before-the-ending": ("https://example.org/.git", ["A_ROOT"]),
+    "no-name-before-it-in-a-folder": ("https://example.org/jo/.git", ["A_ROOT"]),
+    "no-name-before-it-in-capitals": ("https://example.org/jo/.GIT", ["A_ROOT"]),
+    "no-name-before-it-after-a-git-part": ("https://example.org/jo/reviews.git/.git", ["A_ROOT"]),
+    "an-ssh-url-with-no-name-before-it": ("ssh://example.org/.git", ["A_ROOT"]),
+    "an-ssh-url-with-no-name-before-it-in-a-folder": ("ssh://git@example.org:2222/x/.git", ["A_ROOT"]),
+    "a-short-form-with-no-name-before-it": ("git@example.org:.git", ["A_ROOT"]),
+    "a-short-form-with-no-name-before-it-in-a-folder": ("git@example.org:jo/.git", ["A_ROOT"]),
+    "the-ending-alone": (".git", ["A_FORM", "A_ROOT"]),
+    "no-form-and-no-name-before-it": ("example.org/jo/.git", ["A_FORM", "A_ROOT"]),
     "no-ending": ("https://example.org/jo/reviews", ["A_ROOT"]),
     "a-slash-after-it": ("https://example.org/jo/reviews.git/", ["A_ROOT"]),
     "something-after-it": ("https://example.org/jo/reviews.gitx", ["A_ROOT"]),
@@ -6194,13 +6211,19 @@ def test_the_addresses_a_trust_may_have():
     # then any host: one character too, which no git reads as a drive after "user@"), that ends in `.git`
     for url in [*ROOTS, *IPV6_SHORT]:
         assert gitsig.locate(url) == gitsig.Location(url) == gitsig.locate(f"  {url}\n"), url
-        assert gitsig.address_faults(url) == [] and url[-4:].lower() == ".git"
+        assert gitsig.address_faults(url) == [] and url[-4:].lower() == ".git" and re.split(r"[/:]", url)[-1].lower() != ".git"
     # an address names its repository and nothing else: no file of it, and no branch
     assert [f.name for f in __import__("dataclasses").fields(gitsig.Location)] == ["clone_url"]
     said = " ".join(reqdocs.item("R7.6.1").split())
-    assert ("A Trust (R2.1) is added by the URL of its git repository's root, the address git clones it by, which ends in `.git`, in any "
-            "case, with nothing after it (no `/` either). It names no file and no branch: the Trust's file is looked for in the "
-            "repository (R7.6.2), on its default branch.") in said
+    assert ("A Trust (R2.1) is added by the URL of its git repository's root, the address git clones it by, which ends in a name and "
+            "`.git`, in any case, with nothing after it (no `/` either). The name is what stands before `.git` in the last part of the "
+            "path, so an address whose last part is `.git` alone is refused (`https://host/.git`, `git@host:.git`, `ssh://host/x/.git`). "
+            "It names no file and no branch: the Trust's file is looked for in the repository (R7.6.2), on its default branch.") in said
+    # the three the requirement names, and the words they are told, which name the name
+    for url in ("https://host/.git", "git@host:.git", "ssh://host/x/.git"):
+        assert gitsig.address_faults(url) == [gitsig.A_ROOT], url
+    assert address_words()[gitsig.A_ROOT] == "must be a git repository root URL (ending in a name and .git)"
+    assert f'"{address_words()[gitsig.A_ROOT]}", for an address that doesn\'t end in `.git` and for one with no name before it' in said
     assert "or point to a specific `AppKata.md` file" not in said and "blob" not in said and "`name.git`" not in said
 
 
@@ -6214,9 +6237,11 @@ def test_an_address_that_is_no_repositorys_root_is_refused_before_git_and_told_t
     assert p.faults == said and p.error == under_the_field(said)
     out = transfer.apply(DB(str(tmp_path / "appkata.db")), Http(), {"trusts": [{"url": url, "name": "One"}]}, str(tmp_path))
     assert out == {**out, "trusts": 0, "problems": ["One: " + in_an_import(said)]}
-    # ...and with the ending it is one, where that is all it lacked
+    # ...and with a name and the ending it is one, where that is all it lacked: the ending, where its last part is a
+    # name already, and both after a "/" of its own, where its last part is none or is `.git` alone
     if said == [gitsig.A_ROOT]:
-        assert gitsig.locate(url + ".git").clone_url == url + ".git"
+        whole = url + ".git" if re.split(r"[/:]", url)[-1].lower() not in ("", ".git") else url.rstrip("/") + "/reviews.git"
+        assert gitsig.locate(whole).clone_url == whole
 
 
 def test_a_trust_reads_its_repositorys_default_branch(env):

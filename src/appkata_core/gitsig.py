@@ -111,7 +111,7 @@ class AddressError(GitError):
 
 
 # What a Trust's address may be (R7.6.1): the root of a git repository, as an https or an ssh URL or in the short
-# SSH form with its user (user@host:path), that ends in ".git", and nothing else. Nothing that starts with "-",
+# SSH form with its user (user@host:path), that ends in a name and ".git", and nothing else. Nothing that starts with "-",
 # which git would read as an option, and no "<helper>::<address>", which runs the program git-remote-<helper>.
 # No white space and no control character anywhere in it: `\S` took a NUL, and a program can't be started with
 # one in an argument, which Python says with a ValueError that nothing here expected (#839's review, B1-2).
@@ -431,10 +431,15 @@ def address_faults(u: str) -> list[str]:
     """The code of every fault the address `u` has as a Trust's (R7.6.1), in the order they are told, and none for
     one a Trust can have. An address that is missing has the one, that it is required: there is nothing to check further.
 
-    An address is the root of a repository, whatever its form: it ends in `.git`, in any case, with nothing after
-    it, and has no `?`, no `#`, no control character written with `%`, and no `/` or `\\` written with `%`. Those
-    are asked of the whole text, so an address whose start is no form's is told them with that. An https address
-    has a path, with no part that is `.` or `..`.
+    An address is the root of a repository, whatever its form: it ends in a name and `.git`, in any case, with
+    nothing after it, and has no `?`, no `#`, no control character written with `%`, and no `/` or `\\` written
+    with `%`. Those are asked of the whole text, so an address whose start is no form's is told them with that. An
+    https address has a path, with no part that is `.` or `..`.
+
+    The name is what stands before `.git` in the last part of the path, any character of it: `https://host/.git`,
+    `git@host:.git` and `ssh://host/x/.git` have none, and were taken because they end in `.git`. Such an address
+    is a work tree's own folder as a server shows it, or a slip, and no repository's root a forge gives anyone; one
+    fault, the root's, is told of both (the owner's decision of Dec 30).
 
     - A Trust was added by the address of a file in its repository too: a forge's page of it (`/blob/main/...`),
       or a path after a `name.git` part. Each reading of such an address was a rule about where the repository
@@ -453,7 +458,9 @@ def address_faults(u: str) -> list[str]:
     found = set(r.faults)
     if r.form == "https" and r.path is None:
         found.add(A_PATH)
-    if u[-4:].lower() != ".git":
+    # (the last part of its path, or of the whole text where it has no path: a name, however short, and then ".git")
+    last = (u if r.path is None else r.path).rpartition("/")[2]
+    if last[-4:].lower() != ".git" or len(last) < 5:
         found.add(A_ROOT)
     if _CONTROL_ESCAPED.search(u):
         found.add(NO_CONTROL)
@@ -474,7 +481,7 @@ def address_faults(u: str) -> list[str]:
 
 def locate(url: str) -> Location:
     """A Trust's address is the root of a git repository (R7.6.1): an `https` or `ssh` URL, or the short SSH form
-    with its user, that ends in `.git`, and nothing else. Anything else is refused with an AddressError, which
+    with its user, that ends in a name and `.git`, and nothing else. Anything else is refused with an AddressError, which
     names every fault it has, before git sees it and before anything on this computer is asked about it, whether it
     is typed in the Add trust box, comes from an imported file somebody else wrote, or is the address a Trust
     already has:
