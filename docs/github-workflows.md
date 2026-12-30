@@ -141,8 +141,10 @@ The `coverage` job combines the parts' data and runs
   what [`scripts/coverage_impact.py`](../scripts/coverage_impact.py) `--pr N` prints: each area's
   lines and branches before (master's last run whose `coverage` job passed) and after (the pull
   request's, on its head), for the areas that moved half a point or more and the total always,
-  each figure after marked ⭐ from 95 %, 🟢 from 80 %, 🟡 from 60 % and 🔴 under it. Two runs can be
-  compared by id instead (`coverage_impact.py BASE_RUN HEAD_RUN`).
+  each figure after marked ⭐ from 95 %, 🟢 from 80 %, 🟡 from 60 % and 🔴 under it. A head whose
+  run passed by the CI shortcut measured nothing, and the run that tested its tree is read in its
+  place ("The CI shortcut", above). Two runs can be compared by id instead
+  (`coverage_impact.py BASE_RUN HEAD_RUN`).
 - **QML** isn't Python, and coverage.py can't read it: the `qml` area is listed with its file count
   and no figure, and has no floor. Its tests (`test_qml_slots.py`, `test_dialog_contract.py`, the
   layout and theme tests) drive the QML offscreen against a real Backend, which counts in
