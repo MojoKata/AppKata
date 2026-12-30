@@ -7591,7 +7591,9 @@ def test_qt_keeps_its_caches_in_the_data_folder_and_makes_nothing_in_a_place_of_
     assert ran.returncode == 0, ran.stderr
     assert "Creating QRhi with backend Null" in ran.stderr and "Shader/pipeline cache collection: 1" in ran.stderr, ran.stderr
     folder, qts_own = ran.stdout.split("\n")[:2]
-    assert folder == os.path.join(str(data), app.QT_CACHE) and qts_own.startswith(str(home)) and os.path.basename(qts_own) == "AppKata", ran.stdout
+    # (Qt writes a path with "/" on every system, and its place ends in `cache` on Windows)
+    under = os.path.relpath(os.path.normpath(qts_own), str(home)).split(os.sep)
+    assert folder == os.path.join(str(data), app.QT_CACHE) and under[0] != os.pardir and "AppKata" in under, ran.stdout
     # the compiled QML is in the data folder, and Qt's own place holds nothing: it had `qtpipelinecache-<abi>`
     assert [name for name in os.listdir(os.path.join(folder, "qml")) if name.endswith(".qmlc")], os.listdir(folder)
     left = [os.path.relpath(os.path.join(at, name), qts_own) for at, folders, files in os.walk(qts_own) for name in folders + files]

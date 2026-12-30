@@ -6498,10 +6498,14 @@ def test_once_appkata_has_started_a_command_it_runs_to_its_end_is_given_the_user
     users = dict(os.environ)
     # as AppKata is in its AppImage with `--data-dir`: AppRun's Python names, with what the user had under one of them
     platform.set_own("APPKATA_DATA", str(tmp_path / "demo"))
-    for name, value in {"APPKATA_SET": "PYTHONPATH PYTHONNOUSERSITE", "PYTHONNOUSERSITE": "1", "APPKATA_WAS_PYTHONPATH": "/home/u/lib",
+    # (the user's own value is a folder as this system writes one. It was `/home/u/lib` everywhere, which on Windows
+    # the shell git runs an alias in, MSYS's, rewrites for a Windows program: `C:/Program Files/Git/home/u/lib` came
+    # back, the test's own doing and none of AppKata's: #1042's Windows VM run, item 5)
+    users_lib = str(tmp_path / "home" / "u" / "lib")
+    for name, value in {"APPKATA_SET": "PYTHONPATH PYTHONNOUSERSITE", "PYTHONNOUSERSITE": "1", "APPKATA_WAS_PYTHONPATH": users_lib,
                         "PYTHONPATH": str(tmp_path / "mount" / "usr" / "lib")}.items():
         monkeypatch.setenv(name, value)
-    theirs = {**users, "PYTHONPATH": "/home/u/lib"}
+    theirs = {**users, "PYTHONPATH": users_lib}
     before = json.loads(subprocess.run(said, capture_output=True, text=True, check=True).stdout)
     assert before["PYTHONNOUSERSITE"] == "1" and before["APPKATA_DATA"] == str(tmp_path / "demo")      # the fault: this process's own
     platform.start_programs_as_the_users()
@@ -6526,7 +6530,9 @@ def test_once_appkata_has_started_a_command_it_runs_to_its_end_is_given_the_user
     # git, which makes its own from the user's: a program git runs (here an alias) has the user's Python names, and git's own
     alias = "!" + " ".join(f"'{part}'" for part in said)
     given = json.loads(gitsig.git(None, "-c", f"alias.said={alias}", "said"))
-    assert given.get("PYTHONPATH") == "/home/u/lib" and "PYTHONNOUSERSITE" not in given and "APPKATA_DATA" not in given
+    # (the same folder, in whichever slashes that shell hands it on)
+    assert os.path.normcase(os.path.normpath(given.get("PYTHONPATH", ""))) == os.path.normcase(users_lib), given.get("PYTHONPATH")
+    assert "PYTHONNOUSERSITE" not in given and "APPKATA_DATA" not in given
     assert (given["GIT_TERMINAL_PROMPT"], given["LC_ALL"]) == ("0", "C")
 
 

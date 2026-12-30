@@ -5002,7 +5002,10 @@ def given_to_ssh(url, folder):
     if os.name == "nt":
         stand_in = folder / "ssh.py"
         if not stand_in.exists():
-            whole(stand_in, "import os, sys\nopen(os.environ['SEEN'], 'w').write('\\0'.join(sys.argv[1:]))\nsys.exit(1)\n")
+            # (written as UTF-8, and read so below: in Windows' own code page a user or a host of another script
+            # couldn't be written at all, the file stayed empty, and the tests of such addresses failed there on
+            # an answer of no words: #1042's Windows VM run, item 5; CR1 #1058)
+            whole(stand_in, "import os, sys\nopen(os.environ['SEEN'], 'w', encoding='utf-8').write('\\0'.join(sys.argv[1:]))\nsys.exit(1)\n")
         command = f'"{sys.executable}" "{stand_in}"'.replace("\\", "/")
     else:
         stand_in = folder / "ssh.sh"
@@ -5013,7 +5016,7 @@ def given_to_ssh(url, folder):
     subprocess.run(["git", "ls-remote", "--", url], env=env, capture_output=True, timeout=60)
     if not seen.exists():
         return None
-    text = seen.read_text()
+    text = seen.read_text(encoding="utf-8")
     seen.unlink()
     return text.rstrip("\0").split("\0") if os.name != "nt" else text.split("\0")
 
@@ -5835,7 +5838,10 @@ def test_an_https_host_in_ascii_with_a_part_no_name_has_is_refused_and_git_is_as
         assert gitsig.https_target(f"https://ü.{h}/x") == ("", f"ü.{h}", ""), h
     # git reads no ASCII host by IDNA and counts nothing of it: it asks for each as it is written
     asked = where_git_connects([*fits, *no_name])
-    assert asked == {h: f"{h}:443" for h in [*fits, *no_name]}
+    # (but for the one that ends in two dots, which Git for Windows' curl asks for nowhere: on the Windows VM of Dec 30,
+    # in both runs. Either answer is no fetch from another host, and the rule refuses it before git is asked.)
+    two_dots = asked.pop("example.org..")
+    assert two_dots in ("example.org..:443", None) and asked == {h: f"{h}:443" for h in [*fits, *no_name] if h != "example.org.."}
     # an SSH address's host is as it was (it may be an alias of the user's SSH configuration, of any shape and length:
     # with `Host <262 characters>` and a `HostName` there, ssh connects, so the address fetches), and R7.6.1's limit
     # says whose it is: it read "Every host that is a name", an SSH one too (#965's review, P1-7; the owner's answer: A)
@@ -6112,7 +6118,15 @@ def test_an_address_whose_scheme_isnt_in_small_letters_is_refused_as_git_has_no_
     assert given_to_ssh(url, tmp_path) is None
     said = subprocess.run(["git", "ls-remote", "--", url], capture_output=True, text=True, timeout=60,
                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "false"})
-    assert said.returncode != 0 and f"remote-{url[:url.index(':')]}" in said.stderr, said.stderr
+    if os.name == "nt" and url.lower().startswith("https"):
+        # On Windows a program's file is found in whatever letters it is asked for, so `git-remote-HTTPS` is
+        # git-remote-https.exe there and git does fetch such an address (`SSH` has no program of its own, and fails
+        # as it does everywhere). The refusal is R7.6.1's on every system, one spelling for an address that is
+        # exported and imported between them; here git only finds no repository. The test asked Windows' git for
+        # Linux's answer (#1042's Windows VM run, item 5; CR1 #1058).
+        assert said.returncode != 0 and "remote-" not in said.stderr, said.stderr
+    else:
+        assert said.returncode != 0 and f"remote-{url[:url.index(':')]}" in said.stderr, said.stderr
     r = " ".join(reqdocs.item("R7.6.1").split())
     assert "written in small letters" in r
     assert f'"{gitsig.ADDRESS_FAULTS[fault]}"' in r
@@ -8032,7 +8046,13 @@ def test_the_gpg_that_verifies_is_never_one_found_in_the_current_folder(monkeypa
         with open(path, "w") as f:
             f.write("#!/bin/sh\n")
         os.chmod(path, 0o755)
-        return path
+        return os.path.normcase(path)
+
+    def found():
+        """The gpg that is found, in the letters Windows compares a file's name in: it is found there by PATHEXT's
+        ending, as `gpg.EXE`, which is the file `gpg.exe` (as `shutil.which` names it too). The test compared the two
+        texts, and failed on Windows on its own spelling (#1042's Windows VM run, item 5)."""
+        return os.path.normcase(gitsig.gpg_program())
     here, first, second = str(tmp_path / "started in"), str(tmp_path / "first"), str(tmp_path / "second")
     planted = program(here)
     program(os.path.join(here, "bin"))
@@ -8050,20 +8070,20 @@ def test_the_gpg_that_verifies_is_never_one_found_in_the_current_folder(monkeypa
     real = program(second)
     for path in (second, os.pathsep.join(["", ".", "bin", first, second]), os.pathsep.join([first, second, ""])):
         monkeypatch.setenv("PATH", path)
-        assert gitsig.gpg_program() == real and os.path.isabs(real), path
+        assert found() == real and os.path.isabs(gitsig.gpg_program()), path
     earlier = program(first)
     monkeypatch.setenv("PATH", os.pathsep.join([".", first, second]))
-    assert gitsig.gpg_program() == earlier
+    assert found() == earlier
     # a file there that the user can't run is no program (a mode is POSIX's), nor is a folder of that name
     if os.name != "nt":
         os.chmod(earlier, 0o644)
-        assert gitsig.gpg_program() == (earlier if os.geteuid() == 0 else real)
+        assert found() == (earlier if os.geteuid() == 0 else real)
     os.remove(earlier)
     os.makedirs(earlier)
-    assert gitsig.gpg_program() == real
+    assert found() == real
     # the current folder is searched where the user's PATH names it by its absolute path: the user's own word
     monkeypatch.setenv("PATH", os.pathsep.join([here, second]))
-    assert gitsig.gpg_program() == planted
+    assert found() == planted
     # and whatever Git for Windows' lookup says, only an absolute path is a program's
     monkeypatch.setenv("PATH", first)
     monkeypatch.setattr(gitsig.os, "name", "nt")
