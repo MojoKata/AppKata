@@ -66,16 +66,20 @@ R11.1.7. **Nostr relays** (R1.5): the relay list, each with a trash button, and 
 button to add one (`wss://…`).
 
 R11.1.8. **Data**: where AppKata keeps its files (R1.8), each with an icon-only folder button
-(tooltip "Open folder"):
+(tooltip "Open folder"), and how much its log keeps:
 
 - **Database**: the SQLite file.
 - **App log**: the log folder (R14.3), and an icon-only external-link button (tooltip "Show")
   that opens the log (R14.5).
+- **App log level** (R14.6): a select with **Info**, the default, and **Debug**. The choice
+  applies at once and at each start. Its hint says what Debug costs: "Debug also keeps debug
+  lines, Qt's among them, and fills the two files sooner."
 - **Import and export** (R11.2): **Import…** (download icon) and **Export…** (floppy-disk icon).
 
 R11.2. **Import and export.** Sources (with their settings), pins, Trusts (with
-their Authorities and Scores) and settings are exported to a JSON file. Tokens and the review file path
-are not exported. Importing adds what isn't already there and leaves existing Sources and
+their Authorities and Scores) and settings are exported to a JSON file. Tokens, the review file path
+and the App log's level (R14.6) are not exported, and an import takes no level from a file: the
+level stays as it is on this computer. Importing adds what isn't already there and leaves existing Sources and
 Trusts as they are. An imported Trust is accepted only if each of its files, its `AppKata.md`
 and each key file, passes with its exported Authorities as it would at a sync (R10.7); when one
 doesn't, the import's problem names the file and the commit. An imported Trust whose file names

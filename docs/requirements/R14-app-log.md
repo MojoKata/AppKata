@@ -72,3 +72,33 @@ R14.5.1. Joins the two files, previous first, into `AppKata-log.txt` in the syst
 
 R14.5.2. Opens that file in the system's text editor (the desktop's default for text files on
 Linux, Notepad on Windows).
+
+R14.6. **App log level.** How much the App log keeps is a setting, in Settings' Data group
+(R11.1.8), with two values: **Info**, the default, and **Debug**.
+
+R14.6.1. At Info the log keeps what R14.1 and R14.2 name. At Debug it also keeps the debug lines:
+AppKata's own, and Qt's from the moment Qt's messages go to the App log (R14.2). From then on
+Qt's debug lines go to the App log alone, never to stderr, and at Info they are kept nowhere.
+Debug turns nothing on in Qt: Qt says at debug what the start's environment asks of it, as
+`QSG_INFO=1` asks what the window is drawn with, and `QT_LOGGING_RULES` what a category of Qt's
+has to say.
+
+R14.6.2. The level is kept with the other settings (R11.1), as `info` or `debug`; a stored value
+that is neither is Info. It applies at once to the AppKata that is running, and at each start
+before the start's first line. A start that hands over to the running AppKata (R1.9) writes at
+the stored level too. The level is this computer's own: an export holds none, and an import
+takes none (R11.2).
+
+R14.6.3. A change of the level is a line of the log that names the level chosen, "App log level:
+Debug" or "App log level: Info", which both levels keep. Choosing the level the log has writes
+none. A start at Debug writes the line after its "AppKata started" (R14.2); a start at Info
+writes none, and neither does a start that hands over.
+
+R14.6.4. Debug changes neither the two files nor their limit (R14.4.1): it fills them sooner, and
+what is older than AppKata-prev.log is gone, as at Info. The two files hold the newest 2 to 4 MB,
+about 15,000 to 30,000 lines. So a day's lines are all kept while there are fewer than about
+15,000 of them, one every six seconds. Debug alone adds few, and `QSG_INFO=1` about a dozen at
+each start. A busy Debug run, one with Qt's categories turned on, keeps far less than a day: with
+every category on (`QT_LOGGING_RULES="*.debug=true"`) a start writes about 25,000 lines in its
+first three seconds, and the two files then hold the last seconds of it. The files are copied
+from their folder (R11.1.8) soon after what is looked for has happened.

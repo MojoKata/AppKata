@@ -294,3 +294,35 @@ def test_a_start_sets_the_level_stored_before_its_first_line_and_qts_debug_lines
     # the choice made in the start is the one the next start finds
     if then:
         assert json.loads((data / "gui.json").read_text(encoding="utf-8"))["appLogLevel"] == then
+
+
+def test_the_requirements_say_the_setting_as_it_is_built():
+    """R14.6, R11.1.8 and R11.2, each sentence held to what it is said of: the two values and the default, when the
+    level applies, the log's line, the control's own words, what an export and an import do, and the two files' room."""
+    import reqdocs
+    from appkata import prefs
+    from appkata_core import transfer, wording
+    said = {rid: " ".join(reqdocs.item(rid).split()) for rid in ("R14.6", "R14.6.1", "R14.6.2", "R14.6.3", "R14.6.4", "R11.1.8", "R11.2")}
+    assert "with two values: **Info**, the default, and **Debug**." in said["R14.6"] and prefs.DEFAULTS["appLogLevel"] == applog.INFO
+    assert "as `info` or `debug`; a stored value that is neither is Info." in said["R14.6.2"] and set(applog.LEVELS) == {"info", "debug"}
+    assert "It applies at once to the AppKata that is running, and at each start before the start's first line." in said["R14.6.2"]
+    assert "At Debug it also keeps the debug lines: AppKata's own, and Qt's from the moment Qt's messages go to the App log (R14.2)." in said["R14.6.1"]
+    # the log's line, in the table's words
+    for name in applog.LEVELS:
+        assert f'"{wording.say(applog.LEVEL_SAID, level=name)}"' in said["R14.6.3"], name
+    # the control: its row's name, its two values and its hint are the dialog's own
+    with open(os.path.join(HERE, "src", "appkata", "qml", "SettingsDialog.qml"), encoding="utf-8") as f:
+        qml = f.read()
+    row = re.search(r'SettingRow \{ label: "App log level"; hint: "([^"]+)"\s*Select \{[^}]*options: \[\["info", "Info"\], \["debug", "Debug"\]\]', qml)
+    assert row and "- **App log level** (R14.6): a select with **Info**, the default, and **Debug**." in said["R11.1.8"]
+    assert f'"{row[1]}"' in said["R11.1.8"]
+    # this computer's own: in no export, and taken from no file
+    assert "appLogLevel" in transfer.SKIP_PREFS
+    assert "the App log's level (R14.6) are not exported, and an import takes no level from a file" in said["R11.2"]
+    assert "an export holds none, and an import takes none (R11.2)" in said["R14.6.2"]
+    # the two files' room, between one file's limit and two, in lines of 133 bytes, which is what a line was with every
+    # category of Qt's on (25,374 lines in 3,363,758 bytes, measured for this unit); and a day's lines, one every six
+    # seconds, are fewer than one file holds
+    assert applog.LIMIT == 2 * 1024 * 1024 and "The two files hold the newest 2 to 4 MB, about 15,000 to 30,000 lines." in said["R14.6.4"]
+    assert 15000 <= applog.LIMIT // 133 < 16000 and 30000 <= 2 * applog.LIMIT // 133 < 32000
+    assert "fewer than about 15,000 of them, one every six seconds" in said["R14.6.4"] and 24 * 3600 // 6 < applog.LIMIT // 133
