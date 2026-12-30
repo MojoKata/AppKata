@@ -3397,6 +3397,18 @@ def test_only_the_start_that_is_the_one_appkata_says_in_the_app_log_that_appkata
     started = [line for line in _app_log(tmp_path).splitlines() if "AppKata started (pid " in line]
     assert len(started) == lines, _app_log(tmp_path)
     assert all(re.search(r" INFO +appkata: AppKata started \(pid \d+, \w+\)$", line) for line in started)
+    # Every line names its process, the start line the one it says. A start's lines from before it knew it was the
+    # one stand before that line since #1029, and a start that hands over writes into the running AppKata's log: in
+    # lines that named no process, nothing said whose each was (#1042's review, the question P1-303, answered B).
+    from appkata_core import applog
+    assert applog.LINE == "%(asctime)s [%(process)d] %(levelname)-7s %(name)s: %(message)s"
+    lines = [line for line in _app_log(tmp_path).splitlines() if re.match(r"\d{4}-\d\d-\d\d ", line)]
+    assert (len(lines) > 0) == (lines != []) and all(re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[\d+\] [A-Z]+ +[\w.]+: ", line) for line in lines), lines[:3]
+    assert len({re.match(r"\S+ \S+ \[(\d+)\]", line)[1] for line in lines}) <= 1               # one start, one process
+    for line in started:
+        assert re.match(r"\S+ \S+ \[(\d+)\]", line)[1] == re.search(r"\(pid (\d+),", line)[1]
+    assert ("Every line names the process that wrote it, by its process id in brackets after the time (`[4321]`)"
+            ) in " ".join(__import__("reqdocs").item("R14.2").split())
 
 
 def test_the_app_log_is_set_up_without_saying_that_appkata_started(tmp_path, monkeypatch):

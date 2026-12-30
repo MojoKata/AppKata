@@ -264,6 +264,11 @@ class TwoFileHandler(logging.Handler):
         os.replace(self.path, self.prev)
 
 
+# A line of the App log: when, which process, how grave, whose, and what. The process is there since a start says
+# "AppKata started" only once it is the one AppKata (#1029): what it writes before that (what earlier starts left,
+# that no lock can be made, "this one opens") stands before its start line, and a start that hands over writes into
+# the running AppKata's log, in lines that named no process (#1042's review, the question P1-303, answered B).
+LINE = "%(asctime)s [%(process)d] %(levelname)-7s %(name)s: %(message)s"
 _handler: TwoFileHandler | None = None
 
 
@@ -272,7 +277,7 @@ def setup(level: int = logging.INFO) -> TwoFileHandler:
     if _handler:
         return _handler
     _handler = TwoFileHandler(log_dir())
-    _handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s", "%Y-%m-%d %H:%M:%S"))
+    _handler.setFormatter(logging.Formatter(LINE, "%Y-%m-%d %H:%M:%S"))
     root = logging.getLogger()
     root.addHandler(_handler)
     root.setLevel(level)

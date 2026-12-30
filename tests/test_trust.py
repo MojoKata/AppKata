@@ -7507,7 +7507,8 @@ def test_each_problem_of_an_import_is_one_line_of_the_app_log_whatever_of_the_fi
                    f"{repo.url}: the latest change of docs/a WARNING forged.md ("):
         assert quoted in problems, quoted
     # as the App log writes them (`applog.setup`'s format, `importFrom`'s line): a line for each, and no other
-    line = logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s", "%Y-%m-%d %H:%M:%S")
+    from appkata_core import applog
+    line = logging.Formatter(applog.LINE, "%Y-%m-%d %H:%M:%S")
     written = "".join(line.format(logging.LogRecord("appkata", logging.WARNING, "", 0, "import: %s", (p,), None)) + "\n" for p in out["problems"])
     assert len(written.splitlines()) == len(out["problems"]) and all(" WARNING appkata: import: " in each for each in written.splitlines())
     assert "forged" in written and not any(each.startswith(("ERROR", "WARNING", "INFO")) for each in written.splitlines())
