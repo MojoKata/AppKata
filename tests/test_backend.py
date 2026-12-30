@@ -3407,8 +3407,6 @@ def test_only_the_start_that_is_the_one_appkata_says_in_the_app_log_that_appkata
     assert len({re.match(r"\S+ \S+ \[(\d+)\]", line)[1] for line in lines}) <= 1               # one start, one process
     for line in started:
         assert re.match(r"\S+ \S+ \[(\d+)\]", line)[1] == re.search(r"\(pid (\d+),", line)[1]
-    assert ("Every line names the process that wrote it, by its process id in brackets after the time (`[4321]`)"
-            ) in " ".join(__import__("reqdocs").item("R14.2").split())
 
 
 def test_the_app_log_is_set_up_without_saying_that_appkata_started(tmp_path, monkeypatch):

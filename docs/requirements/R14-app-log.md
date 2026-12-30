@@ -13,10 +13,7 @@ console AppKata was started from, or to where the start's standard error was red
 debugger output (what DebugView shows) when AppKata was started with neither (the Start menu,
 Explorer). An output the start was given (`> file`, `2> file`) stays the one it was given.
 A start that the running AppKata takes (R1.9) is a line here that says what the start brought (a
-link, a start in the tray, the setup's reason), and never the link itself. Every line names
-the process that wrote it, by its process id in brackets after the time (`[4321]`): a start's
-lines from before it knew it was the one AppKata stand before its "AppKata started" line, and a
-start that hands over writes beside the running AppKata's own.
+link, a start in the tray, the setup's reason), and never the link itself.
 
 R14.2.1. An app AppKata launches (R4.3.1.1) writes its own output to `logs/apps/<id>.log` in the
 same folder, keyed by the install's own id (R17.6), so two apps with one name each have their own
