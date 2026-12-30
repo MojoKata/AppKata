@@ -54,7 +54,8 @@ as that argument.
 The program a link opens in is handed the link's address and nothing else. A link is opened as
 it is written or not at all: a text with a space, a `"`, a control character, anything else no
 URL holds as it is, or no scheme opens nothing, and a character outside ASCII is handed on as
-the escapes of its UTF-8.
+the escapes of its UTF-8. A blank outside ASCII (a no-break space, a line separator, an
+ideographic space) is refused as a space is, never escaped.
 
 R1.4. Git operations use the system `git`, which must be 2.34 or newer for SSH signature
 verification. If `git` is missing, AppKata explains how to install it.

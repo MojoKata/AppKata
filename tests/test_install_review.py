@@ -6371,7 +6371,19 @@ def test_a_link_is_handed_to_the_desktop_fully_encoded_or_not_at_all(monkeypatch
     monkeypatch.setattr(desktop, "OS", system)
     refused = ['myapp:a" --flag="b', 'myapp://x" --inject', 'https://example.org/" --flag="a b', "https://example.org/a b",
                "https://example.org/a\tb", "https://example.org/a\nb", "https://example.org/a\x00b", "https://example.org/a\x7fb",
-               "https://example.org/%zz", 'mailto:jo@example.org" /x', "https://example.org/a\u00a0b\u2028"[:21] + " "]
+               "https://example.org/%zz", 'mailto:jo@example.org" /x']
+    # A blank outside ASCII is refused as a space is, never escaped: the rule's `\s` alone holds these (U+0085 is
+    # a control character too). The one row for them was `"https://example.org/a\u00a0b\u2028"[:21] + " "`, whose
+    # slice cut both blanks off and left the plain space of the row above, so nothing held it: with `\s` taken out
+    # of the rule this test passed (#1042's review, P2-53, Low, a test gap; the decision A, such a link is refused).
+    # The class: a row made by an expression nobody reads the value of. So the rows are written out, one for each
+    # blank Unicode has outside ASCII, and each is checked to be the character it says.
+    blanks = "\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+    assert len(blanks) == 19 and all(blank.isspace() and ord(blank) > 0x7f for blank in blanks)
+    assert blanks == "".join(chr(n) for n in range(0x80, 0x110000) if chr(n).isspace())           # (every one there is)
+    refused += [f"https://example.org/a{blank}b" for blank in blanks] + ["https://example.org/a\u00a0", "\u3000https://example.org/a",
+                                                                        "https://ex\u2028ample.org/", "mailto:jo\u202f@example.org"]
+    assert not [text for text in refused[-23:] if re.search(r"[\x00-\x20]", text)]          # (refused for its blank outside ASCII alone)
     for text in refused:
         assert desktop.open_link(text) is False and desktop.link_address(text) == "", text
     assert handed == []
@@ -6379,6 +6391,7 @@ def test_a_link_is_handed_to_the_desktop_fully_encoded_or_not_at_all(monkeypatch
                  "https://example.org/a%20b?q=%22x%22#top": "https://example.org/a%20b?q=%22x%22#top",       # escaped already: as it is
                  "https://ex\u00e4mple.org/stra\u00dfe": "https://ex%C3%A4mple.org/stra%C3%9Fe",           # no letter outside ASCII is handed on
                  "myapp:a\uff02b": "myapp:a%EF%BC%82b",                    # nor a `"` in the making (U+FF02)
+                 "https://example.org/a\u200bb": "https://example.org/a%E2%80%8Bb",       # (a zero-width space is no blank: escaped)
                  "https://[2001:db8::1]:8443/it's?a=b&c=(d)": "https://[2001:db8::1]:8443/it's?a=b&c=(d)",
                  "mailto:jo@example.org": "mailto:jo@example.org", "flathub:org.example.App": "flathub:org.example.App",
                  "appkata://add/https%3A%2F%2Fexample.org%2Fjo%2Fapp": "appkata://add/https%3A%2F%2Fexample.org%2Fjo%2Fapp"}
@@ -6393,7 +6406,8 @@ def test_a_link_is_handed_to_the_desktop_fully_encoded_or_not_at_all(monkeypatch
     said = " ".join(reqdocs.item("R1.3").split())
     assert ("The program a link opens in is handed the link's address and nothing else. A link is opened as it is written or not at "
             "all: a text with a space, a `\"`, a control character, anything else no URL holds as it is, or no scheme opens nothing, "
-            "and a character outside ASCII is handed on as the escapes of its UTF-8.") in said
+            "and a character outside ASCII is handed on as the escapes of its UTF-8. A blank outside ASCII (a no-break space, a "
+            "line separator, an ideographic space) is refused as a space is, never escaped.") in said
 
 
 def test_every_link_the_window_opens_goes_through_the_backends_one_slot():
