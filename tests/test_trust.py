@@ -8673,6 +8673,38 @@ def test_no_git_has_a_terminal_to_ask_on_and_where_the_user_waits_only_a_window_
             "none to ask on, so the signing fails with gpg's own reason.") in said
 
 
+# #1057's review, P4-2: R1.3 said ssh turns to the user's password program where it has no terminal, with no
+# condition, and OpenSSH starts that program only where the session has a display it reads, or the user's
+# `SSH_ASKPASS_REQUIRE` says to. How it slipped past: the test above stands in for ssh, which can't hold OpenSSH's
+# own rule. The class is a requirement that says what another program does, from memory: so this asks the real
+# one, started as every git's ssh is (platform.git_session), for a key's passphrase no agent holds.
+@NO_TERMINAL_IS_POSIX
+def test_ssh_turns_to_the_users_password_program_only_where_the_session_has_a_display_or_the_user_says_so(tmp_path):
+    from appkata_core import platform
+    assert shutil.which("ssh-keygen"), "OpenSSH's ssh-keygen, which git signs and checks ssh signatures with"
+    key, window, at = tmp_path / "key", tmp_path / "askpass.sh", tmp_path / "asked"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "the passphrase", "-f", str(key)], check=True, capture_output=True)
+    window.write_text('#!/bin/sh\nprintf \'%s\\n\' "$1" >> "$ASKED"\necho "the passphrase"\n')
+    window.chmod(0o755)
+    users = {name: value for name, value in os.environ.items() if name not in ("DISPLAY", "WAYLAND_DISPLAY", "SSH_ASKPASS_REQUIRE", "SSH_AUTH_SOCK")}
+
+    def asked(**session):
+        """Whether ssh-keygen, which asks for a passphrase as ssh does, read the key, and whether it asked the program."""
+        at.unlink(missing_ok=True)
+        ran = subprocess.run(["ssh-keygen", "-y", "-f", str(key)], capture_output=True, text=True, timeout=60,
+                             env=platform.git_env({"SSH_ASKPASS": str(window), "ASKED": str(at)}, env={**users, **session}, user_waits=True),
+                             **platform.git_session())
+        return ran.returncode == 0, at.exists()
+    assert asked() == (False, False)                                         # no display: no program is started, and the question fails
+    assert asked(DISPLAY=":0") == (True, True) and asked(SSH_ASKPASS_REQUIRE="force") == (True, True)
+    assert asked(DISPLAY=":0", SSH_ASKPASS_REQUIRE="never") == (False, False)       # the user's own word against it
+    assert asked(WAYLAND_DISPLAY="wayland-0") in ((True, True), (False, False))     # by the OpenSSH: 9.9 takes it, 9.6 doesn't
+    said = " ".join(reqdocs.item("R1.3").split())
+    assert ("the password program the user has set, which ssh turns to where it has no terminal and the session has a display (`DISPLAY` is "
+            "set; OpenSSH 9.9 takes `WAYLAND_DISPLAY` alone too, and 9.6, Ubuntu 24.04's, doesn't), or the user has told ssh to use it "
+            "whatever the session (`SSH_ASKPASS_REQUIRE=force`). With none of these ssh starts no program, and its question fails.") in said
+
+
 # #1057's review, P1-5 (latent; found by both discovery runs). An address is read with the white space at its ends
 # taken off (gitsig.locate), and an import checked it so and then stored, hashed and compared the entry's text as it
 # was written: "https://…/reviews.git\n" in a file was a second Trust beside the same repository added by Add trust,

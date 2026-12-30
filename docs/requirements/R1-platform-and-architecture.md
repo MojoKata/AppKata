@@ -61,7 +61,11 @@ the credential helper Git for Windows turns on, are off too (empty `GIT_ASKPASS`
 credential that is stored still works. Only in an action the user starts and waits for (Add
 trust's **Check**, R7.6.2; a review's save and its push, R8.5) are those three as the user has
 them, so only a window may ask there: Git Credential Manager's sign-in window, or the password
-program the user has set, which ssh turns to where it has no terminal. An ssh agent that holds
+program the user has set, which ssh turns to where it has no terminal and the session has a
+display (`DISPLAY` is set; OpenSSH 9.9 takes `WAYLAND_DISPLAY` alone too, and 9.6, Ubuntu
+24.04's, doesn't), or the user has told ssh to use it whatever the session
+(`SSH_ASKPASS_REQUIRE=force`). With none of these ssh starts no program, and its question
+fails. An ssh agent that holds
 the key works in every run, as a stored credential does. A git the user waits for has ten
 minutes to end, time for a sign-in, where one that asks nothing has two, and one that isn't done
 by then says how long it waited. AppKata's

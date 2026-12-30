@@ -523,7 +523,9 @@ def git_session(input: bytes | None = None) -> dict:
     askpass program. In a run nobody waits for that is none (`SSH_ASKPASS` is empty), and the question fails.
     Where the user waits it is the one the user has, a window, and an agent that holds the key answers before
     any question; with neither, the question fails there too, in place of a question on a terminal that the user
-    of a window never sees (R1.3; the owner's decision of Dec 30: only a window may ask).
+    of a window never sees (R1.3; the owner's decision of Dec 30: only a window may ask). ssh starts the program
+    only where the session has a display it reads, or the user's `SSH_ASKPASS_REQUIRE` says to (#1057's review,
+    P4-2): without one its question fails as with no program.
 
     A git that was given nothing to read had AppKata's own input, which is the terminal where AppKata was started
     from a shell: a session of its own takes `/dev/tty` away, not a file the process has open. git hands that
