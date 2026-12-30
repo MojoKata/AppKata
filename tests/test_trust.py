@@ -8342,8 +8342,8 @@ def test_a_git_appkata_runs_asks_nothing_unless_the_user_started_it_and_waits(en
             "credential that is stored still works.") in said
     assert ("Only in an action the user starts and waits for (Add trust's **Check**, R7.6.2; a review's save and its push, R8.5) are those "
             "three as the user has them, so only a window may ask there: Git Credential Manager's sign-in window, or the password program "
-            "the user has set, which ssh turns to where it has no terminal. An ssh agent that holds the key works in every run, as a "
-            "stored credential does.") in said
+            "the user has set, which ssh turns to where it has no terminal and the session has a display") in said       # (when: the test of P4-2, below)
+    assert "With none of these ssh starts no program, and its question fails. An ssh agent that holds the key works in every run, as a stored credential does." in said
 
 
 # #1057's review, P1-2 and P1-3 (regressions of #1046's fix). Add trust's Check may ask for a sign-in, and only its

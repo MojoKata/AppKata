@@ -572,7 +572,7 @@ def gpg_home_too_long(home):
     if not _gpg_in_homes[0]:
         return ""
     return (f"gpg home too long: {home}/{socket} is {size} bytes, and gpg takes a socket's name of {SOCKET_MAX} at most. This system keeps"
-            f" a gpg home's sockets in the home: its user has no runtime folder (/run/user/{os.getuid()}), which a desktop's login gives"
+            " a gpg home's sockets in the home: its user has no runtime folder (/run/user/<uid>), which a desktop's login gives"
             " and tier 1's container has (scripts/lib-tier1.sh). Run the tests where there is one, or from a shorter path.")
 
 

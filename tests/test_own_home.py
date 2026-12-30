@@ -507,7 +507,7 @@ import conftest
 
 def test_names_a_socket_in_the_temp_place():
     named, name = os.environ[conftest.TEMP_NAMES[0]], "appkata-" + "0" * 12        # as Qt names AppKata's (single.server_name)
-    assert named == conftest.RUN_TEMP_NAME and conftest.RUN_TEMP == conftest.TESTS_TEMP and len(conftest.RUN_TEMP) > 150
+    assert named == conftest.RUN_TEMP_NAME and conftest.RUN_TEMP == conftest.TESTS_TEMP and (os.name == "nt" or len(conftest.RUN_TEMP) > 150)
     said = subprocess.run([sys.executable, "-c", "import os, sys, tempfile; print(os.environ[sys.argv[1]]); print(tempfile.gettempdir())", conftest.TEMP_NAMES[0]],
                           capture_output=True, text=True, check=True).stdout.splitlines()
     assert said == [named, named], said                    # a program the test starts has the name, and Python takes it as it is
@@ -536,7 +536,8 @@ def test_names_a_socket_in_the_temp_place():
 
 
 def test_the_runs_temp_place_has_a_name_short_enough_for_a_socket_whatever_its_checkouts_path(tmp_path, monkeypatch):
-    checkout, where = tmp_path / ("a-checkout-" + "c" * 150) / "checkout", tmp_path / "where"
+    # (on Windows, where no socket is named by a path, a path that long is past what a file's may be: the checkout is short)
+    checkout, where = tmp_path / ("a-checkout-" + "c" * (0 if os.name == "nt" else 150)) / "checkout", tmp_path / "where"
     monkeypatch.setenv("WHERE", str(where))
     rc, out, _ = _run(tmp_path, inner=INNER_NAME, checkout=checkout)
     assert rc == 0 and "1 passed" in out and OUTSIDE_HEADING not in out, out
@@ -589,7 +590,7 @@ def test_a_gpg_home_is_too_long_only_where_its_sockets_are_kept_in_it_and_the_lo
                 assert why == "" and conftest.gpg_home_too_long(_home_of(folder, 400, name)) == ""
                 continue
             assert why.startswith(f"gpg home too long: {home}/{socket} is 107 bytes, and gpg takes a socket's name of 106 at most. "), why
-            assert f"its user has no runtime folder (/run/user/{os.getuid()})" in why and "scripts/lib-tier1.sh" in why
+            assert "its user has no runtime folder (/run/user/<uid>)" in why and "scripts/lib-tier1.sh" in why
     # the system is asked once, at the first home that long, and by gpg's own word of where it keeps that home's sockets
     asked = []
     monkeypatch.setattr(conftest, "_gpg_in_homes", [])
@@ -663,7 +664,7 @@ def test_gpg_works_in_a_home_longer_than_a_sockets_name_wherever_a_tier_runs(tmp
     home = _home_of(tmp_path, max(140, len(os.fsencode(str(tmp_path))) + 12))
     if os.environ.get("APPKATA_SKIPS") == "tier1":           # tier 1's container (scripts/test-tier1.sh): its user has a runtime folder
         assert not conftest.gpg_keeps_sockets_in(home), "tier 1's user has no runtime folder: gpg keeps a home's sockets in the home"
-    if conftest.gpg_keeps_sockets_in(home):                  # a system without one: stopped by the home's name, not by gpg's "exit status 2"
+    if os.name != "nt" and conftest.gpg_keeps_sockets_in(home):      # a system without one: stopped by the home's name, not by gpg's "exit status 2"
         with pytest.raises(conftest.GpgHomeTooLong, match="gpg home too long: " + re.escape(home)):
             devtools.gpg_keygen(home, "Long <long@example.org>")
         assert [line.startswith(home + "  (") for line in conftest._gpg_long] == [True]
