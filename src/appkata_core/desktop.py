@@ -12,6 +12,7 @@ import subprocess
 import sys
 from urllib.parse import quote
 
+from . import wording
 from .platform import OS, child_env
 
 log = logging.getLogger("appkata.desktop")
@@ -145,8 +146,9 @@ _NOT_IN_A_URL = re.compile(r"[<>\\^`{|}]")
 _NO_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
 _HALF_A_CHARACTER = re.compile(r"[\ud800-\udfff]")
 # Each fault a link's text can have, by its code. A code is stable: the code, and every test, tells one fault from
-# another by it, and the words it is told in are made from it (`LINK_FAULTS`), so the words can change with nothing
-# else changing (the owner's rule for a message, "Messages an app shows").
+# another by it, and the words it is told in are made from it by the one table of codes to templates (`wording.TABLE`),
+# so the words can change with nothing else changing (the owner's rule for a message, "Messages an app shows").
+# Nothing here writes a fault's words.
 LINK_REQUIRED = "link-required"
 LINK_SCHEME = "link-no-scheme"
 LINK_SPACE = "link-space"
@@ -155,18 +157,6 @@ LINK_QUOTE = "link-quote"
 LINK_NOT_IN_A_URL = "link-not-in-a-url"
 LINK_ESCAPE = "link-escape"
 LINK_HALF_A_CHARACTER = "link-half-a-character"
-# What each is told in, after its label ("Link address": a link has no field, so the message stands apart from the
-# value and names it): what a link that opens is or has, in the order they are told.
-LINK_FAULTS = {
-    LINK_REQUIRED: "is required",
-    LINK_SCHEME: "must start with a scheme (as https: or mailto:)",
-    LINK_SPACE: "must have no space",
-    LINK_CONTROL: "must have no control character",
-    LINK_QUOTE: "must have no '\"'",
-    LINK_NOT_IN_A_URL: 'must have no "<", ">", "\\", "^", "`", "{", "|" or "}"',
-    LINK_ESCAPE: 'must have two hex digits after each "%"',
-    LINK_HALF_A_CHARACTER: "must have whole characters only",
-}
 
 
 def open_link(url: str) -> bool:
@@ -211,8 +201,8 @@ def link_faults(url: str) -> list[str]:
 
 def link_refusal(faults: list[str]) -> str:
     """What a link with these faults says where it was clicked (R1.3): each fault a line, after the label that
-    says what it is about, since no field stands beside it."""
-    return "\n".join(f"Link address {LINK_FAULTS[fault]}" for fault in faults)
+    says what it is about ("Link address"), since no field stands beside it."""
+    return wording.faults(wording.LINK_ADDRESS, faults)
 
 
 def link_address(url: str) -> str:

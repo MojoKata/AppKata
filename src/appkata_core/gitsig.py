@@ -17,7 +17,7 @@ import unicodedata
 import urllib.parse
 from dataclasses import dataclass, field
 
-from . import sshsig
+from . import sshsig, wording
 from .http import _IDNA_DOTS, _LONGEST_NAME, _LONGEST_PART, _a_host
 from .platform import child_env, git_env, git_session, remove_tree
 
@@ -96,17 +96,18 @@ class Location:
 
 class AddressError(GitError):
     """A Trust's address that is refused (R7.6.1), with every fault it has, never only the first: `faults` holds
-    the code of each (`ADDRESS_FAULTS`), and an address that is missing has the one, that it is required. `said`
-    writes each in its words ("must end ..."), one a line, after the label that ties them to the value: "Address"
-    under Add trust's field, whose own label stands beside it, and "Trust address" where the message stands apart
-    from the field (a Trust's problem, an import's), which is the error's own text."""
+    the code of each (`wording.TABLE` has its words), and an address that is missing has the one, that it is
+    required. `said` gives each in its words ("must end ..."), one a line, after the label that ties them to the
+    value, named by its code: `wording.ADDRESS` ("Address") under Add trust's field, whose own label stands beside
+    it, and `wording.TRUST_ADDRESS` ("Trust address") where the message stands apart from the field (a Trust's
+    problem, an import's), which is the error's own text."""
 
     def __init__(self, faults: list[str]):
         self.faults = list(faults)
-        super().__init__(self.said("Trust address"))
+        super().__init__(self.said(wording.TRUST_ADDRESS))
 
     def said(self, label: str) -> str:
-        return "\n".join(f"{label} {ADDRESS_FAULTS[fault]}" for fault in self.faults)
+        return wording.faults(label, self.faults)
 
 
 # What a Trust's address may be (R7.6.1): the root of a git repository, as an https or an ssh URL or in the short
@@ -166,8 +167,9 @@ _CONTROL_ESCAPED = re.compile(r"%(?:[01][0-9A-Fa-f]|7[Ff])")
 _SLASH_ESCAPED = re.compile(r"%(?:2[Ff]|5[Cc])")
 
 # Each fault an address can have, by its code. A code is stable: the code, and every test, tells one fault from
-# another by it, and the words a fault is told in are made from it (`ADDRESS_FAULTS`), so the words can change, or
-# be translated, with nothing else changing (the owner's rule for a message, "Messages an app shows").
+# another by it, and the words a fault is told in are made from it by the one table of codes to templates
+# (`wording.TABLE`), so the words can change, or be translated, with nothing else changing (the owner's rule for a
+# message, "Messages an app shows"). Nothing here writes a fault's words.
 REQUIRED = "address-required"
 A_FORM = "address-no-form"
 HTTPS_IN_SMALL_LETTERS = "address-https-in-capitals"
@@ -199,38 +201,8 @@ NO_QUERY = "address-query"
 NO_FRAGMENT = "address-fragment"
 NO_ESCAPED_SLASH = "address-escaped-slash"
 NO_DOT_PARTS = "address-dot-part"
-# What each is told in, after its label (`AddressError.said`): in the owner's form for a message about a value, what
-# a correct one is or has ("must ..."), never what this one is over or lacks. In the order faults are told: as the
-# address is read, then what holds of the whole of it.
-ADDRESS_FAULTS = {
-    REQUIRED: "is required",
-    A_FORM: "must start with https://, ssh:// or user@",
-    HTTPS_IN_SMALL_LETTERS: "must start with https:// in small letters",
-    SSH_IN_SMALL_LETTERS: "must start with ssh:// in small letters",
-    A_USER: 'must have a user of letters, digits, ".", "_" and "-", with no "-" first',
-    NO_PASSWORD: "must have no password",
-    AN_HTTPS_HOST: ('must have a host of letters, digits, ".", "-" and "_" (a letter, digit or "_" first) that is one name in every '
-                    "reading of IDNA, or an IPv6 address in brackets"),
-    AN_SSH_HOST: 'must have a host of ASCII letters, digits, ".", "-" and "_" (a letter, digit or "_" first), or an IPv6 address in brackets',
-    HOST_TOO_LONG: "must have a host name of less than 254 characters",
-    HOST_TOO_LONG_AS_SENT: "must have a host name of less than 254 characters in its IDNA form",
-    PART_TOO_LONG: "must have host name parts of less than 64 characters",
-    PART_TOO_LONG_AS_SENT: "must have host name parts of less than 64 characters in their IDNA form",
-    EMPTY_PART: "must have at least one character in each part of its host name",
-    A_PORT: "must have a port that is a number up to 65535",
-    A_PATH: 'must have "/" and a path after its host',
-    A_SHORT_PATH: 'must have ":" and a path after its host (user@host:path)',
-    A_SHORT_PATHS_START: 'must have a path that starts with no "-", ":" or "//"',
-    NO_SCHEME_IN_A_SHORT_PATH: 'must have no "://" after its host',
-    NO_HOST_IN_BRACKETS_AFTER_ITS_HOST: 'must have no "@[" after its host',
-    A_ROOT: "must be a git repository root URL (ending in .git)",
-    NO_SPACE: "must have no space",
-    NO_CONTROL: "must have no control character (as %00 to %1F or %7F too)",
-    NO_QUERY: 'must have no "?"',
-    NO_FRAGMENT: 'must have no "#"',
-    NO_ESCAPED_SLASH: 'must have no escaped "/" or "\\" (%2F, %5C)',
-    NO_DOT_PARTS: 'must have no "." or ".." part in its path (as %2E too)',
-}
+# The order faults are told in is the table's: as the address is read, then what holds of the whole of it.
+_AS_TOLD = wording.codes("address-")
 
 
 def _a_user(user: str) -> bool:
@@ -497,7 +469,7 @@ def address_faults(u: str) -> list[str]:
             if (part in (".", "..") or "%" in part or "\\" in part) and not {".", ".."}.isdisjoint(re.split(r"[/\\]", urllib.parse.unquote(part))):
                 found.add(NO_DOT_PARTS)
                 break
-    return sorted(found, key=list(ADDRESS_FAULTS).index)
+    return sorted(found, key=_AS_TOLD.index)
 
 
 def locate(url: str) -> Location:

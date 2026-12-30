@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 import logging
 
-from . import audit, channels, forges, gitsig, metadata, trustfile, urls
+from . import audit, channels, forges, gitsig, metadata, trustfile, urls, wording
 from .db import DB, now
 from .http import Cancelled, Http, NotFound, RateLimited, SourceError, Unreachable, gave_no_answer
 from .install import one_line
@@ -196,7 +196,7 @@ class Preview:
     error: str = ""
     repo_dir: str = ""
     temp_dir: str = ""                                   # the folder its Check made, which holds `repo_dir`: the preview's own (drop_preview)
-    faults: list[str] = field(default_factory=list)        # the code of each fault of an address that is refused (gitsig.ADDRESS_FAULTS)
+    faults: list[str] = field(default_factory=list)        # the code of each fault of an address that is refused (gitsig.address_faults)
 
 
 def trust_name(url: str, content: str) -> str:
@@ -349,7 +349,7 @@ def _preview_trust(http: Http, url: str) -> Preview:
     try:
         loc = gitsig.locate(url)
     except gitsig.AddressError as e:     # no address a Trust can have (R7.6.1; CR1 #228): each fault a line under the
-        return Preview(url, "", "", "", "", error=e.said("Address"), faults=e.faults)         # dialog's field, whose label is beside it
+        return Preview(url, "", "", "", "", error=e.said(wording.ADDRESS), faults=e.faults)         # dialog's field, whose label is beside it
     dest = tempfile.mkdtemp(prefix="appkata-trust-")
     p = None
     try:

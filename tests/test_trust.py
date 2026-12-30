@@ -16,7 +16,7 @@ import pytest
 import devtools
 import reqdocs
 import written
-from appkata_core import gitsig, sshsig, sync
+from appkata_core import gitsig, sshsig, sync, wording
 from appkata_core.db import DB
 from appkata_core.http import Http, NotFound, RateLimited, SourceError, Unreachable
 
@@ -4899,29 +4899,41 @@ OPTIONS = ["--upload-pack=touch {marker};:", "-c", "-ucore.sshCommand=touch {mar
 def faults_of(url):
     """The faults an address is refused with (R7.6.1), each by its code: `locate` raises an AddressError that holds
     them, and its own text is the message that stands apart from the field. Tests tell faults apart by their
-    codes, and take the words a place shows from the code's (`gitsig.ADDRESS_FAULTS`), so the words can change
+    codes, and take the words a place shows from the code's (`address_words`), so the words can change
     with no test changing."""
     with pytest.raises(gitsig.AddressError) as e:
         gitsig.locate(url)
     found = e.value.faults
-    assert found and found == gitsig.address_faults(url.strip() if isinstance(url, str) else "") and set(found) <= set(gitsig.ADDRESS_FAULTS), found
+    assert found and found == gitsig.address_faults(url.strip() if isinstance(url, str) else "") and set(found) <= set(address_words()), found
     assert str(e.value) == apart(found) and len(set(found)) == len(found)
     return found
 
 
+def address_words():
+    """Each fault's words after its label, by its code, as R7.6.1 lists them. They are the one table's
+    (`wording.TABLE`, which `gitsig` and every place that tells a fault make their text from): a fault's text there
+    starts with the label it is given, and what follows is the fault's own."""
+    words = {}
+    for code in wording.codes("address-"):
+        line = wording.say(code, label="\0")
+        assert line.startswith("\0 ") and "\0" not in line[1:], code
+        words[code] = line[2:]
+    return words
+
+
 def under_the_field(faults):
     """Add trust's message for an address with these faults: each a line, after the field's own word."""
-    return "\n".join(f"Address {gitsig.ADDRESS_FAULTS[fault]}" for fault in faults)
+    return "\n".join(f"Address {address_words()[fault]}" for fault in faults)
 
 
 def apart(faults):
     """...and where it stands apart from the field (a Trust's problem): each a line, after the label that says whose."""
-    return "\n".join(f"Trust address {gitsig.ADDRESS_FAULTS[fault]}" for fault in faults)
+    return "\n".join(f"Trust address {address_words()[fault]}" for fault in faults)
 
 
 def in_an_import(faults):
     """...and in an import's problem, which is one line."""
-    return "; ".join(f"Trust address {gitsig.ADDRESS_FAULTS[fault]}" for fault in faults)
+    return "; ".join(f"Trust address {address_words()[fault]}" for fault in faults)
 
 
 def read_as_an_address(url):
@@ -5281,7 +5293,7 @@ def test_an_https_host_over_a_limit_of_a_name_is_told_that_limit_and_nothing_els
     assert said in (gitsig.HOST_TOO_LONG, gitsig.HOST_TOO_LONG_AS_SENT, gitsig.PART_TOO_LONG, gitsig.PART_TOO_LONG_AS_SENT, gitsig.EMPTY_PART)
     # the owner's rule for a message about a value: never the app's name, what a correct one has ("must have ... less
     # than", "must have at least"), never what the host is over
-    words = gitsig.ADDRESS_FAULTS[said]
+    words = address_words()[said]
     assert len(words) <= 110 and "AppKata" not in words and gitsig._over_a_limit(host) == said
     assert re.fullmatch(r"must have .*(less than (254|64) characters|at least one character).*", words) and " over " not in words
     for url in (f"https://{host}/jo/reviews.git", f"https://git@{host}:8443/jo/Reviews.GIT"):
@@ -5316,7 +5328,7 @@ def test_an_https_host_over_a_limit_of_a_name_is_told_that_limit_and_nothing_els
 # of its own since the walk thru of Dec 29, so a limit's says nothing of the scheme, the scheme's nothing of a
 # limit, and an address with both is told both.
 def test_a_limits_message_says_nothing_of_the_scheme_which_has_a_message_of_its_own():
-    words = gitsig.ADDRESS_FAULTS
+    words = address_words()
     for said in (gitsig.HTTPS_IN_SMALL_LETTERS, gitsig.SSH_IN_SMALL_LETTERS):
         assert "://" in words[said] and "host" not in words[said]
     for said in (gitsig.HOST_TOO_LONG, gitsig.HOST_TOO_LONG_AS_SENT, gitsig.PART_TOO_LONG, gitsig.PART_TOO_LONG_AS_SENT, gitsig.EMPTY_PART):
@@ -6129,7 +6141,7 @@ def test_an_address_whose_scheme_isnt_in_small_letters_is_refused_as_git_has_no_
         assert said.returncode != 0 and f"remote-{url[:url.index(':')]}" in said.stderr, said.stderr
     r = " ".join(reqdocs.item("R7.6.1").split())
     assert "written in small letters" in r
-    assert f'"{gitsig.ADDRESS_FAULTS[fault]}"' in r
+    assert f'"{address_words()[fault]}"' in r
 
 
 # The walk thru of Dec 29 (decision 7; the owner: AppKata signs and pushes to a Trust's repository, so what an
@@ -6327,7 +6339,7 @@ def test_an_address_that_is_not_https_or_ssh_is_refused_before_anything_looks_at
             "any user, and a host that is an IPv6 address in brackets, `git@[::1]:path`), and nothing else") in r
     assert ("The short form without a user (`host:path`) is refused too, since what stands before its colon may be a host, an "
             "alias of the user's SSH configuration or, on Windows, a drive.") in r
-    assert f'- "{gitsig.ADDRESS_FAULTS[gitsig.A_FORM]}", which a short form without its user is told too' in r
+    assert f'- "{address_words()[gitsig.A_FORM]}", which a short form without its user is told too' in r
     assert "before anything on this computer or the network is asked about it" in r and "folder or file on this computer" in r
 
 
@@ -6424,8 +6436,10 @@ def test_what_a_roots_path_may_hold_is_still_taken_and_r7_6_1_says_the_rule():
 # to. The class is "a message that says a rule, not what this value breaks", and it is held here for all of them:
 # every text there is, an address with every fault at once, and one whose start can't be read.
 def test_every_fault_of_an_address_has_its_code_and_is_told_one_a_line_in_the_owners_form():
-    words = gitsig.ADDRESS_FAULTS
-    # every fault is one of the module's codes, each with the words it is told in, and no two share either
+    words = address_words()
+    # every fault is one of the module's codes, each with the words it is told in, and no two share either. The words
+    # are the one table's (`wording.TABLE`, agents#49's "one table of codes to templates"), and the module holds none
+    assert not hasattr(gitsig, "ADDRESS_FAULTS") and gitsig._AS_TOLD == wording.codes("address-") == tuple(words)
     named = {name: value for name, value in vars(gitsig).items() if isinstance(value, str) and name.isupper() and value.startswith("address-")}
     assert sorted(named.values()) == sorted(words) and len(set(named.values())) == len(named) == len(set(words.values())) == 26
     assert all(re.fullmatch(r"address(-[a-z]+)+", code) for code in words)
@@ -6447,7 +6461,7 @@ def test_every_fault_of_an_address_has_its_code_and_is_told_one_a_line_in_the_ow
     assert p.faults == codes and p.error.split("\n") == [f"Address {words[code]}" for code in codes]           # under the field: a line each
     with pytest.raises(gitsig.AddressError) as e:
         gitsig.locate(many)
-    assert str(e.value).split("\n") == [f"Trust address {words[code]}" for code in codes] == e.value.said("Trust address").split("\n")
+    assert str(e.value).split("\n") == [f"Trust address {words[code]}" for code in codes] == e.value.said(wording.TRUST_ADDRESS).split("\n")
     assert faults_of("SSH://-x@[example.org]:0x16") == [gitsig.SSH_IN_SMALL_LETTERS, gitsig.A_USER, gitsig.AN_SSH_HOST, gitsig.A_PORT, gitsig.A_PATH, gitsig.A_ROOT]
     assert faults_of("-x@münchen.example:-a://b@[c]") == [gitsig.A_USER, gitsig.AN_SSH_HOST, gitsig.A_SHORT_PATHS_START, gitsig.NO_SCHEME_IN_A_SHORT_PATH,
                                                          gitsig.NO_HOST_IN_BRACKETS_AFTER_ITS_HOST, gitsig.A_ROOT]
@@ -8524,7 +8538,7 @@ def test_an_imported_trusts_address_is_kept_as_it_was_read_without_the_white_spa
     assert (out["trusts"], out["skipped"], out["problems"]) == (0, 1, []) and [r["url"] for r in db.all("SELECT url FROM trusts")] == [repo.url], out
     # white space inside an address is a fault still, and what is taken off is only at its ends
     inside = repo.url.replace("/reviews", "/re views")
-    assert transfer.apply(db, Http(), {"trusts": [{**entry, "url": inside}]}, root)["problems"][0].endswith(f"Trust address {gitsig.ADDRESS_FAULTS[gitsig.NO_SPACE]}")
+    assert transfer.apply(db, Http(), {"trusts": [{**entry, "url": inside}]}, root)["problems"][0].endswith(f"Trust address {address_words()[gitsig.NO_SPACE]}")
 
 
 # #1057's review, P1-8 (latent; found while the second run's claims were checked). R1.3 lets a sign-in happen in a git

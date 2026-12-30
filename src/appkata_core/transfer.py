@@ -9,7 +9,7 @@ import os
 import shutil
 import tempfile
 
-from . import assets, gitsig, sync, trustfile, urls
+from . import assets, gitsig, sync, trustfile, urls, wording
 from .db import DB, now
 from .http import Http
 from .install import one_line
@@ -242,7 +242,7 @@ def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.Ke
     try:
         loc = gitsig.locate(t["url"])     # the file may be someone else's: its URL is refused like a typed one (CR1 #228)
     except gitsig.AddressError as e:      # (each fault it has, in the problem's one line)
-        return "; ".join(e.said("Trust address").split("\n"))
+        return "; ".join(e.said(wording.TRUST_ADDRESS).split("\n"))
     url = loc.clone_url
     if db.one("SELECT 1 FROM trusts WHERE url=?", (url,)):
         return None

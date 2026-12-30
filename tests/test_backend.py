@@ -7469,7 +7469,7 @@ def test_a_downloaded_setup_that_is_no_update_any_more_is_forgotten_with_its_fil
 # reads", so the slot is held here to saying every fault of a refused link, by the faults' codes, and to opening
 # nothing for it; and the backend's own link goes the same road.
 def test_a_link_that_is_refused_says_each_fault_where_it_was_clicked_and_opens_nothing(be, monkeypatch):
-    from appkata_core import desktop
+    from appkata_core import desktop, wording
     opened, toasts = [], []
     monkeypatch.setattr(desktop, "_open", opened.append)
     be.toast.connect(lambda kind, text: toasts.append((kind, text)))
@@ -7478,13 +7478,13 @@ def test_a_link_that_is_refused_says_each_fault_where_it_was_clicked_and_opens_n
         be.openLink(link)
         assert desktop.link_faults(link) == codes
         # a message apart from any field: each fault a line, with the label that says what it is about
-        assert toasts == [("error", "\n".join(f"Link address {desktop.LINK_FAULTS[code]}" for code in codes))] and opened == [], link
+        assert toasts == [("error", "\n".join(wording.say(code, label="Link address") for code in codes))] and opened == [], link
         toasts.clear()
     be.openLink("https://example.org/jo/app")
     assert opened == ["https://example.org/jo/app"] and toasts == []
     # the backend's own link, a self-managed AppKata's releases page, is opened by the same function
     be._open_link("https://example.org/jo app/releases")
-    assert toasts == [("error", f"Link address {desktop.LINK_FAULTS[desktop.LINK_SPACE]}")] and len(opened) == 1
+    assert toasts == [("error", wording.say(desktop.LINK_SPACE, label="Link address"))] and len(opened) == 1
 
 
 # CR1 #1024 (found after #961's sweep). The mockups' renderer, screenshots/src/render.js, kept the messages' old
@@ -7779,6 +7779,67 @@ def test_the_add_trust_dialog_leaves_nothing_in_the_temp_place_however_it_closes
         assert be._previews == {}
         added = [t["url"] for t in be.db.all("SELECT url FROM trusts WHERE own=0")]
         assert added == ([OTHER_TRUST] if closed_by == "Trust this signer" else [])        # the one the field names
+    finally:
+        root.deleteLater()
+        engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
+
+
+# ---------------------------------------------------------------- a message from the table is shown as text
+# "A message's words are text, never markup" (the shared rule for a message, agents#49; R5.5.2): a QML `Text` reads
+# HTML-like text as markup unless it names its format, and the two that show a Trust address's faults, the line
+# under Add trust's field and Trust Detail's problem, named none. Both also show what isn't AppKata's own (git's
+# lines, a server's answer), which was read for markup the same way. How it slipped past: no message that reaches
+# them had a "<" in it, and no test looked at how one is drawn. The class is "an item that shows a message in
+# Qt's default format", held here for the items that show a message of the one table (`wording.TABLE`), in a real
+# window, with the real faults and with a text that reads as markup. The toast draws its text escaped already
+# (Toast.qml's `plain`); the items of the app's other messages are the message sweep unit's.
+def test_a_trust_addresss_faults_are_shown_as_text_under_add_trusts_field_and_in_trust_detail(be, checks):
+    from PySide6.QtCore import Q_ARG, QCoreApplication, QEvent, QMetaObject, QObject, Qt, QUrl
+    from PySide6.QtQml import QQmlApplicationEngine, QQmlExpression, qmlContext
+    from appkata_core import gitsig, wording
+    from test_sandbox_ui_surfaces import _items
+    faulty = "exa mple.org/jo/reviews?x"
+    codes = [gitsig.A_FORM, gitsig.A_ROOT, gitsig.NO_SPACE, gitsig.NO_QUERY]
+    assert gitsig.address_faults(faulty) == codes
+    markup = "<b>Trust address</b> must have <i>no</i> space\nsecond line &amp; <a href='x'>more</a>"
+    apart = wording.faults(wording.TRUST_ADDRESS, codes)
+    tids = [be.db.x("INSERT INTO trusts(url, name, path, enabled, verified_commit, added_at, problem, problem_detail) VALUES(?,?,?,?,?,?,?,?)",
+                    (f"https://example.org/jo/r{n}.git", f"Reviews {n}", "AppKata.md", 1, "", "", "unreachable", detail)).lastrowid
+            for n, detail in enumerate((apart, markup))]
+    be.reload()
+    engine = QQmlApplicationEngine()
+    for name, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", False), ("platformOs", "linux")):
+        engine.rootContext().setContextProperty(name, value)
+    engine.loadData(b'import QtQuick\nimport QtQuick.Controls.Basic\nimport "../src/appkata/qml"\n'
+                    b'ApplicationWindow { width: 1920; height: 1040; visible: true\n'
+                    b'    TrustPanel { objectName: "panel"; width: 600; height: 1000 }\n    AddTrustDialog { objectName: "addTrust" } }',
+                    QUrl.fromLocalFile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "shown-as-text.qml")))
+    assert engine.rootObjects(), "the window did not load"
+    root = engine.rootObjects()[0]
+    plain = 0                                                   # Text.PlainText (Qt.TextFormat.PlainText)
+
+    def shown(under, text):
+        """The visible Text items under `under` that show exactly `text`, each as (its format, its lines)."""
+        return [(QQmlExpression(qmlContext(o), o, "textFormat === Text.PlainText ? 0 : 1").evaluate()[0], o.property("lineCount")) for o in _items(under)
+                if o.metaObject().className().startswith("QQuickText") and o.property("text") == text and o.property("visible") is True]
+    try:
+        # under Add trust's field: the real Check of an address with four faults, a line each
+        dlg = root.findChild(QObject, "addTrust")
+        QMetaObject.invokeMethod(dlg, "openWith", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", faulty))
+        under = wording.faults(wording.ADDRESS, codes)
+        assert wait(lambda: dlg.property("opened") and len(checks.shown) == 1) and checks.shown[0]["error"] == under and checks.left() == []
+        assert wait(lambda: shown(dlg, under) != []) and shown(dlg, under) == [(plain, 4)]
+        # ...and a text that reads as markup is its characters, on its two lines (as markup it is one line of other words)
+        dlg.setProperty("p", {"url": faulty, "error": markup})
+        assert wait(lambda: shown(dlg, markup) != []) and shown(dlg, markup) == [(plain, 2)]
+        QMetaObject.invokeMethod(dlg, "close", Qt.ConnectionType.DirectConnection)
+        assert wait(lambda: not dlg.property("opened"))
+        # in Trust Detail: a Trust's problem, apart from any field
+        panel = root.findChild(QObject, "panel")
+        for tid, detail, lines in zip(tids, (apart, markup), (4, 2)):
+            QMetaObject.invokeMethod(panel, "select", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", tid))
+            assert wait(lambda: shown(panel, detail) != []) and shown(panel, detail) == [(plain, lines)], detail
     finally:
         root.deleteLater()
         engine.deleteLater()

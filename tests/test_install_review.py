@@ -6408,7 +6408,16 @@ def test_a_link_is_handed_to_the_desktop_fully_encoded_or_not_at_all(monkeypatch
     assert handed == []
     # every code there is has a row above, and its words: what a link that opens has, after the label that says what
     # the message is about, since a link has no field for it to stand under
-    words = desktop.LINK_FAULTS
+    # (the words are the one table's, `wording.TABLE`: a fault's text there starts with the label it is given, and
+    # what follows is the fault's own. `desktop` holds the codes and none of the words)
+    from appkata_core import wording
+    words = {}
+    for code in wording.codes("link-"):
+        line = wording.say(code, label="\0")
+        assert line.startswith("\0 ") and "\0" not in line[1:], code
+        words[code] = line[2:]
+    named = {name: value for name, value in vars(desktop).items() if isinstance(value, str) and name.isupper() and value.startswith("link-")}
+    assert not hasattr(desktop, "LINK_FAULTS") and sorted(named.values()) == sorted(words) and len(named) == 8
     assert set(words) == {code for codes in faults.values() for code in codes} and len(set(words.values())) == len(words) == 8
     said = " ".join(reqdocs.item("R1.3").split())
     for code, fault in words.items():

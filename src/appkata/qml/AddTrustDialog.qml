@@ -29,7 +29,9 @@ Dialog {
     Row { visible: root.checking; spacing: 10
         BusyIndicator { width: 22; height: 22; running: root.checking }
         Text { text: "Fetching and checking signatures…"; color: Theme.muted; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter } }
-    Text { visible: !!root.p && !!root.p.error; width: parent.width; wrapMode: Text.WordWrap; color: Theme.err; font.pixelSize: 13; text: root.p ? root.p.error : "" }
+    // (a message is text, whatever is in it: an address's faults, git's own lines)
+    Text { objectName: "error"; visible: !!root.p && !!root.p.error; width: parent.width; wrapMode: Text.WordWrap; color: Theme.err; font.pixelSize: 13
+           textFormat: Text.PlainText; text: root.p ? root.p.error : "" }
     Column {
         visible: !!root.p && !root.p.error
         width: parent.width; spacing: 10

@@ -50,6 +50,25 @@ The forms, the allow list (each outside text with its reason) and the files not 
 output that quotes text as it was, and other projects' own text) are in
 [`scripts/spelling.json`](../scripts/spelling.json).
 
+### Messages made from a code
+
+A message whose problem has a code is made from one table of codes to templates (R5.5.2; "Messages
+an app shows" in the shared [`agents/CLAUDE.md`](../agents/CLAUDE.md)):
+[`src/appkata_core/wording.py`](../src/appkata_core/wording.py). A call site names a code and its
+values and writes no words. The table holds the faults of a Trust's address (R7.6.1) and of a
+link (R1.3), and the labels they are told after.
+
+- The formatter, [`src/appkata_core/messages.py`](../src/appkata_core/messages.py), is a copy of
+  `agents/messages/messages.py`, since a build carries no submodule. It is never edited here: a
+  change goes to agents, and after the pin moves the file is copied again
+  (`cp agents/messages/messages.py src/appkata_core/messages.py`).
+- `tests/test_messages.py` holds the copy to the pinned file byte for byte and runs agents' own
+  cases (`agents/messages/cases.json`) through it; holds every code a module names to its
+  template, and the table to nothing else; and fails on a text of the table that is written in any
+  other file of the code, Python or QML.
+- A QML `Text` that shows one of these messages sets `textFormat: Text.PlainText`
+  (`tests/test_backend.py` reads the two that do, in a real window).
+
 ## Environments
 
 Run times are measured where a number is given plainly, and estimated where it says "est.".
