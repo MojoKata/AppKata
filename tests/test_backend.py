@@ -7412,6 +7412,31 @@ def test_a_downloaded_setup_that_is_no_update_any_more_is_forgotten_with_its_fil
     assert not next(a for a in be._apps if a.get("self"))["restartNeeded"]
 
 
+# The walk thru of Dec 29 (decision 12; R1.3). A link that is no URL as it is written (a space, a `"`, a control
+# character, no scheme) is refused, and the click said nothing: the window looked as if it didn't work. How it
+# slipped past: the refusal was built and tested at the desktop's function, which returns False, and no test asked
+# what its caller, the window's slot, does with that. The class is "a refusal that ends in a return value nobody
+# reads", so the slot is held here to saying every fault of a refused link, by the faults' codes, and to opening
+# nothing for it; and the backend's own link goes the same road.
+def test_a_link_that_is_refused_says_each_fault_where_it_was_clicked_and_opens_nothing(be, monkeypatch):
+    from appkata_core import desktop
+    opened, toasts = [], []
+    monkeypatch.setattr(desktop, "_open", opened.append)
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    for link, codes in (("https://example.org/a b", [desktop.LINK_SPACE]), ('myapp:a" --flag="b\x01', [desktop.LINK_SPACE, desktop.LINK_CONTROL, desktop.LINK_QUOTE]),
+                        ("docs/guide.md", [desktop.LINK_SCHEME]), ("", [desktop.LINK_REQUIRED])):
+        be.openLink(link)
+        assert desktop.link_faults(link) == codes
+        # a message apart from any field: each fault a line, with the label that says what it is about
+        assert toasts == [("error", "\n".join(f"Link address {desktop.LINK_FAULTS[code]}" for code in codes))] and opened == [], link
+        toasts.clear()
+    be.openLink("https://example.org/jo/app")
+    assert opened == ["https://example.org/jo/app"] and toasts == []
+    # the backend's own link, a self-managed AppKata's releases page, is opened by the same function
+    be._open_link("https://example.org/jo app/releases")
+    assert toasts == [("error", f"Link address {desktop.LINK_FAULTS[desktop.LINK_SPACE]}")] and len(opened) == 1
+
+
 # CR1 #1024 (found after #961's sweep). The mockups' renderer, screenshots/src/render.js, kept the messages' old
 # wording: about twenty texts that name the app as the speaker ("AppKata couldn't tell whether ...", "... to let
 # AppKata choose", "AppKata will use github.com without a token"), which the window no longer says. How it slipped

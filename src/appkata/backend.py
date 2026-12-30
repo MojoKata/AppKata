@@ -2111,7 +2111,7 @@ class Backend(QObject):
                                           "waitingNote": self._sb_support().get("waitingNote", "")})
             return
         if a.get("self") and (not a.get("selfManaged") or a.get("trackOnly")):   # notify only (R2.11.4, R2.11.6)
-            desktop.open_link(url + "/releases")
+            self._open_link(url + "/releases")
             return
         if a["foreign"]:
             self._toast.emit("error", f"{a['name']} is installed another way (uninstall that copy first).")
@@ -3935,6 +3935,18 @@ class Backend(QObject):
         """Open a link in the user's program for it: every link the window opens (an app's page, a README's
         and the notes' links, a Source's page, a guide). The program is started as any AppKata starts, with
         the user's environment (desktop.open_link), which Qt's own `Qt.openUrlExternally` doesn't do (CR1 #1015)."""
+        self._open_link(url)
+
+    def _open_link(self, url: str) -> None:
+        """The one function by which the backend opens a link, the window's (openLink) and its own. A text that
+        is no link as it is written is refused (R1.3), and says so where it was clicked: it opened nothing
+        without a word, and a click that does nothing reads as a window that doesn't work (the walk thru of
+        Dec 29, decision 12). Each fault is a line, with the label that says what it is about, since a link
+        has no field to stand under."""
+        faults = desktop.link_faults(url)
+        if faults:
+            self._toast.emit("error", desktop.link_refusal(faults))
+            return
         desktop.open_link(url)
 
     @Slot(bool)

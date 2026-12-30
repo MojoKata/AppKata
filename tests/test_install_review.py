@@ -6385,8 +6385,40 @@ def test_a_link_is_handed_to_the_desktop_fully_encoded_or_not_at_all(monkeypatch
                                                                         "https://ex\u2028ample.org/", "mailto:jo\u202f@example.org"]
     assert not [text for text in refused[-23:] if re.search(r"[\x00-\x20]", text)]          # (refused for its blank outside ASCII alone)
     for text in refused:
-        assert desktop.open_link(text) is False and desktop.link_address(text) == "", text
+        assert desktop.open_link(text) is False and desktop.link_address(text) == "" and desktop.link_faults(text), text
     assert handed == []
+    # The walk thru of Dec 29 (decision 12): a link that is refused opened nothing without a word, and a click that
+    # does nothing reads as a window that doesn't work. It stays refused, and says why where it was clicked: every
+    # fault it has, each by its code, from which its words are made (the owner's rules for a message). The class is
+    # "a refusal nobody is told of", so each kind of fault is a row, alone and with every other, and each blank.
+    faults = {"https://example.org/a b": ["link-space"], "https://example.org/a\u3000b": ["link-space"], "https://example.org/a\tb": ["link-control-character"],
+              "https://example.org/a\x00b": ["link-control-character"], "https://example.org/a\x7fb": ["link-control-character"],
+              "https://example.org/a\u0085b": ["link-control-character"], 'https://example.org/"': ["link-quote"],
+              "https://example.org/<a>": ["link-not-in-a-url"], "https://example.org/a\\b": ["link-not-in-a-url"], "https://example.org/{a|b}^`": ["link-not-in-a-url"],
+              "https://example.org/%zz": ["link-escape"], "https://example.org/100%": ["link-escape"], "https://example.org/%4": ["link-escape"],
+              "https://example.org/\ud800": ["link-half-a-character"], "example.org/jo/app": ["link-no-scheme"], "docs/guide.md": ["link-no-scheme"],
+              "#top": ["link-no-scheme"], "C:\\Users\\jo": ["link-no-scheme", "link-not-in-a-url"], "": ["link-required"],
+              'myapp:a" --flag="b': ["link-space", "link-quote"], 'https://example.org/" --flag="a b': ["link-space", "link-quote"],
+              'a b"<%\x01\udfff': ["link-no-scheme", "link-space", "link-control-character", "link-quote", "link-not-in-a-url", "link-escape",
+                                   "link-half-a-character"]}
+    for text, codes in faults.items():
+        assert desktop.link_faults(text) == codes and desktop.link_address(text) == "" and desktop.open_link(text) is False, (text, desktop.link_faults(text))
+    for blank in blanks:
+        assert desktop.link_faults(f"https://example.org/a{blank}b") == ["link-control-character" if blank == "\u0085" else "link-space"], hex(ord(blank))
+    assert handed == []
+    # every code there is has a row above, and its words: what a link that opens has, after the label that says what
+    # the message is about, since a link has no field for it to stand under
+    words = desktop.LINK_FAULTS
+    assert set(words) == {code for codes in faults.values() for code in codes} and len(set(words.values())) == len(words) == 8
+    said = " ".join(reqdocs.item("R1.3").split())
+    for code, fault in words.items():
+        assert re.fullmatch(r"link(-[a-z]+)+", code) and f"{fault}" in said, code
+        assert (fault == "is required") == (code == desktop.LINK_REQUIRED) and (code == desktop.LINK_REQUIRED or re.match(r"must (have|start with) ", fault)), code
+        assert "AppKata" not in fault and not fault.endswith(".") and not re.search(r"\b(isn't|not|cannot|can't|invalid|wrong)\b", fault), code
+    assert desktop.link_refusal(["link-space", "link-quote"]).split("\n") == [f"Link address {words['link-space']}", f"Link address {words['link-quote']}"]
+    assert ("A link that is refused says why where it was clicked, in a message (R5.5) with each fault it has on a line of its own, never only "
+            'the first, each starting "Link address"') in said
+    assert 'a link with nothing in it says "Link address is required" and nothing else.' in said
     as_handed = {"https://example.org/jo/app/releases": "https://example.org/jo/app/releases",
                  "https://example.org/a%20b?q=%22x%22#top": "https://example.org/a%20b?q=%22x%22#top",       # escaped already: as it is
                  "https://ex\u00e4mple.org/stra\u00dfe": "https://ex%C3%A4mple.org/stra%C3%9Fe",           # no letter outside ASCII is handed on
@@ -6399,8 +6431,9 @@ def test_a_link_is_handed_to_the_desktop_fully_encoded_or_not_at_all(monkeypatch
         assert desktop.open_link(text) is True, text
     assert handed == list(as_handed.values())
     # the rule itself, whatever the text: what is handed on is visible ASCII with no `"`
-    for text in refused + list(as_handed):
+    for text in refused + list(as_handed) + list(faults):
         assert re.fullmatch(r'[!#-~]*', desktop.link_address(text)), text
+        assert bool(desktop.link_faults(text)) == (desktop.link_address(text) == ""), text         # a fault, or an address: one rule
     source = inspect.getsource(desktop._open)
     assert source.count("os.startfile(what)") == 1 and "link_address(url)" in inspect.getsource(desktop.open_link)
     said = " ".join(reqdocs.item("R1.3").split())
@@ -6430,9 +6463,14 @@ def test_every_link_the_window_opens_goes_through_the_backends_one_slot():
         source = f.read()
     assert "QDesktopServices" not in source and "openUrl(" not in source
     slot = next(n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == "openLink")
-    assert [ast.unparse(n) for n in ast.walk(slot) if isinstance(n, ast.Call)] == ["Slot(str)", "desktop.open_link(url)"]
+    assert [ast.unparse(n) for n in ast.walk(slot) if isinstance(n, ast.Call)] == ["Slot(str)", "self._open_link(url)"]
     install = next(n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == "_install")
-    assert "desktop.open_link(url + '/releases')" in ast.unparse(install)
+    assert "self._open_link(url + '/releases')" in ast.unparse(install)
+    # ...which is the one place the backend opens a link, after it has said why of one that is refused (R1.3)
+    road = next(n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == "_open_link")
+    assert [ast.unparse(n) for n in ast.walk(road) if isinstance(n, ast.Call)] == [
+        "desktop.link_faults(url)", "desktop.open_link(url)", "self._toast.emit('error', desktop.link_refusal(faults))", "desktop.link_refusal(faults)"]
+    assert source.count("desktop.open_link(") == 1
     assert "_open(address)" in inspect.getsource(desktop.open_link) and "_open(path)" in inspect.getsource(desktop.open_folder)
     said = " ".join(reqdocs.item("R1.3").split())
     assert ("A program AppKata starts that isn't AppKata (an installed app by **Open**, a setup or an uninstaller, the editor a log "

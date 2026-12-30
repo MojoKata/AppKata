@@ -53,7 +53,13 @@ The program a link opens in is handed the link's address and nothing else. A lin
 it is written or not at all: a text with a space, a `"`, a control character, anything else no
 URL holds as it is, or no scheme opens nothing, and a character outside ASCII is handed on as
 the escapes of its UTF-8. A blank outside ASCII (a no-break space, a line separator, an
-ideographic space) is refused as a space is, never escaped.
+ideographic space) is refused as a space is, never escaped. A link that is refused says why
+where it was clicked, in a message (R5.5) with each fault it has on a line of its own, never
+only the first, each starting "Link address": "must start with a scheme (as https: or mailto:)",
+"must have no space", "must have no control character", "must have no '"'", "must have no "<",
+">", "\", "^", "`", "{", "|" or "}"", "must have two hex digits after each "%"" and "must have
+whole characters only"; a link with nothing in it says "Link address is required" and nothing
+else.
 
 R1.4. Git operations use the system `git`, which must be 2.34 or newer for SSH signature
 verification. If `git` is missing, AppKata explains how to install it.
