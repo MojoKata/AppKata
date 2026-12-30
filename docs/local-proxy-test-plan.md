@@ -53,7 +53,7 @@ VMs. The Mint 22.3 and LMDE 7 desktop VMs, installed from the official ISOs
 (`scripts/test-desktop-vm.sh run mint22.3|lmde7`), run the whole script with `--non-interactive`, as
 a user logged in to Cinnamon: every automatic check passes or is blocked as it should be, and the
 questions below come out as MANUAL. Those questions, and a real GPU, are what is left for a person.
-`docs/build.md` asks for this run before tagging a release.
+[`RELEASE.md`](RELEASE.md#4-the-field-test), step 4, asks for this run before a release is published.
 
 Run it on **real hardware with a logged-in desktop**, on the environments R1.1 claims a sandbox on
 ([`testing.md`](testing.md)):
