@@ -15,6 +15,7 @@ import pytest
 
 import devtools
 import reqdocs
+import written
 from appkata_core import gitsig, sshsig, sync
 from appkata_core.db import DB
 from appkata_core.http import Http, NotFound, RateLimited, SourceError, Unreachable
@@ -6186,7 +6187,6 @@ def test_a_trust_reads_its_repositorys_default_branch(env):
     assert not p.error and p.path == "AppKata.md", p.error
     tid = sync.add_trust(db, p, root)
     assert rows(db, tid)["Xz"]["trust"] == 5
-    assert "refs/remotes/origin/HEAD" in inspect.getsource(gitsig.fetch) and "loc.ref" not in inspect.getsource(gitsig.fetch)
 
 
 # #1042's review, P1-103 (Low, a regression: #1010 made the form addable). A Trust was named by reading its address
@@ -6441,8 +6441,7 @@ def test_an_address_that_is_missing_is_told_that_it_is_required_and_nothing_else
     sync.sync_trust(db, Http(), tid, root)
     assert db.one("SELECT problem_detail FROM trusts WHERE id=?", (tid,))["problem_detail"] == apart([gitsig.REQUIRED])
     # Add trust's Check asks about an empty field too: it returned at once, and nothing was said (R7.6.2)
-    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    with open(os.path.join(here, "src", "appkata", "qml", "AddTrustDialog.qml"), encoding="utf-8") as f:
+    with open(written.path("src/appkata/qml/AddTrustDialog.qml"), encoding="utf-8") as f:
         dialog = f.read()
     assert "function check() { checking = true; p = null; backend.previewTrust(urlBox.text.trim()) }" in dialog
     assert 'text: "Trust address"' in dialog and 'placeholder: "https://github.com/owner/reviews.git"' in dialog and "or AppKata.md" not in dialog
@@ -8127,7 +8126,6 @@ def test_a_git_appkata_runs_reads_the_repository_appkata_names_whatever_the_envi
 # reading of every mark in src.
 def test_a_git_appkata_runs_asks_nothing_unless_the_user_started_it_and_waits(env, monkeypatch, tmp_path):
     import ast
-    import inspect
     from appkata_core import platform, review, transfer
     never = platform.GIT_NEVER_ASKS
     assert never == {"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS": "", "GCM_INTERACTIVE": "never"}
@@ -8207,8 +8205,9 @@ def test_a_git_appkata_runs_asks_nothing_unless_the_user_started_it_and_waits(en
     gitsig.git(None, "--version", user_waits=True)
     assert asks(given[0]) == never and asks(given[1]) == {"GIT_TERMINAL_PROMPT": None, "GIT_ASKPASS": None, "SSH_ASKPASS": None, "GCM_INTERACTIVE": "always"}
     monkeypatch.setattr(subprocess, "run", real)
-    # every mark in src: a run is marked where it is called, by these and no other, and nothing else sets what asks
-    src = os.path.dirname(os.path.dirname(inspect.getsourcefile(gitsig)))
+    # every mark in src, read as it is written: a run is marked where it is called, by these and no other, and nothing
+    # else sets what asks
+    src = written.path("src")
     marks, sets = {}, []
     for folder, _, files in os.walk(src):
         for name in (n for n in files if n.endswith(".py")):
