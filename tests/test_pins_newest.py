@@ -85,6 +85,34 @@ def test_every_package_installed_by_a_variable_is_in_the_inventory():
             assert name in have, f"{os.path.relpath(path, ROOT)}: {name}==${var} has no value pins-newest.py's FILES give"
 
 
+def test_every_npm_package_the_mockups_image_takes_is_in_the_inventory_at_its_version(monkeypatch):
+    # CR1 #1024: resvg, which draws the mockups, was pinned nowhere. Its two packages are one version (RESVG_JS),
+    # each with its integrity, and the cooldown's check reads the registry's day for that version.
+    env = open(os.path.join(ROOT, "packaging", "versions.env")).read()
+    version = re.search(r"^RESVG_JS=(\S+)$", env, re.M).group(1)
+    assert pn.final(version) and _pins("npm") == {("@resvg/resvg-js", version), ("@resvg/resvg-js-linux-x64-gnu", version)}
+    for var in ("RESVG_JS_INTEGRITY", "RESVG_JS_LINUX_X64_GNU_INTEGRITY"):
+        assert re.search(rf"^{var}=sha512-[A-Za-z0-9+/]{{86}}==$", env, re.M), var
+    # every name the script fetches at that version is one of them
+    script = open(os.path.join(ROOT, "scripts", "render-mockups.sh")).read()
+    fetched = re.findall(r"pinned (resvg-js[\w-]*) '\$(\w+)'", script)
+    assert [f"@resvg/{name}" for name, _ in fetched] == pn.NPM_VARS["RESVG_JS"] and "@resvg/\\$1/-/\\$1-$RESVG_JS.tgz" in script
+    assert [var for _, var in fetched] == ["RESVG_JS_INTEGRITY", "RESVG_JS_LINUX_X64_GNU_INTEGRITY"]
+    # the registry's record: each version's day, with the two entries that are no version left out
+    asked = []
+    record = {"versions": {"2.6.2": {}, "2.7.0": {}, "2.8.0-alpha.1": {}},
+              "time": {"created": "2021-01-01T00:00:00.000Z", "modified": "2026-11-07T00:00:00.000Z", "2.6.2": "2024-03-26T13:43:37.598Z",
+                       "2.7.0": "2026-11-01T00:00:00.000Z", "2.8.0-alpha.1": "2026-11-07T00:00:00.000Z", "2.5.0": "2023-01-01T00:00:00.000Z"}}
+    monkeypatch.setattr(pn, "_get", lambda url, *a, **k: (asked.append(url), record)[1])
+    rel = pn.npm_releases("@resvg/resvg-js")
+    assert asked == ["https://registry.npmjs.org/@resvg%2Fresvg-js"] and sorted(v for v, _ in rel) == ["2.6.2", "2.7.0", "2.8.0-alpha.1"]
+    r = pn.check({"kind": "npm", "name": "@resvg/resvg-js", "pinned": "2.6.2", "where": "f"}, T, 14)
+    assert (r["age"], r["young"]) == ((T - pn._time("2024-03-26T13:43:37.598Z")).days, False)
+    assert r["eligible"].startswith("2.6.2 ") and r["latest"].startswith("2.7.0 ")         # 2.7.0 is a week old; an alpha is no release
+    young = pn.check({"kind": "npm", "name": "@resvg/resvg-js", "pinned": "2.7.0", "where": "f"}, T, 14)
+    assert young["young"] and young["age"] == 7
+
+
 def test_every_image_url_and_action_pin_is_in_the_inventory():
     env = open(os.path.join(ROOT, "packaging", "versions.env")).read()
     images = {i.split("@")[0] for i in re.findall(r"^\w+_IMAGE=(\S+)", env, re.M)}

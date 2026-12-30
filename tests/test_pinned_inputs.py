@@ -32,6 +32,8 @@ FILES = ["packaging/versions.env", "scripts/build-appimage.sh", "scripts/build-w
          # CI's tour job: the demo data, the tour, and the screenshot text check (its tesseract image is
          # built FROM NOBLE_IMAGE, pinned like tier 1's)
          "scripts/tour-data.sh", "scripts/test-layout.sh", "scripts/test-screenshot-text.sh",
+         # the mockups' image (by hand): FROM NOBLE_IMAGE, with resvg's two tarballs by version and integrity
+         "scripts/render-mockups.sh",
          # CI's channels and launcher jobs (and test-sandbox.sh's other runs, local, on the same images)
          "scripts/test-channels.sh", "scripts/test-sandbox.sh",
          # the local desktop tiers: the AppImage in each distribution's desktop, and the desktop VMs' tools
@@ -497,7 +499,7 @@ def test_the_images_the_pinned_scripts_build_are_built_from_digests():
         declared = json.load(f).get("container_images", [])
     built = {e["image"]: e for e in declared if e.get("built") in FILES}
     assert {"appkata-sandbox-mint22.3", "appkata-sandbox-lmde7", "appkata-qvm", "appkata-vmtools", "appkata-desktop-ubuntu22.04",
-            "appkata-desktop-ubuntu24.04", "appkata-desktop-mint22.3", "appkata-desktop-lmde7"} <= set(built), sorted(built)
+            "appkata-desktop-ubuntu24.04", "appkata-desktop-mint22.3", "appkata-desktop-lmde7", "appkata-mockups"} <= set(built), sorted(built)
     by_tag = {name: [b for b in e["from"] if not DIGEST.search(b)] for name, e in built.items()}
     assert not any(by_tag.values()), f"built from a tag, not a digest: {by_tag}"
     said = [name for name, e in built.items() if "not a digest" in e["why"]]

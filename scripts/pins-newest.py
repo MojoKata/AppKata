@@ -6,8 +6,8 @@ old enough to move to (the pin cooldown, docs/build.md "Pinned inputs").
 
 A pin moves only to a release at least --min-age days old (default 14) on the day it is pinned. This
 reads the pins from the files that hold them (FILES below and .github/workflows), looks each one up
-where it comes from (PyPI, python-build-standalone's releases, Docker Hub, GitHub releases, the
-actions' tags), and prints a table: the pin and its age, the newest eligible release, and the newest
+where it comes from (PyPI, npm's registry, python-build-standalone's releases, Docker Hub, GitHub
+releases, the actions' tags), and prints a table: the pin and its age, the newest eligible release, and the newest
 of all. Exits 1 when a pin is younger than --min-age, unless it is named with --allow: an exception
 the owner made for a security fix that can't wait, which the commit that pins it records.
 
@@ -40,6 +40,8 @@ FILES = ["packaging/versions.env", "scripts/build-windows.sh", "scripts/test-win
 # a variable a script installs a package at, for a pip spec written as name==$VAR
 PIP_VARS = {"PYSIDE": ["PySide6-Essentials", "shiboken6"], "PYINSTALLER": ["pyinstaller"], "TRUSTSTORE": ["truststore"],
             "GOOGLE_RE2": ["google-re2"]}
+# a variable of packaging/versions.env that holds the version of npm packages (the mockups' resvg), and their names
+NPM_VARS = {"RESVG_JS": ["@resvg/resvg-js", "@resvg/resvg-js-linux-x64-gnu"]}
 # where a pin may not go, whatever its age, and why
 CEILINGS = {"PySide6-Essentials": ("6.13", "Qt 6.12 is Qt's last version for Windows 10 (packaging/versions.env)"),
             "shiboken6": ("6.13", "goes with PySide6-Essentials")}
@@ -64,7 +66,7 @@ def _value(text, var):
 
 
 def inventory():
-    """Every pin, as dicts {kind, name, pinned, where}: kind is pypi, python, docker, release or action."""
+    """Every pin, as dicts {kind, name, pinned, where}: kind is pypi, npm, python, docker, release or action."""
     pins, seen = [], set()
 
     def add(kind, name, pinned, where, **more):
@@ -82,6 +84,9 @@ def inventory():
             if v and re.fullmatch(r"[0-9][\w.]*", v):
                 for name in names:
                     add("pypi", name, v, path)
+    for var, names in NPM_VARS.items():
+        for name in names:
+            add("npm", name, _value(env, var), f"packaging/versions.env {var}")
     add("python", "python-build-standalone", _value(env, "PYTHON_BUILD"), "packaging/versions.env")
     for var, image in re.findall(r"^(\w+_IMAGE)=(\S+)", env, re.M):
         add("docker", image.split("@")[0], image.split("@")[1], f"packaging/versions.env {var}")
@@ -139,6 +144,12 @@ def pypi_releases(name):
     d = _get(f"https://pypi.org/pypi/{name}/json")
     return [(v, min(_time(f["upload_time_iso_8601"]) for f in files)) for v, files in d["releases"].items()
             if files and not all(f.get("yanked") for f in files)]
+
+
+def npm_releases(name):
+    """(version, published) of an npm package's versions, from the registry's own record of each one's day."""
+    d = _get("https://registry.npmjs.org/" + name.replace("/", "%2F"))
+    return [(v, _time(t)) for v, t in d["time"].items() if v in d.get("versions", {})]
 
 
 def github_releases(repo, match=None):
@@ -219,6 +230,8 @@ def check(pin, now, min_age):
         rel = pypi_releases(name)
         ceiling, why = CEILINGS.get(name, (None, ""))
         note = f"below {ceiling}: {why}" if ceiling else ""
+    elif k == "npm":
+        rel = npm_releases(name)
     elif k == "python":
         series = _value(_read("packaging/versions.env"), "PY_SERIES")
         want = re.compile(rf"cpython-({re.escape(series)}\.\d+)\+(\d+)-x86_64-unknown-linux-gnu-install_only\.tar\.gz$")

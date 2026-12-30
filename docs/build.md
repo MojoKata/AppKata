@@ -22,6 +22,7 @@ scripts/demo_data.py build build/tour-data && scripts/demo_data.py sync build/to
     && scripts/demo_data.py finish build/tour-data
 scripts/tour-data.sh                       # or as CI makes it: kept, remade, synced, else from tests/data/demo
 scripts/test-layout.sh                     # the tour in tier 1's container: no text drawn outside its box; screens in build/layout-tour
+scripts/render-mockups.sh                  # the mockups made again (screenshots/mocks, screenshots/src/svg), in a container with pinned fonts and resvg
 scripts/test-screenshot-text.sh            # after the committed screenshots are made again: no private name or other repository address in them
 scripts/test-screenshot-text.sh build/layout-tour/*/*.png   # the same for a Linux tour
 ```
@@ -122,7 +123,9 @@ Everything the builds, the tests and CI take from outside is pinned, so a releas
 for inputs the repository names: the Python, PySide6, google-re2 (RE2's own Python binding, which
 runs download filters, R2.6.4) and every pip package (each `==` a version, with
 `--no-deps`), the Docker images by digest, the AppImage tools by release and SHA-256, and CI's actions
-by commit SHA. They live in [`packaging/versions.env`](../packaging/versions.env), in
+by commit SHA. The mockups' renderer is pinned the same way, though no release holds what it draws:
+resvg's two npm packages by version and the registry's integrity
+([`scripts/render-mockups.sh`](../scripts/render-mockups.sh)). They live in [`packaging/versions.env`](../packaging/versions.env), in
 [`scripts/build-windows.sh`](../scripts/build-windows.sh) (PyInstaller, truststore and PyInstaller's
 dependencies) and [`scripts/test-windows-vm.sh`](../scripts/test-windows-vm.sh) (colorama), and in
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). A pin changes only by a commit;
