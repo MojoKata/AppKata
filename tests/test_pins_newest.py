@@ -88,13 +88,13 @@ def test_every_package_installed_by_a_variable_is_in_the_inventory():
 def test_every_npm_package_the_mockups_image_takes_is_in_the_inventory_at_its_version(monkeypatch):
     # CR1 #1024: resvg, which draws the mockups, was pinned nowhere. Its two packages are one version (RESVG_JS),
     # each with its integrity, and the cooldown's check reads the registry's day for that version.
-    env = open(os.path.join(ROOT, "packaging", "versions.env")).read()
+    env = open(os.path.join(ROOT, "packaging", "versions.env"), encoding="utf-8").read()
     version = re.search(r"^RESVG_JS=(\S+)$", env, re.M).group(1)
     assert pn.final(version) and _pins("npm") == {("@resvg/resvg-js", version), ("@resvg/resvg-js-linux-x64-gnu", version)}
     for var in ("RESVG_JS_INTEGRITY", "RESVG_JS_LINUX_X64_GNU_INTEGRITY"):
         assert re.search(rf"^{var}=sha512-[A-Za-z0-9+/]{{86}}==$", env, re.M), var
     # every name the script fetches at that version is one of them
-    script = open(os.path.join(ROOT, "scripts", "render-mockups.sh")).read()
+    script = open(os.path.join(ROOT, "scripts", "render-mockups.sh"), encoding="utf-8").read()
     fetched = re.findall(r"pinned (resvg-js[\w-]*) '\$(\w+)'", script)
     assert [f"@resvg/{name}" for name, _ in fetched] == pn.NPM_VARS["RESVG_JS"] and "@resvg/\\$1/-/\\$1-$RESVG_JS.tgz" in script
     assert [var for _, var in fetched] == ["RESVG_JS_INTEGRITY", "RESVG_JS_LINUX_X64_GNU_INTEGRITY"]
@@ -121,11 +121,11 @@ def test_the_fonts_the_mockups_are_drawn_with_are_installed_at_their_pinned_vers
     # commit. The class is #1024's own, "what draws an image named by something that moves", so each package that
     # draws is asked for at a version packaging/versions.env names, and apt fails the build where the archive has
     # another (it installs the version asked for or nothing).
-    env = open(os.path.join(ROOT, "packaging", "versions.env")).read()
-    script = open(os.path.join(ROOT, "scripts", "render-mockups.sh")).read()
+    env = open(os.path.join(ROOT, "packaging", "versions.env"), encoding="utf-8").read()
+    script = open(os.path.join(ROOT, "scripts", "render-mockups.sh"), encoding="utf-8").read()
     # the fonts the renderer names, and the one that comes with DejaVu Sans Mono and draws what Cantarell lacks
     fonts = {"fonts-cantarell": "FONTS_CANTARELL", "fonts-dejavu-core": "FONTS_DEJAVU", "fonts-dejavu-mono": "FONTS_DEJAVU"}
-    render = open(os.path.join(ROOT, "screenshots", "src", "render.js")).read()
+    render = open(os.path.join(ROOT, "screenshots", "src", "render.js"), encoding="utf-8").read()
     assert "const SANS = 'Cantarell', MONO = 'DejaVu Sans Mono';" in render and "loadSystemFonts: true" in render
     named = next(line for line in script.splitlines() if line.startswith("_fonts="))
     assert dict(re.findall(r"(fonts-[\w-]+)=\$(\w+)", named)) == fonts and named.count("fonts-") == len(fonts), named
@@ -139,14 +139,14 @@ def test_the_fonts_the_mockups_are_drawn_with_are_installed_at_their_pinned_vers
     held = next(line for line in script.splitlines() if "dpkg-query" in line)
     assert held.startswith('RUN test \\"\\$(dpkg-query -W -f ') and "'fonts-*'" in held and held.endswith("= '$_fonts '"), held
     assert script.index(install) < script.index(held) < script.index("pinned resvg-js")
-    env = open(os.path.join(ROOT, "packaging", "versions.env")).read()
+    env = open(os.path.join(ROOT, "packaging", "versions.env"), encoding="utf-8").read()
     images = {i.split("@")[0] for i in re.findall(r"^\w+_IMAGE=(\S+)", env, re.M)}
     assert images and images == {n for n, _ in _pins("docker")}
     assert len(re.findall(r"^\w+_URL=https://github\.com/", env, re.M)) == len(_pins("release"))
     assert {n for n, _ in _pins("python")} == {"python-build-standalone"}
     uses = set()
     for path in glob.glob(os.path.join(ROOT, ".github", "workflows", "*.yml")):
-        uses |= set(re.findall(r"uses:\s*([\w.-]+/[\w.-]+)@", open(path).read()))
+        uses |= set(re.findall(r"uses:\s*([\w.-]+/[\w.-]+)@", open(path, encoding="utf-8").read()))
     assert uses and uses == {n for n, _ in _pins("action")}, "a workflow's action without '# vX.Y.Z' after its SHA"
 
 

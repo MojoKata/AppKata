@@ -5055,7 +5055,7 @@ def test_the_first_clone_reads_an_ssh_address_as_an_address_whatever_folder_is_w
     with pytest.raises(gitsig.GitError):                # the stand-in for ssh connects to nothing
         gitsig.fetch(gitsig.locate(url), dest)
     assert not os.path.exists(dest)                     # it was a clone of the folder, with the folder's path as its origin
-    assert seen.read_text().rstrip("\0").split("\0")[-2:] == ["git@example.org" if "@" in url else "example.org", "git-upload-pack 'jo.git'" if "@" in url else "git-upload-pack '/jo.git'"]
+    assert seen.read_text(encoding="utf-8").rstrip("\0").split("\0")[-2:] == ["git@example.org" if "@" in url else "example.org", "git-upload-pack 'jo.git'" if "@" in url else "git-upload-pack '/jo.git'"]
     assert os.getcwd() == str(here) and not os.path.exists(dest + ".tmp")
 
 
@@ -8429,7 +8429,7 @@ def test_a_git_nobody_waits_for_has_no_terminal_for_ssh_to_ask_on(tmp_path, monk
         seen = tmp_path / f"seen {mark}"
         ran = subprocess.run([sys.executable, "-B", "-c", UNDER_A_TERMINAL, src, mark, str(stand_in), str(seen)], capture_output=True, text=True, timeout=120)
         assert ran.returncode == 0 and seen.exists(), ran.stderr
-        return seen.read_text().strip()
+        return seen.read_text(encoding="utf-8").strip()
     # where the user waits, ssh has AppKata's terminal to ask on, as R1.3 leaves it; in every other run it has none
     assert ssh_finds("the user waits") == "a terminal"
     assert ssh_finds("nobody waits") == "no terminal"                   # it was "a terminal": ssh asked there, and git waited

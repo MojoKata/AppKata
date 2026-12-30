@@ -6715,39 +6715,39 @@ def test_a_line_the_app_log_cant_write_while_another_program_has_the_file_is_kep
         lg.info("line 1")
         held[0] = True                          # a reader has the file: one line, then two more
         lg.info("line 2")
-        assert cur.read_text() == "line 1\n" and lost == []                     # not in the file, and not dropped
+        assert cur.read_text(encoding="utf-8") == "line 1\n" and lost == []                     # not in the file, and not dropped
         assert len(timers) == 1 and timers[0].started and timers[0].seconds == applog.AGAIN
         lg.info("line 3"), lg.info("line 4")
         assert len(timers) == 1                 # one wait for them all
         held[0] = False                         # the reader lets go: the next line brings them, in order
         lg.info("line 5")
-        assert cur.read_text() == "".join(f"line {i}\n" for i in range(1, 6)) and lost == []
+        assert cur.read_text(encoding="utf-8") == "".join(f"line {i}\n" for i in range(1, 6)) and lost == []
         timers.pop().what()                     # the wait's end finds nothing kept, and starts no other
-        assert timers == [] and cur.read_text().count("\n") == 5
+        assert timers == [] and cur.read_text(encoding="utf-8").count("\n") == 5
         # with no line to come, the wait's end writes them; while the file is still held it waits again
         held[0] = True
         lg.info("line 6")
         timers.pop().what()
-        assert len(timers) == 1 and "line 6" not in cur.read_text()
+        assert len(timers) == 1 and "line 6" not in cur.read_text(encoding="utf-8")
         held[0] = False
         timers.pop().what()
-        assert cur.read_text().endswith("line 5\nline 6\n") and timers == []
+        assert cur.read_text(encoding="utf-8").endswith("line 5\nline 6\n") and timers == []
         # held for longer than the newest KEPT lines: those are written, after a line of how many were lost
         held[0] = True
         for i in range(7, 15):
             lg.info("line %d", i)
         held[0] = False
         h.flush()                               # as logging does when the process ends
-        assert cur.read_text().endswith("line 6\n3 lines lost: the log file couldn't be written\n" + "".join(f"line {i}\n" for i in range(10, 15)))
+        assert cur.read_text(encoding="utf-8").endswith("line 6\n3 lines lost: the log file couldn't be written\n" + "".join(f"line {i}\n" for i in range(10, 15)))
         lg.info("line 15")
-        assert cur.read_text().endswith("line 14\nline 15\n") and cur.read_text().count("lines lost") == 1 and lost == []
+        assert cur.read_text(encoding="utf-8").endswith("line 14\nline 15\n") and cur.read_text(encoding="utf-8").count("lines lost") == 1 and lost == []
         held[0] = True                          # ...and a close writes what it can, and leaves no wait behind
         lg.info("line 16")
         held[0] = False
     finally:
         lg.removeHandler(h)
         h.close()
-    assert cur.read_text().endswith("line 15\nline 16\n") and timers[-1].cancelled
+    assert cur.read_text(encoding="utf-8").endswith("line 15\nline 16\n") and timers[-1].cancelled
     assert ("Such a program can find a file refused for the moment a line is written. A line AppKata can't write while a program "
             "has the file is kept and written once the file is let go (the newest 2,000; past that, a line says how many were lost)."
             ) in " ".join(reqdocs.item("R14.4").split())
@@ -6804,7 +6804,7 @@ def test_only_another_programs_hold_keeps_a_line_of_the_app_log_and_the_wait_for
             assert lost == ["line 2", "line 3"] and timers == [] and h._kept == []
             fails[0] = False
             lg.info("line 4")
-            assert cur.read_text() == "line 1\nline 4\n" and "lines lost" not in cur.read_text()
+            assert cur.read_text(encoding="utf-8") == "line 1\nline 4\n" and "lines lost" not in cur.read_text(encoding="utf-8")
             # ...and lines another program's hold had kept stay kept through it, in order
             hold = PermissionError(13, "being used by another process")
             monkeypatch.setattr(applog, "open", lambda path, *a, **k: (_ for _ in ()).throw(hold) if fails[0] == "held" and a[:1] in (("a",), ("ab",))
@@ -6817,7 +6817,7 @@ def test_only_another_programs_hold_keeps_a_line_of_the_app_log_and_the_wait_for
             assert lost == ["line 2", "line 3", "line 6"] and timers == []
             fails[0] = False
             lg.info("line 7")
-            assert cur.read_text() == "line 1\nline 4\nline 5\nline 7\n"
+            assert cur.read_text(encoding="utf-8") == "line 1\nline 4\nline 5\nline 7\n"
             return
         assert lost == [] and len(timers) == 1
         for tried in range(1, 5):                               # held for good: the wait runs out after AGAIN_TRIES in a row
@@ -6830,7 +6830,7 @@ def test_only_another_programs_hold_keeps_a_line_of_the_app_log_and_the_wait_for
             lg.info("line %d", i)
         fails[0] = False                                        # let go: the next line brings the newest KEPT, and the lost line names no program
         lg.info("line 8")
-        assert cur.read_text() == "line 1\n4 lines lost: the log file couldn't be written\nline 6\nline 7\nline 8\n"
+        assert cur.read_text(encoding="utf-8") == "line 1\n4 lines lost: the log file couldn't be written\nline 6\nline 7\nline 8\n"
         fails[0] = True                                         # ...and after a write that went through, a hold is waited for anew
         lg.info("line 9")
         assert len(timers) == 1
@@ -6838,7 +6838,7 @@ def test_only_another_programs_hold_keeps_a_line_of_the_app_log_and_the_wait_for
     finally:
         lg.removeHandler(h)
         h.close()
-    assert cur.read_text().endswith("line 8\nline 9\n")
+    assert cur.read_text(encoding="utf-8").endswith("line 8\nline 9\n")
     assert "AGAIN_TRIES = 240 " in open(applog.__file__, encoding="utf-8").read()
 
 # CR1 #1035 (#1018's round 2). The rule that tells a hold from any other error took every PermissionError for one.
@@ -6887,7 +6887,7 @@ def test_a_log_windows_says_is_read_only_loses_its_line_at_once_and_one_another_
             assert lost == ["line 2", "line 3"] and h._kept == [] and timers == []
         refuses[0] = False
         lg.info("line 4")
-        assert cur.read_text() == ("line 1\nline 2\nline 3\nline 4\n" if kept else "line 1\nline 4\n")
+        assert cur.read_text(encoding="utf-8") == ("line 1\nline 2\nline 3\nline 4\n" if kept else "line 1\nline 4\n")
     finally:
         lg.removeHandler(h)
         h.close()
@@ -6938,7 +6938,7 @@ def test_a_read_only_app_log_loses_its_line_at_once_and_waits_for_nothing(tmp_pa
         if what == "the file":
             os.chmod(cur, stat.S_IREAD | stat.S_IWRITE)
         lg.info("line 5")                       # writable again: the next line is written, and no line says any were kept and lost
-        assert cur.read_text() == ("line 1\n" if what == "the file" else "") + "line 5\n"
+        assert cur.read_text(encoding="utf-8") == ("line 1\n" if what == "the file" else "") + "line 5\n"
     finally:
         os.chmod(tmp_path / "logs", 0o700)
         lg.removeHandler(h)
@@ -6992,7 +6992,7 @@ def test_on_windows_the_real_question_tells_a_file_another_program_has_from_one_
         finally:
             assert kernel32.CloseHandle(handle)
         lg.info("line 3")                                                           # let go: the kept line first, then this one
-        assert cur.read_text() == "line 1\nline 2\nline 3\n" and lost == [] and h._kept == []
+        assert cur.read_text(encoding="utf-8") == "line 1\nline 2\nline 3\n" and lost == [] and h._kept == []
         # read-only: Windows says 5, which is no hold, and the line is lost at once
         os.chmod(cur, stat.S_IREAD)
         try:
@@ -7002,7 +7002,7 @@ def test_on_windows_the_real_question_tells_a_file_another_program_has_from_one_
         finally:
             os.chmod(cur, stat.S_IREAD | stat.S_IWRITE)
         lg.info("line 5")                                                           # writable again
-        assert cur.read_text() == "line 1\nline 2\nline 3\nline 5\n"
+        assert cur.read_text(encoding="utf-8") == "line 1\nline 2\nline 3\nline 5\n"
     finally:
         lg.removeHandler(h)
         h.close()
@@ -7122,7 +7122,7 @@ def test_what_the_app_log_took_of_its_kept_lines_before_an_error_is_never_writte
         finally:
             lg.removeHandler(h)
             h.close()
-        assert lost == ["gone"] and (tmp_path / "now" / "AppKata.log").read_text() == "cut here\nand after\n"
+        assert lost == ["gone"] and (tmp_path / "now" / "AppKata.log").read_text(encoding="utf-8") == "cut here\nand after\n"
 
 
 # PR #1018's review, P2-3: logging flushes and closes the handler once, as the process ends. With another program
@@ -7160,7 +7160,7 @@ def test_lines_kept_when_the_app_log_closes_are_tried_for_a_second_and_r14_4_say
     held[0] = held_for                      # ...and for that many tries more
     lg.removeHandler(h)
     h.flush(), h.close()                    # as logging does at the process's end: one flush (a try), one close
-    assert (tmp_path / "AppKata.log").read_text() == "started\n" + ("update: the setup ended with 7\nquit\n" if written else "")
+    assert (tmp_path / "AppKata.log").read_text(encoding="utf-8") == "started\n" + ("update: the setup ended with 7\nquit\n" if written else "")
     assert slept == [applog.AGAIN] * waits and applog.AGAIN * (applog.CLOSE_TRIES - 1) == 1.0       # a second at most, and none where it can't help
     assert ("A line AppKata can't write while a program has the file is kept and written once the file is let go (the newest 2,000; "
             "past that, a line says how many were lost). As AppKata ends it tries such lines for a second more; one the file still "

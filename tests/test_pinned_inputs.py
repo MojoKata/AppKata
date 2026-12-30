@@ -495,7 +495,7 @@ def test_the_images_the_pinned_scripts_build_are_built_from_digests():
     with no commit behind it. The desktop tiers' images (test-appimage.sh's, test-desktop-vm.sh's) the
     same, since those scripts joined."""
     import json
-    with open(os.path.join(ROOT, ".coworker", "deps.json")) as f:
+    with open(os.path.join(ROOT, ".coworker", "deps.json"), encoding="utf-8") as f:
         declared = json.load(f).get("container_images", [])
     built = {e["image"]: e for e in declared if e.get("built") in FILES}
     assert {"appkata-sandbox-mint22.3", "appkata-sandbox-lmde7", "appkata-qvm", "appkata-vmtools", "appkata-desktop-ubuntu22.04",
