@@ -6168,8 +6168,15 @@ def test_an_https_address_of_a_file_that_names_no_repository_is_refused_with_wha
 
 def test_r7_6_1_says_where_the_repository_of_a_files_address_ends_and_other_addresses_are_read_as_before():
     said = " ".join(reqdocs.item("R7.6.1").split())
-    assert ("Any other `https` address of a file (one that ends in `.md`) names its repository by a part of its path that ends in "
-            "`.git`: the repository ends at the first such part, and what follows is the file's path in it") in said
+    # (the code's rule, in the requirement's words: it said "a part of its path that ends in `.git`", which `.git` alone
+    # does, and `Reviews.GIT` doesn't: #1042's review, P1-101. The rows above hold each word of it: `the-ending-alone`
+    # and `git-in-a-name` are no such part, `in-capitals` is one, and `the-first-such-part` is the first)
+    assert ("Any other `https` address of a file (one that ends in `.md`) names its repository by a part of its path that is a name "
+            "followed by `.git` (`name.git`), in any case: the repository ends at the first such part, and what follows is the file's "
+            "path in it") in said
+    assert "that ends in `.git`" not in said
+    assert A_FILE_WITHOUT_A_FORGES_WORDS["in-capitals"][1].endswith("/Reviews.GIT") and NO_PART_ENDS_THE_REPOSITORY["the-ending-alone"].endswith("/jo/.git/AppKata.md")
+    assert gitsig.locate("https://example.org/jo/.git/x.git/AppKata.md") == gitsig.Location("https://example.org/jo/.git/x.git", "AppKata.md")
     assert gitsig.FILE_WITHOUT_ITS_REPOSITORY in said
     loc = gitsig.Location
     # a forge's address of a file, by its words; a repository, whatever it ends in; and an SSH address, which names no file

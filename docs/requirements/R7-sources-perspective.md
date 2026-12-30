@@ -134,8 +134,8 @@ too: "Trust address unsupported: the path of an https address must be the names 
 file on a forge is read as a browser shows it: the
 percent-encoded characters in its branch and its path (`%20` for a space, `%C3%A9` for é) stand
 for the characters themselves. Any other `https` address of a file (one that ends in `.md`)
-names its repository by a part of its path that ends in `.git`: the repository ends at the first
-such part, and what follows is the file's path in it
+names its repository by a part of its path that is a name followed by `.git` (`name.git`), in
+any case: the repository ends at the first such part, and what follows is the file's path in it
 (`https://example.org/jo/reviews.git/docs/AppKata.md` is `docs/AppKata.md` in
 `https://example.org/jo/reviews.git`). Such a part is read before a forge's words (`blob`, `raw`,
 `src/branch`) that stand further on in the path, which are then a folder's name in the file's
