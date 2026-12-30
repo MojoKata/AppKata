@@ -51,11 +51,11 @@ def git(repo: str | None, *args: str, env: dict | None = None, check: bool = Tru
     # the user's environment, as every program AppKata starts is given, without the names that tell git which
     # repository it is in, with what keeps git from asking anything unless the user waits for this run, where only
     # a window may ask (platform.git_env), and with git's own settings over it; and no terminal for ssh to ask on,
-    # whoever waits (platform.git_session)
+    # whoever waits, nor anything to read but `input` (platform.git_session)
     e = git_env({"LC_ALL": "C", **(env or {})}, user_waits=user_waits)
     try:
-        p = subprocess.run(cmd, capture_output=True, env=e, input=input, timeout=timeout, **({"cwd": cwd} if cwd else {}),
-                           **git_session())
+        p = subprocess.run(cmd, capture_output=True, env=e, timeout=timeout, **({"cwd": cwd} if cwd else {}),
+                           **git_session(input))
     except FileNotFoundError:
         raise GitError("git isn't installed" + (": install Git for Windows (winget install Git.Git)" if os.name == "nt" else "")) from None
     except subprocess.TimeoutExpired:
@@ -1584,8 +1584,8 @@ def signatures(repo: str, commits: list[str]) -> dict[str, str]:
     """{commit: its signature, "" for none} of `commits`, read in one git run however many they are."""
     if not commits:
         return {}
-    out = _run(["git", "-C", repo, "cat-file", "--batch"], "git cat-file", GIT_TIMEOUT, input="".join(f"{c}\n" for c in commits).encode(),
-               env=git_env(), **git_session()).stdout
+    out = _run(["git", "-C", repo, "cat-file", "--batch"], "git cat-file", GIT_TIMEOUT, env=git_env(),
+               **git_session("".join(f"{c}\n" for c in commits).encode())).stdout
     found, at = {}, 0
     for c in commits:
         end = out.find(b"\n", at)

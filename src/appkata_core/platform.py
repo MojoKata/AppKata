@@ -499,9 +499,10 @@ def git_env(settings: dict | None = None, env: dict | None = None, user_waits: b
             **(GIT_ASKS_NO_TERMINAL if user_waits else GIT_NEVER_ASKS), **(settings or {})}
 
 
-def git_session() -> dict:
+def git_session(input: bytes | None = None) -> dict:
     """How every git AppKata runs is started, beside its environment (git_env), as the arguments its start is
-    given: in a session of its own, with no terminal, whoever waits for it.
+    given: in a session of its own, with no terminal, whoever waits for it, and with nothing to read but what
+    AppKata gives it (`input`).
 
     ssh asks by itself, on the terminal of the process that started it: a key's passphrase, a password, whether to
     trust a host it hasn't seen are read from `/dev/tty`, which nothing in GIT_NEVER_ASKS reaches. An AppKata
@@ -513,9 +514,20 @@ def git_session() -> dict:
     any question; with neither, the question fails there too, in place of a question on a terminal that the user
     of a window never sees (R1.3; the owner's decision of Dec 30: only a window may ask).
 
-    Nothing on Windows: a session is POSIX's, and no program AppKata starts there has a console
+    A git that was given nothing to read had AppKata's own input, which is the terminal where AppKata was started
+    from a shell: a session of its own takes `/dev/tty` away, not a file the process has open. git hands that
+    input to the program that signs a commit with an ssh key (`ssh-keygen -Y sign`; a fetch's ssh has git's own
+    pipe), and ssh-keygen, with no terminal to open, read the key's passphrase from it, its prompt in the output
+    AppKata keeps: the question showed nowhere, the user's password program was never started, and a review's
+    signed commit waited its ten minutes, or took what was next typed in that shell (#1057's review, P4-5). So
+    a git reads `input`, or nothing (the null device): ssh-keygen then turns to the password program, and fails
+    at once where the user has none.
+
+    On Windows only that: a session is POSIX's, and no program AppKata starts there has a console
     (start_programs_as_the_users)."""
-    return {} if OS == "windows" else {"start_new_session": True}
+    import subprocess
+    reads = {"stdin": subprocess.DEVNULL} if input is None else {"input": input}
+    return reads if OS == "windows" else {**reads, "start_new_session": True}
 
 
 def remove_tree(path: str) -> None:

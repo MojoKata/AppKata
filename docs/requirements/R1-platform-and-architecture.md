@@ -47,7 +47,10 @@ and their like): it reads the repository AppKata names. Configuration the enviro
 asks anything on a terminal, where the user of a window sees no question: git's question there
 is off in every run (`GIT_TERMINAL_PROMPT=0`), and every git is started with no terminal (a
 session of its own; on Windows no program AppKata starts has a console), so what ssh asks there
-by itself (a key's passphrase, a password, whether to trust a host it hasn't seen) finds none. A
+by itself (a key's passphrase, a password, whether to trust a host it hasn't seen) finds none.
+And a git reads only what AppKata gives it, never AppKata's own input, which is that terminal
+where AppKata was started from a shell: the program that signs a commit with an ssh key would
+read the key's passphrase there. A
 git AppKata runs for work it starts itself (a Sync, a background check) asks its user nothing at
 all: the password programs git and ssh start, and the sign-in window of Git Credential Manager,
 the credential helper Git for Windows turns on, are off too (empty `GIT_ASKPASS` and
