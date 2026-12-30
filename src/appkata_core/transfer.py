@@ -13,6 +13,7 @@ from . import assets, gitsig, sync, trustfile, urls
 from .db import DB, now
 from .http import Http
 from .install import one_line
+from .platform import remove_tree
 
 log = logging.getLogger("appkata.transfer")
 
@@ -288,7 +289,7 @@ def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.Ke
         last_signed = {gitsig.same_key(chk.signer.kind, chk.signer.fingerprint): (chk.commit, chk.date) for chk in adv.applied}
         tf = trustfile.parse(gitsig.show(repo, commit, path))
         final = sync.trust_dir(url, root)
-        shutil.rmtree(final, ignore_errors=True)
+        remove_tree(final)      # the clone a Trust of this address had: its objects are read-only (platform.remove_tree)
         os.makedirs(os.path.dirname(final), exist_ok=True)
         shutil.move(repo, final)
         with db.tx():
@@ -313,9 +314,9 @@ def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.Ke
     except gitsig.GitError as e:
         return str(e)
     finally:
-        shutil.rmtree(dest, ignore_errors=True)
+        remove_tree(dest)
         # The clone is in the Trusts folder before the rows are written, and belongs there only with them. Whatever
         # the writing raised (a score that is no number, a name that is no text) rolled the rows back and left
         # the clone, a folder no Trust has, for each such Trust of the file (#945's review, B6-2)
         if final and not added:
-            shutil.rmtree(final, ignore_errors=True)
+            remove_tree(final)

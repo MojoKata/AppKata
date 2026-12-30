@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import errno
 import os
 import platform as _p
 import shutil
+import stat
 import sys
 
 OS = "windows" if os.name == "nt" else "macos" if sys.platform == "darwin" else "linux"
@@ -505,6 +507,37 @@ def git_session(user_waits: bool = False) -> dict:
     Nothing on Windows: a session is POSIX's, and no program AppKata starts there has a console
     (start_programs_as_the_users)."""
     return {} if user_waits or OS == "windows" else {"start_new_session": True}
+
+
+def remove_tree(path: str) -> None:
+    """Remove a folder of AppKata's own making with all it holds. Whatever can't be removed stays and nothing is
+    raised, as with `shutil.rmtree(path, ignore_errors=True)`; on Windows what is only read-only goes too
+    (not_read_only).
+
+    For a clone above all: git writes every object of a repository read-only, and on Windows that attribute stops
+    a file's removal. A Trust's clone removed the plain way lost its other files and kept its objects, with no
+    error, and the new clone was then moved to the Trust's folder, which was still there, and so into it: the
+    Trust's gits read the half-removed old one, and a third clone ended in "Destination path ... already exists".
+    A failed import's clone stayed too, and each one a forge's file list is read from (#1042's Windows VM run,
+    item 5; CR1 #1058)."""
+    if OS == "windows":
+        shutil.rmtree(path, onexc=not_read_only)       # which takes every error, as ignore_errors does
+    else:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def not_read_only(func, path, exc) -> None:
+    """`shutil.rmtree`'s `onexc` for Windows (remove_tree, and install._remove_tree for an app's folder): a file
+    or a folder that couldn't be removed has its read-only attribute taken off and is removed again. Whatever
+    still fails stays, and is named as not removed by who asked. Never through a link or a junction: the
+    attribute would be taken off what it leads to, outside the tree."""
+    if func not in (os.unlink, os.rmdir) or not isinstance(exc, PermissionError):
+        return
+    with contextlib.suppress(OSError):
+        if os.path.islink(path) or os.path.isjunction(path):
+            return
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
 
 
 def desktop_dir() -> str:

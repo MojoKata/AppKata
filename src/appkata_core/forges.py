@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from urllib.parse import quote
 
 from .http import Http, NotFound, RateLimited, Renamed, Unreachable, Unsupported
-from .platform import git_env, git_session
+from .platform import git_env, git_session, remove_tree
 from .urls import Repo
 from . import versions
 
@@ -339,7 +339,6 @@ class GitHub(Forge):
         return rels[:limit]
 
     def _tree_web(self, ref: str) -> list[str]:
-        import shutil
         import tempfile
         project = self._page()
         d = tempfile.mkdtemp(prefix="appkata-tree-")
@@ -348,7 +347,7 @@ class GitHub(Forge):
                       project, d])
             return _git_out(["-C", d, "ls-tree", "-r", "--name-only", "HEAD"]).splitlines()
         finally:
-            shutil.rmtree(d, ignore_errors=True)
+            remove_tree(d)      # a clone's objects are read-only: the plain removal left each one behind on Windows
 
     # ---- REST API
     def _info_api(self) -> RepoInfo:

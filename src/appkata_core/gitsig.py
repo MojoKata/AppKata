@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 
 from . import sshsig
 from .http import _IDNA_DOTS, _LONGEST_NAME, _LONGEST_PART, _a_host
-from .platform import child_env, git_env, git_session
+from .platform import child_env, git_env, git_session, remove_tree
 
 GIT_TIMEOUT = 120
 # ...and of a git the user started and waits for (`user_waits`), which may ask them to sign in (R1.3): a person's
@@ -540,7 +540,7 @@ def fetch(loc: Location, dest: str, user_waits: bool = False) -> str:
     else:
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         tmp = dest + ".tmp"
-        shutil.rmtree(tmp, ignore_errors=True)
+        remove_tree(tmp)        # what a clone that failed left: its objects are read-only (platform.remove_tree)
         # "--": what follows is the repository and the folder, whatever they start with (CR1 #228).
         # It runs in a new, empty folder: `git clone` looks for its repository argument as a path before it reads it
         # as an address, and found one in AppKata's own working directory, where a folder named `git@example.org:jo`

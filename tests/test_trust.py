@@ -8584,3 +8584,82 @@ def test_a_git_the_user_waits_for_has_time_for_a_sign_in_and_says_how_long_it_wa
     said = " ".join(reqdocs.item("R1.3").split())
     assert ("A git the user waits for has ten minutes to end, time for a sign-in, where one that asks nothing has two, and one that isn't "
             "done by then says how long it waited.") in said
+
+
+# #1042's Windows VM run, item 5 (Dec 30; CR1 #1058 lists the tests; fixed in #1057). A Trust's clone was removed with
+# `shutil.rmtree(..., ignore_errors=True)`, and git writes every object of a repository read-only. On Windows that
+# attribute stops a file's removal, so the plain removal took the clone's other files and left its objects, with no
+# error; the new clone was then moved to the Trust's folder, which was still there, and so into it (`<folder>\repo`):
+# the Trust's gits read the half-removed old one ("not a git repository"), a Trust added, removed and added again
+# had the old clone under the new name, and the next one ended in "Destination path '…\repo' already exists". The
+# same left each failed import's clone behind, and each clone a forge's file list is read from. How it slipped
+# past: no CI job runs on Windows, and on Linux a file's own mode stops nothing. The class is CR1.4-74's, "a tree
+# removed as if every file in it could be", met again in a module that was never asked: so the rule that Windows
+# needs is one function's now (platform.remove_tree), every clone is removed by it, and it is held here on a real
+# clone with Windows' refusal as a stand-in (the attribute itself where this runs on Windows), and by a reading of
+# the modules that remove one.
+def refusing_what_is_read_only(m):
+    """`os.unlink` and `os.rmdir` refuse what isn't writable, as Windows refuses a file or a folder that has the
+    read-only attribute, and platform's own rule is Windows'. For the `with monkeypatch.context()` it is given."""
+    import errno
+    import stat
+    from appkata_core import platform
+
+    def refusing(real):
+        def remove(path, *, dir_fd=None):
+            mode = os.lstat(path, dir_fd=dir_fd).st_mode
+            if not stat.S_ISLNK(mode) and not mode & stat.S_IWUSR:
+                raise PermissionError(errno.EACCES, "Access is denied", str(path))
+            return real(path, dir_fd=dir_fd)
+        return remove
+    m.setattr(os, "unlink", refusing(os.unlink))
+    m.setattr(os, "rmdir", refusing(os.rmdir))
+    m.setattr(platform, "OS", "windows")
+
+
+def test_a_trusts_clone_is_removed_whole_though_git_writes_its_objects_read_only(env, monkeypatch, tmp_path):
+    import stat
+    from appkata_core import forges, install, platform, transfer
+    repo, db, root = env
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", ssh_seed=A)
+    entry = {"url": repo.url, "name": "Reviews", "authorities": [{"kind": "ssh", "fingerprint": SshKeys().fingerprint(0), "key": SshKeys().key(0)}]}
+    assert transfer.apply(db, Http(), {"trusts": [entry]}, root)["trusts"] == 1
+    clone = sync.trust_dir(repo.url, root)
+
+    def files(folder):
+        return sorted(os.path.relpath(os.path.join(at, name), folder) for at, _, names in os.walk(folder) for name in names)
+    read_only = [name for name in files(clone) if not os.stat(os.path.join(clone, name)).st_mode & stat.S_IWUSR]
+    assert read_only and all(name.startswith(os.path.join(".git", "objects")) for name in read_only), read_only      # git's objects
+    copies = [str(tmp_path / "one"), str(tmp_path / "two")]
+    for copy in copies:
+        shutil.copytree(clone, copy)
+        assert [name for name in files(copy) if not os.stat(os.path.join(copy, name)).st_mode & stat.S_IWUSR] == read_only
+    with monkeypatch.context() as m:
+        if os.name != "nt":
+            refusing_what_is_read_only(m)
+        # the plain removal, as it was: the objects stay, and nothing says so
+        shutil.rmtree(copies[0], ignore_errors=True)
+        assert files(copies[0]) == read_only
+        # the rule: the whole of it goes, a tree half removed too, and one that isn't there raises nothing
+        for copy in copies:
+            platform.remove_tree(copy)
+            assert not os.path.lexists(copy), files(copy)
+        platform.remove_tree(copies[0])
+    assert install._not_read_only is platform.not_read_only             # one rule for what is read-only, an app's files or a clone's
+    # each time a Trust's clone is put in its place the one before it is gone: the Trust's folder is the clone, with
+    # none inside it. (On Windows this is the fault itself; here it holds either way.)
+    for _ in range(3):
+        db.x("DELETE FROM trusts")
+        assert transfer.apply(db, Http(), {"trusts": [entry]}, root)["trusts"] == 1
+        assert os.path.isdir(os.path.join(clone, ".git")) and not os.path.lexists(os.path.join(clone, "repo")), os.listdir(clone)
+    for _ in range(3):
+        db.x("DELETE FROM trusts")
+        tid = sync.add_trust(db, sync.preview_trust(Http(), repo.url), root)
+        assert os.path.isdir(os.path.join(clone, ".git")) and not os.path.lexists(os.path.join(clone, "repo")), os.listdir(clone)
+        assert synced(env, tid)["problem"] == ""
+    # and every removal of a clone is the rule's: the modules that make one remove nothing by themselves
+    for module in (sync, transfer, forges):
+        source = inspect.getsource(module)
+        assert "rmtree(" not in source and "remove_tree(" in source, module.__name__
+    assert "remove_tree(tmp)" in inspect.getsource(gitsig.fetch)

@@ -18,7 +18,7 @@ from . import audit, channels, forges, gitsig, metadata, trustfile, urls
 from .db import DB, now
 from .http import Cancelled, Http, NotFound, RateLimited, SourceError, Unreachable, gave_no_answer
 from .install import one_line
-from .platform import data_dir
+from .platform import data_dir, remove_tree
 
 MAX_IMAGE = 8 << 20
 log = logging.getLogger("appkata.sync")
@@ -552,7 +552,7 @@ def gitsig_short(fp: str) -> str:
 def add_trust(db: DB, p: Preview, root: str | None = None) -> int:
     """Create the Trust and its first Authorities (R7.6.2, R10.7.1)."""
     dest = trust_dir(p.url, root)
-    shutil.rmtree(dest, ignore_errors=True)
+    remove_tree(dest)           # the clone a Trust of this address had: its objects are read-only (platform.remove_tree)
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     shutil.move(p.repo_dir, dest)
     start = p.start or p.commit
