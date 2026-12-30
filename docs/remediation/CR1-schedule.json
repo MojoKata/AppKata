@@ -1206,7 +1206,10 @@
     "src/appkata/qml/ExploreDialog.qml",
     "tests/test_mutate.py",
     "tests/skips/windows.txt",
-    "src/appkata_core/sync.py"
+    "src/appkata_core/sync.py",
+    "docs/requirements/R11-settings.md",
+    "src/appkata_core/transfer.py",
+    "tests/skips/tier1.txt"
    ],
    "depends_on": [
     "U58",
