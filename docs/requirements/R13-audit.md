@@ -25,9 +25,9 @@ Failed operations aren't Audit entries; they're in the App log (R14).
 
 R13.4. **Layout.** A title with the entry count and "newest first", a filter box
 (subject, action, details, URL) and kind chips (All, Apps, Sources, Trusts, Authorities,
-Reviews, Settings). Entries are grouped under day headings ("Today", "Yesterday", then the
-date). Each row shows an icon for the kind, a sentence ("You installed **KeePassXC**"), detail
-chips, the URL, a **You** or **Sync** pill and the time.
+Reviews, Settings), with a **System** chip for the entries of that actor. Entries are grouped under day headings ("Today", "Yesterday", then the
+date). Each row shows an icon for the kind, a sentence ("You installed **KeePassXC**"; for System, "**KeePassXC** was removed outside AppKata"), detail
+chips, the URL, a **You**, **Sync** or **System** pill and the time.
 
 R13.5. The list is virtualized and loads 100 entries at a time as it scrolls; "Start of the
 audit" marks the end.
