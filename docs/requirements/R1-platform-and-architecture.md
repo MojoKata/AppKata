@@ -43,9 +43,9 @@ Windows looks for a program's libraries; `--data-dir`'s folder), and a name the 
 the user set it. A command AppKata runs to its end and reads (git, gpg, flatpak, the package
 manager, PowerShell) is such a program too, and is given the user's environment with the
 command's own settings over it. A git AppKata runs is given none of the names by which an
-environment tells git which repository it is in or gives it configuration (`GIT_DIR`,
-`GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG_COUNT` and their like): it reads the repository
-AppKata names. AppKata's own setup is such a program too: an
+environment tells git which repository it is in (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`
+and their like): it reads the repository AppKata names. Configuration the environment gives git
+(`GIT_CONFIG_COUNT` and its keys and values) is the user's, and is passed on. AppKata's own setup is such a program too: an
 AppKata it starts is given `--data-dir`'s folder as that argument (R2.11.5).
 An AppKata that AppKata starts itself (**Restart AppKata** to a new version, and the installed
 copy's first start) begins from the user's environment as well, and is given `--data-dir`'s folder

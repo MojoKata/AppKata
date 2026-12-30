@@ -2860,9 +2860,9 @@ def test_the_forges_git_is_given_the_users_environment_and_no_repository_of_its(
     from appkata_core import platform
     users = {"HOME": "/home/u", "PATH": "/usr/local/bin:/usr/bin", "https_proxy": "http://proxy.example:3128", "NO_PROXY": "localhost",
              "SSL_CERT_FILE": "/etc/ssl/own.pem", "SSH_AUTH_SOCK": "/run/user/1000/agent", "XDG_CONFIG_HOME": "/home/u/.config",
-             "SystemRoot": "C:\\Windows", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"}
-    monkeypatch.setattr(os, "environ", {**users, "GIT_DIR": "/home/u/work/.git", "GIT_WORK_TREE": "/home/u/work", "GIT_CONFIG_COUNT": "1",
-                                        "GIT_CONFIG_KEY_0": "http.proxy", "GIT_CONFIG_VALUE_0": "http://other.example",
+             "SystemRoot": "C:\\Windows", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes", "GIT_CONFIG_COUNT": "1",
+             "GIT_CONFIG_KEY_0": "url.https://mirror.example/.insteadOf", "GIT_CONFIG_VALUE_0": "https://example.org/"}
+    monkeypatch.setattr(os, "environ", {**users, "GIT_DIR": "/home/u/work/.git", "GIT_WORK_TREE": "/home/u/work",
                                         "GIT_ASKPASS": "/usr/bin/ksshaskpass", "SSH_ASKPASS": "/usr/bin/ksshaskpass",
                                         "APPKATA_SET": "PYTHONPATH PYTHONNOUSERSITE", "PYTHONPATH": "/tmp/.mount/usr/lib", "PYTHONNOUSERSITE": "1"})
     monkeypatch.setattr(platform, "_own", {})

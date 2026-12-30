@@ -6,7 +6,6 @@ import ctypes
 import errno
 import os
 import platform as _p
-import re
 import shutil
 import sys
 
@@ -431,14 +430,18 @@ def start_programs_as_the_users() -> None:
     subprocess.Popen.__init__ = init
 
 
-# The names by which an environment tells git which repository it is in, and gives it configuration of its own:
-# git's own list of them (`git rev-parse --local-env-vars`, which git takes out for what a hook starts in another
-# repository), a repository's namespace, and the numbered names `GIT_CONFIG_COUNT` counts.
+# The names by which an environment tells git which repository it is in: git's own list of them
+# (`git rev-parse --local-env-vars`, which git takes out for what a hook starts in another repository) and a
+# repository's namespace, less the ones that give git configuration (GITS_CONFIGURATION).
 GITS_REPOSITORY = frozenset({
     "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE",
-    "GIT_PREFIX", "GIT_NAMESPACE", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"})
-_GITS_NUMBERED = re.compile(r"GIT_CONFIG_(KEY|VALUE)_\d+")
+    "GIT_PREFIX", "GIT_NAMESPACE"})
+# ...and the names on git's list that are passed on: configuration given by the environment (with the numbered
+# `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` the count counts). It is the user's configuration as `~/.gitconfig`
+# is, which every git AppKata runs reads, and names no repository: a mirror or a proxy for a host is set so
+# (`url.<base>.insteadOf`), and the demo's build fetches its Trusts that way (scripts/demo_data.py).
+GITS_CONFIGURATION = frozenset({"GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"})
 
 
 def git_env(settings: dict | None = None, env: dict | None = None) -> dict[str, str]:
@@ -450,12 +453,11 @@ def git_env(settings: dict | None = None, env: dict | None = None) -> dict[str, 
     one for a folder), every git of a Trust read and wrote the user's repository in place of the Trust's clone.
     A fetch of a Trust came back with the user's tip, whose file was then judged by that Trust's Authorities, a
     wrong verdict, and the same fetch wrote into the user's repository (#1042's review, P1-255). The user's
-    other git names (a proxy, an SSH command, where the user's configuration is) are the user's environment
-    and stay. `env` is a test's: the environment in child_env's place."""
+    other git names (a proxy, an SSH command, configuration and where it is read from) are the user's
+    environment and stay. `env` is a test's: the environment in child_env's place."""
     users = child_env() if env is None else env
-    kept = {name: value for name, value in users.items()
-            if (key := name.upper() if OS == "windows" else name) not in GITS_REPOSITORY and not _GITS_NUMBERED.fullmatch(key)}
-    return {**kept, **(settings or {})}
+    return {**{name: value for name, value in users.items() if (name.upper() if OS == "windows" else name) not in GITS_REPOSITORY},
+            **(settings or {})}
 
 
 def desktop_dir() -> str:

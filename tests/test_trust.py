@@ -7984,7 +7984,6 @@ def test_the_gpg_that_verifies_is_never_one_found_in_the_current_folder(monkeypa
         monkeypatch.setattr(windows, "git_gpg", lambda said=said: said)
         monkeypatch.setenv("PATHEXT", ".EXE")
         assert gitsig.gpg_program() == taken, said
-    import inspect
     assert "which(" not in inspect.getsource(gitsig.gpg_program).split('"""')[2]
 
 
@@ -8017,16 +8016,14 @@ def test_a_git_appkata_runs_reads_the_repository_appkata_names_whatever_the_envi
     monkeypatch.setenv("GIT_INDEX_FILE", os.path.join(users, ".git", "index"))
     monkeypatch.setenv("GIT_OBJECT_DIRECTORY", os.path.join(users, ".git", "objects"))
     monkeypatch.setenv("GIT_NAMESPACE", "elsewhere")
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
-    monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.bare")
-    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "true")
-    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'user.name=From the environment'")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")                                # configuration is the user's, as ~/.gitconfig is: kept
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "user.name")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "From the environment")
     monkeypatch.setenv("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")              # the user's own, and no repository's: kept
     # the three roads a git of gitsig's is started by: `git`, `_run` with no environment named, and `_run` with one
     assert gitsig.git(trusts, "rev-parse", "HEAD").strip() == trusts_tip
     assert gitsig.git(trusts, "rev-parse", "--show-toplevel").strip() == os.path.realpath(trusts).replace(os.sep, "/")
-    assert gitsig.git(trusts, "config", "--get", "user.name", check=False).strip() != "From the environment"
-    assert gitsig.git(trusts, "rev-parse", "--is-bare-repository").strip() == "false"
+    assert gitsig.git(trusts, "config", "--get", "user.name", check=False).strip() == "From the environment"
     assert gitsig.is_ancestor(trusts, trusts_tip, trusts_tip) and not gitsig.is_ancestor(trusts, users_tip, trusts_tip)
     assert gitsig.check_commit(trusts, trusts_tip).commit == trusts_tip
     # a write goes to the repository named too: the user's is as it was
@@ -8035,16 +8032,19 @@ def test_a_git_appkata_runs_reads_the_repository_appkata_names_whatever_the_envi
                           text=True).stdout.split() == ["refs/heads/main"]
     given = platform.git_env({"LC_ALL": "C"})
     assert given["GIT_SSH_COMMAND"] == "ssh -o BatchMode=yes" and given["LC_ALL"] == "C" and "PATH" in {n.upper() for n in given}
-    assert not [n for n in given if n.startswith(("GIT_DIR", "GIT_WORK", "GIT_INDEX", "GIT_OBJECT", "GIT_NAMESPACE", "GIT_CONFIG_"))]
+    assert not [n for n in given if n.startswith(("GIT_DIR", "GIT_WORK", "GIT_INDEX", "GIT_OBJECT", "GIT_NAMESPACE"))]
+    assert (given["GIT_CONFIG_COUNT"], given["GIT_CONFIG_KEY_0"], given["GIT_CONFIG_VALUE_0"]) == ("1", "user.name", "From the environment")
     assert platform.git_env({"GIT_DIR": "/the/run's/own"})["GIT_DIR"] == "/the/run's/own"         # a run's own setting is the run's
     # Windows' names have no case
     monkeypatch.setattr(platform, "OS", "windows")
-    assert platform.git_env(env={"Git_Dir": "x", "git_config_key_12": "y", "Path": "p", "GIT_CONFIG_KEY_": "kept", "GIT_DIRS": "kept"}) == \
-        {"Path": "p", "GIT_CONFIG_KEY_": "kept", "GIT_DIRS": "kept"}
+    assert platform.git_env(env={"Git_Dir": "x", "git_work_tree": "y", "Path": "p", "Git_Config_Count": "0", "GIT_DIRS": "kept"}) == \
+        {"Path": "p", "Git_Config_Count": "0", "GIT_DIRS": "kept"}
     monkeypatch.undo()
-    # git's own list of the names (what it takes out for a hook's git in another repository) is all in the rule's
+    # git's own list of the names (what it takes out for a hook's git in another repository): each is in the rule's,
+    # or is configuration, which is the user's as ~/.gitconfig is (the demo's build fetches its Trusts by it)
     gits_own = subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True, env=clean, capture_output=True, text=True).stdout.split()
-    assert len(gits_own) >= 12 and set(gits_own) <= platform.GITS_REPOSITORY, sorted(set(gits_own) - platform.GITS_REPOSITORY)
+    assert len(gits_own) >= 12 and set(gits_own) <= platform.GITS_REPOSITORY | platform.GITS_CONFIGURATION, sorted(gits_own)
+    assert platform.GITS_CONFIGURATION == {"GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"} and not platform.GITS_CONFIGURATION & platform.GITS_REPOSITORY
     # and every start of git in src is given it: a list that begins "git" is in a function that calls git_env once for each
     src = os.path.dirname(inspect.getsourcefile(gitsig))
     starts = {}
@@ -8062,6 +8062,6 @@ def test_a_git_appkata_runs_reads_the_repository_appkata_names_whatever_the_envi
     assert {"gitsig.py:git", "gitsig.py:is_ancestor", "gitsig.py:check_commit", "gitsig.py:_check_gpg", "windows.py:git_gpg",
             "forges.py:_git_out"} <= set(starts), starts
     said = " ".join(reqdocs.item("R1.3").split())
-    assert ("A git AppKata runs is given none of the names by which an environment tells git which repository it is in or gives it "
-            "configuration (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG_COUNT` and their like): it reads the repository "
-            "AppKata names.") in said
+    assert ("A git AppKata runs is given none of the names by which an environment tells git which repository it is in (`GIT_DIR`, "
+            "`GIT_WORK_TREE`, `GIT_INDEX_FILE` and their like): it reads the repository AppKata names. Configuration the environment "
+            "gives git (`GIT_CONFIG_COUNT` and its keys and values) is the user's, and is passed on.") in said
