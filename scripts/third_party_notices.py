@@ -555,6 +555,18 @@ def refresh_re2(p):
     return {"abseil": absl, "pybind11": pybind}
 
 
+# Code copied into AppKata's own source, which SOURCES names after the versions (refresh writes it again as it
+# is here; tests/test_third_party_notices.py holds SOURCES to it, and its license to the LICENSE of the agents
+# this checkout pins).
+COPIED = """\
+# Code copied into AppKata's own source, which both builds carry with it: the file, where it is from, its license.
+# src/appkata_core/messages.py is messages/messages.py of https://github.com/EpiphanySoft/agents, as it is at
+# the commit the agents/ submodule is pinned to (tests/test_messages.py holds the copy to that file byte for
+# byte), under the MIT license in that repository's LICENSE file (copyright EpiphanySoft).
+MESSAGES_PY=EpiphanySoft/agents messages/messages.py, at the agents/ pin, MIT
+"""
+
+
 def refresh():
     p = pins()
     os.makedirs(LICENSES, exist_ok=True)
@@ -569,7 +581,7 @@ def refresh():
                 "# tests/test_third_party_notices.py checks they are the versions the builds pin\n"
                 f"PYSIDE={p['PYSIDE']}\nPYTHON_BUILD={p['PYTHON_BUILD']}\nPYWINE_IMAGE={p['PYWINE_IMAGE']}\n"
                 f"ICU={icu}\nZSTD={facts['zstd']}\nZLIBNG_WINDOWS={win['zlibng']}\n"
-                f"GOOGLE_RE2={p['GOOGLE_RE2']}\nABSEIL={re2['abseil']}\nPYBIND11={re2['pybind11']}\n")
+                f"GOOGLE_RE2={p['GOOGLE_RE2']}\nABSEIL={re2['abseil']}\nPYBIND11={re2['pybind11']}\n" + COPIED)
     print(f"refreshed {os.path.relpath(LICENSES, ROOT)}")
 
 

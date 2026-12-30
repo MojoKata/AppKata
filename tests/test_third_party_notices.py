@@ -192,6 +192,32 @@ def test_the_texts_are_of_the_versions_the_builds_pin():
     assert head.startswith(f"RE2 {day[:4]}-{day[4:6]}-{day[6:]}, ") and f"google-re2 {p['GOOGLE_RE2']} " in head, head
 
 
+# The owner's decision of Dec 30 (the walk thru's item 44, B). src/appkata_core/messages.py is a copy of a file of
+# another repository, EpiphanySoft/agents, and nothing of AppKata's said so where its other sources are named: the
+# copy was in AppKata's public source with no word of whose it is or on what terms, and agents had no license
+# file. agents has one since agents#52 (MIT), and AppKata names the copy here with it. The license named is held
+# to the LICENSE of the agents this checkout pins, so an entry can't name what the pin doesn't give.
+def test_the_copied_formatter_is_named_with_where_it_is_from_and_the_license_the_pinned_agents_gives():
+    with open(os.path.join(tpn.LICENSES, "SOURCES"), encoding="utf-8") as f:
+        text = f.read()
+    assert text.endswith(tpn.COPIED) and text.count("MESSAGES_PY=") == 1         # (refresh writes the same lines again)
+    assert tpn.sources()["MESSAGES_PY"] == "EpiphanySoft/agents messages/messages.py, at the agents/ pin, MIT"
+    said = " ".join(line.lstrip("# ") for line in tpn.COPIED.splitlines())
+    assert "src/appkata_core/messages.py is messages/messages.py of https://github.com/EpiphanySoft/agents" in said
+    assert "under the MIT license in that repository's LICENSE file (copyright EpiphanySoft)" in said
+    # the file it names is there, on both sides (tests/test_messages.py holds the two to each other)
+    agents = os.path.join(ROOT, "agents")
+    assert os.path.isfile(os.path.join(ROOT, "src", "appkata_core", "messages.py")) and os.path.isfile(os.path.join(agents, "messages", "messages.py"))
+    # ...and the license is the pinned agents' own: its one license file, MIT's text, with the holder the entry names
+    assert [name for name in os.listdir(agents) if name.upper().startswith(("LICENSE", "COPYING"))] == ["LICENSE"]
+    with open(os.path.join(agents, "LICENSE"), encoding="utf-8") as f:
+        terms = f.read()
+    assert terms.startswith("MIT License\n\nCopyright (c) ") and "Copyright (c) 2026 EpiphanySoft\n" in terms
+    assert "Permission is hereby granted, free of charge, to any person obtaining a copy" in terms
+    with open(os.path.join(agents, "README.md"), encoding="utf-8") as f:
+        assert "MIT, in `LICENSE` (copyright EpiphanySoft): the terms a project cites for a file it copies from here, such as `messages/messages.py`." in f.read()
+
+
 def test_both_builds_write_and_check_them():
     for script, platform in (("build-appimage.sh", "linux"), ("build-windows.sh", "windows")):
         text = open(os.path.join(ROOT, "scripts", script)).read()
