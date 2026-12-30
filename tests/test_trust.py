@@ -6455,6 +6455,11 @@ def test_a_trust_is_added_for_the_file_its_address_names_or_not_at_all(env, fold
     out = transfer.apply(db, Http(), {"sources": [], "trusts": [
         {"url": WEB + "main/a%20b/AppKata.md", "path": "gone/AppKata.md", "name": "Reviews",
          "authorities": [{"kind": "ssh", "fingerprint": SshKeys().fingerprint(0), "key": SshKeys().key(0)}]}]}, root)
+    # (refused for naming another file than its address, before anything is fetched: P1-108, the test below)
+    assert out["trusts"] == 0 and out["problems"] == ["Reviews: its path must be the file its address names"], out
+    out = transfer.apply(db, Http(), {"sources": [], "trusts": [
+        {"url": WEB + "main/gone/AppKata.md", "path": "gone/AppKata.md", "name": "Reviews",
+         "authorities": [{"kind": "ssh", "fingerprint": SshKeys().fingerprint(0), "key": SshKeys().key(0)}]}]}, root)
     assert out["trusts"] == 0 and out["problems"] == ["Reviews: no gone/AppKata.md in the repository"], out
     p = sync.preview_trust(Http(), WEB + "main/a%20b/AppKata.md")
     assert not p.error and (p.path, p.apps) == ("a b/AppKata.md", 1), p.error
@@ -6466,6 +6471,40 @@ def test_a_trust_is_added_for_the_file_its_address_names_or_not_at_all(env, fold
     assert (t["problem"], t["path"]) == ("", "a b/AppKata.md") and rows(db, tid)["Xz"]["trust"] == 1
     for rid, said in (("R7.6.1", "percent-encoded"), ("R7.6.1", "that file must exist"), ("R7.6.2", "it is that file and no other")):
         assert said in " ".join(reqdocs.item(rid).split()), (rid, said)
+
+
+# #1042's review, P1-108 (Low, latent, an additional finding). An import read a Trust's file from the export's `path`
+# before its address: `{"url": ".../a%20b/AppKata.md", "path": "AppKata.md"}` added a Trust shown by that address
+# whose apps and signatures were the root's AppKata.md. An export AppKata writes agrees with its address; one
+# somebody else wrote need not (R11.2). How it slipped past: the test above gives an import a path that isn't in
+# the repository, never one that is and isn't the address's. The class is #1010's and P1-103's, one fact (which
+# file) with two writers. So the address decides where it names a file, and an import that names another is refused.
+def test_an_imported_trust_whose_address_names_a_file_is_that_file_whatever_its_path_says(env, folders, monkeypatch):
+    from appkata_core import transfer
+    repo, db, root = env
+    auths = {"authorities": [{"kind": "ssh", "fingerprint": SshKeys().fingerprint(0), "key": SshKeys().key(0)}]}
+    fetched = []
+    real = gitsig.fetch
+    monkeypatch.setattr(gitsig, "fetch", lambda loc, dest: fetched.append(loc.path) or real(loc, dest))
+    # another file of the repository, in each way it can be written: refused, and nothing fetched
+    for path in ("AppKata.md", "r\u00e9zensionen/AppKata.md", "a b/Other.md", "a%20b/AppKata.md", "/a b/AppKata.md"):
+        out = transfer.apply(db, Http(), {"trusts": [{"url": WEB + "main/a%20b/AppKata.md", "path": path, "name": "Reviews", **auths}]}, root)
+        assert out["trusts"] == 0 and out["problems"] == ["Reviews: its path must be the file its address names"], (path, out)
+    assert fetched == [] and transfer.IMPORT_PATH_IS_ANOTHER_FILE == "its path must be the file its address names"
+    assert "AppKata" not in transfer.IMPORT_PATH_IS_ANOTHER_FILE
+    # the same file, as an export of that Trust writes it (case apart), or no path at all: added, for the address's file
+    for n, given in enumerate(({"path": "a b/AppKata.md"}, {"path": "A B/appkata.MD"}, {}, {"path": ""}, {"path": None})):
+        url = WEB + "main/a%20b/AppKata.md" + "" * n
+        db.x("DELETE FROM trusts")
+        out = transfer.apply(db, Http(), {"trusts": [{"url": url, "name": "Reviews", **given, **auths}]}, root)
+        assert out["trusts"] == 1 and out["problems"] == [], (given, out)
+        assert db.one("SELECT path FROM trusts")["path"] == "a b/AppKata.md", given
+    # a repository's address names no file: the export's path says which, as before
+    db.x("DELETE FROM trusts")
+    out = transfer.apply(db, Http(), {"trusts": [{"url": "https://example.org/jo/reviews", "path": "a b/AppKata.md", "name": "Reviews", **auths}]}, root)
+    assert out["trusts"] == 1 and db.one("SELECT path FROM trusts")["path"] == "a b/AppKata.md", out
+    assert ("An imported Trust whose address names a file (R7.6.1) is that file's: one whose `path` names another file isn't added "
+            '("its path must be the file its address names"), and nothing is fetched for it.') in " ".join(reqdocs.item("R11.2").split())
 
 
 def test_a_clone_takes_its_repository_as_a_repository_whatever_it_starts_with(tmp_path, monkeypatch):
