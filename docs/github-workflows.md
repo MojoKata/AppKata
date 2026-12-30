@@ -77,9 +77,12 @@ tree passed.
 - **Pushes to `master` and tags always run in full** (`changes` answers "not tested" for them): the
   site, its tour and a release are built from them.
 
-A skipped run keeps no coverage, tour or site of its own: the run it matched, which `changes` names in
-its log, has them. So `scripts/coverage_impact.py --pr N` finds no coverage on a head whose only run
-was skipped; it takes the matched run by its id instead (`coverage_impact.py BASE_RUN HEAD_RUN`). `tests/test_workflows.py` holds every job but those that run only on a push or a tag
+A skipped run keeps no coverage, tour or site of its own: the run it matched has them, and the
+skipped run's `tested-tree` artifact names that run (`run`, above), the one way to it.
+`scripts/coverage_impact.py --pr N` follows it: on a head whose run was skipped it reads the
+coverage of the run that tested the tree, through a chain of skipped runs, and says which run that
+is. Where the chain leads to no run that measured (an artifact past its 30 days, say) it stops,
+saying so. `tests/test_workflows.py` holds every job but those that run only on a push or a tag
 to the condition, and `ci` to needing `changes`, passing on it and keeping the tree.
 
 ## Tier 1's parts

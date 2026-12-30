@@ -572,6 +572,19 @@ def test_every_job_a_pull_request_runs_is_skipped_when_its_tree_was_tested():
     assert {"pages", "version", "sign", "release"}.isdisjoint(
         j for j, lines in jobs(ci).items() if "changes" in needs(lines))
     assert shortcut_faults(workflows()["mutate.yml"]) == ["there is no changes job"]
+    # #1057's review, P1-7 (a regression of the commit that named the matched run in the artifact): the document
+    # gained "a tool follows `run` and never reads a log's words" and kept, two bullets below, the matched run as
+    # "`changes` names in its log" with the id handed to coverage_impact.py by hand: two ways written for one thing,
+    # and no word of which the tool takes. One account now: the artifact's `run`, which coverage_impact.py --pr N
+    # follows (its own tests hold it to that), and the document names no log as the way to the run.
+    doc = " ".join(_read("docs/github-workflows.md").split())
+    one = ("A skipped run keeps no coverage, tour or site of its own: the run it matched has them, and the skipped run's `tested-tree` artifact "
+           "names that run (`run`, above), the one way to it. `scripts/coverage_impact.py --pr N` follows it")
+    assert one in doc and "so a tool after what a full run built (its pages, its reports) follows `run`" in doc
+    assert "names in its log" not in doc and "takes the matched run by its id" not in doc
+    assert 'gh(["run", "download", str(run), "--repo", REPO, "--name", ARTIFACT, "--dir", tmp])' in _read("scripts/coverage_impact.py")
+    kept = [st for st in steps(jobs(ci)["ci"]) if _uses(st, UPLOAD)]
+    assert [st["with"]["name"] for st in kept] == ["tested-tree"] and 'ARTIFACT = "tested-tree"' in _read("scripts/coverage_impact.py")
 
 
 # #1057's review, P1-6 (a regression of the trace's own pull request). `appimage-trace` runs on a pull request that
