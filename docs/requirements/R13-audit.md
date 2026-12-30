@@ -14,7 +14,8 @@ app, Source, Trust, Authority or file), the URL when there is one, and details.
 - **Sources**: added, removed (and whether the app was uninstalled too), settings changed; Sources
   kept from a removed Trust.
 - **Trusts**: added (with their Score), removed, Score changed; Sync applying newly verified changes (commit, app count) and
-  refusing a change (unsigned, disabled authority, bad signature, rewritten history).
+  refusing a change (unsigned, disabled authority, bad signature, an OpenPGP key that can't be found, the keys folder
+  over a limit, rewritten history; R10.8).
 - **Authorities**: added with a Trust, enabled, disabled, removed; a new signer found by Sync,
   approved or ignored.
 - **Reviews**: saved (Trust, Rating, tags, commit, signed, pushed); a commit re-signed.
