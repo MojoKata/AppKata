@@ -6895,12 +6895,16 @@ def test_a_log_windows_says_is_read_only_loses_its_line_at_once_and_one_another_
     assert not applog._held(PermissionError(13, "Permission denied"), str(cur)) and asked == []
 
 
-@pytest.mark.skipif(os.name == "nt", reason="a file made read-only by its mode, which Windows doesn't have")
-@pytest.mark.parametrize("what", ["the file", "the folder"])
+# (On Windows too for the file: a file's mode is its read-only attribute there, which refuses an open for writing,
+# and Windows is then really asked why (`_why_refused`, which says 5). The test was skipped there whole, "a file made
+# read-only by its mode, which Windows doesn't have", which is so of a folder alone: #1042's review, P1-306.)
+@pytest.mark.parametrize("what", ["the file", pytest.param("the folder", marks=pytest.mark.skipif(
+    os.name == "nt", reason="a folder made read-only by its mode, which Windows doesn't have"))])
 def test_a_read_only_app_log_loses_its_line_at_once_and_waits_for_nothing(tmp_path, monkeypatch, what):
     import logging
+    import stat
     from appkata_core import applog
-    if os.geteuid() == 0:
+    if getattr(os, "geteuid", lambda: 1)() == 0:
         pytest.skip("root writes a file whatever its mode says")
     timers = []
     monkeypatch.setattr(applog.threading, "Timer", lambda *a: timers.append(a) or type("Timer", (), {"start": lambda self: None, "cancel": lambda self: None})())
@@ -6913,7 +6917,7 @@ def test_a_read_only_app_log_loses_its_line_at_once_and_waits_for_nothing(tmp_pa
     try:
         lg.info("line 1")
         if what == "the file":
-            os.chmod(cur, 0o400)
+            os.chmod(cur, stat.S_IREAD)
         else:
             os.remove(cur)
             os.chmod(tmp_path / "logs", 0o500)
@@ -6924,11 +6928,74 @@ def test_a_read_only_app_log_loses_its_line_at_once_and_waits_for_nothing(tmp_pa
         assert lost == ["line 2", "line 3", "line 4"] and timers == [] and h._kept == [] and h._lost == 0
         os.chmod(tmp_path / "logs", 0o700)
         if what == "the file":
-            os.chmod(cur, 0o600)
+            os.chmod(cur, stat.S_IREAD | stat.S_IWRITE)
         lg.info("line 5")                       # writable again: the next line is written, and no line says any were kept and lost
         assert cur.read_text() == ("line 1\n" if what == "the file" else "") + "line 5\n"
     finally:
         os.chmod(tmp_path / "logs", 0o700)
+        lg.removeHandler(h)
+        h.close()
+
+
+# #1042's review, P1-306 (Low, a regression: a test gap of #1035's). Every test of the hold rule stands in for
+# `_why_refused`, and one reads its source: none called it, so its ctypes signature, its handle check and the code it
+# reads back were held by nothing, on the one system it is for. How it slipped past: #1035 left "what Windows
+# answers" to a manual VM run. The class: a call into the system that only a stand-in ever answers. So Windows
+# itself is asked here, about each kind of file the rule tells apart, and the real handler is run against a real hold.
+@on_windows
+def test_on_windows_the_real_question_tells_a_file_another_program_has_from_one_that_cant_be_written(tmp_path, monkeypatch):
+    import ctypes
+    import logging
+    import stat
+    from ctypes import wintypes
+    from appkata_core import applog
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes, kernel32.CloseHandle.restype = [ctypes.c_void_p], wintypes.BOOL
+
+    def held(path):
+        """Open the file as a program that shares it for reading alone: nobody else writes it meanwhile."""
+        handle = kernel32.CreateFileW(str(path), 0x80000000, 0x0001, None, 3, 0x0080, None)      # GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING
+        assert handle not in (None, ctypes.c_void_p(-1).value), ctypes.get_last_error()
+        return handle
+    timers = []
+    monkeypatch.setattr(applog.threading, "Timer", lambda *a: timers.append(a) or type("Timer", (), {"start": lambda self: None, "cancel": lambda self: None})())
+    h, lost = applog.TwoFileHandler(str(tmp_path / "logs"), limit=100000), []
+    h.handleError = lambda record: lost.append(record.getMessage())
+    h.setFormatter(logging.Formatter("%(message)s"))
+    lg = logging.getLogger("test.the-real-question")
+    lg.addHandler(h); lg.setLevel(logging.INFO); lg.propagate = False
+    cur = tmp_path / "logs" / "AppKata.log"
+    try:
+        lg.info("line 1")
+        assert applog._why_refused(str(cur)) == 0                                   # it opens: nothing in the way
+        assert applog._why_refused(str(tmp_path / "logs" / "none.log")) == 2         # and nothing is made by asking
+        assert not (tmp_path / "logs" / "none.log").exists()
+        # another program has it and shares no writing: Python says "Permission denied", Windows says 32, the line is kept
+        handle = held(cur)
+        try:
+            with pytest.raises(PermissionError) as e:
+                open(cur, "ab")
+            assert getattr(e.value, "winerror", None) is None or e.value.winerror == 32
+            assert applog._why_refused(str(cur)) == 32 and applog._held(PermissionError(13, "Permission denied"), str(cur))
+            lg.info("line 2")
+            assert lost == [] and len(h._kept) == 1 and len(timers) == 1
+        finally:
+            assert kernel32.CloseHandle(handle)
+        lg.info("line 3")                                                           # let go: the kept line first, then this one
+        assert cur.read_text() == "line 1\nline 2\nline 3\n" and lost == [] and h._kept == []
+        # read-only: Windows says 5, which is no hold, and the line is lost at once
+        os.chmod(cur, stat.S_IREAD)
+        try:
+            assert applog._why_refused(str(cur)) == 5 and not applog._held(PermissionError(13, "Permission denied"), str(cur))
+            lg.info("line 4")
+            assert lost == ["line 4"] and h._kept == []
+        finally:
+            os.chmod(cur, stat.S_IREAD | stat.S_IWRITE)
+        lg.info("line 5")                                                           # writable again
+        assert cur.read_text() == "line 1\nline 2\nline 3\nline 5\n"
+    finally:
         lg.removeHandler(h)
         h.close()
 
