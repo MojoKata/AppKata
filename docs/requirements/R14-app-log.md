@@ -46,7 +46,8 @@ archiver), which a file kept open for writing refuses. Such a program can find a
 the moment a line is written. A line AppKata can't write while a program has the file is kept
 and written once the file is let go (the newest 2,000; past that, a line says how many were lost).
 As AppKata ends it tries such lines for a second more; one the file still refuses then is lost.
-Only a file another program has is waited for. A log that can't be written for another reason (a
+Only a file another program has is waited for. Once a start has its log folder (one that was
+there, or that it made), a log that can't be written for another reason (a
 read-only file or folder, a full disk, a folder that is gone) loses each line at once: the line is
 kept nowhere and not tried again, AppKata goes on without it and shows nothing of it, and the
 error goes to stderr, where the start has one. A line the file took only a part of (a disk that
