@@ -5054,7 +5054,7 @@ HTTPS_HOSTS = ["example.org", "127.0.0.1", "exa_mple.org", "[2001:db8::1]", "[ev
 HTTPS_AFTER_HOST = ["", ":8443", ":000443", ":65535", ":65536", ":+443", ":", "?@evil.example", "#@evil.example", "\\@evil.example", "@evil.example",
                     "%40evil.example", ":443@evil.example", "%2F@evil.example", "%2eevil.example", "%5c@evil.example", "%23@evil.example",
                     "\\.evil.example", "%3A8443", LONG_22, LONG_NO_PORT]
-HTTPS_PATHS = ["/jo/x@evil.example/y?b#c@evil.example", ""]
+HTTPS_PATHS = ["/jo/x@evil.example/y@evil.example", "/jo/x@evil.example/y?b#c@evil.example", ""]
 
 
 def asked_to_connect(url):
@@ -5101,8 +5101,9 @@ def test_git_connects_to_the_host_and_port_an_https_address_is_read_as(tmp_path)
     for rest in made:
         try:
             assert gitsig.locate("https://" + rest).clone_url == "https://" + rest
-        except gitsig.GitError:
-            assert gitsig.https_target("https://" + rest) is None, rest
+        except gitsig.GitError as e:
+            # (a path with `?` or `#` is refused for itself, whatever stands before it: #1042's review, P1-C151)
+            assert gitsig.https_target("https://" + rest) is None or "?b#c" in rest and str(e) == gitsig.PATH_NOT_PLAIN, rest
             continue
         taken.append("https://" + rest)
     from concurrent.futures import ThreadPoolExecutor
@@ -5117,9 +5118,9 @@ def test_git_connects_to_the_host_and_port_an_https_address_is_read_as(tmp_path)
             wrong.append((url, connect))
     assert not wrong, wrong[:20]
     # and the ones that are taken: each user that is one, each kind of host, a port, an "@" after the first "/"
-    for url in ("https://example.org", "https://git@example.org:8443/jo/x@evil.example/y?b#c@evil.example", "https://jo.b-c@[2001:db8::1]:000443",
-                "https://127.0.0.1:65535/jo/x@evil.example/y?b#c@evil.example", "https://exa_mple.org", "https://example.org@127.0.0.1",
-                f"https://git@example.org{LONG_22}", "https://münchen.example/jo/x@evil.example/y?b#c@evil.example", "https://git@ｅxample.org:8443"):
+    for url in ("https://example.org", "https://git@example.org:8443/jo/x@evil.example/y@evil.example", "https://jo.b-c@[2001:db8::1]:000443",
+                "https://127.0.0.1:65535/jo/x@evil.example/y@evil.example", "https://exa_mple.org", "https://example.org@127.0.0.1",
+                f"https://git@example.org{LONG_22}", "https://münchen.example/jo/x@evil.example/y@evil.example", "https://git@ｅxample.org:8443"):
         assert url in taken, url
     # where git connects for a host outside ASCII is its IDNA form, which the loop above held each one to
     assert dict(zip(taken, asked))["https://münchen.example"] == "xn--mnchen-3ya.example:443"
