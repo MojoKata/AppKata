@@ -8086,8 +8086,10 @@ def test_the_gpg_that_verifies_is_never_one_found_in_the_current_folder(monkeypa
     assert found() == planted
     # and whatever Git for Windows' lookup says, only an absolute path is a program's
     monkeypatch.setenv("PATH", first)
-    monkeypatch.setattr(gitsig.os, "name", "nt")
+    # (the module is loaded before `os.name` is stood in for: it reads the system once, as it loads, and loaded
+    # first under the stand-in it said "Windows" to every later test of the run, on Linux: IS_WINDOWS)
     from appkata_core import windows
+    monkeypatch.setattr(gitsig.os, "name", "nt")
     for said, taken in (("usr\\bin\\gpg.exe", ""), ("gpg.exe", ""), ("", ""), (real, real)):
         monkeypatch.setattr(windows, "git_gpg", lambda said=said: said)
         monkeypatch.setenv("PATHEXT", ".EXE")
@@ -8582,6 +8584,7 @@ def test_a_git_the_user_waits_for_has_time_for_a_sign_in_and_says_how_long_it_wa
     # ...and the git that reaches no repository, asked here as well so that every system's run has one: it has a time
     # of its own, no longer than theirs, and it asks nothing. No other git is let past the rule above.
     from appkata_core import windows
+    assert windows.IS_WINDOWS == (os.name == "nt")       # (read once, as the module loads: no earlier test's stand-in for the system is left in it)
     windows.git_gpg()
     assert itself and all(0 < limit <= 120 and not waits for _, limit, waits in itself), itself
     monkeypatch.setattr(gitsig, "git", real_git)
