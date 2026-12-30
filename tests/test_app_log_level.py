@@ -8,7 +8,8 @@ needed a build made for the purpose to read them.
 
 What is held here is the one fact, from each side that could let it go: the level a setting names, that Settings'
 choice is stored and holds at once for the AppKata that runs, that a start sets what is stored before its first
-line, and that a message of Qt's own, through main()'s own handler, is kept at Debug and not at Info.
+line, that a message of Qt's own, through main()'s own handler, is kept at Debug and not at Info, and that Settings
+has the control, with Info chosen until another is.
 """
 
 import json
@@ -21,6 +22,7 @@ import sys
 import pytest
 
 from appkata_core import applog
+from test_dialog_contract import qapp                   # noqa: F401
 from test_sandbox_backend import be                    # noqa: F401
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -118,6 +120,56 @@ def test_the_level_chosen_in_settings_is_stored_and_holds_at_once_with_a_line_th
     # what is no level is stored as the default, never as it came
     be.setPref("appLogLevel", "verbose")
     assert be.prefs["appLogLevel"] == "info" == prefs.load()["appLogLevel"] == applog.level()
+
+
+def test_settings_shows_the_app_logs_level_info_by_default_and_a_choice_there_is_the_levels_at_once(qapp, be, app_log):
+    """The real dialog, offscreen, against the real Backend and the real log: the row in the Data group, its control
+    with the two levels and the one that holds, and a choice made in it."""
+    from PySide6.QtCore import Q_ARG, QCoreApplication, QEvent, QMetaObject, QObject, Qt, QUrl
+    from PySide6.QtQml import QQmlApplicationEngine
+    engine = QQmlApplicationEngine()
+    for name, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", False), ("platformOs", "linux")):
+        engine.rootContext().setContextProperty(name, value)
+    engine.loadData(b'import QtQuick\nimport QtQuick.Controls.Basic\nimport "../src/appkata/qml"\n'
+                    b'ApplicationWindow { width: 1920; height: 1040; visible: true; SettingsDialog { objectName: "settings" } }',
+                    QUrl.fromLocalFile(os.path.join(HERE, "tests", "settings-app-log-level.qml")))
+    assert engine.rootObjects(), "Settings did not load"
+    root = engine.rootObjects()[0]
+
+    def plain(value):
+        return value.toVariant() if hasattr(value, "toVariant") else value
+
+    try:
+        dlg = root.findChild(QObject, "settings")
+        QMetaObject.invokeMethod(dlg, "show")                       # as Main.qml opens Settings
+        control = dlg.findChild(QObject, "appLogLevel")
+        assert control is not None and control.property("visible"), "Settings has no control for the App log's level"
+        # the two levels, and Info, the default, the one that holds
+        assert plain(control.property("options")) == [["info", "Info"], ["debug", "Debug"]] and control.property("label") == "Info"
+        # its row, a setting's as every other is (a name and a hint left, the control right), in the Data group under the log's own
+        rows = {o.property("label"): o for o in dlg.findChildren(QObject) if isinstance(o.property("label"), str) and isinstance(o.property("hint"), str)}
+        row = rows["App log level"]
+        assert control.parentItem().parentItem() is row and row.property("visible") and "Debug" in row.property("hint")
+        assert rows["App log"].property("y") < row.property("y") < rows["Import and export"].property("y")
+        shown = [o.property("text") for o in row.findChildren(QObject) if isinstance(o.property("text"), str)]
+        assert shown[:2] == ["App log level", row.property("hint")] and "Info" in shown and "Debug" not in shown
+
+        def pick(key):              # as the control's menu does for the item clicked
+            assert QMetaObject.invokeMethod(control, "picked", Qt.ConnectionType.DirectConnection, Q_ARG("QString", key))
+
+        pick("debug")
+        assert be.prefs["appLogLevel"] == "debug" == applog.level() and control.property("label") == "Debug"
+        pick("info")
+        assert be.prefs["appLogLevel"] == "info" == applog.level() and control.property("label") == "Info"
+        assert app_log() == [("INFO", "appkata", "App log level: Debug"), ("INFO", "appkata", "App log level: Info")]
+        # what is stored and no level shows as what it is taken for (applog.level_of)
+        be._prefs["appLogLevel"] = "verbose"
+        be.prefsChanged.emit()
+        assert control.property("label") == "Info"
+    finally:
+        root.deleteLater()
+        engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
 
 
 # A start, as a process of its own: main() itself, to where it asks who is there (one_at_a_time) and to where it

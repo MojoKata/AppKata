@@ -295,6 +295,11 @@ Dialog {
                            font.family: Theme.mono; anchors.verticalCenter: parent.verticalCenter; horizontalAlignment: Text.AlignRight }
                     TipButton { icon: "open"; tip: "Show"; onClicked: backend.showAppLog() }
                     TipButton { icon: "folder"; tip: "Open folder"; onClicked: backend.openFolder(root.loc.logDir) } } }
+            // R14.6: how much the App log keeps, at once and at each start. What is stored and no level is Info.
+            SettingRow { label: "App log level"; hint: "Debug also keeps debug lines, Qt's among them, and fills the two files sooner."
+                Select { anchors.right: parent.right; objectName: "appLogLevel"
+                         label: root.p.appLogLevel === "debug" ? "Debug" : "Info"
+                         options: [["info", "Info"], ["debug", "Debug"]]; onPicked: k => backend.setPref("appLogLevel", k) } }
             SettingRow { label: "Import and export"; hint: "Sources, Trusts with their Authorities, and settings, as JSON. Import also takes a list of URLs."
                 Row { anchors.right: parent.right; spacing: 8
                     FButton { text: "Import…"; icon: "download"; onClicked: importPicker.open() }
