@@ -6374,6 +6374,21 @@ NO_PLAIN_PATH = {
     "up-a-folder-at-the-end": "https://example.org/jo/reviews/..",
     "with-a-user-and-a-port": "https://git@example.org:8443/jo/reviews.git?x",
     "a-long-path": "https://example.org/" + "a/b/" * 40_000 + "%00/AppKata.md",
+    # #1042's review, P2-2 (Low, a regression of the rule itself): a part was split at the "/" as written and each
+    # decoded alone, and the file's path is then decoded whole, so a "." or ".." beside an escaped "/" stood in it
+    # and was refused only after the clone. How it slipped past: the rows above escape the dots, never the "/"
+    # between the parts. The class: a rule that reads a text in one form while its user reads it in another.
+    "up-a-folder-with-an-escaped-slash": "https://example.org/jo/reviews.git/docs/..%2FAppKata.md",
+    "up-a-folder-with-a-small-escaped-slash": "https://example.org/jo/reviews.git/docs%2f..%2fAppKata.md",
+    "the-same-folder-between-escaped-slashes": "https://example.org/jo/reviews.git/a%2F.%2Fb/AppKata.md",
+    "up-two-folders-on-a-forge": "https://github.com/jo/reviews/blob/main/docs%2F..%2F..%2FAppKata.md",
+    "up-a-folder-in-a-repository-with-escaped-slashes": "https://example.org/jo/x%2F..%2Freviews.git",
+    "up-a-folder-all-escaped": "https://example.org/jo/reviews.git/docs%2F%2e%2E%2FAppKata.md",
+    "up-a-folder-with-a-backslash": "https://example.org/jo/reviews.git/docs\\..\\AppKata.md",
+    "up-a-folder-with-an-escaped-backslash": "https://example.org/jo/reviews.git/docs%5C..%5cAppKata.md",
+    "up-a-folder-with-one-of-each": "https://example.org/jo/reviews.git/docs%2F..\\AppKata.md",
+    "up-a-folder-at-an-escaped-end": "https://example.org/jo/reviews%2F..",
+    "the-same-folder-at-an-escaped-start": "https://example.org/jo/.%5Creviews.git",
 }
 
 
@@ -6402,6 +6417,12 @@ def test_what_an_https_path_may_hold_is_still_taken_and_r7_6_1_says_the_paths_ru
         assert gitsig.locate(url) == loc(url, ""), url
     assert gitsig.locate("https://example.org/jo/reviews.git/a..b/.hidden/AppKata.md") == loc("https://example.org/jo/reviews.git", "a..b/.hidden/AppKata.md")
     assert gitsig.locate("https://example.org/jo/reviews.git/a%3Fb/AppKata.md") == loc("https://example.org/jo/reviews.git", "a?b/AppKata.md")
+    # an escaped "/" or a "\\" between names that are no "." or ".." is taken as before (P2-2 refuses only those parts)
+    assert gitsig.locate("https://example.org/jo/reviews.git/docs%2FAppKata.md") == loc("https://example.org/jo/reviews.git", "docs/AppKata.md")
+    assert gitsig.locate("https://example.org/jo/reviews.git/a..%2F.b%5C...%2Fc/AppKata.md") == loc("https://example.org/jo/reviews.git", "a../.b\\.../c/AppKata.md")
+    assert gitsig.locate("https://example.org/jo/a%2Fb..%5Creviews") == loc("https://example.org/jo/a%2Fb..%5Creviews", "")
+    # (an escape is read once: "%252E" is the text "%2E", no dot)
+    assert gitsig.locate("https://example.org/jo/reviews.git/%252E%252E%252FAppKata.md") == loc("https://example.org/jo/reviews.git", "%2E%2E%2FAppKata.md")
     # an SSH address's path is git's and ssh's to read, as before
     for url in ("ssh://git@example.org/jo/../reviews.git", "git@example.org:jo/reviews.git?x", "ssh://git@example.org/jo/reviews#x"):
         assert gitsig.locate(url) == loc(url, ""), url
@@ -6409,6 +6430,7 @@ def test_what_an_https_path_may_hold_is_still_taken_and_r7_6_1_says_the_paths_ru
     assert ("The path of an `https` address is the names of folders and files between `/` and nothing else: an address is refused, "
             "before git is run, when its path has a `?` or a `#`, a part that is `.` or `..`, or a control character, the last two "
             "written with `%` too") in said
+    assert "A part ends at a `/` or a `\\`, written out or with `%` (`%2F`, `%5C`): `docs/..%2FAppKata.md` is refused as `docs/../AppKata.md` is." in said
     assert gitsig.PATH_NOT_PLAIN in said
 
 

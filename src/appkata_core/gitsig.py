@@ -396,15 +396,20 @@ def _a_plain_path(u: str) -> None:
       which such an address meets, and a repository's path took it and handed it to git.
     - A `.` or `..` part, written out or with `%2e`: refused only after the clone, by find_file, and in a
       repository's path sent on for the server to read.
+    - A `.` or `..` part beside a `/` written with `%` (`docs/..%2FAppKata.md`), or a `\\`, written either way:
+      the path was split at the `/` as written and each part decoded alone, but the file's path is decoded whole
+      (`_named`), where `docs/../AppKata.md` stands, so it was again refused only after the clone, and a
+      repository's went to git as written. So a part is read as it is used, decoded, and ends at a `/` or a `\\`
+      there too (#1042's review, P2-2).
 
     Each part is read once: no pattern runs over the path."""
     path = u[len("https://"):].partition("/")[2]
     if "?" in path or "#" in path:
         raise GitError(PATH_NOT_PLAIN)
     for part in path.split("/"):
-        if "%" in part or part in (".", ".."):
+        if "%" in part or "\\" in part or part in (".", ".."):
             name = urllib.parse.unquote(part)
-            if name in (".", "..") or re.search(r"[\x00-\x1f\x7f]", name):
+            if re.search(r"[\x00-\x1f\x7f]", name) or not {".", ".."}.isdisjoint(re.split(r"[/\\]", name)):
                 raise GitError(PATH_NOT_PLAIN)
 
 
