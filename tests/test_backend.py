@@ -6485,9 +6485,36 @@ def test_no_text_of_the_code_names_the_app_but_where_it_is_kept():
                 named.append(f"{rel}:{line}: {text}")
     assert named == [], "\n".join(named)
     assert kept == _KEPT, _KEPT - kept                          # (and the list holds nothing the code no longer says)
+    assert "and the app never named as the speaker" in " ".join(reqdocs.item("R5.5.2").split())
+
+
+# The rule for a message is the owner's shared one since agents#49 ("Messages an app shows", agents/CLAUDE.md), and by
+# that file's "Rules that belong here" a project's own copy of a rule goes once its pin includes it. R5.5.2 held the
+# copy: the reason, the action's form with examples in an older one ("... missing. Update again", where the rule has
+# the remedy in brackets), and "what works". Two texts of one rule drift apart, and a reader of the requirement
+# would take the older. So R5.5.2 cites the section and keeps what the section leaves to the app, and both ends are
+# held here: the requirement names the section and repeats none of it, and the section at the pin says each thing
+# R5.5.2 leans on it for.
+def test_r5_5_2_cites_the_shared_rules_for_a_message_and_keeps_only_what_is_appkatas_own():
+    import reqdocs
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     r = " ".join(reqdocs.item("R5.5.2").split())
-    assert "never names AppKata: its reader is in it." in r and 'tersely, as "<thing> <state>: <cause> (<action>)"' in r
-    assert "Where a limit or a form is broken, it states what works, not what doesn't" in r
+    assert 'follows the rules of "Messages an app shows" in the shared [`agents/CLAUDE.md`](../../agents/CLAUDE.md), which are not repeated here' in r
+    for copied in ("its reader is in it", "<thing> <state>", "what works", "what is wrong", "Update again", "must be"):
+        assert copied not in r, copied
+    # what the section leaves to the app: contractions, the owner's answer of Dec 29, and where the name stays
+    assert 'AppKata\'s text uses contractions ("can\'t", "isn\'t", "doesn\'t").' in r
+    assert "One exception is AppKata's own. The rule stops at the window:" in r and "(**Restart AppKata**, **Keep AppKata open**" in r
+    with open(os.path.join(here, "agents", "CLAUDE.md"), encoding="utf-8") as f:
+        shared = f.read()
+    assert shared.count("\n# Messages an app shows\n") == 1
+    section = " ".join(shared.split("\n# Messages an app shows\n")[1].split("\n# ")[0].split())
+    for rule in ("**Which form: can the screen point at the value to change?**", "**Every error is found and shown**",
+                 '"<thing> <state>: <cause> (<remedy>)"', "**What works, not what doesn't**", "**Each problem has a stable code**",
+                 "**One table of codes to templates**", "**A message's words are text, never markup.**",
+                 "**Contractions** (\"can't\", \"isn't\") are each project's choice: its owner is asked, and the answer is recorded in the app's requirements.",
+                 "**The app never names itself as the speaker**, in any message it shows", "where the app's requirements list an exception of its own"):
+        assert rule in section, rule
 
 
 def test_the_rule_for_a_message_stops_at_the_window_and_a_launchers_terminal_text_names_the_app():
