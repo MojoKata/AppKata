@@ -14,7 +14,8 @@ run: its image has no curl.
 And every test's own home (issue #718), below: `own_home` and the check of AppKata's files in the real one.
 And the run's own temp place, in its checkout (the owner's decision of Dec 30), with every test's own folder in it
 (#1057's review, P2-1): `take_tests_temp`, `own_temp`, and the checks of what the run made outside it and of Add
-trust's Checks left in it.
+trust's Checks left in it. And a gpg home's sockets, which a run's place is too long for where the system keeps
+them in the home (#1057's CI run on 92b24c4): `gpg_home_too_long`.
 And the real system, read by every module that reads it as it loads, before a test stands in for another
 (#1057's round 3; the owner's decision of Dec 30): READS_THE_SYSTEM, at the end."""
 
@@ -27,6 +28,7 @@ import pathlib
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 
@@ -137,7 +139,7 @@ def pytest_sessionfinish(session, exitstatus):
         if os.path.lexists(base):
             _remove(base)
     _temp_left[:] = sorted(checks_left() - _temp_before)
-    if _modules or _home_changed or _temp_left or _temp_outside:
+    if _modules or _home_changed or _temp_left or _temp_outside or _gpg_long:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
     if out := os.environ.get("APPKATA_DURATIONS"):
         os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
@@ -161,6 +163,11 @@ def pytest_terminal_summary(terminalreporter):
         terminalreporter.section(f"{len(_temp_outside)} failed: temp files made outside the run's temp place, {RUN_TEMP}"
                                  " (a test set the temp place back, or named another)", red=True)
         for line in _temp_outside[:40]:
+            terminalreporter.line(line)
+    if _gpg_long:
+        terminalreporter.section(f"{len(_gpg_long)} failed: gpg homes too long for their sockets, which this system keeps in the home"
+                                 " (its user has no runtime folder, /run/user/<uid>)", red=True)
+        for line in _gpg_long[:40]:
             terminalreporter.line(line)
     if _temp_left:
         terminalreporter.section(f"{len(_temp_left)} failed: folders of Add trust's Check left in the run's temp place during"
@@ -446,6 +453,87 @@ def another_tmp_path(tmp_path, tmp_path_factory, short_base):
         made[-1].mkdir(mode=0o700)
         return made[-1]
     return make
+
+
+# ---- a gpg home's sockets (#1057's CI run on 92b24c4) ----
+# gpg-agent names four sockets for a home, the longest `S.gpg-agent.browser`, and gpg and its agent take no socket
+# name of 107 bytes or more: the agent doesn't start ("socket name '...' is too long"), and gpg says only that it
+# can't connect to it, and exits 2. Where a user has a runtime folder (`/run/user/<uid>`: a desktop's login gives
+# one to every user AppKata has) gpg keeps a home's sockets there, however long the home's path is. Where there
+# is none it keeps them in the home, and then a home of 87 bytes or more can start no agent, and in one of 95 or
+# more the runs that start none fail too (`--no-autostart`, AppKata's own: an import and a deletion exit 2 with
+# "can't connect to the gpg-agent: File name too long"). Tier 1's container had none: its user is a number. So 54
+# of its tests failed once the run's place was `/src/temp/tests`, 11 bytes more than `/tmp`: 49 of
+# tests/test_trust.py that copy a key into a home made with `tempfile` (96 bytes there), 2 that build the demo,
+# whose home is two folders below tmp_path (95), and 3 in which AppKata's own home, in the test's temp place
+# (100 and 101), gave it no key.
+#
+# How it slipped past: the same homes were 85, 84 and 89 bytes under `/tmp/pytest-of-<user>`, the first two a
+# byte or two within a limit nobody had measured, and every local run had a runtime folder. The class is
+# SHORT_PATHS's, "a socket in a folder whose path is long", for sockets a program names by itself: in a home a
+# test only hands over, and in the homes AppKata makes where `tempfile` says, which no fixture reaches (a short
+# folder for the tests' homes would have left those 3 failing). So the answer is gpg's
+# own: tier 1's container gives its user a runtime folder (scripts/lib-tier1.sh), as every system AppKata runs
+# on does. And where a run has none (a login without a session, another container), a home too long fails where
+# it is handed to a program, naming the home and what is missing, never as gpg's "exit status 2".
+GPG_SOCKET_MAX = 106                     # bytes of a socket's name that gpg and its agent take
+GPG_SOCKETS = {False: "S.gpg-agent.browser", True: "S.gpg-agent"}    # the longest name a home's programs use: an agent's, or (True) a run's that starts none
+OWN_GPG_HOMES = "appkata-gpg-"           # AppKata's own homes (gitsig.py): it starts no agent in one, which tests/test_trust.py holds it to
+_gpg_in_homes = []   # gpg's answer, once asked: whether this system keeps a home's sockets in the home
+_gpg_asked = []      # (while gpg is asked: the question starts a program with the home, which isn't asked about in turn)
+_gpg_long = []       # the gpg homes too long for their sockets, each with its test, which fail the run (pytest_sessionfinish)
+
+
+class GpgHomeTooLong(Exception):
+    pass
+
+
+def gpg_keeps_sockets_in(home):
+    """Whether gpg keeps the sockets of the home `home` in it, by gpg's own answer (`gpgconf --list-dirs
+    socketdir`: the home itself, or a folder of the user's runtime folder). False where there is no gpg to ask."""
+    if not shutil.which("gpgconf"):
+        return False
+    _gpg_asked.append(home)
+    try:
+        said = subprocess.run(["gpgconf", "--list-dirs", "socketdir"], env={**os.environ, "GNUPGHOME": home}, capture_output=True, text=True).stdout
+    finally:
+        _gpg_asked.pop()
+    return os.path.normpath(said.strip() or os.curdir) == os.path.normpath(home)
+
+
+def gpg_home_too_long(home):
+    """Why the gpg home `home` is too long for its sockets on this system, or "": the longest socket gpg names in
+    it has a name gpg won't take, and this system keeps a home's sockets in the home. The system is asked once, at
+    the first home that long."""
+    home = home.rstrip("/")
+    socket = GPG_SOCKETS[os.path.basename(home).startswith(OWN_GPG_HOMES)]
+    size = len(os.fsencode(home)) + 1 + len(socket)
+    if size <= GPG_SOCKET_MAX:
+        return ""
+    if not _gpg_in_homes:
+        _gpg_in_homes.append(gpg_keeps_sockets_in(home))
+    if not _gpg_in_homes[0]:
+        return ""
+    return (f"gpg home too long: {home}/{socket} is {size} bytes, and gpg takes a socket's name of {GPG_SOCKET_MAX} at most. This system keeps"
+            f" a gpg home's sockets in the home: its user has no runtime folder (/run/user/{os.getuid()}), which a desktop's login gives"
+            " and tier 1's container has (scripts/lib-tier1.sh). Run the tests where there is one, or from a shorter path.")
+
+
+def _watch_gpg_homes(event, args):
+    """Python's own word of every program this process starts (the audit event `subprocess.Popen`, with the
+    program's environment), whoever starts it: a test, a helper, AppKata's code. A `GNUPGHOME` too long for its
+    sockets stops the start, naming the home, and is written down, so a start whose error something caught fails
+    the run too. Not on Windows, where gpg names no socket by a home's path."""
+    if event != "subprocess.Popen" or os.name == "nt" or _gpg_asked:
+        return
+    home = (os.environ if args[3] is None else args[3]).get("GNUPGHOME")
+    why = gpg_home_too_long(os.fsdecode(home)) if home and isinstance(home, (str, bytes)) else ""
+    if why:
+        _gpg_long.append(f"{os.fsdecode(home)}  ({os.environ.get('PYTEST_CURRENT_TEST', 'outside any test').rpartition(' (')[0] or 'outside any test'})")
+        raise GpgHomeTooLong(why)
+
+
+sys.addaudithook(_watch_gpg_homes)
 
 
 # ---- every test's own temp place (#1057's review, P2-1) ----

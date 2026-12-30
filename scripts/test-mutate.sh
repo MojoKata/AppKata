@@ -31,7 +31,8 @@ mkdir -p "$WORK"
 # tests that ask git read the checkout as in a clone.
 GITDIR=$HERE/.git
 [ ! -f "$GITDIR" ] || GITDIR=$(cd "$HERE" && cd "$(git rev-parse --git-common-dir)" && pwd)
-exec docker run --rm --init --user "$(id -u):$(id -g)" --memory="$MEM" --memory-swap="$MEM" \
+# --tmpfs: the runtime folder of the container's user, where gpg keeps a home's sockets (scripts/lib-tier1.sh).
+exec docker run --rm --init --user "$(id -u):$(id -g)" --tmpfs "/run/user/$(id -u):mode=700,uid=$(id -u),gid=$(id -g)" --memory="$MEM" --memory-swap="$MEM" \
     -e HOME=/tmp/home -e QT_QPA_PLATFORM=offscreen -e PYTHONDONTWRITEBYTECODE=1 -e APPKATA_MUTATE_WORK=/work \
     -v "$HERE:/src:ro" -v "$SITE:/site:ro" -v "$MUT:/mutmut:ro" -v "$WORK:/work" -v "$GITDIR:$GITDIR:ro" "$IMG" sh -c \
     'mkdir -p "$HOME" && cd /src && PYTHONPATH=/site:/mutmut exec '"$CPY"' scripts/mutate.py "$@"' sh "$@"

@@ -66,6 +66,16 @@ checkout's tests left there failed another's run.
   folder, `ak-<8 characters>`, is removed with all it holds when the test ends, and once more
   when the run does. A test that asks for one more folder asks `another_tmp_path`, which is as
   short there.
+- A gpg home's sockets are not in the run's place where the system has a runtime folder for its
+  user (`/run/user/<uid>`, which a desktop's login gives): gpg keeps them there, however long
+  the home's path is. Where there is none gpg keeps them in the home, and it takes no socket's
+  name of 107 bytes or more: a home of 87 bytes or more can start no agent, and in one of 95 or
+  more AppKata's own runs fail too, which start none. The tests' homes are in the run's place,
+  and AppKata's are where `tempfile` says, so their paths are as long as the checkout's. Tier
+  1's container, whose user is a number with no login, is given that folder
+  (`scripts/lib-tier1.sh`, for `scripts/test-tier1.sh` and `scripts/test-mutate.sh`). On a system
+  without one, a home too long fails where a test hands it to a program, naming the home and
+  what the system lacks (`conftest.gpg_home_too_long`), and the run's end lists each.
 - A run fails when the place gained a folder of Add trust's Check (`appkata-trust-*`) while it
   ran, which a program a test started left there, or another run in the same checkout.
 - The Windows tier runs the same tests in the VM's copy of the sources, so its place is that

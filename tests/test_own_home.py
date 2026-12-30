@@ -26,7 +26,10 @@ import subprocess
 import sys
 import tempfile
 
+import pytest
+
 import conftest
+import devtools
 from appkata_core import platform
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -429,6 +432,119 @@ def test_a_sandbox_tests_folder_is_a_short_one_of_the_systems_that_goes_when_the
         with open(path, encoding="utf-8") as f:
             if "XDG_RUNTIME" + "_DIR" in f.read():                  # (written in two, so this file is none of them)
                 assert conftest.has_short_paths(os.path.basename(path)[:-3]), path
+
+
+# ---- a gpg home's sockets (conftest.gpg_home_too_long; #1057's CI run on 92b24c4) ----
+# Found in CI's tier 1: 54 tests failed with gpg's "exit status 2" once the run's place was the checkout's, since
+# the container's user had no runtime folder and gpg then keeps a home's sockets in the home. How it slipped
+# past, and the class: conftest's comment. Held three ways: what counts as too long, with gpg's answer stood in
+# for; a run on a system that keeps the sockets in the home, which fails by the home's name; and gpg itself in a
+# home longer than any socket's name, which works wherever a tier runs.
+def _home_of(folder, size, name=""):
+    """A gpg home in `folder` whose path is `size` bytes, its last part starting with `name`."""
+    return os.path.join(str(folder), name + "g" * (size - len(os.fsencode(str(folder))) - 1 - len(name)))
+
+
+def test_a_gpg_home_is_too_long_only_where_its_sockets_are_kept_in_it_and_the_longest_has_no_name_left(tmp_path, monkeypatch):
+    folder = "/a/place/of/tests"
+    for kept_in_the_home in (True, False):
+        monkeypatch.setattr(conftest, "_gpg_in_homes", [kept_in_the_home])
+        # a home a test hands over: its agent's longest socket; AppKata's own, in which no agent starts: the agent's own
+        for name, socket, fits in (("", "S.gpg-agent.browser", 86), (conftest.OWN_GPG_HOMES, "S.gpg-agent", 94)):
+            assert conftest.gpg_home_too_long(_home_of(folder, fits, name)) == conftest.gpg_home_too_long(_home_of(folder, fits, name) + "/") == ""
+            home = _home_of(folder, fits + 1, name)
+            why = conftest.gpg_home_too_long(home)
+            if not kept_in_the_home:
+                assert why == "" and conftest.gpg_home_too_long(_home_of(folder, 400, name)) == ""
+                continue
+            assert why.startswith(f"gpg home too long: {home}/{socket} is 107 bytes, and gpg takes a socket's name of 106 at most. "), why
+            assert f"its user has no runtime folder (/run/user/{os.getuid()})" in why and "scripts/lib-tier1.sh" in why
+    # the system is asked once, at the first home that long, and by gpg's own word of where it keeps that home's sockets
+    asked = []
+    monkeypatch.setattr(conftest, "_gpg_in_homes", [])
+    monkeypatch.setattr(conftest, "gpg_keeps_sockets_in", lambda home: asked.append(home) or True)
+    short, long = _home_of(folder, 86), _home_of(folder, 120)
+    assert conftest.gpg_home_too_long(short) == "" and asked == []
+    assert conftest.gpg_home_too_long(long) and conftest.gpg_home_too_long(long + "x") and asked == [long]
+    monkeypatch.undo()
+    if shutil.which("gpgconf") and os.name != "nt":
+        runtime = [base for base in ("/run", "/var/run") if os.path.isdir(f"{base}/user/{os.getuid()}")]      # where gpg looks for one
+        assert conftest.gpg_keeps_sockets_in(long) == (not runtime) and conftest._gpg_asked == [], runtime
+    # tier 1's container, and a mutation run's, give their user the runtime folder: its own, and no one else's
+    for name in ("test-tier1.sh", "test-mutate.sh"):
+        with open(os.path.join(conftest.ROOT, "scripts", name), encoding="utf-8") as f:
+            (run,) = [line for line in f if line.startswith("exec docker run ")]
+        assert ' --user "$(id -u):$(id -g)" --tmpfs "/run/user/$(id -u):mode=700,uid=$(id -u),gid=$(id -g)" ' in run, run
+
+
+INNER_GPG = '''import os
+import subprocess
+import sys
+import conftest
+
+conftest._gpg_in_homes[:] = [os.environ["KEPT_IN_THE_HOME"] == "1"]      # gpg's answer, stood in for: the system this run is on
+
+
+def _start(home):
+    return subprocess.run([sys.executable, "-c", "print('started')"], env={**os.environ, "GNUPGHOME": str(home)}, capture_output=True, text=True).stdout
+
+
+def test_hands_a_program_a_gpg_home_in_its_folder(tmp_path):
+    assert _start(tmp_path / ("g" * 120)) == "started\\n"
+
+
+def test_hands_one_over_where_the_error_is_caught(tmp_path):
+    try:
+        _start(tmp_path / ("h" * 120))
+    except Exception:
+        pass
+
+
+def test_hands_a_program_a_short_gpg_home_and_appkata_its_own():
+    assert _start("/tmp/a-short-home") == _start("/tmp/" + "g" * 81) == _start("/tmp/appkata-gpg-" + "g" * 77) == "started\\n"
+'''
+GPG_HEADING = " failed: gpg homes too long for their sockets, which this system keeps in the home"
+
+
+def test_a_run_whose_gpg_homes_are_too_long_for_their_sockets_fails_by_their_names_where_the_system_keeps_them_in_the_home(tmp_path, monkeypatch):
+    checkout = tmp_path / "checkout"
+    # a system with a runtime folder, as every tier has: a home of any length is handed over
+    monkeypatch.setenv("KEPT_IN_THE_HOME", "0")
+    rc, out, _ = _run(tmp_path, inner=INNER_GPG, checkout=checkout)
+    assert rc == 0 and "3 passed" in out and GPG_HEADING not in out and "gpg home too long" not in out, out
+    # a system without one: the start is stopped, and says which home, how long, and what the system lacks
+    monkeypatch.setenv("KEPT_IN_THE_HOME", "1")
+    rc, out, _ = _run(tmp_path, inner=INNER_GPG, checkout=checkout)
+    if os.name == "nt":                  # (not on Windows, where gpg names no socket by a home's path: no home is asked about)
+        assert rc == 0 and "3 passed" in out and GPG_HEADING not in out, out
+        return
+    assert rc == 1 and "1 failed, 2 passed" in out, out
+    (why,) = re.findall(r"^E +conftest\.GpgHomeTooLong: (gpg home too long: \S+/g{120}/S\.gpg-agent\.browser is \d+ bytes, and gpg takes a socket's name of 106 at most\. .*)$", out, re.M)
+    assert "has no runtime folder" in why and str(checkout / "temp" / "tests") in why, why
+    # ...and the run fails for a start whose error was caught too, by the home and its test; a short home, and
+    # AppKata's own within its longer limit, are none of them
+    assert "2" + GPG_HEADING in out and "(test_inner.py::test_hands_one_over_where_the_error_is_caught)" in out, out
+    assert len(re.findall(r"^\S+/[gh]{120}  \(test_inner\.py::test_hands_\w+\)$", out, re.M)) == 2 and "a-short-home" not in out and "appkata-gpg-" not in out, out
+
+
+@pytest.mark.skipif(not shutil.which("gpg"), reason="needs gpg")
+def test_gpg_works_in_a_home_longer_than_a_sockets_name_wherever_a_tier_runs(tmp_path):
+    home = _home_of(tmp_path, max(140, len(os.fsencode(str(tmp_path))) + 12))
+    if os.environ.get("APPKATA_SKIPS") == "tier1":           # tier 1's container (scripts/test-tier1.sh): its user has a runtime folder
+        assert not conftest.gpg_keeps_sockets_in(home), "tier 1's user has no runtime folder: gpg keeps a home's sockets in the home"
+    if conftest.gpg_keeps_sockets_in(home):                  # a system without one: stopped by the home's name, not by gpg's "exit status 2"
+        with pytest.raises(conftest.GpgHomeTooLong, match="gpg home too long: " + re.escape(home)):
+            devtools.gpg_keygen(home, "Long <long@example.org>")
+        assert [line.startswith(home + "  (") for line in conftest._gpg_long] == [True]
+        del conftest._gpg_long[:]                            # (this test's own, asked for)
+        return
+    try:                                                     # a key is made, which starts the home's agent, and a run that starts none reads it
+        fpr, pub = devtools.gpg_keygen(home, "Long <long@example.org>")
+        listed = subprocess.run(["gpg", "--batch", "--quiet", "--no-autostart", "--with-colons", "--list-keys"], env={**os.environ, "GNUPGHOME": home},
+                                capture_output=True, text=True, check=True).stdout
+        assert f"fpr:::::::::{fpr}:" in listed and "BEGIN PGP PUBLIC KEY BLOCK" in pub
+    finally:
+        subprocess.run(["gpgconf", "--kill", "all"], env={**os.environ, "GNUPGHOME": home}, capture_output=True)
 
 
 # ---- the real system, read before any test stands in for another (#1057's round 3; the owner's decision of Dec 30) ----

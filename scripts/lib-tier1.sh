@@ -1,6 +1,15 @@
 # Sourced: tier1_setup HERE -- the container tier 1 runs in (an Ubuntu 24.04 image, appkata-tier1),
 # and the release's Python and PySide6 for it (packaging/versions.env), made once. Sets IMG, SITE
 # (PySide6, for PYTHONPATH) and PYT (the Python, a path under HERE).
+#
+# A run of the tests in it gives the container's user a runtime folder (`--tmpfs /run/user/<uid>`,
+# in scripts/test-tier1.sh and scripts/test-mutate.sh), as a desktop's login gives every user
+# AppKata has: gpg keeps a home's sockets there, however long the home's path is. Where a user has
+# none gpg keeps them in the home, and a socket's name of 107 bytes or more is refused: a home of 87
+# bytes can start no agent, and one of 95 fails AppKata's own runs, which start none. The
+# container's user is a number, with no login, and the tests' homes are in the run's temp place,
+# whose path is the checkout's (tests/conftest.py, "a gpg home's sockets"; docs/testing.md, "Where
+# a run's temp content goes"). The folder is memory, gone with the container.
 tier1_setup() {
     . "$1/packaging/versions.env"
     PYT=$(sh "$1/scripts/python-standalone.sh")
