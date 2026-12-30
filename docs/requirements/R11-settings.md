@@ -80,9 +80,9 @@ Trusts as they are. An imported Trust is accepted only if each of its files, its
 and each key file, passes with its exported Authorities as it would at a sync (R10.7); when one
 doesn't, the import's problem names the file and the commit. An imported Trust whose file names
 one key twice among its Authorities, an OpenPGP fingerprint in capitals and in small letters
-being one key, isn't added, and the file's other Trusts are. An imported Trust whose address names a
-file (R7.6.1) is that file's: one whose `path` names another file isn't added ("its path must be
-the file its address names"), and nothing is fetched for it. A Trust of the file that can't be
+being one key, isn't added, and the file's other Trusts are. An imported Trust's address is held
+to what a typed one is (R7.6.1), and its problem names each fault of it, each starting "Trust
+address". A Trust of the file that can't be
 read, for whatever reason, is a problem of the import, which goes on with the file's other
 Trusts. So is a Source or a pin that can't be read, and a list of the file's Sources, pins or
 Trusts that isn't a list: the import goes on with what is left, and its message says how many

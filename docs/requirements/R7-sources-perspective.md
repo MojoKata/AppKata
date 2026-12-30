@@ -64,8 +64,10 @@ R7.6. **Trust panel.** A collapsible panel on the right side of the Sources pers
 the Trusts (R10). When it is collapsed, it becomes a narrow rail with a shield icon and a
 warning dot if any Trust needs attention.
 
-R7.6.1. A Trust (R2.1) is added by its git repository URL, which may be the repository root, or
-point to a specific `AppKata.md` file. The URL is an `https` or `ssh` URL, or the short SSH form with its
+R7.6.1. A Trust (R2.1) is added by the URL of its git repository's root, the address git clones
+it by, which ends in `.git`, in any case, with nothing after it (no `/` either). It names no
+file and no branch: the Trust's file is looked for in the repository (R7.6.2), on its default
+branch. The URL is an `https` or `ssh` URL, or the short SSH form with its
 user (`user@host:path`, as in `git@host:path`; any user, and a host that is an IPv6 address in
 brackets, `git@[::1]:path`), and nothing else: a `git://` or `http://` URL, a `file://` URL, the
 path of a folder or file on this computer and a network share are refused, and so is a `nostr://`
@@ -73,8 +75,7 @@ URL until its signatures are checked (R10.7). The `https://` or `ssh://` is writ
 letters: git reads nothing else as that scheme, and takes `SSH://` or `HTTPS://` for the name
 of a program it doesn't have. The short form
 without a user (`host:path`) is refused too, since what stands before its colon may be a host, an
-alias of the user's SSH configuration or, on Windows, a drive: the message says to add the user
-or to write an `ssh://` URL. An SSH address is fetched from the host it starts with, as the
+alias of the user's SSH configuration or, on Windows, a drive. An SSH address is fetched from the host it starts with, as the
 user and at the port it names there: git takes the first `@[` anywhere in an address for the
 start of a host in brackets, and reads the percent-encoded characters of an `ssh://` URL as the
 characters themselves, so an address is refused when its user or host is spelled with anything
@@ -85,7 +86,7 @@ short form's path doesn't start with `-` and holds no `://`: git starts no ssh f
 A user's letters, with the marks they are written with, and digits are those of any script; a
 number that is no digit (`²`, `¼`, `⒈`) is neither.
 An `https` address is read the same way: `https://`, a user if it has one, the host and a port
-if it has one, each spelled as an SSH address's, and then nothing or `/` and the path. It has no
+if it has one, each spelled as an SSH address's, and then `/` and the path. It has no
 password, and nothing else before the first `/`: git takes what stands before a later `@` there
 for a user and a password, and reads a percent-encoded character in the host as the character
 itself, so such an address is fetched from another host than the one it starts with. Every
@@ -95,7 +96,7 @@ written, and for one of another script in its IDNA form too. (An SSH address's h
 written, of any length: it may be an alias of the user's SSH configuration.) A host
 may be written in another script, in an `https` address alone: with letters, the marks they are
 written with, and digits, of any script, where it is one name in every reading of IDNA, and the
-address is fetched from that name's IDNA form (`https://münchen.example/reviews` from
+address is fetched from that name's IDNA form (`https://münchen.example/reviews.git` from
 `xn--mnchen-3ya.example`). A host is no such name when it has `ß`, `ς`, a zero-width joiner or a
 zero-width non-joiner, which IDNA 2003 and IDNA 2008 read apart; when it has a character IDNA
 2003 doesn't know, one that Unicode has mapped to another character since IDNA 2003 (five CJK
@@ -109,51 +110,65 @@ that name written out. A host of an `https` address written wholly in ASCII is t
 written, within a name's limits, a part of it that starts `xn--` too: no part of it is read back
 (`xn--abc.example`). An SSH address's host is written
 in ASCII: git gives ssh the host as it is written, and ssh looks that text up as it is, so a host
-of another script is written there in its IDNA form. An address is refused before git is run and
+of another script is written there in its IDNA form. Whatever its form, an address has no white
+space, no `?` and no `#`, no control character, written out or with `%` (`%00` to `%1F`, `%7F`),
+and no `/` or `\` written with `%` (`%2F`, `%5C`, in any case): no repository's root needs one.
+The path of an `https` address has no part that is `.` or `..`, written with `%2E` too.
+An address is refused before git is run and
 before anything on this computer or the network is asked about it, whether it was typed, came from an imported file
-(R11.2), or is the address a Trust already has; the Add trust dialog then says which addresses a
-Trust can have, and for an address in the form of an SSH one, what an SSH address is held to;
-for one that starts `https://`, what an https address is held to, or, when its host is over one
-of a name's limits, what works for that limit and nothing else, as "Trust address unsupported:
-host name must be less than 254 characters": the host name less than 254 characters or each
-part of it less than 64, as it is written or "in its IDNA form", or each part with at least one
-character. A signature's reason says what works and quotes nothing of the signature, neither its
+(R11.2), or is the address a Trust already has.
+
+Every fault a refused address has is found and told, one a line, never only the first, and each
+says what an address must be or have. Under the Add trust dialog's field the line starts
+"Address", as in "Address must start with https://, ssh:// or user@"; where the message stands
+apart from the field, in a Trust's problem (R10.8) or an import's (R11.2), it starts "Trust
+address". An address that is missing is told "Address is required" and nothing else. An address
+whose start is none of the three forms is told so, and still told what holds of an address
+whatever its form: its `.git` ending, white space, a control character, `?`, `#` and an escaped
+`/` or `\`. What an address is told, after "Address" or "Trust address":
+
+- "is required"
+- "must start with https://, ssh:// or user@", which a short form without its user is told too
+- "must start with https:// in small letters", "must start with ssh:// in small letters"
+- "must have a user of letters, digits, ".", "_" and "-", with no "-" first"
+- "must have no password"
+- "must have a host of letters, digits, ".", "-" and "_" (a letter, digit or "_" first) that is
+  one name in every reading of IDNA, or an IPv6 address in brackets", for an `https` address
+- "must have a host of ASCII letters, digits, ".", "-" and "_" (a letter, digit or "_" first), or
+  an IPv6 address in brackets", for an SSH address
+- "must have a host name of less than 254 characters", "must have a host name of less than 254
+  characters in its IDNA form", "must have host name parts of less than 64 characters", "must
+  have host name parts of less than 64 characters in their IDNA form" and "must have at least
+  one character in each part of its host name": an `https` host over one of a name's limits is
+  told that limit and nothing else of its host
+- "must have a port that is a number up to 65535"
+- "must have "/" and a path after its host", and for the short form "must have ":" and a path
+  after its host (user@host:path)"
+- "must have a path that starts with no "-", ":" or "//"" and "must have no "://" after its
+  host", for the short form
+- "must have no "@[" after its host", for an SSH address
+- "must be a git repository root URL (ending in .git)"
+- "must have no space", "must have no control character (as %00 to %1F or %7F too)"
+- "must have no "?"", "must have no "#""
+- "must have no escaped "/" or "\" (%2F, %5C)"
+- "must have no "." or ".." part in its path (as %2E too)", for an `https` address.
+
+An `https` host is told a
+limit only where it is refused for that limit: a part's 63 as it is written is counted between
+IDNA's other dots (`。`, `．`, `｡`) too, as the host's IDNA form is made. A signature's reason says what works and quotes nothing of the signature, neither its
 key type, its signature type, its hash nor its namespace ("hash must be sha256 or sha512", "key
 type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256", "signature type must be rsa-sha2-256 or
 rsa-sha2-512 for an ssh-rsa key", "RSA key must be 2048 to 16384 bits", "the RSA key's exponent
 must be odd, 3 or more, and 32 bits at most", "namespace must be git", "SSH signature version must
-be 1"), in Add trust's message and in a Trust's problem (R10.8). The SSH message and the https one
-say that the scheme is written in small letters, and an address whose scheme isn't is told the
-one for its form; a limit's message is given only to an address whose scheme is, and says nothing
-of it. An `https` host is told a
-limit only where it is refused for that limit: a part's 63 as it is written is counted between
-IDNA's other dots (`。`, `．`, `｡`) too, as the host's IDNA form is made. The path of an `https` address is the names of folders and
-files between `/` and nothing else: an address is refused, before git is run, when its path has a
-`?` or a `#`, a part that is `.` or `..`, or a control character, the last two written with `%`
-too: "Trust address unsupported: the path of an https address must be the names of folders and files between "/" alone (remove "?" or "#" and what follows it, a "." or ".." part, and a control character written as %00 to %1F or %7F)". A part ends at a `/` or a `\`, written out or
-with `%` (`%2F`, `%5C`): `docs/..%2FAppKata.md` is refused as `docs/../AppKata.md` is. A web address of a
-file on a forge is read as a browser shows it: the
-percent-encoded characters in its branch and its path (`%20` for a space, `%C3%A9` for é) stand
-for the characters themselves. Any other `https` address of a file (one that ends in `.md`)
-names its repository by a part of its path that is a name followed by `.git` (`name.git`), in
-any case: the repository ends at the first such part, and what follows is the file's path in it
-(`https://example.org/jo/reviews.git/docs/AppKata.md` is `docs/AppKata.md` in
-`https://example.org/jo/reviews.git`). Such a part is read before a forge's words (`blob`, `raw`,
-`src/branch`) that stand further on in the path, which are then a folder's name in the file's
-path (`https://example.org/jo/reviews.git/assets/raw/photos/AppKata.md` is
-`assets/raw/photos/AppKata.md` in `https://example.org/jo/reviews.git`); straight after the part,
-the words are the forge's own. Without such a part nothing says where the repository
-ends, and the address is refused: "Trust address unsupported: the address of a file must name
-its repository with ".git" at its end (https://host/path/name.git/file.md)". When the URL points to a file, that file must exist in the
-repository, its name matched without regard to case: AppKata never takes another `AppKata.md` in
-its place.
+be 1"), in Add trust's message and in a Trust's problem (R10.8).
 
 R7.6.2. **Adding a Trust.** The **+ Add trust** button opens a dialog:
 
-1. Enter a URL.
-2. For a root URL, AppKata looks for `AppKata.md` in the root, then in `docs/`. The file must
-   exist. For a URL that points to a file (R7.6.1) it is that file and no other: when the
-   repository has no such file, the dialog says so.
+1. Enter the Trust's address (R7.6.1) in the **Trust address** field and press **Check**. A
+   refused address is told what it must be under the field, each fault a line; an empty field
+   is told "Address is required".
+2. AppKata looks for `AppKata.md` in the repository's root, then in `docs/`. The file must
+   exist.
 3. AppKata checks that each of the Trust's files, its `AppKata.md` and each key file, is covered
    by a signature (R10.7.1).
 4. It shows each signing key: its type, its fingerprint, and the identity it maps to.

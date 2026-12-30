@@ -108,12 +108,20 @@ def gpg_keygen(home: str, uid: str) -> tuple[str, str]:
 # ---------------------------------------------------------------- Trust repositories, served (R7.6.1)
 # A Trust's address is an https or ssh URL and nothing else, so no test and no demo adds one from a folder: the
 # repositories a test makes are served to git over HTTPS from this computer, by git's own program for that.
+# And it is a repository's root, which ends in `.git`: a test's repository is a work tree in a folder of any name,
+# so its address is the folder's with `.git` after it (`address_of`), and each server reads that back to the folder.
+def address_of(base: str, root: str, repository: str) -> str:
+    """The address under `base` of a repository below the folder `root`: its path there, ending in `.git`."""
+    rel = urllib.parse.quote(os.path.relpath(os.path.realpath(repository), root).replace(os.sep, "/"))
+    return base + rel + ("" if rel.lower().endswith(".git") else ".git")
+
+
 class GitServer:
     """The git repositories below the folder `root`, served over HTTPS on 127.0.0.1 by `git http-backend`,
     the program a web server runs for git, started here for each request as a web server starts it. The
     certificate is made by openssl for this server alone, in the folder `at`, and `env` is what a git needs
-    in its environment to trust it. `url(repository)` is a repository's address; a work tree is served as it
-    is, so what a test commits there is what the next fetch gets.
+    in its environment to trust it. `url(repository)` is a repository's address, which ends in `.git`; a work
+    tree is served as it is, so what a test commits there is what the next fetch gets.
 
     AppKata has no switch for this: the address is one it takes from anybody, and git is told which
     certificate to trust the way a user tells their own git."""
@@ -132,6 +140,11 @@ class GitServer:
 
             def serve(self):
                 path, _, query = self.path.partition("?")
+                path = urllib.parse.unquote(path)
+                # (the `.git` an address ends in, where the folder has none: `address_of`)
+                folder, ending, rest = path.partition(".git/")
+                if ending and not os.path.isdir(server.root + folder + ".git") and os.path.isdir(server.root + folder):
+                    path = folder + "/" + rest
                 size = self.headers.get("Content-Length")
                 if size is not None:
                     body = self.rfile.read(int(size))
@@ -146,7 +159,7 @@ class GitServer:
                 else:
                     body = b""
                 env = {**os.environ, "GIT_PROJECT_ROOT": server.root, "GIT_HTTP_EXPORT_ALL": "1", "REQUEST_METHOD": self.command,
-                       "PATH_INFO": urllib.parse.unquote(path), "QUERY_STRING": query, "CONTENT_TYPE": self.headers.get("Content-Type", ""),
+                       "PATH_INFO": path, "QUERY_STRING": query, "CONTENT_TYPE": self.headers.get("Content-Type", ""),
                        "CONTENT_LENGTH": str(len(body)), "REMOTE_ADDR": "127.0.0.1", "GIT_PROTOCOL": self.headers.get("Git-Protocol", ""),
                        "HTTP_CONTENT_ENCODING": self.headers.get("Content-Encoding", "")}
                 # Popen, not subprocess.run: a test that watches what AppKata runs watches `run`, and this isn't AppKata's
@@ -175,7 +188,7 @@ class GitServer:
         self.thread.start()
 
     def url(self, repository: str) -> str:
-        return self.base + urllib.parse.quote(os.path.relpath(os.path.realpath(repository), self.root).replace(os.sep, "/"))
+        return address_of(self.base, self.root, repository)
 
     def close(self) -> None:
         self.httpd.shutdown()
@@ -187,17 +200,21 @@ class GitRedirect:
     """The same answers where there is no openssl to make a certificate with (the Windows tier): git itself is
     told, in a configuration file of the test's own (`env`), to fetch `https://trust.test/<path>` from the
     folder `root`, with the setting a user has for a mirror (`url.<base>.insteadOf`). Nothing is served, and
-    AppKata sees an https address like any other."""
+    AppKata sees an https address like any other. A repository's address ends in `.git` and its folder need not,
+    so each address `url` gives has a setting of its own, to its folder: git takes the longest that matches."""
 
     def __init__(self, root: str, at: str):
         self.root, self.base = os.path.realpath(root), "https://trust.test/"
-        config = os.path.join(at, "gitconfig")
-        with open(config, "w", encoding="utf-8") as f:
+        self.config = os.path.join(at, "gitconfig")
+        with open(self.config, "w", encoding="utf-8") as f:
             f.write('[url "%s/"]\n\tinsteadOf = %s\n' % (self.root.replace("\\", "/"), self.base))
-        self.env = {"GIT_CONFIG_GLOBAL": config}
+        self.env = {"GIT_CONFIG_GLOBAL": self.config}
 
     def url(self, repository: str) -> str:
-        return self.base + urllib.parse.quote(os.path.relpath(os.path.realpath(repository), self.root).replace(os.sep, "/"))
+        address = address_of(self.base, self.root, repository)
+        with open(self.config, "a", encoding="utf-8") as f:
+            f.write('[url "%s"]\n\tinsteadOf = %s\n' % (os.path.realpath(repository).replace("\\", "/"), address))
+        return address
 
     def close(self) -> None:
         pass

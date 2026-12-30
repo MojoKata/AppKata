@@ -11,13 +11,14 @@ Dialog {
     title: "Add trust"
     dialogWidth: 600
     function openWith(text) { p = null; checking = false; score = 3; urlBox.text = text || ""; open(); if (text) check() }
-    function check() { if (!urlBox.text.trim()) return; checking = true; p = null; backend.previewTrust(urlBox.text.trim()) }
+    // (an empty field is checked too: its one message is that the address is required, R7.6.2)
+    function check() { checking = true; p = null; backend.previewTrust(urlBox.text.trim()) }
     Connections { target: backend; function onTrustPreview(res) { if (res.url === urlBox.text.trim()) { root.p = res; root.checking = false } } }
 
     Column {
         width: parent.width; spacing: 8
-        Text { text: "Repository or AppKata.md URL"; color: Theme.muted; font.bold: true; font.pixelSize: 13 }
-        Field { id: urlBox; width: parent.width; height: 42; mono: true; placeholder: "https://github.com/owner/reviews"
+        Text { text: "Trust address"; color: Theme.muted; font.bold: true; font.pixelSize: 13 }
+        Field { id: urlBox; width: parent.width; height: 42; mono: true; placeholder: "https://github.com/owner/reviews.git"
                 error: !!root.p && !!root.p.error; onAccepted: root.check() }
         Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.faint; font.pixelSize: 12
                text: "AppKata.md is looked for in the root or docs/ folder. The commit that last changed it must be signed (GPG or SSH)." }

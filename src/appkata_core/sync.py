@@ -195,22 +195,15 @@ class Preview:
     warnings: list[str] = field(default_factory=list)
     error: str = ""
     repo_dir: str = ""
+    faults: list[str] = field(default_factory=list)        # the code of each fault of an address that is refused (gitsig.ADDRESS_FAULTS)
 
 
 def trust_name(url: str, content: str) -> str:
     """What a Trust is called until the user names it: its repository's owner and name, or its file's title (R7.6.3).
 
-    The repository is the one the address was read to (gitsig.locate): an address of a file names it by a
-    `name.git` part or a forge's words, and the name was read from the whole address as a Source's is
-    (urls.parse), which knows neither, so `https://example.org/jo/reviews.git/docs/AppKata.md` was
-    "docs / AppKata.md" where the same Trust by its repository's address is "jo / reviews" (#1042's review,
-    P1-103)."""
-    repository = url
-    try:
-        repository = gitsig.locate(url).clone_url
-        repository = repository[:-4] if repository[-4:].lower() == ".git" else repository      # (in capitals too, which urls.parse leaves)
-    except gitsig.GitError:
-        pass
+    The repository is the address without the `.git` it ends in (R7.6.1), in capitals too, which a Source's
+    reading of an address (urls.parse) leaves."""
+    repository = url[:-4] if url[-4:].lower() == ".git" else url
     try:
         r = urls.parse(repository)
         if r.kind == "forge":
@@ -336,13 +329,13 @@ def preview_trust(http: Http, url: str, root: str | None = None) -> Preview:
 def _preview_trust(http: Http, url: str) -> Preview:
     try:
         loc = gitsig.locate(url)
-    except gitsig.GitError as e:         # no address a Trust can have (R7.6.1; CR1 #228): said as the dialog's message
-        return Preview(url, "", "", "", "", error=str(e)[:1].upper() + str(e)[1:] + ".")
+    except gitsig.AddressError as e:     # no address a Trust can have (R7.6.1; CR1 #228): each fault a line under the
+        return Preview(url, "", "", "", "", error=e.said("Address"), faults=e.faults)         # dialog's field, whose label is beside it
     dest = tempfile.mkdtemp(prefix="appkata-trust-")
     try:
         tip = gitsig.fetch(loc, os.path.join(dest, "repo"))
         repo = os.path.join(dest, "repo")
-        path = gitsig.find_file(repo, tip, loc.path)
+        path = gitsig.find_file(repo, tip, "")
         # Each file the Trust is made of, its AppKata.md and each key file, with its owner: the commit that last
         # changed it (R10.7, R10.7.3). A folder over a limit is read not at all, and no Trust is added with it.
         owned = gitsig.Owned(repo, tip, path)
@@ -547,9 +540,9 @@ def _preview_trust(http: Http, url: str) -> Preview:
         p.signers = list(signers.values())
         return p
     except gitsig.KeysOverLimit as e:        # the folder as the tip has it (R10.7.1)
-        return Preview(url, "", loc.path, "", "", error=f"{e}.")
+        return Preview(url, "", "", "", "", error=f"{e}.")
     except gitsig.GitError as e:
-        return Preview(url, "", loc.path, "", "", error=str(e))
+        return Preview(url, "", "", "", "", error=str(e))
 
 
 def gitsig_short(fp: str) -> str:

@@ -76,51 +76,68 @@ def git_version() -> tuple[int, ...]:
     return tuple(int(x) for x in m.groups()) if m else ()
 
 
-# ---------------------------------------------------------------- locating the file
+# ---------------------------------------------------------------- a Trust's address
 @dataclass
 class Location:
-    clone_url: str           # what git clones: an https or ssh URL, or the short SSH form (user@host:path)
-    path: str                # AppKata.md path inside the repo ("" = look in the root, then docs/)
-    ref: str = ""            # branch from a /blob/<ref>/ URL
+    clone_url: str           # what git clones: an https or ssh URL, or the short SSH form (user@host:path), of a repository's root
 
 
-# What a Trust's address may be (R7.6.1): an https or an ssh URL, or the short SSH form with its user
-# (user@host:path), and nothing else. Nothing that starts with "-", which git would read as an option, and no
-# "<helper>::<address>", which runs the program git-remote-<helper>. No white space and
-# no control character anywhere in it: `\S` took a NUL, and a program can't be started with one in an
-# argument, which Python says with a ValueError that nothing here expected (#839's review, B1-2).
-_TEXT = r"[^\s\x00-\x1f\x7f]"
+class AddressError(GitError):
+    """A Trust's address that is refused (R7.6.1), with every fault it has, never only the first: `faults` holds
+    the code of each (`ADDRESS_FAULTS`), and an address that is missing has the one, that it is required. `said`
+    writes each in its words ("must end ..."), one a line, after the label that ties them to the value: "Address"
+    under Add trust's field, whose own label stands beside it, and "Trust address" where the message stands apart
+    from the field (a Trust's problem, an import's), which is the error's own text."""
+
+    def __init__(self, faults: list[str]):
+        self.faults = list(faults)
+        super().__init__(self.said("Trust address"))
+
+    def said(self, label: str) -> str:
+        return "\n".join(f"{label} {ADDRESS_FAULTS[fault]}" for fault in self.faults)
+
+
+# What a Trust's address may be (R7.6.1): the root of a git repository, as an https or an ssh URL or in the short
+# SSH form with its user (user@host:path), that ends in ".git", and nothing else. Nothing that starts with "-",
+# which git would read as an option, and no "<helper>::<address>", which runs the program git-remote-<helper>.
+# No white space and no control character anywhere in it: `\S` took a NUL, and a program can't be started with
+# one in an argument, which Python says with a ValueError that nothing here expected (#839's review, B1-2).
+#
+# An address is read once, piece by piece (`_read`), and each piece is held to its rule there, so that every fault
+# an address has is found and told (`faults`), and what is taken is what git is given. Patterns read it before,
+# one for each form, and an address no pattern took was told the whole of what its form is held to.
+#
 # The scheme is in small letters, here and for ssh: git reads no other as a scheme. `SSH://host/x` and `HTTPS://host/x`
 # are to git the remote helper `SSH` or `HTTPS`, a program `git-remote-SSH` that isn't there, so a Trust added with
-# one was accepted and could never be fetched (CR1 #922). Both patterns were matched without regard to case.
-# An https address is `_HTTPS`, below the pieces it shares with an SSH one.
+# one was accepted and could never be fetched (CR1 #922).
+#
 # An SSH address names who signs in and where, and git reads that out of the text in its own way (connect.c): it
 # takes the first "@[" anywhere in the text for the start of a host in brackets, takes a port from those brackets,
 # and reads an `ssh://` URL's percent-encoded characters as the characters themselves before any of that. So
 # `git@example.org:jo/x@[evil.example]:y` and `ssh://example.org/x%40%5Bevil.example:2222%5D/y` were fetched from
 # evil.example, and so were `ssh://example.org?@evil.example/x` and `ssh://example.org%40evil.example/x`, which
 # end ssh's host argument in "@evil.example" (#881's review, B4-2). The class is an address git reads as another
-# host than its reader does, so an SSH address is read here once, strictly (`ssh_target`), and what is read is
-# what git gives ssh: the user and the host are spelled with letters, digits, ".", "-" and "_" alone (the host may
-# be an IPv6 address in brackets instead), the port is a number, and nothing after the host holds "@[".
+# host than its reader does, so what is read here is what git gives ssh: the user and the host are spelled with
+# letters, digits, ".", "-" and "_" alone (the host may be an IPv6 address in brackets instead), the port is a
+# number, and nothing after the host holds "@[".
 # (a user's and a host's letters and digits are ASCII's in the patterns, which take any character outside ASCII beside
 # them: what such a user must be is `_a_user`'s to say, and what such a host, `_a_host`'s)
-_USER = r"(?:[A-Za-z0-9_.]|[^\x00-\x7f])(?:[A-Za-z0-9_.-]|[^\x00-\x7f])*"
-_HOST = r"(?:[A-Za-z0-9_]|[^\x00-\x7f])(?:[A-Za-z0-9._-]|[^\x00-\x7f])*"
-_HOST6 = r"\[[0-9A-Fa-f:.]+\]"
-# (the port: digits, however many, whose number `ssh_target` holds to 65535, which is git's own rule. At most five
+_USER = re.compile(r"(?:[A-Za-z0-9_.]|[^\x00-\x7f])(?:[A-Za-z0-9_.-]|[^\x00-\x7f])*")
+_HOST = re.compile(r"(?:[A-Za-z0-9_]|[^\x00-\x7f])(?:[A-Za-z0-9._-]|[^\x00-\x7f])*")
+_HOST6 = re.compile(r"\[[0-9A-Fa-f:.]+\]")
+# (the port: digits, however many, whose number `_is_port` holds to 65535, which is git's own rule. At most five
 # digits were taken, so `:000022`, port 22 to git and to ssh, was refused where R7.6.1 allows it: CR1 #928)
-_SSH = re.compile(rf"^ssh://(?:({_USER})@)?({_HOST}|{_HOST6})(?::([0-9]+))?(/{_TEXT}*)$")
-# An https address is read as strictly (`https_target`): a user if it has one, the host and a port if it has one, in
-# the same spelling, and then nothing, or "/" and the rest. Any text after "https://" was taken, and git (curl)
-# reads the host out of that text in its own way: what stands before the last "@" ahead of the first "/" is a user
-# and a password, a "\\" counts as a "/", and percent-encoded characters in the host stand for themselves. So
+_PORT = re.compile(r"[0-9]+")
+# An https address is read as strictly: a user if it has one, the host and a port if it has one, in the same
+# spelling, and then "/" and the path. Any text after "https://" was taken, and git (curl) reads the host out of
+# that text in its own way: what stands before the last "@" ahead of the first "/" is a user and a password, a
+# "\\" counts as a "/", and percent-encoded characters in the host stand for themselves. So
 # `https://example.org@evil.example/x`, `https://example.org\\@evil.example/x`, `https://example.org:443@evil.example/x`
 # and `https://%65vil.example/x` were fetched from evil.example, and `https://example.org%2eevil.example/x` from
 # example.org.evil.example (CR1 #923: B4-2's class, asked of git as tests/test_trust.py asks it). A password has no
 # place in an address that is stored, shown and exported, and with one the text before the "@" may be a host and
 # its port: it is refused.
-_HTTPS = re.compile(rf"^https://(?:({_USER})@)?({_HOST}|{_HOST6})(?::([0-9]+))?(/{_TEXT}*)?$")
+#
 # The short form names its user, whoever that is. Without one (host:path) it was taken too, and what is before the
 # colon is then git's to read: a host, an alias of the user's SSH configuration, or a drive of this computer on
 # Windows (`C:\folder`, `c:/folder`). One letter and a colon was refused for that; a digit, "_" or a letter
@@ -128,49 +145,80 @@ _HTTPS = re.compile(rf"^https://(?:({_USER})@)?({_HOST}|{_HOST6})(?::([0-9]+))?(
 # (#839's review, P5-3). With a user before it (`git@c:path`, `git@1:path`) it is a host to every git.
 # A host that is an IPv6 address is written in brackets there (`git@[::1]:path`), and git reads that as SSH on every
 # platform: its first colon has no slash before it, and what starts it is no drive (connect.c's
-# `url_is_local_not_ssh`), and git takes the brackets off for ssh. The form without brackets alone was taken, so
-# this one was refused, with the message below telling its writer to add the user it had (#881's review, C3-1).
-# What stands in the brackets is an IPv6 address and nothing else (`ssh_target`): git also takes `[host:port]`
-# there, and any text at all.
-_SCP = re.compile(rf"^({_USER})@({_HOST}|{_HOST6}):(?!//|:)()({_TEXT}+)$")
-NOT_AN_ADDRESS = ("Trust address unsupported: must be an https or ssh URL of a git repository, "
-                  "or the short SSH form with its user (git@host:path); for a short form without one (host:path), "
-                  "add the user or write an ssh:// URL")
-# What an address in the form of an SSH one is told when it is refused: what such an address is held to (R7.6.1). It was
-# told the line above, an `ssh://` URL and a short form with its user too: to add the user it had, or to write the
-# URL it was, with no word of the "+" in its user, the port over 65535 or the "@[" after its host (CR1 #925).
-NOT_AN_SSH_ADDRESS = ("Trust address unsupported: an SSH address must be ssh://user@host:port/path or user@host:path, with ssh:// in small "
-                      "letters, where the user and "
-                      'the host are spelled with letters, digits, ".", "-" and "_", the host in ASCII (or the host is an IPv6 address in brackets), the '
-                      'port is a number up to 65535, nothing after the host holds "@[", and a short form\'s path neither starts with '
-                      '"-" nor holds "://"')
-# (the form is told by the scheme in any letters: `SSH://` and `HTTPS://` are refused, CR1 #922, and were told the general
-# line above, "it is an https or ssh URL ...", which is what they are, with no word of the capitals: #945's review, B2-4)
-_SSH_FORM = re.compile(r"^(?:(?i:ssh)://|[^\s@/:]+@[^\s/]*:)")
-_HTTPS_FORM = re.compile(r"^(?i:https)://")
-# and what one that starts `https://` is told (CR1 #923), for the same reason
-NOT_AN_HTTPS_ADDRESS = ("Trust address unsupported: an https address must be https://host/path, or https://user@host:port/path with a "
-                        'user or a port, with https:// in small letters, where the user and the host are spelled with letters, digits, ".", "-" and "_" (or the host '
-                        "is an IPv6 address in brackets), a host in another script is one name in every reading of IDNA, the port is a "
-                        "number up to 65535, and no password is written in it")
-# What an https address is told when its host is over one of a name's limits (`_over_a_limit`): that limit, and
-# nothing else. #953 and #963 gave a host its limits and the message above said nothing of them, so an address
-# that met every point it named was refused with it (#965's review, P1-3); the limits were then added to it,
-# which made it 480 characters that its reader had to find the one fault in, and of a host in another script it
-# said "at most 253 characters" of one that is 230 as written and 254 in its IDNA form (P2-1).
-# Each in the owner's form for a message, "<thing> <state>: <cause>", and saying what works, not what the host is
-# over (CR1 #1009; the wording is the owner's).
-# ...and an https address of a file that no forge's words (`blob`, `raw`, `src/branch`) split: where its repository ends (CR1 #1010)
-FILE_WITHOUT_ITS_REPOSITORY = ('Trust address unsupported: the address of a file must name its repository with ".git" at its end '
-                               "(https://host/path/name.git/file.md)")
-# What an https address is told when its path holds what no repository's or file's path does (`_a_plain_path`).
-PATH_NOT_PLAIN = ('Trust address unsupported: the path of an https address must be the names of folders and files between "/" alone '
-                  '(remove "?" or "#" and what follows it, a "." or ".." part, and a control character written as %00 to %1F or %7F)')
-HOST_TOO_LONG = "Trust address unsupported: host name must be less than 254 characters"
-HOST_TOO_LONG_AS_SENT = "Trust address unsupported: host name must be less than 254 characters in its IDNA form"
-PART_TOO_LONG = "Trust address unsupported: each part of the host name must be less than 64 characters"
-PART_TOO_LONG_AS_SENT = "Trust address unsupported: each part of the host name must be less than 64 characters in its IDNA form"
-EMPTY_PART = "Trust address unsupported: each part of the host name must have at least one character"
+# `url_is_local_not_ssh`), and git takes the brackets off for ssh (#881's review, C3-1). What stands in the
+# brackets is an IPv6 address and nothing else: git also takes `[host:port]` there, and any text at all.
+_SHORT_FORM = re.compile(r"[^@/:\\]+@")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_SPACE = re.compile(r"[^\S\x00-\x1f\x7f]")              # white space that is no control character
+_CONTROL_ESCAPED = re.compile(r"%(?:[01][0-9A-Fa-f]|7[Ff])")
+_SLASH_ESCAPED = re.compile(r"%(?:2[Ff]|5[Cc])")
+
+# Each fault an address can have, by its code. A code is stable: the code, and every test, tells one fault from
+# another by it, and the words a fault is told in are made from it (`ADDRESS_FAULTS`), so the words can change, or
+# be translated, with nothing else changing (the owner's rule for a message, "Messages an app shows").
+REQUIRED = "address-required"
+A_FORM = "address-no-form"
+HTTPS_IN_SMALL_LETTERS = "address-https-in-capitals"
+SSH_IN_SMALL_LETTERS = "address-ssh-in-capitals"
+A_USER = "address-user"
+NO_PASSWORD = "address-password"
+AN_HTTPS_HOST = "address-https-host"
+AN_SSH_HOST = "address-ssh-host"
+# (an https host over one of a name's limits is told that limit, and nothing else of its host: `_over_a_limit`. #953
+# and #963 gave a host its limits and the one message there was said nothing of them, so an address that met every
+# point it named was refused with it, #965's review, P1-3; the limits were then added to it, which made it 480
+# characters that its reader had to find the one fault in, P2-1)
+HOST_TOO_LONG = "address-host-too-long"
+HOST_TOO_LONG_AS_SENT = "address-host-too-long-in-idna"
+PART_TOO_LONG = "address-host-part-too-long"
+PART_TOO_LONG_AS_SENT = "address-host-part-too-long-in-idna"
+EMPTY_PART = "address-host-part-empty"
+A_PORT = "address-port"
+A_PATH = "address-no-path"
+A_SHORT_PATH = "address-no-short-path"
+A_SHORT_PATHS_START = "address-short-path-start"
+NO_SCHEME_IN_A_SHORT_PATH = "address-short-path-scheme"
+NO_HOST_IN_BRACKETS_AFTER_ITS_HOST = "address-brackets-after-host"
+# ...and what holds of an address whatever its form, and is told of one whose start is no form's too
+A_ROOT = "address-must-end-in-git"
+NO_SPACE = "address-space"
+NO_CONTROL = "address-control-character"
+NO_QUERY = "address-query"
+NO_FRAGMENT = "address-fragment"
+NO_ESCAPED_SLASH = "address-escaped-slash"
+NO_DOT_PARTS = "address-dot-part"
+# What each is told in, after its label (`AddressError.said`): in the owner's form for a message about a value, what
+# a correct one is or has ("must ..."), never what this one is over or lacks. In the order faults are told: as the
+# address is read, then what holds of the whole of it.
+ADDRESS_FAULTS = {
+    REQUIRED: "is required",
+    A_FORM: "must start with https://, ssh:// or user@",
+    HTTPS_IN_SMALL_LETTERS: "must start with https:// in small letters",
+    SSH_IN_SMALL_LETTERS: "must start with ssh:// in small letters",
+    A_USER: 'must have a user of letters, digits, ".", "_" and "-", with no "-" first',
+    NO_PASSWORD: "must have no password",
+    AN_HTTPS_HOST: ('must have a host of letters, digits, ".", "-" and "_" (a letter, digit or "_" first) that is one name in every '
+                    "reading of IDNA, or an IPv6 address in brackets"),
+    AN_SSH_HOST: 'must have a host of ASCII letters, digits, ".", "-" and "_" (a letter, digit or "_" first), or an IPv6 address in brackets',
+    HOST_TOO_LONG: "must have a host name of less than 254 characters",
+    HOST_TOO_LONG_AS_SENT: "must have a host name of less than 254 characters in its IDNA form",
+    PART_TOO_LONG: "must have host name parts of less than 64 characters",
+    PART_TOO_LONG_AS_SENT: "must have host name parts of less than 64 characters in their IDNA form",
+    EMPTY_PART: "must have at least one character in each part of its host name",
+    A_PORT: "must have a port that is a number up to 65535",
+    A_PATH: 'must have "/" and a path after its host',
+    A_SHORT_PATH: 'must have ":" and a path after its host (user@host:path)',
+    A_SHORT_PATHS_START: 'must have a path that starts with no "-", ":" or "//"',
+    NO_SCHEME_IN_A_SHORT_PATH: 'must have no "://" after its host',
+    NO_HOST_IN_BRACKETS_AFTER_ITS_HOST: 'must have no "@[" after its host',
+    A_ROOT: "must be a git repository root URL (ending in .git)",
+    NO_SPACE: "must have no space",
+    NO_CONTROL: "must have no control character (as %00 to %1F or %7F too)",
+    NO_QUERY: 'must have no "?"',
+    NO_FRAGMENT: 'must have no "#"',
+    NO_ESCAPED_SLASH: 'must have no escaped "/" or "\\" (%2F, %5C)',
+    NO_DOT_PARTS: 'must have no "." or ".." part in its path (as %2E too)',
+}
 
 
 def _a_user(user: str) -> bool:
@@ -189,8 +237,8 @@ def _a_user(user: str) -> bool:
 
 
 def _over_a_limit(host: str) -> str:
-    """Which of a name's limits a host the https pattern took, a name and no address in brackets, is over, as its
-    writer is told (R7.6.1), "" when it is over none: the first of the whole name's 253 characters as it is
+    """Which of a name's limits a host the https pattern took, a name and no address in brackets, is over, as the
+    code of what its writer is told (R7.6.1), "" when it is over none: the first of the whole name's 253 characters as it is
     written, a part with nothing in it, a part's 63 as it is written, a part's 63 in its IDNA form, and the whole
     name's 253 in that form. `_a_host` refuses a host for each (`http._a_name_as_sent`, `http._fits`); this says which,
     for the refusal's message alone, and takes or refuses nothing. A host in ASCII that the pattern took is
@@ -258,74 +306,194 @@ def _is_port(digits: str) -> bool:
     return len(digits) <= 5 and int(digits or "0") <= 65535
 
 
+@dataclass
+class _Read:
+    """An address as it is read (`_read`): its form ("https", "ssh" for an `ssh://` URL, "short" for
+    `user@host:path`, "" for a start that is none of them), whom it names and where, each as it is written (the
+    host without its brackets), what follows the host (None for nothing), and each fault that keeps git from
+    being given it as an address of that form."""
+    form: str = ""
+    user: str = ""
+    host: str = ""
+    port: str = ""
+    path: str | None = None
+    faults: list[str] = field(default_factory=list)
+
+
+def _read(u: str) -> _Read:
+    """Read an address once, piece by piece (R7.6.1): the scheme or the short form's `user@`, then the user, the host
+    and the port as git reads them, then what follows the host. A piece that isn't what its rule takes is a fault,
+    and the reading goes on to the next piece, so every fault is found. No pattern runs over the whole text, and
+    each piece is read once, whatever its length."""
+    r = _Read()
+    start = u[:8].lower()
+    if start == "https://":
+        r.form, rest = "https", u[8:]
+        if not u.startswith("https://"):
+            r.faults.append(HTTPS_IN_SMALL_LETTERS)
+    elif start.startswith("ssh://"):
+        r.form, rest = "ssh", u[6:]
+        if not u.startswith("ssh://"):
+            r.faults.append(SSH_IN_SMALL_LETTERS)
+    elif _SHORT_FORM.match(u):
+        r.form, rest = "short", u
+    else:
+        r.faults.append(A_FORM)
+    a_host = AN_HTTPS_HOST if r.form == "https" else AN_SSH_HOST
+    if r.form == "short":
+        user, _, where = rest.partition("@")            # (the user ends at the first "@", as git reads it)
+        named, password = True, False
+    elif r.form:
+        # what stands before the first "/" names who and where; of that, what stands before the last "@" is the user,
+        # and a password after a ":" there, as git (curl) reads an https one
+        authority, slash, path = rest.partition("/")
+        r.path = slash + path if slash else None
+        userinfo, at, where = authority.rpartition("@")
+        user, colon, _ = userinfo.partition(":")
+        named, password = bool(at), bool(colon)
+    if r.form:
+        if named and not (_USER.fullmatch(user) and _a_user(user)):
+            r.faults.append(A_USER)
+        if password:
+            r.faults.append(NO_PASSWORD)
+        r.user = user if named else ""
+        if where.startswith("["):
+            # a host in brackets is an IPv6 address and nothing else, with a port or the short form's path after it
+            host, bracket, after = where.partition("]")
+            host, colon, rest = host + bracket, after[:1] == ":", after[1:]
+            if not (_HOST6.fullmatch(host) and _an_ipv6(host[1:-1])) or after and not colon:
+                r.faults.append(a_host)
+            r.host = host[1:-1]
+        else:
+            host, colon, rest = where.partition(":")
+            if r.form == "short" and not colon:         # (a short form with no ":": its host ends where a path would start)
+                host = host.partition("/")[0]
+            if not (_HOST.fullmatch(host) and _a_host(host, idna=r.form == "https")):
+                # (a host over one of a name's limits is told that limit alone, where it is an https host but for it)
+                r.faults.append(r.form == "https" and _HOST.fullmatch(host) and _over_a_limit(host) or a_host)
+            r.host = host
+        if r.form == "short":
+            r.path = rest if colon else None
+        elif colon:
+            if not (_PORT.fullmatch(rest) and _is_port(rest)):          # git takes no such number for a port: it stays in the host it gives ssh
+                r.faults.append(A_PORT)
+            r.port = rest
+    if r.form == "ssh":
+        if r.path is None:
+            r.faults.append(A_PATH)
+        else:
+            # what git reads after the host: a URL's percent-encoded characters as themselves
+            read = urllib.parse.unquote(r.path, encoding="latin-1")
+            if "@[" in read:
+                r.faults.append(NO_HOST_IN_BRACKETS_AFTER_ITS_HOST)
+            if _CONTROL.search(read):
+                r.faults.append(NO_CONTROL)
+    elif r.form == "short":
+        if not r.path:
+            r.faults.append(A_SHORT_PATH)
+        else:
+            # The short form's path, as git reads it: one that starts with "-" is "a strange pathname" it won't hand
+            # to ssh, and with "://" anywhere in the address git takes what stands before it for a protocol's name.
+            # For both it starts no ssh at all, so the address was taken and the Trust then failed with git's own
+            # line where the dialog says which addresses a Trust can have (CR1 #927). A URL's path may hold either.
+            if r.path.startswith(("-", ":", "//")):
+                r.faults.append(A_SHORT_PATHS_START)
+            if "://" in r.path:
+                r.faults.append(NO_SCHEME_IN_A_SHORT_PATH)
+            if "@[" in r.path:
+                r.faults.append(NO_HOST_IN_BRACKETS_AFTER_ITS_HOST)
+    if _SPACE.search(u):                                # (white space and control characters, wherever they stand)
+        r.faults.append(NO_SPACE)
+    if _CONTROL.search(u) and NO_CONTROL not in r.faults:
+        r.faults.append(NO_CONTROL)
+    return r
+
+
+def _an_ipv6(text: str) -> bool:
+    try:
+        ipaddress.IPv6Address(text)
+    except ValueError:
+        return False
+    return True
+
+
 def https_target(u: str) -> tuple[str, str, str] | None:
     """Whom an https address names as its user, and the host and port it is fetched from (R7.6.1), "" for no user and
-    for no port, the host without its brackets: None when `u` is no https address a Trust can have. The host is
+    for no port, the host without its brackets: None when `u` is no https address git can be given. The host is
     returned as it is written, and the host and the port name where git connects for that address
     (tests/test_trust.py asks git itself): at the host as written, or, for one written with letters outside ASCII,
     at its IDNA form, which git maps it to itself (`münchen.example` is `xn--mnchen-3ya.example` to git, and
     full-width letters are the plain ones). Nothing here makes that form: a caller that wants the name git
     connects to has the host's IDNA form to make (it said "the host as IDNA maps it" of what is returned, which is
     the text: #945's review, B4-4). Such a host is taken on purpose, as a download's is: it is the same host
-    written another way, never another one (FWC-2; the owner's decision 19: A), which `_a_host` holds it to."""
-    m = _HTTPS.match(u)
-    if not m:
-        return None
-    user, host, port, _ = m.groups()
-    if user and not _a_user(user):
-        return None
-    if host.startswith("["):
-        try:
-            ipaddress.IPv6Address(host[1:-1])
-        except ValueError:
-            return None
-        host = host[1:-1]
-    elif not _a_host(host, idna=True):
-        return None
-    if port and not _is_port(port):
-        return None
-    return user or "", host, port or ""
+    written another way, never another one (FWC-2; the owner's decision 19: A), which `_a_host` holds it to.
+
+    It says who and where, and nothing of the path: an address a Trust can have is a repository's root besides
+    (`address_faults`)."""
+    r = _read(u)
+    return (r.user, r.host, r.port) if r.form == "https" and not r.faults else None
 
 
 def ssh_target(u: str) -> tuple[str, str, str] | None:
     """Whom an SSH address signs in as, at which host and port (R7.6.1), "" for no user and for no port, the host
-    without its brackets: None when `u` is no SSH address a Trust can have. It is what git gives ssh for that
-    address, each of the three as written (tests/test_trust.py asks git itself)."""
-    url = _SSH.match(u)
-    m = url or _SCP.match(u)
-    if not m:
-        return None
-    user, host, port, path = m.groups()
-    if user and not _a_user(user):
-        return None
-    if host.startswith("["):
-        try:
-            ipaddress.IPv6Address(host[1:-1])
-        except ValueError:
-            return None
-        host = host[1:-1]
-    elif not _a_host(host, idna=False):
-        return None
-    if port and not _is_port(port):         # git takes no such number for a port: it stays in the host it gives ssh
-        return None
-    # what git reads after the host: a URL's percent-encoded characters as themselves, the short form's as written
-    read = urllib.parse.unquote(path, encoding="latin-1") if url else path
-    if "@[" in read or (url and re.search(r"[\x00-\x1f\x7f]", read)):
-        return None
-    # The short form's path, as git reads it: one that starts with "-" is "a strange pathname" it won't hand to
-    # ssh, and with "://" anywhere in the address git takes what stands before it for a protocol's name. For
-    # both it starts no ssh at all, so the address was taken and the Trust then failed with git's own line
-    # where the dialog says which addresses a Trust can have (CR1 #927). A URL's path may hold either.
-    if not url and (path.startswith("-") or "://" in path):
-        return None
-    return user or "", host, port or ""
+    without its brackets: None when `u` is no SSH address git can be given. It is what git gives ssh for that
+    address, each of the three as written (tests/test_trust.py asks git itself). As `https_target`, it says
+    nothing of what the path is beyond what changes whom git signs in as, and where."""
+    r = _read(u)
+    return (r.user, r.host, r.port) if r.form in ("ssh", "short") and not r.faults else None
+
+
+def address_faults(u: str) -> list[str]:
+    """The code of every fault the address `u` has as a Trust's (R7.6.1), in the order they are told, and none for
+    one a Trust can have. An address that is missing has the one, that it is required: there is nothing to check further.
+
+    An address is the root of a repository, whatever its form: it ends in `.git`, in any case, with nothing after
+    it, and has no `?`, no `#`, no control character written with `%`, and no `/` or `\\` written with `%`. Those
+    are asked of the whole text, so an address whose start is no form's is told them with that. An https address
+    has a path, with no part that is `.` or `..`.
+
+    - A Trust was added by the address of a file in its repository too: a forge's page of it (`/blob/main/...`),
+      or a path after a `name.git` part. Each reading of such an address was a rule about where the repository
+      ends, found by the cases that broke it (CR1 #1010, #1042's review P1-102, P1-152), and AppKata signs and
+      pushes to a Trust's repository, which a file's address says nothing of. So an address is the repository's
+      and nothing else (the owner's decision of Dec 29), and its file is looked for (R7.6.2).
+    - A `?` or a `#`: one before the `.git` went into the address git was given (`https://example.org/a#/jo/reviews.git`
+      asked the host for `/a`: #1042's review, P1-C151).
+    - An escaped `/` or `\\`: a part of the path was split at the `/` as written and read decoded, so `..%2F` stood
+      where `../` is refused, and the rule that then refused a `.` or `..` part beside an escaped slash still took one
+      between plain names (#1042's review, P2-2). Every one is refused: no repository's path needs it.
+    - A `.` or `..` part of an https path, written out or with `%2e`: sent on for the server to read."""
+    if not u:
+        return [REQUIRED]
+    r = _read(u)
+    found = set(r.faults)
+    if r.form == "https" and r.path is None:
+        found.add(A_PATH)
+    if u[-4:].lower() != ".git":
+        found.add(A_ROOT)
+    if _CONTROL_ESCAPED.search(u):
+        found.add(NO_CONTROL)
+    if "?" in u:
+        found.add(NO_QUERY)
+    if "#" in u:
+        found.add(NO_FRAGMENT)
+    if _SLASH_ESCAPED.search(u):
+        found.add(NO_ESCAPED_SLASH)
+    if r.form == "https" and r.path:
+        # (a part is read as it is used, decoded, and ends at a "/" or a "\\" there too: each part once, no pattern over the path)
+        for part in r.path.split("/"):
+            if (part in (".", "..") or "%" in part or "\\" in part) and not {".", ".."}.isdisjoint(re.split(r"[/\\]", urllib.parse.unquote(part))):
+                found.add(NO_DOT_PARTS)
+                break
+    return sorted(found, key=list(ADDRESS_FAULTS).index)
 
 
 def locate(url: str) -> Location:
-    """A Trust's address is a repository or a file in one (R7.6.1): an `https` or `ssh` URL, or the short
-    SSH form with its user, and nothing else. Anything else is refused with a GitError before git sees it and before
-    anything on this computer is asked about it, whether it is typed in the Add trust box, comes from an
-    imported file somebody else wrote, or is the address a Trust already has:
+    """A Trust's address is the root of a git repository (R7.6.1): an `https` or `ssh` URL, or the short SSH form
+    with its user, that ends in `.git`, and nothing else. Anything else is refused with an AddressError, which
+    names every fault it has, before git sees it and before anything on this computer is asked about it, whether it
+    is typed in the Add trust box, comes from an imported file somebody else wrote, or is the address a Trust
+    already has:
 
     - text that starts with "-" was read by `git clone` as an option (`--upload-pack=<command>` runs the
       command: CR1 #228);
@@ -338,94 +506,15 @@ def locate(url: str) -> Location:
       and so is one with its host in brackets (`[::1]:path`);
     - `nostr://` waits for its own signature check (R10.7)."""
     u = url.strip() if isinstance(url, str) else ""
-    if not (https_target(u) or ssh_target(u)):
-        # (a host over one of a name's limits is told that limit alone, where the address is an https one but for its host)
-        m = _HTTPS.match(u)
-        over = _over_a_limit(m.group(2)) if m and not m.group(2).startswith("[") else ""
-        raise GitError(over or NOT_AN_HTTPS_ADDRESS if _HTTPS_FORM.match(u) else NOT_AN_SSH_ADDRESS if _SSH_FORM.match(u) else NOT_AN_ADDRESS)
-    if u.startswith("https://"):
-        _a_plain_path(u)
-    # (a forge's words and the file's ending in either case; the scheme is in small letters by now)
-    # The ending is asked first, and neither pattern is run on an address without it. Both end in `(.+\.md)$` after
-    # a lazy `.+?`: on an address that doesn't end so, each `/` the lazy part stops at had the rest read to its end
-    # and given up, a time that grows as the square of the path, and nothing bounds a path's length. An https address
-    # with `/blob/b` 40,000 times in it (280,000 characters) held Add trust's check, or an import for each such Trust
-    # of its file, for 12 seconds, and one of a megabyte for minutes (#965's review, P2-6). On an address that
-    # ends `.md` the first place either pattern's words stand is the match, so each reads the address once.
-    a_file = u[-3:].lower() == ".md"
-    m = re.match(r"^(https://[^/]+/.+?)/(?:-/)?(?:blob|raw|src/branch)/([^/]+)/(.+\.md)$", u, re.I) if a_file else None
-    if a_file and u.startswith("https://"):
-        # Where its repository ends, by the first part of the path that is a name followed by `.git` (`name.git`, in
-        # any case). It was split at the first `/` after the host, so `https://example.org/jo/reviews.git/docs/AppKata.md`
-        # gave a repository at `https://example.org`, which is no repository's address (CR1 #1010; the owner's
-        # answer A). No pattern reads the path for it: its parts are looked at once each.
-        host, _, path = u[len("https://"):].partition("/")
-        parts = path.split("/")
-        ends = next((n for n, part in enumerate(parts[:-1]) if len(part) > 4 and part[-4:].lower() == ".git"), None)
-        # ...and where a forge's words stand: after so many parts. A `name.git` part that stands before them, with
-        # something between, ends the repository, and the words are then a folder's name in the file's path. They
-        # were read first wherever they stood, so `https://example.org/jo/reviews.git/assets/raw/photos/AppKata.md`
-        # was the branch `photos` of a repository `.../jo/reviews.git/assets` (#1042's review, P1-152; answer A).
-        # Straight after the part they are the forge's own, on the repository both readings name.
-        words = m.group(1)[len("https://") + len(host) + 1:].count("/") + 1 if m else None
-        if ends is not None and (words is None or ends < words - 1):
-            return Location(f"https://{host}/" + "/".join(parts[:ends + 1]), _named("/".join(parts[ends + 1:])))
-    if m:
-        # (github.com's repository is cloned by its `.git` address; one written with it already is as it is: it was
-        # given the ending again, `.../jo/reviews.git.git`, which is no repository: #1042's review, P1-102)
-        repository = m.group(1)
-        return Location(repository + ".git" if "github.com" in repository and repository[-4:].lower() != ".git" else repository,
-                        _named(m.group(3)), _named(m.group(2)))
-    if a_file and u.startswith("https://"):
-        # An https address of a file with neither: nothing in `https://example.org/jo/reviews/AppKata.md` says where
-        # the repository ends, and such an address is refused, with what a file's address needs (CR1 #1010).
-        raise GitError(FILE_WITHOUT_ITS_REPOSITORY)
-    return Location(u, "")
-
-
-def _a_plain_path(u: str) -> None:
-    """Hold an https address's path to names between `/` alone, or refuse it (PATH_NOT_PLAIN) before git is run:
-    the one rule for the path, for a repository's address as for a file's (R7.6.1; #1042's review, P1-C151 with
-    P1-157 and P1-158).
-
-    - A `?` or a `#`: `https://github.com/jo/reviews/blob/main/AppKata.md?plain=1`, which GitHub's own page
-      offers, no longer ended in `.md`, so it was cloned whole as a repository and Add trust ended with git's
-      "repository not found"; and one before the `.git` part went into the address git was given
-      (`https://example.org/a#/jo/reviews.git/AppKata.md` asked the host for `/a`).
-    - A control character written with `%`: a file's path refused it with the general message (NOT_AN_ADDRESS),
-      which such an address meets, and a repository's path took it and handed it to git.
-    - A `.` or `..` part, written out or with `%2e`: refused only after the clone, by find_file, and in a
-      repository's path sent on for the server to read.
-    - A `.` or `..` part beside a `/` written with `%` (`docs/..%2FAppKata.md`), or a `\\`, written either way:
-      the path was split at the `/` as written and each part decoded alone, but the file's path is decoded whole
-      (`_named`), where `docs/../AppKata.md` stands, so it was again refused only after the clone, and a
-      repository's went to git as written. So a part is read as it is used, decoded, and ends at a `/` or a `\\`
-      there too (#1042's review, P2-2).
-
-    Each part is read once: no pattern runs over the path."""
-    path = u[len("https://"):].partition("/")[2]
-    if "?" in path or "#" in path:
-        raise GitError(PATH_NOT_PLAIN)
-    for part in path.split("/"):
-        if "%" in part or "\\" in part or part in (".", ".."):
-            name = urllib.parse.unquote(part)
-            if re.search(r"[\x00-\x1f\x7f]", name) or not {".", ".."}.isdisjoint(re.split(r"[/\\]", name)):
-                raise GitError(PATH_NOT_PLAIN)
-
-
-def _named(part: str) -> str:
-    """The file or the branch a web address names: its percent-encoded characters stand for
-    themselves. A forge's address of a file, as a browser gives it, has a space as `%20` and an
-    accent as `%C3%A9`; the path was looked for as written, which is no file's name (#839's
-    review, P3-2). A control character is refused written this way too."""
-    name = urllib.parse.unquote(part)
-    if re.search(r"[\x00-\x1f\x7f]", name):
-        raise GitError(NOT_AN_ADDRESS)
-    return name
+    found = address_faults(u)
+    if found:
+        raise AddressError(found)
+    return Location(u)
 
 
 def fetch(loc: Location, dest: str) -> str:
-    """Clone or update a Trust repository into dest; return the commit at the tip."""
+    """Clone or update a Trust repository into dest; return the commit at the tip of its default branch: an
+    address names a repository and no branch of it (R7.6.1)."""
     if os.path.isdir(os.path.join(dest, ".git")) or os.path.isfile(os.path.join(dest, "HEAD")):
         git(dest, "fetch", "--quiet", "--prune", "--force", "origin", "+refs/heads/*:refs/remotes/origin/*")
     else:
@@ -443,8 +532,7 @@ def fetch(loc: Location, dest: str) -> str:
         finally:
             shutil.rmtree(empty, ignore_errors=True)
         os.replace(tmp, dest)
-    ref = f"refs/remotes/origin/{loc.ref}" if loc.ref else "refs/remotes/origin/HEAD"
-    tip = git(dest, "rev-parse", "--verify", "--quiet", ref + "^{commit}", check=False).strip()
+    tip = git(dest, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD^{commit}", check=False).strip()
     if not tip:      # no origin/HEAD (e.g. a local clone): use the default branch
         head = git(dest, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", check=False).strip()
         tip = git(dest, "rev-parse", (head or "refs/remotes/origin/main") + "^{commit}", check=False).strip() or \
@@ -453,17 +541,17 @@ def fetch(loc: Location, dest: str) -> str:
 
 
 def find_file(repo: str, tip: str, hint: str) -> str:
-    """The file the Trust's address names (`hint`), or for an address that names none AppKata.md in
-    the root or in docs/ (R7.6.1, R7.6.2). The names are
+    """A Trust's file in its repository: AppKata.md in the root, then in docs/ (R7.6.2), or, for a Trust of an
+    import whose entry names its file (`hint`, R11.2), that file. The names are
     asked for as they are (`-z`): in git's lines for people a path that holds a character outside
     ASCII, a quote or a backslash is written in quotes with escapes, so a file in a folder of such
     a name was never the one looked for (#839's review, P2-3)."""
     files = set(git(repo, "ls-tree", "-r", "-z", "--name-only", tip).split("\0")) - {""}
     if hint:
-        # The file the address names, or none: its name as it is, else without regard to case (the first of
-        # those, in the order of their names). An address whose file wasn't there was answered with the
-        # root's AppKata.md, the answer for an address that names no file, and the Trust was added for a
-        # file its address doesn't name (#839's review, P3-2).
+        # The file that is named, or none: its name as it is, else without regard to case (the first of
+        # those, in the order of their names). A file that wasn't there was answered with the root's
+        # AppKata.md, the answer where none is named, and the Trust was added for a file nothing named
+        # (#839's review, P3-2).
         same = sorted(f for f in files if f.lower() == hint.lower())
         if hint in files or same:
             return hint if hint in files else same[0]
