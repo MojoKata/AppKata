@@ -1242,7 +1242,6 @@
     211,
     213,
     122,
-    135,
     147,
     148,
     149,
@@ -2807,6 +2806,38 @@
     "scripts/areas.py",
     "docs/requirements/R4-installing-updating-and-uninstalling.md"
    ]
+  },
+  {
+   "id": "U65",
+   "name": "The per-app value \"Trust\" becomes Level, and the Trust table the review table (#135's rename)",
+   "findings": [
+    135
+   ],
+   "files": [
+    "docs/requirements/R10-trust-and-the-appkata-md-file/README.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.1-the-trust-table.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.3-review-sections.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.6-combined-score.md",
+    "docs/requirements/R2-apps-and-sources.md",
+    "docs/requirements/R5-main-window.md",
+    "docs/requirements/R8-writing-reviews.md",
+    "docs/requirements/R12-catalog-perspective.md",
+    "docs/AppKata.md",
+    "src/appkata_core/trustfile.py",
+    "src/appkata_core/scoring.py",
+    "src/appkata_core/catalog.py",
+    "src/appkata/qml/ReviewDialog.qml",
+    "src/appkata/qml/AppDetail.qml",
+    "scripts/demo_data.py",
+    "scripts/make_appkata_md.py",
+    "src/appkata/tour.py",
+    "screenshots/src/render.js",
+    "screenshots/README.md",
+    "tests/test_trust.py",
+    "tests/test_core.py",
+    "tests/test_version_reviews.py",
+    "tests/test_docs_facts.py"
+   ]
   }
  ],
  "findings": [
@@ -3020,16 +3051,36 @@
    "finding": 135,
    "readiness": "ready",
    "files": [
+    "docs/requirements/R10-trust-and-the-appkata-md-file/README.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.1-the-trust-table.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.3-review-sections.md",
+    "docs/requirements/R10-trust-and-the-appkata-md-file/R10.6-combined-score.md",
     "docs/requirements/R2-apps-and-sources.md",
-    "docs/requirements/R7-sources-perspective.md",
-    "docs/requirements/R5-main-window.md"
+    "docs/requirements/R5-main-window.md",
+    "docs/requirements/R8-writing-reviews.md",
+    "docs/requirements/R12-catalog-perspective.md",
+    "docs/AppKata.md",
+    "src/appkata_core/trustfile.py",
+    "src/appkata_core/scoring.py",
+    "src/appkata_core/catalog.py",
+    "src/appkata/qml/ReviewDialog.qml",
+    "src/appkata/qml/AppDetail.qml",
+    "scripts/demo_data.py",
+    "scripts/make_appkata_md.py",
+    "src/appkata/tour.py",
+    "screenshots/src/render.js",
+    "screenshots/README.md",
+    "tests/test_trust.py",
+    "tests/test_core.py",
+    "tests/test_version_reviews.py",
+    "tests/test_docs_facts.py"
    ],
    "related": [
     150
    ],
-   "size": "small",
-   "proof": "The document checks: .venv/bin/python -m pytest tests/test_doccheck.py tests/test_doc_links.py tests/test_docs_facts.py tests/test_public_text.py.",
-   "note": "The stated remedy changes wording only: a Trust (the reviewer's file a user trusts) is defined once and the other place points to it, the per-app value keeps its definition in R10.1.4, and R5.7.6's \"That Trust's Trust value\" is reworded. Renaming the per-app value (the listed alternative) would change the review dialog, the file format and R10: a `refine`, not this fix."
+   "size": "large",
+   "proof": "Tier 1, with the tests of the AppKata.md parser and writer and of the review dialog; the tour and the mockups remade, and a look at the review dialog and the App Detail panel in them.",
+   "note": "The owner's decision of Dec 29 (the walk thru, 20: C): the per-app value \"Trust\" becomes Level, \"the Trust table\" becomes \"the review table\", and R10.6's combined Trust the combined Level; Score keeps its name. U13 (#1051) defined a Trust once and called the per-app value the \"Trust value\" until this rename; #135 stays open for it. The column's name in AppKata.md is the file format: no one uses AppKata yet, so the old name is not read."
   },
   {
    "finding": 136,
