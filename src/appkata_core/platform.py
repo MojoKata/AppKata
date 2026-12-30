@@ -459,6 +459,11 @@ GITS_REPOSITORY = frozenset({
 GITS_CONFIGURATION = frozenset({"GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"})
 
 
+# What keeps a git from asking on a terminal, in every run: git's own question there is off. AppKata is a window,
+# and a question on the terminal it was started from, if it has one, is a question nobody sees: the run can only
+# wait on it until its time is over (the owner's decision of Dec 30, in place of "as the user has it" where the
+# user waits). git_session takes the terminal itself away, for what ssh asks there by itself.
+GIT_ASKS_NO_TERMINAL = {"GIT_TERMINAL_PROMPT": "0"}
 # What keeps a git from asking its user anything, each a way it can: git's own question on a terminal, the program
 # git starts for a password and the one ssh starts (an empty name is no program), and the window of Git Credential
 # Manager, the credential helper Git for Windows turns on in its system configuration. That one reads none of the
@@ -466,7 +471,7 @@ GITS_CONFIGURATION = frozenset({"GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONF
 # `WAYLAND_DISPLAY` is set, and a Trust whose https repository answers 401 (deleted, renamed away, made private)
 # opened it at every background Sync, which nobody asked for and which the run then waited on (CR1 #1046; read from
 # GCM's own `docs/environment.md`). A credential that is stored still works with all four.
-GIT_NEVER_ASKS = {"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS": "", "GCM_INTERACTIVE": "never"}
+GIT_NEVER_ASKS = {**GIT_ASKS_NO_TERMINAL, "GIT_ASKPASS": "", "SSH_ASKPASS": "", "GCM_INTERACTIVE": "never"}
 
 
 def git_env(settings: dict | None = None, env: dict | None = None, user_waits: bool = False) -> dict[str, str]:
@@ -475,10 +480,12 @@ def git_env(settings: dict | None = None, env: dict | None = None, user_waits: b
     the run's own settings over it.
 
     A git never asks, unless the user started what it is run for and waits for it (`user_waits`: Add trust's
-    Check, a review's save and push), where a sign-in window is an answer to what they did; there those four
-    names are as the user has them. Every other run is work AppKata started itself (a Sync, a background check),
-    and is the default, so a run nobody marked asks nothing (R1.3; the owner's decision on #1046). Each run is
-    marked once, where it is called.
+    Check, a review's save and push), where a sign-in window is an answer to what they did. There only a window
+    may ask: git's question on a terminal is off as in every run (GIT_ASKS_NO_TERMINAL), and the other three names
+    are as the user has them, so Git Credential Manager's window opens, and the password program the user has set
+    is the one git and ssh start. Every other run is work AppKata started itself (a Sync, a background check),
+    and is the default, so a run nobody marked asks nothing (R1.3; the owner's decisions on #1046 and of Dec 30).
+    Each run is marked once, where it is called.
 
     AppKata names the repository of every git it runs (`-C`, a clone's folder, an address), and git reads these
     names before that: started from a shell that has `GIT_DIR` (a hook, a rebase's `exec` line, a tool that sets
@@ -489,24 +496,26 @@ def git_env(settings: dict | None = None, env: dict | None = None, user_waits: b
     environment and stay. `env` is a test's: the environment in child_env's place."""
     users = child_env() if env is None else env
     return {**{name: value for name, value in users.items() if (name.upper() if OS == "windows" else name) not in GITS_REPOSITORY},
-            **({} if user_waits else GIT_NEVER_ASKS), **(settings or {})}
+            **(GIT_ASKS_NO_TERMINAL if user_waits else GIT_NEVER_ASKS), **(settings or {})}
 
 
-def git_session(user_waits: bool = False) -> dict:
-    """How a git AppKata runs is started, beside its environment (git_env), as the arguments its start is given: in
-    a session of its own, with no terminal, unless the user started what it is run for and waits (`user_waits`).
+def git_session() -> dict:
+    """How every git AppKata runs is started, beside its environment (git_env), as the arguments its start is
+    given: in a session of its own, with no terminal, whoever waits for it.
 
     ssh asks by itself, on the terminal of the process that started it: a key's passphrase, a password, whether to
     trust a host it hasn't seen are read from `/dev/tty`, which nothing in GIT_NEVER_ASKS reaches. An AppKata
     started from a terminal, whose background Sync fetched an SSH Trust with a key no agent holds or from a host not
     yet known, printed ssh's question there, and the Sync's git waited on it until its time was over (#1057's
     review, P1-1). In a session of its own a git has no terminal, nor has the ssh it starts: ssh then turns to its
-    askpass program, which is none (`SSH_ASKPASS` is empty), and the question fails. Where the user waits the
-    terminal is theirs to answer on, as the four names are theirs (R1.3).
+    askpass program. In a run nobody waits for that is none (`SSH_ASKPASS` is empty), and the question fails.
+    Where the user waits it is the one the user has, a window, and an agent that holds the key answers before
+    any question; with neither, the question fails there too, in place of a question on a terminal that the user
+    of a window never sees (R1.3; the owner's decision of Dec 30: only a window may ask).
 
     Nothing on Windows: a session is POSIX's, and no program AppKata starts there has a console
     (start_programs_as_the_users)."""
-    return {} if user_waits or OS == "windows" else {"start_new_session": True}
+    return {} if OS == "windows" else {"start_new_session": True}
 
 
 def remove_tree(path: str) -> None:

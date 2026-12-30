@@ -49,13 +49,13 @@ def git(repo: str | None, *args: str, env: dict | None = None, check: bool = Tru
         timeout = USER_WAITS_TIMEOUT if user_waits else GIT_TIMEOUT
     cmd = ["git"] + (["-C", repo] if repo else []) + list(args)
     # the user's environment, as every program AppKata starts is given, without the names that tell git which
-    # repository it is in, with what keeps git from asking anything unless the user waits for this run
-    # (platform.git_env), and with git's own settings over it; and no terminal for ssh to ask on, unless the user
-    # waits (platform.git_session)
+    # repository it is in, with what keeps git from asking anything unless the user waits for this run, where only
+    # a window may ask (platform.git_env), and with git's own settings over it; and no terminal for ssh to ask on,
+    # whoever waits (platform.git_session)
     e = git_env({"LC_ALL": "C", **(env or {})}, user_waits=user_waits)
     try:
         p = subprocess.run(cmd, capture_output=True, env=e, input=input, timeout=timeout, **({"cwd": cwd} if cwd else {}),
-                           **git_session(user_waits=user_waits))
+                           **git_session())
     except FileNotFoundError:
         raise GitError("git isn't installed" + (": install Git for Windows (winget install Git.Git)" if os.name == "nt" else "")) from None
     except subprocess.TimeoutExpired:

@@ -43,18 +43,22 @@ manager, PowerShell) is such a program too, and is given the user's environment 
 command's own settings over it. A git AppKata runs is given none of the names by which an
 environment tells git which repository it is in (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`
 and their like): it reads the repository AppKata names. Configuration the environment gives git
-(`GIT_CONFIG_COUNT` and its keys and values) is the user's, and is passed on. A git AppKata runs
-for work it starts itself (a Sync, a background check) asks its user nothing: git's question on
-a terminal, the password programs git and ssh start, and the sign-in window of Git Credential
-Manager, the credential helper Git for Windows turns on, are all off (`GIT_TERMINAL_PROMPT=0`,
-empty `GIT_ASKPASS` and `SSH_ASKPASS`, `GCM_INTERACTIVE=never`), and a credential that is stored
-still works. Such a git is also started with no terminal (a session of its own; on Windows no
-program AppKata starts has a console), so what ssh asks there by itself (a key's passphrase, a
-password, whether to trust a host it hasn't seen) is asked of nobody and fails. Only in an action
-the user starts and waits for (Add trust's **Check**, R7.6.2; a review's save and its push, R8.5)
-are they as the user has them, with the terminal AppKata was started from, so a sign-in window
-may open there. A git the user waits for has ten minutes to end, time for a sign-in, where one
-that asks nothing has two, and one that isn't done by then says how long it waited. AppKata's
+(`GIT_CONFIG_COUNT` and its keys and values) is the user's, and is passed on. No git AppKata runs
+asks anything on a terminal, where the user of a window sees no question: git's question there
+is off in every run (`GIT_TERMINAL_PROMPT=0`), and every git is started with no terminal (a
+session of its own; on Windows no program AppKata starts has a console), so what ssh asks there
+by itself (a key's passphrase, a password, whether to trust a host it hasn't seen) finds none. A
+git AppKata runs for work it starts itself (a Sync, a background check) asks its user nothing at
+all: the password programs git and ssh start, and the sign-in window of Git Credential Manager,
+the credential helper Git for Windows turns on, are off too (empty `GIT_ASKPASS` and
+`SSH_ASKPASS`, `GCM_INTERACTIVE=never`), so ssh's question is asked of nobody and fails, and a
+credential that is stored still works. Only in an action the user starts and waits for (Add
+trust's **Check**, R7.6.2; a review's save and its push, R8.5) are those three as the user has
+them, so only a window may ask there: Git Credential Manager's sign-in window, or the password
+program the user has set, which ssh turns to where it has no terminal. An ssh agent that holds
+the key works in every run, as a stored credential does. A git the user waits for has ten
+minutes to end, time for a sign-in, where one that asks nothing has two, and one that isn't done
+by then says how long it waited. AppKata's
 own setup is such a program too: an
 AppKata it starts is given `--data-dir`'s folder as that argument (R2.11.5).
 An AppKata that AppKata starts itself (**Restart AppKata** to a new version, and the installed
