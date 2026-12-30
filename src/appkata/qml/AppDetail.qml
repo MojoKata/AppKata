@@ -660,7 +660,8 @@ Rectangle {
                 // label (CR1 #1034). The height is the bottom of the sixth line as the text is laid out, 0 where there
                 // is no seventh (backend.markdownFold): six times the font's line spacing is no line's edge, and cut
                 // six whole lines by a pixel and a line after a heading through its middle (#1042's review, P1-301, P1-302).
-                readonly property real fold: backend.markdownFold(notesText, 6, notesText.implicitHeight, notesText.width)
+                // It is asked again when the notes change too: notes as high as the last ones kept their fold (P2-1).
+                readonly property real fold: backend.markdownFold(notesText, 6, notesText.implicitHeight, notesText.width, notesText.text)
                 Text { text: "What's new in " + (root.d.version || ""); color: Theme.text; font.bold: true; font.pixelSize: 14 }
                 MarkdownText {
                     id: notesText; objectName: "notesText"

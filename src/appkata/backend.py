@@ -3530,11 +3530,13 @@ class Backend(QObject):
         """Markdown's code in the window's own monospace font (markdown_code_font; R5.2.2)."""
         return markdown_code_font(text_item, family)
 
-    @Slot(QObject, int, float, float, result=float)
-    def markdownFold(self, text_item, lines: int, _height: float, _width: float) -> float:
+    @Slot(QObject, int, float, float, str, result=float)
+    def markdownFold(self, text_item, lines: int, _height: float, _width: float, _text: str) -> float:
         """Where a rendered Markdown text is folded after so many lines, or 0 for one that has no more
-        (markdown_fold; R5.7.7). The height and the width are the item's, given so that a binding asks again
-        when either changes: the answer is read from the text's own layout."""
+        (markdown_fold; R5.7.7). The height, the width and the text are the item's, given so that a binding asks
+        again when any of them changes: the answer is read from the text's own layout. The text is among them
+        because another text may be as high and as wide and have its lines end elsewhere, and kept the last one's
+        fold (#1042's review, P2-1)."""
         return markdown_fold(text_item, lines)
 
     @Slot(str, "QVariant")

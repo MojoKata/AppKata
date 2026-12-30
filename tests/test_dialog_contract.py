@@ -1251,6 +1251,9 @@ NOTES = {
     "code-and-headings": "# 2.0\n\nNew:\n\n```\napp --new\napp --old\n```\n\n### Fixes\n\n- one\n- two\n- three\n- four",
     "two-lines": "- one fix\n- another",
 }
+# Two notes of one height whose sixth lines end apart: a heading and seven bullets, the heading second or seventh
+# (#1042's review, P2-1)
+SAME_HEIGHT = {at: "\n".join([f"* Fix {n}" for n in range(at)] + ["## What's Changed"] + [f"* Fix {n}" for n in range(at, 7)]) for at in (1, 6)}
 
 
 def test_whats_new_is_six_lines_high_until_show_more_and_short_notes_are_whole(ui, be):
@@ -1285,19 +1288,34 @@ def test_whats_new_is_six_lines_high_until_show_more_and_short_notes_are_whole(u
             assert text.property("height") == whole and more.property("text") == "Show less", kind
             box.setProperty("more", False)
             assert text.property("height") == shown and more.property("text") == "Show more", kind
+        # the fold follows the notes: the panel is one item whose app changes, and notes as high as the last ones change
+        # neither the height nor the width the fold was asked again on, so they kept the last notes' fold: a heading's
+        # line cut through its middle again, or the sixth line hidden. How it slipped past: every kind above differs in
+        # height from the one before it. The class: a value read from a layout, asked again on less than what the
+        # layout is made from (#1042's review, P2-1, Low, a regression of P1-302's fix)
+        folds = {}
+        for at in (1, 6, 1):
+            detail.setProperty("d", {**d, "notes": SAME_HEIGHT[at]})
+            assert running(lambda: text.property("text") == SAME_HEIGHT[at], 2)
+            lines, shown = _lines_of(text), text.property("height")
+            ends = sorted({round(bottom, 2) for _, bottom in lines})
+            folds[at] = (text.property("implicitHeight"), ends[5])
+            assert len(ends) == 8 and ends[5] <= shown == box.property("fold") < ends[5] + 1, (at, shown, ends)
+            assert not [line for line in lines if line[0] < shown < line[1] - 0.01] and sum(bottom <= shown for bottom in ends) == 6, (at, shown, lines)
+        assert folds[1][0] == folds[6][0] and folds[1][1] != folds[6][1], folds      # (what the test stands on: one height, two folds)
         # the fold follows the panel's width: narrower, the same notes wrap to more lines and are still cut at a line's edge
         detail.setProperty("d", {**d, "notes": NOTES["seven-lines"]})
         detail.setProperty("width", 300)
         assert running(lambda: text.property("width") < 300, 2)
         lines = _lines_of(text)
         assert not [line for line in lines if line[0] < text.property("height") < line[1] - 0.01]
-        assert be.markdownFold(None, 6, 0, 0) == 0 and be.markdownFold(text, 0, 0, 0) == 0
+        assert be.markdownFold(None, 6, 0, 0, "") == 0 and be.markdownFold(text, 0, 0, 0, "") == 0
     finally:
         detail.deleteLater()
     with open(os.path.join(qml, "AppDetail.qml"), encoding="utf-8") as f:
         source = f.read()
     assert not re.search(r"maximumLineCount\s*:", source)        # (which a rich text doesn't take)
-    assert "lineSpacing" not in source and "backend.markdownFold(notesText, 6, notesText.implicitHeight, notesText.width)" in source
+    assert "lineSpacing" not in source and "backend.markdownFold(notesText, 6, notesText.implicitHeight, notesText.width, notesText.text)" in source
     assert "**Release notes** for the latest version, collapsed after 6 lines." in " ".join(reqdocs.item("R5.7.7").split())
 
 
