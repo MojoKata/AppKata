@@ -3365,15 +3365,23 @@ def test_a_warning_from_a_thread_of_qts_during_the_hand_over_waits_for_no_python
 # is known to", so main() itself runs here to each end a start has, and the log is read for the line: none from a
 # start that handed over or ended, one from the start that is the one AppKata, and one from the tour, which asks nobody.
 _A_START_ENDS = '''
+import logging
+import os
 import sys
 from appkata import app, single
 how = sys.argv[2]
+with open(os.path.join(sys.argv[1], "home", "pid"), "w") as f:
+    f.write(str(os.getpid()))
 def listens():
     print("the one AppKata", flush=True)
     sys.exit(0)
 single.listen = listens
+def one_at_a_time(a, link):
+    # (a line of the start's own from before it knows which start it is, as the real one writes its warnings)
+    logging.getLogger("appkata").warning("a start that asks who is there: %s", how)
+    return {"handed over": 0, "ended": 1, "the first": None}[how]
 if how != "the tour":
-    app.one_at_a_time = lambda a, link: {"handed over": 0, "ended": 1, "the first": None}[how]
+    app.one_at_a_time = one_at_a_time
 if how == "the tour":
     import appkata.backend
     class Ends:
@@ -3400,13 +3408,27 @@ def test_only_the_start_that_is_the_one_appkata_says_in_the_app_log_that_appkata
     # Every line names its process, the start line the one it says. A start's lines from before it knew it was the
     # one stand before that line since #1029, and a start that hands over writes into the running AppKata's log: in
     # lines that named no process, nothing said whose each was (#1042's review, the question P1-303, answered B).
+    #
+    # #1042's review, P2-3 (Low, a test gap of 42c031d): this asked `(len(lines) > 0) == (lines != [])`, true of
+    # every list, and the starts that hand over or end wrote no line at all, so for them nothing was held. The
+    # class: an assertion over lines nobody asked to be there. So each such start writes a line of its own before
+    # it knows which start it is (the stand-in's warning, as the real one_at_a_time writes its own), the log must
+    # hold it, and every line must name the process that this start was. No AppKata runs beside the start here: a
+    # hand-over's line in the running AppKata's log is the running one's, and #1002's test's.
     from appkata_core import applog
     assert applog.LINE == "%(asctime)s [%(process)d] %(levelname)-7s %(name)s: %(message)s"
+    with open(tmp_path / "home" / "pid", encoding="utf-8") as f:
+        pid = f.read()
     lines = [line for line in _app_log(tmp_path).splitlines() if re.match(r"\d{4}-\d\d-\d\d ", line)]
-    assert (len(lines) > 0) == (lines != []) and all(re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[\d+\] [A-Z]+ +[\w.]+: ", line) for line in lines), lines[:3]
-    assert len({re.match(r"\S+ \S+ \[(\d+)\]", line)[1] for line in lines}) <= 1               # one start, one process
+    asked = [line for line in lines if line.endswith(f" WARNING appkata: a start that asks who is there: {how}")]
+    assert len(asked) == (how != "the tour") and len(lines) >= len(asked) + len(started) > 0, lines     # (the tour asks nobody)
+    for line in lines:
+        named = re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[(\d+)\] [A-Z]+ +[\w.]+: ", line)
+        assert named and named[1] == pid, (pid, line)
+    if how == "the first":
+        assert lines.index(asked[0]) < lines.index(started[0])
     for line in started:
-        assert re.match(r"\S+ \S+ \[(\d+)\]", line)[1] == re.search(r"\(pid (\d+),", line)[1]
+        assert re.search(r"\(pid (\d+),", line)[1] == pid
 
 
 def test_the_app_log_is_set_up_without_saying_that_appkata_started(tmp_path, monkeypatch):
