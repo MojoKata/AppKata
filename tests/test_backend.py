@@ -706,7 +706,7 @@ def test_a_token_typed_for_a_name_idna_2003_and_2008_read_apart_isnt_kept_and_a_
     text = toasts[0][1]
     assert [kind for kind, _ in toasts] == ["error"] and text.startswith(f"Token not kept ({host}): {why} is two different hosts, one by IDNA 2003")
     assert text.endswith(" (write the host in its IDNA 2008 form, xn--…)") and "AppKata" not in text and ", it is" not in text and "No token" not in text
-    assert re.fullmatch(r"Token not kept \([^()]+\): [^()]+( \([^()]+\))? \([^()]+\)", text), text
+    assert re.fullmatch(r"Token not kept \([^()]+\): [^:]+ \([^()]+\)", text), text         # (a reason may name a character, "(U+200C)")
 
 
 @pytest.mark.parametrize("typed, kept", [
