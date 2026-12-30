@@ -135,7 +135,9 @@ database; the App log (R14) is kept in text files.
 
 These follow each platform's convention: per-user, not synced to other machines (Windows
 roaming profiles use `%APPDATA%`; AppKata's cache is machine-specific), and logs kept apart from
-data where the platform says so.
+data where the platform says so. Qt's own caches (compiled QML, the graphics pipeline) are among
+the caches on every system: they are kept in the data folder, under `qt-cache`, also when
+`--data-dir` names another folder, and never in a place of Qt's own choosing (R15.10).
 
 R1.9. **One AppKata at a time.** Starting AppKata while it's already running (from the app menu,
 at login, or by an `appkata://` link, R11.3) hands its arguments to the running AppKata over a

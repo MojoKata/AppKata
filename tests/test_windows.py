@@ -5615,10 +5615,18 @@ def test_on_windows_qts_caches_are_kept_in_the_data_folder_and_the_uninstaller_r
     (tmp_path / "file").write_text("")
     monkeypatch.setattr(platform, "data_dir", lambda: str(tmp_path / "file" / "under-a-file"))
     assert app.qt_cache_in_the_data_folder() == "" and os.environ == users
-    # main() does it on Windows, once the data folder is known and before Qt is
+    # main() does it on every system, once the data folder is known and before Qt is. It was Windows' alone, and on
+    # Linux Qt kept its compiled QML in `~/.cache/AppKata/AppKata`, with `--data-dir` too, where R1.8's table has
+    # "Database and caches" in the data folder (#1042's review, the question P1-205, answered A for the owner's review)
     main = inspect.getsource(app.main)
     assert main.count("qt_cache_in_the_data_folder()") == 1
-    assert main.index('set_own("APPKATA_DATA"') < main.index('if os.name == "nt":\n        qt_cache_in_the_data_folder()') < main.index("from PySide6.QtCore import")
+    call = main.index("\n    qt_cache_in_the_data_folder()\n")                      # at main's own level: under no `if`
+    assert main.index('set_own("APPKATA_DATA"') < call < main.index("from PySide6.QtCore import")
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "requirements", "R1-platform-and-architecture.md"),
+              encoding="utf-8") as f:
+        r1 = " ".join(f.read().split())
+    assert ("Qt's own caches (compiled QML, the graphics pipeline) are among the caches on every system: they are kept in the data folder, under "
+            "`qt-cache`, also when `--data-dir` names another folder, and never in a place of Qt's own choosing (R15.10).") in r1
     # the uninstaller removes both places before it asks about the data, and in a silent uninstall
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "packaging", "windows", "appkata.iss"), encoding="utf-8") as f:

@@ -628,8 +628,8 @@ def qt_cache_in_the_data_folder() -> str:
     """Have Qt keep its caches in AppKata's data folder, under `qt-cache`, and return that folder. Before the
     application is made.
 
-    On Windows Qt wrote its QML cache and its graphics pipeline cache to `%LOCALAPPDATA%\\AppKata\\AppKata\\cache`,
-    its own place for an application of this name, wherever the data folder is: an AppKata given `--data-dir`
+    Qt wrote its QML cache and its graphics pipeline cache to its own place for an application of this name
+    (`%LOCALAPPDATA%\\AppKata\\AppKata\\cache` on Windows, `~/.cache/AppKata/AppKata` on Linux), wherever the data folder is: an AppKata given `--data-dir`
     (or `APPKATA_DATA`) made the default data folder all the same, to hold a cache, and AppKata's uninstaller
     left the folder behind (CR1 #1026; #1022's VM run). Qt has no one setting for the place, so each cache is
     told its own: the QML cache its folder, and the pipeline cache its file, which is read only once there is one
@@ -666,8 +666,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.tour and os.name != "nt":
         set_own("QT_QPA_PLATFORM", "offscreen", unless_set=True)
-    if os.name == "nt":
-        qt_cache_in_the_data_folder()       # before Qt is: its caches are AppKata's data, where the data folder is (R1.8)
+    # Before Qt is: its caches are AppKata's data, where the data folder is, on every system (R1.8). It was Windows'
+    # alone, and on Linux Qt kept its compiled QML in `~/.cache/AppKata/AppKata`, with `--data-dir` too (#1042's
+    # review, the question P1-205, answered A).
+    qt_cache_in_the_data_folder()
     basic_style(qt_args)        # in Qt, never in the environment
 
     from PySide6.QtCore import QMetaObject, Q_ARG, QTimer, QUrl
