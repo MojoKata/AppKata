@@ -410,7 +410,7 @@ script's failure isn't hidden by the `tee`.
 ## What the workflows don't do
 
 - **Signing Windows' installer** (Authenticode): [G#60](https://github.com/MojoKata/AppKata/issues/60), the code-signing certificate.
-- **A signed `SHA256SUMS` covering every file**: a release has each file's `.sha256` and the
+- **A signed `SHA256SUMS` covering every file**: [#1056](https://github.com/MojoKata/AppKata/issues/1056). A release has each file's `.sha256` and the
   AppImage's `.asc`, and no list of them all ([`gpg.md`](gpg.md)).
 - **macOS**: `build.md`'s hand-off to a Mac stays as it is; a `macos-latest` job could sign and
   notarize once Apple's certificate is in secrets.

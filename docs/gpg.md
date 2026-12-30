@@ -106,7 +106,7 @@ meaningful authenticity signal in the meantime.
 ## Publishing signed checksums anyway
 
 AppKata's own releases sign the AppImage itself (above), and have no signed `SHA256SUMS` covering
-every file, the installer included; the installer's own signature is [G#60](https://github.com/MojoKata/AppKata/issues/60).
+every file, the installer included ([#1056](https://github.com/MojoKata/AppKata/issues/1056)); the installer's own signature is [G#60](https://github.com/MojoKata/AppKata/issues/60).
 Even though AppKata doesn't check it ([#115](https://github.com/MojoKata/AppKata/issues/115)), publishing `SHA256SUMS` + `SHA256SUMS.asc` on a release is harmless and good
 practice for users who verify manually:
 
