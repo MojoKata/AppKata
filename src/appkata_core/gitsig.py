@@ -552,22 +552,15 @@ def fetch(loc: Location, dest: str, user_waits: bool = False) -> str:
     return tip
 
 
-def find_file(repo: str, tip: str, hint: str) -> str:
-    """A Trust's file in its repository: AppKata.md in the root, then in docs/ (R7.6.2), or, for a Trust of an
-    import whose entry names its file (`hint`, R11.2), that file. The names are
+def find_file(repo: str, tip: str) -> str:
+    """A Trust's file in its repository: AppKata.md in the root, then in docs/ (R7.6.2). It is looked for, for
+    every Trust, however it is added: nothing names another file. An address named one until it became a
+    repository's root (R7.6.1), and an import's entry still did, by its `path`: any file of the repository, which
+    Add trust of the same address never gave, and an entry written before the repository moved its AppKata.md
+    into docs/ was refused where Add trust found the file (#1057's review, P1-4). The names are
     asked for as they are (`-z`): in git's lines for people a path that holds a character outside
-    ASCII, a quote or a backslash is written in quotes with escapes, so a file in a folder of such
-    a name was never the one looked for (#839's review, P2-3)."""
+    ASCII, a quote or a backslash is written in quotes with escapes (#839's review, P2-3)."""
     files = set(git(repo, "ls-tree", "-r", "-z", "--name-only", tip).split("\0")) - {""}
-    if hint:
-        # The file that is named, or none: its name as it is, else without regard to case (the first of
-        # those, in the order of their names). A file that wasn't there was answered with the root's
-        # AppKata.md, the answer where none is named, and the Trust was added for a file nothing named
-        # (#839's review, P3-2).
-        same = sorted(f for f in files if f.lower() == hint.lower())
-        if hint in files or same:
-            return hint if hint in files else same[0]
-        raise GitError(f"no {hint} in the repository")
     for cand in ("AppKata.md", "docs/AppKata.md"):
         if cand in files:
             return cand

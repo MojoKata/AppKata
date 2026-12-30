@@ -24,7 +24,8 @@ SKIP_PREFS = {"reviewPath"}          # machine-specific
 def export(db: DB, prefs: dict) -> dict:
     trusts = []
     for t in db.all("SELECT * FROM trusts WHERE own=0 ORDER BY id"):
-        trusts.append({"url": t["url"], "name": t["name"], "path": t["path"], "enabled": bool(t["enabled"]), "score": t["score"] or 3,
+        # (no file is named: an import looks for it, as Add trust does, R7.6.2)
+        trusts.append({"url": t["url"], "name": t["name"], "enabled": bool(t["enabled"]), "score": t["score"] or 3,
                        "authorities": [{k: a[k] for k in ("kind", "fingerprint", "key", "name", "email")} | {"enabled": bool(a["enabled"])}
                                        for a in db.all("SELECT * FROM authorities WHERE trust_id=? AND pending=0", (t["id"],))]})
     return {"format": FORMAT, "version": VERSION, "exported": now(),
@@ -136,9 +137,10 @@ _REASON_MOST = 200
 def _said(problem: str) -> str:
     """A problem of the import as it is returned: one line (`one_line`) of `_PROBLEM_MOST` characters at most.
     The file is someone else's, and so is the repository a Trust of it names, and a problem quotes them: a
-    Source's url, a Trust's name and `path`, a file's name in the repository, what git said. Each place that
+    Source's url, a Trust's name, a file's name in the repository, what git said. Each place that
     writes a problem took care of what it quotes, or didn't: a Source's url was written as it came, a Trust's
-    `path` came back in "no <path> in the repository" with its line breaks and 10,000 characters, and
+    `path` (read then, and by nothing since #1057's review, P1-4) came back in "no <path> in the repository"
+    with its line breaks and 10,000 characters, and
     `importFrom` writes each problem to the App log, where the file's own text then started a line (CR1 #955).
     So it is done here, once, for every problem there is.
 
@@ -249,7 +251,7 @@ def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.Ke
     try:
         tip = gitsig.fetch(loc, os.path.join(dest, "repo"))
         repo = os.path.join(dest, "repo")
-        path = gitsig.find_file(repo, tip, t.get("path"))     # the file the export names, else the one looked for (R7.6.2)
+        path = gitsig.find_file(repo, tip)       # looked for, as Add trust looks for it (R7.6.2): an entry names no file
         # The Authorities are the file's, and so are their keys: the tip is judged with them as a sync judges it,
         # the key files first, whose published copies bring each key up to date (R10.7.4). Over a limit nothing
         # of the folder is read, and the Trust isn't added.

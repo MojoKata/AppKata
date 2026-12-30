@@ -335,7 +335,7 @@ def _preview_trust(http: Http, url: str) -> Preview:
     try:
         tip = gitsig.fetch(loc, os.path.join(dest, "repo"), user_waits=True)      # Add trust's Check: the user started it and waits (R1.3)
         repo = os.path.join(dest, "repo")
-        path = gitsig.find_file(repo, tip, "")
+        path = gitsig.find_file(repo, tip)
         # Each file the Trust is made of, its AppKata.md and each key file, with its owner: the commit that last
         # changed it (R10.7, R10.7.3). A folder over a limit is read not at all, and no Trust is added with it.
         owned = gitsig.Owned(repo, tip, path)

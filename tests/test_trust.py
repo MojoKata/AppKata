@@ -32,6 +32,14 @@ def write(repo, text, path="AppKata.md"):
     subprocess.run(["git", "-C", repo, "add", "-A"], check=True)
 
 
+def staged(repo, text, path):
+    """A file put into the next commit without being written to the folder: one whose name no folder may hold (a
+    line break or 500 characters, on Windows), which git holds all the same. (`write` after it, before the
+    commit, would take it out again: its `add -A` stages what the folder has.)"""
+    blob = subprocess.run(["git", "-C", repo, "hash-object", "-w", "--stdin"], input=text.encode(), capture_output=True, check=True).stdout.decode().strip()
+    subprocess.run(["git", "-C", repo, "-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo", "100644", blob, path], check=True)
+
+
 class Repo(str):
     """A test's repository: the folder its commits are made in. `url` is the address it is served at, which is
     what a Trust is added with: a Trust's address is an https or ssh URL, never a folder (R7.6.1)."""
@@ -4021,21 +4029,32 @@ def test_a_key_file_is_read_whatever_characters_its_name_holds(env, gnupg, name)
 
 @pytest.mark.parametrize("folder", ["r\u00e9zensionen", pytest.param('the "best"', marks=no_such_name_on_windows), "\u65e5\u672c"],
                          ids=["an accent", "a quote", "another script"])
-def test_a_trusts_file_is_found_in_a_folder_whatever_characters_its_name_holds(env, folder):
+def test_a_file_in_a_folder_of_another_name_is_no_trusts_file_whatever_characters_the_name_holds(env, folder):
     from appkata_core import transfer
     repo, db, root = env
     write(repo, TABLE + row("Xz", 5), folder + "/AppKata.md")
     first = devtools.commit(repo, "first", ssh_seed=A)
-    assert gitsig.find_file(repo, first, folder + "/AppKata.md") == folder + "/AppKata.md"
-    # (a Trust's file is in such a folder where an import's entry names it: an address names no file, R7.6.1)
+    # the folder's file is listed as it is named, and isn't the one looked for: the root's, then docs/'s (R7.6.2)
+    assert folder + "/AppKata.md" in gitsig.git(repo, "ls-tree", "-r", "-z", "--name-only", first).split("\0")
+    with pytest.raises(gitsig.GitError, match="no AppKata.md in the repository root or docs/ folder"):
+        gitsig.find_file(repo, first)
+    # ...nor where an import's entry names it: an address names no file (R7.6.1), and an entry's `path` is read by
+    # nothing. It was the Trust's file, one Add trust of the same address never gave (#1057's review, P1-4)
     mine = [{"kind": "ssh", "fingerprint": SshKeys().fingerprint(0), "key": SshKeys().key(0)}]
-    out = transfer.apply(db, Http(), {"trusts": [{"url": repo.url, "path": folder + "/AppKata.md", "name": "Reviews", "authorities": mine}]}, root)
+    entry = {"url": repo.url, "path": folder + "/AppKata.md", "name": "Reviews", "authorities": mine}
+    out = transfer.apply(db, Http(), {"trusts": [entry]}, root)
+    assert out["trusts"] == 0 and out["problems"] == ["Reviews: no AppKata.md in the repository root or docs/ folder"], out
+    assert sync.preview_trust(Http(), repo.url).error == "no AppKata.md in the repository root or docs/ folder"
+    # with one in docs/, that is the file, for the import as for Add trust, and at each sync after it
+    write(repo, TABLE + row("Xz", 3), "docs/AppKata.md")
+    devtools.commit(repo, "second", ssh_seed=A)
+    out = transfer.apply(db, Http(), {"trusts": [entry]}, root)
     assert out["trusts"] == 1 and not out["problems"], out
     t = db.one("SELECT id, path FROM trusts")
-    assert t["path"] == folder + "/AppKata.md"
+    assert t["path"] == "docs/AppKata.md" == sync.preview_trust(Http(), repo.url).path and rows(db, t["id"])["Xz"]["trust"] == 3
     tid = t["id"]
-    write(repo, TABLE + row("Xz", 2), folder + "/AppKata.md")
-    devtools.commit(repo, "second", ssh_seed=A)
+    write(repo, TABLE + row("Xz", 2), "docs/AppKata.md")
+    devtools.commit(repo, "third", ssh_seed=A)
     t = synced(env, tid)
     assert t["problem"] == "" and rows(db, tid)["Xz"]["trust"] == 2
 
@@ -6452,10 +6471,15 @@ def test_an_address_that_is_missing_is_told_that_it_is_required_and_nothing_else
 
 
 # ---------------------------------------------------------------- the file a Trust is (R7.6.2; #839's review, P3-2)
-# A Trust's file is looked for in its repository: AppKata.md in the root, then in docs/. An import's entry may name
-# the file (its `path`), and one that isn't there was answered with the root's AppKata.md without a word: a Trust
-# added for a file nothing named. The class is "a fallback for one case that answers another": looking in the root
-# and docs/ is for a Trust nothing names a file of, so a file that is named is that file or a refusal.
+# A Trust's file is looked for in its repository: AppKata.md in the root, then in docs/. An import's entry could name
+# the file (its `path`), and one that wasn't there was answered with the root's AppKata.md without a word: a Trust
+# added for a file nothing named (#839's review, P3-2), so a file that was named was that file or a refusal. Since an
+# address is a repository's root (R7.6.1) nothing else names a file, and the entry's `path` still did: any file of
+# the repository, which Add trust of the same address never gives, and an entry written before the repository moved
+# its AppKata.md into docs/ was refused where Add trust found the file (#1057's review, P1-4; latent). How it
+# slipped past: the walk thru's decision was about what an address is, and an import's entry is no address. The
+# class is "one fact (which file is the Trust's) answered by two rules", so there is one: the file is looked for,
+# for every Trust, however it is added, and an entry's `path` is read by nothing.
 @pytest.fixture
 def folders(env, monkeypatch):
     """A repository with an AppKata.md in its root and in two folders, each with its own row, and every
@@ -6469,29 +6493,21 @@ def folders(env, monkeypatch):
     return repo, first
 
 
-def test_the_file_that_is_named_is_the_one_looked_for_and_no_other(folders):
+def test_a_trusts_file_is_the_one_looked_for_whatever_else_the_repository_holds(folders):
     repo, first = folders
-    found = lambda hint: gitsig.find_file(repo, first, hint)                   # noqa: E731
-    assert found("") == "AppKata.md"                                           # a Trust nothing names a file of (R7.6.2)
-    for path in ("r\u00e9zensionen/AppKata.md", "a b/AppKata.md"):
-        assert found(path) == path
-    # the name is matched without regard to case, as the root's and docs/'s are
-    assert found("R\u00c9ZENSIONEN/appkata.md") == "r\u00e9zensionen/AppKata.md" and found("appkata.MD") == "AppKata.md"
-    for hint in ("nothere/AppKata.md", "r%C3%A9zensionen/AppKata.md", "a b/Other.md", "a b"):
-        with pytest.raises(gitsig.GitError) as e:                              # it was the root's AppKata.md
-            found(hint)
-        assert str(e.value) == f"no {hint} in the repository"
+    assert gitsig.find_file(repo, first) == "AppKata.md"                       # the root's, with one in each of two folders beside it
+    assert list(inspect.signature(gitsig.find_file).parameters) == ["repo", "tip"]         # nothing names another
     git_(repo, "rm", "-q", "AppKata.md")
     write(repo, TABLE, "Docs/APPKATA.md")
     second = devtools.commit(repo, "second", ssh_seed=A)
-    assert gitsig.find_file(repo, second, "") == "Docs/APPKATA.md"
+    assert gitsig.find_file(repo, second) == "Docs/APPKATA.md"                 # then docs/'s, without regard to case
     git_(repo, "rm", "-q", "-r", "Docs")
     third = devtools.commit(repo, "third", ssh_seed=A)
     with pytest.raises(gitsig.GitError, match="no AppKata.md in the repository root or docs/ folder"):
-        gitsig.find_file(repo, third, "")
+        gitsig.find_file(repo, third)                                          # the two folders' files are no Trust's
 
 
-def test_add_trust_looks_for_the_file_and_an_import_takes_the_one_its_entry_names_or_none(env, folders):
+def test_add_trust_and_an_import_look_for_the_same_file_whatever_path_an_entry_names(env, folders):
     from appkata_core import transfer
     repo, db, root = env
     auths = {"authorities": [{"kind": "ssh", "fingerprint": SshKeys().fingerprint(0), "key": SshKeys().key(0)}]}
@@ -6499,22 +6515,40 @@ def test_add_trust_looks_for_the_file_and_an_import_takes_the_one_its_entry_name
     p = sync.preview_trust(Http(), repo.url)
     assert not p.error and (p.path, p.apps) == ("AppKata.md", 1), p.error
     assert sync.preview_trust(Http(), repo.url + "/a%20b/AppKata.md").faults == [gitsig.A_ROOT]
-    # an import whose entry names a file that isn't there adds no Trust: it was the root's, with no problem
-    out = transfer.apply(db, Http(), {"sources": [], "trusts": [{"url": "https://example.org/jo/reviews.git", "path": "gone/AppKata.md", "name": "Reviews", **auths}]}, root)
-    assert out["trusts"] == 0 and out["problems"] == ["Reviews: no gone/AppKata.md in the repository"], out
-    # ...and one that is there is that file, at the import and at each sync after it
-    out = transfer.apply(db, Http(), {"trusts": [{"url": "https://example.org/jo/reviews.git", "path": "a b/AppKata.md", "name": "Reviews", **auths}]}, root)
-    assert out["trusts"] == 1 and out["problems"] == [], out
-    tid = db.one("SELECT id FROM trusts WHERE path=?", ("a b/AppKata.md",))["id"]
-    assert rows(db, tid)["Xz"]["trust"] == 3                                   # that folder's row, not the root's
-    write(repo, TABLE + row("Xz", 1), "a b/AppKata.md")
+    # An import: the same file, whether its entry names none, one that is there, or one that isn't. It was the file
+    # named: `a b/AppKata.md` with its own row for the second, and "no gone/AppKata.md in the repository" for the third
+    for path in (None, "a b/AppKata.md", "gone/AppKata.md", "r\u00e9zensionen/AppKata.md", "\nERROR forged"):
+        db.x("DELETE FROM trusts")
+        entry = {"url": "https://example.org/jo/reviews.git", "name": "Reviews", **auths, **({} if path is None else {"path": path})}
+        out = transfer.apply(db, Http(), {"sources": [], "trusts": [entry]}, root)
+        t = db.one("SELECT id, path FROM trusts")
+        assert out["trusts"] == 1 and out["problems"] == [] and t["path"] == "AppKata.md" == p.path, (path, out)
+        assert rows(db, t["id"])["Xz"]["trust"] == 5, path                     # the root's row, not a folder's
+    # ...and at each sync after it
+    tid = t["id"]
+    write(repo, TABLE + row("Xz", 1))
     devtools.commit(repo, "second", ssh_seed=A)
     t = synced(env, tid)
-    assert (t["problem"], t["path"]) == ("", "a b/AppKata.md") and rows(db, tid)["Xz"]["trust"] == 1
+    assert (t["problem"], t["path"]) == ("", "AppKata.md") and rows(db, tid)["Xz"]["trust"] == 1
+    # An export names no file, and an entry written when the file was in the root is imported once the repository has
+    # moved it into docs/: it is looked for, as Add trust looks for it. With its `path` it was refused
+    written_before = transfer.export(db, {})["trusts"][0]
+    assert "path" not in written_before and written_before["url"] == "https://example.org/jo/reviews.git"
+    os.makedirs(os.path.join(repo, "docs"))
+    git_(repo, "mv", "AppKata.md", "docs/AppKata.md")
+    devtools.commit(repo, "moved", ssh_seed=A)
+    assert sync.preview_trust(Http(), repo.url).path == "docs/AppKata.md"
+    db.x("DELETE FROM trusts")
+    out = transfer.apply(db, Http(), {"trusts": [{**written_before, "path": "AppKata.md"}]}, root)
+    assert out["trusts"] == 1 and out["problems"] == [] and db.one("SELECT path FROM trusts")["path"] == "docs/AppKata.md", out
     said = " ".join(reqdocs.item("R7.6.2").split())
     assert "2. AppKata looks for `AppKata.md` in the repository's root, then in `docs/`. The file must exist." in said and "points to a file" not in said
-    assert "its path must be the file its address names" not in " ".join(reqdocs.item("R11.2").split())
+    r = " ".join(reqdocs.item("R11.2").split())
+    assert "Its file is looked for as Add trust looks for it (R7.6.2): an entry of the file names none, and an export writes none." in r
+    assert "its path must be the file its address names" not in r
     assert not hasattr(transfer, "IMPORT_PATH_IS_ANOTHER_FILE")
+    source = inspect.getsource(transfer)
+    assert '"path"' not in source and "find_file(repo, tip)" in source           # no entry's path is read, and none is written
 
 
 def test_a_clone_takes_its_repository_as_a_repository_whatever_it_starts_with(tmp_path, monkeypatch):
@@ -7526,7 +7560,9 @@ def test_each_problem_of_an_import_is_one_line_of_the_app_log_whatever_of_the_fi
     keys = SshKeys()
     write(repo, TABLE + row("Xz", 5))
     devtools.commit(repo, "first", ssh_seed=A)
-    write(repo, TABLE + row("Xz", 4), "docs/a\nWARNING forged.md")                # a file of the repository, with a name of two lines
+    # a file of the repository with a name of two lines: a key file's, since a Trust's own file is AppKata.md and
+    # nothing names another (#1057's review, P1-4). It is staged, not written: no folder on Windows holds such a name
+    staged(repo, "no key\n", ".appkata/keys/a\nWARNING forged.asc")
     devtools.commit(repo, "second", author="Sam", email="sam@x.org")
     long = "\nERROR forged line\r\u2028\x1b[31m" + "z" * 10000
     auths = {"authorities": exported(keys, 0)}
@@ -7534,23 +7570,24 @@ def test_each_problem_of_an_import_is_one_line_of_the_app_log_whatever_of_the_fi
         "sources": [{"url": long}, {"url": "https://github.com/jo/x" + long, "settings": "abc"}, {"url": "https://github.com/jo/y", "settings": {"asset_filter": "(" + long}},
                     {"url": "https://github.com/jo/z", "settings": {"asset_filters": {long: "(", "linux": "(" + long}}}, {"url": [long]}, long],
         "app_settings": [{"url": [long]}, {long: 1}, long],
-        "trusts": [{"url": repo.url, "name": long, "path": "docs/" + long, **auths}, {"url": repo.url, "path": long, **auths},
+        "trusts": [{"url": repo.url, "name": long, **auths}, {"url": repo.url, "path": long, **auths},
                    {"url": repo.url + long, "name": long, **auths}, {"url": "https://example.org/x.git", "name": long, "authorities": exported(keys, 0) * 2},
-                   {"url": repo.url, "name": long, "authorities": [{"kind": long, "fingerprint": long}]},
-                   {"url": repo.url, "path": "docs/a\nWARNING forged.md", **auths}, {long: long}, long]}, root)
-    assert out["trusts"] == 0 and len(out["problems"]) == 18, [p[:300] for p in out["problems"]]
+                   {"url": repo.url, "name": long, "authorities": [{"kind": long, "fingerprint": long}]}, {long: long}, long]}, root)
+    assert out["trusts"] == 0 and len(out["problems"]) == 17, [p[:300] for p in out["problems"]]
     for p in out["problems"]:
         assert p == one_line(p) and 0 < len(p) <= 700 and "\x1b" not in p and "\u2028" not in p, p[:300]
     # what each quotes: a Source's url, as it came and as it is stored, a filter and its platform, a Trust's name, its
-    # address, its `path`, which git was asked for, and a file's name in the repository
+    # address, and a file's name in the repository. (Its `path` is read by nothing, so quoted by none: it was, in
+    # "no <path> in the repository", until #1057's review, P1-4.)
     problems = "\n".join(out["problems"])
     for quoted in ("ERROR forged line [31m" + "z" * 178 + ": not a repository URL", "https://github.com/jo/xERROR forged line [31m" + "z" * 155 + ": its settings aren't an object; they're left out",
                    "https://github.com/jo/y: the download filter “(?ERROR forged line", "https://github.com/jo/z: the download filter (?ERROR forged line",
-                   "ERROR forged line [31m" + "z" * 178 + ": no docs/ ERROR forged line [31mzzz", f"{repo.url}: no ERROR forged line [31mzzz",
+                   "ERROR forged line [31m" + "z" * 178 + ": the latest change of .appkata/keys/a WARNING forged.asc (",
                    "ERROR forged line [31m" + "z" * 178 + ": " + in_an_import([gitsig.A_ROOT, gitsig.NO_SPACE, gitsig.NO_CONTROL]),
                    "ERROR forged line [31m" + "z" * 178 + ": its authorities name one key twice",
-                   f"{repo.url}: the latest change of docs/a WARNING forged.md ("):
+                   f"{repo.url}: the latest change of .appkata/keys/a WARNING forged.asc ("):
         assert quoted in problems, quoted
+    assert " in the repository" not in problems and "no docs/" not in problems
     # as the App log writes them (`applog.setup`'s format, `importFrom`'s line): a line for each, and no other
     from appkata_core import applog
     line = logging.Formatter(applog.LINE, "%Y-%m-%d %H:%M:%S")
@@ -7577,22 +7614,26 @@ def test_a_problem_of_an_import_longer_than_its_bound_keeps_its_end_where_what_i
     from appkata_core.install import one_line
     repo, db, root = env
     keys = SshKeys()
-    deep = "/".join(["d" * 60] * 8) + "/AppKata.md"
-    write(repo, TABLE + row("Xz", 5), deep)
+    # (The long name is a key file's: every file under the keys folder is one of the Trust's, R10.7.1, and a Trust's
+    # own file is AppKata.md, at no path an entry names, since #1057's review, P1-4. It is staged, not written: no
+    # folder on Windows holds a name of 498 characters.)
+    deep = ".appkata/keys/" + "/".join(["d" * 60] * 7) + "/" + "d" * 53 + ".asc"
+    write(repo, TABLE + row("Xz", 5))
+    staged(repo, "one\n", deep)
     devtools.commit(repo, "first", ssh_seed=A)
-    write(repo, TABLE + row("Xz", 4), deep)
+    staged(repo, "two\n", deep)
     theirs = devtools.commit(repo, "second", author="Sam", email="sam@x.org")           # the latest change, which nobody signed
     name, auths = "N" * 176, {"authorities": exported(keys, 0)}
     far = "https://127.0.0.1:1/" + "a" * 900 + "/reviews.git"
     assert len(deep) == 498 and gitsig.locate(far).clone_url == far
-    out = transfer.apply(db, Http(), {"trusts": [{"url": repo.url, "name": name, "path": deep, **auths}, {"url": repo.url, "name": name, "path": "x" * 900, **auths},
-                                                 {"url": far, "name": name, **auths}, {"url": repo.url, "name": "Short", "path": deep, **auths}]}, root)
-    unsigned, no_file, unreached, short = out["problems"]
+    out = transfer.apply(db, Http(), {"trusts": [{"url": repo.url, "name": name, **auths}, {"url": repo.url, "name": name, "path": "x" * 900, **auths},
+                                                 {"url": far, "name": name, **auths}, {"url": repo.url, "name": "Short", **auths}]}, root)
+    unsigned, with_a_path, unreached, short = out["problems"]
     assert out["trusts"] == 0 and db.all("SELECT 1 FROM trusts") == []
-    for p in (unsigned, no_file, unreached):
+    for p in (unsigned, unreached):
         assert len(p) == 700 and p == one_line(p) and p.count("…") == 1 and p.startswith(f"{name}: ") and p.index("…") == 349, p
-    assert unsigned.startswith(f"{name}: the latest change of dddd") and unsigned.endswith(f"/AppKata.md ({theirs[:7]}) isn't signed by one of its authorities")
-    assert no_file.startswith(f"{name}: no xxxx") and no_file.endswith("xxxx in the repository")
+    assert unsigned.startswith(f"{name}: the latest change of .appkata/keys/dddd") and unsigned.endswith(f"dddd.asc ({theirs[:7]}) isn't signed by one of its authorities")
+    assert with_a_path == unsigned                  # an entry's `path` is read by nothing: it was "no xxxx… in the repository"
     # git's line quotes the whole address and then says why it wasn't reached, in words that are curl's: what follows
     # the address is kept, whatever it says
     after = unreached.split("…")[1]
@@ -7632,12 +7673,13 @@ def test_a_problem_of_an_import_keeps_the_commit_and_what_is_wrong_whatever_a_si
     from appkata_core.install import one_line
     repo, db, root = env
     keys = SshKeys()
-    at, deep = "/".join(["d" * 60] * 2) + "/AppKata.md", "/".join(["e" * 60] * 8) + "/AppKata.md"
-    for path in (at, deep):
-        write(repo, TABLE + row("Xz", 5), path)
+    # (the long name is a key file's, staged and not written, as in the test above)
+    deep = ".appkata/keys/" + "/".join(["e" * 60] * 7) + "/" + "e" * 53 + ".asc"
+    write(repo, TABLE + row("Xz", 5))
+    staged(repo, "first\n", deep)
     devtools.commit(repo, "first", ssh_seed=A)
     name, auths = "N" * 176, {"authorities": exported(keys, 0)}
-    assert (len(at), len(deep)) == (132, 498)
+    assert len(deep) == 498
     # (no reason quotes a name since #1025's P1-11, a key type's, a hash's and a namespace's each say what works: the
     # reason is then under an import's own bound of 200, which stays as the net it was)
     long = {"a key type": (dict(key_type=b"k" * 400, signature_type=b"k" * 400), "key type must be ssh-ed25519, ssh-rsa or ecdsa-sha2-nistp256"),
@@ -7645,17 +7687,16 @@ def test_a_problem_of_an_import_keeps_the_commit_and_what_is_wrong_whatever_a_si
             "a hash": (dict(hash_name=b"h" * 3000), "hash must be sha256 or sha512"),
             "a namespace": (dict(namespace=b"n" * 3000), "namespace must be git")}
     for what, (fields, reason) in long.items():
-        for path in (at, deep):
-            write(repo, TABLE + row("Xz", 4) + f"\n{what}\n", path)
+        staged(repo, f"{what}\n", deep)
         devtools.commit(repo, "second")
         theirs = with_signature(repo, armored(sshsig_blob(**fields)))
         assert gitsig.check_commit(repo, theirs).reason == reason and len(reason) < transfer._REASON_MOST, what
-        out = transfer.apply(db, Http(), {"trusts": [{"url": repo.url, "name": name, "path": at, **auths}, {"url": repo.url, "name": name, "path": deep, **auths}]}, root)
+        out = transfer.apply(db, Http(), {"trusts": [{"url": repo.url, "name": "Short", **auths}, {"url": repo.url, "name": name, **auths}]}, root)
         whole, cut = out["problems"]
         tail = f"({theirs[:7]}) couldn't be verified: {reason}"
         # under the bound it is whole, with the reason's start and end; over it, it keeps the commit, the words and the reason
-        assert whole == f"{name}: the signature on the latest change of {at} {tail}" and len(whole) < 700, (what, whole)
-        assert cut.startswith(f"{name}: the signature on the latest change of eeee") and cut.endswith(f"/AppKata.md {tail}"), (what, cut)
+        assert whole == f"Short: the signature on the latest change of {deep} {tail}" and len(whole) < 700, (what, whole)
+        assert cut.startswith(f"{name}: the signature on the latest change of .appkata/keys/eeee") and cut.endswith(f"eeee.asc {tail}"), (what, cut)
         assert len(cut) == 700 and cut.count("…") == 1 + reason.count("…") and all(p == one_line(p) for p in (whole, cut)), (what, cut)
     assert db.all("SELECT 1 FROM trusts") == []
     # the bound of a piece itself: within it as written, and over it its start and its end around one `…`

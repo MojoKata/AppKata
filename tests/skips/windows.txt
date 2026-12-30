@@ -192,7 +192,7 @@ tests/test_trust.py::test_an_imported_authority_whose_key_has_a_designated_revok
 tests/test_trust.py::test_a_block_is_a_revocation_by_itself_only_when_it_holds_no_key  # gpg not installed
 tests/test_trust.py::test_a_revocation_certificate_published_by_itself_revokes_the_authoritys_key_and_no_other  # gpg not installed
 tests/test_trust.py::test_a_designated_revokers_revocation_counts_where_the_revokers_key_is_known_and_is_kept  # gpg not installed
-tests/test_trust.py::test_a_trusts_file_is_found_in_a_folder_whatever_characters_its_name_holds[a quote]  # Windows has no file names with a quote
+tests/test_trust.py::test_a_file_in_a_folder_of_another_name_is_no_trusts_file_whatever_characters_the_name_holds[a quote]  # Windows has no file names with a quote
 tests/test_trust.py::test_a_commit_whose_key_is_found_nowhere_offers_nobody_as_a_signer_and_is_looked_for_again  # gpg not installed
 tests/test_trust.py::test_an_authoritys_key_found_for_a_commit_is_stored_and_the_change_applied  # gpg not installed
 tests/test_trust.py::test_a_new_signers_key_that_is_found_and_does_not_make_the_signature_good_offers_nobody  # gpg not installed
@@ -250,6 +250,7 @@ tests/test_trust.py::test_a_subkey_only_the_key_server_has_is_found_there_by_an_
 tests/test_trust.py::test_an_import_adds_the_same_trust_whichever_of_the_commits_it_starts_at_the_history_lists_first  # gpg not installed
 tests/test_trust.py::test_add_trust_asks_once_for_a_key_past_its_date_whose_other_commit_a_subkey_of_the_new_copy_signed  # gpg not installed
 tests/test_trust.py::test_a_sync_applies_two_changes_by_a_key_whose_new_subkey_the_key_server_alone_has_and_asks_for_it_once  # gpg not installed
+tests/test_trust.py::test_a_git_nobody_waits_for_has_no_terminal_for_ssh_to_ask_on  # a terminal a program opens by itself is POSIX's (/dev/tty); on Windows no program AppKata starts has a console
 tests/test_appimage_trim.py::*  # the AppImage build's tool, for Linux paths
 tests/test_scripts_executable.py::test_every_script_is_executable_in_git  # not a git work tree (the Windows VM's copy of the sources)
 tests/test_mutate.py::*  # mutation testing's tools, which run on Linux

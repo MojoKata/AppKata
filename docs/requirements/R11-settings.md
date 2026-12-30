@@ -82,7 +82,8 @@ doesn't, the import's problem names the file and the commit. An imported Trust w
 one key twice among its Authorities, an OpenPGP fingerprint in capitals and in small letters
 being one key, isn't added, and the file's other Trusts are. An imported Trust's address is held
 to what a typed one is (R7.6.1), and its problem names each fault of it, each starting "Trust
-address". A Trust of the file that can't be
+address". Its file is looked for as Add trust looks for it (R7.6.2): an entry of the file names
+none, and an export writes none. A Trust of the file that can't be
 read, for whatever reason, is a problem of the import, which goes on with the file's other
 Trusts. So is a Source or a pin that can't be read, and a list of the file's Sources, pins or
 Trusts that isn't a list: the import goes on with what is left, and its message says how many
