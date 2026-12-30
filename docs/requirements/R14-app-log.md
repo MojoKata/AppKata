@@ -16,7 +16,10 @@ A start that the running AppKata takes (R1.9) is a line here that says what the 
 link, a start in the tray, the setup's reason), and never the link itself.
 A start writes "AppKata started", with its process id and the system, once it knows it is the one
 AppKata (R1.9), and the tour, which asks nobody, writes it too. A start that hands over to the
-running AppKata, or ends without opening, writes no such line.
+running AppKata, or ends without opening, writes no such line. Every line names the process that
+wrote it, by its process id in brackets after the time (`[4321]`): a start's lines from before it
+knew it was the one AppKata stand before its "AppKata started" line, and a start that hands over
+writes beside the running AppKata's own.
 
 R14.2.1. An app AppKata launches (R4.3.1.1) writes its own output to `logs/apps/<id>.log` in the
 same folder, keyed by the install's own id (R17.6), so two apps with one name each have their own
