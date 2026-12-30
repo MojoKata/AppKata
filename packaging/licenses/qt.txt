@@ -1,4 +1,4 @@
-Qt 6.12.0, by The Qt Company Ltd. and other contributors: https://www.qt.io
+Qt 6.12.1, by The Qt Company Ltd. and other contributors: https://www.qt.io
 
 The Qt libraries and plugins here are the open-source edition of Qt. Qt offers most of its code
 under the GNU Lesser General Public License, version 3, or the GNU General Public License, version 2
@@ -6,45 +6,45 @@ or 3; some modules only under the GPL version 3. AppKata takes each file under t
 where that is offered, and otherwise under the first license offered: the GPL version 3 (its text is
 LICENSE.txt, beside this file), or the others below. Each repository the libraries and plugins come
 from, with the licenses its files carry (how many files carry each) and the modules it makes; its
-source code is the repository at the tag v6.12.0:
+source code is the repository at the tag v6.12.1:
 
-qtbase (https://github.com/qt/qtbase/tree/v6.12.0)
-  Licenses: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only (4015 files); BSD-3-Clause (503 files); GPL-3.0-only WITH Qt-GPL-exception-1.0 (127 files); GPL-3.0-only (53 files); Unicode-3.0 (8 files); CC0-1.0 (1 file); AFL-2.1 OR GPL-2.0-or-later (1 file); FTL OR GPL-2.0-only (1 file); BSD-2-Clause AND Imlib2 (1 file)
+qtbase (https://github.com/qt/qtbase/tree/v6.12.1)
+  Licenses: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only (4032 files); BSD-3-Clause (503 files); GPL-3.0-only WITH Qt-GPL-exception-1.0 (129 files); GPL-3.0-only (53 files); Unicode-3.0 (8 files); CC0-1.0 (1 file); AFL-2.1 OR GPL-2.0-or-later (1 file); FTL OR GPL-2.0-only (1 file); BSD-2-Clause AND Imlib2 (1 file)
   Modules: Concurrent, Core, DBus, DeviceDiscoverySupport, EglFSDeviceIntegration, EglFsKmsGbmSupport, EglFsKmsSupport, EntryPoint, FbSupport, Gui, HarmonyExtras, InputSupport, KmsSupport, Network, OpenGL, OpenGLWidgets, PrintSupport, Sql, Test, TestInternals, WaylandClient, WaylandGlobal, Widgets, WlShellIntegration, XcbQpa, Xml
 
-qtdeclarative (https://github.com/qt/qtdeclarative/tree/v6.12.0)
-  Licenses: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only (3024 files); BSD-3-Clause (565 files); GPL-3.0-only WITH Qt-GPL-exception-1.0 (135 files); GPL-3.0-only (17 files)
+qtdeclarative (https://github.com/qt/qtdeclarative/tree/v6.12.1)
+  Licenses: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only (3032 files); BSD-3-Clause (565 files); GPL-3.0-only WITH Qt-GPL-exception-1.0 (135 files); GPL-3.0-only (17 files)
   Modules: LabsAnimation, LabsFolderListModel, LabsPlatform, LabsQmlModels, LabsSettings, LabsSharedImage, LabsStyleKit, LabsStyleKitImpl, LabsSynchronizer, LabsWavefrontMesh, PacketProtocol, Qml, QmlCompiler, QmlCore, QmlDebug, QmlDesignSupport, QmlDom, QmlFormat, QmlIntegration, QmlLS, QmlLint, QmlLocalStorage, QmlMeta, QmlModels, QmlNetwork, QmlPreview, QmlToolingSettings, QmlTypeRegistrar, QmlWorkerScript, QmlXmlListModel, Qmltc, Quick, QuickControls2, QuickControls2Basic, QuickControls2BasicStyleImpl, QuickControls2FluentWinUI3, QuickControls2FluentWinUI3StyleImpl, QuickControls2Fusion, QuickControls2FusionStyleImpl, QuickControls2IOS, QuickControls2IOSStyleImpl, QuickControls2Imagine, QuickControls2ImagineStyleImpl, QuickControls2Impl, QuickControls2MacOSStyleImpl, QuickControls2Macos, QuickControls2Material, QuickControls2MaterialStyleImpl, QuickControls2Native, QuickControls2Universal, QuickControls2UniversalStyleImpl, QuickControls2Windows, QuickControls2WindowsStyleImpl, QuickControlsTestUtils, QuickDialogs2, QuickDialogs2QuickImpl, QuickDialogs2Utils, QuickEffects, QuickLayouts, QuickNativeStyle, QuickParticles, QuickShapes, QuickShapesDesignHelpers, QuickTemplates2, QuickTest, QuickTestUtils, QuickVectorImage, QuickVectorImageGenerator, QuickVectorImageHelpers, QuickWidgets, quicktooling, quickwindow
 
-qtsvg (https://github.com/qt/qtsvg/tree/v6.12.0)
-  Licenses: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only (60 files); BSD-3-Clause (2 files)
+qtsvg (https://github.com/qt/qtsvg/tree/v6.12.1)
+  Licenses: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only (61 files); BSD-3-Clause (2 files)
   Modules: Svg, SvgWidgets
 
-qtimageformats (https://github.com/qt/qtimageformats/tree/v6.12.0)
+qtimageformats (https://github.com/qt/qtimageformats/tree/v6.12.1)
   Licenses: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only (31 files)
   Modules: 
 
-qtwayland (https://github.com/qt/qtwayland/tree/v6.12.0)
+qtwayland (https://github.com/qt/qtwayland/tree/v6.12.1)
   Licenses: GPL-3.0-only (244 files); LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only (25 files)
   Modules: WaylandClientFeatures, WaylandCompositor, WaylandCompositorIviapplication, WaylandCompositorPresentationTime, WaylandCompositorQtShell, WaylandCompositorWLShell, WaylandCompositorXdgShell, WaylandEglCompositorHwIntegration, WaylandTextureSharing, WaylandTextureSharingExtension
 
-qtlottie (https://github.com/qt/qtlottie/tree/v6.12.0)
+qtlottie (https://github.com/qt/qtlottie/tree/v6.12.1)
   Licenses: GPL-3.0-only (74 files)
   Modules: Lottie, LottieVectorImageGenerator, LottieVectorImageHelpers
 
-qtquicktimeline (https://github.com/qt/qtquicktimeline/tree/v6.12.0)
+qtquicktimeline (https://github.com/qt/qtquicktimeline/tree/v6.12.1)
   Licenses: GPL-3.0-only (17 files)
   Modules: QuickTimeline, QuickTimelineBlendTrees
 
-qttools (https://github.com/qt/qttools/tree/v6.12.0)
+qttools (https://github.com/qt/qttools/tree/v6.12.1)
   Licenses: GPL-3.0-only WITH Qt-GPL-exception-1.0 (669 files); LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only (148 files); BSD-3-Clause (32 files)
   Modules: Designer, DesignerComponents, Help, Linguist, QDocCatchConversions, QDocCatchGenerators, Tools, UiPlugin, UiTools
 
-qt3d (https://github.com/qt/qt3d/tree/v6.12.0)
+qt3d (https://github.com/qt/qt3d/tree/v6.12.1)
   Licenses: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only (1496 files); BSD-3-Clause (1 file)
   Modules: 3DAnimation, 3DCore, 3DExtras, 3DInput, 3DLogic, 3DQuick, 3DQuickAnimation, 3DQuickExtras, 3DQuickInput, 3DQuickLogic, 3DQuickRender, 3DQuickScene2D, 3DQuickScene3D, 3DRender, quick3dinputplugin
 
-qtscxml (https://github.com/qt/qtscxml/tree/v6.12.0)
+qtscxml (https://github.com/qt/qtscxml/tree/v6.12.1)
   Licenses: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only (97 files); BSD-3-Clause (22 files)
   Modules: Scxml, ScxmlGlobal, ScxmlQml, StateMachine, StateMachineQml
 
@@ -568,7 +568,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
---- Freetype 2 2.14.3 (qtbase/src/3rdparty/freetype) ---
+--- Freetype 2 2.15.0 (qtbase/src/3rdparty/freetype) ---
 
 Optionally used in Qt GUI and platform plugins. Configure with -no-freetype, or -system-freetype to avoid.
 
@@ -1734,7 +1734,7 @@ https://www.mozilla.org/en-US/MPL/2.0/
 
 org.mozilla:rhino
 
---- HarfBuzz-NG 14.5.0 (qtbase/src/3rdparty/harfbuzz-ng) ---
+--- HarfBuzz-NG 15.1.0 (qtbase/src/3rdparty/harfbuzz-ng) ---
 
 Optionally used in Qt GUI. Configure with -system-harfbuzz to force the use of the system library, or -qt-harfbuzz to link statically to the library that is bundled with your Qt version.
 
@@ -1822,7 +1822,7 @@ shall not be misrepresented as the original profile.
 
 (original source location: http://www.color.org/srgbprofiles.xalter)
 
---- LibJPEG-turbo 3.2.0 (qtbase/src/3rdparty/libjpeg) ---
+--- LibJPEG-turbo 3.2.1 (qtbase/src/3rdparty/libjpeg) ---
 
 Used in the qjpeg image plugin. Configure with -system-libjpeg or -no-libjpeg to avoid.
 
@@ -2028,7 +2028,7 @@ We specifically permit and encourage the use of this software as the basis of
 commercial products, provided that all warranty or liability claims are
 assumed by the product vendor.
 
---- LibPNG 1.6.58 (qtbase/src/3rdparty/libpng) ---
+--- LibPNG 1.6.59 (qtbase/src/3rdparty/libpng) ---
 
 Used in the qpng image plugin. Configure with -system-libpng or -no-libpng to avoid.
 
@@ -2625,18 +2625,18 @@ License: Public Domain (CC0-1.0)
 
 Written by Alexander Peslyak - better known as Solar Designer <solar@openwall.com> - in 2001, and placed in the public domain. There's absolutely no warranty.
 
---- MD4C 0.5.3 (qtbase/src/3rdparty/md4c) ---
+--- MD4C 0.6.0 (qtbase/src/3rdparty/md4c) ---
 
 Optionally used in QTextDocument if configured with textmarkdownreader.
 
 License: MIT License (MIT)
 Homepage: https://github.com/mity/md4c
 
-Copyright © 2016-2024 Martin Mitáš
+Copyright © 2016-2026 Martin Mitáš
 
 # The MIT License (MIT)
 
-Copyright © 2016-2024 Martin Mitáš
+Copyright © 2016-2026 Martin Mitáš
 
 Permission is hereby granted, free of charge, to any person obtaining a
 copy of this software and associated documentation files (the “Software”),
@@ -2664,7 +2664,7 @@ License: Public Domain (CC0-1.0)
 
 Written by Colin Plumb in 1993, no copyright is claimed. Ian Jackson <ian@chiark.greenend.org.uk>.
 
---- PCRE2 10.48 (qtbase/src/3rdparty/pcre2) ---
+--- PCRE2 10.49 (qtbase/src/3rdparty/pcre2) ---
 
 Used in Qt Core (QRegularExpression).
 
@@ -2780,7 +2780,7 @@ PCRE2, it must respect the condition, but if package B is software that
 includes package A, the condition is not imposed on package B unless it uses
 PCRE2 independently.
 
---- PCRE2 - Stack-less Just-In-Time Compiler 10.48 (qtbase/src/3rdparty/pcre2) ---
+--- PCRE2 - Stack-less Just-In-Time Compiler 10.49 (qtbase/src/3rdparty/pcre2) ---
 
 Used in Qt Core (QRegularExpression).
 
@@ -3042,7 +3042,7 @@ Copyright (C) 2012-2014 Jean-Philippe Aumasson
 Copyright (C) 2012-2014 Daniel J. Bernstein <djb@cr.yp.to>
 Copyright (C) 2016 Intel Corporation
 
---- SQLite 3.53.4 (qtbase/src/3rdparty/sqlite) ---
+--- SQLite 3.54.1 (qtbase/src/3rdparty/sqlite) ---
 
 Used in Qt SQL Lite plugin. Configure Qt with -system-sqlite or -no-sqlite to avoid.
 
@@ -3051,14 +3051,14 @@ Homepage: https://www.sqlite.org/
 
 The authors disclaim copyright to the source code. However, a license can be obtained if needed.
 
---- TinyCBOR 7.0 (qtbase/src/3rdparty/tinycbor) ---
+--- TinyCBOR 7.1 (qtbase/src/3rdparty/tinycbor) ---
 
 Used for QCborStreamReader and QCborStreamWriter.
 
 License: MIT License (MIT)
 Homepage: https://github.com/intel/tinycbor
 
-Copyright (C) 2015-2025 Intel Corporation
+Copyright (C) 2015-2026 Intel Corporation
 
 MIT License
 
@@ -4161,7 +4161,7 @@ their institutions shall not be used in advertising or otherwise to
 promote the sale, use or other dealings in this Software without
 prior written authorization from the authors.
 
---- Data Compression Library (zlib) 1.3.2 (qtbase/src/3rdparty/zlib) ---
+--- Data Compression Library (zlib) 1.4 (qtbase/src/3rdparty/zlib) ---
 
 Optionally used in Qt Core and development tools. Configure with -system-zlib to avoid.
 
@@ -4684,11 +4684,12 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
---- XSVG (qtbase/src/gui/util) ---
+--- XSVG 0.2.1 (qtbase/src/gui/util) ---
 
 Used in the Qt GUI library.
 
 License: Historical Permission Notice and Disclaimer - sell variant (HPND-sell-variant)
+Homepage: https://cairographics.org/snapshots/
 
 Copyright 2002 USC/Information Sciences Institute
 
@@ -4820,7 +4821,7 @@ Copyright (c) 2007-2008, Apple, Inc.
 
 --- Catch2 2.13.10 (qtbase/src/testlib/3rdparty/catch2) ---
 
-Used for testing of the Qt Test module.
+A standalone header file used for testing of the Qt Test module. Shipped in the private QtTest include directory for convenience.
 
 License: Boost Software License 1.0 (BSL-1.0)
 Homepage: https://github.com/catchorg/Catch2

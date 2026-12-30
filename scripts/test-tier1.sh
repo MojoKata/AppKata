@@ -2,8 +2,9 @@
 # Tier 1 -- the whole local suite (tests/) -- in a container, on the Python and the PySide6 the
 # release carries (packaging/versions.env, R1.2), whatever this machine has: PySide6 6.10
 # and later need glibc 2.34, which a RHEL 8 host lacks. Extra args go to pytest. The environment
-# can override PY_SERIES and PYSIDE to try others. A skip tests/skips/tier1.txt doesn't list fails the
-# run (tests/conftest.py).
+# can override PY_SERIES and PYSIDE to try others; the container is given the PYSIDE it was set up
+# with, which the tests hold their PySide6 to (tests/test_backend.py). A skip tests/skips/tier1.txt
+# doesn't list fails the run (tests/conftest.py).
 #
 # CI runs it in parts, and measured (docs/github-workflows.md): APPKATA_PART=k/n runs part k of n
 # (tests/parts.py); APPKATA_COVERAGE=1 runs the tests under coverage.py (pyproject.toml,
@@ -38,7 +39,7 @@ OUT="$HERE/build/tier1"
 mkdir -p "$OUT"
 [ -z "$APPKATA_COVERAGE" ] || { rm -rf "$OUT/coverage" && mkdir "$OUT/coverage"; }
 exec docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/home -e QT_QPA_PLATFORM=offscreen -e PYTHONDONTWRITEBYTECODE=1 \
-    -e APPKATA_SKIPS="${APPKATA_SKIPS-tier1}" -e FAKETIME -e APPKATA_TZ -e APPKATA_PART -e APPKATA_COVERAGE -e APPKATA_DURATIONS \
+    -e APPKATA_SKIPS="${APPKATA_SKIPS-tier1}" -e PYSIDE="$PYSIDE" -e FAKETIME -e APPKATA_TZ -e APPKATA_PART -e APPKATA_COVERAGE -e APPKATA_DURATIONS \
     -v "$HERE:/src:ro" -v "$SITE:/site:ro" -v "$OUT:/out" "$IMG" sh -c \
     'if [ -n "$FAKETIME" ]; then export LD_PRELOAD=/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1; else unset FAKETIME; fi
     if [ -n "$APPKATA_TZ" ]; then export TZ="$APPKATA_TZ"; fi

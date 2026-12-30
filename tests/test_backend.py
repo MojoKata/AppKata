@@ -3928,20 +3928,29 @@ def test_a_first_start_that_cant_listen_for_the_starts_after_it_ends_and_says_so
 
 # PR #970's review, P2-3: what Qt is told and what a started app is given, by a start's own choice of its backend
 # (tests/test_windows.py has the decision, and the class). In a process of its own: the choice is the process's.
+# U64 (#1023): software is the tour's alone, so the tour's start is the one that chooses it, and a Windows start
+# chooses nothing.
 _CHOOSES_ITS_BACKEND = '''
 import json, os, subprocess, sys
 from appkata import app
 from appkata_core import windows
 names = ("QT_QUICK_BACKEND", "QMLSCENE_DEVICE")
-chose = app.draw_in_software(False, windows=True)
+chose = app.draw_in_software(sys.argv[1] == "tour")
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
 given = []
 subprocess.Popen = lambda cmd, **kw: given.append(dict(os.environ if kw.get("env") is None else kw["env"]))
 windows.launch(os.path.join(os.sep, "apps", "app.exe"))         # as Open starts an installed app on Windows
 qt = QGuiApplication([])
+from PySide6.QtCore import QUrl
+from PySide6.QtQml import QQmlComponent, QQmlEngine
+engine = QQmlEngine()
+made = QQmlComponent(engine)
+made.setData(b'import QtQuick\\nText { text: "laid out"; property int rendering: renderType }', QUrl())
+text = made.create()                    # a Text's own rendering, which its layout follows (design metrics but for native)
 print(json.dumps({"chose": chose, "qt": QQuickWindow.sceneGraphBackend(),
                   "text": QQuickWindow.textRenderType().name,
+                  "a text": {0: "QtRendering", 1: "NativeRendering", 2: "CurveRendering"}.get(text.property("rendering")),
                   "given": {k: v for k, v in given[0].items() if k in names},
                   "own": {k: v for k, v in os.environ.items() if k in names}}), flush=True)
 w = QQuickWindow()                      # ...and what a window is then drawn with, on a line of its own
@@ -3951,37 +3960,44 @@ print(json.dumps({"drawn in software": w.rendererInterface().graphicsApi() == QS
 '''
 
 
+@pytest.mark.parametrize("start", ["tour", "window"])
 @pytest.mark.parametrize("users", [{}, {"QT_QUICK_BACKEND": "rhi"}, {"QMLSCENE_DEVICE": "rhi"}])
-def test_the_software_backend_is_chosen_in_qt_and_an_app_started_on_windows_is_given_only_the_users_own_choice(tmp_path, monkeypatch, users):
+def test_only_the_tour_chooses_the_software_backend_in_qt_and_an_app_started_on_windows_is_given_only_the_users_own_choice(tmp_path, monkeypatch, users, start):
     for name in ("QT_QUICK_BACKEND", "QMLSCENE_DEVICE"):
         monkeypatch.delenv(name, raising=False)
     for name, value in users.items():
         monkeypatch.setenv(name, value)
-    ran = _runs(tmp_path, _CHOOSES_ITS_BACKEND)
+    ran = _runs(tmp_path, _CHOOSES_ITS_BACKEND, start)
     assert ran is not None, "still running"
     lines = [json.loads(line) for line in ran.stdout.strip().splitlines() if line.startswith("{")]
     assert lines, ran.stderr
     said, drawn = lines[0], (lines[1]["drawn in software"] if len(lines) > 1 else None)
-    # PR #1022's review, P1-4: a Windows start with a backend named was held to curve text (R5.2.2) only by where the
-    # call sits in draw_in_software's source, which a condition on `windows` around it would still pass. This is that
-    # start, run: the text rendering Qt was told is asked too. The software start leaves Qt's default, which the
-    # software backend never reads.
-    if users:           # the user's choice is the way back, and it is the started app's too, as the user set it
-        assert said == {"chose": False, "qt": "", "text": "CurveTextRendering", "given": users, "own": users}
+    # PR #1022's review, P1-4: a Windows start with a backend named was held to its text rendering (R5.2.2) only by
+    # where the call sits in draw_in_software's source. This is that start, run: the text rendering Qt was told is
+    # asked too, and the rendering a Text then has. PR #1040's review, P1-6: the tour asks for native text as well. The
+    # software backend draws every rendering alike, but a Text lays its text out by the one it has, with Qt's design
+    # metrics for every rendering but native, which on Windows gives other widths: the tour left Qt's default, so its
+    # screenshots and layout check measured text laid out as no user's window lays it.
+    if start == "tour" and not users:   # the tour's default: software, for this process alone
+        assert said == {"chose": True, "qt": "software", "text": "NativeTextRendering", "a text": "NativeRendering", "given": {}, "own": {}}
+        assert ran.returncode == 0 and drawn is True, ran.stderr
+        return
+    # every other start chooses nothing, and the user's choice, where there is one, is the started app's too, as set
+    assert said == {"chose": False, "qt": "", "text": "NativeTextRendering", "a text": "NativeRendering", "given": users, "own": users}
+    if users:
         # CR1, #989: what the window is drawn with is asked here, where it can tell the cases apart. This test's
         # platform (offscreen) draws in software whenever no backend is named, chosen or not, so "drawn in software"
-        # in the default case was true with draw_in_software() taken out, and proved nothing; with the user's
-        # name set it draws with the graphics card's API, which a choice made over the user's would not. Where
-        # the machine has no such API to draw with, Qt ends the process as it makes the window, and says so.
+        # with no name set proves nothing; with the user's name set it draws with the graphics card's API, which a
+        # choice made over the user's would not. Where the machine has no such API to draw with, Qt ends the
+        # process as it makes the window, and says so.
         assert drawn is False or (drawn is None and ran.returncode != 0 and "graphics" in ran.stderr.lower()), (drawn, ran.returncode, ran.stderr[-500:])
-    else:               # Windows' default: software, for this process alone. That it draws so is the VM's to show (`QSG_INFO=1`).
-        assert said == {"chose": True, "qt": "software", "text": "QtTextRendering", "given": {}, "own": {}}
-        assert ran.returncode == 0 and drawn is True, ran.stderr
+    else:               # Windows' default and every system's: the graphics card's, Qt's own choice. That it draws so is the VM's to show (`QSG_INFO=1`).
+        assert ran.returncode == 0, ran.stderr
 
 
 # CR1, #933 (U60): what ended AppKata on Windows about a second after Install, with the graphics card's backend. Qt
 # 6.12 keeps a Text's glyph nodes when its glyphs are laid out again and empties each where it is, still in the
-# renderer's batch (app.draw_text_as_curves has the two faults that follow, one still in 6.12.1). App Detail's README
+# renderer's batch (app.draw_text_natively has the two faults that follow, one still in 6.12.1). App Detail's README
 # is laid out again whenever it moves, being over 10,000 characters: the row that appears above it as an install
 # starts was enough, and so is a scroll. It is no fault of Windows': the same start, from the same sources, ended
 # with a segmentation fault here on Linux, and Linux draws with the graphics card's backend by default.
@@ -3994,10 +4010,14 @@ def test_the_software_backend_is_chosen_in_qt_and_an_app_started_on_windows_is_g
 # runs the whole batch renderer and draws nothing: a long README with what READMEs have (a table, code in a block
 # and in a line, a link), under a row that comes and goes, its color changed as a change of theme does, and
 # scrolled. Before the fix this process ended with SIGSEGV at the row's first appearance, 3 of 3.
+#
+# U64 (#1023): native text in place of U60's curves. On Qt 6.12.0 this process ends with SIGSEGV 3 of 3 with native
+# text, as with the default (the reset matrix); on 6.12.1 it passes with either here, since the distance-field
+# fault's pure virtual call is Windows' (the VM's to show), so the rendering asked is held below by name.
 _LAYS_A_LONG_README_OUT_AGAIN = r"""
 import json, sys
 from appkata import app
-software = app.draw_in_software(False)        # the environment names the graphics card's backend: Linux's default, and Windows' way back
+software = app.draw_in_software(False)        # a start that isn't the tour's: the graphics card's backend, every system's default
 from appkata.backend import markdown_code_font
 from PySide6.QtCore import QObject, QUrl, Slot
 from PySide6.QtGui import QGuiApplication
@@ -4065,6 +4085,79 @@ print(json.dumps({"software": software, "text": QQuickWindow.textRenderType().na
 """
 
 
+# CR1, #1023 (U64): which of Qt 6.12's text faults a start meets is the patch release's (6.12.1 fixes the reset
+# renderer matrix that 6.12.0 has), so what the test below proves holds only for the PySide6 it runs on. How it could
+# slip past: a .venv made before the pin moved keeps its PySide6 until docs/build.md's pip line is run again, and
+# every test then passes or fails on a Qt that no build carries. The class is a test of Qt's behavior run on a Qt
+# other than the pinned one. So the tests' PySide6 and its shiboken6 are asked to be versions.env's PYSIDE, or the
+# environment's PYSIDE where it names one to try (as the builds take it), with what to do when they aren't.
+# PR #1040's review, P1-4 (the owner's answer, A): what AppKata says it runs on, pyproject.toml's range, takes the pin
+# and leaves out every release R5.2.2 names as ending AppKata with native text, so a bare `pip install -e .` or an old
+# .venv never meets it. How it slipped past: the range was read by no test.
+QT_ENDS_NATIVE_TEXT = ("6.12.0",)
+
+
+def test_the_tests_run_on_the_pyside6_the_builds_carry():
+    import PySide6
+    import shiboken6
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "packaging", "versions.env"), encoding="utf-8") as f:
+        pinned = re.search(r'^: "\$\{PYSIDE:=([\d.]+)\}"', f.read(), re.M).group(1)
+    pinned = os.environ.get("PYSIDE") or pinned
+    assert (PySide6.__version__, shiboken6.__version__) == (pinned, pinned), (
+        f"PySide6 {PySide6.__version__} unsupported: the builds carry {pinned} "
+        "(run docs/build.md's pip install line again)")
+    import tomllib
+    from packaging.requirements import Requirement
+    with open(os.path.join(here, "pyproject.toml"), "rb") as f:
+        takes = [Requirement(d) for d in tomllib.load(f)["project"]["dependencies"]]
+    takes = next(r.specifier for r in takes if r.name == "PySide6-Essentials")
+    import reqdocs
+    for version in QT_ENDS_NATIVE_TEXT:
+        assert f"on {version} it had the same fault" in " ".join(reqdocs.item("R5.2.2").split())
+    assert takes.contains(pinned) and not any(takes.contains(v) for v in QT_ENDS_NATIVE_TEXT), str(takes)
+
+
+# PR #1040's review, P1-2: the test above takes the environment's PYSIDE, as the builds do, and scripts/test-tier1.sh
+# offers it ("PYSIDE=6.12.2 scripts/test-tier1.sh" installs that one for its container), but the container was given
+# no PYSIDE, so there the test read versions.env alone and failed every trial, with advice wrong for that run. How it
+# slipped past: every run of tier 1 took the pin. The class is a name a tier acts on that its container isn't given.
+# So tier 1 itself is run, its setup and docker stood in for, and what its container would be given is asked.
+@pytest.mark.skipif(os.name == "nt", reason="tier 1 runs on Linux")
+@pytest.mark.parametrize("named", [None, "6.99.9"])
+def test_tier_1_tells_its_container_the_pyside6_it_installed(tmp_path, named):
+    import shutil
+    import subprocess
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "scripts", "lib-tier1.sh"), encoding="utf-8") as f:
+        setup = f.read()
+    # the setup that stands in does what the real one does with the name: versions.env decides it, unless it is set
+    assert '. "$1/packaging/versions.env"' in setup and '"PySide6-Essentials==$PYSIDE" "shiboken6==$PYSIDE"' in setup
+    for rel in ("scripts/test-tier1.sh", "packaging/versions.env"):
+        os.makedirs(tmp_path / os.path.dirname(rel), exist_ok=True)
+        shutil.copy(os.path.join(here, rel), tmp_path / rel)
+    (tmp_path / "scripts" / "lib-tier1.sh").write_text(
+        'tier1_setup() { . "$1/packaging/versions.env"; PYT="$1/py"; IMG=img; SITE="$1/site"; }\n')
+    stubs = {"coworker/bin/deps": "exit 0\n",
+             # docker: what the container would be given as PYSIDE, by `-e NAME=value` or by `-e NAME` from its own
+             "bin/docker": 'while [ $# -gt 0 ]; do\n  if [ "$1" = -e ]; then\n'
+                           '    case $2 in PYSIDE=*) echo "$2" ;; PYSIDE) [ -z "${PYSIDE+x}" ] || echo "PYSIDE=$PYSIDE" ;; esac\n'
+                           '    shift\n  fi\n  shift\ndone\n'}
+    for rel, body in stubs.items():
+        os.makedirs(tmp_path / os.path.dirname(rel), exist_ok=True)
+        (tmp_path / rel).write_text("#!/bin/sh\n" + body)
+        os.chmod(tmp_path / rel, 0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("APPKATA_", "PYSIDE", "PY_SERIES", "FAKETIME"))}
+    env["PATH"] = f"{tmp_path / 'bin'}{os.pathsep}{env.get('PATH', '')}"
+    if named:
+        env["PYSIDE"] = named
+    ran = subprocess.run(["sh", str(tmp_path / "scripts" / "test-tier1.sh")], env=env, capture_output=True, text=True, timeout=60)
+    assert ran.returncode == 0, ran.stderr
+    with open(os.path.join(here, "packaging", "versions.env"), encoding="utf-8") as f:
+        pinned = re.search(r'^: "\$\{PYSIDE:=([\d.]+)\}"', f.read(), re.M).group(1)
+    assert ran.stdout.split() == [f"PYSIDE={named or pinned}"], (ran.stdout, ran.stderr)
+
+
 def test_a_long_readme_laid_out_again_under_the_graphics_cards_backend_doesnt_end_appkata(tmp_path, monkeypatch):
     monkeypatch.delenv("QMLSCENE_DEVICE", raising=False)
     monkeypatch.setenv("QT_QUICK_BACKEND", "rhi")           # the graphics card's backend, named: offscreen, Qt takes the software one
@@ -4077,26 +4170,29 @@ def test_a_long_readme_laid_out_again_under_the_graphics_cards_backend_doesnt_en
     # the README is App Detail's own kind of text, which lays it out once more to put its code in the window's font
     # (PR #1022's VM run, finding 1): 4 runs of code a section, once the text is made
     assert said.pop("runs of code in the window's font")[-1] == 4 * 45
-    assert said == {"software": False, "text": "CurveTextRendering", "batch renderer": True, "changes": 19}
+    assert said == {"software": False, "text": "NativeTextRendering", "batch renderer": True, "changes": 19}
     # the rule is the main window's, for every system (PR #1022's review, P1-3), with Windows' default beside it
     import reqdocs
     text = " ".join(reqdocs.item("R5.2.2").split())
     # ...naming the renderings that have the fault, and every change that sets it off: only a move needs a long text (P1-2)
-    assert ("With the graphics card's backend, on any system, AppKata asks Qt to draw its text as curves (Qt's curve "
-            "renderer). Qt 6.12's other text rendering (distance field, its default, and native on 6.12.0) ends AppKata "
+    assert ("With the graphics card's backend, on any system, AppKata asks Qt to draw its text natively (Qt's native "
+            "text rendering, the system's own glyphs). Qt 6.12's default text rendering (distance field) ends AppKata "
             "when a text is laid out again after it was drawn: its text, color or width changed, or a text of more "
-            "than 10,000 characters moved (a fault of Qt's). Curves are what AppKata asks for, not all Qt draws: color "
-            "glyphs (emoji) and fonts that don't scale smoothly (bitmap fonts) Qt still draws natively. That backend is "
-            "every system's default but Windows' (R15.13).") in text
-    # P1-1: "every Text is drawn as curves" claimed more than Qt does. The function's own words say what is asked, which
-    # glyphs Qt keeps native and uses again, and how far each fault reaches them
+            "than 10,000 characters moved (a fault of Qt's). Native text holds from Qt 6.12.1, the version AppKata "
+            "carries; on 6.12.0 it had the same fault. That backend is every system's default, Windows' included "
+            "(R15.13). The tour, which draws with Qt's software backend, asks for native text too: Qt lays a text out "
+            "by the rendering asked, with its design metrics for every rendering but native, so the tour's screenshots "
+            "and layout check (R5.2.1) measure text laid out as a user's window lays it.") in text
+    # ...to the paragraph's end: the sentence #933's change rewrote (PR #1040's review, P1-5), and the tour's (P1-6)
+    # P1-1: the function's own words say what is asked, and how far each fault reaches it (U64: on the Qt carried)
     from appkata import app
-    says = " ".join(app.draw_text_as_curves.__doc__.split())
-    assert says.startswith("Ask Qt to draw every Text as curves") and "It is a preference" in says
-    for words in ("every color font (an emoji in a README", "kept and used again as before", "on Qt 6.12.0 alone",
-                  "a Text of color or bitmap glyphs alone"):
+    says = " ".join(app.draw_text_natively.__doc__.split())
+    assert says.startswith("Ask Qt to draw every Text natively")
+    assert "the setting means nothing" not in says and "in every start, the tour's too (R5.2.2)" in says   # P1-6
+    for words in ("Qt 6.12.0 and 6.12.1, the default text rendering, which is why it isn't used",
+                  "6.12.1, the version AppKata carries, has the fix", "A native glyph node keeps its material"):
         assert words in says, words
-    assert "R5.2.2" in reqdocs.item("R15.13") and "curve" not in reqdocs.item("R15.13")       # said once, with a pointer each way
+    assert "R5.2.2" in reqdocs.item("R15.13") and "natively" not in reqdocs.item("R15.13")    # said once, with a pointer each way
     # ...and no text of AppKata's asks for a rendering of its own, which Qt takes over the window's
     files = [n for n in sorted(os.listdir(qml)) if n.endswith(".qml")]
     assert len(files) > 40
