@@ -465,9 +465,17 @@ def test_demo_data_starts_itself_again_on_the_releases_python_when_this_one_lack
 
 def test_the_windows_tier_copies_every_file_the_tests_read():
     """The Windows run copies what git lists but the screenshots' images: a list of folders left out
-    GENESIS.md, which tests/test_publish.py reads, and the test failed only there."""
-    zip_line = next(line for line in _read("scripts/test-windows-vm.sh").splitlines() if "git ls-files" in line)
-    assert re.search(r"git ls-files -co --exclude-standard \|", zip_line), zip_line
+    GENESIS.md, which tests/test_publish.py reads, and the test failed only there.
+
+    A submodule's files are among what git lists (#1057's Windows VM run). `git ls-files -co` names a submodule
+    as one entry, its folder, so the copy had agents/ empty, and the test of the CI shortcut, which reads
+    agents/skills/pr-stack/same_tree.py, failed only there. How it slipped past: this test held the copy to
+    "what git lists" by the words of one listing, and no test had read a submodule's file. The class is the
+    same, "a file a test reads that the copy leaves out", so the copy is both listings: the checkout's own files,
+    tracked or not yet, and every submodule's tracked ones, with nothing between them and the zip but what is
+    left out by name."""
+    zip_line = next(line for line in _read("scripts/test-windows-vm.sh").splitlines() if "git ls-files" in line and not line.lstrip().startswith("#"))
+    assert "&& { git ls-files -co --exclude-standard; git ls-files --recurse-submodules; } | sort -u |" in zip_line, zip_line
 
 
 def test_the_image_pins_in_versions_env_are_the_ones_deps_json_declares():

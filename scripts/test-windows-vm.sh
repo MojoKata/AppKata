@@ -87,9 +87,12 @@ if [ "$TESTS" = 1 ] || [ "$E2E" = 1 ]; then
     [ "$V" = "${PYTHON_BUILD%%+*}" ] || { echo "FAIL: the tests' Python is $V, the release's ${PYTHON_BUILD%%+*}"; exit 1; }
     echo "== copy the sources"
     # what the tests read: every file git lists but the screenshots' images (100 MB, which no test
-    # reads). Only five paths went once, then seven, and each time a test reading another file failed
-    # there: GENESIS.md was the last.
-    (cd "$HERE" && rm -f build/src-tests.zip && git ls-files -co --exclude-standard |
+    # reads), a submodule's files among them. Only five paths went once, then seven, and each time a
+    # test reading another file failed there: GENESIS.md, and then agents/skills/pr-stack/same_tree.py
+    # (#1057's Windows VM run). `git ls-files -co` names a submodule as one entry, its folder, so the
+    # copy had agents/ and coworker/ empty; --recurse-submodules names each one's files, and git
+    # allows it only for tracked files (no -o), so the list is the two listings together.
+    (cd "$HERE" && rm -f build/src-tests.zip && { git ls-files -co --exclude-standard; git ls-files --recurse-submodules; } | sort -u |
         grep -v -e '/__pycache__/' -e '\.egg-info/' -e '^screenshots/.*\.png$' | zip -q build/src-tests.zip -@)
     $SCP "$HERE/build/src-tests.zip" "$R:$D/src.zip"
     run "Remove-Item -Recurse -Force $D/src -ErrorAction SilentlyContinue; Expand-Archive $D/src.zip $D/src"

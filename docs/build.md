@@ -460,7 +460,8 @@ It uses the shared VM (below), starting it if needed, and:
    `PYTHON_BUILD`, checked against `PYTHON_WINDOWS_SHA256` (`packaging/versions.env`), into
    `C:\Users\Public\appkata-py`, adds pytest as `PYTEST` pins it, colorama, truststore and
    google-re2, each pinned, and stops unless that Python is `PYTHON_BUILD`'s version. It makes them again when a pin
-   moves (`pin.txt` there). It copies every file git lists but the screenshots' images, and runs
+   moves (`pin.txt` there). It copies every file git lists but the screenshots' images, the submodules'
+   files too (`agents/`, `coworker/`: a test reads `agents/skills/pr-stack/same_tree.py`), and runs
    the whole suite. `tests/test_windows.py` has tests that run
    only on Windows: a portable app with its junction, Start-menu shortcut, `.cmd` command link
    on the PATH and a running copy that blocks its update; an app for everyone in locked-down
