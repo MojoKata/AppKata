@@ -139,6 +139,9 @@ def test_the_fonts_the_mockups_are_drawn_with_are_installed_at_their_pinned_vers
     held = next(line for line in script.splitlines() if "dpkg-query" in line)
     assert held.startswith('RUN test \\"\\$(dpkg-query -W -f ') and "'fonts-*'" in held and held.endswith("= '$_fonts '"), held
     assert script.index(install) < script.index(held) < script.index("pinned resvg-js")
+
+
+def test_every_image_url_and_action_pin_is_in_the_inventory():
     env = open(os.path.join(ROOT, "packaging", "versions.env"), encoding="utf-8").read()
     images = {i.split("@")[0] for i in re.findall(r"^\w+_IMAGE=(\S+)", env, re.M)}
     assert images and images == {n for n, _ in _pins("docker")}
