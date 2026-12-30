@@ -457,6 +457,16 @@ GITS_REPOSITORY = frozenset({
 # is, which every git AppKata runs reads, and names no repository: a mirror or a proxy for a host is set so
 # (`url.<base>.insteadOf`), and the demo's build fetches its Trusts that way (scripts/demo_data.py).
 GITS_CONFIGURATION = frozenset({"GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"})
+# The name by which an environment tells gpg which terminal its agent may ask on: GnuPG's manual has every user
+# set it in their shell's startup (`export GPG_TTY=$(tty)`), so an AppKata started from a shell has it. A git that
+# signs a commit starts gpg, gpg asks the user's agent for the key's passphrase and names it that terminal, and the
+# agent's passphrase program opens the terminal by its name, which a session of its own (git_session) doesn't take
+# away: a user whose program asks on a terminal (pinentry-curses, pinentry-tty) was asked there for the passphrase
+# of a review's signed commit, while the dialog showed "Saving..." for up to ten minutes (#1057's review, P4-1).
+# No git is given the name, so gpg names no terminal: such a program fails where it asked, and one that asks in a
+# window does as before. (An agent that was itself started from a shell has that shell's name in its own
+# environment, which nothing given to a git reaches.)
+GPGS_TERMINAL = frozenset({"GPG_TTY"})
 
 
 # What keeps a git from asking on a terminal, in every run: git's own question there is off. AppKata is a window,
@@ -476,8 +486,8 @@ GIT_NEVER_ASKS = {**GIT_ASKS_NO_TERMINAL, "GIT_ASKPASS": "", "SSH_ASKPASS": "", 
 
 def git_env(settings: dict | None = None, env: dict | None = None, user_waits: bool = False) -> dict[str, str]:
     """The environment of a git AppKata runs: the user's (child_env), without the names that tell git which
-    repository it is in (GITS_REPOSITORY), with what keeps git from asking anything (GIT_NEVER_ASKS), and with
-    the run's own settings over it.
+    repository it is in (GITS_REPOSITORY) and the one that names gpg a terminal to ask on (GPGS_TERMINAL), with
+    what keeps git from asking anything (GIT_NEVER_ASKS), and with the run's own settings over it.
 
     A git never asks, unless the user started what it is run for and waits for it (`user_waits`: Add trust's
     Check, a review's save and push), where a sign-in window is an answer to what they did. There only a window
@@ -495,7 +505,8 @@ def git_env(settings: dict | None = None, env: dict | None = None, user_waits: b
     other git names (a proxy, an SSH command, configuration and where it is read from) are the user's
     environment and stay. `env` is a test's: the environment in child_env's place."""
     users = child_env() if env is None else env
-    return {**{name: value for name, value in users.items() if (name.upper() if OS == "windows" else name) not in GITS_REPOSITORY},
+    left_out = GITS_REPOSITORY | GPGS_TERMINAL
+    return {**{name: value for name, value in users.items() if (name.upper() if OS == "windows" else name) not in left_out},
             **(GIT_ASKS_NO_TERMINAL if user_waits else GIT_NEVER_ASKS), **(settings or {})}
 
 

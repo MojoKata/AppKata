@@ -8459,6 +8459,13 @@ def test_add_trusts_check_takes_all_it_reads_in_the_one_git_that_may_ask(filteri
 # past: the runs below read what ssh could open, and a fetch's ssh has git's own pipe for its input; no run signed.
 # The class is the one above, a terminal a git still reaches, by the one thing a new session leaves it. So every
 # git reads what AppKata gives it or nothing, held by a signing run's program writing down what its input is.
+#
+# #1057's review, P4-1: and gpg is told of the terminal by name. A shell's startup sets `GPG_TTY` (GnuPG's manual
+# says to), a git that signs with an OpenPGP key starts gpg, gpg names that terminal to the user's agent, and the
+# agent's passphrase program opens it by its name, session or no session: a terminal pinentry asked there for the
+# passphrase of a review's signed commit. How it slipped past: the same as above, no run signed, and the name is
+# gpg's, on no list of git's. Held by a commit signed with a real gpg under the terminal, whose agent's passphrase
+# program is a stand-in that writes down what the agent tells it: it is asked, and named no terminal.
 NO_TERMINAL_IS_POSIX = pytest.mark.skipif(os.name == "nt", reason="a terminal a program opens by itself is POSIX's (/dev/tty); on Windows no program "
                                                                   "AppKata starts has a console (platform.start_programs_as_the_users)")
 # a Python with a terminal of its own, as an AppKata started from a shell has the shell's: it runs three gits as
@@ -8470,10 +8477,11 @@ NO_TERMINAL_IS_POSIX = pytest.mark.skipif(os.name == "nt", reason="a terminal a 
 # pytest: a process with threads doesn't fork a terminal's child.)
 UNDER_A_TERMINAL = """
 import os, pty, sys
-src, mark, stand_in, seen, said, shown, repo, signer, reads = sys.argv[1:10]
+src, mark, stand_in, seen, said, shown, repo, signer, reads, gnupg, key = sys.argv[1:12]
 pid, terminal = pty.fork()
 if pid == 0:
     try:
+        os.environ["GPG_TTY"] = os.ttyname(0)        # as a shell's startup sets it, for gpg
         sys.path.insert(0, src)
         from appkata_core import gitsig
         waits = mark == "the user waits"
@@ -8486,6 +8494,10 @@ if pid == 0:
         gitsig.git(repo, "-c", "gpg.format=ssh", "-c", "gpg.ssh.program=" + signer, "-c", "user.signingkey=" + signer, "commit", "--allow-empty",
                    "-S", "-m", "signed", check=False, user_waits=waits, env={"READS": reads, **{"GIT_%s_%s" % (who, what): value
                    for who in ("AUTHOR", "COMMITTER") for what, value in (("NAME", "Jo"), ("EMAIL", "jo@desk.coop"))}})
+        if key:
+            gitsig.git(repo, "-c", "user.signingkey=" + key, "commit", "--allow-empty", "-S", "-m", "signed with gpg", user_waits=waits,
+                       env={"GNUPGHOME": gnupg, **{"GIT_%s_%s" % (who, what): value
+                       for who in ("AUTHOR", "COMMITTER") for what, value in (("NAME", "Jo"), ("EMAIL", "jo@desk.coop"))}})
     finally:
         os._exit(0)
 on_it = b""
@@ -8506,7 +8518,7 @@ with open(shown, "wb") as f:
 
 
 @NO_TERMINAL_IS_POSIX
-def test_no_git_has_a_terminal_to_ask_on_and_where_the_user_waits_only_a_window_may_ask(tmp_path, monkeypatch):
+def test_no_git_has_a_terminal_to_ask_on_and_where_the_user_waits_only_a_window_may_ask(tmp_path, monkeypatch, gnupg):
     import ast
     import sys
     from appkata_core import forges, platform
@@ -8525,20 +8537,44 @@ def test_no_git_has_a_terminal_to_ask_on_and_where_the_user_waits_only_a_window_
     signer.chmod(0o755)
     signed = str(tmp_path / "signed")
     subprocess.run(["git", "init", "-q", "-b", "main", signed], check=True)
+    # an OpenPGP key with a passphrase, in a home whose agent asks for it through a stand-in for the user's
+    # passphrase program: it writes down what the agent tells it, the terminal's name among it, and answers
+    key, told = "", tmp_path / "pinentry.log"                 # (the home is the test's `gnupg`, whose agent is stopped when it ends)
+    if shutil.which("gpg") and shutil.which("gpg-connect-agent"):
+        pinentry = tmp_path / "pinentry.sh"
+        pinentry.write_text('#!/bin/sh\necho "OK ready"\nwhile IFS= read -r line; do\n  printf \'%s\\n\' "$line" >> "' + str(told) + '"\n'
+                            '  case $line in\n    GETPIN*) echo "D the passphrase"; echo OK ;;\n    "GETINFO pid") echo "D $$"; echo OK ;;\n'
+                            '    BYE*) echo OK; exit 0 ;;\n    *) echo OK ;;\n  esac\ndone\n')
+        pinentry.chmod(0o755)
+        os.makedirs(gnupg, mode=0o700)
+        with open(os.path.join(gnupg, "gpg-agent.conf"), "w", encoding="utf-8") as f:
+            f.write(f"pinentry-program {pinentry}\n")
+        gpgs = {**{name: value for name, value in os.environ.items() if name != "GPG_TTY"}, "GNUPGHOME": gnupg}
+        subprocess.run(["gpg", "--batch", "--quiet", "--pinentry-mode", "loopback", "--passphrase", "the passphrase", "--quick-gen-key",
+                        "Jo <jo@desk.coop>", "ed25519", "sign", "never"], env=gpgs, check=True, capture_output=True)
+        key = next(line.split(":")[9] for line in subprocess.run(["gpg", "--batch", "--with-colons", "--list-keys"], env=gpgs, capture_output=True,
+                                                                 text=True, check=True).stdout.splitlines() if line.startswith("fpr:"))
     src = os.path.dirname(os.path.dirname(inspect.getsourcefile(gitsig)))
 
     def run_of(mark, password_program):
-        """The three gits of UNDER_A_TERMINAL, marked so, for a user who has that password program or none: what ssh
+        """The gits of UNDER_A_TERMINAL, marked so, for a user who has that password program or none: what ssh
         found, what git's own question was answered, what the password program was asked, what the terminal showed,
-        and what the signing program had to read."""
+        what the signing program had to read, and what gpg's agent told its passphrase program."""
         at = tmp_path / f"{mark}, {'a' if password_program else 'no'} password program"
         at.mkdir()
+        if key:                                  # the agent forgets the passphrase, so each run's commit asks for it
+            subprocess.run(["gpg-connect-agent", "reloadagent", "/bye"], env=gpgs, check=True, capture_output=True)
+            told.write_text("")
         users = {name: value for name, value in os.environ.items() if name not in platform.GIT_NEVER_ASKS}
         users.update({"ASKED": str(at / "asked")}, **({"SSH_ASKPASS": str(window)} if password_program else {}))
         ran = subprocess.run([sys.executable, "-B", "-c", UNDER_A_TERMINAL, src, mark, str(stand_in), *(str(at / name) for name in ("seen", "said", "shown")),
-                              signed, str(signer), str(at / "reads")], capture_output=True, text=True, timeout=120, env=users)
+                              signed, str(signer), str(at / "reads"), gnupg, key], capture_output=True, text=True, timeout=120, env=users)
         assert ran.returncode == 0 and all((at / name).exists() for name in ("seen", "said", "shown", "reads")), (ran.stderr, os.listdir(at))
         asked = (at / "asked").read_text(encoding="utf-8").splitlines() if (at / "asked").exists() else []
+        if key:                                  # the commit is signed: its passphrase was asked for, and of a program named no terminal
+            agents = told.read_text(encoding="utf-8").splitlines()
+            assert "GETPIN" in agents and gitsig.git(signed, "log", "-1", "--format=%s %G?", env={"GNUPGHOME": gnupg}).strip() == "signed with gpg G", agents
+            assert [line for line in agents if "tty" in line and not line.startswith(("OPTION ttytype=", "GETINFO ttyinfo"))] == [], agents
         return ((at / "seen").read_text(encoding="utf-8").strip(), (at / "said").read_text(encoding="utf-8").split(), [q.split()[0] for q in asked],
                 (at / "shown").read_bytes(), (at / "reads").read_text(encoding="utf-8").strip())
     # Where the user waits and has a password program, it is what is asked: by ssh, which is handed it and finds no
@@ -8554,6 +8590,15 @@ def test_no_git_has_a_terminal_to_ask_on_and_where_the_user_waits_only_a_window_
     # In every other run nothing asks, whatever the user has: the program is none, and so is the terminal
     for password_program in (True, False):
         assert run_of("nobody waits", password_program) == ("no terminal, GIT_TERMINAL_PROMPT=0, SSH_ASKPASS=", [], [], b"", nothing)
+    # no git is given the name that tells gpg of a terminal, whoever waits, whatever else the user's environment
+    # holds; on Windows a name is the same in any case
+    for waits in (False, True):
+        given = platform.git_env(env={"GPG_TTY": "/dev/pts/3", "TERM": "xterm", "DISPLAY": ":0", "GNUPGHOME": "/home/jo/keys"}, user_waits=waits)
+        assert "GPG_TTY" not in given and (given["TERM"], given["DISPLAY"], given["GNUPGHOME"]) == ("xterm", ":0", "/home/jo/keys")
+    assert platform.GPGS_TERMINAL == {"GPG_TTY"} and platform.git_env(env={"Gpg_Tty": "x"}) == {**platform.GIT_NEVER_ASKS, "Gpg_Tty": "x"}
+    monkeypatch.setattr(platform, "OS", "windows")
+    assert platform.git_env(env={"Gpg_Tty": "x", "Path": "p"}) == {**platform.GIT_NEVER_ASKS, "Path": "p"}
+    monkeypatch.undo()
     # the rule, as each start is given it: a session of its own whoever waits, with what AppKata gives it to read or
     # nothing (the one thing a start may say, and no mark of who waits); on Windows only that, where the program has
     # no console to begin with
@@ -8623,6 +8668,9 @@ def test_no_git_has_a_terminal_to_ask_on_and_where_the_user_waits_only_a_window_
             "asks there by itself (a key's passphrase, a password, whether to trust a host it hasn't seen) finds none.") in said
     assert ("And a git reads only what AppKata gives it, never AppKata's own input, which is that terminal where AppKata was started from "
             "a shell: the program that signs a commit with an ssh key would read the key's passphrase there.") in said
+    assert ("Nor is gpg named a terminal (a git is given no `GPG_TTY`): the passphrase of a key that signs a commit is asked by the passphrase "
+            "program of the user's gpg-agent, a window on a desktop, and a program that asks on a terminal (pinentry-curses, pinentry-tty) has "
+            "none to ask on, so the signing fails with gpg's own reason.") in said
 
 
 # #1057's review, P1-5 (latent; found by both discovery runs). An address is read with the white space at its ends
