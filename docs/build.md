@@ -110,7 +110,7 @@ and what it prints: the owner's steps in [`RELEASE.md`](RELEASE.md), the agent's
 | Platform | Built on | Output | Finished on |
 |---|---|---|---|
 | Linux x86_64 | Linux, in an Ubuntu 22.04 container | AppImage, AppKata's only Linux form (R1.6) | the same; tested in Mint/Ubuntu containers |
-| Windows 10 22H2, Windows 11 x64 | Linux (PyInstaller + Inno Setup under Wine, in Docker) | `AppKata-<version>-setup.exe` | the same; tested in a Windows 10 VM; signing needs a code-signing certificate |
+| Windows 10 22H2 x64 (Windows 11 isn't supported, R1.1) | Linux (PyInstaller + Inno Setup under Wine, in Docker) | `AppKata-<version>-setup.exe` | the same; tested in a Windows 10 VM; signing needs a code-signing certificate |
 | macOS 13+ (universal2) | Linux: unsigned `AppKata.app` | `AppKata-<version>-macos-unsigned.tar.gz` | **a Mac** (an Intel MacBook is fine): `mac-sign.sh` → signed, notarized `AppKata-<version>.dmg` |
 
 Every release file gets a `.sha256` next to it in `releases/`. On a release, CI also signs the
