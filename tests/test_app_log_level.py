@@ -1,0 +1,197 @@
+"""The App log's level is a setting (R14.6): Info, the default, or Debug, which also keeps the debug lines,
+AppKata's own and Qt's.
+
+Why it is there: the level was Info for every process, fixed as the log was set up (`applog.setup`), and once
+main()'s handler for Qt's messages is in, Qt's debug lines go to the App log and nowhere else. So an installed build
+could show none of them, `QSG_INFO=1`'s among them, which say what its window is drawn with: U64's Windows VM runs
+needed a build made for the purpose to read them.
+
+What is held here is the one fact, from each side that could let it go: the level a setting names, that Settings'
+choice is stored and holds at once for the AppKata that runs, that a start sets what is stored before its first
+line, and that a message of Qt's own, through main()'s own handler, is kept at Debug and not at Info.
+"""
+
+import json
+import logging
+import os
+import re
+import subprocess
+import sys
+
+import pytest
+
+from appkata_core import applog
+from test_sandbox_backend import be                    # noqa: F401
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# a line of the App log (applog.LINE), in its parts: the process, the level, the logger and the words
+LINE = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[(\d+)\] ([A-Z]+) +([\w.-]+): (.*)")
+
+
+def _lines(folder):
+    """The App log in `folder`, previous file first: (level, logger, words) of each line."""
+    found = []
+    for name in (applog.PREVIOUS, applog.CURRENT):
+        path = os.path.join(str(folder), name)
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                found += [LINE.fullmatch(line).group(2, 3, 4) for line in f.read().splitlines()]
+    return found
+
+
+@pytest.fixture
+def app_log(tmp_path, monkeypatch):
+    """The App log as a start sets it up, in the test's folder: called, it gives the lines written so far. The
+    root logger gets back the level it had, and loses the handler."""
+    monkeypatch.setenv("APPKATA_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setattr(applog, "_handler", None)
+    root = logging.getLogger()
+    level = root.level
+    handler = applog.setup()
+    yield lambda: _lines(tmp_path / "logs")
+    root.removeHandler(handler)
+    handler.close()
+    root.setLevel(level)
+
+
+def test_a_setting_names_debug_only_by_its_own_word_and_anything_else_is_info():
+    assert (applog.INFO, applog.DEBUG) == ("info", "debug") and applog.LEVELS == {"info": logging.INFO, "debug": logging.DEBUG}
+    assert applog.level_of("debug") == "debug"
+    # nothing stored, the default, and what only a settings file written by hand holds
+    for stored in (None, "", "info", "Debug", "DEBUG", "verbose", 10, True, ["debug"], {"debug": 1}):
+        assert applog.level_of(stored) == "info", stored
+
+
+def test_the_log_is_set_up_at_info_and_a_level_set_holds_from_the_next_line(app_log):
+    made = logging.getLogger("appkata.made-by-this-test")
+    assert applog.level() == "info" and logging.getLogger().level == logging.INFO
+    made.debug("one")
+    assert applog.set_level("debug") == "debug" == applog.level() and logging.getLogger().level == logging.DEBUG
+    made.debug("two")
+    assert applog.set_level("nothing of the kind") == "info" == applog.level() and logging.getLogger().level == logging.INFO
+    made.debug("three")
+    made.info("four")
+    # a level set says nothing by itself (a start's, which may only hand over): only what was written at it is there
+    assert app_log() == [("DEBUG", "appkata.made-by-this-test", "two"), ("INFO", "appkata.made-by-this-test", "four")]
+
+
+def test_the_line_that_says_the_level_is_made_from_its_code_and_written_at_info(app_log):
+    from appkata_core import wording
+    assert applog.LEVEL_SAID == "app-log-level"
+    assert [wording.say(applog.LEVEL_SAID, level=name) for name in ("debug", "info")] == ["App log level: Debug", "App log level: Info"]
+    applog.set_level("debug", said=True)
+    applog.set_level("debug", said=True)            # no change, and no line
+    applog.set_level("info", said=True)
+    applog.set_level("info", said=True)
+    # at Info both, which either level keeps: the one that says the debug lines stop is written after they have
+    assert app_log() == [("INFO", "appkata", "App log level: Debug"), ("INFO", "appkata", "App log level: Info")]
+
+
+def test_a_start_at_debug_says_so_after_its_start_line_and_one_at_info_says_only_that_it_started(app_log):
+    applog.started()
+    applog.set_level("debug")
+    applog.started()
+    said = [words for _, _, words in app_log()]
+    assert len(said) == 3 and said[0].startswith("AppKata started (pid ") and said[1].startswith("AppKata started (pid ")
+    assert said[2] == "App log level: Debug" and all(level == "INFO" and logger == "appkata" for level, logger, _ in app_log())
+
+
+def test_the_level_chosen_in_settings_is_stored_and_holds_at_once_with_a_line_that_says_so(be, app_log):
+    from appkata import prefs
+    made = logging.getLogger("appkata.made-by-this-test")
+    changed = []
+    be.prefsChanged.connect(lambda: changed.append(dict(be.prefs)["appLogLevel"]))
+    assert prefs.DEFAULTS["appLogLevel"] == "info" == be.prefs["appLogLevel"] == applog.level()
+    made.debug("one, at Info")
+    be.setPref("appLogLevel", "debug")               # as Settings' control does
+    made.debug("two, at Debug")
+    # stored with the other settings, and the level of the process that runs, at once
+    assert be.prefs["appLogLevel"] == "debug" == prefs.load()["appLogLevel"] == applog.level() and changed == ["debug"]
+    with open(prefs._path(), encoding="utf-8") as f:
+        assert json.load(f)["appLogLevel"] == "debug"
+    be.setPref("appLogLevel", "debug")               # chosen again: nothing changes, and no line says it did
+    be.setPref("appLogLevel", "info")
+    made.debug("three, at Info again")
+    assert be.prefs["appLogLevel"] == "info" == prefs.load()["appLogLevel"] == applog.level()
+    assert app_log() == [("INFO", "appkata", "App log level: Debug"), ("DEBUG", "appkata.made-by-this-test", "two, at Debug"),
+                         ("INFO", "appkata", "App log level: Info")]
+    # what is no level is stored as the default, never as it came
+    be.setPref("appLogLevel", "verbose")
+    assert be.prefs["appLogLevel"] == "info" == prefs.load()["appLogLevel"] == applog.level()
+
+
+# A start, as a process of its own: main() itself, to where it asks who is there (one_at_a_time) and to where it
+# listens, as tests/test_backend.py's starts are made. By then main()'s own handler for Qt's messages is in, and Qt
+# speaks through it: a debug line in Qt's default category and one in a category of its own, as `QSG_INFO=1`'s are.
+# Then Settings' choice is made, on a real Backend, and Qt speaks again.
+_A_START = '''
+import logging
+import sys
+from PySide6.QtCore import QLoggingCategory, qCDebug, qDebug, qWarning
+from appkata import app, single
+how, then = sys.argv[2], sys.argv[3]
+def asks(a, link):                      # in one_at_a_time's place: the start's own line from before it knows which start it is
+    logging.getLogger("appkata").debug("a debug line of the start's own, made by this test")
+    return 0 if how == "hands over" else None
+def listens():                          # in listen's place: the one AppKata, with main()'s handler in
+    category = QLoggingCategory("made.by.this.test")
+    qDebug("a debug line of Qt's at the level stored, made by this test")
+    qCDebug(category, "a debug line of a category of Qt's at the level stored, made by this test")
+    if then:
+        from appkata.backend import Backend
+        backend = Backend(heal=False)
+        backend.setPref("appLogLevel", then)
+        qDebug("a debug line of Qt's after the change, made by this test")
+        qCDebug(category, "a debug line of a category of Qt's after the change, made by this test")
+    qWarning("a warning of Qt's, made by this test")
+    print("the one AppKata", flush=True)
+    sys.exit(0)
+app.one_at_a_time, single.listen = asks, listens
+sys.exit(app.main(["--data-dir", sys.argv[1]]))
+'''
+_OWN = ("DEBUG", "appkata", "a debug line of the start's own, made by this test")
+_STORED = [("DEBUG", "appkata.qt", "a debug line of Qt's at the level stored, made by this test"),
+           ("DEBUG", "appkata.qt", "a debug line of a category of Qt's at the level stored, made by this test")]
+_CHANGED = [("DEBUG", "appkata.qt", "a debug line of Qt's after the change, made by this test"),
+            ("DEBUG", "appkata.qt", "a debug line of a category of Qt's after the change, made by this test")]
+_WARNING = ("WARNING", "appkata.qt", "a warning of Qt's, made by this test")
+_DEBUG, _INFO = ("INFO", "appkata", "App log level: Debug"), ("INFO", "appkata", "App log level: Info")
+
+
+@pytest.mark.parametrize("stored, how, then, lines", [
+    # Debug is stored: the start's first line is at it, it says so once it is the one AppKata, and Qt's debug lines
+    # are kept, until Info is chosen, from where they aren't
+    ({"appLogLevel": "debug"}, "the first", "info", [_OWN, "started", _DEBUG, *_STORED, _INFO, _WARNING]),
+    # nothing is stored, as on a first start: Info, as it always was, until Debug is chosen, from where they are kept
+    (None, "the first", "debug", ["started", _DEBUG, *_CHANGED, _WARNING]),
+    ({"appLogLevel": "info"}, "the first", "", ["started", _WARNING]),
+    # a settings file written by hand: what is no level is Info
+    ({"appLogLevel": "verbose"}, "the first", "", ["started", _WARNING]),
+    ({"appLogLevel": 10}, "the first", "", ["started", _WARNING]),
+    # a start that only hands over is at the level stored too, and says nothing of a level in the running AppKata's log
+    ({"appLogLevel": "debug"}, "hands over", "", [_OWN]),
+], ids=["debug stored, then info", "nothing stored, then debug", "info stored", "no level stored", "a number stored", "debug stored, handed over"])
+def test_a_start_sets_the_level_stored_before_its_first_line_and_qts_debug_lines_are_kept_only_at_debug(tmp_path, stored, how, then, lines):
+    home, data = tmp_path / "home", tmp_path / "data"
+    home.mkdir()
+    data.mkdir()
+    if stored is not None:
+        (data / "gui.json").write_text(json.dumps({"theme": "dark", **stored}), encoding="utf-8")
+    # a home of the start's own, as its data folder is: nothing of this machine's user
+    env = {name: value for name, value in os.environ.items() if not name.startswith("XDG_") and name not in ("APPKATA_LOG_DIR", "QT_LOGGING_RULES")}
+    env.update(PYTHONPATH=os.pathsep.join(p for p in sys.path if p), HOME=str(home), LOCALAPPDATA=str(home / "Local"), APPKATA_DATA=str(data),
+               QT_QPA_PLATFORM="offscreen")
+    # (the deadline is for a busy machine: the start ends in a second or two)
+    ran = subprocess.run([sys.executable, "-B", "-c", _A_START, str(data), how, then], env=env, cwd=HERE, capture_output=True, text=True, timeout=300)
+    assert ran.returncode == 0 and ran.stdout.strip().splitlines()[-1:] == ([] if how == "hands over" else ["the one AppKata"]), (ran.returncode, ran.stderr[-2000:])
+    logged = _lines(data / "logs")
+    kept = ["started" if words.startswith("AppKata started (pid ") and (level, logger) == ("INFO", "appkata") else (level, logger, words)
+            for level, logger, words in logged]
+    # every line there is, in its order: so "AppKata started" is followed by the level only at Debug, and a line of
+    # the level stands where the level changed
+    assert kept == lines, logged
+    # Qt's debug lines go to the App log alone, and what Qt warns of to stderr too, as before
+    assert "debug line" not in ran.stderr and ran.stderr.count("made by this test") == (how != "hands over")
+    # the choice made in the start is the one the next start finds
+    if then:
+        assert json.loads((data / "gui.json").read_text(encoding="utf-8"))["appLogLevel"] == then

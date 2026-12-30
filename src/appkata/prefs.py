@@ -11,7 +11,7 @@ DEFAULTS = {"theme": "system", "trustPanelOpen": True, "sort": "trust", "reviewP
             "autoPush": False, "syncHours": 6, "notifications": True, "startInTray": False, "minAgeDefault": 0,
             "prereleases": False, "installDir": "", "appMenu": True, "stableName": True, "commandLinks": True,
             "commandDir": command_dir_default(), "keepVersions": 2, "installFor": "me", "installDirEveryone": "",
-            "includeDetails": None, "selfInstallDeclined": False,
+            "includeDetails": None, "selfInstallDeclined": False, "appLogLevel": "info",
             "sandboxGuiDefault": "strict", "sandboxCliDefault": "cli-tool",
             "followReviewerSandbox": True, "sandboxReviewBadge": True, "sandboxSetupDeclined": False,
             "relays": ["wss://relay.ngit.dev", "wss://gitnostr.com", "wss://nos.lol", "wss://relay.damus.io"]}

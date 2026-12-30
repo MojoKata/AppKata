@@ -1561,7 +1561,10 @@ class Backend(QObject):
 
     @Slot(str, "QVariant")
     def setPref(self, key: str, value) -> None:
-        self._prefs[key] = _plain(value)
+        value = _plain(value)
+        if key == "appLogLevel":        # at once, for the AppKata that runs, with a line that says so (R14.6); a start
+            value = applog.set_level(value, said=True)      # sets what is stored itself (app.main)
+        self._prefs[key] = value
         prefs_mod.save(self._prefs)
         self.prefsChanged.emit()
         if key == "sort":

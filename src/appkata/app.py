@@ -698,12 +698,19 @@ def main(argv: list[str] | None = None) -> int:
     from appkata_core import applog
     import logging
     applog.setup()
+    # The level Settings stores, before this start's first line (R14.6): every start's, the one that only hands over
+    # too. It is read from the settings file alone, which needs no database and no Backend.
+    from . import prefs
+    applog.set_level(prefs.load().get("appLogLevel"))
     from PySide6.QtCore import QtMsgType
     qtlog = logging.getLogger("appkata.qt")
     levels = {QtMsgType.QtDebugMsg: logging.DEBUG, QtMsgType.QtInfoMsg: logging.INFO, QtMsgType.QtWarningMsg: logging.WARNING,
               QtMsgType.QtCriticalMsg: logging.ERROR, QtMsgType.QtFatalMsg: logging.CRITICAL}
 
     def qt_messages(mode, context, message):        # Qt and QML warnings go to the App log (R14.2), the platform plugin's too
+        # Each at its own level, and the App log's level (R14.6, applog.set_level) decides what is kept: Qt's debug
+        # lines only at Debug (`QSG_INFO=1`'s, a QML `console.log`), asked of the logger at each message, so a change
+        # in Settings holds from the next one. They go to the App log alone, never to stderr.
         qtlog.log(levels.get(mode, logging.INFO), "%s", message)
         if mode != QtMsgType.QtDebugMsg:
             print(message, file=sys.stderr)
