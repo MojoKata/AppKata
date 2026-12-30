@@ -4826,11 +4826,13 @@ def test_a_gpg_that_does_not_answer_ends_that_trusts_sync_and_the_next_trust_is_
 # ---------------------------------------------------------------- the tests' own addresses
 # A Trust's address ends in `.git` (R7.6.1), and a test's repository is a work tree in a folder of any name, so each
 # of the tests' two servers gives a folder the address with the ending and reads it back. The server that runs where
-# there is no openssl (the Windows tier) is run by no other tier, so both are held here, on every one.
-@pytest.mark.parametrize("server", ["GitServer", "GitRedirect"])
+# there is no openssl (the Windows tier) is run by no other tier, so both are held here, on every one that has both.
+# (The one that needs openssl is a row only where there is one: a row that skipped would be a skip no list names.)
+SERVERS = ["GitRedirect"] + (["GitServer"] if shutil.which("openssl") and os.name != "nt" else [])
+
+
+@pytest.mark.parametrize("server", SERVERS)
 def test_each_of_the_tests_servers_serves_a_folder_at_an_address_that_ends_in_git(tmp_path, monkeypatch, server):
-    if server == "GitServer" and (not shutil.which("openssl") or os.name == "nt"):
-        pytest.skip("no openssl to make the server's certificate with")
     at = tmp_path / "at"
     at.mkdir()
     served = getattr(devtools, server)(str(tmp_path), str(at))
