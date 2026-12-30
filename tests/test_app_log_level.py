@@ -172,6 +172,53 @@ def test_settings_shows_the_app_logs_level_info_by_default_and_a_choice_there_is
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
 
 
+def _wait(done, seconds=120.0):
+    """Run the event loop until done() holds, and say whether it did (the deadline is for a busy machine)."""
+    from PySide6.QtCore import QEventLoop, QTimer
+    loop, poll = QEventLoop(), QTimer()
+    poll.timeout.connect(lambda: done() and loop.quit())
+    poll.start(5)
+    QTimer.singleShot(int(seconds * 1000), loop.quit)
+    loop.exec()
+    poll.stop()
+    return bool(done())
+
+
+def test_the_level_is_this_computers_own_neither_exported_nor_taken_from_a_file(qapp, be, app_log, tmp_path, monkeypatch):
+    """R11.2. The class is a level stored that isn't the one that holds: only a start and Settings set it
+    (applog.set_level), so an import, which writes the settings it brings straight into the settings file, brings
+    none, and an export, which another computer's import reads, holds none."""
+    from appkata import prefs
+    from appkata_core import sync, transfer
+    assert transfer.SKIP_PREFS == {"reviewPath", "appLogLevel"}
+    assert transfer.export(be.db, {"theme": "dark", "appLogLevel": "debug", "reviewPath": "/home/me/AppKata.md"})["settings"] == {"theme": "dark"}
+    monkeypatch.setattr(sync, "sync_all", lambda db, http, progress=None, **k: None)        # (the sync after an import: no Source, nothing asked)
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append(kind))
+    be.setPref("appLogLevel", "debug")
+    be.setPref("theme", "dark")
+    be.exportTo(str(tmp_path / "export.json"))                  # the real export, of the real settings
+    assert _wait(lambda: toasts) and toasts == ["info"], toasts
+    with open(tmp_path / "export.json", encoding="utf-8") as f:
+        exported = json.load(f)["settings"]
+    assert exported["theme"] == "dark" and "appLogLevel" not in exported and "reviewPath" not in exported
+    # a file that names a level all the same (one written by hand) changes neither what is stored nor what holds,
+    # and its other settings are taken as before
+    for mine, theirs, theme in (("debug", "info", "light"), ("info", "debug", "dark")):
+        be.setPref("appLogLevel", mine)
+        file = tmp_path / f"{theirs}.json"
+        file.write_text(json.dumps({"format": "appkata-export", "version": 1, "sources": [], "trusts": [],
+                                    "settings": {"appLogLevel": theirs, "theme": theme}}), encoding="utf-8")
+        del toasts[:]
+        be.importFrom(str(file))
+        assert _wait(lambda: toasts) and toasts == ["info"], toasts
+        assert be.prefs["theme"] == theme == prefs.load()["theme"]
+        assert be.prefs["appLogLevel"] == mine == prefs.load()["appLogLevel"] == applog.level()
+    # ...and no line of the log says a level changed but Settings' own two
+    assert [words for _, logger, words in app_log() if logger == "appkata" and words.startswith("App log level")] == [
+        "App log level: Debug", "App log level: Info"]
+
+
 # A start, as a process of its own: main() itself, to where it asks who is there (one_at_a_time) and to where it
 # listens, as tests/test_backend.py's starts are made. By then main()'s own handler for Qt's messages is in, and Qt
 # speaks through it: a debug line in Qt's default category and one in a category of its own, as `QSG_INFO=1`'s are.

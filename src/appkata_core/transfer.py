@@ -19,7 +19,10 @@ log = logging.getLogger("appkata.transfer")
 
 FORMAT = "appkata-export"
 VERSION = 1
-SKIP_PREFS = {"reviewPath"}          # machine-specific
+# The settings that are this computer's own, neither exported nor taken from a file: where the review file is, and
+# the App log's level (R14.6), which is chosen to look into this AppKata and is set only by a start and by Settings
+# (applog.set_level), so that what is stored is what holds.
+SKIP_PREFS = {"reviewPath", "appLogLevel"}
 
 
 def export(db: DB, prefs: dict) -> dict:

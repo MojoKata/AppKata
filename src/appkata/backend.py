@@ -4048,7 +4048,7 @@ class Backend(QObject):
                 data = transfer.read(path)
                 res = transfer.apply(self.db, self.http, data)
                 for k, v in (data.get("settings") or {}).items():
-                    if k in prefs_mod.DEFAULTS and k not in ("reviewPath",):
+                    if k in prefs_mod.DEFAULTS and k not in transfer.SKIP_PREFS:        # this computer's own stay as they are
                         self._prefs[k] = v
                 prefs_mod.save(self._prefs)
                 self._audit("you", "setting", "imported settings from", path, "",
