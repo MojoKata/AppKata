@@ -12,8 +12,12 @@ running, a test that set HOME back.
 
 And the run's own temp place, with every test's own folder in it (the owner's decision of Dec 30; #1057's
 review, P2-1), at the end: the same rule for what a run makes with `tempfile`, which lands in its checkout's
-`temp/tests`, and for the folder Add trust's Check makes there."""
+`temp/tests`, and for the folder Add trust's Check makes there.
 
+And the real system, which every module that reads it as it loads has read before a test stands in for another
+(the owner's decision of Dec 30), last."""
+
+import ast
 import glob
 import os
 import re
@@ -118,12 +122,13 @@ def test_reaches_the_real_home():
 '''
 
 
-def _run(tmp_path, *tests, inner=INNER, checkout=None, name="test_inner.py", system=None):
+def _run(tmp_path, *tests, inner=INNER, checkout=None, name="test_inner.py", system=None, plugin=True):
     """pytest on INNER's tests (all of them when none is named), in a file of that `name`, with tests/conftest.py
     as its plugin, by a user whose home is tmp_path/real, on a system whose temp place is tmp_path/temp, or the
     folder `system`. With `checkout`, the plugin is a copy of conftest.py in that folder's `tests`, as a checkout
     has it, so the run's own temp place is that folder's `temp/tests`; pytest is then told no place for its own
-    folders, and has the run's."""
+    folders, and has the run's. Without `plugin`, pytest alone, as a run had it before conftest.py did what is
+    asked about."""
     real = tmp_path / "real"
     real.mkdir(exist_ok=True)
     system = system or tmp_path / "temp"
@@ -140,7 +145,7 @@ def _run(tmp_path, *tests, inner=INNER, checkout=None, name="test_inner.py", sys
     env = {k: v for k, v in os.environ.items() if not k.startswith("APPKATA_")}    # no list, part or measuring of the outer run's
     env.update(HOME=str(real), USERPROFILE=str(real), PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=os.pathsep.join([plugins, os.path.join(ROOT, "src")]),
                **dict.fromkeys(conftest.TEMP_NAMES, str(system)))
-    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "conftest", *own,
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *(["-p", "conftest"] if plugin else []), *own,
                         *([f"{name}::{t}" for t in tests] or [name])],
                        cwd=tmp_path, env=env, capture_output=True, text=True)
     return r.returncode, r.stdout + r.stderr, real
@@ -404,3 +409,75 @@ def test_a_sandbox_tests_folder_is_a_short_one_of_the_systems_that_goes_when_the
         with open(path, encoding="utf-8") as f:
             if "XDG_RUNTIME" + "_DIR" in f.read():                  # (written in two, so this file is none of them)
                 assert conftest.has_short_paths(os.path.basename(path)[:-3]), path
+
+
+# ---- the real system, read before any test stands in for another (#1057's round 3; the owner's decision of Dec 30) ----
+# How it slipped past, and the class: conftest.READS_THE_SYSTEM's comment. Held three ways: a reading of the source
+# for every module that reads the system as it loads, each of which conftest loads; what each of them says in this
+# run; and a run of one test that stands in for the system and is the first to name them.
+READ_AT_LOAD = {("os", "name"), ("_os", "name"), ("sys", "platform"), ("_sys", "platform"), ("platform", "system"), ("sys", "getwindowsversion")}
+TAKEN_AT_LOAD = {"OS", "IS_WINDOWS"}         # a module's own copy of the answer, taken from the module that read it
+
+
+def _reads_the_system_as_it_loads(tree):
+    """Whether a module's source reads the system as the module loads: outside every function's body (a
+    function's decorators and its arguments' defaults run at load too), it names `os.name`, `sys.platform` or
+    their like, or it takes platform's `OS` or windows' `IS_WINDOWS` for its own."""
+    def at_load(node):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            parts = [*getattr(node, "decorator_list", []), *node.args.defaults, *(d for d in node.args.kw_defaults if d)]
+            return any(at_load(part) for part in parts)
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and (node.value.id, node.attr) in READ_AT_LOAD:
+            return True
+        if isinstance(node, ast.ImportFrom) and any(alias.name in TAKEN_AT_LOAD for alias in node.names):
+            return True
+        return any(at_load(child) for child in ast.iter_child_nodes(node))
+    return at_load(tree)
+
+
+def test_the_reading_finds_a_module_that_reads_the_system_as_it_loads_and_no_other():
+    reads = {"import os\nIS_WINDOWS = os.name == 'nt'\n", "import sys\nif sys.platform == 'darwin':\n    X = 1\n", "from .platform import OS, arch\n",
+             "from .windows import IS_WINDOWS\n", "import os\ndef f(windows=os.name == 'nt'):\n    pass\n", "import os\nclass C:\n    sep = ';' if os.name == 'nt' else ':'\n",
+             "import platform\nSYSTEM = platform.system()\n"}
+    asks = {"import os\ndef f():\n    return os.name == 'nt'\n", "def f():\n    from .platform import OS\n    return OS\n", "from .platform import arch, child_env\n",
+            "import os\nSEP = os.sep\nf = lambda: os.name\n", "from . import platform\ndef f():\n    return platform.OS\n"}
+    assert all(_reads_the_system_as_it_loads(ast.parse(text)) for text in reads)
+    assert not any(_reads_the_system_as_it_loads(ast.parse(text)) for text in asks)
+
+
+def test_every_module_that_reads_the_system_as_it_loads_is_loaded_under_the_real_one_as_the_suite_loads():
+    found = set()
+    for path in glob.glob(os.path.join(conftest.ROOT, "src", "appkata*", "*.py")):
+        with open(path, encoding="utf-8") as f:
+            if _reads_the_system_as_it_loads(ast.parse(f.read())):
+                found.add((os.path.basename(os.path.dirname(path)), os.path.basename(path)[:-3]))
+    assert len(glob.glob(os.path.join(conftest.ROOT, "src", "appkata*", "*.py"))) > 40
+    assert {name for package, name in found if package == "appkata_core"} == set(conftest.READS_THE_SYSTEM), sorted(found)
+    # ...and the window's one, which needs Qt and is named in conftest's comment as the one left out
+    assert {name for package, name in found if package == "appkata"} == {"tour"}, sorted(found)
+    # each is loaded, and says what this system is: none is left believing a test's stand-in
+    real = "windows" if os.name == "nt" else "macos" if sys.platform == "darwin" else "linux"
+    for name in conftest.READS_THE_SYSTEM:
+        module = sys.modules["appkata_core." + name]
+        assert getattr(module, "OS", real) == real and getattr(module, "IS_WINDOWS", os.name == "nt") == (os.name == "nt"), name
+    assert sys.modules["appkata_core.platform"].OS == real and sys.modules["appkata_core.windows"].IS_WINDOWS == (os.name == "nt")
+
+
+INNER_SYSTEM = '''import os
+import sys
+
+
+def test_stands_in_for_the_system_and_is_the_first_to_name_the_modules(monkeypatch):
+    real = os.name == "nt"
+    monkeypatch.setattr(os, "name", "posix" if real else "nt")
+    from appkata_core import install, platform, windows
+    assert windows.IS_WINDOWS == real and (platform.OS == "windows") == real and install.OS == platform.OS
+'''
+
+
+def test_a_test_that_stands_in_for_the_system_first_leaves_no_module_believing_it(tmp_path):
+    rc, out, _ = _run(tmp_path, inner=INNER_SYSTEM)
+    assert rc == 0 and "1 passed" in out, out
+    # ...where pytest alone, with nothing loaded beforehand, has the modules read the stand-in (or fail to load under it)
+    rc, out, _ = _run(tmp_path, inner=INNER_SYSTEM, plugin=False)
+    assert rc == 1 and "1 failed" in out, out

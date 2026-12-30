@@ -14,10 +14,13 @@ run: its image has no curl.
 And every test's own home (issue #718), below: `own_home` and the check of AppKata's files in the real one.
 And the run's own temp place, in its checkout (the owner's decision of Dec 30), with every test's own folder in it
 (#1057's review, P2-1): `take_tests_temp`, `own_temp`, and the checks of what the run made outside it and of Add
-trust's Checks left in it."""
+trust's Checks left in it.
+And the real system, read by every module that reads it as it loads, before a test stands in for another
+(#1057's round 3; the owner's decision of Dec 30): READS_THE_SYSTEM, at the end."""
 
 import contextlib
 import functools
+import importlib
 import json
 import os
 import pathlib
@@ -450,3 +453,21 @@ def checks_left(place=RUN_TEMP):
 
 _temp_before = checks_left()
 _temp_left = []      # the Checks' folders the run's temp place gained over the run, which fail it (pytest_sessionfinish)
+
+
+# ---- the real system, read before any test stands in for another (#1057's round 3; the walk thru of Dec 30, item 29) ----
+# A module that reads the system once, as it loads, keeps that answer for the life of the process:
+# `appkata_core.platform` (`OS`, from `os.name` and `sys.platform`), `appkata_core.windows` (`IS_WINDOWS`), and
+# every module that takes `OS` from platform as it loads itself (`from .platform import OS`). A test that stands
+# in for the system (`os.name` as "nt", `platform.OS` as "windows") and is the first to name such a module loads
+# it under the stand-in, and the module then says "Windows" on Linux to every test after it: #1057's gpg test did
+# that to `windows` in a run that selected only some files, where no earlier test had loaded it. How it slipped
+# past: a whole run loads every module while it collects the tests, so only a run of some files met it, and it was
+# fixed in the one test (97da766). The class is "a module's one reading of the system, made under a test's
+# stand-in", so each such module is loaded here, as the suite loads, under the real system, whatever files a run
+# selects. tests/test_own_home.py holds the list to a reading of the source.
+# (`appkata.tour` reads `os.name` as it loads too, and needs Qt, which the sandbox tiers' Python has none of: it
+# is loaded only by the tests of the tour, at the top of their file, as a run collects them.)
+READS_THE_SYSTEM = ("platform", "windows", "applog", "catalog", "channels", "desktop", "foreign", "install", "sandbox", "selfinstall")
+for _module in READS_THE_SYSTEM:
+    importlib.import_module("appkata_core." + _module)
