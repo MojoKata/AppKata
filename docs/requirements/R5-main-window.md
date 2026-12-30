@@ -91,7 +91,10 @@ status line, a dialog's text that says what happened or why not) follows the rul
 an app shows" in the shared [`agents/CLAUDE.md`](../../agents/CLAUDE.md), which are not repeated
 here: the form a message takes, on a value's field or of an action; every error found and shown;
 a stable code for each problem, from which its words are made; words that are text, never
-markup; and the app never named as the speaker. What those rules leave to the app is this:
+markup; and the app never named as the speaker. Only the faults of a Trust's address (R7.6.1)
+and of a link (R1.3) are made from codes; every other message is a gap,
+[G#1071](https://github.com/MojoKata/AppKata/issues/1071). What those rules leave to the app is
+this:
 
 AppKata's text uses contractions ("can't", "isn't", "doesn't").
 

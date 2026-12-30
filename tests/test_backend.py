@@ -6502,6 +6502,13 @@ def test_r5_5_2_cites_the_shared_rules_for_a_message_and_keeps_only_what_is_appk
     assert 'follows the rules of "Messages an app shows" in the shared [`agents/CLAUDE.md`](../../agents/CLAUDE.md), which are not repeated here' in r
     for copied in ("its reader is in it", "<thing> <state>", "what works", "what is wrong", "Update again", "must be"):
         assert copied not in r, copied
+    # The requirement said every message follows those rules, and only two kinds of message are made from codes so
+    # far: the rest is a gap, cited where the claim is made, so the requirement says no more than is built (the
+    # owner's decision of Dec 30). When the gap closes, the sentence goes, and this line with it.
+    assert ("Only the faults of a Trust's address (R7.6.1) and of a link (R1.3) are made from codes; every other message is a gap, "
+            "[G#1071](https://github.com/MojoKata/AppKata/issues/1071).") in r
+    from appkata_core import wording
+    assert {code.split("-")[0] for code in wording.TABLE} == {"address", "link", "label"}       # (what the table holds is what the sentence names)
     # what the section leaves to the app: contractions, the owner's answer of Dec 29, and where the name stays
     assert 'AppKata\'s text uses contractions ("can\'t", "isn\'t", "doesn\'t").' in r
     assert "One exception is AppKata's own. The rule stops at the window:" in r and "(**Restart AppKata**, **Keep AppKata open**" in r
