@@ -207,7 +207,8 @@ scripts/test-appimage.sh       # runs it in Mint containers, checks what it take
    from it (for the first-start install, R2.11.3.1).
 4. Writes the **license files** into `usr/share/licenses/appkata`: AppKata's `LICENSE` as
    `LICENSE.txt`, and `THIRD-PARTY-NOTICES.txt`, every part the AppImage carries that others made
-   (Python and the libraries it is built with, Qt, PySide6, ICU, the xcb-util libraries, RE2) with its
+   (Python and the libraries it is built with, Qt, PySide6, ICU, the xcb-util libraries, RE2, and the
+   `messages.py` copied into AppKata's own code from EpiphanySoft/agents) with its
    license, the license's text and where its source is ("License files", below). The build stops
    if a library in the AppDir is a part the notices don't give.
 5. Packs it with **appimagetool** (run with `--appimage-extract-and-run`, so FUSE isn't needed
@@ -330,6 +331,15 @@ Both builds carry AppKata's license and the notices of every part they carry tha
   `packaging/licenses/SOURCES` records the versions; when one in
   `packaging/versions.env` changes, `tests/test_third_party_notices.py` fails until the refresh runs
   (it needs the network and Docker) and its result is committed.
+  - `messages.txt` there is the license of code copied into AppKata's own source:
+    `src/appkata_core/messages.py`, a copy of `messages/messages.py` of EpiphanySoft/agents, under
+    the MIT license. It is the `LICENSE` of the `agents/` submodule at its pin, kept here as the copy
+    is kept in `src/`: a build takes nothing from `agents/`, so its notices don't depend on what a
+    checkout has there. MIT asks that its copyright line and its text go with every copy, so
+    both builds' notices have a section for it, "messages.py, from EpiphanySoft/agents".
+    `packaging/licenses/SOURCES` names the copy, and `tests/test_third_party_notices.py` holds the
+    kept text to `agents/LICENSE` byte for byte: when the pin moves to another `LICENSE`, copy it
+    again (the refresh does).
 - **What the build's own inputs carry**, copied as it runs: the xcb-util libraries' Debian copyright
   files, and on Windows the Python's `LICENSE.txt` and truststore's and PyInstaller's licenses.
 
@@ -337,6 +347,9 @@ Both builds carry AppKata's license and the notices of every part they carry tha
 part whose section gives its license, and every Qt library to a module of the Qt repositories the
 notices list; the build stops on a library no part takes. A new input that brings a library, or a
 Qt module from another repository, needs a part in `PARTS` or a repository in `QT_REPOS` first.
+The copied `messages.py` is no library, and neither is truststore: `check` asks for the section of
+each and takes no file of the build to it. Code copied into AppKata's source later needs its entry
+in `SOURCES` (`COPIED`), its kept text and its part in `PARTS`.
 
 ## Windows
 
@@ -372,7 +385,8 @@ scripts/build-windows.sh     # → releases/AppKata-<version>-setup.exe + .sha25
    virtual keyboard, the software OpenGL fallback), leaving about 135 MB unpacked, and writes the
    **license files** beside `appkata.exe`, where Setup installs them: `LICENSE.txt` and
    `THIRD-PARTY-NOTICES.txt` (Python, Qt, PySide6, RE2, truststore, PyInstaller's bootloader, the Visual
-   C++ runtime; "License files", below). The build stops if a library in it is a part they don't give.
+   C++ runtime, and the `messages.py` copied into AppKata's own code from EpiphanySoft/agents; "License
+   files", below). The build stops if a library in it is a part they don't give.
 3. **Inno Setup under Wine** (`amake/innosetup` by digest, `INNOSETUP_IMAGE`) builds the installer from
    `packaging/windows/appkata.iss` (R15.10):
    - **Just me** by default, with no UAC prompt, into `%LOCALAPPDATA%\Programs\AppKata`

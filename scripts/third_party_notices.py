@@ -63,6 +63,9 @@ PARTS = [
     ("pyinstaller", {"windows"}, "PyInstaller's bootloader {PYINSTALLER}", "GPL-2.0-or-later with the bootloader exception",
      [r"^appkata\.exe$"]),
     ("msvc", {"windows"}, "The Microsoft Visual C++ runtime", "Microsoft's Distributable Code", [rf"(^|/){MS}[^/]*\.dll$"]),
+    # Code copied into AppKata's own source (COPIED, below), which every build carries among AppKata's own Python
+    # files. No library is its, so it has no pattern: check asks for its section and takes no file of the build to it.
+    ("messages", {"linux", "windows"}, "messages.py, from EpiphanySoft/agents", "MIT", []),
 ]
 
 
@@ -122,6 +125,14 @@ def bodies(platform, built):
     p = pins()
     piece = lambda name: read(os.path.join(LICENSES, name))
     b = {"qt": piece("qt.txt"), "pyside": piece("pyside.txt"), "python": piece("python.txt"), "re2": piece("re2.txt")}
+    # MIT asks that its copyright line and its text go with every copy, and a build carries the copy in AppKata's own
+    # code. The text is the kept one (messages.txt, agents' LICENSE at the pin): a build takes the copy from AppKata's
+    # source and nothing from agents/, so the text is kept as the copy is, and a test holds each to the pinned file.
+    b["messages"] = (fill("messages.py, by EpiphanySoft, which makes a message's words from its code: the file "
+                          "messages/messages.py of https://github.com/EpiphanySoft/agents. AppKata's own code holds a "
+                          "copy of it, unchanged (src/appkata_core/messages.py in AppKata's source).")
+                     + "\nSource code: https://github.com/EpiphanySoft/agents (messages/messages.py)\n\n"
+                     + piece("messages.txt").strip())
     if platform == "linux":
         b["python"] += "\n" + piece("python-linux.txt")
         b["icu"] = piece("icu.txt")
@@ -557,19 +568,30 @@ def refresh_re2(p):
 
 # Code copied into AppKata's own source, which SOURCES names after the versions (refresh writes it again as it
 # is here; tests/test_third_party_notices.py holds SOURCES to it, and its license to the LICENSE of the agents
-# this checkout pins).
+# this checkout pins). Each entry has a part in PARTS, whose section gives the license's text.
 COPIED = """\
 # Code copied into AppKata's own source, which both builds carry with it: the file, where it is from, its license.
 # src/appkata_core/messages.py is messages/messages.py of https://github.com/EpiphanySoft/agents, as it is at
 # the commit the agents/ submodule is pinned to (tests/test_messages.py holds the copy to that file byte for
-# byte), under the MIT license in that repository's LICENSE file (copyright EpiphanySoft).
+# byte), under the MIT license in that repository's LICENSE file (copyright EpiphanySoft). messages.txt here is
+# that LICENSE file (tests/test_third_party_notices.py holds it to it byte for byte), which the notices give.
 MESSAGES_PY=EpiphanySoft/agents messages/messages.py, at the agents/ pin, MIT
 """
+
+
+def refresh_messages():
+    """The license of the copied messages.py: the LICENSE of the agents this checkout pins, as it is. It needs no
+    network, only the submodule checked out, which no build reads (so the text is kept here)."""
+    path = os.path.join(ROOT, "agents", "LICENSE")
+    if not os.path.isfile(path):
+        sys.exit("no agents/LICENSE: the agents/ submodule isn't checked out (git submodule update --init)")
+    shutil.copyfile(path, os.path.join(LICENSES, "messages.txt"))
 
 
 def refresh():
     p = pins()
     os.makedirs(LICENSES, exist_ok=True)
+    refresh_messages()
     refresh_qt(p)
     refresh_pyside(p)
     pbs_files, facts = refresh_python(p)
