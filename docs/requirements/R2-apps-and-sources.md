@@ -1,6 +1,6 @@
 # R2. Apps and Sources
 
-R2.1. An **app** is identified by a git project URL. An app reaches AppKata in one of two ways
+R2.1. An **app** is identified by a git project URL. An app reaches AppKata in one or both of two ways
 (R2.9):
 
 - From a **Source**: a project the user has decided to trust themselves.
