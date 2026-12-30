@@ -8228,3 +8228,88 @@ def test_a_git_appkata_runs_asks_nothing_unless_the_user_started_it_and_waits(en
             "Windows turns on, are all off (`GIT_TERMINAL_PROMPT=0`, empty `GIT_ASKPASS` and `SSH_ASKPASS`, `GCM_INTERACTIVE=never`), and a "
             "credential that is stored still works. Only in an action the user starts and waits for (Add trust's **Check**, R7.6.2; a "
             "review's save and its push, R8.5) are they as the user has them, so a sign-in window may open there.") in said
+
+
+# #1057's review, P1-2 and P1-3 (regressions of #1046's fix). Add trust's Check may ask for a sign-in, and only its
+# clone was marked so. The clone left the files out (`--filter=blob:none`), so each read after it (the Trust's
+# file, each key file) was a git that fetched from the repository again, in a run that never asks: a sign-in that
+# is kept nowhere answered the clone, and the first read failed with "could not fetch <sha> from promisor remote",
+# with no word of the sign-in. How it slipped past: the test above serves its repository from a server that
+# ignores the filter (git's own does unless `uploadpack.allowFilter` is set, and a folder's path always does), so
+# its clone held every file and "the others read the clone" was the fixture's doing; every forge honors the
+# filter. The class is "a rule about which run reaches out, tested where no other run has reason to": so the
+# repository here is served as a forge serves one, and taken away the moment the Check's clone has ended, where
+# any git that still reaches for it fails.
+@pytest.fixture
+def filtering(tmp_path, monkeypatch):
+    """A repository whose server honors a clone's filter, as every forge does, at an https address a Trust can
+    have: the Repo, with its `url`. git is told, as a user's mirror setting tells it, to fetch that address from
+    the folder over `file://`, the transport that asks the repository's own upload-pack."""
+    repo = Repo(str(tmp_path / "forge" / "reviews"))
+    os.makedirs(repo)
+    subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)
+    subprocess.run(["git", "-C", repo, "config", "uploadpack.allowFilter", "true"], check=True)
+    repo.url = "https://forge.test/jo/reviews.git"
+    at = os.path.realpath(repo).replace("\\", "/")
+    for name, value in (("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", f"url.file://{'' if at.startswith('/') else '/'}{at}.insteadOf"),
+                        ("GIT_CONFIG_VALUE_0", repo.url)):
+        monkeypatch.setenv(name, value)
+    return repo
+
+
+def test_add_trusts_check_takes_all_it_reads_in_the_one_git_that_may_ask(filtering, monkeypatch, tmp_path):
+    from appkata_core import platform, transfer
+    repo, never = filtering, platform.GIT_NEVER_ASKS
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", ssh_seed=A)
+    write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "second", ssh_seed=A)
+
+    def missing(clone):
+        """The objects a clone knows of and doesn't hold (git names each with a `?`, and fetches none to say so)."""
+        return [line for line in gitsig.git(clone, "rev-list", "--objects", "--missing=print", "--all").splitlines() if line.startswith("?")]
+    # the server does honor the filter: a clone made as the Check's was holds no file, and is one that fetches them
+    probe = str(tmp_path / "probe")
+    gitsig.git(None, "clone", "--quiet", "--no-checkout", "--filter=blob:none", "--", repo.url, probe)
+    assert len(missing(probe)) == 2 and gitsig.git(probe, "config", "--get", "remote.origin.promisor").strip() == "true"
+    ran, real, gone = [], subprocess.run, repo + ".gone"
+
+    def run(cmd, *args, **kw):
+        if watched[0] and cmd[0] == "git":
+            ran.append((cmd, kw["env"]))
+        done = real(cmd, *args, **kw)
+        if cmd[:2] == ["git", "clone"] and takes_away[0]:
+            os.rename(repo, gone)                       # from here on nothing reaches the repository
+        return done
+    takes_away, watched = [True], [True]
+    monkeypatch.setattr(subprocess, "run", run)
+    p = sync.preview_trust(Http(), repo.url)
+    assert not p.error and (p.path, p.apps) == ("AppKata.md", 1), p.error       # it was "could not fetch <sha> from promisor remote"
+    assert os.path.isdir(gone) and not os.path.exists(repo)
+    may_ask = [cmd for cmd, given in ran if {name: given.get(name) for name in never} != never]
+    assert len(ran) > 3 and [cmd[1] for cmd in may_ask] == ["clone"] and not [a for a in may_ask[0] if a.startswith("--filter")], may_ask
+    # ...and by the clone itself, whatever is read of it later: it lacks nothing, and is no clone that fetches what it lacks
+    assert missing(p.repo_dir) == [] and gitsig.git(p.repo_dir, "config", "--get", "remote.origin.promisor", check=False).strip() == ""
+    # the Trust it adds syncs as any other, asking nothing
+    os.rename(gone, repo)
+    takes_away[0] = watched[0] = False
+    db, root = DB(str(tmp_path / "data" / "appkata.db")), str(tmp_path / "data")
+    tid = sync.add_trust(db, p, root)
+    write(repo, TABLE + row("Xz", 3))
+    devtools.commit(repo, "third", ssh_seed=A)
+    del ran[:]
+    watched[0] = True
+    sync.sync_trust(db, KeyServer(), tid, root)
+    assert db.one("SELECT problem FROM trusts WHERE id=?", (tid,))["problem"] == "" and rows(db, tid)["Xz"]["trust"] == 3
+    assert any(cmd[3] == "fetch" for cmd, _ in ran if cmd[1] == "-C") and all({name: given.get(name) for name in never} == never for _, given in ran)
+    assert missing(sync.trust_dir(repo.url, root)) == []
+    # A run nobody waits for still leaves the files out, and fetches each it reads: every git of it asks nothing,
+    # the clone and the ones after it alike, so there is no run of it that may ask and another that may not
+    del ran[:]
+    db.x("DELETE FROM trusts")
+    out = transfer.apply(db, Http(), {"trusts": [{"url": repo.url, "name": "Reviews",
+                                                  "authorities": [{"kind": "ssh", "fingerprint": SshKeys().fingerprint(0), "key": SshKeys().key(0)}]}]}, root)
+    clones = [cmd for cmd, _ in ran if cmd[1] == "clone"]
+    assert out["trusts"] == 1 and len(clones) == 1 and "--filter=blob:none" in clones[0], out
+    assert all({name: given.get(name) for name in never} == never for _, given in ran)
+    assert rows(db, db.one("SELECT id FROM trusts")["id"])["Xz"]["trust"] == 3

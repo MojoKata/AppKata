@@ -516,7 +516,14 @@ def locate(url: str) -> Location:
 def fetch(loc: Location, dest: str, user_waits: bool = False) -> str:
     """Clone or update a Trust repository into dest; return the commit at the tip of its default branch: an
     address names a repository and no branch of it (R7.6.1). With `user_waits` the git that reaches the
-    repository may ask the user to sign in (Add trust's Check); a Sync's never does (R1.3)."""
+    repository may ask the user to sign in (Add trust's Check); a Sync's never does (R1.3).
+
+    A run nobody waits for clones without the files (`--filter=blob:none`) and fetches each one it then reads:
+    every git of it asks nothing, the later ones as the clone. Where the user waits the clone takes everything,
+    so it is the one git that reaches the repository, and the one that may ask. It left the files out there too,
+    and each read after it (the Trust's file, a key file) was a git that fetched from the repository in a run
+    that never asks: a sign-in kept nowhere answered the clone, and the Check then ended in git's "could not
+    fetch <sha> from promisor remote" (#1057's review, P1-2)."""
     if os.path.isdir(os.path.join(dest, ".git")) or os.path.isfile(os.path.join(dest, "HEAD")):
         git(dest, "fetch", "--quiet", "--prune", "--force", "origin", "+refs/heads/*:refs/remotes/origin/*", user_waits=user_waits)
     else:
@@ -530,8 +537,8 @@ def fetch(loc: Location, dest: str, user_waits: bool = False) -> str:
         # with "/", so in an empty folder nothing is there to find.
         empty = tempfile.mkdtemp(prefix="appkata-clone-")
         try:
-            git(None, "clone", "--quiet", "--no-checkout", "--filter=blob:none", "--", loc.clone_url, os.path.abspath(tmp), cwd=empty,
-                user_waits=user_waits)
+            git(None, "clone", "--quiet", "--no-checkout", *([] if user_waits else ["--filter=blob:none"]), "--", loc.clone_url,
+                os.path.abspath(tmp), cwd=empty, user_waits=user_waits)
         finally:
             shutil.rmtree(empty, ignore_errors=True)
         os.replace(tmp, dest)
