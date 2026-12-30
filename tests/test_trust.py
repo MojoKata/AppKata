@@ -6102,6 +6102,46 @@ NO_PART_ENDS_THE_REPOSITORY = {
 }
 
 
+# #1042's review, P1-152 (Low, latent; the question's answer A, applied for the owner's review). A forge's words were
+# read first wherever they stood, so a file's address with a `name.git` part and a folder named `raw`, `blob` or
+# `src/branch` further on ended its repository inside the file's path: `.../jo/reviews.git/assets/raw/photos/AppKata.md`
+# was the branch `photos` of `.../jo/reviews.git/assets`. How it slipped past: #1010's rows have a `.git` part or a
+# forge's words, never both. The class is #1010's, an address read by where a pattern happens to stop. So the order
+# is said (R7.6.1) and each way the two can stand in one path is a row: (the address, its repository, the file, the
+# branch).
+A_GIT_PART_AND_A_FORGES_WORDS = {
+    "a-folder-named-raw": ("https://example.org/jo/reviews.git/assets/raw/photos/AppKata.md", "https://example.org/jo/reviews.git",
+                           "assets/raw/photos/AppKata.md", ""),
+    "a-folder-named-blob": ("https://example.org/jo/reviews.git/x/blob/main/AppKata.md", "https://example.org/jo/reviews.git", "x/blob/main/AppKata.md", ""),
+    "a-folder-src-branch": ("https://example.org/jo/reviews.git/a/b/src/branch/main/AppKata.md", "https://example.org/jo/reviews.git",
+                            "a/b/src/branch/main/AppKata.md", ""),
+    "a-dash-and-the-words-further-on": ("https://example.org/jo/reviews.git/docs/-/blob/main/AppKata.md", "https://example.org/jo/reviews.git",
+                                        "docs/-/blob/main/AppKata.md", ""),
+    "the-words-in-capitals": ("https://example.org/jo/reviews.git/docs/RAW/main/AppKata.md", "https://example.org/jo/reviews.git", "docs/RAW/main/AppKata.md", ""),
+    # straight after the part, the words are the forge's own
+    "the-words-straight-after": ("https://example.org/jo/reviews.git/raw/main/docs/AppKata.md", "https://example.org/jo/reviews.git", "docs/AppKata.md", "main"),
+    "a-dash-straight-after": ("https://gitlab.com/jo/reviews.git/-/blob/main/AppKata.md", "https://gitlab.com/jo/reviews.git", "AppKata.md", "main"),
+    "src-branch-straight-after": ("https://example.org/jo/reviews.git/src/branch/main/AppKata.md", "https://example.org/jo/reviews.git", "AppKata.md", "main"),
+    "github-straight-after": ("https://github.com/jo/reviews.git/blob/main/AppKata.md", "https://github.com/jo/reviews.git", "AppKata.md", "main"),
+    # and a part after the words is the branch's or the file's
+    "the-part-is-the-branch": ("https://example.org/jo/reviews/blob/main.git/docs/AppKata.md", "https://example.org/jo/reviews", "docs/AppKata.md", "main.git"),
+    "the-part-is-in-the-file": ("https://example.org/jo/reviews/raw/main/mirror.git/AppKata.md", "https://example.org/jo/reviews", "mirror.git/AppKata.md", "main"),
+    "the-part-is-the-word": ("https://example.org/jo/reviews.git/blob.git/raw/main/AppKata.md", "https://example.org/jo/reviews.git",
+                             "blob.git/raw/main/AppKata.md", ""),
+}
+
+
+@pytest.mark.parametrize("url, repository, path, branch", [pytest.param(*case, id=name) for name, case in A_GIT_PART_AND_A_FORGES_WORDS.items()])
+def test_a_git_part_before_a_forges_words_ends_the_repository_and_r7_6_1_says_the_order(url, repository, path, branch):
+    assert gitsig.locate(url) == gitsig.Location(repository, path, branch) == gitsig.locate(f" {url}\n")
+    assert gitsig.https_target(repository) is not None
+    said = " ".join(reqdocs.item("R7.6.1").split())
+    assert ("Such a part is read before a forge's words (`blob`, `raw`, `src/branch`) that stand further on in the path, which are then a "
+            "folder's name in the file's path (`https://example.org/jo/reviews.git/assets/raw/photos/AppKata.md` is "
+            "`assets/raw/photos/AppKata.md` in `https://example.org/jo/reviews.git`); straight after the part, the words are the forge's "
+            "own.") in said
+
+
 @pytest.mark.parametrize("url, repository, path", [pytest.param(*case, id=name) for name, case in A_FILE_WITHOUT_A_FORGES_WORDS.items()])
 def test_an_https_address_of_a_file_ends_its_repository_at_the_first_part_that_ends_in_git(url, repository, path):
     assert gitsig.locate(url) == gitsig.Location(repository, path) == gitsig.locate(f" {url}\n")

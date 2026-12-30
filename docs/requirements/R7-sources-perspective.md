@@ -137,7 +137,11 @@ for the characters themselves. Any other `https` address of a file (one that end
 names its repository by a part of its path that ends in `.git`: the repository ends at the first
 such part, and what follows is the file's path in it
 (`https://example.org/jo/reviews.git/docs/AppKata.md` is `docs/AppKata.md` in
-`https://example.org/jo/reviews.git`). Without such a part nothing says where the repository
+`https://example.org/jo/reviews.git`). Such a part is read before a forge's words (`blob`, `raw`,
+`src/branch`) that stand further on in the path, which are then a folder's name in the file's
+path (`https://example.org/jo/reviews.git/assets/raw/photos/AppKata.md` is
+`assets/raw/photos/AppKata.md` in `https://example.org/jo/reviews.git`); straight after the part,
+the words are the forge's own. Without such a part nothing says where the repository
 ends, and the address is refused: "Trust address unsupported: the address of a file must name
 its repository with ".git" at its end (https://host/path/name.git/file.md)". When the URL points to a file, that file must exist in the
 repository, its name matched without regard to case: AppKata never takes another `AppKata.md` in

@@ -354,6 +354,22 @@ def locate(url: str) -> Location:
     # ends `.md` the first place either pattern's words stand is the match, so each reads the address once.
     a_file = u[-3:].lower() == ".md"
     m = re.match(r"^(https://[^/]+/.+?)/(?:-/)?(?:blob|raw|src/branch)/([^/]+)/(.+\.md)$", u, re.I) if a_file else None
+    if a_file and u.startswith("https://"):
+        # Where its repository ends, by the first part of the path that is a name followed by `.git` (`name.git`, in
+        # any case). It was split at the first `/` after the host, so `https://example.org/jo/reviews.git/docs/AppKata.md`
+        # gave a repository at `https://example.org`, which is no repository's address (CR1 #1010; the owner's
+        # answer A). No pattern reads the path for it: its parts are looked at once each.
+        host, _, path = u[len("https://"):].partition("/")
+        parts = path.split("/")
+        ends = next((n for n, part in enumerate(parts[:-1]) if len(part) > 4 and part[-4:].lower() == ".git"), None)
+        # ...and where a forge's words stand: after so many parts. A `name.git` part that stands before them, with
+        # something between, ends the repository, and the words are then a folder's name in the file's path. They
+        # were read first wherever they stood, so `https://example.org/jo/reviews.git/assets/raw/photos/AppKata.md`
+        # was the branch `photos` of a repository `.../jo/reviews.git/assets` (#1042's review, P1-152; answer A).
+        # Straight after the part they are the forge's own, on the repository both readings name.
+        words = m.group(1)[len("https://") + len(host) + 1:].count("/") + 1 if m else None
+        if ends is not None and (words is None or ends < words - 1):
+            return Location(f"https://{host}/" + "/".join(parts[:ends + 1]), _named("/".join(parts[ends + 1:])))
     if m:
         # (github.com's repository is cloned by its `.git` address; one written with it already is as it is: it was
         # given the ending again, `.../jo/reviews.git.git`, which is no repository: #1042's review, P1-102)
@@ -361,18 +377,9 @@ def locate(url: str) -> Location:
         return Location(repository + ".git" if "github.com" in repository and repository[-4:].lower() != ".git" else repository,
                         _named(m.group(3)), _named(m.group(2)))
     if a_file and u.startswith("https://"):
-        # An https address of a file without a forge's words: its repository ends at the first part of its path that
-        # ends in `.git`, and the rest is the file's path. It was split at the first `/` after the host, so
-        # `https://example.org/jo/reviews.git/docs/AppKata.md` gave a repository at `https://example.org`, which
-        # is no repository's address, and nothing in `https://example.org/jo/reviews/AppKata.md` says where the
-        # repository ends: such an address is refused, with what a file's address needs (CR1 #1010; the owner's
-        # answer A). No pattern reads the path: its parts are looked at once each.
-        host, _, path = u[len("https://"):].partition("/")
-        parts = path.split("/")
-        ends = next((n for n, part in enumerate(parts[:-1]) if len(part) > 4 and part[-4:].lower() == ".git"), None)
-        if ends is None:
-            raise GitError(FILE_WITHOUT_ITS_REPOSITORY)
-        return Location(f"https://{host}/" + "/".join(parts[:ends + 1]), _named("/".join(parts[ends + 1:])))
+        # An https address of a file with neither: nothing in `https://example.org/jo/reviews/AppKata.md` says where
+        # the repository ends, and such an address is refused, with what a file's address needs (CR1 #1010).
+        raise GitError(FILE_WITHOUT_ITS_REPOSITORY)
     return Location(u, "")
 
 
