@@ -37,7 +37,7 @@ R8.4.2. **Tags**: a multi-select dropdown.
 - Warning tags (`spyware`, `malware`, `ads`, `tracking`, `knownvuln`) are shown in the
   warning color.
 
-R8.4.3. **Trust**: a row of clickable symbols, `–★★★★★`.
+R8.4.3. **Trust**, the app's Trust value (R10.1.4): a row of clickable symbols, `–★★★★★`.
 
 - Clicking `–` sets **0, Avoid**, and the row turns the error color.
 - Clicking a star sets 1–5.

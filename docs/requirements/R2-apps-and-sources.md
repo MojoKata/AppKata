@@ -4,7 +4,9 @@ R2.1. An **app** is identified by a git project URL. An app reaches AppKata in o
 (R2.9):
 
 - From a **Source**: a project the user has decided to trust themselves.
-- From a **Trust**: a reviewer's claim (R10) that the user trusts to provide such information.
+- From a **Trust**: a git repository with a reviewer's `AppKata.md` file (R10), which the user
+  trusts to provide such information. It is added by its URL (R7.6.1) and weighed by its Score
+  (R7.6.8). What the file's Trust column gives one app is that app's Trust value (R10.1.4).
 
 A Source usually represents one app.
 

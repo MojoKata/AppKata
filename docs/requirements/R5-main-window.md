@@ -169,7 +169,7 @@ R5.7.6. **Reviews**: the combined Trust and Rating (R10.6), then one row for eac
 lists the app. Each row shows:
 
 - The Trust's avatar stack and name. The name links to the Trust (R2.9.5).
-- That Trust's Trust value, Rating and tags for the app.
+- The Trust value (R10.1.4), Rating and tags it gives the app.
 - A disclosure arrow that expands the review section (R10.3) as rendered Markdown.
 
 The first review with a section starts expanded. The user's own review, when there is one,
