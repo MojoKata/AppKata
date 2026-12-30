@@ -8063,7 +8063,7 @@ def test_a_git_appkata_runs_reads_the_repository_appkata_names_whatever_the_envi
     monkeypatch.setenv("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")              # the user's own, and no repository's: kept
     # the three roads a git of gitsig's is started by: `git`, `_run` with no environment named, and `_run` with one
     assert gitsig.git(trusts, "rev-parse", "HEAD").strip() == trusts_tip
-    assert gitsig.git(trusts, "rev-parse", "--show-toplevel").strip() == os.path.realpath(trusts).replace(os.sep, "/")
+    assert os.path.samefile(gitsig.git(trusts, "rev-parse", "--show-toplevel").strip(), trusts)
     assert gitsig.git(trusts, "config", "--get", "user.name", check=False).strip() == "From the environment"
     assert gitsig.is_ancestor(trusts, trusts_tip, trusts_tip) and not gitsig.is_ancestor(trusts, users_tip, trusts_tip)
     assert gitsig.check_commit(trusts, trusts_tip).commit == trusts_tip
