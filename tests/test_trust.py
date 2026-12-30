@@ -6061,6 +6061,20 @@ def test_the_addresses_a_trust_may_have():
     assert gitsig.locate("https://github.com/jo/reviews/blob/main/docs/AppKata.md") == loc("https://github.com/jo/reviews.git", "docs/AppKata.md", "main")
 
 
+# #1042's review, P1-102 (Low, latent): github.com's address of a file whose repository part is written with its
+# `.git` was given the ending again, and the Trust was cloned from `.../jo/reviews.git.git`, which isn't there. How
+# it slipped past: the one github.com row above has no `.git`. The class is an ending added without looking: so
+# each way the part can be written is a row.
+@pytest.mark.parametrize("repository, cloned", [("jo/reviews", "jo/reviews.git"), ("jo/reviews.git", "jo/reviews.git"), ("jo/Reviews.GIT", "jo/Reviews.GIT"),
+                                                ("jo/reviews.github", "jo/reviews.github.git"), ("jo/git", "jo/git.git"), ("jo/x.git.io", "jo/x.git.io.git")])
+def test_a_github_address_of_a_file_is_cloned_by_its_git_address_once(repository, cloned):
+    for words in ("blob", "raw"):
+        assert gitsig.locate(f"https://github.com/{repository}/{words}/main/docs/AppKata.md") == \
+            gitsig.Location(f"https://github.com/{cloned}", "docs/AppKata.md", "main")
+    # another forge's repository is as it is written, with the ending or without
+    assert gitsig.locate(f"https://example.org/{repository}/src/branch/main/AppKata.md") == gitsig.Location(f"https://example.org/{repository}", "AppKata.md", "main")
+
+
 # CR1 #1010 (found after #976; the owner's answer A, Dec 28). An https address of a file without a forge's words
 # was split at the first `/` after its host: `https://example.org/jo/reviews.git/docs/AppKata.md` and
 # `https://example.org/jo/reviews/AppKata.md` both gave a repository at `https://example.org`, with the rest as the

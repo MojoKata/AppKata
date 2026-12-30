@@ -355,7 +355,11 @@ def locate(url: str) -> Location:
     a_file = u[-3:].lower() == ".md"
     m = re.match(r"^(https://[^/]+/.+?)/(?:-/)?(?:blob|raw|src/branch)/([^/]+)/(.+\.md)$", u, re.I) if a_file else None
     if m:
-        return Location(m.group(1) + ".git" if "github.com" in m.group(1) else m.group(1), _named(m.group(3)), _named(m.group(2)))
+        # (github.com's repository is cloned by its `.git` address; one written with it already is as it is: it was
+        # given the ending again, `.../jo/reviews.git.git`, which is no repository: #1042's review, P1-102)
+        repository = m.group(1)
+        return Location(repository + ".git" if "github.com" in repository and repository[-4:].lower() != ".git" else repository,
+                        _named(m.group(3)), _named(m.group(2)))
     if a_file and u.startswith("https://"):
         # An https address of a file without a forge's words: its repository ends at the first part of its path that
         # ends in `.git`, and the rest is the file's path. It was split at the first `/` after the host, so
