@@ -109,14 +109,13 @@ def apply(db: DB, http: Http, data: dict, root: str | None = None) -> dict:
     server = sync.KeyServer()            # the import's: a key server that gave no answer is asked nothing more (R10.7.4)
     for t in _entries(data, "trusts", out):
         try:
-            if db.one("SELECT 1 FROM trusts WHERE url=?", (t["url"],)):
-                out["skipped"] += 1
-                continue
             err = _import_trust(db, http, t, root, server)
         except Exception as e:       # noqa: BLE001
             _couldnt(out, "a Trust", t, e)
             continue
-        if err:
+        if err is None:              # there already
+            out["skipped"] += 1
+        elif err:
             out["problems"].append(f"{_named(t, 'a Trust')}: {err}")
         else:
             out["trusts"] += 1
@@ -228,14 +227,24 @@ def _valid_filters(settings: dict, url: str, problems: list[str]) -> dict:
     return kept
 
 
-def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.KeyServer | None = None) -> str:
+def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.KeyServer | None = None) -> str | None:
     """A Trust from an export keeps its Authorities: its tip is accepted when each of its files, its AppKata.md
     and each key file, passes with them as it would at a sync (R10.7, R11.2; `sync.follow`). The key server is
-    asked about each OpenPGP Authority that signed a change of it (R10.7.4)."""
+    asked about each OpenPGP Authority that signed a change of it (R10.7.4). Returns "" for a Trust that was
+    added, why it wasn't, or None for one that is there already, which is left as it is.
+
+    The Trust's address is the entry's as it was read (`locate`), and that one is what is looked for among the
+    Trusts, what names the clone's folder, and what is stored. An address is read without the white space at its
+    ends, and the entry's text was kept as written for those three: `https://…/reviews.git` with a line break
+    after it was a second Trust beside the same repository added by Add trust, with a clone of its own, shown and
+    exported with the line break (#1057's review, P1-5)."""
     try:
         loc = gitsig.locate(t["url"])     # the file may be someone else's: its URL is refused like a typed one (CR1 #228)
     except gitsig.AddressError as e:      # (each fault it has, in the problem's one line)
         return "; ".join(e.said("Trust address").split("\n"))
+    url = loc.clone_url
+    if db.one("SELECT 1 FROM trusts WHERE url=?", (url,)):
+        return None
     # An Authority's fingerprint is stored as every other place writes it: an OpenPGP one in capitals, as gpg gives
     # it (`gitsig.same_key`). An export that wrote it in small letters is the same key (CR1 #876) and was stored as
     # written, the one row made from text someone else wrote: a sync's "Last signed" update, by gpg's fingerprint,
@@ -278,13 +287,13 @@ def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.Ke
         # each Authority's last change among those the tip passed by, with its date
         last_signed = {gitsig.same_key(chk.signer.kind, chk.signer.fingerprint): (chk.commit, chk.date) for chk in adv.applied}
         tf = trustfile.parse(gitsig.show(repo, commit, path))
-        final = sync.trust_dir(t["url"], root)
+        final = sync.trust_dir(url, root)
         shutil.rmtree(final, ignore_errors=True)
         os.makedirs(os.path.dirname(final), exist_ok=True)
         shutil.move(repo, final)
         with db.tx():
             tid = db.x("""INSERT INTO trusts(url, name, path, enabled, verified_commit, verified_at, synced_at, warnings, added_at)
-                          VALUES(?,?,?,?,?,?,?,?,?)""", (t["url"], t.get("name") or sync.trust_name(t["url"], ""), path,
+                          VALUES(?,?,?,?,?,?,?,?,?)""", (url, t.get("name") or sync.trust_name(url, ""), path,
                                                        int(t.get("enabled", True)), commit, now(), now(), json.dumps(tf.warnings),
                                                        now())).lastrowid
             db.x("UPDATE trusts SET score=? WHERE id=?", (max(1, min(5, int(t.get("score") or 3))), tid))

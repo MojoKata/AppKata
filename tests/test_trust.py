@@ -8462,3 +8462,44 @@ def test_a_git_nobody_waits_for_has_no_terminal_for_ssh_to_ask_on(tmp_path, monk
     assert ("Such a git is also started with no terminal (a session of its own; on Windows no program AppKata starts has a console), so what "
             "ssh asks there by itself (a key's passphrase, a password, whether to trust a host it hasn't seen) is asked of nobody and "
             "fails.") in said
+
+
+# #1057's review, P1-5 (latent; found by both discovery runs). An address is read with the white space at its ends
+# taken off (gitsig.locate), and an import checked it so and then stored, hashed and compared the entry's text as it
+# was written: "https://…/reviews.git\n" in a file was a second Trust beside the same repository added by Add trust,
+# with a clone of its own, and was shown, audited and exported with its line break. Add trust never met it: the
+# backend takes the white space off the field's text before the preview and the row. How it slipped past: the
+# import's tests wrote their addresses as one would type them. The class is "a value read one way and kept another",
+# so the import keeps the address as it was read, in the three places it is used (whether the Trust is there
+# already, its clone's folder, its row), and each white space Python takes off an end is written at one here.
+@pytest.mark.parametrize("around", ["{}\n", "{}\u2028", " {}", "\t{}\r\n", "{}\x1f", "\u00a0{}\u3000"],
+                         ids=["a line break after", "a line separator after", "a space before", "a tab before and a line's end after",
+                              "a unit separator after", "blanks outside ASCII around"])
+def test_an_imported_trusts_address_is_kept_as_it_was_read_without_the_white_space_at_its_ends(env, around):
+    from appkata_core import transfer
+    repo, db, root = env
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", ssh_seed=A)
+    written = around.format(repo.url)
+    assert written != repo.url and written.strip() == repo.url and gitsig.locate(written).clone_url == repo.url
+    entry = {"url": written, "authorities": [{"kind": "ssh", "fingerprint": SshKeys().fingerprint(0), "key": SshKeys().key(0)}]}
+    # imported by itself: the Trust of that address, as Add trust stores it, in the folder that address has
+    out = transfer.apply(db, Http(), {"trusts": [entry]}, root)
+    assert out["trusts"] == 1 and out["problems"] == [] and out["skipped"] == 0, out
+    t = db.one("SELECT * FROM trusts")
+    assert t["url"] == repo.url and os.path.isdir(sync.trust_dir(repo.url, root)) and not os.path.exists(sync.trust_dir(written, root))
+    assert t["name"] == sync.trust_name(repo.url, "") and transfer.export(db, {})["trusts"][0]["url"] == repo.url
+    assert synced(env, t["id"])["problem"] == ""
+    # imported again, as written or as read: it is there already. It was added a second time
+    for again in (written, repo.url):
+        out = transfer.apply(db, Http(), {"trusts": [{**entry, "url": again}]}, root)
+        assert (out["trusts"], out["skipped"], out["problems"]) == (0, 1, []) and len(db.all("SELECT 1 FROM trusts")) == 1, (again, out)
+    # ...and beside the same Trust added by Add trust, whose address the backend strips
+    db.x("DELETE FROM trusts")
+    p = sync.preview_trust(Http(), repo.url)
+    sync.add_trust(db, p, root)
+    out = transfer.apply(db, Http(), {"trusts": [entry]}, root)
+    assert (out["trusts"], out["skipped"], out["problems"]) == (0, 1, []) and [r["url"] for r in db.all("SELECT url FROM trusts")] == [repo.url], out
+    # white space inside an address is a fault still, and what is taken off is only at its ends
+    inside = repo.url.replace("/reviews", "/re views")
+    assert transfer.apply(db, Http(), {"trusts": [{**entry, "url": inside}]}, root)["problems"][0].endswith(f"Trust address {gitsig.ADDRESS_FAULTS[gitsig.NO_SPACE]}")
