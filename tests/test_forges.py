@@ -1466,8 +1466,12 @@ def test_an_answer_larger_than_is_read_is_told_the_most_that_is_and_r3_1_1_quote
     said = " ".join(reqdocs.item("R3.1.1").split())
     for quoted in ("Address unsupported: must be an http or https address", "Address unsupported: host must be a name or an address:port",
                    "Address unsupported: user name is not allowed (images.example.com)", "(write the host in its IDNA 2008 form, xn--…)",
-                   "Response unsupported: must be at most 5 MB (images.example.com)"):
+                   # an image's own limit, from the number the code has: R3.1.1 quoted 5 MB, a limit no caller has, and nothing
+                   # held the number an image is told (#1042's review, P1-104)
+                   f"Response unsupported: must be at most {http_module._size(sync.MAX_IMAGE)} (images.example.com)",
+                   "Response unsupported: must be at most 8 MB (images.example.com)"):
         assert f'"{quoted}"' in said or quoted in said, quoted
+    assert "5 MB" not in said
     assert (http_module.NOT_HTTP, http_module.MORE_THAN_A_HOST, http_module.A_USER_PART) == (
         "Address unsupported: must be an http or https address", "Address unsupported: host must be a name or an address:port",
         "Address unsupported: user name is not allowed")
@@ -4035,8 +4039,11 @@ def test_how_large_an_answer_may_be_and_how_long_a_request_is_given():
 def test_an_image_larger_than_an_image_may_be_is_passed_over(tmp_path, clock):
     seen = []
     http = names(Http(opener=scripted([(200, {}, PNG + b"\0" * sync.MAX_IMAGE)], seen)))
-    with pytest.raises(Unreachable, match="^Response unsupported: must be at most "):
+    # (the whole message, its number made from the limit itself: it was matched up to the number, P1-104)
+    with pytest.raises(Unreachable) as e:
         sync._save_image(http, "https://git.example.org/o/r/raw/branch/main/icon.png", str(tmp_path / "icon"), token_host="git.example.org")
+    assert str(e.value) == f"Response unsupported: must be at most {http_._size(sync.MAX_IMAGE)} (git.example.org)" == \
+        "Response unsupported: must be at most 8 MB (git.example.org)"
     assert len(seen) == 1 and list(tmp_path.iterdir()) == []
 
 
