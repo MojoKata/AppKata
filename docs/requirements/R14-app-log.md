@@ -49,7 +49,10 @@ As AppKata ends it tries such lines for a second more; one the file still refuse
 Only a file another program has is waited for. A log that can't be written for another reason (a
 read-only file or folder, a full disk, a folder that is gone) loses each line at once: the line is
 kept nowhere and not tried again, AppKata goes on without it and shows nothing of it, and the
-error goes to stderr, where the start has one. Once the file can be written, the next line is
+error goes to stderr, where the start has one. A line the file took only a part of (a disk that
+fills in the middle of it) keeps its rest, which is written before the next line once the file can
+be written, and reports no error, so the file never holds half a line with another after it. Once
+the file can be written, the next line is
 written, and no line says that any were lost. On Windows, where a read-only file and one another
 program has give the same error, AppKata asks Windows which it is.
 
