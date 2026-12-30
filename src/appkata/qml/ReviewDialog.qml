@@ -315,7 +315,8 @@ Dialog {
             text: root.saving ? "Saving…" : amend ? "Amend with signing" : "Save"
             enabledButton: !root.saving
             onClicked: {
-                if (amend) { backend.amendSigned(); return }
+                // (busy as a save is until its answer comes, onReviewSaved: the signing runs off the window's thread)
+                if (amend) { root.saving = true; backend.amendSigned(); return }
                 root.saving = true
                 backend.saveReview(root.url, root.tags, root.trustValue, root.ratingValue, editorArea.text, root.autoCommit, root.autoPush,
                                    root.version, root.includeDetails, root.includeSandbox)

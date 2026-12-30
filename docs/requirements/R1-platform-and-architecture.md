@@ -130,7 +130,8 @@ runs when a quit begins is stopped where it is, as Cancel stops one (R9.2.1), no
 waits, and Keep AppKata open starts none again: **Sync** does. An uninstall that runs an uninstaller or a package manager
 (R15.8.2, R16.4.3), the install of the Visual C++ run-time (R15.18.3), the sandbox's one-time
 setup or repair (R17.10), an import while it writes what it brings (R11.2; the sync after it is
-stopped like any other) and the saving of a review, with its commit and its push (R8.5), can't be
+stopped like any other) and the saving of a review, with its commit and its push, or the signing of
+its commit by **Amend with signing** (R8.5), can't be
 stopped either: while one runs, Quit, Restart AppKata and
 Install ask the same question, which lists it under "Finished first", it runs to its end the same
 way, and no other is started in the meantime. Nor can AppKata's own Windows setup once Restart

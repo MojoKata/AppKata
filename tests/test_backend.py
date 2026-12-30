@@ -6816,6 +6816,9 @@ _HELD = {
     # in no list a quit reads, as each of the above was before #848. The same fixture asks the same of them.
     "an import": ("the import", "Import (Importing…)"),
     "the saving of a review": ("the saving of the review of Demo", "Demo (Saving its review…)"),
+    # #1057's review, P2-5: "Amend with signing" ran its git on the window's thread, which is no thread a quit waits
+    # for and no place for a git that may take ten minutes. It is held as the save's commit is.
+    "the signing of a review's commit": ("the signing of the review's commit", "Your review (Signing its commit…)"),
 }
 
 
@@ -6834,7 +6837,9 @@ def held(request, be, slow, monkeypatch):
         assert w.gate.wait(20)
         w.at.append("ended")
         return {"an uninstall": [], "an import": {"sources": 1, "trusts": 0, "skipped": 0, "problems": []},
-                "the saving of a review": types.SimpleNamespace(saved=True, committed="", signed=False, pushed=False, error="")}.get(w.which, "ok")
+                "the saving of a review": types.SimpleNamespace(saved=True, committed="", signed=False, pushed=False, error=""),
+                "the signing of a review's commit": types.SimpleNamespace(saved=True, committed="c0ffee1234", signed=True, pushed=False, error=""),
+                }.get(w.which, "ok")
     monkeypatch.setattr(be, "_heal_launchers", lambda actor: [])
     queue = be._install
 
@@ -6869,6 +6874,12 @@ def held(request, be, slow, monkeypatch):
         monkeypatch.setattr(sync, "sync_own", lambda db, tid: None)
         be.reviewSaved.connect(lambda out: w.saved.append(dict(out)))
         w.start = lambda: be.saveReview(URL, [], None, None, "", True, True)
+    elif w.which == "the signing of a review's commit":
+        from appkata_core import review
+        w.saved = []
+        monkeypatch.setattr(review, "amend_signed", step)               # its git, which may ask for a passphrase
+        be.reviewSaved.connect(lambda out: w.saved.append(dict(out)))
+        w.start = be.amendSigned
     elif w.which == "the sandbox's repair":
         monkeypatch.setattr(sandbox, "other_bwrap_profiles", lambda: [])
         monkeypatch.setattr(sandbox, "remove_profile", step)
@@ -6933,8 +6944,8 @@ def test_work_that_is_no_install_and_has_ended_holds_no_quit_and_asks_nothing(be
 
 
 def test_an_import_or_a_review_asked_for_while_appkata_quits_says_it_wasnt_done_and_an_imports_sync_isnt_begun_after_the_quit(be, slow, held):
-    if held.which not in ("an import", "the saving of a review"):
-        return                                              # the two CR1, #863 brought in: the others have no word to say
+    if held.which not in ("an import", "the saving of a review", "the signing of a review's commit"):
+        return                                              # the two CR1, #863 brought in, and the amend: the others have no word to say
     held.start()
     assert wait(lambda: held.at == ["running"])
     be.quitConfirmed({})
@@ -6946,6 +6957,11 @@ def test_an_import_or_a_review_asked_for_while_appkata_quits_says_it_wasnt_done_
         assert wait(lambda: slow.quits)                     # AppKata goes when what the import writes is written...
         assert not wait(lambda: held.synced, 0.3)           # ...and its sync isn't begun under a quit (CR1, #911, below)
         assert be.finishing == [] and slow.toasts[-1] == ("info", "Imported 1 sources and 0 trusts.")
+    elif held.which == "the signing of a review's commit":
+        assert held.saved == [{"saved": True, "committed": "", "signed": False, "pushed": False, "amended": True,
+                               "error": "Commit not signed: quit in progress"}]
+        held.go()
+        assert wait(lambda: slow.quits and len(held.saved) == 2) and (held.saved[1]["committed"], held.saved[1]["signed"]) == ("c0ffee1", True)
     else:
         assert held.saved == [{"saved": False, "error": "Review not saved: quit in progress"}]
         held.go()
@@ -7037,7 +7053,7 @@ def test_the_requirement_says_a_quit_stops_a_sync():
 # CR1, #960 (the walk thru of Dec 27, #845's item 33): the sentences named the app and were long ("AppKata's update is being
 # installed, which closes AppKata, so the review wasn't saved."). The owner's rule for a message: it doesn't name the app, and
 # an error says what is wrong and what to do, tersely; and the owner's words, written out here for each state: {} is
-# "save" or "import".
+# "save" or "import". (And "sign", for Amend with signing, held since #1057's review, P2-5: the same states, in the same words.)
 _CLOSED_BY = {
     "a Quit that waits": "quit in progress",
     "Restart AppKata waiting for an install": "restart in progress ({} again after the restart)",
@@ -7051,7 +7067,7 @@ _CLOSED_BY = {
 
 @pytest.mark.parametrize("closed_by", list(_CLOSED_BY))
 def test_an_import_or_a_review_refused_while_appkata_takes_nothing_on_says_why_by_what_closes_it(be, slow, pending, held, closed_by, monkeypatch):
-    if held.which not in ("an import", "the saving of a review"):
+    if held.which not in ("an import", "the saving of a review", "the signing of a review's commit"):
         return
     monkeypatch.setattr(be, "SETUP_REASON_WAIT", 20), monkeypatch.setattr(be, "SETUP_REFUSAL_WAIT", 20)
     did = pending("everyone")
@@ -7080,6 +7096,9 @@ def test_an_import_or_a_review_refused_while_appkata_takes_nothing_on_says_why_b
     why = _CLOSED_BY[closed_by]
     if held.which == "an import":
         assert slow.toasts == [("info", "Import not started: " + why.format("import"))]
+    elif held.which == "the signing of a review's commit":
+        assert held.saved == [{"saved": True, "committed": "", "signed": False, "pushed": False, "amended": True,
+                               "error": "Commit not signed: " + why.format("sign")}]
     else:
         assert held.saved == [{"saved": False, "error": "Review not saved: " + why.format("save")}]
     said = slow.toasts[0][1] if held.which == "an import" else held.saved[0]["error"]
@@ -7088,7 +7107,9 @@ def test_an_import_or_a_review_refused_while_appkata_takes_nothing_on_says_why_b
                     "Review not saved: update being installed (save again once it's done)", "Review not saved: update just finished (save again)",
                     "Import not started: quit in progress", "Import not started: restart in progress (import again after the restart)",
                     "Import not started: update being installed (import again once it's done)",
-                    "Import not started: update just finished (import again)"}
+                    "Import not started: update just finished (import again)",
+                    "Commit not signed: quit in progress", "Commit not signed: restart in progress (sign again after the restart)",
+                    "Commit not signed: update being installed (sign again once it's done)", "Commit not signed: update just finished (sign again)"}
     be._busy.pop(URL, None), did.over.set(), be._setup_reason.set()
 
 
@@ -7099,7 +7120,8 @@ def test_the_requirement_and_the_window_say_what_else_quitting_finishes():
     said = " ".join(req[req.index("R1.7.3. "):req.index("R1.7.4. ")].split())
     assert ("An uninstall that runs an uninstaller or a package manager (R15.8.2, R16.4.3), the install of the Visual C++ run-time "
             "(R15.18.3), the sandbox's one-time setup or repair (R17.10), an import while it writes what it brings (R11.2; the sync "
-            "after it is stopped like any other) and the saving of a review, with its commit and its push (R8.5), can't be stopped "
+            "after it is stopped like any other) and the saving of a review, with its commit and its push, or the signing of its "
+            "commit by **Amend with signing** (R8.5), can't be stopped "
             "either: while one runs, Quit, Restart "
             'AppKata and Install ask the same question, which lists it under "Finished first", it runs to its end the same way, and '
             "no other is started in the meantime.") in said
@@ -7773,3 +7795,92 @@ def test_removing_a_trust_removes_its_clone_from_the_data_folder_and_says_what_i
     assert asked == [] and len(toasts) == 1
     assert ("The Trust's clone of its repository is removed from AppKata's data folder with it; if it can't be removed whole, a "
             "notice names the folder that is left.") in " ".join(reqdocs.item("R7.5").split())
+
+
+# ---------------------------------------------------------------- Amend with signing (R8.5; #1057's review, P2-5)
+# "Amend with signing" ran its git in the slot, on the window's thread. That git is one the user waits for (R1.3):
+# it may ask for a passphrase, and since P1-8 it has ten minutes to end, so a question left unanswered, or its
+# window behind AppKata's, held the whole window for ten minutes. How it slipped past: the save beside it was
+# moved to a thread of its own and held for a quit (CR1, #863), and each test of the amend called
+# `review.amend_signed` itself, never the slot, so where the slot ran it was asked by nothing; P1-8's longer time
+# was tested by what a git is given. The class is #463's, read the other way: "work that waits for a person, on
+# the thread that draws the window". So the slot is called here as the dialog calls it, with its git held, and
+# asked where it runs, what the window shows meanwhile and what a quit does (`held`, above, asks the last).
+@pytest.mark.parametrize("ends", ["signed", "git's refusal", "an error nobody expected"])
+def test_amend_with_signing_runs_off_the_windows_thread_and_answers_however_it_ends(be, monkeypatch, ends):
+    from appkata_core import review
+    ran, gate, saved = [], threading.Event(), []
+
+    def amend_signed(path):
+        ran.append(on_main())
+        assert gate.wait(20)
+        if ends == "an error nobody expected":
+            raise RuntimeError("something nobody\nexpected")
+        if ends == "git's refusal":
+            return review.SaveResult(True, error="Signing failed: gpg: signing failed: No pinentry")
+        return review.SaveResult(True, committed="c0ffee1234", signed=True)
+    monkeypatch.setattr(review, "amend_signed", amend_signed)
+    be.reviewSaved.connect(lambda out: saved.append((on_main(), dict(out))))
+    be._prefs["reviewPath"] = "/home/jo/reviews/AppKata.md"
+    began = time.monotonic()
+    be.amendSigned()                                        # it comes back while its git still waits for its passphrase
+    assert time.monotonic() - began < 10 and saved == []
+    assert wait(lambda: ran) and ran == [False]             # the git is on no thread of the window's
+    assert be.finishing == ["Your review (Signing its commit…)"] and be.quitAsks and saved == []
+    gate.set()
+    assert wait(lambda: saved) and wait(lambda: be.finishing == [])
+    answer = {"saved": True, "committed": "", "signed": False, "pushed": False, "amended": True, "error": ""}
+    answer.update({"signed": {"committed": "c0ffee1", "signed": True}, "git's refusal": {"error": "Signing failed: gpg: signing failed: No pinentry"},
+                   "an error nobody expected": {"error": "Signing failed: something nobody expected"}}[ends])
+    assert saved == [(True, answer)]                        # the dialog's one answer, on the window's thread
+    logged = [(a["action"], a["subject"], json.loads(a["detail"])) for a in audit.page(be.db, kind="review")]
+    assert logged == ([("re-signed the last commit", "AppKata.md", {"commit": "c0ffee1", "signed": True})] if ends == "signed" else [])
+
+
+def test_the_review_dialog_is_busy_as_for_a_save_while_amend_with_signing_runs(be, monkeypatch):
+    from PySide6.QtCore import QCoreApplication, QEvent, QMetaObject, QObject, Qt, QUrl
+    from PySide6.QtQml import QQmlApplicationEngine
+    from appkata_core import review
+    from test_sandbox_ui_surfaces import _items
+    ran, gate, toasts = [], threading.Event(), []
+
+    def amend_signed(path):
+        ran.append(on_main())
+        assert gate.wait(20)
+        return review.SaveResult(True, committed="c0ffee1234", signed=True)
+    monkeypatch.setattr(review, "amend_signed", amend_signed)
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    engine = QQmlApplicationEngine()
+    for name, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", False), ("platformOs", "linux")):
+        engine.rootContext().setContextProperty(name, value)
+    engine.loadData(b'import QtQuick\nimport QtQuick.Controls.Basic\nimport "../src/appkata/qml"\n'
+                    b'ApplicationWindow { width: 1920; height: 1040; visible: true; ReviewDialog { objectName: "review" } }',
+                    QUrl.fromLocalFile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "review-amend.qml")))
+    assert engine.rootObjects(), "the review dialog did not load"
+    root = engine.rootObjects()[0]
+    try:
+        dlg = root.findChild(QObject, "review")
+        QMetaObject.invokeMethod(dlg, "open", Qt.ConnectionType.DirectConnection)
+        assert wait(lambda: dlg.property("opened"))
+
+        def primary():
+            (button,) = [o for o in _items(dlg) if o.property("visible") is True and o.metaObject().className().startswith("FButton")
+                         and o.property("primary") is True]
+            return button
+        assert (primary().property("text"), primary().property("enabledButton")) == ("Save", True)
+        # a save that committed and couldn't sign, as the backend answers it: the button is the amend
+        be.reviewSaved.emit({"saved": True, "committed": "c0ffee1", "signed": False, "pushed": False,
+                             "error": "Commit c0ffee1 isn't signed, so it wasn't pushed."})
+        assert wait(lambda: primary().property("text") == "Amend with signing") and primary().property("enabledButton") is True
+        primary().clicked.emit()
+        assert dlg.property("saving") is True               # at once: the click came back, and the git hasn't ended
+        assert (primary().property("text"), primary().property("enabledButton")) == ("Saving…", False)
+        assert wait(lambda: ran) and ran == [False]
+        gate.set()
+        assert wait(lambda: not dlg.property("opened")), "the dialog stayed open after the commit was signed"
+        assert dlg.property("saving") is False and toasts == [("info", "Review saved and committed (c0ffee1).")]
+    finally:
+        gate.set()
+        root.deleteLater()
+        engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes

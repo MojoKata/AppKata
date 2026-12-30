@@ -2906,14 +2906,34 @@ class Backend(QObject):
         if not self._start_held(f"the saving of the review of {name}", f"{name} (Saving its review…)", work):
             self.reviewSaved.emit({"saved": False, "error": self._refused_says("Review not saved", "save")})
 
+    _AMEND = ("the signing of the review's commit", "Your review (Signing its commit…)")       # as _start_held names it
+
     @Slot()
     def amendSigned(self) -> None:
-        res = review.amend_signed(self._prefs.get("reviewPath"))
-        if res.committed:
-            self._audit("you", "review", "re-signed the last commit", os.path.basename(self._prefs.get("reviewPath") or ""), "",
-                        {"commit": res.committed[:7], "signed": res.signed})
-        self.reviewSaved.emit({"saved": True, "committed": res.committed[:7], "signed": res.signed, "pushed": False,
-                               "error": res.error, "amended": True})
+        """Sign the last commit of the user's reviews again ("Amend with signing", R8.5), as a review's save makes
+        its commit: on a thread of its own, held for a quit (R1.7.3), its answer the dialog's `reviewSaved`.
+
+        Its git ran here, on the window's thread. It is one the user waits for (R1.3), which may ask for a
+        passphrase and has ten minutes to end since P1-8: a question left unanswered, or its window behind
+        AppKata's, held the whole window for that long, where the save beside it never held it (#1057's review,
+        P2-5). Whatever goes wrong is the answer's error: the thread has nobody else to pass one on to, and the
+        dialog waits for an answer."""
+        path = self._prefs.get("reviewPath")
+        out = {"saved": True, "committed": "", "signed": False, "pushed": False, "error": "", "amended": True}
+
+        def work():
+            try:
+                res = review.amend_signed(path)
+                if res.committed:
+                    self._audit("you", "review", "re-signed the last commit", os.path.basename(path or ""), "",
+                                {"commit": res.committed[:7], "signed": res.signed})
+                out.update(committed=res.committed[:7], signed=res.signed, error=res.error)
+            except Exception as e:       # noqa: BLE001 — see above
+                log.exception("the signing of the review's commit couldn't be finished")
+                out["error"] = f"Signing failed: {' '.join(str(e).split()) or type(e).__name__}"
+            self.reviewSaved.emit(out)
+        if not self._start_held(*self._AMEND, work):
+            self.reviewSaved.emit({**out, "error": self._refused_says("Commit not signed", "sign")})
 
     # ---------------------------------------------------------------- settings (R11)
     def portable(self) -> install.Portable:
