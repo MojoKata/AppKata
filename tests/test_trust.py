@@ -7999,7 +7999,7 @@ def test_add_trust_a_sync_and_an_import_give_one_answer_on_generated_histories(t
         again = DB(str(here / "again" / "appkata.db"))
         out = transfer.apply(again, Http(), {"trusts": [{"url": repo.url, "authorities": mine}]}, str(here / "again"))
         assert out["trusts"] == 1 and again.one("SELECT * FROM trusts")["verified_commit"] == p.start, (said, out)
-        shutil.rmtree(p.repo_dir, ignore_errors=True)
+        sync.drop_preview(p)
     # the histories drawn are of each kind: added and refused, refused at the limit, and with a merge
     assert added >= 8 and 36 - added >= 8 and at_the_limit >= 4 and merges >= 20, (added, at_the_limit, merges)
 
@@ -8281,7 +8281,7 @@ def test_a_git_appkata_runs_asks_nothing_unless_the_user_started_it_and_waits(en
                             marks.setdefault(f"{name}:{function.name}", []).append(ast.unparse(keyword.value))
             sets += [f"{name}:{n}" for n, line in enumerate(text.splitlines(), 1) if re.search(r"GIT_TERMINAL_PROMPT|GIT_ASKPASS|SSH_ASKPASS|GCM_INTERACTIVE", line)
                      and not line.lstrip().startswith("#") and "`" not in line]
-    assert marks == {"sync.py:_preview_trust": ["True"], "review.py:save": ["True", "True"], "review.py:amend_signed": ["True"]}, marks
+    assert marks == {"sync.py:_check_trust": ["True"], "review.py:save": ["True", "True"], "review.py:amend_signed": ["True"]}, marks
     assert len(sets) == 1 and sets[0].startswith("platform.py:"), sets
     said = " ".join(reqdocs.item("R1.3").split())
     assert ("A git AppKata runs for work it starts itself (a Sync, a background check) asks its user nothing: git's question on a terminal, "
@@ -8683,3 +8683,81 @@ def test_a_trusts_clone_is_removed_whole_though_git_writes_its_objects_read_only
         source = inspect.getsource(module)
         assert "rmtree(" not in source and "remove_tree(" in source, module.__name__
     assert "remove_tree(tmp)" in inspect.getsource(gitsig.fetch)
+
+
+# ---------------------------------------------------------------- the folder a Check makes (#1057's review, P2-1)
+# Add trust's Check clones into a folder it makes in the temp place, and nothing removed that folder: no refusal,
+# no error, and not the adding of the Trust, which moved the clone out and left the folder empty. Since the
+# Check's clone is whole (P1-2), a refused Trust left its repository's history in the temp place, which on
+# Windows nothing empties. How it slipped past: every test read the preview and none read the temp place, which
+# was the system's for every test, so what a Check left there showed in no run: the tests themselves left a
+# folder for each Check they didn't add. The class is "a folder made in the temp place with no owner": so each
+# test's temp place is its own (conftest.own_temp), each way a Check ends is taken here, and what the temp place
+# holds after it is read. What the backend does with a preview it holds is asked in tests/test_backend.py.
+def checks_left():
+    """The folders of Add trust's Checks in this test's temp place."""
+    return sorted(name for name in os.listdir(tempfile.tempdir) if name.startswith("appkata-trust-"))
+
+
+def test_a_check_keeps_its_folder_only_for_a_trust_that_can_be_added_and_the_adding_removes_it(env, serve, monkeypatch, tmp_path):
+    import conftest
+    from appkata_core import trustfile
+    repo, db, root = env
+    in_the_systems = conftest.checks_left()
+    assert tempfile.gettempdir() == tempfile.tempdir == str(tmp_path) + ".temp" != conftest.SYSTEM_TEMP and checks_left() == []
+    # an address no Trust can have: no folder is made for it
+    assert sync.preview_trust(Http(), "file:///srv/reviews.git").faults and checks_left() == []
+    # a repository that isn't there: the clone fails
+    p = sync.preview_trust(Http(), serve(str(tmp_path / "none")).url)
+    assert p.error and checks_left() == [] and (p.repo_dir, p.temp_dir) == ("", ""), (p.error, checks_left())
+    # a Trust that is refused: its clone was made whole, and all of it goes
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "unsigned")
+    p = sync.preview_trust(Http(), repo.url)
+    assert "isn't signed" in p.error and checks_left() == [] and (p.repo_dir, p.temp_dir) == ("", ""), (p.error, checks_left())
+    # anything raised once the clone is there, an error and what is no error (a Cancelled, the interpreter's end)
+    write(repo, TABLE + row("Xz", 4))
+    devtools.commit(repo, "signed", ssh_seed=A)
+    for raised in (RuntimeError("something nobody expected"), KeyboardInterrupt()):
+        with monkeypatch.context() as m:
+            def parse(text, raised=raised):
+                assert checks_left()                    # (the clone is there by now)
+                raise raised
+            m.setattr(trustfile, "parse", parse)
+            if isinstance(raised, Exception):
+                assert sync.preview_trust(Http(), repo.url).error == "This Trust couldn't be read: something nobody expected."
+            else:
+                with pytest.raises(KeyboardInterrupt):
+                    sync.preview_trust(Http(), repo.url)
+        assert checks_left() == [], raised
+    # a Trust that can be added: the folder is the preview's, with the clone in it
+    p, other = sync.preview_trust(Http(), repo.url), sync.preview_trust(Http(), repo.url)
+    assert not p.error and not other.error and checks_left() == sorted(os.path.basename(x.temp_dir) for x in (p, other))
+    assert os.path.dirname(p.temp_dir) == tempfile.tempdir and os.listdir(p.temp_dir) == ["repo"] and p.repo_dir == os.path.join(p.temp_dir, "repo")
+    assert os.path.isdir(os.path.join(p.repo_dir, ".git", "objects"))
+    # ...until it is dropped, with git's read-only objects where Windows refuses them (platform.remove_tree)
+    with monkeypatch.context() as m:
+        if os.name != "nt":
+            refusing_what_is_read_only(m)
+        sync.drop_preview(other)
+        assert checks_left() == [os.path.basename(p.temp_dir)] and (other.repo_dir, other.temp_dir) == ("", "")
+        sync.drop_preview(other)                        # dropped already, and one with an error, and none: nothing to remove
+        sync.drop_preview(sync.Preview(repo.url, "", "", "", "", error="refused"))
+        sync.drop_preview(None)
+    assert checks_left() == [os.path.basename(p.temp_dir)]
+    # ...or added: the clone is the Trust's, and nothing of the Check stays
+    tid = sync.add_trust(db, p, root)
+    assert checks_left() == [] and (p.repo_dir, p.temp_dir) == ("", "")
+    assert os.path.isdir(os.path.join(sync.trust_dir(repo.url, root), ".git")) and synced(env, tid)["problem"] == ""
+    # ...or not added after all, the clone still in it: the preview is used up either way
+    db.x("DELETE FROM trusts")
+    p = sync.preview_trust(Http(), repo.url)
+    with monkeypatch.context() as m:
+        def move(src, dst):
+            raise OSError(28, "No space left on device")
+        m.setattr(shutil, "move", move)
+        with pytest.raises(OSError):
+            sync.add_trust(db, p, root)
+    assert checks_left() == [] and not db.all("SELECT * FROM trusts")
+    # and the system's temp place has gained none (conftest asks the same of the whole run)
+    assert not conftest.checks_left() - in_the_systems

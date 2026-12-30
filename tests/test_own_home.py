@@ -8,11 +8,15 @@ tests/test_demo_remake.py built the demo's Trusts into ~/.local/share/appkata/tr
 and ~/.local/share/applications. The class: a test that reaches what the machine's user owns
 because nothing gave it a place of its own. The fixture gives every test one; the check at the
 end of a run is for what the fixture can't hold: a fixture of a wider scope, a thread a test left
-running, a test that set HOME back."""
+running, a test that set HOME back.
+
+And every test's own temp place (#1057's review, P2-1), at the end: the same rule for the folder Add trust's
+Check makes there, which no test may leave in the system's."""
 
 import os
 import subprocess
 import sys
+import tempfile
 
 import conftest
 from appkata_core import platform
@@ -110,14 +114,15 @@ def test_reaches_the_real_home():
 '''
 
 
-def _run(tmp_path, *tests):
+def _run(tmp_path, *tests, inner=INNER):
     """pytest on INNER's tests (all of them when none is named) with tests/conftest.py as its plugin, by a
-    user whose home is tmp_path/real."""
+    user whose home is tmp_path/real, on a system whose temp place is tmp_path/temp."""
     real = tmp_path / "real"
     real.mkdir(exist_ok=True)
-    (tmp_path / "test_inner.py").write_text(INNER)
+    (tmp_path / "temp").mkdir(exist_ok=True)
+    (tmp_path / "test_inner.py").write_text(inner)
     env = {k: v for k, v in os.environ.items() if not k.startswith("APPKATA_")}    # no list, part or measuring of the outer run's
-    env.update(HOME=str(real), USERPROFILE=str(real), PYTHONDONTWRITEBYTECODE="1",
+    env.update(HOME=str(real), USERPROFILE=str(real), PYTHONDONTWRITEBYTECODE="1", TMPDIR=str(tmp_path / "temp"),
                PYTHONPATH=os.pathsep.join([os.path.join(ROOT, "tests"), os.path.join(ROOT, "src")]))
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "conftest", "--basetemp",
                         str(tmp_path / "inner-tmp"), *([f"test_inner.py::{t}" for t in tests] or ["test_inner.py"])],
@@ -148,3 +153,51 @@ def test_another_programs_files_appearing_in_the_shared_folders_dont_fail_the_ru
     rc, out, real = _run(tmp_path, "test_writes_to_its_own_home", "test_another_program_writes_in_the_real_home")
     assert (real / "bin" / "my-own-tool").is_file() and (real / ".local" / "share" / "applications" / "other.desktop").is_file()
     assert rc == 0 and "2 passed" in out and HEADING not in out, out
+
+
+# ---- every test's own temp place (#1057's review, P2-1) ----
+# How it slipped past: as with the home, nothing showed where a test wrote. Python's temp place was the system's
+# for every test, so the folder each Add trust's Check made there and nobody removed was one among a machine's
+# thousands. The class is the home's: a test that reaches what the machine's user owns because nothing gave it a
+# place of its own.
+def test_what_a_test_makes_in_the_temp_place_lands_in_a_folder_of_its_own(tmp_path, own_temp):
+    assert tempfile.gettempdir() == own_temp == str(tmp_path) + ".temp" and own_temp != conftest.SYSTEM_TEMP
+    assert os.listdir(own_temp) == [] and not os.path.exists(tmp_path / "temp")        # beside the test's home, not in it
+    made = tempfile.mkdtemp(prefix=conftest.CHECKS)
+    with tempfile.TemporaryDirectory(prefix="appkata-kind-") as other:
+        assert os.path.dirname(made) == os.path.dirname(other) == own_temp
+    assert conftest.checks_left(own_temp) == {made} and made not in conftest.checks_left()
+    assert conftest.checks_left(os.path.join(own_temp, "no such folder")) == set()
+
+
+INNER_TEMP = '''import os
+import tempfile
+import conftest
+
+
+def test_checks_in_its_own_temp_place():
+    os.mkdir(os.path.join(tempfile.mkdtemp(prefix="appkata-trust-"), "repo"))
+
+
+def test_another_program_writes_in_the_systems_temp_place():
+    for name in ("appkata-import-abc", "pytest-of-someone", "trust-notes"):
+        os.mkdir(os.path.join(conftest.SYSTEM_TEMP, name))
+
+
+def test_checks_in_the_systems_temp_place():
+    tempfile.tempdir = conftest.SYSTEM_TEMP          # as a fixture of a wider scope has it, or a program the test starts
+    os.mkdir(os.path.join(tempfile.mkdtemp(prefix="appkata-trust-"), "repo"))
+'''
+TEMP_HEADING = " failed: folders of Add trust's Check left in the system's temp place during the run"
+
+
+def test_a_run_that_left_a_checks_folder_in_the_systems_temp_place_fails_and_one_that_kept_to_its_own_passes(tmp_path):
+    system = tmp_path / "temp"
+    rc, out, _ = _run(tmp_path, "test_checks_in_its_own_temp_place", "test_another_program_writes_in_the_systems_temp_place", inner=INNER_TEMP)
+    assert rc == 0 and "2 passed" in out and TEMP_HEADING not in out, out
+    assert sorted(os.listdir(system)) == ["appkata-import-abc", "pytest-of-someone", "trust-notes"]      # the Check's went to the test's own
+    rc, out, _ = _run(tmp_path, "test_checks_in_its_own_temp_place", "test_checks_in_the_systems_temp_place", inner=INNER_TEMP)
+    (leaked,) = [name for name in os.listdir(system) if name.startswith("appkata-trust-")]
+    assert rc == 1 and "2 passed" in out, out                    # no test failed: the run did
+    assert "1" + TEMP_HEADING in out and "another process" in out and str(system / leaked) in out, out
+    assert "appkata-import-abc" not in out, out                  # what was there before the run is none of its

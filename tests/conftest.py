@@ -11,13 +11,15 @@ results were read as counts ("128 passed, 6 skipped"). In one run three VMs coul
 so the test that exists for their DNS skipped, and tier 1 skipped the ISO download test on every
 run: its image has no curl.
 
-And every test's own home (issue #718), below: `own_home` and the check of AppKata's files in the real one."""
+And every test's own home (issue #718), below: `own_home` and the check of AppKata's files in the real one.
+And its own temp place (#1057's review, P2-1): `own_temp` and the check of Add trust's Checks in the system's."""
 
 import functools
 import json
 import os
 import re
 import stat
+import tempfile
 
 import pytest
 
@@ -122,7 +124,8 @@ def pytest_runtest_logreport(report):
 
 def pytest_sessionfinish(session, exitstatus):
     _home_changed[:] = home_changes(_home_before, home_state())
-    if _modules or _home_changed:
+    _temp_left[:] = sorted(checks_left() - _temp_before)
+    if _modules or _home_changed or _temp_left:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
     if out := os.environ.get("APPKATA_DURATIONS"):
         os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
@@ -139,6 +142,11 @@ def pytest_terminal_summary(terminalreporter):
         terminalreporter.section(f"{len(_home_changed)} failed: AppKata's files in the real home changed during the run"
                                  " (a test wrote there, or another process did)", red=True)
         for line in _home_changed[:40]:
+            terminalreporter.line(line)
+    if _temp_left:
+        terminalreporter.section(f"{len(_temp_left)} failed: folders of Add trust's Check left in the system's temp place during"
+                                 " the run (a test left them there, or another process did)", red=True)
+        for line in _temp_left[:40]:
             terminalreporter.line(line)
 
 
@@ -226,3 +234,40 @@ def home_changes(before, after):
 
 _home_before = home_state()
 _home_changed = []   # the real home's changes over the run, which fail it (pytest_sessionfinish)
+
+
+# ---- every test's own temp place (#1057's review, P2-1) ----
+# Add trust's Check clones into a folder it makes in the temp place, and a preview that can be added keeps that
+# folder until it is added or dropped (sync.drop_preview). A test that reads a preview and adds no Trust is one
+# more holder that drops nothing, and Python's temp place was the system's, for every test: 57,535
+# `appkata-trust-*` folders stood in one machine's /tmp on 2026-12-30, and the 13 cases of one round's new tests
+# added 14, two with a whole clone. Now each test's temp place is its own, beside its tmp_path, and goes when
+# pytest clears that; and a run fails when the system's gained such a folder while it ran, whoever made it: a
+# fixture of a wider scope, a program a test started, a test that set the temp place back. Or another process,
+# which the check can't tell apart, so its heading says both.
+SYSTEM_TEMP = tempfile.gettempdir()      # read as the suite loads, before any test has a temp place of its own
+CHECKS = "appkata-trust-"                # what sync._preview_trust names the folder of a Check
+
+
+@pytest.fixture(autouse=True)
+def own_temp(monkeypatch, tmp_path):
+    """Every test's temp place is a folder of its own, `<tmp_path>.temp`: what the test, or AppKata's code run in
+    it, makes with `tempfile` lands there. Beside tmp_path, not in it, which is the test's home and its to lay
+    out. Python's alone (`tempfile.tempdir`): a program the test starts keeps the temp place it is given, and a
+    test that needs the system's here too says so, by setting `tempfile.tempdir` to conftest.SYSTEM_TEMP."""
+    place = str(tmp_path) + ".temp"
+    os.mkdir(place)
+    monkeypatch.setattr(tempfile, "tempdir", place)
+    return place
+
+
+def checks_left(place=SYSTEM_TEMP):
+    """The folders of Add trust's Checks that a temp place holds."""
+    try:
+        return {os.path.join(place, name) for name in os.listdir(place) if name.startswith(CHECKS)}
+    except OSError:                          # no such folder
+        return set()
+
+
+_temp_before = checks_left()
+_temp_left = []      # the Checks' folders the system's temp place gained over the run, which fail it (pytest_sessionfinish)

@@ -195,6 +195,7 @@ class Preview:
     warnings: list[str] = field(default_factory=list)
     error: str = ""
     repo_dir: str = ""
+    temp_dir: str = ""                                   # the folder its Check made, which holds `repo_dir`: the preview's own (drop_preview)
     faults: list[str] = field(default_factory=list)        # the code of each fault of an address that is refused (gitsig.ADDRESS_FAULTS)
 
 
@@ -326,12 +327,46 @@ def preview_trust(http: Http, url: str, root: str | None = None) -> Preview:
         return Preview(url, "", "", "", "", error=f"This Trust couldn't be read: {one_line(str(e)) or type(e).__name__}.")
 
 
+def drop_preview(p: Preview | None) -> None:
+    """Remove the folder a preview's Check made in the temp place, with the clone in it: for a preview that isn't
+    added (another Check takes its place, Add trust closes, AppKata quits), and for the one `add_trust` has taken
+    the clone out of. Nothing for a preview that has none: one with an `error`, or one dropped already."""
+    if p is not None and p.temp_dir:
+        remove_tree(p.temp_dir)         # a clone's objects are read-only (platform.remove_tree)
+        p.temp_dir = p.repo_dir = ""
+
+
 def _preview_trust(http: Http, url: str) -> Preview:
+    """The Check, in a folder of its own in the temp place. That folder is kept for a preview that can be added,
+    as its `temp_dir`, and for no other: a refusal, an error and anything raised (a Cancelled too) remove it
+    here, with the clone it holds.
+
+    Nothing removed it. Each Check that wasn't added left its clone in the temp place, on Windows a folder that
+    nothing empties, and each one that was added left the empty folder; and the Check's clone is whole since it
+    is the one git that may ask (R1.3), so a refused Trust left the repository's history there (#1057's review,
+    P2-1). The class is "a folder made in the temp place with no owner": this one's owner is the preview, and
+    whoever holds a preview drops it (`drop_preview`)."""
     try:
         loc = gitsig.locate(url)
     except gitsig.AddressError as e:     # no address a Trust can have (R7.6.1; CR1 #228): each fault a line under the
         return Preview(url, "", "", "", "", error=e.said("Address"), faults=e.faults)         # dialog's field, whose label is beside it
     dest = tempfile.mkdtemp(prefix="appkata-trust-")
+    p = None
+    try:
+        p = _check_trust(http, url, loc, dest)
+        return p
+    finally:
+        if p is None or p.error:
+            remove_tree(dest)
+            if p is not None:
+                p.repo_dir = ""
+        else:
+            p.temp_dir = dest
+
+
+def _check_trust(http: Http, url: str, loc: gitsig.Location, dest: str) -> Preview:
+    """What the Trust at `loc` would be added with, read from a clone made in `dest` (`_preview_trust`, whose
+    folder that is)."""
     try:
         tip = gitsig.fetch(loc, os.path.join(dest, "repo"), user_waits=True)      # Add trust's Check: the user started it and waits (R1.3)
         repo = os.path.join(dest, "repo")
@@ -554,7 +589,10 @@ def add_trust(db: DB, p: Preview, root: str | None = None) -> int:
     dest = trust_dir(p.url, root)
     remove_tree(dest)           # the clone a Trust of this address had: its objects are read-only (platform.remove_tree)
     os.makedirs(os.path.dirname(dest), exist_ok=True)
-    shutil.move(p.repo_dir, dest)
+    try:
+        shutil.move(p.repo_dir, dest)
+    finally:
+        drop_preview(p)         # the Check's folder, which the move emptied: the preview is used up, added or not
     start = p.start or p.commit
     content = gitsig.show(dest, start, p.path)
     tf = trustfile.parse(content)

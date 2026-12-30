@@ -13,6 +13,8 @@ Dialog {
     function openWith(text) { p = null; checking = false; score = 3; urlBox.text = text || ""; open(); if (text) check() }
     // (an empty field is checked too: its one message is that the address is required, R7.6.2)
     function check() { checking = true; p = null; backend.previewTrust(urlBox.text.trim()) }
+    // (however it closes, Cancel, the x, Escape or after "Trust this signer": the backend drops what was Checked and not added)
+    onClosed: backend.addTrustClosed()
     Connections { target: backend; function onTrustPreview(res) { if (res.url === urlBox.text.trim()) { root.p = res; root.checking = false } } }
 
     Column {

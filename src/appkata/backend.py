@@ -311,7 +311,12 @@ class Backend(QObject):
         self._import_syncs: list[sync.Progress] = []
         self._syncs_stopped = False
         self._changed_owed = False      # the catalog changed while a Quit waited, and the window wasn't told (reload)
+        # Add trust's previews that can still be added, by the address each was Checked for, and which opening of
+        # the dialog they belong to: each holds its Check's clone in the temp place until it is added or dropped
+        # (_keep_preview, _drop_previews)
         self._previews: dict[str, sync.Preview] = {}
+        self._previews_lock = threading.Lock()
+        self._previews_opening = 0
         # what the screens add where a launch here starts an app without Password service (R17.5.1):
         # the answer to the latest opening's ask of the bus, the openings' count, and the one answered
         self._provide_note, self._provide_opening, self._provide_answered = "", 0, 0
@@ -784,6 +789,7 @@ class Backend(QObject):
         with self._closing_lock:
             self._closing = True
         self._stop_syncs()
+        self._drop_previews()       # a preview nobody added: its Check's clone doesn't outlive AppKata in the temp place
         if self._setup_over:
             self._keep_exit_code()
         waits, began = self._installing_now(), time.monotonic()
@@ -2607,11 +2613,46 @@ class Backend(QObject):
                 for t in sorted(rows, key=catalog.trust_order)]          # Score, then name (R7.6.7)
 
     # ---------------------------------------------------------------- trusts
+    # A preview that can be added holds its Check's clone in the temp place (sync.Preview.temp_dir), and whoever
+    # holds a preview drops it (sync.drop_preview). Here that is `_previews`, so every way out of it is one of
+    # four: added (addTrustScored, where `add_trust` moves the clone to the Trust's folder), replaced by another
+    # Check of the same address (_keep_preview), the dialog closed (addTrustClosed), AppKata quit
+    # (finish_installs). A preview only ever left it when it was added, so a Check the user closed, and each one
+    # a second Check replaced, kept its clone for good (#1057's review, P2-1).
+
+    def _keep_preview(self, opening: int, address: str, p: sync.Preview) -> bool:
+        """Keep the preview of a Check for the Add trust that asked for it, in place of the one that dialog had
+        for the address, which is dropped. Not for a dialog that has closed since (`opening`), or an AppKata
+        that has quit: False, and the preview is dropped, since nothing would add it."""
+        with self._previews_lock:
+            kept = opening == self._previews_opening
+            old = self._previews.pop(address, None) if kept else p
+            if kept:
+                self._previews[address] = p
+        sync.drop_preview(old)
+        return kept
+
+    def _drop_previews(self) -> None:
+        """Drop every preview held, and those of the Checks still running when they end (_keep_preview)."""
+        with self._previews_lock:
+            self._previews_opening += 1
+            held = list(self._previews.values())
+            self._previews.clear()
+        for p in held:
+            sync.drop_preview(p)
+
+    @Slot()
+    def addTrustClosed(self) -> None:
+        """Add trust has closed (AddTrustDialog.qml, however it closed): what it Checked and didn't add is dropped."""
+        self._drop_previews()
+
     @Slot(str)
     def previewTrust(self, text: str) -> None:
+        opening = self._previews_opening
         def work():
             p = sync.preview_trust(self.http, text.strip())
-            self._previews[text.strip()] = p
+            if not self._keep_preview(opening, text.strip(), p):
+                return                  # its dialog is closed: nothing shows it, and nothing could add it
             self.trustPreview.emit({"url": text.strip(), "error": p.error, "name": p.name, "path": p.path,
                                     "commit": p.commit[:7], "apps": p.apps, "warnings": p.warnings,
                                     "signers": [{**s, "shortFp": short_fp(s["fingerprint"]),
@@ -2620,10 +2661,12 @@ class Backend(QObject):
 
     @Slot(str, int)
     def addTrustScored(self, text: str, score: int) -> None:
-        p = self._previews.pop(text.strip(), None)
+        with self._previews_lock:
+            p = self._previews.pop(text.strip(), None)
         if not p or p.error:
             return
         if self.db.one("SELECT 1 FROM trusts WHERE url=?", (p.url,)):
+            sync.drop_preview(p)
             self._toast.emit("error", "That Trust is already added.")
             return
         tid = sync.add_trust(self.db, p)

@@ -7600,3 +7600,136 @@ def test_qt_keeps_its_caches_in_the_data_folder_and_makes_nothing_in_a_place_of_
     assert left == [], left
     # whatever else the window's start made under the home is none of Qt's caches either
     assert not [at for at, _, _ in os.walk(str(home)) if "qtpipelinecache" in at or "qmlcache" in at or "qtshadercache" in at]
+
+
+# ---------------------------------------------------------------- the previews Add trust holds (#1057's review, P2-1)
+# A preview that can be added holds its Check's clone in the temp place, and the backend let go of a preview only
+# by adding it: a Check the user closed, each one a second Check took the place of, and one found added already
+# kept its clone for good. How it slipped past: no test started a Check through the backend at all, and none read
+# the temp place (tests/test_trust.py has the Check's own half, and why the temp place never showed). The class
+# is "a folder made in the temp place with no owner", so each way a preview leaves the backend is taken here, on
+# the real threads, with the real dialog closed each way a user can, and the temp place is read after each.
+TRUST, OTHER_TRUST = "https://git.example.org/jo/reviews.git", "https://git.example.org/sam/reviews.git"
+
+
+@pytest.fixture
+def checks(be, monkeypatch):
+    """Add trust's Check with a stand-in for what it reads of a repository (sync._check_trust): its folder is
+    made, kept and removed by the real code, and the clone in it is a repository made here, so a Trust is really
+    added from it. `left()` is the Checks' folders in the temp place, `shown` each preview the dialog was told
+    of; `gate` cleared stops a Check before it ends (`running`), and `refusal` is what the next ones end with."""
+    import subprocess
+    import tempfile
+    import devtools
+    c = types.SimpleNamespace(shown=[], gate=threading.Event(), running=threading.Event(), refusal="")
+    c.gate.set()
+    c.left = lambda: sorted(name for name in os.listdir(tempfile.tempdir) if name.startswith("appkata-trust-"))
+
+    def check(http, url, loc, dest):
+        repo = os.path.join(dest, "repo")
+        subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)
+        with open(os.path.join(repo, "AppKata.md"), "w", encoding="utf-8") as f:
+            f.write("| App | Source | Tags | Trust | Rating |\n|---|---|---|---|---|\n| Demo | https://github.com/example/demo | foss | 5 | 4 |\n")
+        subprocess.run(["git", "-C", repo, "add", "-A"], check=True)
+        at = devtools.commit(repo, "first")
+        c.running.set()
+        assert c.gate.wait(20)
+        return sync.Preview(url, "Reviews", "AppKata.md", at, "2026-01-01", apps=1, repo_dir=repo, start=at, error=c.refusal)
+    monkeypatch.setattr(sync, "_check_trust", check)
+    monkeypatch.setattr(sync, "sync_app", lambda *a, **k: None)         # the sync of a new Trust's apps: no network here
+    be.trustPreview.connect(lambda res: c.shown.append(dict(res)))
+    return c
+
+
+def test_a_check_another_takes_the_place_of_is_dropped_and_the_one_added_leaves_nothing_in_the_temp_place(be, checks):
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    be.previewTrust(f"  {TRUST} ")                           # as typed
+    assert wait(lambda: checks.shown) and not checks.shown[0]["error"]
+    first = checks.left()
+    assert len(first) == 1 and list(be._previews) == [TRUST]
+    be.previewTrust(TRUST)                                  # Check, once more: the first one's clone goes
+    assert wait(lambda: len(checks.shown) == 2)
+    assert len(checks.left()) == 1 and checks.left() != first
+    be.addTrustScored(TRUST, 4)
+    clone = sync.trust_dir(TRUST)
+    assert checks.left() == [] and be._previews == {}
+    assert be.db.one("SELECT score FROM trusts WHERE url=?", (TRUST,))["score"] == 4 and os.path.isdir(os.path.join(clone, ".git"))
+    # Checked again and found added already: said, and its clone goes too
+    be.previewTrust(TRUST)
+    assert wait(lambda: len(checks.shown) == 3) and len(checks.left()) == 1
+    be.addTrustScored(TRUST, 4)
+    assert toasts == [("error", "That Trust is already added.")] and checks.left() == [] and be._previews == {}
+    assert os.path.isdir(os.path.join(clone, ".git"))        # the Trust's own clone is as it was
+
+
+@pytest.mark.parametrize("check", ["has ended", "was refused", "still runs"])
+@pytest.mark.parametrize("ended_by", ["Add trust closing", "a quit"])
+def test_what_add_trust_checked_and_didnt_add_is_dropped_when_it_closes_and_at_a_quit(be, checks, ended_by, check):
+    end = be.addTrustClosed if ended_by == "Add trust closing" else be.finish_installs
+    checks.refusal = "The commit that last changed AppKata.md (c0ffee1) isn't signed." if check == "was refused" else ""
+    if check == "still runs":
+        checks.gate.clear()
+    be.previewTrust(TRUST)
+    be.previewTrust(OTHER_TRUST)                            # the address changed, and Checked too: both are held
+    if check == "still runs":
+        assert wait(lambda: len(checks.left()) == 2 and checks.running.is_set()) and checks.shown == []
+        end()
+        checks.gate.set()                                   # they end with nobody to show them to, or to add them
+        assert wait(lambda: checks.left() == []), checks.left()
+        assert not wait(lambda: checks.shown, 0.3)          # (a wait for what doesn't happen: no preview is shown)
+    else:
+        assert wait(lambda: len(checks.shown) == 2) and [bool(p["error"]) for p in checks.shown] == [check == "was refused"] * 2
+        assert len(checks.left()) == (0 if check == "was refused" else 2)      # a refused Check's folder is gone by itself
+        end()
+        assert checks.left() == []
+    assert be._previews == {}
+    be.addTrustScored(TRUST, 3)                             # nothing is there to add
+    assert not be.db.all("SELECT 1 FROM trusts WHERE own=0")
+    if ended_by == "Add trust closing":                     # the dialog's next opening has its Checks kept as ever
+        checks.refusal = ""
+        del checks.shown[:]
+        be.previewTrust(TRUST)
+        assert wait(lambda: checks.shown) and len(checks.left()) == 1 and list(be._previews) == [TRUST]
+        be.addTrustClosed()
+        assert checks.left() == []
+
+
+@pytest.mark.parametrize("closed_by", ["Cancel", "the x", "Esc", "Trust this signer"])
+def test_the_add_trust_dialog_leaves_nothing_in_the_temp_place_however_it_closes(be, checks, closed_by):
+    from PySide6.QtCore import Q_ARG, QCoreApplication, QEvent, QMetaObject, QObject, Qt, QUrl
+    from PySide6.QtQml import QQmlApplicationEngine
+    from PySide6.QtTest import QTest
+    from test_sandbox_ui_surfaces import _items
+    engine = QQmlApplicationEngine()
+    for name, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", False), ("platformOs", "linux")):
+        engine.rootContext().setContextProperty(name, value)
+    engine.loadData(b'import QtQuick\nimport QtQuick.Controls.Basic\nimport "../src/appkata/qml"\n'
+                    b'ApplicationWindow { width: 1920; height: 1040; visible: true; AddTrustDialog { objectName: "addTrust" } }',
+                    QUrl.fromLocalFile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "add-trust.qml")))
+    assert engine.rootObjects(), "Add trust did not load"
+    root = engine.rootObjects()[0]
+    try:
+        dlg = root.findChild(QObject, "addTrust")
+        QMetaObject.invokeMethod(dlg, "openWith", Qt.ConnectionType.DirectConnection, Q_ARG("QVariant", TRUST))    # which Checks at once
+        assert wait(lambda: dlg.property("opened") and len(checks.shown) == 1) and len(checks.left()) == 1
+        field = next(o for o in _items(dlg) if o.property("placeholder") == "https://github.com/owner/reviews.git")
+        field.setProperty("text", OTHER_TRUST)              # another address, Checked in the same opening
+        QMetaObject.invokeMethod(dlg, "check", Qt.ConnectionType.DirectConnection)
+        assert wait(lambda: len(checks.shown) == 2 and not dlg.property("checking")) and len(checks.left()) == 2
+        if closed_by == "Esc":
+            QTest.keyClick(root, Qt.Key.Key_Escape)
+        else:
+            kind, named = ("IconButton", {"icon": "x"}) if closed_by == "the x" else ("FButton", {"text": closed_by})
+            buttons = [o for o in _items(dlg) if o.property("visible") is True and o.metaObject().className().startswith(kind)
+                       and all(o.property(k) == v for k, v in named.items())]
+            assert len(buttons) == 1, [b.metaObject().className() for b in buttons]
+            buttons[0].clicked.emit()
+        assert wait(lambda: not dlg.property("opened") and checks.left() == []), (closed_by, checks.left())
+        assert be._previews == {}
+        added = [t["url"] for t in be.db.all("SELECT url FROM trusts WHERE own=0")]
+        assert added == ([OTHER_TRUST] if closed_by == "Trust this signer" else [])        # the one the field names
+    finally:
+        root.deleteLater()
+        engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
