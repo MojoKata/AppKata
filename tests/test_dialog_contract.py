@@ -1206,40 +1206,84 @@ def test_a_reviews_preview_wraps_a_long_paragraph_at_the_width_the_dialog_shows(
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
+def _lines_of(text):
+    """Each laid-out line of a Text's rendered Markdown, as (top, bottom) in the item, from its document's layout."""
+    from PySide6.QtGui import QTextDocument
+    doc, lines = text.findChild(QTextDocument), []
+    block = doc.begin()
+    while block.isValid():
+        layout = block.layout()
+        lines += [(layout.position().y() + layout.lineAt(n).y(), layout.position().y() + layout.lineAt(n).y() + layout.lineAt(n).height())
+                  for n in range(layout.lineCount())]
+        block = block.next()
+    return sorted(lines)
+
+
+# CR1 #1034, and #1042's review, P1-301 and P1-302 (Low, regressions of #1034's fold). The notes were folded at six
+# times the font's line spacing, which is no line's edge: the spacing has a fraction (107 px for six at 13 px) and a
+# laid-out line is whole pixels (108), so notes of exactly six lines lost a pixel and had Show more with nothing more
+# to show; and a heading's line is taller, so GitHub's own notes ("## What's Changed" and bullets) were cut through
+# the middle of a bullet. How it slipped past: #1034's test measured with the same font metrics the fold was made
+# from, and its notes were thirty lines of one kind, or two. The class: a height computed beside the layout it
+# cuts. So the fold is read from the layout (backend.markdownFold), and held here by the layout's own lines: for
+# each kind of notes, no line is cut, six lines show, and Show more is there only when there is a seventh.
+NOTES = {
+    "thirty-wrapping-bullets": "\n".join(f"- change {n} of this release, in words enough to fill a line of the panel and wrap on to a second one" for n in range(30)),
+    "exactly-six-lines": "\n".join(f"- fix {n}" for n in range(6)),
+    "seven-lines": "\n".join(f"- fix {n}" for n in range(7)),
+    "githubs-own": "## What's Changed\n" + "\n".join(f"* Fix {n} by @jo in https://example.org/jo/app/pull/{n}" for n in range(9)) + "\n\n**Full Changelog**: v1...v2",
+    "a-heading-and-five-bullets": "## What's Changed\n" + "\n".join(f"* Fix {n}" for n in range(5)),
+    "paragraphs": "\n\n".join(f"Paragraph {n}." for n in range(8)),
+    "code-and-headings": "# 2.0\n\nNew:\n\n```\napp --new\napp --old\n```\n\n### Fixes\n\n- one\n- two\n- three\n- four",
+    "two-lines": "- one fix\n- another",
+}
+
+
 def test_whats_new_is_six_lines_high_until_show_more_and_short_notes_are_whole(ui, be):
     import reqdocs
     from PySide6.QtCore import QObject, QUrl
-    from PySide6.QtGui import QFontMetricsF
     from PySide6.QtQml import QQmlComponent, qmlEngine
     qml = os.path.join(os.path.dirname(HARNESS), "..", "..", "src", "appkata", "qml")
     made = QQmlComponent(qmlEngine(ui), QUrl.fromLocalFile(os.path.join(qml, "AppDetail.qml")))
-    long = "\n".join(f"- change {n} of this release, in words enough to fill a line of the panel and wrap on to a second one" for n in range(30))
-    d = {"name": "Demo", "url": URL, "version": "1.0", "readme": "About it.", "notes": long}
-    detail = made.createWithInitialProperties({"d": d, "width": 560, "height": 880})
+    d = {"name": "Demo", "url": URL, "version": "1.0", "readme": "About it."}
+    # the first notes the panel lays out are GitHub's own: Qt's first layout spaces its blocks otherwise (P1-302)
+    detail = made.createWithInitialProperties({"d": {**d, "notes": NOTES["githubs-own"]}, "width": 560, "height": 880})
     assert detail is not None, made.errorString()
     try:
         box, text, more = (detail.findChild(QObject, name) for name in ("notes", "notesText", "notesMore"))
         assert None not in (box, text, more)
-        line = QFontMetricsF(text.property("font")).lineSpacing()
-        six = box.property("fold")
-        assert 6 * line <= six < 6 * line + 1 and text.property("font").pixelSize() == 13
-        whole = text.property("implicitHeight")
-        assert whole > 30 * line and text.property("height") == six and text.property("clip")      # folded: six lines of some sixty
-        assert more.property("visible") and more.property("text") == "Show more"
-        box.setProperty("more", True)           # (as a click on Show more sets it)
-        assert text.property("height") == whole and more.property("text") == "Show less"
-        box.setProperty("more", False)
-        assert text.property("height") == six and more.property("text") == "Show more"
-        # notes of a few lines are whole, with nothing more to show
-        detail.setProperty("d", {**d, "notes": "- one fix\n- another"})
-        assert text.property("height") == text.property("implicitHeight") < six and not more.property("visible")
-        # and those of another app that are long again are folded
-        detail.setProperty("d", {**d, "notes": long})
-        assert text.property("height") == six and more.property("visible")
+        assert text.property("font").pixelSize() == 13 and text.property("clip")
+        for kind in ["githubs-own", *NOTES]:
+            detail.setProperty("d", {**d, "notes": NOTES[kind]})
+            assert running(lambda: text.property("text") == NOTES[kind], 2)
+            box.setProperty("more", False)
+            lines, whole, shown = _lines_of(text), text.property("implicitHeight"), text.property("height")
+            ends = sorted({round(bottom, 2) for _, bottom in lines})
+            assert len(ends) == {"exactly-six-lines": 6, "seven-lines": 7, "a-heading-and-five-bullets": 6, "two-lines": 2}.get(kind, len(ends)), kind
+            if len(ends) <= 6:          # whole, with nothing more to show
+                assert shown == whole >= ends[-1] and box.property("fold") == 0 and not more.property("visible"), kind
+                continue
+            # folded: the first six lines whole, nothing of the seventh, and no line cut
+            assert shown == box.property("fold") < whole and more.property("visible") and more.property("text") == "Show more", kind
+            assert ends[5] <= shown < ends[5] + 1 and not [line for line in lines if line[0] < shown < line[1] - 0.01], (kind, shown, lines[:8])
+            assert sum(bottom <= shown for bottom in ends) == 6, kind
+            box.setProperty("more", True)           # (as a click on Show more sets it)
+            assert text.property("height") == whole and more.property("text") == "Show less", kind
+            box.setProperty("more", False)
+            assert text.property("height") == shown and more.property("text") == "Show more", kind
+        # the fold follows the panel's width: narrower, the same notes wrap to more lines and are still cut at a line's edge
+        detail.setProperty("d", {**d, "notes": NOTES["seven-lines"]})
+        detail.setProperty("width", 300)
+        assert running(lambda: text.property("width") < 300, 2)
+        lines = _lines_of(text)
+        assert not [line for line in lines if line[0] < text.property("height") < line[1] - 0.01]
+        assert be.markdownFold(None, 6, 0, 0) == 0 and be.markdownFold(text, 0, 0, 0) == 0
     finally:
         detail.deleteLater()
     with open(os.path.join(qml, "AppDetail.qml"), encoding="utf-8") as f:
-        assert not re.search(r"maximumLineCount\s*:", f.read())        # (which a rich text doesn't take)
+        source = f.read()
+    assert not re.search(r"maximumLineCount\s*:", source)        # (which a rich text doesn't take)
+    assert "lineSpacing" not in source and "backend.markdownFold(notesText, 6, notesText.implicitHeight, notesText.width)" in source
     assert "**Release notes** for the latest version, collapsed after 6 lines." in " ".join(reqdocs.item("R5.7.7").split())
 
 

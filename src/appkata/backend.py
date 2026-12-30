@@ -106,6 +106,35 @@ def _plain_readme(md: str) -> str:
     return "\n".join(out).strip()[:60000]
 
 
+def markdown_fold(text_item, lines: int) -> float:
+    """The height at which a Qt Quick Text's rendered Markdown shows its first `lines` lines whole and nothing of
+    the next: the bottom of that line as the text is laid out, at the item's own width and fonts. 0 where the
+    text has no more lines than that, and where Qt keeps no document for it: nothing to fold.
+
+    "What's new" was folded at six times the font's line spacing, a number that is no line's edge: the font's
+    spacing has a fraction (17.6875 at 13 px, 107 for six) and a laid-out line is whole pixels (18, 108 for six),
+    so notes of exactly six lines were cut by a pixel and offered Show more for nothing; and a heading's line
+    is taller than the text's (GitHub's "## What's Changed"), so the fold went through the middle of a bullet
+    (#1042's review, P1-301 and P1-302). Read from the layout, the fold is a line's own edge whatever its
+    lines are: a heading, code, an image, the space between blocks.
+
+    A line is counted once by where it ends, so the cells of a table's row are one line."""
+    from PySide6.QtGui import QTextDocument
+    doc = text_item.findChild(QTextDocument) if text_item is not None else None
+    if doc is None or lines < 1:
+        return 0.0
+    ends, block = set(), doc.begin()
+    while block.isValid():
+        layout = block.layout()
+        at = layout.position().y()
+        for n in range(layout.lineCount()):
+            line = layout.lineAt(n)
+            ends.add(round(at + line.y() + line.height(), 2))
+        block = block.next()
+    ends = sorted(ends)
+    return float(-(-ends[lines - 1] // 1)) if len(ends) > lines else 0.0
+
+
 def markdown_code_font(text_item, family: str) -> int:
     """Have the code in a Qt Quick Text's rendered Markdown (a code span, a code block) drawn in
     `family`, and say how many runs of code it has (R5.2.2). Qt gives Markdown's code the system's
@@ -3500,6 +3529,13 @@ class Backend(QObject):
     def markdownCodeFont(self, text_item, family: str) -> int:
         """Markdown's code in the window's own monospace font (markdown_code_font; R5.2.2)."""
         return markdown_code_font(text_item, family)
+
+    @Slot(QObject, int, float, float, result=float)
+    def markdownFold(self, text_item, lines: int, _height: float, _width: float) -> float:
+        """Where a rendered Markdown text is folded after so many lines, or 0 for one that has no more
+        (markdown_fold; R5.7.7). The height and the width are the item's, given so that a binding asks again
+        when either changes: the answer is read from the text's own layout."""
+        return markdown_fold(text_item, lines)
 
     @Slot(str, "QVariant")
     def setSandbox(self, url: str, config) -> None:
