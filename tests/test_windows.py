@@ -5641,6 +5641,12 @@ def test_on_windows_qts_caches_are_kept_in_the_data_folder_and_the_uninstaller_r
     assert step.count("RemoveDir(") == 2 and step.count("DelTree(") == 3              # (the third is the data's, after its question)
     assert ("A `%LOCALAPPDATA%\\AppKata` that is empty once they are gone is removed with them, and nothing is then asked about the "
             "data.") in said
+    # whose `%LOCALAPPDATA%`: the uninstalling account's, which is what Inno Setup's `{localappdata}` is, for the data's
+    # question as for the caches (#1042's review, the question P1-206, answered A for the owner's review)
+    assert step.count("{localappdata}") == 1 and "{userappdata}" not in step and "{commonappdata}" not in step
+    assert ("`%LOCALAPPDATA%` is here the folder of the account the uninstaller runs as: where an Everyone install is uninstalled through "
+            "another account's administrator rights, it is that account's data and caches that are offered and removed, and those of the "
+            "account that used AppKata stay.") in said
 
 
 # CR1 #1017 (found by U61's implementer). Two leftovers of #982, which made `platform.set_own` the one way the source
