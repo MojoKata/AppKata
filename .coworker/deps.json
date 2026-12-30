@@ -278,7 +278,7 @@
       "from": [
         "ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852"
       ],
-      "why": "draws the mockups (screenshots/src/render.js) with the image's nodejs and fonts and the pinned resvg, by hand when a mockup's text or layout changes; from NOBLE_IMAGE (packaging/versions.env), so the images change only when a pin moves"
+      "why": "draws the mockups (screenshots/src/render.js) with the image's nodejs, the fonts at their pinned versions and the pinned resvg, by hand when a mockup's text or layout changes; from NOBLE_IMAGE, with FONTS_CANTARELL, FONTS_DEJAVU and RESVG_JS (packaging/versions.env), so the images change only when a pin moves"
     },
     {
       "image": "appkata-vmtools",

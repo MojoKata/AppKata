@@ -124,8 +124,8 @@ for inputs the repository names: the Python, PySide6, google-re2 (RE2's own Pyth
 runs download filters, R2.6.4) and every pip package (each `==` a version, with
 `--no-deps`), the Docker images by digest, the AppImage tools by release and SHA-256, and CI's actions
 by commit SHA. The mockups' renderer is pinned the same way, though no release holds what it draws:
-resvg's two npm packages by version and the registry's integrity
-([`scripts/render-mockups.sh`](../scripts/render-mockups.sh)). They live in [`packaging/versions.env`](../packaging/versions.env), in
+resvg's two npm packages by version and the registry's integrity, and the fonts it draws with by
+their Ubuntu packages' versions ([`scripts/render-mockups.sh`](../scripts/render-mockups.sh)). They live in [`packaging/versions.env`](../packaging/versions.env), in
 [`scripts/build-windows.sh`](../scripts/build-windows.sh) (PyInstaller, truststore and PyInstaller's
 dependencies) and [`scripts/test-windows-vm.sh`](../scripts/test-windows-vm.sh) (colorama), and in
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). A pin changes only by a commit;

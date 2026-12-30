@@ -113,7 +113,32 @@ def test_every_npm_package_the_mockups_image_takes_is_in_the_inventory_at_its_ve
     assert young["young"] and young["age"] == 7
 
 
-def test_every_image_url_and_action_pin_is_in_the_inventory():
+def test_the_fonts_the_mockups_are_drawn_with_are_installed_at_their_pinned_versions():
+    # #1057's review, P1-9 (the owner's question, built by its recommendation). #1024's fault was a font and a resvg
+    # pinned nowhere; resvg got its pin and the two fonts were still "the image's own": whatever version Ubuntu's
+    # archive has on the day the image is built, since the digest pins the base image and `apt-get update` then reads
+    # today's archive. A later update of either font would have changed every mockup from the same recipe, with no
+    # commit. The class is #1024's own, "what draws an image named by something that moves", so each package that
+    # draws is asked for at a version packaging/versions.env names, and apt fails the build where the archive has
+    # another (it installs the version asked for or nothing).
+    env = open(os.path.join(ROOT, "packaging", "versions.env")).read()
+    script = open(os.path.join(ROOT, "scripts", "render-mockups.sh")).read()
+    # the fonts the renderer names, and the one that comes with DejaVu Sans Mono and draws what Cantarell lacks
+    fonts = {"fonts-cantarell": "FONTS_CANTARELL", "fonts-dejavu-core": "FONTS_DEJAVU", "fonts-dejavu-mono": "FONTS_DEJAVU"}
+    render = open(os.path.join(ROOT, "screenshots", "src", "render.js")).read()
+    assert "const SANS = 'Cantarell', MONO = 'DejaVu Sans Mono';" in render and "loadSystemFonts: true" in render
+    named = next(line for line in script.splitlines() if line.startswith("_fonts="))
+    assert dict(re.findall(r"(fonts-[\w-]+)=\$(\w+)", named)) == fonts and named.count("fonts-") == len(fonts), named
+    for var in set(fonts.values()):
+        assert re.search(rf"^{var}=\d[\w.+~:]*-\d[\w.+~]*$", env, re.M), var           # a Debian version whole, its revision too
+    # apt is asked for each at its version, and for no font besides
+    install = next(line for line in script.splitlines() if "apt-get install" in line)
+    assert " $_fonts " in install and "fonts-" not in install, install
+    # ...and the build stops where the image holds a font package that isn't one of them at its version: what is
+    # installed (`ii`), of every package named fonts-*, is that list and nothing more
+    held = next(line for line in script.splitlines() if "dpkg-query" in line)
+    assert held.startswith('RUN test \\"\\$(dpkg-query -W -f ') and "'fonts-*'" in held and held.endswith("= '$_fonts '"), held
+    assert script.index(install) < script.index(held) < script.index("pinned resvg-js")
     env = open(os.path.join(ROOT, "packaging", "versions.env")).read()
     images = {i.split("@")[0] for i in re.findall(r"^\w+_IMAGE=(\S+)", env, re.M)}
     assert images and images == {n for n, _ in _pins("docker")}

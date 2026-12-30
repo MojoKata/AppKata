@@ -6,9 +6,13 @@
 # the images couldn't be made again, resvg and the Cantarell font being pinned nowhere).
 #   scripts/render-mockups.sh [FILTER]     only the screens whose name holds FILTER (S14, A0)
 # What draws them, each pinned (docs/build.md, "Pinned inputs"):
-# - tier 1's Ubuntu 24.04 (NOBLE_IMAGE, by digest), with its own nodejs and its own Cantarell and
-#   DejaVu Sans Mono (fonts-cantarell, fonts-dejavu-mono), as scripts/test-screenshot-text.sh takes
-#   its tesseract;
+# - tier 1's Ubuntu 24.04 (NOBLE_IMAGE, by digest), with its own nodejs, as
+#   scripts/test-screenshot-text.sh takes its tesseract;
+# - the fonts, Cantarell and DejaVu Sans Mono, each package at its version (FONTS_CANTARELL and
+#   FONTS_DEJAVU, packaging/versions.env): the digest pins the image, and apt then reads today's
+#   archive, so a font named without a version was whatever the archive had that day (#1057's
+#   review, P1-9). apt installs the version asked for or nothing, and the build stops where the
+#   image holds a font package that isn't one of these at its version;
 # - @resvg/resvg-js and its linux-x64-gnu binary (RESVG_JS, packaging/versions.env): each the npm
 #   registry's tarball of that version, checked against its integrity (the registry's sha512) before
 #   it is unpacked. No npm runs: the package has no other dependency on Linux.
@@ -17,9 +21,13 @@ set -eu
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 . "$HERE/packaging/versions.env"
 # The image's tag follows this recipe, so a pin that moves makes a new image; a failed build shows
-# its own output. A tarball that isn't its integrity's stops the build: `test` fails the RUN.
+# its own output. A tarball that isn't its integrity's stops the build, and so does a font package
+# the image holds that isn't pinned (fonts-dejavu-core comes with fonts-dejavu-mono, and draws the
+# characters Cantarell lacks): `test` fails the RUN.
+_fonts="fonts-cantarell=$FONTS_CANTARELL fonts-dejavu-core=$FONTS_DEJAVU fonts-dejavu-mono=$FONTS_DEJAVU"
 _df="FROM $NOBLE_IMAGE
-RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nodejs fonts-cantarell fonts-dejavu-mono curl ca-certificates >/dev/null
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nodejs $_fonts curl ca-certificates >/dev/null
+RUN test \"\$(dpkg-query -W -f '\${db:Status-Abbrev}\${Package}=\${Version}\\n' 'fonts-*' | sed -n 's/^ii *//p' | sort | tr '\\n' ' ')\" = '$_fonts '
 RUN set -e; cd /tmp; \\
     pinned() { curl -fsSL --retry 3 -o \"\$1.tgz\" \"https://registry.npmjs.org/@resvg/\$1/-/\$1-$RESVG_JS.tgz\"; \\
         test \"\$(sha512sum \"\$1.tgz\" | cut -d' ' -f1)\" = \"\$(printf %s \"\$2\" | sed 's/^sha512-//' | base64 -d | od -An -v -tx1 | tr -d ' \\n')\"; \\
