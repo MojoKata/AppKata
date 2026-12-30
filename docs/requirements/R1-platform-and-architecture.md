@@ -65,7 +65,8 @@ relays (R11.1).
 R1.6. Distribution:
 
 - Linux: an AppImage, x86_64. It needs no installation and updates itself
-  (R2.11.3), and it installs itself into the app menu on first start (R2.11.3.1). There is no Flatpak
+  (R2.11.3), and on first start it offers to install itself into the app menu, or runs where it
+  is (R2.11.3.1). There is no Flatpak
   of AppKata: the sandbox would have to be opened to the host for portable installs into `~/bin`,
   for package channels (R16) and for PackageKit, which defeats the sandbox and which Flathub is
   unlikely to accept. The AppImage is AppKata's only form on Linux, so there are no `.deb` or

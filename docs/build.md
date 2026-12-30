@@ -306,7 +306,7 @@ leaves the Flatpak no safer than the AppImage.
 A system package would put AppKata in the app menu with no first-run step. But it can't update
 itself without competing with the package manager, so AppKata would only notify about its own
 updates, unless it also published apt and dnf repositories. The AppImage carries everything AppKata
-needs, updates itself (R2.11.3) and installs itself into the app menu on first start
+needs, updates itself (R2.11.3) and offers to install itself into the app menu on first start
 (R2.11.3.1), so it is AppKata's only form on Linux (R1.6).
 
 ### License files
