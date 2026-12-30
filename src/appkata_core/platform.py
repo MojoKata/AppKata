@@ -193,8 +193,15 @@ def child_env(env=None, own: dict | None = None, frozen_home: str | None = None,
     if env is None:
         env = os.environ
         if OS == "windows":
+            # Read whole, never halfway through a start's change of it: the swap writes Windows' copy one name at a
+            # time (`APPKATA_SET` first, then `PATH` and Qt's names), and a read between two writes saw no
+            # `APPKATA_SET` and still the build's `QT_PLUGIN_PATH`, which was then passed on as the user's, #982's
+            # fault again; since every command enters the swap (#1027), on any thread, the writes are routine
+            # (#1042's review, P1-202). Before the change and after it this gives the same: the user's.
+            from .windows import as_a_started_program
             try:
-                env = windows_environment()
+                with as_a_started_program._counting:
+                    env = windows_environment()
             except Exception:       # noqa: BLE001 — Python's copy then: the same names and values, in capitals
                 pass
     theirs = dict(env)              # a copy: this process's own is never changed here
@@ -386,22 +393,84 @@ def use_system_certificates() -> None:
         logging.getLogger("appkata").warning("truststore is missing: using Python's own certificate check")
 
 
-def quiet_subprocesses() -> None:
-    """On Windows, keep console programs (git, gpg, PowerShell) from flashing a console window
-    when AppKata, a GUI program, runs them."""
-    if OS != "windows":
-        return
+def start_programs_as_the_users() -> None:
+    """From now on, every program this process starts through `subprocess` is started as one AppKata starts that
+    isn't AppKata: given the user's environment (child_env) where its start names none, and on Windows made inside
+    the swap of what a new process inherits whatever it is told (windows.as_a_started_program), which names no
+    folder of the build's for Windows' loader. Called once, first thing, by AppKata's start (app.main).
+
+    It is made at `subprocess.Popen`, the one door every start of `subprocess` goes through (`run`, `call`,
+    `check_output` and `Popen` itself), so it holds for the commands AppKata runs to their end as for the apps it
+    leaves running. #982 gave the apps the user's environment, each at its own start, and the commands kept
+    AppKata's own: git, gpg, flatpak, the package manager and PowerShell, about sixty runs in fifteen modules. From
+    the AppImage a git credential helper or a hook written in Python then ran with `PYTHONNOUSERSITE=1` and the
+    AppImage's `PYTHONPATH`, and on Windows each command looked for its libraries in the build's folder before
+    Windows' own (CR1 #1027; #1018's round 2). A rule at each of sixty calls is sixty places to forget it, and
+    the next call written is one more: at the door it is one place, and a start that names no environment can't
+    be given AppKata's.
+
+    A start that names an environment is given that one, and the source makes each of those from child_env
+    (git's and gpg's own names over it, flatpak's languages, a script's values): the tests hold that no start is
+    given `os.environ`. The swap is entered for the start alone, never for the command's run: a new process
+    takes what it inherits as it is made.
+
+    On Windows it also keeps console programs (git, gpg, PowerShell) from flashing a console window when
+    AppKata, a GUI program, runs them."""
+    import functools
+    import inspect
     import subprocess
     orig = subprocess.Popen.__init__
-    if getattr(orig, "_appkata_quiet", False):
+    if getattr(orig, "_appkata_starts", False):
         return
+    env_at = list(inspect.signature(orig).parameters).index("env") - 1       # where `env` is among the arguments after `self`
 
+    @functools.wraps(orig)
     def init(self, *args, **kw):
-        if not kw.get("creationflags"):
+        from .windows import as_a_started_program
+        if OS == "windows" and not kw.get("creationflags"):
             kw["creationflags"] = 0x08000000        # CREATE_NO_WINDOW
-        orig(self, *args, **kw)
-    init._appkata_quiet = True
+        with as_a_started_program():
+            # No environment named, or `None` named, by keyword or by position: the user's. `None` to Popen means this
+            # process's own, which is what the door is here to stop, and a start that gave it by position was left
+            # alone (#1042's review, P1-254). (Made inside the swap: Windows' copy, which it is made from, is whole there.)
+            if len(args) > env_at:
+                if args[env_at] is None:
+                    args = (*args[:env_at], child_env(), *args[env_at + 1:])
+            elif kw.get("env") is None:
+                kw["env"] = child_env()
+            orig(self, *args, **kw)
+    init._appkata_starts = True
     subprocess.Popen.__init__ = init
+
+
+# The names by which an environment tells git which repository it is in: git's own list of them
+# (`git rev-parse --local-env-vars`, which git takes out for what a hook starts in another repository) and a
+# repository's namespace, less the ones that give git configuration (GITS_CONFIGURATION).
+GITS_REPOSITORY = frozenset({
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX", "GIT_NAMESPACE"})
+# ...and the names on git's list that are passed on: configuration given by the environment (with the numbered
+# `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` the count counts). It is the user's configuration as `~/.gitconfig`
+# is, which every git AppKata runs reads, and names no repository: a mirror or a proxy for a host is set so
+# (`url.<base>.insteadOf`), and the demo's build fetches its Trusts that way (scripts/demo_data.py).
+GITS_CONFIGURATION = frozenset({"GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"})
+
+
+def git_env(settings: dict | None = None, env: dict | None = None) -> dict[str, str]:
+    """The environment of a git AppKata runs: the user's (child_env), without the names that tell git which
+    repository it is in (GITS_REPOSITORY), and with the run's own settings over it.
+
+    AppKata names the repository of every git it runs (`-C`, a clone's folder, an address), and git reads these
+    names before that: started from a shell that has `GIT_DIR` (a hook, a rebase's `exec` line, a tool that sets
+    one for a folder), every git of a Trust read and wrote the user's repository in place of the Trust's clone.
+    A fetch of a Trust came back with the user's tip, whose file was then judged by that Trust's Authorities, a
+    wrong verdict, and the same fetch wrote into the user's repository (#1042's review, P1-255). The user's
+    other git names (a proxy, an SSH command, configuration and where it is read from) are the user's
+    environment and stay. `env` is a test's: the environment in child_env's place."""
+    users = child_env() if env is None else env
+    return {**{name: value for name, value in users.items() if (name.upper() if OS == "windows" else name) not in GITS_REPOSITORY},
+            **(settings or {})}
 
 
 def desktop_dir() -> str:

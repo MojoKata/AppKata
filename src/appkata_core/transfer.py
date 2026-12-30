@@ -225,6 +225,9 @@ def _valid_filters(settings: dict, url: str, problems: list[str]) -> dict:
     return kept
 
 
+IMPORT_PATH_IS_ANOTHER_FILE = "its path must be the file its address names"
+
+
 def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.KeyServer | None = None) -> str:
     """A Trust from an export keeps its Authorities: its tip is accepted when each of its files, its AppKata.md
     and each key file, passes with them as it would at a sync (R10.7, R11.2; `sync.follow`). The key server is
@@ -233,6 +236,15 @@ def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.Ke
         loc = gitsig.locate(t["url"])     # the file may be someone else's: its URL is refused like a typed one (CR1 #228)
     except gitsig.GitError as e:
         return str(e)
+    # The file is the one the address names, where it names one (R7.6.1): the export's `path` is then only what an
+    # export of that Trust wrote beside it, the same file, and one that names another is refused before anything
+    # is fetched. It was read in the address's place, so `{"url": ".../reviews.git/docs/AppKata.md", "path":
+    # "AppKata.md"}`, from a file somebody else wrote (R11.2), added a Trust shown by that address whose apps and
+    # signatures were the root's AppKata.md (#1042's review, P1-108). For a repository's address the `path` says
+    # which of its files the Trust was, as before.
+    named = t.get("path") if isinstance(t.get("path"), str) else ""
+    if loc.path and named and named.lower() != loc.path.lower():
+        return IMPORT_PATH_IS_ANOTHER_FILE
     # An Authority's fingerprint is stored as every other place writes it: an OpenPGP one in capitals, as gpg gives
     # it (`gitsig.same_key`). An export that wrote it in small letters is the same key (CR1 #876) and was stored as
     # written, the one row made from text someone else wrote: a sync's "Last signed" update, by gpg's fingerprint,
@@ -248,7 +260,7 @@ def _import_trust(db: DB, http: Http, t: dict, root: str | None, server: sync.Ke
     try:
         tip = gitsig.fetch(loc, os.path.join(dest, "repo"))
         repo = os.path.join(dest, "repo")
-        path = gitsig.find_file(repo, tip, t.get("path") or loc.path)
+        path = gitsig.find_file(repo, tip, loc.path or t.get("path"))
         # The Authorities are the file's, and so are their keys: the tip is judged with them as a sync judges it,
         # the key files first, whose published copies bring each key up to date (R10.7.4). Over a limit nothing
         # of the folder is read, and the Trust isn't added.

@@ -31,7 +31,7 @@ import time
 import unicodedata
 from typing import NamedTuple
 
-from .platform import OS, data_dir
+from .platform import OS, child_env, data_dir
 
 log = logging.getLogger("appkata.sandbox")
 
@@ -1933,7 +1933,7 @@ def revoke_documents(app_id: str) -> bool:
     try:
         if python := host_which("python3"):
             # -I: nothing of the folder AppKata was started in, nor of the user's own site, is loaded
-            r = subprocess.run([python, "-I", "-c", _REVOKE, app_identity(app_id)], env={**os.environ, "PATH": host_path(apps_dir())},
+            r = subprocess.run([python, "-I", "-c", _REVOKE, app_identity(app_id)], env={**child_env(), "PATH": host_path(apps_dir())},
                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
             why = (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[-1] if r.returncode else ""
     except (OSError, subprocess.SubprocessError) as e:
@@ -3209,7 +3209,7 @@ def password_service_withheld() -> str:
     from .platform import apps_dir
     script = "set -eu\n" + _RT + "\n" + _UPSTREAM + "\n" + _PROVIDE_ASK + 'printf %s "$why"\n'
     try:
-        r = subprocess.run(["/bin/sh", "-c", script], env={**os.environ, "PATH": host_path(apps_dir())},
+        r = subprocess.run(["/bin/sh", "-c", script], env={**child_env(), "PATH": host_path(apps_dir())},
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.SubprocessError):
         return "ask"

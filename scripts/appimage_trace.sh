@@ -65,7 +65,8 @@ from PySide6 import QtGui, QtNetwork, QtQml, QtQuick, QtWidgets  # noqa: F401  (
 from PySide6.QtCore import QLibraryInfo, QTimer
 from PySide6.QtNetwork import QSslSocket
 from PySide6.QtWidgets import QApplication
-os.environ["QT_QUICK_CONTROLS_STYLE"] = "Basic"          # as AppKata sets it (src/appkata/app.py)
+from PySide6.QtQuickControls2 import QQuickStyle
+QQuickStyle.setStyle("Basic")           # as AppKata chooses it: in Qt, never in the environment (app.basic_style)
 app = QApplication([])
 if sys.argv[1] == "plugins":
     print("tls:", QSslSocket.supportsSsl(), QSslSocket.activeBackend())

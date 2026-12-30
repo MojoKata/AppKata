@@ -621,6 +621,34 @@ def basic_style(qt_args: list[str], env=None) -> bool:
     return True
 
 
+QT_CACHE = "qt-cache"       # Qt's own caches, in the data folder (packaging/windows/appkata.iss removes it by this name)
+
+
+def qt_cache_in_the_data_folder() -> str:
+    """Have Qt keep its caches in AppKata's data folder, under `qt-cache`, and return that folder. Before the
+    application is made.
+
+    Qt wrote its QML cache and its graphics pipeline cache to its own place for an application of this name
+    (`%LOCALAPPDATA%\\AppKata\\AppKata\\cache` on Windows, `~/.cache/AppKata/AppKata` on Linux), wherever the data folder is: an AppKata given `--data-dir`
+    (or `APPKATA_DATA`) made the default data folder all the same, to hold a cache, and AppKata's uninstaller
+    left the folder behind (CR1 #1026; #1022's VM run). Qt has no one setting for the place, so each cache is
+    told its own: the QML cache its folder, and the pipeline cache its file, which is read only once there is one
+    (Qt warns of a file to load that isn't there). They are settings of this process's own, written as each is
+    (set_own), so no program AppKata starts is given them, and one the user set stays the user's."""
+    from appkata_core.platform import data_dir, set_own
+    folder = os.path.join(data_dir(), QT_CACHE)
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except OSError:             # a data folder that can't be written: Qt keeps its own place, as before
+        return ""
+    set_own("QML_DISK_CACHE_PATH", os.path.join(folder, "qml"), unless_set=True)
+    pipeline = os.path.join(folder, "pipeline.bin")
+    set_own("QSG_RHI_PIPELINE_CACHE_SAVE", pipeline, unless_set=True)
+    if os.path.isfile(pipeline):
+        set_own("QSG_RHI_PIPELINE_CACHE_LOAD", pipeline, unless_set=True)
+    return folder
+
+
 def main(argv: list[str] | None = None) -> int:
     if os.name == "nt":
         use_the_console()
@@ -628,7 +656,8 @@ def main(argv: list[str] | None = None) -> int:
     ours, with_values = qt_options(sys.argv[1:] if argv is None else list(argv))
     a, qt_args = ap.parse_known_args(ours)
     qt_args = with_values + qt_args
-    from appkata_core.platform import set_own
+    from appkata_core.platform import set_own, start_programs_as_the_users
+    start_programs_as_the_users()       # before anything is started: every program, a command run to its end too (R1.3)
     if a.data_dir:              # this process's own, as each name set here is: no app it starts is given it (platform.child_env)
         set_own("APPKATA_DATA", os.path.abspath(a.data_dir))
 
@@ -637,6 +666,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.tour and os.name != "nt":
         set_own("QT_QPA_PLATFORM", "offscreen", unless_set=True)
+    # Before Qt is: its caches are AppKata's data, where the data folder is, on every system (R1.8). It was Windows'
+    # alone, and on Linux Qt kept its compiled QML in `~/.cache/AppKata/AppKata`, with `--data-dir` too (#1042's
+    # review, the question P1-205, answered A).
+    qt_cache_in_the_data_folder()
     basic_style(qt_args)        # in Qt, never in the environment
 
     from PySide6.QtCore import QMetaObject, Q_ARG, QTimer, QUrl
@@ -662,9 +695,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if os.name == "nt":
         import ctypes
-        from appkata_core.platform import quiet_subprocesses, use_system_certificates
+        from appkata_core.platform import use_system_certificates
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("AppKata.AppKata")    # R15.14
-        quiet_subprocesses()
         use_system_certificates()
     if a.after_update and not a.tour and quit_kept_over_update():       # a confirmed Quit wins over the setup's relaunch (R2.11.5)
         return 0
@@ -686,6 +718,7 @@ def main(argv: list[str] | None = None) -> int:
         ended = one_at_a_time(a, link)
         if ended is not None:
             return ended
+    applog.started()        # the one AppKata from here on: a start that handed over, or ended, has said nothing of starting (R14.2)
     # Qt's messages come to Python only from here on, once every hand-over of this start is over, and the handler
     # stays for the process's life: it is installed once and never taken out. A hand-over is made with none in
     # Python (single.hand_over has why, CR1 #932), and it was installed before them and taken out around each

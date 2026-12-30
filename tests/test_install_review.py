@@ -4,6 +4,7 @@ import email
 import errno
 import hashlib
 import http.server
+import inspect
 import io
 import json
 import logging
@@ -557,6 +558,20 @@ def test_tarball_and_foreign_refused(env, server):
         install.install(env, {**APP, "foreign": "/usr/share/applications/tool.desktop"}, a, "tarball", [a])
 
 
+def _agents_of(home: str) -> list[str]:
+    """The gpg-agent and scdaemon processes started for a GnuPG home, by their command lines (Linux)."""
+    found = []
+    for pid in (p for p in os.listdir("/proc") if p.isdigit()) if os.path.isdir("/proc") else []:
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                words = f.read().decode("utf-8", "replace").split("\0")
+        except OSError:
+            continue
+        if os.path.basename(words[0]) in ("gpg-agent", "scdaemon") and home in words:
+            found.append(" ".join(words).strip())
+    return found
+
+
 def test_review_commit_and_push_rules(tmp_path):
     repo = tmp_path / "reviews"
     bare = tmp_path / "origin.git"
@@ -584,7 +599,12 @@ def test_review_commit_and_push_rules(tmp_path):
             log = subprocess.run(["git", "--git-dir", str(bare), "log", "--format=%s", "main"], capture_output=True, text=True).stdout
             assert "Review LocalSend" in log
         finally:
+            # The signing started a gpg-agent for this home (and it a scdaemon), which outlived the test and the whole
+            # run: two processes a run, left on the machine (CR1 #1031). They are stopped here, as the trust tests stop theirs.
+            if shutil.which("gpgconf"):
+                subprocess.run(["gpgconf", "--kill", "all"], env={**os.environ, "GNUPGHOME": home}, capture_output=True)
             del os.environ["GNUPGHOME"]
+        assert _agents_of(home) == []
 
 
 @linux_only
@@ -6169,18 +6189,19 @@ def test_r1_3_says_an_appkata_that_appkata_starts_begins_from_the_users_environm
 # - through Windows' shell (shell_execute and what calls it): the user's, by the one swap around ShellExecuteEx
 #   (windows.as_a_started_program), which this holds to be around it;
 # - run to its end and read (subprocess.run and its kin, run_hidden, powershell, applog.run, flatpak.run): a command
-#   of AppKata's own, given this process's environment, as a kind (reported from this round for the owner: whether
-#   git, gpg, flatpak and the package manager are to be given the user's too). One whose words start a program
-#   that goes on after it (`Start-Process`, `gio launch`, `xdg-open`) is a start of that program, and is given the
-#   user's (`started=True`, or `env=child_env()`), or judged.
+#   of AppKata's own. It was given this process's environment, as a kind, and is given the user's since CR1 #1027,
+#   as every start of `subprocess` is: at the one door they all go through (platform.start_programs_as_the_users),
+#   where a start that names no environment is given child_env's, and one that names its own makes it from
+#   child_env's (the tests after this one). One whose words start a program that goes on after it (`Start-Process`,
+#   `gio launch`, `xdg-open`) is a start of that program, and says so where it is written (`started=True`, or
+#   `env=child_env()`), or is judged.
 _STARTS_GIVEN_ANOTHER_ENVIRONMENT = {
-    ("appkata_core/flatpak.py", "_stream"): "a command of AppKata's, read to its end: `flatpak` with the environment flatpak.py makes for it",
-    ("appkata_core/pkgbackend.py", "_stream"): "a command of AppKata's, read to its end: the package manager",
-    ("appkata_core/desktop.py", "open_folder"): "known, and the same fault (#1015): the file manager a folder opens in",
-    ("appkata/backend.py", "_install"): "known, and the same fault (#1015): the browser a link opens in (Qt's openUrl)",
+    ("appkata_core/flatpak.py", "_stream"): "a command of AppKata's, read to its end: `flatpak` with flatpak's own words over the user's (flatpak._env)",
+    ("appkata_core/pkgbackend.py", "_stream"): "a command of AppKata's, read to its end: the package manager, given the user's at the door",
 }
-# ...and QML's own way to open a link, by file: known, and the same fault (#1015)
-_QML_OPENS_LINKS = {"AppDetail.qml", "ExploreDialog.qml", "Main.qml", "ReviewDialog.qml", "SourcesView.qml"}
+# ...and QML's own way to open a link, by file: none, since Qt starts the program for it from this process as it is.
+# The window's links go through the backend's one slot, `openLink` (CR1 #1015).
+_QML_OPENS_LINKS = set()
 _SUBPROCESS_USES = {"run", "Popen", "DEVNULL", "PIPE", "STDOUT", "CompletedProcess", "TimeoutExpired", "CalledProcessError", "SubprocessError",
                     "list2cmdline"}
 _LEFT_RUNNING = re.compile(r"^(Popen|startfile|system|popen|exec[lv]p?e?|spawn[lv]p?e?|posix_spawnp?|openUrl|openUrlExternally|startDetached|QProcess)$")
@@ -6228,7 +6249,9 @@ def _starts_in(source: str, rel: str) -> dict:
             if isinstance(child, ast.Call):
                 name = getattr(child.func, "attr", None) or getattr(child.func, "id", None) or ""
                 of = getattr(getattr(child.func, "value", None), "id", None)
-                if _LEFT_RUNNING.match(name) and not (name in ("system", "popen") and of not in ("os", None)):
+                if name == "startfile":         # the shell's own start, which takes no environment: the user's by the swap around it
+                    found["left running"].append((here, swap, True))
+                elif _LEFT_RUNNING.match(name) and not (name in ("system", "popen") and of not in ("os", None)):
                     found["left running"].append((here, users(child), True))
                 elif (name in _RUN_TO_ITS_END and (of in modules or of in ("applog", "flatpak") or (of is None and rel.endswith("flatpak.py") and name == "run"))) \
                         or name in _OWN_RUNNERS:
@@ -6252,6 +6275,7 @@ def test_the_reader_of_starts_knows_each_form_a_program_is_started_in():
         "import subprocess\ndef f():\n    subprocess.Popen(['app'])": ("left running", [("f", False, True)]),
         "import subprocess as sp\ndef f():\n    sp.Popen(['app'], env=child_env())": ("left running", [("f", True, True)]),
         "import os\ndef f(p):\n    os.startfile(p)": ("left running", [("f", False, True)]),
+        "import os\ndef f(p):\n    with as_a_started_program():\n        os.startfile(p)": ("left running", [("f", True, True)]),
         "import os\ndef f(p):\n    os.execv(p, [p])\n    os.spawnlp(0, p)\n    os.system(p)": ("left running", [("f", False, True)] * 3),
         "def f(u):\n    QDesktopServices.openUrl(u)\n    QProcess.startDetached('app')": ("left running", [("f", False, True)] * 2),
         "import subprocess\ndef f():\n    subprocess.run(['git', 'status'])": ("run to its end", [("f", False, False)]),
@@ -6275,6 +6299,312 @@ def test_the_reader_of_starts_knows_each_form_a_program_is_started_in():
     assert _starts_in("def f():\n    run(['remotes'])", "appkata_core/flatpak.py")["run to its end"] == [("f", False, False)]      # flatpak.py's own `run`
     assert _starts_in("def f(c):\n    c.execute('SELECT 1')\n    bus.call('x')\n    app.exec()", "appkata_core/db.py") == \
         {"left running": [], "run to its end": [], "through the shell": [], "Windows' own": [], "unknown": []}      # a database's, D-Bus's and Qt's own
+
+
+# CR1 #1015 (found with #982's class test). #982 gave every app AppKata starts one environment, and two roads were
+# left as "known" in the list above: the file manager a folder opens in (`xdg-open`, `open`, `os.startfile` with no
+# environment named) and the program a link opens in, which Qt started for the window (`Qt.openUrlExternally` in
+# five QML files) and for the backend (`QDesktopServices.openUrl`). Each was given AppKata's own: the AppImage's
+# Python names, the Windows build's Qt paths and, on Windows, that build's folder for the loader (#1018's round 2).
+# How it slipped past: #982's finding was an app's Open, and these start a program without being an Open; the
+# class test found them and judged them. The class is #982's, a program started with whatever this process
+# happens to hold, so both are one road now (desktop._open), run here on each system to a stand-in that writes
+# down what it was given, and the window has no way to a link but the backend's slot.
+@pytest.mark.parametrize("system, program", [("linux", "xdg-open"), ("macos", "open")])
+def test_a_folder_and_a_link_are_opened_by_a_program_given_the_users_environment(monkeypatch, tmp_path, system, program):
+    import subprocess
+    from appkata_core import desktop, platform
+    monkeypatch.setattr(os, "environ", dict(_USERS))
+    monkeypatch.setattr(platform, "_own", {})
+    monkeypatch.setattr(platform, "windows_environment", lambda: dict(os.environ))      # on Windows: its own copy is this stand-in too
+    platform.set_own("APPKATA_DATA", "/tmp/demo")                               # `--data-dir /tmp/demo`
+    platform.set_own("QT_QPA_PLATFORM", "offscreen")
+    os.environ.update({"APPKATA_SET": "PYTHONPATH PYTHONNOUSERSITE", "PYTHONPATH": "/tmp/.mount/usr/lib", "PYTHONNOUSERSITE": "1"})     # AppRun's
+    started = []
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: started.append((cmd, kw.get("env"))))
+    monkeypatch.setattr(desktop, "OS", system)
+    folder = str(tmp_path / "apps" / "new")
+    desktop.open_folder(folder)
+    assert os.path.isdir(folder) and started == [([program, folder], _USERS)]
+    del started[:]
+    assert desktop.open_link("https://example.org/jo/app/releases") is True
+    assert started == [([program, "https://example.org/jo/app/releases"], _USERS)]
+    # a text with no scheme is no link, and starts nothing: an option of the program's, a path, a drive's letter
+    del started[:]
+    for text in ("", "--help", "-a Calculator", "docs/guide.md", "/usr/bin/true", "C:\\Windows\\notepad.exe", "c:calc.exe", "//example.org/x", "1x:y"):
+        assert desktop.open_link(text) is False, text
+    assert started == []
+    for link in ("mailto:jo@example.org", "appkata://add/https%3A%2F%2Fexample.org%2Fjo%2Fapp", "flathub:org.example.App"):
+        assert desktop.open_link(link) is True
+    assert [cmd for cmd, env in started] == [[program, "mailto:jo@example.org"], [program, "appkata://add/https%3A%2F%2Fexample.org%2Fjo%2Fapp"],
+                                             [program, "flathub:org.example.App"]] and all(env == _USERS for _, env in started)
+    # where the desktop has no such program, a link says so in the App log and the folder's caller is told
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: (_ for _ in ()).throw(FileNotFoundError(2, "No such file or directory", program)))
+    assert desktop.open_link("https://example.org") is False
+    with pytest.raises(OSError):
+        desktop.open_folder(folder)
+
+
+# #1042's review, P1-251 (security, Med, a regression of #1015's own). #1015 took a link's opening from Qt
+# (`Qt.openUrlExternally`, which parses the text into a QUrl and hands the desktop its encoded form, or nothing) and
+# gave the raw text to the desktop. On Windows that is `os.startfile`, the shell, which writes the address into the
+# registered program's command line as it gets it: `[x](myapp:a" --flag="b)` in a README added arguments of its own to
+# a program registered as `"app.exe" "%1"`. How it slipped past: #1015's test held who is started and with what
+# environment, and its rows of "no link" were texts with no scheme; nothing asked what a link's own characters do to
+# the one argument. The class: a third party's text handed to a program as an argument it can end. So the rule is the
+# road's, on every system: a link's text holds nothing a URL doesn't, and what is handed on is visible ASCII.
+@pytest.mark.parametrize("system", ["windows", "linux", "macos"])
+def test_a_link_is_handed_to_the_desktop_fully_encoded_or_not_at_all(monkeypatch, system):
+    import contextlib
+    import inspect
+    import subprocess
+    from appkata_core import desktop, platform
+    monkeypatch.setattr(os, "environ", dict(_USERS))
+    monkeypatch.setattr(platform, "_own", {})
+    monkeypatch.setattr(platform, "windows_environment", lambda: dict(os.environ))
+    handed = []
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: handed.append(cmd[-1]))
+    monkeypatch.setattr(os, "startfile", handed.append, raising=False)
+    if system == "windows":
+        from appkata_core import windows
+        monkeypatch.setattr(windows, "as_a_started_program", contextlib.nullcontext)
+    monkeypatch.setattr(desktop, "OS", system)
+    refused = ['myapp:a" --flag="b', 'myapp://x" --inject', 'https://example.org/" --flag="a b', "https://example.org/a b",
+               "https://example.org/a\tb", "https://example.org/a\nb", "https://example.org/a\x00b", "https://example.org/a\x7fb",
+               "https://example.org/%zz", 'mailto:jo@example.org" /x']
+    # A blank outside ASCII is refused as a space is, never escaped: the rule's `\s` alone holds these (U+0085 is
+    # a control character too). The one row for them was `"https://example.org/a\u00a0b\u2028"[:21] + " "`, whose
+    # slice cut both blanks off and left the plain space of the row above, so nothing held it: with `\s` taken out
+    # of the rule this test passed (#1042's review, P2-53, Low, a test gap; the decision A, such a link is refused).
+    # The class: a row made by an expression nobody reads the value of. So the rows are written out, one for each
+    # blank Unicode has outside ASCII, and each is checked to be the character it says.
+    blanks = "\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+    assert len(blanks) == 19 and all(blank.isspace() and ord(blank) > 0x7f for blank in blanks)
+    assert blanks == "".join(chr(n) for n in range(0x80, 0x110000) if chr(n).isspace())           # (every one there is)
+    refused += [f"https://example.org/a{blank}b" for blank in blanks] + ["https://example.org/a\u00a0", "\u3000https://example.org/a",
+                                                                        "https://ex\u2028ample.org/", "mailto:jo\u202f@example.org"]
+    assert not [text for text in refused[-23:] if re.search(r"[\x00-\x20]", text)]          # (refused for its blank outside ASCII alone)
+    for text in refused:
+        assert desktop.open_link(text) is False and desktop.link_address(text) == "", text
+    assert handed == []
+    as_handed = {"https://example.org/jo/app/releases": "https://example.org/jo/app/releases",
+                 "https://example.org/a%20b?q=%22x%22#top": "https://example.org/a%20b?q=%22x%22#top",       # escaped already: as it is
+                 "https://ex\u00e4mple.org/stra\u00dfe": "https://ex%C3%A4mple.org/stra%C3%9Fe",           # no letter outside ASCII is handed on
+                 "myapp:a\uff02b": "myapp:a%EF%BC%82b",                    # nor a `"` in the making (U+FF02)
+                 "https://example.org/a\u200bb": "https://example.org/a%E2%80%8Bb",       # (a zero-width space is no blank: escaped)
+                 "https://[2001:db8::1]:8443/it's?a=b&c=(d)": "https://[2001:db8::1]:8443/it's?a=b&c=(d)",
+                 "mailto:jo@example.org": "mailto:jo@example.org", "flathub:org.example.App": "flathub:org.example.App",
+                 "appkata://add/https%3A%2F%2Fexample.org%2Fjo%2Fapp": "appkata://add/https%3A%2F%2Fexample.org%2Fjo%2Fapp"}
+    for text, address in as_handed.items():
+        assert desktop.open_link(text) is True, text
+    assert handed == list(as_handed.values())
+    # the rule itself, whatever the text: what is handed on is visible ASCII with no `"`
+    for text in refused + list(as_handed):
+        assert re.fullmatch(r'[!#-~]*', desktop.link_address(text)), text
+    source = inspect.getsource(desktop._open)
+    assert source.count("os.startfile(what)") == 1 and "link_address(url)" in inspect.getsource(desktop.open_link)
+    said = " ".join(reqdocs.item("R1.3").split())
+    assert ("The program a link opens in is handed the link's address and nothing else. A link is opened as it is written or not at "
+            "all: a text with a space, a `\"`, a control character, anything else no URL holds as it is, or no scheme opens nothing, "
+            "and a character outside ASCII is handed on as the escapes of its UTF-8. A blank outside ASCII (a no-break space, a "
+            "line separator, an ideographic space) is refused as a space is, never escaped.") in said
+
+
+def test_every_link_the_window_opens_goes_through_the_backends_one_slot():
+    """The class's other half: no QML file opens a link by Qt, the backend's slot and its own link (a self-managed
+    AppKata's releases page) are the one function, and R1.3 names the two programs."""
+    import ast
+    import inspect
+    from appkata import app                     # (the backend's source is read, never imported: it needs Qt)
+    from appkata_core import desktop
+    qml = os.path.join(os.path.dirname(inspect.getsourcefile(app)), "qml")
+    opened = {}
+    for name in sorted(n for n in os.listdir(qml) if n.endswith(".qml")):
+        with open(os.path.join(qml, name), encoding="utf-8") as f:
+            text = f.read()
+        assert not re.search(r"openUrlExternally|QDesktopServices", text), name
+        if n := len(re.findall(r"\bbackend\.openLink\(", text)):
+            opened[name] = n
+    assert opened == {"AppDetail.qml": 5, "ExploreDialog.qml": 1, "Main.qml": 1, "ReviewDialog.qml": 1, "SourcesView.qml": 1}
+    with open(os.path.join(os.path.dirname(qml), "backend.py"), encoding="utf-8") as f:
+        source = f.read()
+    assert "QDesktopServices" not in source and "openUrl(" not in source
+    slot = next(n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == "openLink")
+    assert [ast.unparse(n) for n in ast.walk(slot) if isinstance(n, ast.Call)] == ["Slot(str)", "desktop.open_link(url)"]
+    install = next(n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == "_install")
+    assert "desktop.open_link(url + '/releases')" in ast.unparse(install)
+    assert "_open(address)" in inspect.getsource(desktop.open_link) and "_open(path)" in inspect.getsource(desktop.open_folder)
+    said = " ".join(reqdocs.item("R1.3").split())
+    assert ("A program AppKata starts that isn't AppKata (an installed app by **Open**, a setup or an uninstaller, the editor a log "
+            "opens in, the file manager a folder opens in, the program a link opens in) is given the user's environment") in said
+
+
+# CR1 #1027 (#1018's round 1, with its audit of starts; and its round 2 for Windows' loader). #982 gave every app
+# AppKata starts the user's environment, and the commands it runs to their end kept AppKata's own, as "a kind" the
+# audit below counted and didn't judge: git, gpg, flatpak, the package manager and PowerShell, about sixty runs.
+# From the AppImage a git credential helper or hook in Python ran with `PYTHONNOUSERSITE=1` and the AppImage's
+# `PYTHONPATH`, and R1.3's words cover a command as they cover an app. How it slipped past: #982's finding was an
+# app's Open, so its rule was written at each start of an app, and a command was read as AppKata's own business.
+# The class is #982's still, a program started with whatever this process happens to hold, and at sixty calls a
+# rule at each is sixty places to forget it. So it has one home: the door every start of `subprocess` goes through,
+# which AppKata's start opens first thing. Held here: what the door gives a program, by running one; that AppKata's
+# start makes it before anything else; and that no start in the source is given `os.environ`, whole or as the base
+# of an environment of its own (the one way left to hand a program AppKata's).
+def test_once_appkata_has_started_a_command_it_runs_to_its_end_is_given_the_users_environment(monkeypatch, tmp_path):
+    from appkata_core import gitsig, platform
+    monkeypatch.setattr(subprocess.Popen, "__init__", subprocess.Popen.__init__)        # (put back after the test)
+    monkeypatch.setattr(platform, "_own", {})
+    for name in ("APPKATA_SET", "PYTHONPATH", "PYTHONNOUSERSITE", "APPKATA_WAS_PYTHONPATH", "APPKATA_DATA", "GIT_TERMINAL_PROMPT"):
+        monkeypatch.delenv(name, raising=False)
+    said = [sys.executable, "-c", "import json, os; print(json.dumps(dict(os.environ)))"]
+    users = dict(os.environ)
+    # as AppKata is in its AppImage with `--data-dir`: AppRun's Python names, with what the user had under one of them
+    platform.set_own("APPKATA_DATA", str(tmp_path / "demo"))
+    for name, value in {"APPKATA_SET": "PYTHONPATH PYTHONNOUSERSITE", "PYTHONNOUSERSITE": "1", "APPKATA_WAS_PYTHONPATH": "/home/u/lib",
+                        "PYTHONPATH": str(tmp_path / "mount" / "usr" / "lib")}.items():
+        monkeypatch.setenv(name, value)
+    theirs = {**users, "PYTHONPATH": "/home/u/lib"}
+    before = json.loads(subprocess.run(said, capture_output=True, text=True, check=True).stdout)
+    assert before["PYTHONNOUSERSITE"] == "1" and before["APPKATA_DATA"] == str(tmp_path / "demo")      # the fault: this process's own
+    platform.start_programs_as_the_users()
+    # each way `subprocess` starts a program, naming no environment
+    for run in (lambda: subprocess.run(said, capture_output=True, text=True, check=True).stdout, lambda: subprocess.check_output(said, text=True),
+                lambda: subprocess.Popen(said, stdout=subprocess.PIPE, text=True).communicate()[0]):
+        given = json.loads(run())
+        assert {name: given.get(name) for name in theirs} == theirs and not {"APPKATA_SET", "PYTHONNOUSERSITE", "APPKATA_DATA", "APPKATA_WAS_PYTHONPATH"} & set(given)
+    assert os.environ["PYTHONNOUSERSITE"] == "1" and os.environ["APPKATA_DATA"] == str(tmp_path / "demo")       # AppKata's own is as it was
+    # one that names its own is given that one
+    assert json.loads(subprocess.run(said, capture_output=True, text=True, env={"ONLY": "this"}).stdout).get("ONLY") == "this"
+    # `None` named is no environment named, by keyword and by position: the user's. By position it was left alone, and
+    # the program inherited this process's own, what the door is there to stop (#1042's review, P1-254; no start in
+    # src passes eleven arguments by position, so nothing asked). An environment given by position is that one.
+    at = list(inspect.signature(subprocess.Popen).parameters).index("env")
+    assert at == 10
+    by_position = lambda env: subprocess.Popen(said, -1, None, None, subprocess.PIPE, None, None, True, False, None, env, True).communicate()[0]
+    for run in (lambda: subprocess.run(said, capture_output=True, text=True, check=True, env=None).stdout, lambda: by_position(None)):
+        given = json.loads(run())
+        assert {name: given.get(name) for name in theirs} == theirs and not {"APPKATA_SET", "PYTHONNOUSERSITE", "APPKATA_DATA", "APPKATA_WAS_PYTHONPATH"} & set(given)
+    assert json.loads(by_position({**users, "ONLY": "this"})).get("ONLY") == "this"
+    # git, which makes its own from the user's: a program git runs (here an alias) has the user's Python names, and git's own
+    alias = "!" + " ".join(f"'{part}'" for part in said)
+    given = json.loads(gitsig.git(None, "-c", f"alias.said={alias}", "said"))
+    assert given.get("PYTHONPATH") == "/home/u/lib" and "PYTHONNOUSERSITE" not in given and "APPKATA_DATA" not in given
+    assert (given["GIT_TERMINAL_PROMPT"], given["LC_ALL"]) == ("0", "C")
+
+
+def _whole_environment_in(source: str) -> list[str]:
+    """The functions of a Python source that take this process's environment whole (`os.environ` as a value: copied,
+    spread into another, passed on, or kept under a name), each once; "" for the module's own level. A read of one
+    name (`os.environ.get(...)`, `os.environ[...]`, `name in os.environ`) and a write are none."""
+    import ast
+    tree = ast.parse(source)
+    parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    found = []
+    for node in ast.walk(tree):
+        whole = isinstance(node, ast.Attribute) and node.attr == "environ" or isinstance(node, ast.Name) and node.id == "environ"
+        if not whole:
+            continue
+        up = parent.get(node)
+        if isinstance(up, ast.Attribute) and up.attr in ("get", "setdefault", "pop", "update", "__contains__") or isinstance(up, ast.Subscript) and up.value is node \
+                or isinstance(up, ast.Compare) and node in up.comparators or isinstance(up, (ast.ImportFrom, ast.alias)):
+            continue
+        inside = up
+        while inside is not None and not isinstance(inside, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            inside = parent.get(inside)
+        name = inside.name if inside is not None else ""
+        if name not in found:
+            found.append(name)
+    return found
+
+
+# Each function of the source that takes `os.environ` whole, and why it may: none of them hands it to a program.
+_TAKES_THE_ENVIRONMENT_WHOLE = {
+    ("appkata_core/platform.py", "note_before_imports"): "reads what the user's holds before an import writes over it",
+    ("appkata_core/platform.py", "child_env"): "makes the user's environment of it: the one place a program's environment comes from",
+    ("appkata_core/windows.py", "__enter__"): "the swap: what Windows' own copy is changed from, to child_env's",
+    ("appkata_core/sandbox.py", "given_display"): "reads which display a launcher will give an app",
+    ("appkata_core/sandbox.py", "compositor_globals"): "reads where the compositor's socket is",
+    ("appkata/app.py", "draws_in_software"): "reads which backend the user named for Qt Quick",
+    ("appkata/app.py", "basic_style"): "reads whether the user named a style",
+}
+
+
+def test_no_start_in_the_source_is_given_this_processs_own_environment():
+    forms = {"import os\ndef f():\n    run(cmd, env={**os.environ, 'LC_ALL': 'C'})": ["f"], "import os\ndef f():\n    env = dict(os.environ)": ["f"],
+             "import os\ndef f():\n    return os.environ.copy()": ["f"], "import os\ndef f(env=None):\n    env = os.environ if env is None else env": ["f"],
+             "import os\nE = os.environ": [""], "from os import environ\ndef f():\n    run(cmd, env=environ)": ["f"],
+             "import os\ndef f():\n    run(cmd, env=os.environ)\n    g(os.environ)": ["f"],
+             "import os\ndef f(n):\n    return os.environ.get(n) or os.environ[n] or n in os.environ or os.environ.setdefault(n, '')": [],
+             "def f():\n    return {**child_env(), 'LC_ALL': 'C'}": []}
+    for source, functions in forms.items():
+        assert _whole_environment_in(source) == functions, source
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+    found = set()
+    for folder, _dirs, files in os.walk(src):
+        for file in (f for f in files if f.endswith(".py")):
+            with open(os.path.join(folder, file), encoding="utf-8") as f:
+                found |= {(os.path.relpath(os.path.join(folder, file), src).replace(os.sep, "/"), name) for name in _whole_environment_in(f.read())}
+    assert found == set(_TAKES_THE_ENVIRONMENT_WHOLE), found ^ set(_TAKES_THE_ENVIRONMENT_WHOLE)
+
+
+def _environments_written_out_in(source: str) -> list[str]:
+    """The functions of a source that name an environment at a call (`env={...}`) without making it from the user's:
+    a dict written out there that has no `**child_env()` or `**git_env(...)` in it. `git(..., env={...})` is none:
+    gitsig.git's `env` is the run's own settings, which it lays over git_env itself."""
+    import ast
+    tree, found = ast.parse(source), []
+    for function in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.Lambda))):
+        for call in (n for n in ast.walk(function) if isinstance(n, ast.Call)):
+            if getattr(call.func, "id", getattr(call.func, "attr", "")) == "git":
+                continue
+            for keyword in call.keywords:
+                if keyword.arg == "env" and isinstance(keyword.value, ast.Dict) and not any(
+                        key is None and re.search(r"\b(child_env|git_env)\(", ast.unparse(value))
+                        for key, value in zip(keyword.value.keys, keyword.value.values)):
+                    found.append(getattr(function, "name", "lambda"))
+    return sorted(set(found))
+
+
+# #1042's review, P1-256: the audit above reads `os.environ` taken whole, so an environment written out at a call
+# from a few of its names (forges._git_out's `{"GIT_TERMINAL_PROMPT": "0", "PATH": ..., "HOME": ...}`, the base's
+# from `os.environ.get`, #1027's from child_env) passed it, and P1-203 couldn't be seen by the test meant to hold
+# R1.3's sentence. Its class is the audit's own, a check that reads less than it says: so the forms come first.
+def test_no_start_in_the_source_is_given_an_environment_written_out_at_the_call():
+    forms = {"def f():\n    run(cmd, env={'GIT_TERMINAL_PROMPT': '0', 'PATH': users.get('PATH', ''), 'HOME': users.get('HOME', '')})": ["f"],
+             "import os\ndef f():\n    run(cmd, env={'PATH': os.environ.get('PATH', '')})": ["f"],
+             "def f():\n    Popen(cmd, env={})": ["f"], "def f():\n    sp.run(cmd, env={**settings, 'LC_ALL': 'C'})": ["f"],
+             "g = lambda: run(cmd, env={'A': '1'})": ["lambda"],
+             "def f():\n    run(cmd, env={**child_env(), 'LC_ALL': 'C'})": [], "def f():\n    run(cmd, env={**git_env(), 'LC_ALL': 'C'})": [],
+             "def f():\n    run(cmd, env={**platform.child_env(), **(env or {})})": [], "def f():\n    run(cmd, env=git_env({'LC_ALL': 'C'}))": [],
+             "def f():\n    git(repo, 'log', env={'GNUPGHOME': home})\n    gitsig.git(repo, 'log', env={'GNUPGHOME': home})": []}
+    for source, functions in forms.items():
+        assert _environments_written_out_in(source) == functions, source
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+    found = set()
+    for folder, _dirs, files in os.walk(src):
+        for file in (f for f in files if f.endswith(".py")):
+            with open(os.path.join(folder, file), encoding="utf-8") as f:
+                found |= {(os.path.relpath(os.path.join(folder, file), src).replace(os.sep, "/"), name) for name in _environments_written_out_in(f.read())}
+    assert found == set(), found
+
+
+def test_appkatas_start_opens_the_door_before_anything_is_started_and_r1_3_names_the_commands():
+    import ast
+    import inspect
+    from appkata import app
+    from appkata_core import platform
+    main = ast.parse(inspect.getsource(app.main)).body[0]
+    calls = [ast.unparse(n.func) for n in ast.walk(main) if isinstance(n, ast.Call)]
+    order = [ast.unparse(n.value.func) for n in main.body if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)]
+    assert calls.count("start_programs_as_the_users") == 1 and order[0] in ("use_the_console", "start_programs_as_the_users")
+    text = inspect.getsource(app.main)
+    assert text.index("start_programs_as_the_users()") < min(text.index(word) for word in ("install_self()", "set_own(", "applog.setup()", "QApplication("))
+    # the door is `subprocess.Popen`'s own making, which `run` and its kin all come to (the test above runs each)
+    door = inspect.getsource(platform.start_programs_as_the_users)
+    assert "subprocess.Popen.__init__ = init" in door and 'kw["env"] = child_env()' in door and "with as_a_started_program():" in door
+    said = " ".join(reqdocs.item("R1.3").split())
+    assert ("A command AppKata runs to its end and reads (git, gpg, flatpak, the package manager, PowerShell) is such a program too, and "
+            "is given the user's environment with the command's own settings over it.") in said
 
 
 def test_every_program_the_source_starts_is_given_the_users_environment_or_is_judged():
@@ -6304,6 +6634,6 @@ def test_every_program_the_source_starts_is_given_the_users_environment_or_is_ju
     assert counted["Windows' own"] == 1 and counted["unknown"] == 0, counted
     said = " ".join(reqdocs.item("R1.3").split())
     assert ("A program AppKata starts that isn't AppKata (an installed app by **Open**, a setup or an uninstaller, the editor a log "
-            "opens in) is given the user's environment, as the app menu or the Start menu gives it: what AppKata's packaging and its "
-            "own start set for AppKata alone isn't passed on") in said
+            "opens in, the file manager a folder opens in, the program a link opens in) is given the user's environment, as the app "
+            "menu or the Start menu gives it: what AppKata's packaging and its own start set for AppKata alone isn't passed on") in said
     assert "It is given the user's environment (R1.3), also when Windows' shell starts it" in " ".join(reqdocs.item("R15.16").split())

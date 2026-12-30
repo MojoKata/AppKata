@@ -1,6 +1,7 @@
 """Trust verification against real git repositories (R7.6, R10.7, R10.8)."""
 
 import contextlib
+import inspect
 import json
 import os
 import re
@@ -555,10 +556,14 @@ def product_sources() -> dict[str, str]:
 
 
 def methods_of_owned_nothing_asks(sources: dict[str, str]) -> list[str]:
-    """The methods of `Owned` that no code of the product reaches, read from its syntax: a method is asked where a
-    function outside the class calls it on a value that is an `Owned` there, one it made (`owned = Owned(...)`) or
-    was given as one (`owned: Owned`), and a method only the class calls is reached when one that calls it is
-    (making one reaches `__init__`)."""
+    """The methods of `Owned` that no function of the product calls, outside the class or from a method that is
+    called so, read from its syntax: a method is asked where a function outside the class calls it on a value that
+    is an `Owned` there, one it made (`owned = Owned(...)`) or was given as one (`owned: Owned`), and a method only
+    the class calls counts when one that calls it does (making one calls `__init__`).
+
+    It holds no more than that. Calls are followed inside the class and not outside it, so a function of src that
+    calls a method counts whether or not anything calls that function: a method whose one caller nothing runs is
+    not named (CR1 #1014)."""
     import ast
     asked, calls = set(), {}
     for text in sources.values():
@@ -614,6 +619,26 @@ def test_each_method_of_owned_is_asked_by_the_product():
     assert methods_of_owned_nothing_asks(made_up) == ["idle", "start"]
     made_up["b.py"] += "def use(owned: a.Owned):\n    return owned.start()\n"
     assert methods_of_owned_nothing_asks(made_up) == ["idle"]
+
+
+def test_the_owned_check_counts_a_caller_nothing_calls_and_says_so():
+    """CR1 #1014 (#1011's pass 1). The check's first line said it finds the methods "no code of the product reaches",
+    and it follows calls only inside the class: `use` above, which nothing calls, is what takes `start` off its list.
+    P2-5's class was code of the product that only its tests run, and a caller nothing runs is that case one level
+    up, so the line promised the class's whole answer where the check gives one level of it. How it slipped past: the
+    rewrite (#974) narrowed what the text search passed, and its first line kept the search's claim. The class is
+    "a check that says more than it holds", as #1012's, so what it holds is in its own words and is held here: a
+    caller nothing calls counts, and one through an attribute doesn't (which only fails the test, the safe side)."""
+    doc = " ".join(methods_of_owned_nothing_asks.__doc__.split())
+    assert doc.startswith("The methods of `Owned` that no function of the product calls, outside the class or from a method that is called so,")
+    assert "a function of src that calls a method counts whether or not anything calls that function" in doc and "reaches" not in doc
+    owned = "class Owned:\n    def start(self): pass\n    def way(self): pass\n    def built(self): self.way()\n"
+    assert methods_of_owned_nothing_asks({"a.py": owned}) == ["built", "start", "way"]
+    dead = "import a\ndef dead(owned: 'a.Owned'):\n    owned.start()\n    owned.built()\n"
+    assert "dead(" not in (owned + dead).replace("def dead(", "")                    # nothing calls it
+    assert methods_of_owned_nothing_asks({"a.py": owned, "b.py": dead}) == []
+    held = "import a\nclass Holder:\n    def __init__(self, owned: 'a.Owned'):\n        self.owned = owned\n    def go(self):\n        self.owned.start()\n"
+    assert methods_of_owned_nothing_asks({"a.py": owned, "b.py": held}) == ["built", "start", "way"]
 
 
 def test_a_files_owners_are_the_requirements_rule_on_generated_histories(tmp_path, monkeypatch):
@@ -5029,7 +5054,7 @@ HTTPS_HOSTS = ["example.org", "127.0.0.1", "exa_mple.org", "[2001:db8::1]", "[ev
 HTTPS_AFTER_HOST = ["", ":8443", ":000443", ":65535", ":65536", ":+443", ":", "?@evil.example", "#@evil.example", "\\@evil.example", "@evil.example",
                     "%40evil.example", ":443@evil.example", "%2F@evil.example", "%2eevil.example", "%5c@evil.example", "%23@evil.example",
                     "\\.evil.example", "%3A8443", LONG_22, LONG_NO_PORT]
-HTTPS_PATHS = ["/jo/x@evil.example/y?b#c@evil.example", ""]
+HTTPS_PATHS = ["/jo/x@evil.example/y@evil.example", "/jo/x@evil.example/y?b#c@evil.example", ""]
 
 
 def asked_to_connect(url):
@@ -5076,8 +5101,9 @@ def test_git_connects_to_the_host_and_port_an_https_address_is_read_as(tmp_path)
     for rest in made:
         try:
             assert gitsig.locate("https://" + rest).clone_url == "https://" + rest
-        except gitsig.GitError:
-            assert gitsig.https_target("https://" + rest) is None, rest
+        except gitsig.GitError as e:
+            # (a path with `?` or `#` is refused for itself, whatever stands before it: #1042's review, P1-C151)
+            assert gitsig.https_target("https://" + rest) is None or "?b#c" in rest and str(e) == gitsig.PATH_NOT_PLAIN, rest
             continue
         taken.append("https://" + rest)
     from concurrent.futures import ThreadPoolExecutor
@@ -5092,9 +5118,9 @@ def test_git_connects_to_the_host_and_port_an_https_address_is_read_as(tmp_path)
             wrong.append((url, connect))
     assert not wrong, wrong[:20]
     # and the ones that are taken: each user that is one, each kind of host, a port, an "@" after the first "/"
-    for url in ("https://example.org", "https://git@example.org:8443/jo/x@evil.example/y?b#c@evil.example", "https://jo.b-c@[2001:db8::1]:000443",
-                "https://127.0.0.1:65535/jo/x@evil.example/y?b#c@evil.example", "https://exa_mple.org", "https://example.org@127.0.0.1",
-                f"https://git@example.org{LONG_22}", "https://münchen.example/jo/x@evil.example/y?b#c@evil.example", "https://git@ｅxample.org:8443"):
+    for url in ("https://example.org", "https://git@example.org:8443/jo/x@evil.example/y@evil.example", "https://jo.b-c@[2001:db8::1]:000443",
+                "https://127.0.0.1:65535/jo/x@evil.example/y@evil.example", "https://exa_mple.org", "https://example.org@127.0.0.1",
+                f"https://git@example.org{LONG_22}", "https://münchen.example/jo/x@evil.example/y@evil.example", "https://git@ｅxample.org:8443"):
         assert url in taken, url
     # where git connects for a host outside ASCII is its IDNA form, which the loop above held each one to
     assert dict(zip(taken, asked))["https://münchen.example"] == "xn--mnchen-3ya.example:443"
@@ -5161,7 +5187,8 @@ def test_an_https_host_over_a_limit_of_a_name_is_told_that_limit_and_nothing_els
     assert len(said) <= 110 and "AppKata" not in said and gitsig._over_a_limit(host) == said
     assert re.fullmatch(r"Trust address unsupported: (host name|each part of the host name) must (be less than (254|64) characters( in its IDNA form)?"
                         r"|have at least one character)", said) and " over " not in said
-    for url in (f"https://{host}/jo/reviews.git", f"https://git@{host}:8443/jo/AppKata.md", f"https://{host}"):
+    for url in (f"https://{host}/jo/reviews.git", f"https://git@{host}:8443/jo/AppKata.md", f"https://git@{host}:8443/jo/reviews.git/AppKata.md",
+                f"https://{host}"):
         with pytest.raises(gitsig.GitError) as e:
             gitsig.locate(url)
         assert str(e.value) == said and gitsig.https_target(url) is None
@@ -5272,6 +5299,42 @@ def test_an_https_host_with_another_of_idnas_dots_is_told_a_limit_only_as_the_ru
         assert str(e.value) == (said or gitsig.NOT_AN_HTTPS_ADDRESS)
 
 
+# CR1 #1013 (#1011's pass 1). The name's 253 in its IDNA form was counted with that form's final dot left out only
+# where the host's last part is empty, and the rule that refuses (`http._a_name_as_sent`) leaves a final dot out
+# whatever made it: nameprep makes `co.` of `㏇` and `..` of `‥`. So a host whose last part is `㏇`, 254 characters
+# in its IDNA form and 253 by the rule's count, was told "in its IDNA form" a limit the rule doesn't refuse it for;
+# the rule refuses it for the `㏇`. How it slipped past: the count beside the message's joined the parts' forms the
+# same way, and none of the 1,000 hosts ends in such a part at the boundary, so the invariant after it, which asks
+# the rule, never met one. The class is #1011's "a message's reason that isn't the refusal's", at a boundary no
+# host drew: these hosts stand at 253 and 254 by the rule's count, and are among the hosts both tests ask.
+def _ending(last, n):
+    return ".".join(["a" * 63] * 3 + ["b" * n, last])
+
+
+A_DOT_NAMEPREP_MADE = {"co-at-252": (_ending("㏇", 57), 251, 253, ""), "co-at-253": (_ending("㏇", 58), 252, 254, ""),
+                       "co-at-254": (_ending("㏇", 59), 253, 255, "HOST_TOO_LONG_AS_SENT"),
+                       "co-and-a-written-dot-at-253": (_ending("㏇", 57) + ".", 252, 254, ""),
+                       "co-and-a-written-dot-at-254": (_ending("㏇", 58) + ".", 253, 255, "HOST_TOO_LONG_AS_SENT"),
+                       "two-dots-at-253": (_ending("‥", 59), 253, 254, ""), "two-dots-at-254": (_ending("‥", 60), 254, 255, "HOST_TOO_LONG"),
+                       "two-dots-and-a-written-dot-at-254": (_ending("‥", 59) + ".", 254, 255, "HOST_TOO_LONG_AS_SENT"),
+                       "co-inside-at-254": (_ending("㏇.b", 57), 253, 255, "HOST_TOO_LONG_AS_SENT")}
+
+
+@pytest.mark.parametrize("host, written, form, limit", [pytest.param(*case, id=name) for name, case in A_DOT_NAMEPREP_MADE.items()])
+def test_a_host_whose_idna_form_ends_in_a_dot_nameprep_made_is_told_253_in_that_form_as_the_rule_counts_it(host, written, form, limit):
+    from appkata_core import http
+    sent = http._idna(host)
+    assert (len(host), len(sent)) == (written, form) and sent == host.encode("idna").decode("ascii")
+    said = getattr(gitsig, limit) if limit else ""
+    assert gitsig._over_a_limit(host) == said
+    # the rule's own count of the form, one final dot apart and no second one: over 253 exactly where the host is told so
+    if limit != "HOST_TOO_LONG":
+        assert (len(sent) - sent.endswith(".") > http._LONGEST_NAME) == (limit == "HOST_TOO_LONG_AS_SENT")
+    with pytest.raises(gitsig.GitError) as e:       # (refused either way: `㏇` and `‥` are no letters)
+        gitsig.locate(f"https://{host}/jo/reviews.git")
+    assert str(e.value) == (said or gitsig.NOT_AN_HTTPS_ADDRESS)
+
+
 def hosts_the_count_draws():
     """The hosts the two tests below ask: each part alone and each pair of parts, each part four times before a last
     one that brings the whole to either side of 253, and the hosts of every other test of an https host's limits,
@@ -5283,6 +5346,7 @@ def hosts_the_count_draws():
     hosts |= {".".join([p] * 4 + [last]) + end for p in parts for last in ("a" * 25, "a" * 26, "a" * 49, "a" * 50, "aaa", "a" * 9) for end in ("", ".")}
     hosts |= {h for case in OVER_A_LIMIT.values() for h in case[:1]} | set(HOSTS_OF_OTHER_SCRIPTS) | set(HOSTS_NO_TRUST_CAN_HAVE)
     hosts |= {h for case in NO_IDNA_FORM.values() for h in case[:1]} | {h for case in IDNA_DOTS.values() for h in case[:1]}
+    hosts |= {case[0] for case in A_DOT_NAMEPREP_MADE.values()}
     return sorted(h for h in hosts if gitsig._HTTPS.match(f"https://{h}/x"))
 
 
@@ -5318,7 +5382,9 @@ def test_a_host_is_told_a_limit_only_when_it_is_over_it_and_a_refused_host_in_as
                 why.add("two parts to the codec")
         if why:
             return gitsig.PART_TOO_LONG_AS_SENT if why == {"label too long"} else ""
-        return gitsig.HOST_TOO_LONG_AS_SENT if len(".".join(forms)) > 253 else ""
+        # (one final dot apart, the written one or the one nameprep makes of a last part of `㏇` or `‥`: CR1 #1013)
+        joined = ".".join(forms) + "." * h.endswith(".")
+        return gitsig.HOST_TOO_LONG_AS_SENT if len(joined) - joined.endswith(".") > 253 else ""
     assert {h: said for h, said in told.items() if said != over(h)} == {}
     for h, said in told.items():
         taken = gitsig.https_target(f"https://{h}/x") is not None
@@ -5811,7 +5877,9 @@ def test_no_xn_part_is_read_back_before_the_limits_of_a_name_are_asked(monkeypat
 LONG_PATHS = {"a-forges-words": ("https://example.org/a" + "/blob/b" * 60_000 + "/x", None),
               "slashes": ("https://example.org/" + "/" * 300_000 + "x", None),
               "a-forges-words-to-a-file": ("https://example.org/a" + "/blob/b" * 60_000 + "/x.md", ("https://example.org/a", "b")),
-              "slashes-to-a-file": ("https://example.org/" + "/" * 300_000 + "x.MD", ("https://example.org", "")),
+              # (after the part that ends its repository: without one such an address is refused, CR1 #1010)
+              "slashes-to-a-file": ("https://example.org/r.git" + "/" * 300_000 + "x.MD", ("https://example.org/r.git", "")),
+              "slashes-to-a-file-with-no-repository": ("https://example.org/" + "/" * 300_000 + "x.MD", "refused"),
               "a-forges-words-ssh": ("ssh://git@example.org/a" + "/blob/b" * 60_000 + "/x.md", None),
               "slashes-short-ssh": ("git@example.org:a" + "/" * 300_000 + "x", None)}
 
@@ -5820,6 +5888,11 @@ LONG_PATHS = {"a-forges-words": ("https://example.org/a" + "/blob/b" * 60_000 + 
 def test_a_trusts_address_with_a_path_of_any_length_is_read_in_a_time_that_grows_with_it(tmp_path, monkeypatch, url, a_file):
     from appkata_core import transfer
     started = time.monotonic()
+    if a_file == "refused":
+        with pytest.raises(gitsig.GitError, match="must name its repository"):
+            gitsig.locate(url)
+        assert time.monotonic() - started < 5
+        return
     loc = gitsig.locate(url)
     assert time.monotonic() - started < 5
     # what it names is what it named: the repository and the branch before the first of a forge's words, or the
@@ -5990,6 +6063,165 @@ def test_the_addresses_a_trust_may_have():
     assert gitsig.locate("https://github.com/jo/reviews/blob/main/docs/AppKata.md") == loc("https://github.com/jo/reviews.git", "docs/AppKata.md", "main")
 
 
+# #1042's review, P1-102 (Low, latent): github.com's address of a file whose repository part is written with its
+# `.git` was given the ending again, and the Trust was cloned from `.../jo/reviews.git.git`, which isn't there. How
+# it slipped past: the one github.com row above has no `.git`. The class is an ending added without looking: so
+# each way the part can be written is a row.
+@pytest.mark.parametrize("repository, cloned", [("jo/reviews", "jo/reviews.git"), ("jo/reviews.git", "jo/reviews.git"), ("jo/Reviews.GIT", "jo/Reviews.GIT"),
+                                                ("jo/reviews.github", "jo/reviews.github.git"), ("jo/git", "jo/git.git"), ("jo/x.git.io", "jo/x.git.io.git")])
+def test_a_github_address_of_a_file_is_cloned_by_its_git_address_once(repository, cloned):
+    for words in ("blob", "raw"):
+        assert gitsig.locate(f"https://github.com/{repository}/{words}/main/docs/AppKata.md") == \
+            gitsig.Location(f"https://github.com/{cloned}", "docs/AppKata.md", "main")
+    # another forge's repository is as it is written, with the ending or without
+    assert gitsig.locate(f"https://example.org/{repository}/src/branch/main/AppKata.md") == gitsig.Location(f"https://example.org/{repository}", "AppKata.md", "main")
+
+
+# CR1 #1010 (found after #976; the owner's answer A, Dec 28). An https address of a file without a forge's words
+# was split at the first `/` after its host: `https://example.org/jo/reviews.git/docs/AppKata.md` and
+# `https://example.org/jo/reviews/AppKata.md` both gave a repository at `https://example.org`, with the rest as the
+# file's path, so the Trust was fetched from an address that is no repository's. How it slipped past: the one test of
+# an address of a file is a forge's, with its words, and #976 left this form as "a case of its own". The class is
+# "an address read by where a pattern happens to stop", so the rule is said (R7.6.1): the repository ends at the
+# first part that ends in `.git`, an address without one is refused with what it needs, and both are held here
+# for each shape of such an address.
+A_FILE_WITHOUT_A_FORGES_WORDS = {
+    "in-the-repository": ("https://example.org/jo/reviews.git/AppKata.md", "https://example.org/jo/reviews.git", "AppKata.md"),
+    "in-a-folder": ("https://example.org/jo/reviews.git/docs/AppKata.md", "https://example.org/jo/reviews.git", "docs/AppKata.md"),
+    "a-repository-at-the-host": ("https://example.org/reviews.git/AppKata.md", "https://example.org/reviews.git", "AppKata.md"),
+    "a-user-and-a-port": ("https://git@example.org:8443/a/b/c/reviews.git/x/y/AppKata.md", "https://git@example.org:8443/a/b/c/reviews.git", "x/y/AppKata.md"),
+    "the-first-such-part": ("https://example.org/jo/reviews.git/mirror.git/AppKata.md", "https://example.org/jo/reviews.git", "mirror.git/AppKata.md"),
+    "in-capitals": ("https://example.org/jo/Reviews.GIT/APPKATA.MD", "https://example.org/jo/Reviews.GIT", "APPKATA.MD"),
+    "percent-encoded-in-the-file": ("https://example.org/jo/reviews.git/my%20docs/AppKata.md", "https://example.org/jo/reviews.git", "my docs/AppKata.md"),
+    "a-host-of-another-script": ("https://münchen.example/jo/reviews.git/AppKata.md", "https://münchen.example/jo/reviews.git", "AppKata.md"),
+    "a-file-named-as-a-repository-is": ("https://example.org/jo/reviews.git/notes.git.md", "https://example.org/jo/reviews.git", "notes.git.md"),
+}
+NO_PART_ENDS_THE_REPOSITORY = {
+    "no-such-part": "https://example.org/jo/reviews/AppKata.md", "a-file-at-the-host": "https://example.org/AppKata.md",
+    "git-in-a-name": "https://example.org/jo/reviews.github/AppKata.md", "the-ending-alone": "https://example.org/jo/.git/AppKata.md",
+    "the-file-is-the-part": "https://example.org/jo/AppKata.git.md", "the-ending-is-the-files": "https://example.org/jo/reviews/x.git.md",
+    "a-long-path": "https://example.org/" + "a/b/" * 40_000 + "AppKata.md",
+}
+
+
+# #1042's review, P1-152 (Low, latent; the question's answer A, applied for the owner's review). A forge's words were
+# read first wherever they stood, so a file's address with a `name.git` part and a folder named `raw`, `blob` or
+# `src/branch` further on ended its repository inside the file's path: `.../jo/reviews.git/assets/raw/photos/AppKata.md`
+# was the branch `photos` of `.../jo/reviews.git/assets`. How it slipped past: #1010's rows have a `.git` part or a
+# forge's words, never both. The class is #1010's, an address read by where a pattern happens to stop. So the order
+# is said (R7.6.1) and each way the two can stand in one path is a row: (the address, its repository, the file, the
+# branch).
+A_GIT_PART_AND_A_FORGES_WORDS = {
+    "a-folder-named-raw": ("https://example.org/jo/reviews.git/assets/raw/photos/AppKata.md", "https://example.org/jo/reviews.git",
+                           "assets/raw/photos/AppKata.md", ""),
+    "a-folder-named-blob": ("https://example.org/jo/reviews.git/x/blob/main/AppKata.md", "https://example.org/jo/reviews.git", "x/blob/main/AppKata.md", ""),
+    "a-folder-src-branch": ("https://example.org/jo/reviews.git/a/b/src/branch/main/AppKata.md", "https://example.org/jo/reviews.git",
+                            "a/b/src/branch/main/AppKata.md", ""),
+    "a-dash-and-the-words-further-on": ("https://example.org/jo/reviews.git/docs/-/blob/main/AppKata.md", "https://example.org/jo/reviews.git",
+                                        "docs/-/blob/main/AppKata.md", ""),
+    "the-words-in-capitals": ("https://example.org/jo/reviews.git/docs/RAW/main/AppKata.md", "https://example.org/jo/reviews.git", "docs/RAW/main/AppKata.md", ""),
+    # straight after the part, the words are the forge's own
+    "the-words-straight-after": ("https://example.org/jo/reviews.git/raw/main/docs/AppKata.md", "https://example.org/jo/reviews.git", "docs/AppKata.md", "main"),
+    "a-dash-straight-after": ("https://gitlab.com/jo/reviews.git/-/blob/main/AppKata.md", "https://gitlab.com/jo/reviews.git", "AppKata.md", "main"),
+    "src-branch-straight-after": ("https://example.org/jo/reviews.git/src/branch/main/AppKata.md", "https://example.org/jo/reviews.git", "AppKata.md", "main"),
+    "github-straight-after": ("https://github.com/jo/reviews.git/blob/main/AppKata.md", "https://github.com/jo/reviews.git", "AppKata.md", "main"),
+    # and a part after the words is the branch's or the file's
+    "the-part-is-the-branch": ("https://example.org/jo/reviews/blob/main.git/docs/AppKata.md", "https://example.org/jo/reviews", "docs/AppKata.md", "main.git"),
+    "the-part-is-in-the-file": ("https://example.org/jo/reviews/raw/main/mirror.git/AppKata.md", "https://example.org/jo/reviews", "mirror.git/AppKata.md", "main"),
+    "the-part-is-the-word": ("https://example.org/jo/reviews.git/blob.git/raw/main/AppKata.md", "https://example.org/jo/reviews.git",
+                             "blob.git/raw/main/AppKata.md", ""),
+}
+
+
+@pytest.mark.parametrize("url, repository, path, branch", [pytest.param(*case, id=name) for name, case in A_GIT_PART_AND_A_FORGES_WORDS.items()])
+def test_a_git_part_before_a_forges_words_ends_the_repository_and_r7_6_1_says_the_order(url, repository, path, branch):
+    assert gitsig.locate(url) == gitsig.Location(repository, path, branch) == gitsig.locate(f" {url}\n")
+    assert gitsig.https_target(repository) is not None
+    said = " ".join(reqdocs.item("R7.6.1").split())
+    assert ("Such a part is read before a forge's words (`blob`, `raw`, `src/branch`) that stand further on in the path, which are then a "
+            "folder's name in the file's path (`https://example.org/jo/reviews.git/assets/raw/photos/AppKata.md` is "
+            "`assets/raw/photos/AppKata.md` in `https://example.org/jo/reviews.git`); straight after the part, the words are the forge's "
+            "own.") in said
+
+
+@pytest.mark.parametrize("url, repository, path", [pytest.param(*case, id=name) for name, case in A_FILE_WITHOUT_A_FORGES_WORDS.items()])
+def test_an_https_address_of_a_file_ends_its_repository_at_the_first_part_that_ends_in_git(url, repository, path):
+    assert gitsig.locate(url) == gitsig.Location(repository, path) == gitsig.locate(f" {url}\n")
+    assert gitsig.https_target(repository) is not None          # the repository is an address git is given
+
+
+# #1042's review, P1-103 (Low, a regression: #1010 made the form addable). A Trust was named by reading its address
+# as a Source's (`urls.parse`), which knows nothing of the `.git` rule: one added from
+# `https://example.org/jo/reviews.git/docs/AppKata.md` was "docs / AppKata.md" in Add trust's preview, the Trust's
+# row, the Audit and an export, where R7.6.3 has the repository's owner and name. How it slipped past: #1010's test
+# holds what `locate` reads, and no test asks what a Trust of such an address is called. The class: an address read
+# twice, by two readers. So the name is made from what `locate` read, and held here for every row of both tables.
+TRUSTS_NAME = {"in-the-repository": "jo / reviews", "in-a-folder": "jo / reviews", "a-repository-at-the-host": "reviews", "a-user-and-a-port": "c / reviews",
+               "the-first-such-part": "jo / reviews", "in-capitals": "jo / Reviews", "percent-encoded-in-the-file": "jo / reviews",
+               "a-host-of-another-script": "jo / reviews", "a-file-named-as-a-repository-is": "jo / reviews",
+               "a-folder-named-raw": "jo / reviews", "a-folder-named-blob": "jo / reviews", "a-folder-src-branch": "jo / reviews",
+               "a-dash-and-the-words-further-on": "jo / reviews", "the-words-in-capitals": "jo / reviews", "the-words-straight-after": "jo / reviews",
+               "a-dash-straight-after": "jo / reviews", "src-branch-straight-after": "jo / reviews", "github-straight-after": "jo / reviews",
+               "the-part-is-the-branch": "jo / reviews", "the-part-is-in-the-file": "jo / reviews", "the-part-is-the-word": "jo / reviews"}
+
+
+def test_a_trust_added_from_a_files_address_is_named_after_its_repository(tmp_path):
+    from appkata_core import transfer
+    rows = {**A_FILE_WITHOUT_A_FORGES_WORDS, **A_GIT_PART_AND_A_FORGES_WORDS}
+    assert set(rows) == set(TRUSTS_NAME)
+    for row, (url, repository, *_rest) in rows.items():
+        # the same name as the Trust by its repository's address, whatever the file says its title is
+        at_the_host = row == "a-repository-at-the-host"            # no owner there: the file's title, or the repository's name
+        assert sync.trust_name(url, "") == TRUSTS_NAME[row] == sync.trust_name(repository, ""), row
+        assert sync.trust_name(url, "# Jo's picks\n") == ("Jo's picks" if at_the_host else TRUSTS_NAME[row]) == sync.trust_name(repository, "# Jo's picks\n"), row
+    # a forge's address, an SSH one and a repository's are named as before, and an address that is none by the file's title
+    assert sync.trust_name("https://github.com/jo/reviews/blob/main/docs/AppKata.md", "") == "jo / reviews" == sync.trust_name("git@example.org:jo/reviews.git", "")
+    assert sync.trust_name("nothing", "# Picks\n") == "Picks" and sync.trust_name("nothing", "") == "nothing"
+    # the two places a Trust is named: Add trust's preview and an import with no name of its own
+    source = inspect.getsource(sync) + inspect.getsource(transfer)
+    assert source.count("trust_name(") == 3 and "Preview(url, trust_name(url, content)" in source and 'sync.trust_name(t["url"], "")' in source
+    assert "the repo owner and name, or the file's title" in " ".join(reqdocs.item("R7.6.3").split())
+
+
+@pytest.mark.parametrize("url", [pytest.param(url, id=name) for name, url in NO_PART_ENDS_THE_REPOSITORY.items()])
+def test_an_https_address_of_a_file_that_names_no_repository_is_refused_with_what_it_needs(tmp_path, url):
+    from appkata_core import transfer
+    said = gitsig.FILE_WITHOUT_ITS_REPOSITORY
+    # the owner's rule for a message: never the app's name, "<thing> <state>: <cause> (<action>)", and what works
+    assert said == ('Trust address unsupported: the address of a file must name its repository with ".git" at its end '
+                    "(https://host/path/name.git/file.md)")
+    assert "AppKata" not in said and not re.search(r"\b(isn't|not|no|cannot|can't|without)\b", said)
+    started = time.monotonic()
+    with pytest.raises(gitsig.GitError) as e:
+        gitsig.locate(url)
+    assert str(e.value) == said and time.monotonic() - started < 2
+    assert sync.preview_trust(Http(), url).error == said + "."
+    out = transfer.apply(DB(str(tmp_path / "appkata.db")), Http(), {"trusts": [{"url": url, "name": "One"}]}, str(tmp_path))
+    assert out == {**out, "trusts": 0, "problems": [f"One: {transfer._said(said)}" if len(url) < 500 else out["problems"][0]]}
+    assert len(out["problems"]) == 1 and out["problems"][0].startswith("One: Trust address unsupported: the address of a file must")
+
+
+def test_r7_6_1_says_where_the_repository_of_a_files_address_ends_and_other_addresses_are_read_as_before():
+    said = " ".join(reqdocs.item("R7.6.1").split())
+    # (the code's rule, in the requirement's words: it said "a part of its path that ends in `.git`", which `.git` alone
+    # does, and `Reviews.GIT` doesn't: #1042's review, P1-101. The rows above hold each word of it: `the-ending-alone`
+    # and `git-in-a-name` are no such part, `in-capitals` is one, and `the-first-such-part` is the first)
+    assert ("Any other `https` address of a file (one that ends in `.md`) names its repository by a part of its path that is a name "
+            "followed by `.git` (`name.git`), in any case: the repository ends at the first such part, and what follows is the file's "
+            "path in it") in said
+    assert "that ends in `.git`" not in said
+    assert A_FILE_WITHOUT_A_FORGES_WORDS["in-capitals"][1].endswith("/Reviews.GIT") and NO_PART_ENDS_THE_REPOSITORY["the-ending-alone"].endswith("/jo/.git/AppKata.md")
+    assert gitsig.locate("https://example.org/jo/.git/x.git/AppKata.md") == gitsig.Location("https://example.org/jo/.git/x.git", "AppKata.md")
+    assert gitsig.FILE_WITHOUT_ITS_REPOSITORY in said
+    loc = gitsig.Location
+    # a forge's address of a file, by its words; a repository, whatever it ends in; and an SSH address, which names no file
+    assert gitsig.locate("https://example.org/jo/reviews/src/branch/main/AppKata.md") == loc("https://example.org/jo/reviews", "AppKata.md", "main")
+    assert gitsig.locate("https://gitlab.com/jo/reviews/-/blob/main/docs/AppKata.md") == loc("https://gitlab.com/jo/reviews", "docs/AppKata.md", "main")
+    for url in ("https://example.org/jo/notes.md.git", "https://example.org/jo/reviews.git", "ssh://git@example.org/jo/reviews.git/AppKata.md",
+                "git@example.org:jo/reviews/AppKata.md"):
+        assert gitsig.locate(url) == loc(url, "")
+
+
 # ---------------------------------------------------------------- nothing but https and ssh (the owner's decision 5 on #839)
 # A Trust's address could be a folder or a file on this computer, a network share, `file://`, `git://` and `http://`.
 # A folder was looked at before any check (on Windows, looking at a share signs the user in to its host: P1-4, which
@@ -6098,17 +6330,108 @@ ENCODED = {"an accent": ("main/r%C3%A9zensionen/AppKata.md", "main", "r\u00e9zen
 @pytest.mark.parametrize("rest, ref, path", ENCODED.values(), ids=ENCODED.keys())
 def test_a_forge_address_names_its_file_and_branch_percent_encoded_as_a_browser_gives_it(rest, ref, path):
     assert gitsig.locate(WEB + rest) == gitsig.Location("https://example.org/jo/reviews", path, ref)
-    assert gitsig.locate("https://example.org/" + rest.split("/", 1)[1]) == gitsig.Location("https://example.org", path)    # with no branch
+    # ...and with no forge's words, after the part that ends its repository (CR1 #1010: it was read from the host on)
+    assert gitsig.locate("https://example.org/jo/reviews.git/" + rest.split("/", 1)[1]) == gitsig.Location("https://example.org/jo/reviews.git", path)
 
 
 @pytest.mark.parametrize("rest", ["main/a%00b/AppKata.md", "main/a%0Ab/AppKata.md", "main/docs/AppKata%7F.md", "ma%1Fin/docs/AppKata.md",
                                   "main/%09/AppKata.md"])
 def test_an_address_whose_encoded_path_holds_a_control_character_is_refused(rest):
-    with pytest.raises(gitsig.GitError, match="Trust address unsupported: must be an https or ssh URL"):
+    # (with the path's own message, which says what works: it was told the general one, which such an address
+    # meets: #1042's review, P1-157)
+    with pytest.raises(gitsig.GitError, match="Trust address unsupported: the path of an https address must be the names"):
         gitsig.locate(WEB + rest)
     if rest.startswith("main/"):
-        with pytest.raises(gitsig.GitError, match="Trust address unsupported: must be an https or ssh URL"):
-            gitsig.locate("https://example.org/" + rest[5:])
+        with pytest.raises(gitsig.GitError, match="Trust address unsupported: the path of an https address must be the names"):
+            gitsig.locate("https://example.org/jo/reviews.git/" + rest[5:])
+
+
+# #1042's review, P1-C151 with P1-157 and P1-158 (Low, latent; the question's answer A, applied for the owner's
+# review). An https address's path was read for a file's ending and a `.git` part and otherwise handed on: with
+# `?plain=1` after `.md` (GitHub's own page offers it) the address was no file's any more and was cloned whole, a `#`
+# or `?` before the `.git` part went to git inside the repository's address, an escaped control character was refused
+# for a file with the general message and taken for a repository, and a `..` part was found only after the clone.
+# How it slipped past: #1010's rows are shapes of a well-formed path, and #927 closed "git's own line for an address
+# AppKata could have refused" for SSH alone. The class: a part of an address nobody reads before git does. So the
+# path has one rule, for every https address, and it is held here for each place such a part can stand.
+NO_PLAIN_PATH = {
+    "a-query-after-the-file": "https://github.com/jo/reviews/blob/main/AppKata.md?plain=1",
+    "a-fragment-after-the-file": "https://github.com/jo/reviews/blob/main/AppKata.md#signers",
+    "a-query-after-a-git-part's-file": "https://example.org/jo/reviews.git/docs/AppKata.md?plain=1",
+    "a-fragment-before-the-git-part": "https://example.org/a#/jo/reviews.git/AppKata.md",
+    "a-query-before-the-git-part": "https://example.org/a?/jo/reviews.git/AppKata.md",
+    "a-repository-with-a-query": "https://example.org/jo/reviews.git?ref=main",
+    "a-repository-with-a-fragment": "https://example.org/jo/reviews#readme",
+    "a-control-character-in-a-repository": "https://example.org/jo/a%00b",
+    "a-line-end-in-a-repository": "https://example.org/jo/reviews%0A.git",
+    "a-control-character-in-a-file": "https://example.org/jo/reviews.git/a%1fb/AppKata.md",
+    "up-a-folder-in-the-file": "https://example.org/jo/reviews.git/../AppKata.md",
+    "up-a-folder-escaped": "https://example.org/jo/reviews.git/docs/%2e%2E/AppKata.md",
+    "up-a-folder-in-the-repository": "https://example.org/jo/../reviews.git",
+    "up-a-folder-half-escaped": "https://example.org/jo/.%2e/reviews",
+    "the-same-folder": "https://example.org/jo/./reviews.git/AppKata.md",
+    "the-same-folder-escaped": "https://example.org/jo/reviews/blob/main/%2E/AppKata.md",
+    "up-a-folder-at-the-end": "https://example.org/jo/reviews/..",
+    "with-a-user-and-a-port": "https://git@example.org:8443/jo/reviews.git?x",
+    "a-long-path": "https://example.org/" + "a/b/" * 40_000 + "%00/AppKata.md",
+    # #1042's review, P2-2 (Low, a regression of the rule itself): a part was split at the "/" as written and each
+    # decoded alone, and the file's path is then decoded whole, so a "." or ".." beside an escaped "/" stood in it
+    # and was refused only after the clone. How it slipped past: the rows above escape the dots, never the "/"
+    # between the parts. The class: a rule that reads a text in one form while its user reads it in another.
+    "up-a-folder-with-an-escaped-slash": "https://example.org/jo/reviews.git/docs/..%2FAppKata.md",
+    "up-a-folder-with-a-small-escaped-slash": "https://example.org/jo/reviews.git/docs%2f..%2fAppKata.md",
+    "the-same-folder-between-escaped-slashes": "https://example.org/jo/reviews.git/a%2F.%2Fb/AppKata.md",
+    "up-two-folders-on-a-forge": "https://github.com/jo/reviews/blob/main/docs%2F..%2F..%2FAppKata.md",
+    "up-a-folder-in-a-repository-with-escaped-slashes": "https://example.org/jo/x%2F..%2Freviews.git",
+    "up-a-folder-all-escaped": "https://example.org/jo/reviews.git/docs%2F%2e%2E%2FAppKata.md",
+    "up-a-folder-with-a-backslash": "https://example.org/jo/reviews.git/docs\\..\\AppKata.md",
+    "up-a-folder-with-an-escaped-backslash": "https://example.org/jo/reviews.git/docs%5C..%5cAppKata.md",
+    "up-a-folder-with-one-of-each": "https://example.org/jo/reviews.git/docs%2F..\\AppKata.md",
+    "up-a-folder-at-an-escaped-end": "https://example.org/jo/reviews%2F..",
+    "the-same-folder-at-an-escaped-start": "https://example.org/jo/.%5Creviews.git",
+}
+
+
+@pytest.mark.parametrize("url", [pytest.param(url, id=name) for name, url in NO_PLAIN_PATH.items()])
+def test_an_https_address_whose_path_is_more_than_names_is_refused_before_git_with_what_works(tmp_path, monkeypatch, url):
+    from appkata_core import transfer
+    said = gitsig.PATH_NOT_PLAIN
+    assert said == ('Trust address unsupported: the path of an https address must be the names of folders and files between "/" alone '
+                    '(remove "?" or "#" and what follows it, a "." or ".." part, and a control character written as %00 to %1F or %7F)')
+    assert "AppKata" not in said and not re.search(r"\b(isn't|not|no|cannot|can't|without)\b", said)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail(f"a program was started: {a}"))
+    started = time.monotonic()
+    with pytest.raises(gitsig.GitError) as e:
+        gitsig.locate(url)
+    assert str(e.value) == said and time.monotonic() - started < 2
+    assert sync.preview_trust(Http(), url).error == said + "."
+    out = transfer.apply(DB(str(tmp_path / "appkata.db")), Http(), {"trusts": [{"url": url, "name": "One"}]}, str(tmp_path))
+    assert out["trusts"] == 0 and len(out["problems"]) == 1 and out["problems"][0].startswith("One: Trust address unsupported: the path of an https")
+
+
+def test_what_an_https_path_may_hold_is_still_taken_and_r7_6_1_says_the_paths_rule():
+    loc = gitsig.Location
+    for url in ("https://example.org/jo/reviews", "https://example.org/jo/reviews/", "https://example.org/jo/my%20reviews.git", "https://example.org/~jo/a..b",
+                "https://example.org/jo/...", "https://example.org/jo/.reviews", "https://example.org/jo/reviews..git", "https://example.org/jo/100%25.git",
+                "https://example.org/jo/a%3Fb", "https://example.org/jo/a%23b", "https://example.org/jo/r%C3%A9zensionen"):
+        assert gitsig.locate(url) == loc(url, ""), url
+    assert gitsig.locate("https://example.org/jo/reviews.git/a..b/.hidden/AppKata.md") == loc("https://example.org/jo/reviews.git", "a..b/.hidden/AppKata.md")
+    assert gitsig.locate("https://example.org/jo/reviews.git/a%3Fb/AppKata.md") == loc("https://example.org/jo/reviews.git", "a?b/AppKata.md")
+    # an escaped "/" or a "\\" between names that are no "." or ".." is taken as before (P2-2 refuses only those parts)
+    assert gitsig.locate("https://example.org/jo/reviews.git/docs%2FAppKata.md") == loc("https://example.org/jo/reviews.git", "docs/AppKata.md")
+    assert gitsig.locate("https://example.org/jo/reviews.git/a..%2F.b%5C...%2Fc/AppKata.md") == loc("https://example.org/jo/reviews.git", "a../.b\\.../c/AppKata.md")
+    assert gitsig.locate("https://example.org/jo/a%2Fb..%5Creviews") == loc("https://example.org/jo/a%2Fb..%5Creviews", "")
+    # (an escape is read once: "%252E" is the text "%2E", no dot)
+    assert gitsig.locate("https://example.org/jo/reviews.git/%252E%252E%252FAppKata.md") == loc("https://example.org/jo/reviews.git", "%2E%2E%2FAppKata.md")
+    # an SSH address's path is git's and ssh's to read, as before
+    for url in ("ssh://git@example.org/jo/../reviews.git", "git@example.org:jo/reviews.git?x", "ssh://git@example.org/jo/reviews#x"):
+        assert gitsig.locate(url) == loc(url, ""), url
+    said = " ".join(reqdocs.item("R7.6.1").split())
+    assert ("The path of an `https` address is the names of folders and files between `/` and nothing else: an address is refused, "
+            "before git is run, when its path has a `?` or a `#`, a part that is `.` or `..`, or a control character, the last two "
+            "written with `%` too") in said
+    assert "A part ends at a `/` or a `\\`, written out or with `%` (`%2F`, `%5C`): `docs/..%2FAppKata.md` is refused as `docs/../AppKata.md` is." in said
+    assert gitsig.PATH_NOT_PLAIN in said
 
 
 @pytest.fixture
@@ -6154,6 +6477,11 @@ def test_a_trust_is_added_for_the_file_its_address_names_or_not_at_all(env, fold
     out = transfer.apply(db, Http(), {"sources": [], "trusts": [
         {"url": WEB + "main/a%20b/AppKata.md", "path": "gone/AppKata.md", "name": "Reviews",
          "authorities": [{"kind": "ssh", "fingerprint": SshKeys().fingerprint(0), "key": SshKeys().key(0)}]}]}, root)
+    # (refused for naming another file than its address, before anything is fetched: P1-108, the test below)
+    assert out["trusts"] == 0 and out["problems"] == ["Reviews: its path must be the file its address names"], out
+    out = transfer.apply(db, Http(), {"sources": [], "trusts": [
+        {"url": WEB + "main/gone/AppKata.md", "path": "gone/AppKata.md", "name": "Reviews",
+         "authorities": [{"kind": "ssh", "fingerprint": SshKeys().fingerprint(0), "key": SshKeys().key(0)}]}]}, root)
     assert out["trusts"] == 0 and out["problems"] == ["Reviews: no gone/AppKata.md in the repository"], out
     p = sync.preview_trust(Http(), WEB + "main/a%20b/AppKata.md")
     assert not p.error and (p.path, p.apps) == ("a b/AppKata.md", 1), p.error
@@ -6165,6 +6493,40 @@ def test_a_trust_is_added_for_the_file_its_address_names_or_not_at_all(env, fold
     assert (t["problem"], t["path"]) == ("", "a b/AppKata.md") and rows(db, tid)["Xz"]["trust"] == 1
     for rid, said in (("R7.6.1", "percent-encoded"), ("R7.6.1", "that file must exist"), ("R7.6.2", "it is that file and no other")):
         assert said in " ".join(reqdocs.item(rid).split()), (rid, said)
+
+
+# #1042's review, P1-108 (Low, latent, an additional finding). An import read a Trust's file from the export's `path`
+# before its address: `{"url": ".../a%20b/AppKata.md", "path": "AppKata.md"}` added a Trust shown by that address
+# whose apps and signatures were the root's AppKata.md. An export AppKata writes agrees with its address; one
+# somebody else wrote need not (R11.2). How it slipped past: the test above gives an import a path that isn't in
+# the repository, never one that is and isn't the address's. The class is #1010's and P1-103's, one fact (which
+# file) with two writers. So the address decides where it names a file, and an import that names another is refused.
+def test_an_imported_trust_whose_address_names_a_file_is_that_file_whatever_its_path_says(env, folders, monkeypatch):
+    from appkata_core import transfer
+    repo, db, root = env
+    auths = {"authorities": [{"kind": "ssh", "fingerprint": SshKeys().fingerprint(0), "key": SshKeys().key(0)}]}
+    fetched = []
+    real = gitsig.fetch
+    monkeypatch.setattr(gitsig, "fetch", lambda loc, dest: fetched.append(loc.path) or real(loc, dest))
+    # another file of the repository, in each way it can be written: refused, and nothing fetched
+    for path in ("AppKata.md", "r\u00e9zensionen/AppKata.md", "a b/Other.md", "a%20b/AppKata.md", "/a b/AppKata.md"):
+        out = transfer.apply(db, Http(), {"trusts": [{"url": WEB + "main/a%20b/AppKata.md", "path": path, "name": "Reviews", **auths}]}, root)
+        assert out["trusts"] == 0 and out["problems"] == ["Reviews: its path must be the file its address names"], (path, out)
+    assert fetched == [] and transfer.IMPORT_PATH_IS_ANOTHER_FILE == "its path must be the file its address names"
+    assert "AppKata" not in transfer.IMPORT_PATH_IS_ANOTHER_FILE
+    # the same file, as an export of that Trust writes it (case apart), or no path at all: added, for the address's file
+    for n, given in enumerate(({"path": "a b/AppKata.md"}, {"path": "A B/appkata.MD"}, {}, {"path": ""}, {"path": None})):
+        url = WEB + "main/a%20b/AppKata.md" + "" * n
+        db.x("DELETE FROM trusts")
+        out = transfer.apply(db, Http(), {"trusts": [{"url": url, "name": "Reviews", **given, **auths}]}, root)
+        assert out["trusts"] == 1 and out["problems"] == [], (given, out)
+        assert db.one("SELECT path FROM trusts")["path"] == "a b/AppKata.md", given
+    # a repository's address names no file: the export's path says which, as before
+    db.x("DELETE FROM trusts")
+    out = transfer.apply(db, Http(), {"trusts": [{"url": "https://example.org/jo/reviews", "path": "a b/AppKata.md", "name": "Reviews", **auths}]}, root)
+    assert out["trusts"] == 1 and db.one("SELECT path FROM trusts")["path"] == "a b/AppKata.md", out
+    assert ("An imported Trust whose address names a file (R7.6.1) is that file's: one whose `path` names another file isn't added "
+            '("its path must be the file its address names"), and nothing is fetched for it.') in " ".join(reqdocs.item("R11.2").split())
 
 
 def test_a_clone_takes_its_repository_as_a_repository_whatever_it_starts_with(tmp_path, monkeypatch):
@@ -7206,7 +7568,8 @@ def test_each_problem_of_an_import_is_one_line_of_the_app_log_whatever_of_the_fi
                    f"{repo.url}: the latest change of docs/a WARNING forged.md ("):
         assert quoted in problems, quoted
     # as the App log writes them (`applog.setup`'s format, `importFrom`'s line): a line for each, and no other
-    line = logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s", "%Y-%m-%d %H:%M:%S")
+    from appkata_core import applog
+    line = logging.Formatter(applog.LINE, "%Y-%m-%d %H:%M:%S")
     written = "".join(line.format(logging.LogRecord("appkata", logging.WARNING, "", 0, "import: %s", (p,), None)) + "\n" for p in out["problems"])
     assert len(written.splitlines()) == len(out["problems"]) and all(" WARNING appkata: import: " in each for each in written.splitlines())
     assert "forged" in written and not any(each.startswith(("ERROR", "WARNING", "INFO")) for each in written.splitlines())
@@ -7627,3 +7990,141 @@ def test_add_trust_counts_every_signed_commit_toward_the_limit_where_a_sync_coun
     assert [s["commit"] for s in sync.preview_trust(Http(), repo.url).signers] == [top]
     r = " ".join(reqdocs.item("R10.7.1").split())
     assert "Every signed commit counts toward the 16 here, whatever key it names, where a sync counts the ones that name an Authority's key" in r
+
+
+# #1042's review, P1-C211 (security, Med, latent). The gpg that says whether a Trust's OpenPGP signatures are good
+# was looked for with `shutil.which("gpg")`, which on Windows looks in the current folder before any folder of the
+# PATH, and on every system takes an empty or relative entry of the PATH as the current folder; and Git for Windows'
+# own was looked for under whatever `git --exec-path` printed, the current folder when it printed nothing. So a
+# `gpg.exe` in the folder AppKata was started in verified every signature. How it slipped past: every test of a gpg
+# check names its program itself (`gpg_program` replaced, or the one on this machine's PATH); none asked where the
+# program is looked for. The class: a program whose answer is trusted, found by a rule that reads the current
+# folder. So the rule is held here: an absolute entry of the PATH, in its order, or nothing.
+def test_the_gpg_that_verifies_is_never_one_found_in_the_current_folder(monkeypatch, tmp_path):
+    def program(folder, name="gpg"):
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, name + (".exe" if os.name == "nt" else ""))
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(path, 0o755)
+        return path
+    here, first, second = str(tmp_path / "started in"), str(tmp_path / "first"), str(tmp_path / "second")
+    planted = program(here)
+    program(os.path.join(here, "bin"))
+    os.makedirs(first)
+    monkeypatch.chdir(here)
+    if os.name == "nt":
+        from appkata_core import windows
+        monkeypatch.setattr(windows, "git_gpg", lambda: "")
+    # no folder of the PATH has one: the current folder's isn't found, by Windows' own rule or by an entry that means it
+    for path in ("", first, os.pathsep.join(["", first]), os.pathsep.join([first, ""]), os.pathsep.join([".", first]), os.pathsep.join([first, "bin"]),
+                 os.pathsep.join(["bin", ".", first, os.curdir + os.sep])):
+        monkeypatch.setenv("PATH", path)
+        assert gitsig.gpg_program() == "" and gitsig.program_on_the_path("gpg") == "", path
+    # one that has: that one, by its absolute path, the first in the PATH's order, behind whatever names the current folder
+    real = program(second)
+    for path in (second, os.pathsep.join(["", ".", "bin", first, second]), os.pathsep.join([first, second, ""])):
+        monkeypatch.setenv("PATH", path)
+        assert gitsig.gpg_program() == real and os.path.isabs(real), path
+    earlier = program(first)
+    monkeypatch.setenv("PATH", os.pathsep.join([".", first, second]))
+    assert gitsig.gpg_program() == earlier
+    # a file there that the user can't run is no program (a mode is POSIX's), nor is a folder of that name
+    if os.name != "nt":
+        os.chmod(earlier, 0o644)
+        assert gitsig.gpg_program() == (earlier if os.geteuid() == 0 else real)
+    os.remove(earlier)
+    os.makedirs(earlier)
+    assert gitsig.gpg_program() == real
+    # the current folder is searched where the user's PATH names it by its absolute path: the user's own word
+    monkeypatch.setenv("PATH", os.pathsep.join([here, second]))
+    assert gitsig.gpg_program() == planted
+    # and whatever Git for Windows' lookup says, only an absolute path is a program's
+    monkeypatch.setenv("PATH", first)
+    monkeypatch.setattr(gitsig.os, "name", "nt")
+    from appkata_core import windows
+    for said, taken in (("usr\\bin\\gpg.exe", ""), ("gpg.exe", ""), ("", ""), (real, real)):
+        monkeypatch.setattr(windows, "git_gpg", lambda said=said: said)
+        monkeypatch.setenv("PATHEXT", ".EXE")
+        assert gitsig.gpg_program() == taken, said
+    assert "which(" not in inspect.getsource(gitsig.gpg_program).split('"""')[2]
+
+
+# #1042's review, P1-255 (Med, latent). Every git of a Trust was given the user's environment as it is, and with it
+# the names by which an environment tells git which repository it is in. Started from a shell that has `GIT_DIR` (a
+# hook, a rebase's `exec` line), `git -C <the Trust's clone> ...` read and wrote the user's repository: a Trust's
+# fetch came back with the user's tip, whose file was judged by that Trust's Authorities, and the fetch wrote there.
+# How it slipped past: #1027's tests ask that a command is given the user's environment and nothing of AppKata's,
+# and no test starts AppKata's git from an environment a git set up. The class: a name of the user's environment
+# that changes what the command AppKata wrote means. So the rule is one function every git start is given
+# (platform.git_env), held three ways: real runs under such an environment, git's own list of the names, and a
+# reading of every git start in src.
+def test_a_git_appkata_runs_reads_the_repository_appkata_names_whatever_the_environment_says(monkeypatch, tmp_path):
+    import ast
+    import inspect
+    from appkata_core import platform
+    clean = platform.git_env({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}, env=dict(os.environ))
+
+    def made(name):
+        folder = str(tmp_path / name)
+        for args in (["init", "-q", "-b", "main", folder], ["-C", folder, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q",
+                                                             "--allow-empty", "-m", name]):
+            subprocess.run(["git", *args], check=True, env=clean, capture_output=True)
+        return folder, subprocess.run(["git", "-C", folder, "rev-parse", "HEAD"], check=True, env=clean, capture_output=True, text=True).stdout.strip()
+    users, users_tip = made("the user's")
+    trusts, trusts_tip = made("the Trust's clone")
+    assert users_tip != trusts_tip
+    monkeypatch.setenv("GIT_DIR", os.path.join(users, ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", users)
+    monkeypatch.setenv("GIT_INDEX_FILE", os.path.join(users, ".git", "index"))
+    monkeypatch.setenv("GIT_OBJECT_DIRECTORY", os.path.join(users, ".git", "objects"))
+    monkeypatch.setenv("GIT_NAMESPACE", "elsewhere")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")                                # configuration is the user's, as ~/.gitconfig is: kept
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "user.name")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "From the environment")
+    monkeypatch.setenv("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")              # the user's own, and no repository's: kept
+    # the three roads a git of gitsig's is started by: `git`, `_run` with no environment named, and `_run` with one
+    assert gitsig.git(trusts, "rev-parse", "HEAD").strip() == trusts_tip
+    assert os.path.samefile(gitsig.git(trusts, "rev-parse", "--show-toplevel").strip(), trusts)
+    assert gitsig.git(trusts, "config", "--get", "user.name", check=False).strip() == "From the environment"
+    assert gitsig.is_ancestor(trusts, trusts_tip, trusts_tip) and not gitsig.is_ancestor(trusts, users_tip, trusts_tip)
+    assert gitsig.check_commit(trusts, trusts_tip).commit == trusts_tip
+    # a write goes to the repository named too: the user's is as it was
+    gitsig.git(trusts, "update-ref", "refs/heads/written", trusts_tip)
+    assert subprocess.run(["git", "-C", users, "for-each-ref", "--format=%(refname)"], check=True, env=clean, capture_output=True,
+                          text=True).stdout.split() == ["refs/heads/main"]
+    given = platform.git_env({"LC_ALL": "C"})
+    assert given["GIT_SSH_COMMAND"] == "ssh -o BatchMode=yes" and given["LC_ALL"] == "C" and "PATH" in {n.upper() for n in given}
+    assert not [n for n in given if n.startswith(("GIT_DIR", "GIT_WORK", "GIT_INDEX", "GIT_OBJECT", "GIT_NAMESPACE"))]
+    assert (given["GIT_CONFIG_COUNT"], given["GIT_CONFIG_KEY_0"], given["GIT_CONFIG_VALUE_0"]) == ("1", "user.name", "From the environment")
+    assert platform.git_env({"GIT_DIR": "/the/run's/own"})["GIT_DIR"] == "/the/run's/own"         # a run's own setting is the run's
+    # Windows' names have no case
+    monkeypatch.setattr(platform, "OS", "windows")
+    assert platform.git_env(env={"Git_Dir": "x", "git_work_tree": "y", "Path": "p", "Git_Config_Count": "0", "GIT_DIRS": "kept"}) == \
+        {"Path": "p", "Git_Config_Count": "0", "GIT_DIRS": "kept"}
+    monkeypatch.undo()
+    # git's own list of the names (what it takes out for a hook's git in another repository): each is in the rule's,
+    # or is configuration, which is the user's as ~/.gitconfig is (the demo's build fetches its Trusts by it)
+    gits_own = subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True, env=clean, capture_output=True, text=True).stdout.split()
+    assert len(gits_own) >= 12 and set(gits_own) <= platform.GITS_REPOSITORY | platform.GITS_CONFIGURATION, sorted(gits_own)
+    assert platform.GITS_CONFIGURATION == {"GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"} and not platform.GITS_CONFIGURATION & platform.GITS_REPOSITORY
+    # and every start of git in src is given it: a list that begins "git" is in a function that calls git_env once for each
+    src = os.path.dirname(inspect.getsourcefile(gitsig))
+    starts = {}
+    for folder, _, files in os.walk(os.path.dirname(src)):
+        for name in (n for n in files if n.endswith(".py")):
+            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                tree = ast.parse(f.read())
+            for function in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)):
+                lists = [n for n in ast.walk(function) if isinstance(n, ast.List) and n.elts and isinstance(n.elts[0], ast.Constant)
+                         and n.elts[0].value == "git"]
+                if lists:
+                    calls = [n for n in ast.walk(function) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "git_env"]
+                    starts[f"{name}:{function.name}"] = (len(lists), len(calls))
+    assert all(calls >= lists for lists, calls in starts.values()), starts
+    assert {"gitsig.py:git", "gitsig.py:is_ancestor", "gitsig.py:check_commit", "gitsig.py:_check_gpg", "windows.py:git_gpg",
+            "forges.py:_git_out"} <= set(starts), starts
+    said = " ".join(reqdocs.item("R1.3").split())
+    assert ("A git AppKata runs is given none of the names by which an environment tells git which repository it is in (`GIT_DIR`, "
+            "`GIT_WORK_TREE`, `GIT_INDEX_FILE` and their like): it reads the repository AppKata names. Configuration the environment "
+            "gives git (`GIT_CONFIG_COUNT` and its keys and values) is the user's, and is passed on.") in said

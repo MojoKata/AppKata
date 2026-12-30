@@ -256,3 +256,4 @@ tests/test_mutate.py::*  # mutation testing's tools, which run on Linux
 tests/test_spelling.py::test_every_exclusion_still_names_a_file  # not a git work tree (the Windows VM's copy of the sources)
 tests/test_spelling.py::test_no_british_form_in_any_tracked_file  # not a git work tree (the Windows VM's copy of the sources)
 tests/test_spelling.py::test_run_as_a_script_it_checks_the_repository  # not a git work tree (the Windows VM's copy of the sources)
+tests/test_windows.py::test_a_read_only_app_log_loses_its_line_at_once_and_waits_for_nothing[the folder]  # a folder made read-only by its mode, which Windows doesn't have

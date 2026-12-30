@@ -5392,7 +5392,6 @@ _WRITTEN_TO_THE_ENVIRONMENT = {
     # the one way to write a setting of this process's own: it remembers what was there, and no started app is given it
     # (platform.set_own and child_env; CR1, #982). `--data-dir` and the tour's platform are written through it.
     ("appkata_core/platform.py", "(a name made at run time)"),
-    ("appkata_core/selfinstall.py", "QT_QPA_PLATFORM"),     # `--install-self` alone, with no display: it starts AppKata, and no app
     # Windows' own copy of this process's environment, for the moment of a start through the shell, where it is made the
     # started program's and put back (windows.as_a_started_program): the one write that is for a started app
     ("appkata_core/windows.py", "(a name made at run time)"),
@@ -5574,6 +5573,124 @@ def test_no_setting_for_appkata_alone_is_written_to_the_environment_its_started_
     assert found == _WRITTEN_TO_THE_ENVIRONMENT
 
 
+# CR1 #1026 (#1022's VM run, Dec 28). On Windows Qt wrote its QML cache and its graphics pipeline cache to
+# `%LOCALAPPDATA%\\AppKata\\AppKata\\cache`, its own place for an application of this name: also when `APPKATA_DATA` or
+# `--data-dir` names another data folder, where the default one was then made only to hold a cache, and AppKata's
+# uninstaller left the folder behind whatever was answered about the data. How it slipped past: R1.8 says where the
+# database and caches are and nothing asked where Qt's own are; the VM's run found them by listing what an uninstall
+# left. The class is "a file AppKata's process writes that AppKata's data folder doesn't hold", and for Qt's two
+# caches each is told its place under the data folder before Qt is, which this holds off Windows by what Qt is told;
+# the uninstaller's part is read from its script. What Qt then writes, and what an uninstall leaves, is the VM's.
+def test_on_windows_qts_caches_are_kept_in_the_data_folder_and_the_uninstaller_removes_them(monkeypatch, tmp_path):
+    import inspect
+    from appkata import app
+    from appkata_core import platform
+    users = {"USERNAME": "u", "LOCALAPPDATA": str(tmp_path / "Local")}
+    monkeypatch.setattr(platform, "windows_environment", lambda: dict(os.environ))      # on Windows: its own copy is this stand-in too
+    for given, data in (({}, None), ({"APPKATA_DATA": str(tmp_path / "demo")}, str(tmp_path / "demo"))):
+        monkeypatch.setattr(os, "environ", {**users, **given})
+        monkeypatch.setattr(platform, "_own", {})
+        monkeypatch.setattr(platform, "data_dir", lambda: data or str(tmp_path / "Local" / "AppKata"))
+        folder = app.qt_cache_in_the_data_folder()
+        assert folder == os.path.join(data or str(tmp_path / "Local" / "AppKata"), "qt-cache") and os.path.isdir(folder)
+        assert os.environ["QML_DISK_CACHE_PATH"] == os.path.join(folder, "qml")
+        assert os.environ["QSG_RHI_PIPELINE_CACHE_SAVE"] == os.path.join(folder, "pipeline.bin")
+        assert "QSG_RHI_PIPELINE_CACHE_LOAD" not in os.environ                  # nothing to read yet: Qt warns of a file that isn't there
+        assert platform.child_env(frozen_home="") == {**users, **given}         # this process's own: no started program is given them
+        # the next start reads what this one saved
+        with open(os.path.join(folder, "pipeline.bin"), "wb") as f:
+            f.write(b"cache")
+        monkeypatch.setattr(os, "environ", {**users, **given})
+        monkeypatch.setattr(platform, "_own", {})
+        assert app.qt_cache_in_the_data_folder() == folder and os.environ["QSG_RHI_PIPELINE_CACHE_LOAD"] == os.path.join(folder, "pipeline.bin")
+        assert platform.child_env(frozen_home="") == {**users, **given}
+    # a place the user named for one is the user's, and a started program is given it
+    monkeypatch.setattr(os, "environ", {**users, "QML_DISK_CACHE_PATH": "D:\\qml"})
+    monkeypatch.setattr(platform, "_own", {})
+    app.qt_cache_in_the_data_folder()
+    assert os.environ["QML_DISK_CACHE_PATH"] == "D:\\qml" and platform.child_env(frozen_home="")["QML_DISK_CACHE_PATH"] == "D:\\qml"
+    # a data folder that can't be made changes nothing: Qt keeps its own place
+    monkeypatch.setattr(os, "environ", dict(users))
+    monkeypatch.setattr(platform, "_own", {})
+    (tmp_path / "file").write_text("")
+    monkeypatch.setattr(platform, "data_dir", lambda: str(tmp_path / "file" / "under-a-file"))
+    assert app.qt_cache_in_the_data_folder() == "" and os.environ == users
+    # main() does it on every system, once the data folder is known and before Qt is. It was Windows' alone, and on
+    # Linux Qt kept its compiled QML in `~/.cache/AppKata/AppKata`, with `--data-dir` too, where R1.8's table has
+    # "Database and caches" in the data folder (#1042's review, the question P1-205, answered A for the owner's review)
+    main = inspect.getsource(app.main)
+    assert main.count("qt_cache_in_the_data_folder()") == 1
+    call = main.index("\n    qt_cache_in_the_data_folder()\n")                      # at main's own level: under no `if`
+    assert main.index('set_own("APPKATA_DATA"') < call < main.index("from PySide6.QtCore import")
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "requirements", "R1-platform-and-architecture.md"),
+              encoding="utf-8") as f:
+        r1 = " ".join(f.read().split())
+    assert ("Qt's own caches (compiled QML, the graphics pipeline) are among the caches on every system: they are kept in the data folder, under "
+            "`qt-cache`, also when `--data-dir` names another folder, and never in a place of Qt's own choosing (R15.10).") in r1
+    # the uninstaller removes both places before it asks about the data, and in a silent uninstall
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "packaging", "windows", "appkata.iss"), encoding="utf-8") as f:
+        iss = f.read()
+    step = iss[iss.index("if CurUninstallStep = usPostUninstall then"):]
+    assert app.QT_CACHE == "qt-cache"
+    for removed in ("DelTree(Data + '\\qt-cache', True, True, True);", "DelTree(Data + '\\AppKata\\cache', True, True, True);"):
+        assert step.index("Data := ExpandConstant('{localappdata}\\AppKata');") < step.index(removed) < step.index("if DirExists(Data) and not UninstallSilent then")
+    with open(os.path.join(here, "docs", "requirements", "R15-windows.md"), encoding="utf-8") as f:
+        said = " ".join(f.read().split())
+    assert ("Qt's caches (compiled QML, the graphics pipeline) are kept in the data folder, under `qt-cache`, also when `--data-dir` names another "
+            "folder, and the uninstaller removes them from `%LOCALAPPDATA%\\AppKata` whatever is answered.") in said
+    # ...and then the two folders, each only where it is empty (Inno Setup's RemoveDir removes no other), Qt's own
+    # first, before the question: an emptied data folder is gone and nothing is asked. The two lines were in no
+    # requirement and no test, so taking them out broke nothing the repository knew of (#1042's review, P1-257).
+    order = ["Data := ExpandConstant('{localappdata}\\AppKata');", "DelTree(Data + '\\qt-cache', True, True, True);",
+             "DelTree(Data + '\\AppKata\\cache', True, True, True);", "RemoveDir(Data + '\\AppKata');", "RemoveDir(Data);",
+             "if DirExists(Data) and not UninstallSilent then"]
+    assert [step.count(line) for line in order] == [1] * 6 and [step.index(line) for line in order] == sorted(step.index(line) for line in order)
+    assert step.count("RemoveDir(") == 2 and step.count("DelTree(") == 3              # (the third is the data's, after its question)
+    assert ("A `%LOCALAPPDATA%\\AppKata` that is empty once they are gone is removed with them, and nothing is then asked about the "
+            "data.") in said
+    # whose `%LOCALAPPDATA%`: the uninstalling account's, which is what Inno Setup's `{localappdata}` is, for the data's
+    # question as for the caches (#1042's review, the question P1-206, answered A for the owner's review)
+    assert step.count("{localappdata}") == 1 and "{userappdata}" not in step and "{commonappdata}" not in step
+    assert ("`%LOCALAPPDATA%` is here the folder of the account the uninstaller runs as: where an Everyone install is uninstalled through "
+            "another account's administrator rights, it is that account's data and caches that are offered and removed, and those of the "
+            "account that used AppKata stay.") in said
+
+
+# CR1 #1017 (found by U61's implementer). Two leftovers of #982, which made `platform.set_own` the one way the source
+# writes its own environment and moved the style from the environment into Qt. `--install-self` still wrote
+# `QT_QPA_PLATFORM` with `os.environ.setdefault`, listed above as an exception "that starts AppKata, and no app":
+# the AppKata it starts is a program it starts, and was given `offscreen` where the user's environment named no
+# platform. And the AppImage trace's probe still set `QT_QUICK_CONTROLS_STYLE=Basic` "as AppKata sets it", which
+# AppKata no longer does, so the trace didn't run Qt as AppKata starts it. How it slipped past: the exception was
+# judged by what it starts, with no test of what that is given, and nothing reads the trace against app.py. The
+# class is #982's own, and the list above now has no exception; the trace's probe is held to app.py's way.
+def test_install_selfs_platform_is_this_processs_own_and_the_appimage_trace_chooses_the_style_as_appkata_does(monkeypatch):
+    import ast
+    import inspect
+    from appkata import app
+    from appkata_core import platform, selfinstall
+    render = inspect.getsource(selfinstall._render_png)
+    assert 'set_own("QT_QPA_PLATFORM", "offscreen", unless_set=True)' in render and "os.environ" not in render
+    # what the write is to the AppKata `--install-self` then starts: the user's own, with a platform named or none
+    monkeypatch.setattr(platform, "windows_environment", lambda: dict(os.environ))      # on Windows: its own copy is this stand-in too
+    for users in ({"HOME": "/home/u"}, {"HOME": "/home/u", "QT_QPA_PLATFORM": "wayland"}):
+        monkeypatch.setattr(os, "environ", dict(users))
+        monkeypatch.setattr(platform, "_own", {})
+        platform.set_own("QT_QPA_PLATFORM", "offscreen", unless_set=True)
+        assert os.environ.get("QT_QPA_PLATFORM") == users.get("QT_QPA_PLATFORM", "offscreen")
+        assert platform.child_env(frozen_home="") == users
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "scripts", "appimage_trace.sh"), encoding="utf-8") as f:
+        probe = f.read().split("cat > /tmp/probe.py <<'PY'\n")[1].split("\nPY\n")[0]
+    tree = ast.parse(probe)
+    assert _environment_writes(probe, "probe.py") == set()
+    chosen = [ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Call) and "setStyle" in ast.unparse(n.func)]
+    assert chosen == ["QQuickStyle.setStyle('Basic')"] and 'QQuickStyle.setStyle("Basic")' in inspect.getsource(app.basic_style)
+    # ...before the application is made, as app.main does
+    assert probe.index("QQuickStyle.setStyle(") < probe.index("QApplication([])")
+
+
 # CR1, #982, on Windows: an app opened with Open was given AppKata's own environment (PR #970's VM run 2;
 # tests/test_install_review.py has the finding, its class and what an app's environment is). Windows starts an app
 # two ways. The program itself takes an environment. The shell's start (ShellExecuteEx, for a download Windows
@@ -5684,8 +5801,71 @@ def test_an_msix_app_opened_on_windows_is_started_by_a_powershell_given_the_user
     install._launch_windows("Demo", {"msix": "Demo_1.0.0.0_x64__abc"})
     assert len(ran) == 1 and ran[0][0] == "powershell.exe" and "Start-Process ('shell:AppsFolder" in ran[0][1]
     assert ran[0][2] == {**user, "AK_N": "Demo_1.0.0.0_x64__abc"}               # the user's, and the one value the script reads
-    windows.powershell("Get-AppxPackage", {"AK_N": "x"})                        # a command of AppKata's own, read to its end: this process's
-    assert ran[1][2] == {**appkata, "APPKATA_DATA": str(tmp_path / "demo"), "AK_N": "x"}
+    # a command of AppKata's own, read to its end, is given the user's too: it was this process's (CR1 #1027)
+    windows.powershell("Get-AppxPackage", {"AK_N": "x"})
+    assert ran[1][2] == {**user, "AK_N": "x"} and "APPKATA_DATA" in os.environ and "APPKATA_DATA" not in ran[1][2]
+
+# CR1 #1027, on Windows (#1018's round 2): the commands AppKata runs to their end (git, gpg, PowerShell's own, through
+# windows.run_hidden and applog.run) inherited the build's folder for Windows' loader as every started program did
+# before #1018, and AppKata's own environment with it. #1018 cleared the folder "for every program AppKata starts",
+# each start inside the swap by its own `with`, and a command was no start there. How it slipped past: the test
+# above lists the roads that start a program, and held a command to taking nothing away. The class is the one that
+# test names, what a new process inherits that no argument of its start carries, and its home for `subprocess` is
+# now the door every start goes through (platform.start_programs_as_the_users), run here with stand-ins: at each
+# start no folder is named and the environment is the user's, and after it both are AppKata's again.
+def test_every_start_of_subprocess_is_made_inside_the_swap_with_the_users_environment_once_appkata_has_started(monkeypatch, tmp_path):
+    import inspect
+    import subprocess
+    from appkata_core import platform, windows
+    user, appkata, theirs = _the_shell(monkeypatch, tmp_path, lambda info, theirs: True)
+    home = str(tmp_path / "AppKata" / "_internal")
+    named, calls, started = [home], [], []
+    monkeypatch.setattr(windows, "_dll_folder", lambda: named[0] or "")
+    monkeypatch.setattr(windows, "_set_dll_folder", lambda folder: (calls.append(folder), named.__setitem__(0, folder)))
+    monkeypatch.setattr(windows.as_a_started_program, "_own_loaded", True)
+    monkeypatch.setattr(platform, "OS", "windows")
+
+    def made(self, args, bufsize=-1, executable=None, stdin=None, stdout=None, stderr=None, preexec_fn=None, close_fds=True, shell=False,
+             cwd=None, env=None, **how):        # Python's own start of a process, which is not made here: its first arguments, as it names them
+        self._child_created, self.returncode = False, 0
+        started.append((args[0], named[0], windows.as_a_started_program.in_flight, env, how.get("creationflags"), dict(theirs)))
+    pythons = subprocess.Popen.__init__
+    monkeypatch.setattr(subprocess.Popen, "__init__", made)         # (put back after the test, with what is made of it below)
+    platform.start_programs_as_the_users()
+    door = subprocess.Popen.__init__
+    platform.start_programs_as_the_users()                          # a second call adds nothing
+    assert subprocess.Popen.__init__ is door and door is not made
+    users = platform.child_env()
+    assert users == {**user} and "QT_PLUGIN_PATH" in appkata and appkata != user
+    # a command that names no environment: the user's, no console window, no folder for the loader at its start
+    subprocess.Popen(["git", "--version"], stdout=subprocess.PIPE)
+    assert started == [("git", None, 1, users, 0x08000000, user)]
+    assert calls == [None, home] and named[0] == home and windows.as_a_started_program.in_flight == 0 and theirs == appkata
+    # one that names its own (git's names over the user's, as gitsig.git makes it) is given that one, inside the swap too
+    del started[:], calls[:]
+    own = {**users, "GIT_TERMINAL_PROMPT": "0"}
+    subprocess.Popen(["git", "fetch"], env=own)
+    assert started == [("git", None, 1, own, 0x08000000, user)] and calls == [None, home]
+    # a program left running keeps the flags it names, and a start inside the swap already (windows.launch) is counted
+    del started[:], calls[:]
+    with windows.as_a_started_program():
+        subprocess.Popen(["app.exe"], creationflags=windows.DETACHED_PROCESS, env=users)
+    assert started == [("app.exe", None, 2, users, windows.DETACHED_PROCESS, user)] and calls == [None, home]
+    # an environment given by position is the caller's as well
+    del started[:]
+    subprocess.Popen(["gpg"], -1, None, None, None, None, None, True, False, None, {"GNUPGHOME": "x"})
+    assert started == [("gpg", None, 1, {"GNUPGHOME": "x"}, 0x08000000, user)]
+    assert list(inspect.signature(made).parameters)[:12] == list(inspect.signature(pythons).parameters)[:12]     # (the stand-in's are Python's own)
+    # a start that fails leaves nothing swapped
+    def fails(self, args, bufsize=-1, executable=None, stdin=None, stdout=None, stderr=None, preexec_fn=None, close_fds=True, shell=False,
+              cwd=None, env=None, **how):
+        raise FileNotFoundError(2, "no such program")
+    monkeypatch.setattr(subprocess.Popen, "__init__", fails)
+    platform.start_programs_as_the_users()
+    with pytest.raises(FileNotFoundError):
+        subprocess.Popen(["gone.exe"])
+    assert named[0] == home and windows.as_a_started_program.in_flight == 0 and theirs == appkata
+
 
 @pytest.mark.parametrize("ends", ["started", "refused", "raises"])
 def test_a_start_through_the_shell_gives_the_program_the_users_environment_and_this_process_keeps_its_own(monkeypatch, tmp_path, ends):
@@ -5908,6 +6088,9 @@ def test_no_started_program_inherits_the_builds_folder_for_windows_loader(monkey
     monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: seen.append((os.path.basename(cmd[0]), named[0])))
     monkeypatch.setattr(windows, "run_hidden", lambda cmd, **kw: seen.append((cmd[0], named[0])) or subprocess.CompletedProcess(cmd, 0, "", ""))
     monkeypatch.setattr(applog, "OS", "windows")
+    from appkata_core import desktop
+    monkeypatch.setattr(desktop, "OS", "windows")
+    monkeypatch.setattr(os, "startfile", lambda what: seen.append(("the shell's own start", named[0])), raising=False)
     app = os.path.join(str(tmp_path), "apps", "app.exe")
     roads = {
         "Open, by its program": lambda: windows.launch(app),
@@ -5915,6 +6098,9 @@ def test_no_started_program_inherits_the_builds_folder_for_windows_loader(monkey
         "a setup or an uninstaller": lambda: windows.shell_execute("setup.exe", "/S", wait=False),
         "an MSIX app's PowerShell": lambda: windows.powershell("Start-Process x", started=True),
         "the editor a log opens in": lambda: applog.open_in_editor(str(tmp_path / "AppKata.log")),
+        # CR1 #1015: the two roads through `os.startfile`, the shell's own start, which #1018 left outside the swap
+        "the file manager a folder opens in": lambda: desktop.open_folder(str(tmp_path / "apps")),
+        "the program a link opens in": lambda: desktop.open_link("https://example.org/jo/app"),
     }
     for road, start in roads.items():
         del seen[:], calls[:]
@@ -5946,7 +6132,8 @@ def test_no_started_program_inherits_the_builds_folder_for_windows_loader(monkey
         windows.launch(app)
     assert named[0] == home and windows.as_a_started_program.in_flight == 0
     monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: seen.append((os.path.basename(cmd[0]), named[0])))
-    # a command of AppKata's own, run to its end, is no started program: nothing is taken away for it
+    # a command of AppKata's own, run to its end, enters no swap of its own for its whole run: its start alone is
+    # inside one, made at the door every start of `subprocess` goes through (the test after this one; CR1 #1027)
     del calls[:]
     windows.powershell("Get-AppxPackage")
     assert calls == []
@@ -6473,11 +6660,23 @@ def test_the_app_log_is_open_only_while_a_line_is_written(tmp_path, monkeypatch)
 # #1005's test asked what a reader is refused, on a system where nothing refuses anyone, and never what the writer
 # is. The class is a file two programs open, tested from one side. So the open is refused here as Windows refuses
 # it, for one line, for many, and for good, and every line is asked for afterward, in order.
+def _the_log_is_on_windows(monkeypatch, why=32):
+    """The App log as on Windows, for a test off it: Python's `open` gives "Permission denied" for a file another
+    program has and for one that is read-only alike, and Windows, asked why (applog._why_refused), says `why`: 32
+    for a file another program has, which is what these tests' refusals are."""
+    from appkata_core import applog
+    asked = []
+    monkeypatch.setattr(applog, "OS", "windows")
+    monkeypatch.setattr(applog, "_why_refused", lambda path: (asked.append(path), why() if callable(why) else why)[1])
+    return asked
+
+
 def test_a_line_the_app_log_cant_write_while_another_program_has_the_file_is_kept_and_written_after(tmp_path, monkeypatch):
     import builtins
     import logging
     import reqdocs
     from appkata_core import applog
+    _the_log_is_on_windows(monkeypatch)             # where a program can have the file: off Windows none does (CR1 #1035)
     held, timers = [False], []
 
     def opens(path, *a, **k):
@@ -6561,6 +6760,7 @@ def test_only_another_programs_hold_keeps_a_line_of_the_app_log_and_the_wait_for
     import builtins
     import logging
     from appkata_core import applog
+    _the_log_is_on_windows(monkeypatch)             # where a program can have the file: off Windows none does (CR1 #1035)
     fails, timers = [False], []
 
     def opens(path, *a, **k):
@@ -6633,6 +6833,193 @@ def test_only_another_programs_hold_keeps_a_line_of_the_app_log_and_the_wait_for
     assert cur.read_text().endswith("line 8\nline 9\n")
     assert "AGAIN_TRIES = 240 " in open(applog.__file__, encoding="utf-8").read()
 
+# CR1 #1035 (#1018's round 2). The rule that tells a hold from any other error took every PermissionError for one.
+# Python's `open` gives a file another program has as "Permission denied", and a read-only log folder or file as the
+# same error (off Windows it means nothing else). So a log that can never be written was waited on as if a program
+# would let it go: its lines kept and tried again four times a second for a minute, up to 2,000 of them, and nothing
+# said until the first was lost. How it slipped past: P2-1's test above gives each error a write can meet but this
+# one, and the rule's own text said the two "are taken the same way". The class is "two causes told apart by an error
+# that is the same for both", so the one who knows is asked: Windows, why the file can't be opened. Held here: each
+# answer Windows can give, with Python's one error for all of them; that Windows is asked about the log's own file;
+# and a log made read-only for real, off Windows, where nobody holds a file.
+@pytest.mark.parametrize("why, kept", [(32, True), (33, True), (0, True), (5, False), (19, False), (2, False), (3, False), ("can't be asked", True)],
+                         ids=["a sharing violation", "a lock violation", "it opens now", "access is denied", "write-protected", "no such file",
+                              "no such folder", "Windows can't be asked"])
+def test_a_log_windows_says_is_read_only_loses_its_line_at_once_and_one_another_program_has_is_waited_for(tmp_path, monkeypatch, why, kept):
+    import builtins
+    import logging
+    from appkata_core import applog
+
+    def answer():
+        if why == "can't be asked":
+            raise OSError("kernel32")
+        return why
+    asked, refuses, timers = _the_log_is_on_windows(monkeypatch, answer), [False], []
+
+    def opens(path, *a, **k):
+        if refuses[0] and os.path.basename(path) == "AppKata.log" and a[:1] == ("ab",):
+            raise PermissionError(13, "Permission denied", path)            # what Python's open says of either
+        return builtins.open(path, *a, **k)
+    monkeypatch.setattr(applog, "open", opens, raising=False)
+    monkeypatch.setattr(applog.threading, "Timer", lambda *a: timers.append(a) or type("Timer", (), {"start": lambda self: None, "cancel": lambda self: None})())
+    h, lost = applog.TwoFileHandler(str(tmp_path), limit=100000), []
+    h.handleError = lambda record: lost.append(record.getMessage())
+    h.setFormatter(logging.Formatter("%(message)s"))
+    lg = logging.getLogger("test.why-refused")
+    lg.addHandler(h); lg.setLevel(logging.INFO); lg.propagate = False
+    cur = tmp_path / "AppKata.log"
+    try:
+        lg.info("line 1")
+        refuses[0] = True
+        lg.info("line 2"), lg.info("line 3")
+        assert asked == [str(cur)] * 2                          # Windows is asked about the log's own file, once a refusal
+        if kept:
+            assert lost == [] and len(h._kept) == 2 and len(timers) == 1
+        else:                                                   # lost at once, and logging says so: nothing kept, nothing waits
+            assert lost == ["line 2", "line 3"] and h._kept == [] and timers == []
+        refuses[0] = False
+        lg.info("line 4")
+        assert cur.read_text() == ("line 1\nline 2\nline 3\nline 4\n" if kept else "line 1\nline 4\n")
+    finally:
+        lg.removeHandler(h)
+        h.close()
+    # the rule: an error with Windows' own code is judged by it and nothing is asked; any other error is no hold
+    del asked[:]
+    for code, held in ((32, True), (33, True), (5, False), (2, False)):
+        e = PermissionError(13, "as a rename's error has it")
+        e.winerror = code
+        assert applog._held(e, str(cur)) is held
+    assert not applog._held(OSError(28, "No space left on device"), str(cur)) and asked == []
+    # and off Windows a PermissionError is a file that can't be written: nobody is asked, and nothing waits
+    monkeypatch.setattr(applog, "OS", "linux")
+    assert not applog._held(PermissionError(13, "Permission denied"), str(cur)) and asked == []
+
+
+# (On Windows too for the file: a file's mode is its read-only attribute there, which refuses an open for writing,
+# and Windows is then really asked why (`_why_refused`, which says 5). The test was skipped there whole, "a file made
+# read-only by its mode, which Windows doesn't have", which is so of a folder alone: #1042's review, P1-306.)
+@pytest.mark.parametrize("what", ["the file", pytest.param("the folder", marks=pytest.mark.skipif(
+    os.name == "nt", reason="a folder made read-only by its mode, which Windows doesn't have"))])
+def test_a_read_only_app_log_loses_its_line_at_once_and_waits_for_nothing(tmp_path, monkeypatch, what):
+    import logging
+    import stat
+    from appkata_core import applog
+    if getattr(os, "geteuid", lambda: 1)() == 0:
+        pytest.skip("root writes a file whatever its mode says")
+    timers = []
+    monkeypatch.setattr(applog.threading, "Timer", lambda *a: timers.append(a) or type("Timer", (), {"start": lambda self: None, "cancel": lambda self: None})())
+    h, lost = applog.TwoFileHandler(str(tmp_path / "logs"), limit=100000), []
+    h.handleError = lambda record: lost.append(record.getMessage())
+    h.setFormatter(logging.Formatter("%(message)s"))
+    lg = logging.getLogger("test.read-only")
+    lg.addHandler(h); lg.setLevel(logging.INFO); lg.propagate = False
+    cur = tmp_path / "logs" / "AppKata.log"
+    try:
+        lg.info("line 1")
+        if what == "the file":
+            os.chmod(cur, stat.S_IREAD)
+        else:
+            os.remove(cur)
+            os.chmod(tmp_path / "logs", 0o500)
+        with pytest.raises(PermissionError):
+            open(cur, "ab")
+        for i in (2, 3, 4):
+            lg.info("line %d", i)
+        assert lost == ["line 2", "line 3", "line 4"] and timers == [] and h._kept == [] and h._lost == 0
+        os.chmod(tmp_path / "logs", 0o700)
+        if what == "the file":
+            os.chmod(cur, stat.S_IREAD | stat.S_IWRITE)
+        lg.info("line 5")                       # writable again: the next line is written, and no line says any were kept and lost
+        assert cur.read_text() == ("line 1\n" if what == "the file" else "") + "line 5\n"
+    finally:
+        os.chmod(tmp_path / "logs", 0o700)
+        lg.removeHandler(h)
+        h.close()
+
+
+# #1042's review, P1-306 (Low, a regression: a test gap of #1035's). Every test of the hold rule stands in for
+# `_why_refused`, and one reads its source: none called it, so its ctypes signature, its handle check and the code it
+# reads back were held by nothing, on the one system it is for. How it slipped past: #1035 left "what Windows
+# answers" to a manual VM run. The class: a call into the system that only a stand-in ever answers. So Windows
+# itself is asked here, about each kind of file the rule tells apart, and the real handler is run against a real hold.
+@on_windows
+def test_on_windows_the_real_question_tells_a_file_another_program_has_from_one_that_cant_be_written(tmp_path, monkeypatch):
+    import ctypes
+    import logging
+    import stat
+    from ctypes import wintypes
+    from appkata_core import applog
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes, kernel32.CloseHandle.restype = [ctypes.c_void_p], wintypes.BOOL
+
+    def held(path):
+        """Open the file as a program that shares it for reading alone: nobody else writes it meanwhile."""
+        handle = kernel32.CreateFileW(str(path), 0x80000000, 0x0001, None, 3, 0x0080, None)      # GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING
+        assert handle not in (None, ctypes.c_void_p(-1).value), ctypes.get_last_error()
+        return handle
+    timers = []
+    monkeypatch.setattr(applog.threading, "Timer", lambda *a: timers.append(a) or type("Timer", (), {"start": lambda self: None, "cancel": lambda self: None})())
+    h, lost = applog.TwoFileHandler(str(tmp_path / "logs"), limit=100000), []
+    h.handleError = lambda record: lost.append(record.getMessage())
+    h.setFormatter(logging.Formatter("%(message)s"))
+    lg = logging.getLogger("test.the-real-question")
+    lg.addHandler(h); lg.setLevel(logging.INFO); lg.propagate = False
+    cur = tmp_path / "logs" / "AppKata.log"
+    try:
+        lg.info("line 1")
+        assert applog._why_refused(str(cur)) == 0                                   # it opens: nothing in the way
+        assert applog._why_refused(str(tmp_path / "logs" / "none.log")) == 2         # and nothing is made by asking
+        assert not (tmp_path / "logs" / "none.log").exists()
+        # another program has it and shares no writing: Python says "Permission denied", Windows says 32, the line is kept
+        handle = held(cur)
+        try:
+            with pytest.raises(PermissionError) as e:
+                open(cur, "ab")
+            assert getattr(e.value, "winerror", None) is None or e.value.winerror == 32
+            assert applog._why_refused(str(cur)) == 32 and applog._held(PermissionError(13, "Permission denied"), str(cur))
+            lg.info("line 2")
+            assert lost == [] and len(h._kept) == 1 and len(timers) == 1
+        finally:
+            assert kernel32.CloseHandle(handle)
+        lg.info("line 3")                                                           # let go: the kept line first, then this one
+        assert cur.read_text() == "line 1\nline 2\nline 3\n" and lost == [] and h._kept == []
+        # read-only: Windows says 5, which is no hold, and the line is lost at once
+        os.chmod(cur, stat.S_IREAD)
+        try:
+            assert applog._why_refused(str(cur)) == 5 and not applog._held(PermissionError(13, "Permission denied"), str(cur))
+            lg.info("line 4")
+            assert lost == ["line 4"] and h._kept == []
+        finally:
+            os.chmod(cur, stat.S_IREAD | stat.S_IWRITE)
+        lg.info("line 5")                                                           # writable again
+        assert cur.read_text() == "line 1\nline 2\nline 3\nline 5\n"
+    finally:
+        lg.removeHandler(h)
+        h.close()
+
+
+def test_windows_is_asked_why_with_every_sharing_allowed_and_nothing_made():
+    """What `_why_refused` asks of Windows, read from its source: the file as it is (never made), to add to it, with
+    reading, writing and deleting all shared, so the question itself holds the file against nobody; and the code
+    Windows keeps for the call is the answer. The VM's run asks Windows itself."""
+    import ast
+    import inspect
+    from appkata_core import applog
+    source = inspect.getsource(applog._why_refused)
+    # (for writing, GENERIC_WRITE, which is what Python's own open of the log asks: it asked FILE_APPEND_DATA alone,
+    # 0x0004, a question a file may answer otherwise than the open it is asked about: #1042's review, P1-305)
+    assert "write, share_all, open_existing, normal = 0x40000000, 0x0007, 3, 0x0080" in source and "0x0004" not in source
+    assert "kernel32.CreateFileW(path, write, share_all, None, open_existing, normal, None)" in source
+    assert 'ctypes.WinDLL("kernel32", use_last_error=True)' in source and "return ctypes.get_last_error() or 5" in source
+    assert "kernel32.CloseHandle(handle)" in source
+    calls = [ast.unparse(n.func) for n in ast.walk(ast.parse(inspect.getsource(applog.TwoFileHandler._write_kept).lstrip())) if isinstance(n, ast.Call)]
+    assert "_held" in calls and "_held(e, self.path)" in inspect.getsource(applog.TwoFileHandler._write_kept)
+    assert ("A line AppKata can't write while a program has the file is kept and written once the file is let go"
+            ) in " ".join(__import__("reqdocs").item("R14.4").split())
+
+
 # PR #1018's review, P2-2: the kept lines were written as one text through a buffer, which passes a long one to the
 # file in pieces. An error after the first piece left it in the file and every line still kept, so the next try
 # wrote the whole again and the first part was in the file twice, once more for each such try. How it slipped past:
@@ -6646,6 +7033,7 @@ def test_what_the_app_log_took_of_its_kept_lines_before_an_error_is_never_writte
     import builtins
     import logging
     from appkata_core import applog
+    _the_log_is_on_windows(monkeypatch)             # where a program can have the file: off Windows none does (CR1 #1035)
     budget, wrote, hold = [], [], PermissionError(13, "The process cannot access the file because it is being used by another process")
 
     class File:         # the log's file: takes what the budget says of each write, or fails as it says
@@ -6741,6 +7129,7 @@ def test_lines_kept_when_the_app_log_closes_are_tried_for_a_second_and_r14_4_say
     import logging
     import reqdocs
     from appkata_core import applog
+    _the_log_is_on_windows(monkeypatch)             # where a program can have the file: off Windows none does (CR1 #1035)
     held, slept = [0], []
 
     def opens(path, *a, **k):
@@ -6953,3 +7342,136 @@ def test_a_windows_start_puts_the_console_on_every_output_it_has_none_of_and_qt_
         raise OSError("no such call")
     assert app.use_the_console(attach=fails, c_stderr_to_console=fails, opens=lambda name, mode: (name, mode)) == ""
     assert app.use_the_console(attach=lambda: True, c_stderr_to_console=fails, opens=lambda name, mode: (name, mode)) == "stdout, stderr, Qt told"
+
+
+# #1042's review, P1-C211 (security, Med, latent): Git for Windows' gpg was looked for under whatever
+# `git --exec-path` printed. A git that failed or printed nothing left that empty, and the file looked for was then
+# `usr\bin\gpg.exe` under AppKata's current folder: a planted one went on to verify a Trust's signatures. Its exit
+# code was never read, and a git that didn't end in its time left as a TimeoutExpired. How it slipped past: no test
+# called git_gpg (a Windows run has a real Git, which answers). The class is test_trust.py's: a program whose answer
+# is trusted, found by a rule that reads the current folder. Its other half, the PATH, is held there.
+def test_git_for_windows_gpg_is_found_only_under_the_folder_git_names(monkeypatch, tmp_path):
+    import subprocess
+    here, git = tmp_path / "started in", tmp_path / "Git"
+    for root in (here, git):
+        (root / "usr" / "bin").mkdir(parents=True)
+        (root / "usr" / "bin" / "gpg.exe").write_text("")
+    (git / "mingw64" / "libexec" / "git-core").mkdir(parents=True)
+    monkeypatch.chdir(here)
+    answers = []
+    monkeypatch.setattr(w, "run_hidden", lambda cmd, **kw: answers.pop(0)(cmd, kw))
+
+    def git_says(out, code=0):
+        def run(cmd, kw):
+            assert cmd == ["git", "--exec-path"] and kw["timeout"] == 10
+            # (git writes UTF-8; read as text it is decoded as Windows does, strictly and in its own code page: P1-262 below)
+            raw = out.encode("utf-8")
+            return subprocess.CompletedProcess(cmd, code, raw.decode("cp1252") if kw.get("text", True) else raw, "" if kw.get("text", True) else b"")
+        return run
+
+    def raises(error):
+        def run(cmd, kw):
+            raise error
+        return run
+    exec_path = str(git / "mingw64" / "libexec" / "git-core")
+    for answer in (git_says(""), git_says("\n"), git_says("", 1), git_says(exec_path + "\n", 1), git_says(".\n"), git_says("usr\n"),
+                   git_says(os.path.join("..", "Git", "mingw64") + "\n"), raises(FileNotFoundError(2, "no git")),
+                   raises(subprocess.TimeoutExpired(["git", "--exec-path"], 10))):
+        answers.append(answer)
+        assert w.git_gpg() == ""
+    answers.append(git_says(exec_path + "\n"))
+    found = w.git_gpg()
+    assert found == str(git / "usr" / "bin" / "gpg.exe") and os.path.isabs(found)
+    answers.append(git_says(exec_path.replace(os.sep, "/") + "\n"))               # git writes its folder with `/`
+    assert w.git_gpg() == found
+    os.remove(found)
+    answers.append(git_says(exec_path + "\n"))
+    assert w.git_gpg() == "" and answers == []                                    # none under git's folder: not the current folder's
+    # #1042's review, P1-262 (Low, latent, an additional finding): git's answer is UTF-8, and was read as text in
+    # Windows' code page, strictly. A folder with an accent was then another folder, where no gpg is ("gpg isn't
+    # installed"), and one with a byte that code page has no character for raised UnicodeDecodeError out of the check,
+    # as any error of the run but an OSError did. How it slipped past: no test called git_gpg, and Git's own folder
+    # is ASCII on the VM. The class: a program's output read in a coding it wasn't written in.
+    for user in ("Jos\u00e9", "\u00c1ngel", "\u0399\u03c9\u03ac\u03bd\u03bd\u03b1", "\u00d0or\u00f0e \u00cf"):
+        root = tmp_path / user / "Git"
+        (root / "usr" / "bin").mkdir(parents=True)
+        (root / "usr" / "bin" / "gpg.exe").write_text("")
+        (root / "mingw64" / "libexec" / "git-core").mkdir(parents=True)
+        answers.append(git_says(str(root / "mingw64" / "libexec" / "git-core") + "\n"))
+        assert w.git_gpg() == str(root / "usr" / "bin" / "gpg.exe"), user
+    for error in (subprocess.CalledProcessError(1, ["git"]), subprocess.SubprocessError("no answer")):
+        answers.append(raises(error))
+        assert w.git_gpg() == ""
+    answers.append(lambda cmd, kw: subprocess.CompletedProcess(cmd, 0, b"\xff\xfe not a path \x81", b""))        # bytes that are no UTF-8: no folder
+    assert w.git_gpg() == "" and answers == []
+    monkeypatch.undo()
+    assert w.run_hidden([__import__("sys").executable, "-c", "print('text')"]).stdout.strip() == "text"                  # a command's output is text, as before
+    assert w.run_hidden([__import__("sys").executable, "-c", "print('bytes')"], text=False).stdout.strip() == b"bytes"
+    import reqdocs
+    assert ("On every system the gpg that verifies a signature is one in a folder the user's PATH names by an absolute path, or Git for "
+            "Windows' own under the folder git names: never one in the folder AppKata was started in, unless the PATH names that "
+            "folder so.") in " ".join(reqdocs.item("R15.15").split())
+
+
+# #1042's review, P1-202 (Low, a regression: #1027 made every start on every thread enter the swap). On Windows
+# child_env is made from Windows' own copy of the environment, which a start's swap changes one name at a time in
+# sorted order, `APPKATA_SET` first. A child_env made on another thread between two of those writes saw no
+# `APPKATA_SET` and still the build's `PATH`, `QML2_IMPORT_PATH` and `QT_PLUGIN_PATH`, and passed them on as the
+# user's: Restart during a Sync could hand the new AppKata the build's Qt paths, which it then records as the user's
+# own. How it slipped past: every test of the swap is one thread's, and reads the copy before or after it. The class
+# is a table changed in steps and read by someone who takes no part in the change. So a reader is started here
+# between every two writes, of the change and of the putting back, and each must come back with the user's.
+def test_an_environment_made_while_a_start_changes_windows_copy_is_the_users_whole(monkeypatch, tmp_path):
+    import sys
+    import threading
+    from appkata_core import platform, windows
+    home = str(tmp_path / "AppKata" / "_internal")
+    bin_ = str(tmp_path / "bin")
+    users = {"Path": bin_, "SystemRoot": "C:\\WINDOWS", "USERNAME": "u"}
+    copy = {**users, "Path": os.pathsep.join([os.path.join(home, "PySide6"), home, bin_]), "APPKATA_SET": "QT_PLUGIN_PATH QML2_IMPORT_PATH",
+            "QT_PLUGIN_PATH": os.path.join(home, "PySide6", "plugins"), "QML2_IMPORT_PATH": os.path.join(home, "PySide6", "qml"),
+            "_PYI_ARCHIVE_FILE": "x", "APPKATA_DATA": "D:\\demo"}
+    monkeypatch.setattr(platform, "OS", "windows")
+    monkeypatch.setattr(windows, "IS_WINDOWS", True)
+    monkeypatch.setattr(platform, "windows_environment", lambda: dict(copy))
+    monkeypatch.setattr(os, "environ", {name.upper(): value for name, value in copy.items()})          # as Python has it
+    monkeypatch.setattr(platform, "_own", {"APPKATA_DATA": None})
+    monkeypatch.setattr(sys, "_MEIPASS", home, raising=False)
+    monkeypatch.setattr(windows, "_dll_folder", lambda: "")
+    monkeypatch.setattr(windows, "load_own_libraries", lambda: None)
+    monkeypatch.setattr(windows.as_a_started_program, "_own_loaded", True)
+    assert platform.child_env() == users
+    read, readers, writes = [], [], []
+
+    def reader():
+        read.append(platform.child_env())
+
+    def write(name, value):
+        """One write to Windows' copy, as the swap makes it, and then a reader on another thread, given time to read."""
+        at = next((n for n in copy if n.upper() == name.upper()), name)
+        if value is None:
+            copy.pop(at, None)
+        else:
+            copy[at] = value
+        writes.append(name)
+        readers.append(threading.Thread(target=reader, daemon=True))
+        readers[-1].start()
+        readers[-1].join(0.15)
+    monkeypatch.setattr(windows, "_set_for_new_processes", write)
+    with windows.as_a_started_program():
+        changed = list(writes)
+        assert platform.child_env() == users == dict(copy)                 # inside the swap the copy is the user's, whole
+    for thread in readers:
+        thread.join(10)
+    assert not any(thread.is_alive() for thread in readers)
+    assert "APPKATA_SET" in changed and len(changed) >= 5 and len(writes) == 2 * len(changed)       # the change, and the putting back
+    assert len(read) == len(writes) and all(env == users for env in read), [env for env in read if env != users][:1]
+    assert {name.upper(): value for name, value in copy.items()} == os.environ          # and AppKata's own is as it was
+    # the door makes a start's environment inside the swap, where the copy is whole
+    door = inspect_source(platform.start_programs_as_the_users)
+    assert door.index("with as_a_started_program():") < door.index("child_env()") < door.index('kw["env"] = child_env()') < door.index("orig(self, *args, **kw)")
+
+
+def inspect_source(what) -> str:
+    import inspect
+    return inspect.getsource(what)

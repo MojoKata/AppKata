@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from urllib.parse import quote
 
 from .http import Http, NotFound, RateLimited, Renamed, Unreachable, Unsupported
+from .platform import git_env
 from .urls import Repo
 from . import versions
 
@@ -105,10 +106,17 @@ class Forge:
 
 def _git_out(args: list[str]) -> str:
     """What git prints, or "" when it fails: when it isn't installed or can't be started, and when
-    it takes over two minutes, too (CR1 #269: those two raised, and ended the Sync)."""
+    it takes over two minutes, too (CR1 #269: those two raised, and ended the Sync).
+
+    It is given what every git AppKata runs is (platform.git_env): the user's environment, with
+    no name that tells git which repository it is in, and never a prompt. It was given three names,
+    `GIT_TERMINAL_PROMPT`, `PATH` and `HOME`: behind a proxy the environment names, AppKata's own
+    requests went by it and these runs connected directly and came back with no branch, no tags
+    and no files, and on Windows git had no `SystemRoot`, `USERPROFILE` or `APPDATA` (CR1 #1027;
+    #1042's review, P1-203)."""
     try:
         p = _sp.run(["git", *args], capture_output=True, text=True, timeout=120,
-                    env={"GIT_TERMINAL_PROMPT": "0", "PATH": __import__("os").environ.get("PATH", ""), "HOME": __import__("os").environ.get("HOME", "")})
+                    env=git_env({"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS": ""}))
     except (OSError, _sp.TimeoutExpired):
         return ""
     return p.stdout if p.returncode == 0 else ""

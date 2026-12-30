@@ -917,19 +917,22 @@ def run_held(file: str, sha256: str, program: str, args: str = "", timeout: floa
 
 
 def run_hidden(cmd: list[str], **kw) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, capture_output=True, text=True, creationflags=CREATE_NO_WINDOW if IS_WINDOWS else 0, **kw)
+    """A command run to its end with no console window, its output kept: as text in Windows' own code page, which
+    its own commands write, unless the caller asks for the bytes (`text=False`)."""
+    return subprocess.run(cmd, capture_output=True, **{"text": True, "creationflags": CREATE_NO_WINDOW if IS_WINDOWS else 0, **kw})
 
 
 def powershell(script: str, env: dict | None = None, timeout: float = 120, started: bool = False) -> str:
     """Run a PowerShell script (values passed in environment variables, never pasted into it).
-    `started`: the script starts a program that goes on after it (an MSIX app's Open), so it is
-    given what a started program is, the user's environment (platform.child_env), which is what
-    the program then has from it, inside the one swap of what a new process inherits
-    (as_a_started_program); otherwise this process's, as a command of AppKata's own."""
+    It is given the user's environment (platform.child_env), as every program AppKata starts is, a
+    command run to its end too (CR1 #1027). `started`: the script starts a program that goes on
+    after it (an MSIX app's Open), which then has from it what the script was given, so the whole
+    run is inside the one swap of what a new process inherits (as_a_started_program); a command's
+    own start is inside it by AppKata's start (platform.start_programs_as_the_users)."""
     from .platform import child_env
     with as_a_started_program() if started else contextlib.nullcontext():       # ...and no folder of AppKata's for Windows' loader
         p = run_hidden(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
-                       env={**(child_env() if started else os.environ), **(env or {})}, timeout=timeout)
+                       env={**child_env(), **(env or {})}, timeout=timeout)
     if p.returncode:
         raise OSError(p.returncode, (p.stderr or p.stdout).strip().splitlines()[-1] if (p.stderr or p.stdout).strip() else "PowerShell failed")
     return p.stdout
@@ -2394,12 +2397,25 @@ def msvcrt_installed() -> str:
 
 # ---------------------------------------------------------------- git's gpg (R15.15)
 def git_gpg() -> str:
-    """gpg.exe from Git for Windows (its usr\\bin isn't on the PATH)."""
+    """gpg.exe from Git for Windows (its usr\\bin isn't on the PATH), by its absolute path, or "".
+
+    Only under the folder git itself names: a git that failed or printed nothing left `d` empty, and the
+    file looked for was then `usr\\bin\\gpg.exe` under AppKata's current folder, which went on to verify a
+    Trust's signatures (#1042's review, P1-C211). A git that doesn't end in its time names none either:
+    its TimeoutExpired left here as it was, and a Trust's row showed it."""
     try:
-        p = run_hidden(["git", "--exec-path"], timeout=10)
-    except OSError:
+        from .platform import git_env
+        p = run_hidden(["git", "--exec-path"], timeout=10, env=git_env(), text=False)
+    except (OSError, subprocess.SubprocessError):
         return ""
-    d = p.stdout.strip().replace("/", "\\")
+    # git writes its folder in UTF-8, whatever Windows' code page is. It was read as text in that code page: a
+    # folder with `é` came out as two other letters, no file was found there and the check said "gpg isn't
+    # installed"; and one with a byte the code page has no character for (`Á`, `Í`, `Ï`, `Ð`, `Ý` in UTF-8) left
+    # here as a UnicodeDecodeError, shown raw in the Trust's row (#1042's review, P1-262).
+    said = p.stdout.decode("utf-8", "replace").strip()
+    d = os.path.normpath(said) if p.returncode == 0 and said else ""
+    if not os.path.isabs(d):
+        return ""
     for _ in range(4):
         cand = os.path.join(d, "usr", "bin", "gpg.exe")
         if os.path.isfile(cand):

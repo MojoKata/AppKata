@@ -28,7 +28,12 @@ by which AppKata writes a name in its IDNA form, and IDNA 2008, by which registr
 write it, read apart: such a name is two hosts, and `straße.example` is `strasse.example` by IDNA
 2003 and `xn--strae-oqa.example` by IDNA 2008. It is refused, with a message that says so, wherever
 a host is judged: an address, a redirect, the Source's own host, and the host a token is typed for (R11.1.6).
-Written in its IDNA 2008 form, which is ASCII, it is asked for. Nor is any other name that is not one name in every reading of IDNA, by the rule a Trust's https address has (R7.6.1): one with a character outside ASCII that is no letter, mark or digit IDNA 2003 maps as today's tables do (a letter it doesn't know, as in `aꮀb.example`; a symbol; another script's dot), or with a part IDNA 2008 has no name for. It is refused wherever an address or a redirect is judged, and in its IDNA form it is asked for. None is asked for whose host stands for a
+Written in its IDNA 2008 form, which is ASCII, it is asked for. Nor is any other name that is not one name in every reading of IDNA, by the rule a Trust's https address has (R7.6.1): one with a character outside ASCII that is no letter, mark or digit IDNA 2003 maps as today's tables do (a letter it doesn't know, as in `aꮀb.example`; a symbol; another script's dot), or with a part IDNA 2008 has no name for. It is refused wherever an address or a redirect is judged, and in its IDNA form it is asked for. A refusal says what works (R5.5.2), and names the address by its host and port alone, where it has them:
+"Address unsupported: must be an http or https address", "Address unsupported: host must be a name
+or an address:port", "Address unsupported: user name is not allowed (images.example.com)"; for a
+name that is two hosts, or another by another reading, "Address unsupported (straße.example): …
+(write the host in its IDNA 2008 form, xn--…)"; and for an answer larger than is read of one,
+"Response unsupported: must be at most 8 MB (images.example.com)", an image's limit. None is asked for whose host stands for a
 loopback, private or link-local address, or another address that isn't public, unless it is the
 Source's own host (a forge on the user's own network), on the Source's own port. The Source's own
 port is the one its host names, or https's 443 where it names none; an address is on the port it is

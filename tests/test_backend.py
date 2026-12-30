@@ -699,7 +699,14 @@ def test_a_token_typed_for_a_name_idna_2003_and_2008_read_apart_isnt_kept_and_a_
     logged = audit.count(be.db)
     be.setToken(typed, "a-token")
     assert be.db.get("tokens", {}) == {} == be.http.tokens and audit.count(be.db) == logged
-    assert [kind for kind, _ in toasts] == ["error"] and toasts[0][1].startswith(f"No token kept for {said} is two different hosts")
+    # In the form Http's own refusal of such a name has (R3.1.1), "<thing> <state> (<host>): <cause> (<action>)". It was
+    # "No token kept for <host>: ...; typed in its IDNA 2008 form (xn--…), it is", the old words #1030 took out of
+    # http.py alone, and #1020's table then held them as they were (#1042's review, P1-106).
+    host, _, why = said.partition(": ")
+    text = toasts[0][1]
+    assert [kind for kind, _ in toasts] == ["error"] and text.startswith(f"Token not kept ({host}): {why} is two different hosts, one by IDNA 2003")
+    assert text.endswith(" (write the host in its IDNA 2008 form, xn--…)") and "AppKata" not in text and ", it is" not in text and "No token" not in text
+    assert re.fullmatch(r"Token not kept \([^()]+\): [^:]+ \([^()]+\)", text), text         # (a reason may name a character, "(U+200C)")
 
 
 @pytest.mark.parametrize("typed, kept", [
@@ -3350,6 +3357,102 @@ def test_a_warning_from_a_thread_of_qts_during_the_hand_over_waits_for_no_python
     assert "Timers cannot be started" not in _app_log(tmp_path)         # ...and nothing Qt said before it was in is there
 
 
+# CR1 #1029 (#1018's Windows VM run: 20 hand-overs, 20 hand-over lines and 20 start lines). The App log's "AppKata
+# started (pid N)" was written as the log was set up, before the start asked who is there, so a start that only
+# handed over to the running AppKata wrote it too, and the log read as if a second AppKata had started. How it
+# slipped past: #1002's test of the hand-over's line reads the running AppKata's lines and never the log of the
+# start that hands over, which is the same file. The class is "a line that says a thing happened, written before it
+# is known to", so main() itself runs here to each end a start has, and the log is read for the line: none from a
+# start that handed over or ended, one from the start that is the one AppKata, and one from the tour, which asks nobody.
+_A_START_ENDS = '''
+import logging
+import os
+import sys
+from appkata import app, single
+how = sys.argv[2]
+with open(os.path.join(sys.argv[1], "home", "pid"), "w") as f:
+    f.write(str(os.getpid()))
+def listens():
+    print("the one AppKata", flush=True)
+    sys.exit(0)
+single.listen = listens
+def one_at_a_time(a, link):
+    # (a line of the start's own from before it knows which start it is, as the real one writes its warnings)
+    logging.getLogger("appkata").warning("a start that asks who is there: %s", how)
+    return {"handed over": 0, "ended": 1, "the first": None}[how]
+if how != "the tour":
+    app.one_at_a_time = one_at_a_time
+if how == "the tour":
+    import appkata.backend
+    class Ends:
+        def __init__(self, *a, **k):
+            print("the tour", flush=True)
+            sys.exit(0)
+    appkata.backend.Backend = Ends
+sys.exit(app.main(["--data-dir", sys.argv[1]] + (["--tour", sys.argv[1] + "/tour"] if how == "the tour" else [])))
+'''
+
+
+@pytest.mark.parametrize("how, code, lines", [("handed over", 0, 0), ("ended", 1, 0), ("the first", 0, 1), ("the tour", 0, 1)])
+def test_only_the_start_that_is_the_one_appkata_says_in_the_app_log_that_appkata_started(tmp_path, monkeypatch, how, code, lines):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))          # the start's own, as its data folder is: nothing of this machine's user
+    for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "APPKATA_LOG_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    os.makedirs(tmp_path / "home")
+    ran = _runs(tmp_path, _A_START_ENDS, str(tmp_path), how)
+    assert ran is not None and ran.returncode == code, ran and (ran.returncode, ran.stderr[-2000:])
+    assert (ran.stdout.strip().splitlines() or [""])[-1] == {"the first": "the one AppKata", "the tour": "the tour"}.get(how, "")
+    started = [line for line in _app_log(tmp_path).splitlines() if "AppKata started (pid " in line]
+    assert len(started) == lines, _app_log(tmp_path)
+    assert all(re.search(r" INFO +appkata: AppKata started \(pid \d+, \w+\)$", line) for line in started)
+    # Every line names its process, the start line the one it says. A start's lines from before it knew it was the
+    # one stand before that line since #1029, and a start that hands over writes into the running AppKata's log: in
+    # lines that named no process, nothing said whose each was (#1042's review, the question P1-303, answered B).
+    #
+    # #1042's review, P2-3 (Low, a test gap of 42c031d): this asked `(len(lines) > 0) == (lines != [])`, true of
+    # every list, and the starts that hand over or end wrote no line at all, so for them nothing was held. The
+    # class: an assertion over lines nobody asked to be there. So each such start writes a line of its own before
+    # it knows which start it is (the stand-in's warning, as the real one_at_a_time writes its own), the log must
+    # hold it, and every line must name the process that this start was. No AppKata runs beside the start here: a
+    # hand-over's line in the running AppKata's log is the running one's, and #1002's test's.
+    from appkata_core import applog
+    assert applog.LINE == "%(asctime)s [%(process)d] %(levelname)-7s %(name)s: %(message)s"
+    with open(tmp_path / "home" / "pid", encoding="utf-8") as f:
+        pid = f.read()
+    lines = [line for line in _app_log(tmp_path).splitlines() if re.match(r"\d{4}-\d\d-\d\d ", line)]
+    asked = [line for line in lines if line.endswith(f" WARNING appkata: a start that asks who is there: {how}")]
+    assert len(asked) == (how != "the tour") and len(lines) >= len(asked) + len(started) > 0, lines     # (the tour asks nobody)
+    for line in lines:
+        named = re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[(\d+)\] [A-Z]+ +[\w.]+: ", line)
+        assert named and named[1] == pid, (pid, line)
+    if how == "the first":
+        assert lines.index(asked[0]) < lines.index(started[0])
+    for line in started:
+        assert re.search(r"\(pid (\d+),", line)[1] == pid
+
+
+def test_the_app_log_is_set_up_without_saying_that_appkata_started(tmp_path, monkeypatch):
+    import inspect
+    import logging
+    from appkata import app
+    from appkata_core import applog
+    monkeypatch.setenv("APPKATA_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setattr(applog, "_handler", None)
+    root = logging.getLogger()
+    level = root.level
+    handler = applog.setup()
+    try:
+        assert _app_log(tmp_path) == ""
+        applog.started()
+        assert _app_log(tmp_path).count("AppKata started (pid %d, " % os.getpid()) == 1
+    finally:
+        root.removeHandler(handler), handler.close(), root.setLevel(level)
+    # and main() says it once, after it has asked who is there and before it listens
+    main = inspect.getsource(app.main)
+    assert main.count("applog.started()") == 1
+    assert main.index("applog.setup()") < main.index("one_at_a_time(a, link)") < main.index("applog.started()") < main.index("listen()")
+
+
 def _names_of(text, name):
     """Every place a Python source says `name`, however: as a name or an attribute (each is a NAME token, wherever
     its call's parentheses are), as an imported name with or without `as`, or inside a string (`getattr`'s way).
@@ -4859,7 +4962,9 @@ def test_the_first_thing_the_setup_changes_is_the_file_windows_wont_replace_unde
     assert older, "the setup has no DeleteOlder"
     body = older.group(0)
     assert re.search(r"if Open\(False\) then\s+Log\([^;]*\)\s+else\s+DelTree\(ExpandConstant\('\{app\}\\_internal'\), True, True, True\);", body)
-    assert iss.count("DelTree(") == 2                   # this one, and the uninstaller's of the user's data, which asks
+    # this one, and the uninstaller's: Qt's caches in their two places, which are no data of the user's (CR1 #1026), and
+    # the user's data, which asks
+    assert iss.count("DelTree(") == 4 and iss.count("DelTree(Data") == 3 and iss.index("procedure DeleteOlder;") < iss.index("DelTree(Data")
 
 
 def test_appkata_takes_no_reason_for_a_stopped_setup_that_it_doesnt_know(capsys):
@@ -5208,6 +5313,37 @@ def test_a_start_the_running_appkata_takes_is_a_line_in_the_app_log_that_says_wh
     assert said == [line]               # (what the backend then says of a reason it doesn't know is its own line)
     assert ("A start that the running AppKata takes (R1.9) is a line here that says what the start brought (a link, a start in the "
             "tray, the setup's reason), and never the link itself.") in " ".join(reqdocs.item("R14.2").split())
+
+
+# CR1 #1016 (found in #1002's test). The line above says a reason by its kind, and the backend's own line of the
+# same reason, one call later, wrote the text as it came over the socket: any process that reaches AppKata's socket
+# could write a line of its choosing into the App log, of any length, and with a line break start lines that read as
+# AppKata's own ("2026-12-28 10:00:00 INFO appkata: ..."). How it slipped past: #1002's test filtered the records
+# to the hand-over's line and said in a comment that the backend's is "its own line", which nobody read. The class
+# is #955's, someone else's text written into a line-based record as it came, so every line the App log gets from a
+# hand-over is read here, for reasons that are long, of several lines, and no text at all.
+@pytest.mark.parametrize("why", ["x\n2026-12-28 10:00:00 INFO    appkata: the update was installed", "other-account\r\nsecond line",
+                                 "a" * 100_000, "\u2028a line separator", "https://example.org/private/repo", ["other-account"], {"a": "\n"}, 7],
+                         ids=["a line of its own", "a known reason and a line", "long", "a line separator", "a link", "a list", "an object", "a number"])
+def test_a_setups_reason_this_version_doesnt_know_is_in_the_app_log_by_its_kind_and_never_as_it_came(be, caplog, why):
+    import logging
+    from appkata import app
+    from appkata_core import install
+    with caplog.at_level(logging.DEBUG):
+        app.from_other({"setupStopped": why}, be, lambda view="": None, lambda link: None)
+    said = [r.getMessage() for r in caplog.records]
+    assert "a start was handed over: a setup's reason this version doesn't know" in said
+    assert "AppKata's setup installed nothing: a reason this version doesn't know" in said
+    for line in said:               # nothing of the reason is in any line, and no line is more than one
+        assert len(line) < 300 and line == install.one_line(line), line
+        assert "example.org" not in line and "aaaa" not in line and "second line" not in line and "was installed" not in line
+
+
+def test_a_setups_reason_this_version_knows_is_in_the_app_log_by_its_name(be, caplog):
+    import logging
+    with caplog.at_level(logging.DEBUG):
+        be.setupStopped("other-account")
+    assert "AppKata's setup installed nothing: other-account" in [r.getMessage() for r in caplog.records]
 
 
 @pytest.mark.parametrize("waits_for", ["an install", "AppKata's own setup"])
@@ -5724,6 +5860,41 @@ def _toast_runs(toast):
     return doc.toPlainText(), runs
 
 
+# CR1 #1019 (found by U58's implementer, Dec 28): the toast that stays was one line with no wrap, so a long kept message
+# ran off the window. It doesn't reproduce at 58398a3: #1038 (Dec 29) gave every toast text that wraps within the
+# window's width less 80, and its test below holds that for a toast of now, at the window's first size. The finding's
+# own case had no test: the toast that stays, with a long message and its count, in a window as narrow as it can be
+# made, and with a toast of now under it. This is that test; it needed no change to pass.
+def test_a_long_message_that_stays_wraps_inside_a_window_as_narrow_as_it_gets(be):
+    from PySide6.QtCore import QObject
+    engine, win = _main_window(be)
+    try:
+        kept, now_ = win.findChild(QObject, "keptToast"), win.findChild(QObject, "toast")
+        win.show()
+        assert wait(lambda: be._window_open)
+        win.setWidth(win.minimumWidth()), win.setHeight(win.minimumHeight())
+        assert wait(lambda: win.width() == win.minimumWidth()) and win.width() == 1000 and win.height() == 660
+        long = ("Update not installed: open in another account. Quit it there, then Restart to try again; and the setup went on to say "
+                + "that a file was in use, " * 10 + "at C:/Users/someone/AppData/Local/Programs/" + "a-folder-with-a-long-name/" * 8 + "app.exe")
+        be.windowHidden(), be._toast.emit("error", long), be._toast.emit("info", "Demo 1.1 updated."), be._toast.emit("info", "Other 2.0 updated.")
+        be.windowShown()
+        assert wait(lambda: kept.property("opacity") == 1) and kept.property("text") == long + " (+2 more)" and kept.property("stays")
+        label, x = kept.findChild(QObject, "label"), kept.findChild(QObject, "close")
+        # the bar is inside the window, 40 from each side, and as tall as its lines: nothing of the text is outside it
+        assert kept.property("width") == win.width() - 80 and kept.property("x") == 40
+        assert label.property("lineCount") > 3 and kept.property("height") >= label.property("height") + 26 > 44 + 3 * 13
+        assert label.property("x") >= 18 and label.property("x") + label.property("width") <= x.property("x")
+        assert label.property("contentWidth") <= label.property("width") + 0.5 and _toast_runs(kept)[0] == long + " (+2 more)"
+        assert kept.property("y") >= 0 and x.property("x") + x.property("width") == kept.property("width") - 18
+        # with a long toast of now under it, it is still whole, above that one
+        be.toast.emit("error", "Demo not installed: " + "the server's answer went on and on, " * 12)
+        assert wait(lambda: now_.property("opacity") == 1 and now_.findChild(QObject, "label").property("lineCount") > 3)
+        assert wait(lambda: kept.property("y") + kept.property("height") <= now_.property("y")) and kept.property("y") >= 0
+        assert now_.property("width") == win.width() - 80 and now_.property("y") + now_.property("height") == win.height() - 28
+    finally:
+        _close_main_window(engine, win)
+
+
 # The owner, Dec 29: "put an x icon on the bar's right side (upper-right if multi-line) to close it so the text can be
 # selected." A click anywhere on a toast closed it, so its text couldn't be selected to copy (an error's cause, a
 # path), and a text longer than the window was cut at both ends: one line in a bar 44 high, as wide as the window less
@@ -6040,6 +6211,159 @@ def test_nothing_in_the_backend_says_a_toast_but_the_one_rule():
     for name in ("app.py", "single.py"):
         with open(os.path.join(here, "src", "appkata", name), encoding="utf-8") as f:
             assert not re.search(r"\btoast\.emit\(", f.read()), name
+
+
+# CR1 #1020 (found during #961's sweep). Several of the backend's toasts had no text test: the old AppArmor profile's,
+# "is now tracked", the refusals to uninstall the running app and to remove the built-in Source, and the restart's
+# "new version not found". Rewording them in #961 failed nothing, so a later change of what one says would pass
+# unseen. How it slipped past: a toast gets a text test when its feature does, and nothing asks whether every toast
+# has one. The class is "a text the user reads that no test holds", so every text written where the backend says
+# it is in the table here, by the function that says it, with `{}` for each value: a new toast, a reworded one and
+# one that is gone each fail it. A text made elsewhere (an error's own words, a helper's) is counted by function,
+# and is held where it is made. The five the finding names are also said here, each by its own road.
+def _toasts_written_in(src):
+    """[(function, text)] for each toast the source says (an emit of `toast` or `_toast`, `_tell`, `_say`), in the
+    order they are written: the text's words with `{}` for each value and `{a|b}` for a choice between two, or None
+    where none of the text is written at the call."""
+    def words(a):
+        if isinstance(a, ast.Constant) and isinstance(a.value, str):
+            return a.value
+        if isinstance(a, ast.JoinedStr):
+            return "".join(v.value if isinstance(v, ast.Constant) else "{}" for v in a.values)
+        if isinstance(a, ast.BinOp) and isinstance(a.op, ast.Add):
+            left, right = words(a.left), words(a.right)
+            return ("{}" if left is None else left) + ("{}" if right is None else right)
+        if isinstance(a, (ast.IfExp, ast.BoolOp)):
+            parts = [words(v) for v in ([a.body, a.orelse] if isinstance(a, ast.IfExp) else a.values)]
+            return "{" + "|".join(p or "" for p in parts) + "}" if any(p is not None for p in parts) else None
+        return None
+    by_place = {}
+    for f in (n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef)):       # (the outer function of two first)
+        for call in (n for n in ast.walk(f) if isinstance(n, ast.Call) and n.args):
+            said = ast.unparse(call.func)
+            if said in ("self._toast.emit", "self.toast.emit", "self._tell", "self._say"):
+                by_place.setdefault((call.lineno, call.col_offset), (f.name, words(call.args[0] if said in ("self._tell", "self._say") else call.args[-1])))
+    return [by_place[place] for place in sorted(by_place)]
+
+
+_TOASTS = [
+    ("_install_self", 'AppKata not installed: {}'),
+    ("_taken", '{} is being uninstalled.'),
+    ("_taken", '{} has an install running or waiting: cancel it, or wait for it to end.'),
+    ("quitConfirmed", 'Restarting as soon as {} has finished.'),
+    ("_restart_self", 'Update starting: the app closes while it installs, and opens again.'),
+    ("_restart_self", 'Restart failed: new version not found'),
+    ("_say_setup_end", 'Update not installed: setup not started ({}). Restart to try again'),
+    ("_say_setup_end", "Update not installed: Windows' prompt declined. Restart to try again"),
+    ("_say_setup_end", 'Restart to finish update'),
+    ("setupStopped", '{|Update not installed: setup ended without installing. Restart to try again}'),
+    ("setPref", "Couldn't change start at login: {}"),
+    ("setToken", 'Token not kept ({}): {} ({})'),
+    ("syncNow", 'Sync failed: {}'),
+    ("installWith", "That sandbox choice can't be applied: {}."),
+    ("flathubDeclined", '{}: {}'),
+    ("_install_channel", '{} {} {}.'),
+    ("_install_channel", '{}: {}'),
+    ("_install_channel", '{}: {}'),
+    ("adopt", '{} is now tracked.'),
+    ("_install", '{} is installed another way (uninstall that copy first).'),
+    ("_install", 'Restart Windows to finish installing {}.'),
+    ("_install", 'AppKata {} installed. Restart to use it.'),
+    ("_install", '{} {} installed{ and pinned.|.}{}{ {}.|}'),
+    ("_install", '{}: {}'),
+    ("_install", '{}: {}'),
+    ("_install", '{}: {}'),
+    ("installMsvcrt", 'Microsoft Visual C++ Run-time installed.{ Restart Windows to finish.|}'),
+    ("installMsvcrt", 'Visual C++ run-time: cancelled.'),
+    ("installMsvcrt", 'Visual C++ run-time: {}'),
+    ("update", '{} updates itself.'),
+    ("update", '{} is updated by {}.'),
+    ("_uninstall", 'Uninstall unsupported: this is the running app'),
+    ("_uninstall", '{} uninstalled.{}'),
+    ("_uninstall", '{}: cancelled.'),
+    ("openApp", "{} didn't start (exit {}){: {}|}. See the App log."),
+    ("addSourceWith", 'Not added: {}.'),
+    ("setSourceSettings", 'Not saved: {}.'),
+    ("removeSource", 'Source not removed: built in'),
+    ("removeSource", '{} uninstalled.{}'),
+    ("addTrustScored", 'That Trust is already added.'),
+    ("setSandbox", "That sandbox choice can't be applied: {}."),
+    ("setSandbox", 'Not shared: {}. No app is ever given these folders.'),
+    ("_apply_sandbox", "Couldn't change the sandbox of {}: {}. It couldn't all be put back either: {} {}'t as {}."),
+    ("_apply_sandbox", "Couldn't change the sandbox of {}, so it runs as it did: {}"),
+    ("_run_setup", 'Sandbox support is set up. Sandboxed apps will now run contained.'),
+    ("_run_setup", 'Sandbox setup: {}'),
+    ("repairSandboxSupport", "Old AppArmor profile removed: sandboxes run under the system's own."),
+    ("repairSandboxSupport", 'Sandbox repair: {}'),
+    ("exportTo", 'Exported {} sources and {} trusts.'),
+    ("exportTo", 'Export failed: {}'),
+    ("importFrom", '{}{; {} problems (see the app log)|.}'),
+    ("importFrom", 'Import failed: {}'),
+    ("importFrom", 'Import failed: {}'),
+    ("showAppLog", 'App log not opened: {}'),
+]
+# ...and how many each function says with a text made elsewhere
+_TOASTS_MADE_ELSEWHERE = {"_say_cancelled": 1, "_say": 1, "_say_stopped": 1, "_say_setup_end": 3, "_tell": 1, "adopt": 1, "_install": 1, "_uninstall": 1, "openApp": 1, "setPinned": 1, "addSourceWith": 1, "removeSource": 1, "_tell_sandboxed": 1, "openFolder": 1, "importFrom": 1}
+
+
+def test_every_toast_the_backend_writes_is_held_to_its_words():
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "src", "appkata", "backend.py"), encoding="utf-8") as f:
+        said = _toasts_written_in(f.read())
+    assert [(name, text) for name, text in said if text is not None] == _TOASTS
+    elsewhere = {}
+    for name, text in said:
+        if text is None:
+            elsewhere[name] = elsewhere.get(name, 0) + 1
+    assert elsewhere == _TOASTS_MADE_ELSEWHERE
+    # the reader reads each form a text is written in, and a new emit is a new row
+    forms = {'self._toast.emit("info", "Done.")': "Done.", 'self.toast.emit(kind, f"{name} installed.")': "{} installed.",
+             'self._tell("Restart to finish update")': "Restart to finish update", 'self._say("a" + str(e))': "a{}",
+             'self._toast.emit("error", f"{n}: {e}" + (" Again." if again else ""))': "{}: {}{ Again.|}",
+             'self._tell(known.get(why) or "Update not installed")': "{|Update not installed}", 'self._toast.emit("error", str(e))': None}
+    for call, text in forms.items():
+        assert _toasts_written_in(f"class B:\n    def f(self):\n        {call}\n") == [("f", text)], call
+    assert len(_toasts_written_in("class B:\n    def f(self):\n        self._toast.emit('info', 'One.')\n        self._toast.emit('info', 'One.')\n")) == 2
+
+
+def test_the_five_toasts_that_had_no_text_test_say_their_words_each_by_its_own_road(be, monkeypatch):
+    from appkata_core import APPKATA_REPO
+    toasts = []
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+
+    def said():
+        assert wait(lambda: toasts)
+        got = list(toasts)
+        del toasts[:]
+        return got
+    # the running app isn't uninstalled, and the built-in Source isn't removed, with or without its app
+    be.uninstall(APPKATA_REPO)
+    assert said() == [("error", "Uninstall unsupported: this is the running app")]
+    for and_uninstall in (False, True):
+        be.removeSource(APPKATA_REPO, and_uninstall)
+        assert said() == [("error", "Source not removed: built in")]
+    assert be.db.one("SELECT url FROM sources WHERE url=?", (APPKATA_REPO,))
+    # a copy installed outside that a channel matches is tracked, by the app's name
+    source(be, release("1.0"))
+    monkeypatch.setattr(foreign, "adopt", lambda db, url: {"flatpak": "org.example.Demo"})
+    be.adopt(URL)
+    assert said() == [("info", "Demo is now tracked.")]
+    monkeypatch.setattr(foreign, "adopt", lambda db, url: (_ for _ in ()).throw(ValueError("Demo: no channel has this copy")))
+    be.adopt(URL)
+    assert said() == [("error", "Demo: no channel has this copy")]
+    # a restart with no new version at the installed copy's path
+    assert be._restart_self() is False
+    assert said() == [("error", "Restart failed: new version not found")]
+    # the AppArmor profile set up before the system had its own is removed, or the repair says why it wasn't
+    removed = []
+    monkeypatch.setattr(sandbox, "other_bwrap_profiles", lambda: ["bwrap-userns-restrict"])
+    monkeypatch.setattr(sandbox, "remove_profile", lambda: removed.append(1))
+    monkeypatch.setattr(be, "_heal_launchers", lambda actor="system": [])
+    be.repairSandboxSupport()
+    assert said() == [("info", "Old AppArmor profile removed: sandboxes run under the system's own.")] and removed == [1]
+    monkeypatch.setattr(sandbox, "remove_profile", lambda: (_ for _ in ()).throw(sandbox.SandboxError("the profile is still loaded")))
+    be.repairSandboxSupport()
+    assert said() == [("error", "Sandbox repair: the profile is still loaded")]
 
 
 # CR1 #961 (the owner's walk thru of Dec 27). About a hundred messages named the app ("The downloaded AppKata setup
@@ -7086,3 +7410,104 @@ def test_a_downloaded_setup_that_is_no_update_any_more_is_forgotten_with_its_fil
     assert version == __version__ and not {"pendingSetup", "pendingSha256", "pendingSignature"} & set(rec) and rec["verified"] == "adopted"
     assert not os.path.exists(did.file)
     assert not next(a for a in be._apps if a.get("self"))["restartNeeded"]
+
+
+# CR1 #1024 (found after #961's sweep). The mockups' renderer, screenshots/src/render.js, kept the messages' old
+# wording: about twenty texts that name the app as the speaker ("AppKata couldn't tell whether ...", "... to let
+# AppKata choose", "AppKata will use github.com without a token"), which the window no longer says. How it slipped
+# past: #961's test reads every text of the code, and the renderer is no code of the app; nothing read it against
+# the window. The class is "a second copy of the window's words that nothing holds to the first", so each text of
+# the renderer that names the app is one of three kinds here, or fails: the window's own words, found there as they
+# are written; a text with the mockup's own data in it, held to the window's words by its parts; or a text of a
+# screen only the mockups have, listed with why. And each text reworded in the window since is held to its parts.
+_MOCKUP_TEXTS = {
+    # the renderer's text: the window's words in it, each as the window's source writes them
+    "A FOSS app store built on git. Apps come from your Sources and from Trusts.": ["A FOSS app store built on git. Apps come from your Sources and from Trusts."],
+    "Found in /usr/bin via dpkg (obs-studio 30.0.2). Uninstall the existing copy first to manage it here.": ["Uninstall the existing copy first to manage it here."],
+    "${inst.system} updates this Flatpak automatically. New releases are shown, and updating is left to it.": [" updates this ", " automatically. New releases are shown", ", and updating is left to it."],
+    "Its releases are tracked, and updating is left to the app. ${inst.by} says it updates itself; change this in Install options.":
+        ["Its releases are tracked", ", and updating is left to the app. ", " says it updates itself; change this in Install options."],
+    "KeePassXC 2.7.10 is installed. You can uninstall it too, or keep it installed.": [" is installed. You can uninstall it too, or keep it installed."],
+    "A regular expression for the file name. Leave it empty for the default choice. Other platforms keep their own filter.":
+        ["A regular expression for the file name. Leave it empty for the default choice. Other platforms keep their own filter."],
+    "AppKata.md is looked for in the root or docs/ folder. The commit that last changed it must be signed (GPG or SSH).":
+        ["AppKata.md is looked for in the root or docs/ folder. The commit that last changed it must be signed (GPG or SSH)."],
+    "Whether this download is a portable program or an installer couldn't be told.": ["Whether this download is a portable program or an installer couldn't be told."],
+    "Keeps checking for updates; closing the window always leaves it in the tray.": ["Keeps checking for updates; closing the window always leaves it in the tray."],
+    "A short command per app (e.g. localsend.cmd) in a folder that is added to your PATH.": ["A short command per app (e.g. localsend.cmd) in a folder that is added to your PATH."],
+    "This release can be installed two ways on Linux x86_64. Choose one; updates keep to it.": ["This release can be installed ", " ways on ", ". Choose one; updates keep to it."],
+    "This release can be installed two ways on Windows x86_64. Choose one; updates keep to it.": ["This release can be installed ", " ways on ", ". Choose one; updates keep to it."],
+    "LocalSend can be installed three ways on Ubuntu 24.04 (x86_64). Choose one; updates keep to it.": [" can be installed ", " ways on ", ". Choose one; updates keep to it."],
+    "It is installed and its new releases are shown, but updating is left to the app. An app's own updater can't be turned off.":
+        ["It is installed and its new releases are shown, but updating is left to the app. An app's own updater can't be turned off."],
+    "Runs from your install folder; no admin password. Updates replace the file.": ["Runs from your install folder; no admin password. Updates replace the file."],
+    "— GNOME Software keeps updating it too; that can't be turned off": [" keeps updating it too; that can't be turned off"],
+    "The changes they signed stay unapplied. If they sign again, you are asked again.": ["The changes they signed stay unapplied. If they sign again, you are asked again."],
+    "github.com will be used without a token, with its lower rate limit.": [" will be used without a token, with its lower rate limit."],
+    ("Flameshot needs the Microsoft Visual C++ Run-time, which isn't on this computer. It is downloaded from Microsoft and installed for every account on "
+     "this computer, so Windows asks for administrator rights once."):
+        [" needs the Microsoft Visual C++ Run-time, which isn't on this computer. It is downloaded",
+         " from Microsoft and installed for every account on this computer, so Windows asks for administrator rights once."],
+    ("On X11 the sandbox protects your files, but an app can still capture the screen, read the clipboard and send keystrokes to other windows. "
+     "Log into a GNOME Wayland session to close this (KDE's closes all but the clipboard), or accept it per app."):
+        ["On X11 the sandbox protects your files, but an app can still capture the screen, read the ",
+         "clipboard and send keystrokes to other windows. Log into a GNOME Wayland session to close ", "this (KDE's closes all but the clipboard), or accept it per app."],
+    # ...and those that name the product, with the mockup's own data
+    "AppKata 0.2.0 is installed. Restart to finish updating; you're running 0.1.0.": [" is installed. Restart to finish updating; you're running "],
+    "AppKata 0.1.0 is running from where it was downloaded. Install it to keep it in your app menu and let it update itself.":
+        [" is running from where it was downloaded. Install it to keep it in your app"],
+}
+# Texts of the renderer that name the app and have no words of the window to be held to, each with why
+_MOCKUP_ONLY = {
+    "AppKata · Last checked 14:00": "the tray icon's tooltip, which the system draws: the product's name, as a title",
+    "Installing: LocalSend (Downloading 45%), AppKata (Waiting), Signal Desktop (Waiting)": "the mockup's own data in Quit's list: the product as an app of the list",
+    "A built-in template by name, then just what differs (an extra folder). AppKata ships the templates; several Trusts → the strictest, and only what they all allow":
+        "a note of the design beside a review's file, on a screen only the mockups have",
+    "Suggestions only: what you choose for an app in AppKata always wins.": "the same screen's note",
+    "Disable the app's own updater — AppKata updates it": "an option the mockups proposed and the window doesn't have (its sandbox takes updates over, R17.12)",
+    "Required with the sandbox on: the read-only install folder blocks self-update, so AppKata takes it over.": "that option's hint",
+    "AppKata takes over updates. Without this, AppKata installs the app and shows new releases but leaves updating to the app.": "that option's hint",
+    "AppKata updates it ": "the window's \"AppKata updates it\", with the space the mockup's layout adds",
+}
+
+
+def _mockup_texts():
+    """Each text the mockups' renderer writes, as [(line, text)]: its string literals, a quote written `’` as `'`."""
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "screenshots", "src", "render.js"), encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    return [(n, (m.group(1) or m.group(2) or "").replace("’", "'").replace("\\'", "'"))
+            for n, line in enumerate(lines, 1) for m in re.finditer(r"'((?:[^'\\]|\\.)*)'|`((?:[^`\\]|\\.)*)`", line)]
+
+
+def _the_windows_words():
+    """The app's own source, where the window's words are written: its QML and its Python."""
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    text = []
+    for pattern in ("src/appkata/qml/*.qml", "src/appkata/*.py", "src/appkata_core/*.py"):
+        for path in sorted(glob.glob(os.path.join(here, pattern))):
+            with open(path, encoding="utf-8") as f:
+                text.append(f.read())
+    return "\n".join(text)
+
+
+def test_the_mockups_texts_that_name_the_app_are_the_windows_words_or_listed_with_why():
+    texts, window = _mockup_texts(), _the_windows_words()
+    written = {text for _, text in texts}
+    # each listed text is in the renderer, and each of its parts is in the window's source and in the text, in order
+    for text, parts in _MOCKUP_TEXTS.items():
+        assert text in written, text
+        at = 0
+        for part in parts:
+            assert f'"{part}' in window or f'{part}"' in window or part in window, (text, part)
+            assert part in text[at:], (text, part)
+            at = text.index(part, at) + len(part)
+    assert set(_MOCKUP_ONLY) <= written, set(_MOCKUP_ONLY) - written
+    # the rule: a text that names the app is the window's own, as it is written there, or one of the two lists
+    unheld = [(line, text) for line, text in texts
+              if _names_it(text) and text not in _MOCKUP_TEXTS and text not in _MOCKUP_ONLY and f'"{text}"' not in window and text != "AppKata"]
+    assert unheld == []
+    # and none says the app does, can't or will do a thing: the wording #961 took out of the window
+    speaks = re.compile(r"\bAppKata (can't|couldn't|doesn't|won't|will|looks|asks|only|keeps to|adds|downloads|installs it|shows)\b|by AppKata\b|let AppKata\b|with AppKata\b")
+    assert [(line, text) for line, text in texts if speaks.search(text) and text not in _MOCKUP_ONLY] == []
+    assert len([t for _, t in texts if _names_it(t)]) > 30         # (the reader reads: the names on buttons and titles are there)

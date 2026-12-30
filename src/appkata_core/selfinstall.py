@@ -90,7 +90,8 @@ def _render_png(svg: str, dest: str) -> bool:
         from PySide6.QtGui import QGuiApplication
         from PySide6.QtSvg import QSvgRenderer
         if QGuiApplication.instance() is None:          # `--install-self` has no GUI
-            os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+            from .platform import set_own               # this process's own, as every setting it writes is: the AppKata it
+            set_own("QT_QPA_PLATFORM", "offscreen", unless_set=True)        # then starts is given the user's (CR1 #1017)
             _render_png.app = QGuiApplication([])
         img = QImage(256, 256, QImage.Format.Format_ARGB32)
         img.fill(Qt.GlobalColor.transparent)

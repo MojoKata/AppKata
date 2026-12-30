@@ -467,6 +467,14 @@ def _a_host_and_port(text: str) -> bool:
 _ITS_HOST_PART = re.compile(r"[a-z][a-z0-9+.-]*://([^/]*)", re.IGNORECASE)
 
 
+def _size(n: int) -> str:
+    """A number of bytes as a limit is said: in MB or KB where it is a whole number of them, else in bytes."""
+    for unit, name in ((1 << 20, "MB"), (1 << 10, "KB")):
+        if n >= unit and n % unit == 0:
+            return f"{n // unit} {name}"
+    return f"{n} bytes"
+
+
 def _named(url: str) -> str:
     """How a refusal names an address: by what follows the last `@` of its host part, written or
     escaped (`%40`, which the rule for a user part reads as an `@`), its escapes decoded, at most 200
@@ -486,11 +494,28 @@ def _named(url: str) -> str:
     return unquote(named.pop())[:200] if len(named) == 1 and _a_host_and_port(*named) else ""
 
 
+# What an address Http doesn't ask for is told, each by what works (R5.5.2): the words a download's address has for the
+# same faults (install.py). They said what the address is and that it "isn't asked for" ("an address with a user part
+# before its host (images.example.com) isn't asked for"), which is what doesn't work (CR1 #1030).
+NOT_HTTP = "Address unsupported: must be an http or https address"
+MORE_THAN_A_HOST = "Address unsupported: host must be a name or an address:port"
+A_USER_PART = "Address unsupported: user name is not allowed"
+IN_IDNA_2008 = "write the host in its IDNA 2008 form, xn--…"
+ANOTHER_HOST = "host name is read as another host, or none, by other programs"
+
+
 def _refused(what: str, url: str) -> Unreachable:
-    """The refusal of an address that `what` says, `an address with a user part before its host`,
+    """The refusal of an address that `what` says, `Address unsupported: user name is not allowed`,
+    naming its host and port after it where it can (_named)."""
+    named = _named(url)
+    return Unreachable(f"{what} ({named})" if named else what)
+
+
+def _unsupported(url: str, why: str) -> str:
+    """The refusal of an address whose host is no one name, `Address unsupported (<host>): <why> (<what to do>)`,
     naming its host and port where it can (_named)."""
     named = _named(url)
-    return Unreachable(f"{what} ({named}) isn't asked for" if named else f"{what} isn't asked for")
+    return f"Address unsupported{f' ({named})' if named else ''}: {why} ({IN_IDNA_2008})"
 
 
 def _http_address(url: str):
@@ -537,22 +562,20 @@ def _http_address(url: str):
     if parts is None and re.match("https?://", re.sub(r"[\t\r\n]", "", url), re.IGNORECASE):
         # An http or https address whose host part urlsplit can't read: a port past 65535 or that is no number,
         # a bracket with no end. It was said to be no http or https address, which it is (PR #970's review, P1-18).
-        raise _refused("an address whose host part is more than a host and its port", url)
+        raise _refused(MORE_THAN_A_HOST, url)
     if parts is None or parts.scheme not in ("http", "https") or not parts.hostname:
-        raise _refused("an address that isn't an http or https one", url)
+        raise _refused(NOT_HTTP, url)
     if re.split(r"[?#]", written, maxsplit=1)[0] != parts.netloc:      # and urlsplit's, up to a `?` or `#` (P5-B1)
-        raise _refused("an address whose host part is more than a host and its port", url)
+        raise _refused(MORE_THAN_A_HOST, url)
     if "@" in unquote(written):
-        raise _refused("an address with a user part before its host", url)
+        raise _refused(A_USER_PART, url)
     if not _a_host_and_port(written):
-        raise _refused("an address whose host part is more than a host and its port", url)
+        raise _refused(MORE_THAN_A_HOST, url)
     reason = two_hosts(unquote(parts.hostname))
     if reason:
-        raise Unreachable(f"{_named(url) or 'an address'} isn't asked for: {reason}; in its IDNA 2008 form (xn--…), it is",
-                          no_answer=True)
+        raise Unreachable(_unsupported(url, reason), no_answer=True)
     if not one_name(unquote(parts.hostname)):       # ...nor one that is another name, or none, by another reading of IDNA
-        raise Unreachable(f"{_named(url) or 'an address'} isn't asked for: its name is not one name in every reading of IDNA; "
-                          "in its IDNA 2008 form (xn--…), it is", no_answer=True)
+        raise Unreachable(_unsupported(url, ANOTHER_HOST), no_answer=True)
     return parts
 
 
@@ -956,8 +979,7 @@ class Http:
         host = unquote(parts.hostname).lower()     # as it is judged: the host alone here (_http_address)
         reason = whose is not None and two_hosts(token_key(whose))
         if reason:
-            raise Unreachable(f"nothing is asked for a Source on {token_key(whose)[:200]}: {reason}; written in its IDNA 2008 form "
-                              "(xn--…), it is", no_answer=True)
+            raise Unreachable(f"Source address unsupported ({token_key(whose)[:200]}): {reason} ({IN_IDNA_2008})", no_answer=True)
         if whose is None or _is_for(parts, token_key(whose)):
             return parts
         sent = _sent(host)                         # as it is sent, the lookup's and the proxy's
@@ -1083,7 +1105,11 @@ class Http:
             pieces.append(piece)
             size += len(piece)
             if size > max_bytes:
-                raise Unreachable(f"response from {clock.asked['host']} too large")
+                # (named as every refusal names an address, by the host and port of the one asked last, a redirect's
+                # after one: it was the host alone, as written, so a forge on its own port was `(git.lan)` and an
+                # escaped host was said with its escapes, beside refusals that say `(git.lan:3000)`: #1042's review, P1-105)
+                named = _named(clock.asked["url"])
+                raise Unreachable(f"Response unsupported: must be at most {_size(max_bytes)}" + (f" ({named})" if named else ""))
 
     def _request(self, url: str, *, token_host: str | None = None, accept: str = "application/json",
                  headers: dict | None = None, method: str = "GET", max_bytes: int = 64 << 20,

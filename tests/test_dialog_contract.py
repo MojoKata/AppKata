@@ -1154,6 +1154,171 @@ def test_markdowns_code_is_drawn_in_the_windows_own_monospace_font_wherever_mark
         assert "the same on every system" not in says, says
 
 
+# CR1 #1033 and #1034 (#1022's VM recheck, Dec 28): two texts of rendered Markdown that were given a way to fit that
+# they don't take. The review dialog's preview was as wide as `parent.width`, and a ScrollView's child has the view's
+# content for its parent, which is as wide as the child: the first paragraph had no width to wrap at and ran off the
+# right edge, its end cut. App Detail's "What's new" was folded with `maximumLineCount: 6`, which a rich text doesn't
+# take: the whole notes showed, and Show more changed only its own label. How they slipped past: each was seen with
+# short text (the tour's review is a few words, its notes four lines), and no test laid either out with a long one.
+# The class is "a text sized by a property that doesn't apply to it", so both are laid out here with long text and
+# asked for the size they have: the preview no wider than the view, wrapped; the notes six lines high until Show more.
+REVIEW = """import QtQuick
+import QtQuick.Controls.Basic
+import "../../src/appkata/qml"
+ApplicationWindow {
+    width: 1920; height: 1040; visible: true
+    ReviewDialog { objectName: "review" }
+}
+"""
+
+
+def test_a_reviews_preview_wraps_a_long_paragraph_at_the_width_the_dialog_shows(qapp, be):
+    from PySide6.QtCore import QCoreApplication, QEvent, QObject, QUrl
+    from PySide6.QtQml import QQmlApplicationEngine
+    engine = QQmlApplicationEngine()
+    for name, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", False), ("platformOs", "linux")):
+        engine.rootContext().setContextProperty(name, value)
+    engine.loadData(REVIEW.encode(), QUrl.fromLocalFile(HARNESS))
+    assert engine.rootObjects(), "the review dialog did not load"
+    root = engine.rootObjects()[0]
+    try:
+        dlg = _dialog(root, "review")
+        dlg.setProperty("visible", True)
+        editor, tabs = dlg.findChild(QObject, "editor"), dlg.findChild(QObject, "tabs")
+        view, text = dlg.findChild(QObject, "previewView"), dlg.findChild(QObject, "previewText")
+        assert None not in (editor, tabs, view, text)
+        one_line = "Works well with PowerShell, the Windows Terminal and cmd.exe"
+        long = " ".join([one_line] * 12) + "\n\nA second paragraph, short."
+        editor.setProperty("text", one_line)
+        tabs.setProperty("preview", True)
+        assert running(lambda: view.property("visible") and text.property("width") > 0, 2)
+        short = text.property("implicitHeight")
+        editor.setProperty("text", long)
+        assert running(lambda: text.property("text") == long and text.property("implicitHeight") > short, 2)
+        # as wide as the view shows, and every line inside it: the paragraph is several lines, and nothing is past the right edge
+        assert 600 < view.property("width") < 780 and text.property("width") == view.property("availableWidth") <= view.property("width")
+        assert text.property("contentWidth") <= text.property("width") + 0.5
+        assert text.property("implicitHeight") >= 4 * short                     # twelve times the line, in a view some seven wide
+        assert view.property("contentWidth") <= view.property("width") + 0.5    # and the view has nothing to scroll sideways
+        # A line that doesn't wrap, a command in a code block, is wider than the view: the content is then as wide as
+        # the line, so it can be scrolled to, and the paragraph beside it still wraps at the view's width. The content
+        # was pinned to the view's width, and the line was cut at the right edge with nothing to scroll (#1042's
+        # review, P1-304; #1033's test had no text that doesn't wrap).
+        command = "winget install --id Example.App --exact --silent --accept-package-agreements --accept-source-agreements --scope machine --override /quiet"
+        editor.setProperty("text", long + "\n\n```\n" + command + "\n```\n")
+        assert running(lambda: command in text.property("text") and text.property("contentWidth") > view.property("width"), 2)
+        assert text.property("width") == view.property("availableWidth")                         # the text's own width: where a paragraph wraps
+        assert view.property("contentWidth") == text.property("contentWidth") > view.property("availableWidth")
+        flick = view.property("contentItem")
+        assert flick.property("contentWidth") == view.property("contentWidth") and flick.property("contentWidth") > flick.property("width")
+        # ...and back to what wraps: nothing to scroll sideways again
+        editor.setProperty("text", long)
+        assert running(lambda: view.property("contentWidth") <= view.property("width") + 0.5, 2)
+    finally:
+        root.deleteLater()
+        engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def _lines_of(text):
+    """Each laid-out line of a Text's rendered Markdown, as (top, bottom) in the item, from its document's layout."""
+    from PySide6.QtGui import QTextDocument
+    doc, lines = text.findChild(QTextDocument), []
+    block = doc.begin()
+    while block.isValid():
+        layout = block.layout()
+        lines += [(layout.position().y() + layout.lineAt(n).y(), layout.position().y() + layout.lineAt(n).y() + layout.lineAt(n).height())
+                  for n in range(layout.lineCount())]
+        block = block.next()
+    return sorted(lines)
+
+
+# CR1 #1034, and #1042's review, P1-301 and P1-302 (Low, regressions of #1034's fold). The notes were folded at six
+# times the font's line spacing, which is no line's edge: the spacing has a fraction (107 px for six at 13 px) and a
+# laid-out line is whole pixels (108), so notes of exactly six lines lost a pixel and had Show more with nothing more
+# to show; and a heading's line is taller, so GitHub's own notes ("## What's Changed" and bullets) were cut through
+# the middle of a bullet. How it slipped past: #1034's test measured with the same font metrics the fold was made
+# from, and its notes were thirty lines of one kind, or two. The class: a height computed beside the layout it
+# cuts. So the fold is read from the layout (backend.markdownFold), and held here by the layout's own lines: for
+# each kind of notes, no line is cut, six lines show, and Show more is there only when there is a seventh.
+NOTES = {
+    "thirty-wrapping-bullets": "\n".join(f"- change {n} of this release, in words enough to fill a line of the panel and wrap on to a second one" for n in range(30)),
+    "exactly-six-lines": "\n".join(f"- fix {n}" for n in range(6)),
+    "seven-lines": "\n".join(f"- fix {n}" for n in range(7)),
+    "githubs-own": "## What's Changed\n" + "\n".join(f"* Fix {n} by @jo in https://example.org/jo/app/pull/{n}" for n in range(9)) + "\n\n**Full Changelog**: v1...v2",
+    "a-heading-and-five-bullets": "## What's Changed\n" + "\n".join(f"* Fix {n}" for n in range(5)),
+    "paragraphs": "\n\n".join(f"Paragraph {n}." for n in range(8)),
+    "code-and-headings": "# 2.0\n\nNew:\n\n```\napp --new\napp --old\n```\n\n### Fixes\n\n- one\n- two\n- three\n- four",
+    "two-lines": "- one fix\n- another",
+}
+# Two notes of one height whose sixth lines end apart: a heading and seven bullets, the heading second or seventh
+# (#1042's review, P2-1)
+SAME_HEIGHT = {at: "\n".join([f"* Fix {n}" for n in range(at)] + ["## What's Changed"] + [f"* Fix {n}" for n in range(at, 7)]) for at in (1, 6)}
+
+
+def test_whats_new_is_six_lines_high_until_show_more_and_short_notes_are_whole(ui, be):
+    import reqdocs
+    from PySide6.QtCore import QObject, QUrl
+    from PySide6.QtQml import QQmlComponent, qmlEngine
+    qml = os.path.join(os.path.dirname(HARNESS), "..", "..", "src", "appkata", "qml")
+    made = QQmlComponent(qmlEngine(ui), QUrl.fromLocalFile(os.path.join(qml, "AppDetail.qml")))
+    d = {"name": "Demo", "url": URL, "version": "1.0", "readme": "About it."}
+    # the first notes the panel lays out are GitHub's own: Qt's first layout spaces its blocks otherwise (P1-302)
+    detail = made.createWithInitialProperties({"d": {**d, "notes": NOTES["githubs-own"]}, "width": 560, "height": 880})
+    assert detail is not None, made.errorString()
+    try:
+        box, text, more = (detail.findChild(QObject, name) for name in ("notes", "notesText", "notesMore"))
+        assert None not in (box, text, more)
+        assert text.property("font").pixelSize() == 13 and text.property("clip")
+        for kind in ["githubs-own", *NOTES]:
+            detail.setProperty("d", {**d, "notes": NOTES[kind]})
+            assert running(lambda: text.property("text") == NOTES[kind], 2)
+            box.setProperty("more", False)
+            lines, whole, shown = _lines_of(text), text.property("implicitHeight"), text.property("height")
+            ends = sorted({round(bottom, 2) for _, bottom in lines})
+            assert len(ends) == {"exactly-six-lines": 6, "seven-lines": 7, "a-heading-and-five-bullets": 6, "two-lines": 2}.get(kind, len(ends)), kind
+            if len(ends) <= 6:          # whole, with nothing more to show
+                assert shown == whole >= ends[-1] and box.property("fold") == 0 and not more.property("visible"), kind
+                continue
+            # folded: the first six lines whole, nothing of the seventh, and no line cut
+            assert shown == box.property("fold") < whole and more.property("visible") and more.property("text") == "Show more", kind
+            assert ends[5] <= shown < ends[5] + 1 and not [line for line in lines if line[0] < shown < line[1] - 0.01], (kind, shown, lines[:8])
+            assert sum(bottom <= shown for bottom in ends) == 6, kind
+            box.setProperty("more", True)           # (as a click on Show more sets it)
+            assert text.property("height") == whole and more.property("text") == "Show less", kind
+            box.setProperty("more", False)
+            assert text.property("height") == shown and more.property("text") == "Show more", kind
+        # the fold follows the notes: the panel is one item whose app changes, and notes as high as the last ones change
+        # neither the height nor the width the fold was asked again on, so they kept the last notes' fold: a heading's
+        # line cut through its middle again, or the sixth line hidden. How it slipped past: every kind above differs in
+        # height from the one before it. The class: a value read from a layout, asked again on less than what the
+        # layout is made from (#1042's review, P2-1, Low, a regression of P1-302's fix)
+        folds = {}
+        for at in (1, 6, 1):
+            detail.setProperty("d", {**d, "notes": SAME_HEIGHT[at]})
+            assert running(lambda: text.property("text") == SAME_HEIGHT[at], 2)
+            lines, shown = _lines_of(text), text.property("height")
+            ends = sorted({round(bottom, 2) for _, bottom in lines})
+            folds[at] = (text.property("implicitHeight"), ends[5])
+            assert len(ends) == 8 and ends[5] <= shown == box.property("fold") < ends[5] + 1, (at, shown, ends)
+            assert not [line for line in lines if line[0] < shown < line[1] - 0.01] and sum(bottom <= shown for bottom in ends) == 6, (at, shown, lines)
+        assert folds[1][0] == folds[6][0] and folds[1][1] != folds[6][1], folds      # (what the test stands on: one height, two folds)
+        # the fold follows the panel's width: narrower, the same notes wrap to more lines and are still cut at a line's edge
+        detail.setProperty("d", {**d, "notes": NOTES["seven-lines"]})
+        detail.setProperty("width", 300)
+        assert running(lambda: text.property("width") < 300, 2)
+        lines = _lines_of(text)
+        assert not [line for line in lines if line[0] < text.property("height") < line[1] - 0.01]
+        assert be.markdownFold(None, 6, 0, 0, "") == 0 and be.markdownFold(text, 0, 0, 0, "") == 0
+    finally:
+        detail.deleteLater()
+    with open(os.path.join(qml, "AppDetail.qml"), encoding="utf-8") as f:
+        source = f.read()
+    assert not re.search(r"maximumLineCount\s*:", source)        # (which a rich text doesn't take)
+    assert "lineSpacing" not in source and "backend.markdownFold(notesText, 6, notesText.implicitHeight, notesText.width, notesText.text)" in source
+    assert "**Release notes** for the latest version, collapsed after 6 lines." in " ".join(reqdocs.item("R5.7.7").split())
+
+
 # ---------------------------------------------------------------- "Add Flathub?" for a release's Flatpak bundle (R4.3.2, R16.3.4; B1-1's follow-on)
 # The owner's decision of 2026-12-23: a release's Flatpak bundle that brings the real Flathub, for a user who has none, is
 # asked "Add Flathub?", in the dialog a Flatpak on Flathub has and in its words. How it slipped past: the dialog had one

@@ -34,16 +34,28 @@ update or uninstall needs administrator rights, AppKata asks for them for that a
 - UAC on Windows (R15.2).
 
 A program AppKata starts that isn't AppKata (an installed app by **Open**, a setup or an
-uninstaller, the editor a log opens in) is given the user's environment, as the app menu or the
-Start menu gives it: what AppKata's packaging and its own start set for AppKata alone isn't passed
+uninstaller, the editor a log opens in, the file manager a folder opens in, the program a link
+opens in) is given the user's environment, as the app menu or the Start menu gives it: what
+AppKata's packaging and its own start set for AppKata alone isn't passed
 on (the AppImage's Python settings and its runtime's `APPIMAGE`, `APPDIR`, `ARGV0` and `OWD`; the
 Windows build's Qt and PyInstaller names, and its own folder in `PATH` and as the first place
 Windows looks for a program's libraries; `--data-dir`'s folder), and a name the user had set is as
-the user set it. AppKata's own setup is such a program too: an
+the user set it. A command AppKata runs to its end and reads (git, gpg, flatpak, the package
+manager, PowerShell) is such a program too, and is given the user's environment with the
+command's own settings over it. A git AppKata runs is given none of the names by which an
+environment tells git which repository it is in (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`
+and their like): it reads the repository AppKata names. Configuration the environment gives git
+(`GIT_CONFIG_COUNT` and its keys and values) is the user's, and is passed on. AppKata's own setup is such a program too: an
 AppKata it starts is given `--data-dir`'s folder as that argument (R2.11.5).
 An AppKata that AppKata starts itself (**Restart AppKata** to a new version, and the installed
 copy's first start) begins from the user's environment as well, and is given `--data-dir`'s folder
 as that argument.
+
+The program a link opens in is handed the link's address and nothing else. A link is opened as
+it is written or not at all: a text with a space, a `"`, a control character, anything else no
+URL holds as it is, or no scheme opens nothing, and a character outside ASCII is handed on as
+the escapes of its UTF-8. A blank outside ASCII (a no-break space, a line separator, an
+ideographic space) is refused as a space is, never escaped.
 
 R1.4. Git operations use the system `git`, which must be 2.34 or newer for SSH signature
 verification. If `git` is missing, AppKata explains how to install it.
@@ -124,7 +136,9 @@ database; the App log (R14) is kept in text files.
 
 These follow each platform's convention: per-user, not synced to other machines (Windows
 roaming profiles use `%APPDATA%`; AppKata's cache is machine-specific), and logs kept apart from
-data where the platform says so.
+data where the platform says so. Qt's own caches (compiled QML, the graphics pipeline) are among
+the caches on every system: they are kept in the data folder, under `qt-cache`, also when
+`--data-dir` names another folder, and never in a place of Qt's own choosing (R15.10).
 
 R1.9. **One AppKata at a time.** Starting AppKata while it's already running (from the app menu,
 at login, or by an `appkata://` link, R11.3) hands its arguments to the running AppKata over a

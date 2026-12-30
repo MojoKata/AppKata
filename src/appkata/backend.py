@@ -21,7 +21,7 @@ from appkata_core import versions as vcmp
 from appkata_core.catalog import authority_view, short_fp
 from appkata_core.db import DB, now
 from appkata_core.forges import Asset
-from appkata_core.http import LIMIT_STATUSES, Http, SourceError, token_host_shown, token_key, two_hosts
+from appkata_core.http import IN_IDNA_2008, LIMIT_STATUSES, Http, SourceError, token_host_shown, token_key, two_hosts
 from appkata_core import APPKATA_REPO, __version__ as APPKATA_VERSION
 from appkata_core.platform import data_dir
 
@@ -104,6 +104,35 @@ def _plain_readme(md: str) -> str:
             blank = 0
         out.append(l)
     return "\n".join(out).strip()[:60000]
+
+
+def markdown_fold(text_item, lines: int) -> float:
+    """The height at which a Qt Quick Text's rendered Markdown shows its first `lines` lines whole and nothing of
+    the next: the bottom of that line as the text is laid out, at the item's own width and fonts. 0 where the
+    text has no more lines than that, and where Qt keeps no document for it: nothing to fold.
+
+    "What's new" was folded at six times the font's line spacing, a number that is no line's edge: the font's
+    spacing has a fraction (17.6875 at 13 px, 107 for six) and a laid-out line is whole pixels (18, 108 for six),
+    so notes of exactly six lines were cut by a pixel and offered Show more for nothing; and a heading's line
+    is taller than the text's (GitHub's "## What's Changed"), so the fold went through the middle of a bullet
+    (#1042's review, P1-301 and P1-302). Read from the layout, the fold is a line's own edge whatever its
+    lines are: a heading, code, an image, the space between blocks.
+
+    A line is counted once by where it ends, so the cells of a table's row are one line."""
+    from PySide6.QtGui import QTextDocument
+    doc = text_item.findChild(QTextDocument) if text_item is not None else None
+    if doc is None or lines < 1:
+        return 0.0
+    ends, block = set(), doc.begin()
+    while block.isValid():
+        layout = block.layout()
+        at = layout.position().y()
+        for n in range(layout.lineCount()):
+            line = layout.lineAt(n)
+            ends.add(round(at + line.y() + line.height(), 2))
+        block = block.next()
+    ends = sorted(ends)
+    return float(-(-ends[lines - 1] // 1)) if len(ends) > lines else 0.0
 
 
 def markdown_code_font(text_item, family: str) -> int:
@@ -1176,11 +1205,17 @@ class Backend(QObject):
     def setupStopped(self, why: str) -> None:
         """AppKata's own setup installed nothing and started AppKata again, saying why (`--setup-stopped`,
         app.py), which reaches this AppKata, still open: the user who pressed Restart AppKata is told.
-        The setup still waits, so the button is there to press again (R2.11.5; CR1, #671)."""
+        The setup still waits, so the button is there to press again (R2.11.5; CR1, #671).
+
+        The App log names the reason only where it is one this version knows, and says of any other that it
+        is one it doesn't know, as the line of the hand-over does (app.brought). The reason is whatever came
+        over AppKata's socket, and it was written as it came: any process that reaches the socket could put a
+        line of its choosing into the App log, as long as it liked and with line breaks of its own, each one
+        starting a line that reads as AppKata's (CR1 #1016)."""
         with self.db.lock:              # the worker's own note for a Quit that waits, if it comes, comes before this one
             self._setup_said = True
         self._setup_reason.set()
-        log.warning("AppKata's setup installed nothing: %s", why)
+        log.warning("AppKata's setup installed nothing: %s", why if why in install.SETUP_STOPPED else "a reason this version doesn't know")
         self._tell(install.SETUP_STOPPED.get(why) or "Update not installed: setup ended without installing. Restart to try again")
 
     @Property(str, constant=True)
@@ -1555,7 +1590,10 @@ class Backend(QObject):
         host = token_key(host)
         reason = token and two_hosts(host)
         if reason:
-            self._toast.emit("error", f"No token kept for {host}: {reason}; typed in its IDNA 2008 form (xn--…), it is")
+            # (the form Http's own refusal of such a name has, "<thing> <state> (<host>): <cause> (<action>)": it said
+            # "No token kept for <host>: ...; typed in its IDNA 2008 form (xn--…), it is", the words #1030 took out of
+            # every other refusal of such a name: #1042's review, P1-106)
+            self._toast.emit("error", f"Token not kept ({host}): {reason} ({IN_IDNA_2008})")
             return False
         t = self.db.get("tokens", {})
         if token:
@@ -2073,9 +2111,7 @@ class Backend(QObject):
                                           "waitingNote": self._sb_support().get("waitingNote", "")})
             return
         if a.get("self") and (not a.get("selfManaged") or a.get("trackOnly")):   # notify only (R2.11.4, R2.11.6)
-            Qt_open = __import__("PySide6.QtGui", fromlist=["QDesktopServices"]).QDesktopServices
-            from PySide6.QtCore import QUrl
-            Qt_open.openUrl(QUrl(url + "/releases"))
+            desktop.open_link(url + "/releases")
             return
         if a["foreign"]:
             self._toast.emit("error", f"{a['name']} is installed another way (uninstall that copy first).")
@@ -3494,6 +3530,15 @@ class Backend(QObject):
         """Markdown's code in the window's own monospace font (markdown_code_font; R5.2.2)."""
         return markdown_code_font(text_item, family)
 
+    @Slot(QObject, int, float, float, str, result=float)
+    def markdownFold(self, text_item, lines: int, _height: float, _width: float, _text: str) -> float:
+        """Where a rendered Markdown text is folded after so many lines, or 0 for one that has no more
+        (markdown_fold; R5.7.7). The height, the width and the text are the item's, given so that a binding asks
+        again when any of them changes: the answer is read from the text's own layout. The text is among them
+        because another text may be as high and as wide and have its lines end elsewhere, and kept the last one's
+        fold (#1042's review, P2-1)."""
+        return markdown_fold(text_item, lines)
+
     @Slot(str, "QVariant")
     def setSandbox(self, url: str, config) -> None:
         """Save the user's sandbox choice and, if installed, regenerate the launcher (R17.4, R17.11, R17.16).
@@ -3884,6 +3929,13 @@ class Backend(QObject):
             desktop.open_folder(os.path.dirname(path) if os.path.isfile(path) else path)
         except OSError as e:
             self._toast.emit("error", str(e))
+
+    @Slot(str)
+    def openLink(self, url: str) -> None:
+        """Open a link in the user's program for it: every link the window opens (an app's page, a README's
+        and the notes' links, a Source's page, a guide). The program is started as any AppKata starts, with
+        the user's environment (desktop.open_link), which Qt's own `Qt.openUrlExternally` doesn't do (CR1 #1015)."""
+        desktop.open_link(url)
 
     @Slot(bool)
     def registerLinks(self, on: bool) -> None:

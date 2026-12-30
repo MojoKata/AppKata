@@ -127,10 +127,24 @@ say that the scheme is written in small letters, and an address whose scheme isn
 one for its form; a limit's message is given only to an address whose scheme is, and says nothing
 of it. An `https` host is told a
 limit only where it is refused for that limit: a part's 63 as it is written is counted between
-IDNA's other dots (`。`, `．`, `｡`) too, as the host's IDNA form is made. A web address of a
+IDNA's other dots (`。`, `．`, `｡`) too, as the host's IDNA form is made. The path of an `https` address is the names of folders and
+files between `/` and nothing else: an address is refused, before git is run, when its path has a
+`?` or a `#`, a part that is `.` or `..`, or a control character, the last two written with `%`
+too: "Trust address unsupported: the path of an https address must be the names of folders and files between "/" alone (remove "?" or "#" and what follows it, a "." or ".." part, and a control character written as %00 to %1F or %7F)". A part ends at a `/` or a `\`, written out or
+with `%` (`%2F`, `%5C`): `docs/..%2FAppKata.md` is refused as `docs/../AppKata.md` is. A web address of a
 file on a forge is read as a browser shows it: the
 percent-encoded characters in its branch and its path (`%20` for a space, `%C3%A9` for é) stand
-for the characters themselves. When the URL points to a file, that file must exist in the
+for the characters themselves. Any other `https` address of a file (one that ends in `.md`)
+names its repository by a part of its path that is a name followed by `.git` (`name.git`), in
+any case: the repository ends at the first such part, and what follows is the file's path in it
+(`https://example.org/jo/reviews.git/docs/AppKata.md` is `docs/AppKata.md` in
+`https://example.org/jo/reviews.git`). Such a part is read before a forge's words (`blob`, `raw`,
+`src/branch`) that stand further on in the path, which are then a folder's name in the file's
+path (`https://example.org/jo/reviews.git/assets/raw/photos/AppKata.md` is
+`assets/raw/photos/AppKata.md` in `https://example.org/jo/reviews.git`); straight after the part,
+the words are the forge's own. Without such a part nothing says where the repository
+ends, and the address is refused: "Trust address unsupported: the address of a file must name
+its repository with ".git" at its end (https://host/path/name.git/file.md)". When the URL points to a file, that file must exist in the
 repository, its name matched without regard to case: AppKata never takes another `AppKata.md` in
 its place.
 

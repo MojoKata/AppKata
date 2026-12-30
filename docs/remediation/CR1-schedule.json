@@ -1196,7 +1196,20 @@
     "docs/hardening/mutation/survivors/windows.json",
     "src/appkata/qml/ReviewDialog.qml",
     "tests/test_dialog_contract.py",
-    "tests/test_windows.py"
+    "tests/test_windows.py",
+    "docs/requirements/R1-platform-and-architecture.md",
+    "docs/requirements/R15-windows.md",
+    "src/appkata/qml/SourcesView.qml",
+    "src/appkata_core/platform.py",
+    "src/appkata_core/sandbox.py",
+    "tests/test_install_review.py",
+    "src/appkata/qml/ExploreDialog.qml",
+    "tests/test_mutate.py",
+    "tests/skips/windows.txt",
+    "src/appkata_core/sync.py",
+    "docs/requirements/R11-settings.md",
+    "src/appkata_core/transfer.py",
+    "tests/skips/tier1.txt"
    ],
    "depends_on": [
     "U58",

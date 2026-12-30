@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 
 from . import sshsig
 from .http import _IDNA_DOTS, _LONGEST_NAME, _LONGEST_PART, _a_host
+from .platform import child_env, git_env
 
 GIT_TIMEOUT = 120
 GPG_TIMEOUT = 60                # one gpg run, and git's one run of gpg for a commit (verify-commit)
@@ -38,7 +39,9 @@ class KeysOverLimit(GitError):
 def git(repo: str | None, *args: str, env: dict | None = None, check: bool = True, input: bytes | None = None,
         timeout: int = GIT_TIMEOUT, cwd: str | None = None) -> str:
     cmd = ["git"] + (["-C", repo] if repo else []) + list(args)
-    e = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS": "", "LC_ALL": "C", **(env or {})}
+    # the user's environment, as every program AppKata starts is given, without the names that tell git which
+    # repository it is in (platform.git_env), and with git's own settings over it
+    e = git_env({"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS": "", "LC_ALL": "C", **(env or {})})
     try:
         p = subprocess.run(cmd, capture_output=True, env=e, input=input, timeout=timeout, **({"cwd": cwd} if cwd else {}))
     except FileNotFoundError:
@@ -55,7 +58,8 @@ def git(repo: str | None, *args: str, env: dict | None = None, check: bool = Tru
 
 def _run(cmd: list[str], what: str, timeout: float, **kwargs) -> subprocess.CompletedProcess:
     """A program run with its output kept and a time to end by: a GitError when it hasn't ended by then.
-    Every program this module starts goes through this or `git`: what they read (a repository, its
+    Every program this module starts goes through this or `git`, and each git among them is given
+    platform.git_env: what they read (a repository, its
     keys, its signatures) is somebody else's, and a run that nothing ended held the Sync of every
     Trust and app, which Cancel couldn't stop (#839's review, B1-3)."""
     try:
@@ -156,6 +160,12 @@ NOT_AN_HTTPS_ADDRESS = ("Trust address unsupported: an https address must be htt
 # said "at most 253 characters" of one that is 230 as written and 254 in its IDNA form (P2-1).
 # Each in the owner's form for a message, "<thing> <state>: <cause>", and saying what works, not what the host is
 # over (CR1 #1009; the wording is the owner's).
+# ...and an https address of a file that no forge's words (`blob`, `raw`, `src/branch`) split: where its repository ends (CR1 #1010)
+FILE_WITHOUT_ITS_REPOSITORY = ('Trust address unsupported: the address of a file must name its repository with ".git" at its end '
+                               "(https://host/path/name.git/file.md)")
+# What an https address is told when its path holds what no repository's or file's path does (`_a_plain_path`).
+PATH_NOT_PLAIN = ('Trust address unsupported: the path of an https address must be the names of folders and files between "/" alone '
+                  '(remove "?" or "#" and what follows it, a "." or ".." part, and a control character written as %00 to %1F or %7F)')
 HOST_TOO_LONG = "Trust address unsupported: host name must be less than 254 characters"
 HOST_TOO_LONG_AS_SENT = "Trust address unsupported: host name must be less than 254 characters in its IDNA form"
 PART_TOO_LONG = "Trust address unsupported: each part of the host name must be less than 64 characters"
@@ -207,7 +217,12 @@ def _over_a_limit(host: str) -> str:
     between `.` alone, with the rest: 40 `a`, `。` and 23 `a` was told a part is over 63 characters, and the rule
     refuses that host for its `。` alone, as it does with one `a` fewer, and takes it with `.` in its place. Such
     a host is told no limit (#1011's review, P1-4; the owner's answer, B). The name's 253 as it is written stays
-    as the rule counts it: a final `.` apart, and any other dot a character."""
+    as the rule counts it: a final `.` apart, and any other dot a character.
+
+    The name's 253 in its IDNA form is counted with that form's final `.` apart too, whatever made it. It was left
+    out only where the host's last part is empty, and nameprep ends a part's form in a dot of its own: `co.` of
+    `㏇`, `..` of `‥`. So a host of 252 characters whose last part is `㏇`, 254 in its IDNA form and 253 as the
+    rule counts it, was told it is over 253 there, and the rule refuses it for its `㏇` alone (CR1 #1013)."""
     if len(host) - host.endswith(".") > _LONGEST_NAME:
         return HOST_TOO_LONG
     parts = host.split(".")
@@ -230,7 +245,8 @@ def _over_a_limit(host: str) -> str:
         sent.append(form)
     if any(len(form) > _LONGEST_PART for form in sent):
         return PART_TOO_LONG_AS_SENT
-    return HOST_TOO_LONG_AS_SENT if len(".".join(sent)) - (not sent[-1]) > _LONGEST_NAME else ""
+    joined = ".".join(sent)                                 # (its final dot apart whatever made it, as the rule counts it: CR1 #1013)
+    return HOST_TOO_LONG_AS_SENT if len(joined) - joined.endswith(".") > _LONGEST_NAME else ""
 
 
 def _is_port(digits: str) -> bool:
@@ -327,6 +343,8 @@ def locate(url: str) -> Location:
         m = _HTTPS.match(u)
         over = _over_a_limit(m.group(2)) if m and not m.group(2).startswith("[") else ""
         raise GitError(over or NOT_AN_HTTPS_ADDRESS if _HTTPS_FORM.match(u) else NOT_AN_SSH_ADDRESS if _SSH_FORM.match(u) else NOT_AN_ADDRESS)
+    if u.startswith("https://"):
+        _a_plain_path(u)
     # (a forge's words and the file's ending in either case; the scheme is in small letters by now)
     # The ending is asked first, and neither pattern is run on an address without it. Both end in `(.+\.md)$` after
     # a lazy `.+?`: on an address that doesn't end so, each `/` the lazy part stops at had the rest read to its end
@@ -336,12 +354,63 @@ def locate(url: str) -> Location:
     # ends `.md` the first place either pattern's words stand is the match, so each reads the address once.
     a_file = u[-3:].lower() == ".md"
     m = re.match(r"^(https://[^/]+/.+?)/(?:-/)?(?:blob|raw|src/branch)/([^/]+)/(.+\.md)$", u, re.I) if a_file else None
+    if a_file and u.startswith("https://"):
+        # Where its repository ends, by the first part of the path that is a name followed by `.git` (`name.git`, in
+        # any case). It was split at the first `/` after the host, so `https://example.org/jo/reviews.git/docs/AppKata.md`
+        # gave a repository at `https://example.org`, which is no repository's address (CR1 #1010; the owner's
+        # answer A). No pattern reads the path for it: its parts are looked at once each.
+        host, _, path = u[len("https://"):].partition("/")
+        parts = path.split("/")
+        ends = next((n for n, part in enumerate(parts[:-1]) if len(part) > 4 and part[-4:].lower() == ".git"), None)
+        # ...and where a forge's words stand: after so many parts. A `name.git` part that stands before them, with
+        # something between, ends the repository, and the words are then a folder's name in the file's path. They
+        # were read first wherever they stood, so `https://example.org/jo/reviews.git/assets/raw/photos/AppKata.md`
+        # was the branch `photos` of a repository `.../jo/reviews.git/assets` (#1042's review, P1-152; answer A).
+        # Straight after the part they are the forge's own, on the repository both readings name.
+        words = m.group(1)[len("https://") + len(host) + 1:].count("/") + 1 if m else None
+        if ends is not None and (words is None or ends < words - 1):
+            return Location(f"https://{host}/" + "/".join(parts[:ends + 1]), _named("/".join(parts[ends + 1:])))
     if m:
-        return Location(m.group(1) + ".git" if "github.com" in m.group(1) else m.group(1), _named(m.group(3)), _named(m.group(2)))
-    m = re.match(r"^(https://.+?)/(.+\.md)$", u, re.I) if a_file else None
-    if m:
-        return Location(m.group(1), _named(m.group(2)))
+        # (github.com's repository is cloned by its `.git` address; one written with it already is as it is: it was
+        # given the ending again, `.../jo/reviews.git.git`, which is no repository: #1042's review, P1-102)
+        repository = m.group(1)
+        return Location(repository + ".git" if "github.com" in repository and repository[-4:].lower() != ".git" else repository,
+                        _named(m.group(3)), _named(m.group(2)))
+    if a_file and u.startswith("https://"):
+        # An https address of a file with neither: nothing in `https://example.org/jo/reviews/AppKata.md` says where
+        # the repository ends, and such an address is refused, with what a file's address needs (CR1 #1010).
+        raise GitError(FILE_WITHOUT_ITS_REPOSITORY)
     return Location(u, "")
+
+
+def _a_plain_path(u: str) -> None:
+    """Hold an https address's path to names between `/` alone, or refuse it (PATH_NOT_PLAIN) before git is run:
+    the one rule for the path, for a repository's address as for a file's (R7.6.1; #1042's review, P1-C151 with
+    P1-157 and P1-158).
+
+    - A `?` or a `#`: `https://github.com/jo/reviews/blob/main/AppKata.md?plain=1`, which GitHub's own page
+      offers, no longer ended in `.md`, so it was cloned whole as a repository and Add trust ended with git's
+      "repository not found"; and one before the `.git` part went into the address git was given
+      (`https://example.org/a#/jo/reviews.git/AppKata.md` asked the host for `/a`).
+    - A control character written with `%`: a file's path refused it with the general message (NOT_AN_ADDRESS),
+      which such an address meets, and a repository's path took it and handed it to git.
+    - A `.` or `..` part, written out or with `%2e`: refused only after the clone, by find_file, and in a
+      repository's path sent on for the server to read.
+    - A `.` or `..` part beside a `/` written with `%` (`docs/..%2FAppKata.md`), or a `\\`, written either way:
+      the path was split at the `/` as written and each part decoded alone, but the file's path is decoded whole
+      (`_named`), where `docs/../AppKata.md` stands, so it was again refused only after the clone, and a
+      repository's went to git as written. So a part is read as it is used, decoded, and ends at a `/` or a `\\`
+      there too (#1042's review, P2-2).
+
+    Each part is read once: no pattern runs over the path."""
+    path = u[len("https://"):].partition("/")[2]
+    if "?" in path or "#" in path:
+        raise GitError(PATH_NOT_PLAIN)
+    for part in path.split("/"):
+        if "%" in part or "\\" in part or part in (".", ".."):
+            name = urllib.parse.unquote(part)
+            if re.search(r"[\x00-\x1f\x7f]", name) or not {".", ".."}.isdisjoint(re.split(r"[/\\]", name)):
+                raise GitError(PATH_NOT_PLAIN)
 
 
 def _named(part: str) -> str:
@@ -752,7 +821,7 @@ class Owned:
 
 
 def is_ancestor(repo: str, a: str, b: str) -> bool:
-    return _run(["git", "-C", repo, "merge-base", "--is-ancestor", a, b], "git merge-base", GIT_TIMEOUT).returncode == 0
+    return _run(["git", "-C", repo, "merge-base", "--is-ancestor", a, b], "git merge-base", GIT_TIMEOUT, env=git_env()).returncode == 0
 
 
 # ---------------------------------------------------------------- signatures
@@ -799,7 +868,7 @@ def _split_commit(raw: bytes) -> tuple[bytes, str]:
 def check_commit(repo: str, commit: str, gpg_keys: list[str] | None = None) -> Check:
     """Check one commit's signature. SSH: any valid signature identifies its key. OpenPGP: only
     keys in gpg_keys can be checked (others report 'nokey' with the issuer fingerprint)."""
-    raw = _run(["git", "-C", repo, "cat-file", "commit", commit], "git cat-file", GIT_TIMEOUT, check=True).stdout
+    raw = _run(["git", "-C", repo, "cat-file", "commit", commit], "git cat-file", GIT_TIMEOUT, check=True, env=git_env()).stdout
     meta = git(repo, "log", "-1", "--format=%an%x00%ae%x00%cI", commit).strip().split("\x00")
     base = dict(commit=commit, author=meta[0], author_email=meta[1] if len(meta) > 1 else "",
                 date=meta[2] if len(meta) > 2 else "")
@@ -829,12 +898,35 @@ def check_commit(repo: str, commit: str, gpg_keys: list[str] | None = None) -> C
 
 
 def gpg_program() -> str:
-    """gpg on the PATH, else Git for Windows' own (R15.15)."""
-    found = shutil.which("gpg") or ""
+    """gpg on the user's PATH, else Git for Windows' own (R15.15): always a file by its absolute path, or "".
+
+    The program that says whether a Trust's signatures are good is never one found in the current folder.
+    `shutil.which("gpg")` looked there: on Windows first of all, whatever the PATH, and anywhere for a PATH
+    with an empty or relative entry; and `windows.git_gpg` gave `usr\\bin\\gpg.exe` under the current folder
+    when git printed nothing. A `gpg.exe` in the folder AppKata was started in (a Downloads folder, from a
+    terminal) then verified every OpenPGP signature (#1042's review, P1-C211). So the PATH is walked here, its
+    absolute entries alone, in its order: the PATH the program is then started with (platform.child_env)."""
+    found = program_on_the_path("gpg")
     if not found and os.name == "nt":
         from .windows import git_gpg
         found = git_gpg()
-    return found
+    return found if os.path.isabs(found) else ""
+
+
+def program_on_the_path(name: str) -> str:
+    """The first file of that name a user may run in the folders the user's PATH names by an absolute path, or
+    "". An empty entry, `.` and any other relative one are the current folder's and are passed over, and the
+    current folder is searched only where the PATH names it so."""
+    users = {key.upper(): value for key, value in child_env().items()}             # (Windows' own names are `Path` and the like)
+    ends = [e for e in users.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep) if e] if os.name == "nt" else [""]
+    for folder in users.get("PATH", "").split(os.pathsep):
+        if not os.path.isabs(folder):
+            continue
+        for end in ends:
+            found = os.path.join(folder, name + end)
+            if os.path.isfile(found) and os.access(found, os.X_OK):
+                return found
+    return ""
 
 
 def _gpg(gpg: str, home: str, *args: str, input: bytes = b"") -> subprocess.CompletedProcess:
@@ -843,7 +935,7 @@ def _gpg(gpg: str, home: str, *args: str, input: bytes = b"") -> subprocess.Comp
     key under the user's gpg.conf, and made the user's ~/.gnupg where there was none (CR1 #625).
     A run that takes longer than GPG_TIMEOUT is a GitError, which ends that Trust's check."""
     return _run([gpg, "--batch", "--quiet", "--no-autostart", *args], "gpg", GPG_TIMEOUT, input=input,
-                env={**os.environ, "GNUPGHOME": home})
+                env={**child_env(), "GNUPGHOME": home})
 
 
 # In a stored key: what follows is not the Authority's key but the key of a designated revoker that revoked it
@@ -867,7 +959,7 @@ def _check_gpg(repo: str, commit: str, keys: list[str], base: dict) -> Check:
             if revokers:
                 revoked.append((own, revokers))
         out = _run(["git", "-C", repo, "-c", f"gpg.program={gpg}", "verify-commit", "--raw", commit], "git verify-commit", GPG_TIMEOUT,
-                   env={**os.environ, **env}).stderr.decode("utf-8", "replace")   # gpg status lines
+                   env=git_env(env)).stderr.decode("utf-8", "replace")   # gpg status lines
         status = git(repo, "-c", f"gpg.program={gpg}", "log", "-1", "--format=%G?%x00%GF%x00%GP%x00%GS", commit, env=env).strip().split("\x00")
         code = status[0]
         fpr = (status[2] if len(status) > 2 and status[2] else status[1] if len(status) > 1 else "").upper()
@@ -1409,7 +1501,8 @@ def signatures(repo: str, commits: list[str]) -> dict[str, str]:
     """{commit: its signature, "" for none} of `commits`, read in one git run however many they are."""
     if not commits:
         return {}
-    out = _run(["git", "-C", repo, "cat-file", "--batch"], "git cat-file", GIT_TIMEOUT, input="".join(f"{c}\n" for c in commits).encode()).stdout
+    out = _run(["git", "-C", repo, "cat-file", "--batch"], "git cat-file", GIT_TIMEOUT, input="".join(f"{c}\n" for c in commits).encode(),
+               env=git_env()).stdout
     found, at = {}, 0
     for c in commits:
         end = out.find(b"\n", at)

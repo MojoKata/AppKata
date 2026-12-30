@@ -23,12 +23,57 @@ CLOSE_TRIES = 5         # the tries as the log closes, `AGAIN` apart (a second i
 CURRENT, PREVIOUS = "AppKata.log", "AppKata-prev.log"
 
 
-def _held(error: OSError) -> bool:
+_SHARING_VIOLATION, _LOCK_VIOLATION = 32, 33        # Windows' codes for a file, or a part of one, that another program has
+
+
+def _why_refused(path: str) -> int:
+    """Windows' own code for why a file can't be opened for writing, as Python opens it to add to it, 0 where it can (now): 32
+    while another program has it and doesn't share it for writing, 5 ("Access is denied") for a
+    file or a folder that is read-only or not the user's to write. Asked of Windows itself, with
+    every sharing allowed and nothing made: Python's own `open` says "Permission denied" for both."""
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+                                     ctypes.c_void_p]
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes, kernel32.CloseHandle.restype = [ctypes.c_void_p], wintypes.BOOL
+    # With the access the open that failed asked for: Python's `open(path, "ab")` is the C runtime's open for
+    # writing, which asks GENERIC_WRITE. It asked for FILE_APPEND_DATA alone, so a file the user may add to and
+    # not write (an ACL that grants the one right) opened here, which counts as a hold, while every real open was
+    # denied: its lines were kept and tried again for a minute, #1035's own case (#1042's review, P1-305).
+    write, share_all, open_existing, normal = 0x40000000, 0x0007, 3, 0x0080     # GENERIC_WRITE; read, write and delete; OPEN_EXISTING
+    handle = kernel32.CreateFileW(path, write, share_all, None, open_existing, normal, None)
+    if handle in (None, ctypes.c_void_p(-1).value):                           # INVALID_HANDLE_VALUE
+        return ctypes.get_last_error() or 5
+    kernel32.CloseHandle(handle)
+    return 0
+
+
+def _held(error: OSError, path: str = "") -> bool:
     """Whether the log file refused an open or a write because another program has it: Windows'
-    sharing and lock violations (32 and 33), which Python gives as a PermissionError. A folder or
-    a file made read-only gives the same error and is taken the same way; a full disk, a folder
-    that is gone or a mount that takes no write is not."""
-    return isinstance(error, PermissionError) or getattr(error, "winerror", None) in (32, 33)
+    sharing and lock violations (32 and 33). A full disk, a folder that is gone or a mount that
+    takes no write is not, and neither is a folder or a file that is read-only.
+
+    Windows' own calls say which it is (a rename's error has the code). Python's `open` and a
+    file's `write` don't: they give a hold as a PermissionError, "Permission denied", and a
+    read-only folder or file as the same one. Every PermissionError was taken for a hold, so a log
+    that can never be written was waited on as if a program would let it go: its lines kept and
+    tried again four times a second for a minute, up to 2,000 of them, and nothing said until the
+    first was lost (CR1 #1035). So for such an error Windows is asked why the file can't be opened
+    (`_why_refused`): a hold where it says so, or where it now opens (the hold has gone, or was a
+    lock on a part of the file, which an open doesn't meet), and none where it says anything
+    else. Where Windows can't be asked, it is taken for a hold, as before. Off Windows no program
+    holds a file against another, and a PermissionError is a file that can't be written."""
+    code = getattr(error, "winerror", None)
+    if code is not None:
+        return code in (_SHARING_VIOLATION, _LOCK_VIOLATION)
+    if not isinstance(error, PermissionError) or OS != "windows":
+        return False
+    try:
+        return _why_refused(path) in (0, _SHARING_VIOLATION, _LOCK_VIOLATION)
+    except Exception:       # noqa: BLE001 — logging must never break the app
+        return True
 
 
 def log_dir() -> str:
@@ -162,7 +207,7 @@ class TwoFileHandler(logging.Handler):
                 if not rest:                            # all of it was in the file before the error (the close's)
                     self._tries = 0
                     return True
-            if not _held(e):
+            if not _held(e, self.path):
                 raise
             if self._timer is None and self._tries < AGAIN_TRIES:   # with no line to come, they are tried again from here
                 self._timer = threading.Timer(AGAIN, self._again)
@@ -219,6 +264,11 @@ class TwoFileHandler(logging.Handler):
         os.replace(self.path, self.prev)
 
 
+# A line of the App log: when, which process, how grave, whose, and what. The process is there since a start says
+# "AppKata started" only once it is the one AppKata (#1029): what it writes before that (what earlier starts left,
+# that no lock can be made, "this one opens") stands before its start line, and a start that hands over writes into
+# the running AppKata's log, in lines that named no process (#1042's review, the question P1-303, answered B).
+LINE = "%(asctime)s [%(process)d] %(levelname)-7s %(name)s: %(message)s"
 _handler: TwoFileHandler | None = None
 
 
@@ -227,12 +277,20 @@ def setup(level: int = logging.INFO) -> TwoFileHandler:
     if _handler:
         return _handler
     _handler = TwoFileHandler(log_dir())
-    _handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s", "%Y-%m-%d %H:%M:%S"))
+    _handler.setFormatter(logging.Formatter(LINE, "%Y-%m-%d %H:%M:%S"))
     root = logging.getLogger()
     root.addHandler(_handler)
     root.setLevel(level)
-    logging.getLogger("appkata").info("AppKata started (pid %d, %s)", os.getpid(), sys.platform)
     return _handler
+
+
+def started() -> None:
+    """The line that says AppKata started, written once a start knows it is the one AppKata (R1.9), or is the
+    tour, which asks nobody. It was written as the log was set up, before the start asked who is there: a start
+    that only handed over to the running AppKata left "AppKata started (pid N)" beside that AppKata's line of the
+    hand-over, so the log read as if a second AppKata had started, once for every hand-over (CR1 #1029; 20 of
+    20 on the Windows VM)."""
+    logging.getLogger("appkata").info("AppKata started (pid %d, %s)", os.getpid(), sys.platform)
 
 
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:

@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 
 from . import applog, dbus
-from .platform import linux_family
+from .platform import child_env, linux_family
 
 LOCK_WAIT = 600            # seconds (R16.8.3)
 
@@ -622,7 +622,7 @@ def _asked(cmd: list[str]) -> subprocess.CompletedProcess | None:
     if not shutil.which(cmd[0]):
         return None
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
+        return subprocess.run(cmd, capture_output=True, text=True, env={**child_env(), "LC_ALL": "C"})
     except OSError:
         return None
 
