@@ -8540,12 +8540,19 @@ def test_a_git_the_user_waits_for_has_time_for_a_sign_in_and_says_how_long_it_wa
     repo, db, root = env
     write(repo, TABLE + row("Xz", 5))
     devtools.commit(repo, "first", ssh_seed=A)
-    # each real run, by its mark: Add trust's Check, a Sync, a review's save with its push, the amend
-    given, real, watched = [], subprocess.run, [True]
+    # each real run, by its mark: Add trust's Check, a Sync, a review's save with its push, the amend. A git that is
+    # asked only about itself reaches no repository, here or far, and is kept apart (`itself`): `git --exec-path`,
+    # which says where Git for Windows keeps its gpg (windows.git_gpg, asked where no gpg is on the PATH) and has a
+    # time of its own. #1057's Windows VM run: it was counted among the gits that reach a repository, and this test
+    # failed there alone with `{10, 120} == {120}`, since no run on Linux asks it. The class is "a rule about the
+    # gits that reach a repository, asked of every git", so the rule is asked of those, by what each is told to do,
+    # and the one that reaches none is held to its own below, on every system.
+    given, itself, real, watched = [], [], subprocess.run, [True]
 
     def run(cmd, *args, **kw):
         if watched[0] and cmd[0] == "git":
-            given.append((next((a for a in cmd if a in ("clone", "fetch", "commit", "push")), cmd[-1]), kw["timeout"], "GIT_TERMINAL_PROMPT" not in kw["env"]))
+            what = next((a for a in cmd if a in ("clone", "fetch", "commit", "push")), cmd[-1])
+            (itself if cmd[1:] == ["--exec-path"] else given).append((what, kw["timeout"], "GIT_TERMINAL_PROMPT" not in kw["env"]))
         return real(cmd, *args, **kw)
     for name in platform.GIT_NEVER_ASKS:                 # (the user's own are none, so a run that may ask is one without them)
         monkeypatch.delenv(name, raising=False)
@@ -8572,6 +8579,11 @@ def test_a_git_the_user_waits_for_has_time_for_a_sign_in_and_says_how_long_it_wa
     assert res.committed and res.pushed and review.amend_signed(os.path.join(mine, "AppKata.md")).committed
     assert [(what, limit) for what, limit, waits in given if waits] == [("commit", 600), ("push", 600), ("commit", 600)], given
     assert {limit for _, limit, waits in given if not waits} == {120}
+    # ...and the git that reaches no repository, asked here as well so that every system's run has one: it has a time
+    # of its own, no longer than theirs, and it asks nothing. No other git is let past the rule above.
+    from appkata_core import windows
+    windows.git_gpg()
+    assert itself and all(0 < limit <= 120 and not waits for _, limit, waits in itself), itself
     monkeypatch.setattr(gitsig, "git", real_git)
     monkeypatch.setattr(subprocess, "run", real)
     # a real run that outlasts the time of a git that asks nothing: an ssh that takes three seconds to give up, as a
