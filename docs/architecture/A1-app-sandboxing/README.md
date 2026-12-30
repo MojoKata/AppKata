@@ -18,7 +18,7 @@ was made, the evidence behind it and the mockups. Each first-level item has a fi
 
 | Id | Item |
 |---|---|
-| **A1.1** | [What a hostile app can do today](A1.1-what-a-hostile-app-can-do.md) |
+| **A1.1** | [What a hostile app can do](A1.1-what-a-hostile-app-can-do.md) |
 | **A1.2** | [Approach](A1.2-approach.md) |
 | **A1.3** | [Templates](A1.3-templates.md) |
 | **A1.4** | [App categories (separate work)](A1.4-app-categories.md) |
