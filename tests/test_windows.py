@@ -7296,3 +7296,67 @@ def test_git_for_windows_gpg_is_found_only_under_the_folder_git_names(monkeypatc
     assert ("On every system the gpg that verifies a signature is one in a folder the user's PATH names by an absolute path, or Git for "
             "Windows' own under the folder git names: never one in the folder AppKata was started in, unless the PATH names that "
             "folder so.") in " ".join(reqdocs.item("R15.15").split())
+
+
+# #1042's review, P1-202 (Low, a regression: #1027 made every start on every thread enter the swap). On Windows
+# child_env is made from Windows' own copy of the environment, which a start's swap changes one name at a time in
+# sorted order, `APPKATA_SET` first. A child_env made on another thread between two of those writes saw no
+# `APPKATA_SET` and still the build's `PATH`, `QML2_IMPORT_PATH` and `QT_PLUGIN_PATH`, and passed them on as the
+# user's: Restart during a Sync could hand the new AppKata the build's Qt paths, which it then records as the user's
+# own. How it slipped past: every test of the swap is one thread's, and reads the copy before or after it. The class
+# is a table changed in steps and read by someone who takes no part in the change. So a reader is started here
+# between every two writes, of the change and of the putting back, and each must come back with the user's.
+def test_an_environment_made_while_a_start_changes_windows_copy_is_the_users_whole(monkeypatch, tmp_path):
+    import sys
+    import threading
+    from appkata_core import platform, windows
+    home = str(tmp_path / "AppKata" / "_internal")
+    bin_ = str(tmp_path / "bin")
+    users = {"Path": bin_, "SystemRoot": "C:\\WINDOWS", "USERNAME": "u"}
+    copy = {**users, "Path": os.pathsep.join([os.path.join(home, "PySide6"), home, bin_]), "APPKATA_SET": "QT_PLUGIN_PATH QML2_IMPORT_PATH",
+            "QT_PLUGIN_PATH": os.path.join(home, "PySide6", "plugins"), "QML2_IMPORT_PATH": os.path.join(home, "PySide6", "qml"),
+            "_PYI_ARCHIVE_FILE": "x", "APPKATA_DATA": "D:\\demo"}
+    monkeypatch.setattr(platform, "OS", "windows")
+    monkeypatch.setattr(windows, "IS_WINDOWS", True)
+    monkeypatch.setattr(platform, "windows_environment", lambda: dict(copy))
+    monkeypatch.setattr(os, "environ", {name.upper(): value for name, value in copy.items()})          # as Python has it
+    monkeypatch.setattr(platform, "_own", {"APPKATA_DATA": None})
+    monkeypatch.setattr(sys, "_MEIPASS", home, raising=False)
+    monkeypatch.setattr(windows, "_dll_folder", lambda: "")
+    monkeypatch.setattr(windows, "load_own_libraries", lambda: None)
+    monkeypatch.setattr(windows.as_a_started_program, "_own_loaded", True)
+    assert platform.child_env() == users
+    read, readers, writes = [], [], []
+
+    def reader():
+        read.append(platform.child_env())
+
+    def write(name, value):
+        """One write to Windows' copy, as the swap makes it, and then a reader on another thread, given time to read."""
+        at = next((n for n in copy if n.upper() == name.upper()), name)
+        if value is None:
+            copy.pop(at, None)
+        else:
+            copy[at] = value
+        writes.append(name)
+        readers.append(threading.Thread(target=reader, daemon=True))
+        readers[-1].start()
+        readers[-1].join(0.15)
+    monkeypatch.setattr(windows, "_set_for_new_processes", write)
+    with windows.as_a_started_program():
+        changed = list(writes)
+        assert platform.child_env() == users == dict(copy)                 # inside the swap the copy is the user's, whole
+    for thread in readers:
+        thread.join(10)
+    assert not any(thread.is_alive() for thread in readers)
+    assert "APPKATA_SET" in changed and len(changed) >= 5 and len(writes) == 2 * len(changed)       # the change, and the putting back
+    assert len(read) == len(writes) and all(env == users for env in read), [env for env in read if env != users][:1]
+    assert {name.upper(): value for name, value in copy.items()} == os.environ          # and AppKata's own is as it was
+    # the door makes a start's environment inside the swap, where the copy is whole
+    door = inspect_source(platform.start_programs_as_the_users)
+    assert door.index("with as_a_started_program():") < door.index('kw["env"] = child_env()') < door.index("orig(self, *args, **kw)")
+
+
+def inspect_source(what) -> str:
+    import inspect
+    return inspect.getsource(what)

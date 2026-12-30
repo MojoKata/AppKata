@@ -193,8 +193,15 @@ def child_env(env=None, own: dict | None = None, frozen_home: str | None = None,
     if env is None:
         env = os.environ
         if OS == "windows":
+            # Read whole, never halfway through a start's change of it: the swap writes Windows' copy one name at a
+            # time (`APPKATA_SET` first, then `PATH` and Qt's names), and a read between two writes saw no
+            # `APPKATA_SET` and still the build's `QT_PLUGIN_PATH`, which was then passed on as the user's, #982's
+            # fault again; since every command enters the swap (#1027), on any thread, the writes are routine
+            # (#1042's review, P1-202). Before the change and after it this gives the same: the user's.
+            from .windows import as_a_started_program
             try:
-                env = windows_environment()
+                with as_a_started_program._counting:
+                    env = windows_environment()
             except Exception:       # noqa: BLE001 — Python's copy then: the same names and values, in capitals
                 pass
     theirs = dict(env)              # a copy: this process's own is never changed here
@@ -422,9 +429,9 @@ def start_programs_as_the_users() -> None:
         from .windows import as_a_started_program
         if OS == "windows" and not kw.get("creationflags"):
             kw["creationflags"] = 0x08000000        # CREATE_NO_WINDOW
-        if len(args) <= env_at and kw.get("env") is None:
-            kw["env"] = child_env()
         with as_a_started_program():
+            if len(args) <= env_at and kw.get("env") is None:
+                kw["env"] = child_env()         # (inside the swap: Windows' copy, which it is made from, is whole there)
             orig(self, *args, **kw)
     init._appkata_starts = True
     subprocess.Popen.__init__ = init
