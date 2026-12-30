@@ -1105,7 +1105,11 @@ class Http:
             pieces.append(piece)
             size += len(piece)
             if size > max_bytes:
-                raise Unreachable(f"Response unsupported: must be at most {_size(max_bytes)} ({clock.asked['host']})")
+                # (named as every refusal names an address, by the host and port of the one asked last, a redirect's
+                # after one: it was the host alone, as written, so a forge on its own port was `(git.lan)` and an
+                # escaped host was said with its escapes, beside refusals that say `(git.lan:3000)`: #1042's review, P1-105)
+                named = _named(clock.asked["url"])
+                raise Unreachable(f"Response unsupported: must be at most {_size(max_bytes)}" + (f" ({named})" if named else ""))
 
     def _request(self, url: str, *, token_host: str | None = None, accept: str = "application/json",
                  headers: dict | None = None, method: str = "GET", max_bytes: int = 64 << 20,

@@ -4028,6 +4028,24 @@ def test_a_request_with_a_method_a_body_and_headers_of_its_own(clock):
     assert [r.get_method() for r in seen] == ["POST", "HEAD"]
 
 
+# #1042's review, P1-105 (Low, a regression: #1030 wrote both the rule and the message). R3.1.1 says a refusal "names
+# the address by its host and port alone, where it has them", and the size refusal, one of its quotes, named the host
+# alone as it was written: a forge on its own port was "(git.lan)", an escaped host kept its escapes. How it slipped
+# past: every test of the message asks an address with no port. The class: one rule ("how a refusal names an
+# address") with two writers. So the message is made by the rule's own function, and held for each form of a host.
+@pytest.mark.parametrize("url, named", [
+    ("https://images.example.com/x.png", "images.example.com"), ("https://images.example.com:8443/x.png", "images.example.com:8443"),
+    ("https://%69mages.example.com/x.png", "images.example.com"), ("https://IMAGES.example.com:443/x.png?size=2#top", "IMAGES.example.com:443"),
+    ("http://192.0.2.7:3000/o/r/raw/icon.png", "192.0.2.7:3000"), ("https://[2001:db8::1]:8443/x.png", "[2001:db8::1]:8443"),
+], ids=["a-name", "a-port", "an-escaped-host", "capitals-a-query-and-a-fragment", "an-address-and-a-port", "ipv6-and-a-port"])
+def test_the_size_refusal_names_the_address_by_its_host_and_port_as_every_refusal_does(url, named):
+    from appkata_core import http as http_module
+    with pytest.raises(Unreachable) as e:
+        names(Http(opener=scripted([(200, {}, b"x" * 2049)], []))).bytes(url, max_bytes=2048)
+    assert str(e.value) == f"Response unsupported: must be at most 2 KB ({named})" and named == http_module._named(url)
+    assert "names the address by its host and port alone, where it has them" in " ".join(reqdocs.item("R3.1.1").split())
+
+
 def test_how_large_an_answer_may_be_and_how_long_a_request_is_given():
     # the numbers themselves: R9.2.1's two minutes, the 64 MiB of an answer and the 8 MiB of an image
     limits = inspect.signature(Http._request).parameters
