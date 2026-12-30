@@ -178,7 +178,9 @@ R4.3.1.4. Uninstalling removes the app's folder (every version), its launcher an
 R4.3.1.5. **Older versions.** After an update, AppKata keeps up to *N* previous versions in the
 app's folder (Keep older versions, R11.1.4; default 2) and removes older ones. A kept version
 reinstalls instantly, without downloading (R5.7.5.1); the user can also remove a kept version
-from the version list.
+from the version list. Keeping only *N* never removes the file AppKata adopted as its own AppImage
+(R2.11.3), which is outside the app's folder: it counts as a previous version like any other, and
+when it is no longer kept, only its record goes.
 
 R4.3.1.6. **Per-app options.** The three options above (app menu, stable name, command link) are
 copied into each app's own settings when it's installed, so changing Settings later doesn't
