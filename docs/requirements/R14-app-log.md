@@ -14,6 +14,9 @@ debugger output (what DebugView shows) when AppKata was started with neither (th
 Explorer). An output the start was given (`> file`, `2> file`) stays the one it was given.
 A start that the running AppKata takes (R1.9) is a line here that says what the start brought (a
 link, a start in the tray, the setup's reason), and never the link itself.
+A start writes "AppKata started", with its process id and the system, once it knows it is the one
+AppKata (R1.9), and the tour, which asks nobody, writes it too. A start that hands over to the
+running AppKata, or ends without opening, writes no such line.
 
 R14.2.1. An app AppKata launches (R4.3.1.1) writes its own output to `logs/apps/<id>.log` in the
 same folder, keyed by the install's own id (R17.6), so two apps with one name each have their own
