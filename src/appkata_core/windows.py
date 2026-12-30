@@ -2404,8 +2404,8 @@ def git_gpg() -> str:
     Trust's signatures (#1042's review, P1-C211). A git that doesn't end in its time names none either:
     its TimeoutExpired left here as it was, and a Trust's row showed it."""
     try:
-        from .platform import git_env
-        p = run_hidden(["git", "--exec-path"], timeout=10, env=git_env(), text=False)
+        from .platform import git_env, git_session
+        p = run_hidden(["git", "--exec-path"], timeout=10, env=git_env(), text=False, **git_session())
     except (OSError, subprocess.SubprocessError):
         return ""
     # git writes its folder in UTF-8, whatever Windows' code page is. It was read as text in that code page: a

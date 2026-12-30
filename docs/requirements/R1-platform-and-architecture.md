@@ -48,9 +48,12 @@ for work it starts itself (a Sync, a background check) asks its user nothing: gi
 a terminal, the password programs git and ssh start, and the sign-in window of Git Credential
 Manager, the credential helper Git for Windows turns on, are all off (`GIT_TERMINAL_PROMPT=0`,
 empty `GIT_ASKPASS` and `SSH_ASKPASS`, `GCM_INTERACTIVE=never`), and a credential that is stored
-still works. Only in an action the user starts and waits for (Add trust's **Check**, R7.6.2; a
-review's save and its push, R8.5) are they as the user has them, so a sign-in window may open
-there. AppKata's own setup is such a program too: an
+still works. Such a git is also started with no terminal (a session of its own; on Windows no
+program AppKata starts has a console), so what ssh asks there by itself (a key's passphrase, a
+password, whether to trust a host it hasn't seen) is asked of nobody and fails. Only in an action
+the user starts and waits for (Add trust's **Check**, R7.6.2; a review's save and its push, R8.5)
+are they as the user has them, with the terminal AppKata was started from, so a sign-in window
+may open there. AppKata's own setup is such a program too: an
 AppKata it starts is given `--data-dir`'s folder as that argument (R2.11.5).
 An AppKata that AppKata starts itself (**Restart AppKata** to a new version, and the installed
 copy's first start) begins from the user's environment as well, and is given `--data-dir`'s folder

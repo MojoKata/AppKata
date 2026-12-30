@@ -490,6 +490,23 @@ def git_env(settings: dict | None = None, env: dict | None = None, user_waits: b
             **({} if user_waits else GIT_NEVER_ASKS), **(settings or {})}
 
 
+def git_session(user_waits: bool = False) -> dict:
+    """How a git AppKata runs is started, beside its environment (git_env), as the arguments its start is given: in
+    a session of its own, with no terminal, unless the user started what it is run for and waits (`user_waits`).
+
+    ssh asks by itself, on the terminal of the process that started it: a key's passphrase, a password, whether to
+    trust a host it hasn't seen are read from `/dev/tty`, which nothing in GIT_NEVER_ASKS reaches. An AppKata
+    started from a terminal, whose background Sync fetched an SSH Trust with a key no agent holds or from a host not
+    yet known, printed ssh's question there, and the Sync's git waited on it until its time was over (#1057's
+    review, P1-1). In a session of its own a git has no terminal, nor has the ssh it starts: ssh then turns to its
+    askpass program, which is none (`SSH_ASKPASS` is empty), and the question fails. Where the user waits the
+    terminal is theirs to answer on, as the four names are theirs (R1.3).
+
+    Nothing on Windows: a session is POSIX's, and no program AppKata starts there has a console
+    (start_programs_as_the_users)."""
+    return {} if user_waits or OS == "windows" else {"start_new_session": True}
+
+
 def desktop_dir() -> str:
     """Where launcher entries go (Linux: ~/.local/share/applications)."""
     return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "applications")

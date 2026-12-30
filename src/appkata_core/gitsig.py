@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 
 from . import sshsig
 from .http import _IDNA_DOTS, _LONGEST_NAME, _LONGEST_PART, _a_host
-from .platform import child_env, git_env
+from .platform import child_env, git_env, git_session
 
 GIT_TIMEOUT = 120
 GPG_TIMEOUT = 60                # one gpg run, and git's one run of gpg for a commit (verify-commit)
@@ -41,10 +41,12 @@ def git(repo: str | None, *args: str, env: dict | None = None, check: bool = Tru
     cmd = ["git"] + (["-C", repo] if repo else []) + list(args)
     # the user's environment, as every program AppKata starts is given, without the names that tell git which
     # repository it is in, with what keeps git from asking anything unless the user waits for this run
-    # (platform.git_env), and with git's own settings over it
+    # (platform.git_env), and with git's own settings over it; and no terminal for ssh to ask on, unless the user
+    # waits (platform.git_session)
     e = git_env({"LC_ALL": "C", **(env or {})}, user_waits=user_waits)
     try:
-        p = subprocess.run(cmd, capture_output=True, env=e, input=input, timeout=timeout, **({"cwd": cwd} if cwd else {}))
+        p = subprocess.run(cmd, capture_output=True, env=e, input=input, timeout=timeout, **({"cwd": cwd} if cwd else {}),
+                           **git_session(user_waits=user_waits))
     except FileNotFoundError:
         raise GitError("git isn't installed" + (": install Git for Windows (winget install Git.Git)" if os.name == "nt" else "")) from None
     except subprocess.TimeoutExpired:
@@ -60,7 +62,7 @@ def git(repo: str | None, *args: str, env: dict | None = None, check: bool = Tru
 def _run(cmd: list[str], what: str, timeout: float, **kwargs) -> subprocess.CompletedProcess:
     """A program run with its output kept and a time to end by: a GitError when it hasn't ended by then.
     Every program this module starts goes through this or `git`, and each git among them is given
-    platform.git_env: what they read (a repository, its
+    platform.git_env and platform.git_session: what they read (a repository, its
     keys, its signatures) is somebody else's, and a run that nothing ended held the Sync of every
     Trust and app, which Cancel couldn't stop (#839's review, B1-3)."""
     try:
@@ -919,7 +921,8 @@ class Owned:
 
 
 def is_ancestor(repo: str, a: str, b: str) -> bool:
-    return _run(["git", "-C", repo, "merge-base", "--is-ancestor", a, b], "git merge-base", GIT_TIMEOUT, env=git_env()).returncode == 0
+    return _run(["git", "-C", repo, "merge-base", "--is-ancestor", a, b], "git merge-base", GIT_TIMEOUT, env=git_env(),
+                **git_session()).returncode == 0
 
 
 # ---------------------------------------------------------------- signatures
@@ -966,7 +969,8 @@ def _split_commit(raw: bytes) -> tuple[bytes, str]:
 def check_commit(repo: str, commit: str, gpg_keys: list[str] | None = None) -> Check:
     """Check one commit's signature. SSH: any valid signature identifies its key. OpenPGP: only
     keys in gpg_keys can be checked (others report 'nokey' with the issuer fingerprint)."""
-    raw = _run(["git", "-C", repo, "cat-file", "commit", commit], "git cat-file", GIT_TIMEOUT, check=True, env=git_env()).stdout
+    raw = _run(["git", "-C", repo, "cat-file", "commit", commit], "git cat-file", GIT_TIMEOUT, check=True, env=git_env(),
+               **git_session()).stdout
     meta = git(repo, "log", "-1", "--format=%an%x00%ae%x00%cI", commit).strip().split("\x00")
     base = dict(commit=commit, author=meta[0], author_email=meta[1] if len(meta) > 1 else "",
                 date=meta[2] if len(meta) > 2 else "")
@@ -1057,7 +1061,7 @@ def _check_gpg(repo: str, commit: str, keys: list[str], base: dict) -> Check:
             if revokers:
                 revoked.append((own, revokers))
         out = _run(["git", "-C", repo, "-c", f"gpg.program={gpg}", "verify-commit", "--raw", commit], "git verify-commit", GPG_TIMEOUT,
-                   env=git_env(env)).stderr.decode("utf-8", "replace")   # gpg status lines
+                   env=git_env(env), **git_session()).stderr.decode("utf-8", "replace")   # gpg status lines
         status = git(repo, "-c", f"gpg.program={gpg}", "log", "-1", "--format=%G?%x00%GF%x00%GP%x00%GS", commit, env=env).strip().split("\x00")
         code = status[0]
         fpr = (status[2] if len(status) > 2 and status[2] else status[1] if len(status) > 1 else "").upper()
@@ -1600,7 +1604,7 @@ def signatures(repo: str, commits: list[str]) -> dict[str, str]:
     if not commits:
         return {}
     out = _run(["git", "-C", repo, "cat-file", "--batch"], "git cat-file", GIT_TIMEOUT, input="".join(f"{c}\n" for c in commits).encode(),
-               env=git_env()).stdout
+               env=git_env(), **git_session()).stdout
     found, at = {}, 0
     for c in commits:
         end = out.find(b"\n", at)
