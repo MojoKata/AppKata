@@ -445,6 +445,52 @@ def test_a_sandbox_tests_folder_is_a_short_one_of_the_systems_that_goes_when_the
                 assert conftest.has_short_paths(os.path.basename(path)[:-3]), path
 
 
+# #1057's review, P4-3: the folder's removal set the mode of whatever couldn't be removed and of the folder that
+# held it, so a short folder that was gone, a link, or still written into left the system's temp place its
+# owner's alone, where the run's user owns that place. Held on a stand-in for the system's place, with each case
+# the review names, a link a test left inside, and what the handler is for: what a test made read-only still goes.
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes, and links a user may make")
+def test_removing_a_tests_short_folder_changes_no_mode_outside_it_and_none_through_a_link(tmp_path, monkeypatch):
+    system, others = tmp_path / "system-temp", tmp_path / "somebody-elses"
+    system.mkdir()
+    os.chmod(system, 0o1777)                                         # as /tmp is
+    others.mkdir()
+    (others / "kept").write_text("x")
+    os.chmod(others, 0o755)
+    mode = lambda path: oct(os.stat(path).st_mode & 0o7777)          # noqa: E731
+    unchanged = lambda: (mode(system), mode(others), os.listdir(others)) == ("0o1777", "0o755", ["kept"])      # noqa: E731
+    # a folder that is gone already: nothing to do, and nothing of the place it was in is touched
+    conftest._remove(system / "ak-gone")
+    assert unchanged()
+    # a folder that is a link (to somebody else's folder): it isn't followed, and what it names keeps its mode
+    os.symlink(others, system / "ak-link")
+    conftest._remove(system / "ak-link")
+    assert unchanged() and os.path.islink(system / "ak-link")
+    # a folder that can't be removed at the end (a program still writes into it, a mount): it stays, as it was
+    base = system / "ak-busy"
+    (base / "t").mkdir(parents=True)
+    os.chmod(base, 0o750)
+    real = os.rmdir
+    monkeypatch.setattr(os, "rmdir", lambda path, *args, **kw: (_ for _ in ()).throw(OSError("busy")) if os.fspath(path) == str(base) else real(path, *args, **kw))
+    conftest._remove(base)
+    monkeypatch.undo()
+    assert unchanged() and os.listdir(base) == [] and mode(base) == "0o750"
+    # what the handler is for: a folder a test made read-only goes with what it holds, a pathlib path or a string,
+    # and a link in it goes without the mode of what it names changing
+    for base in (system / "ak-full", str(system / "ak-text")):
+        made = os.path.join(base, "t", "read-only")
+        os.makedirs(os.path.join(made, "deeper"))
+        with open(os.path.join(made, "deeper", "file"), "w") as f:
+            f.write("x")
+        os.symlink(others, os.path.join(made, "a-link"))
+        os.symlink(others / "kept", os.path.join(made, "deeper", "a-links-file"))
+        os.chmod(os.path.join(made, "deeper"), 0o500)
+        os.chmod(made, 0o500)
+        conftest._remove(base)
+        assert not os.path.lexists(base) and unchanged()
+    assert sorted(os.listdir(system)) == ["ak-busy", "ak-link"]
+
+
 # ---- the run's place has a short name (conftest.short_name; #1057's review, P4-4) ----
 # Qt names a local server's socket in the temp place, and with the run's place in its checkout the tests of one
 # AppKata finding another failed once the checkout's path was 75 bytes ("QLocalServer::listen: Name error"). How it

@@ -447,11 +447,23 @@ def has_short_paths(module_name):
 
 def _remove(folder):
     """Remove a test's folder with all that is in it: what a test made read-only too. What still can't go stays
-    (a mount a test left), and the next run's check of the system's place is none of this one's."""
+    (a mount a test left), and the next run's check of the system's place is none of this one's.
+
+    A mode is changed only of what is inside `folder`, and never through a link. It was changed of whatever
+    couldn't be removed and of the folder that held it, so when that was `folder` itself (gone already, a link, a
+    folder a program still wrote into, a mount) the system's temp place was set to its owner's alone, and a link
+    a test left had the mode of what it named changed (#1057's review, P4-3). How it slipped past: no tier's user
+    owns `/tmp`, where the change fails and nothing shows. The class is a cleanup that reaches what it didn't
+    make, so what it may touch is said by where it is, here."""
+    folder = os.path.abspath(os.fspath(folder))
+    if not os.path.lexists(folder):
+        return
+
     def again(function, path, _):
         try:
-            os.chmod(os.path.dirname(path), 0o700)
-            os.chmod(path, 0o700)
+            for inside in (os.path.dirname(os.fspath(path)), os.fspath(path)):
+                if inside.startswith(folder + os.sep) and not os.path.islink(inside):
+                    os.chmod(inside, 0o700)
             function(path)
         except OSError:
             pass
