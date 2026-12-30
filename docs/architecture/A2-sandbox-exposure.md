@@ -3,8 +3,8 @@
 Everything of the host a sandboxed app can see: each mount, environment variable, device, socket,
 identifier and network reach a generated launcher gives it, when, and which sentence of the
 requirements says so. A test of one thing its writer thought of asks whether that thing is
-hidden; this table lists what is in view, so what nobody thought to hide is written down too: the
-launcher binds `/sys`, with its MAC addresses and USB serials.
+hidden; this table, the exposure inventory, lists what is in view, so what nobody thought to hide
+is written down too: the launcher binds `/sys`, with its MAC addresses and USB serials.
 
 `tests/test_sandbox_exposure.py` keeps this table true from both sides:
 
