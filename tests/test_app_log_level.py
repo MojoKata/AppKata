@@ -31,13 +31,20 @@ LINE = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[(\d+)\] ([A-Z]+) +([\w.-]+)
 
 
 def _lines(folder):
-    """The App log in `folder`, previous file first: (level, logger, words) of each line."""
+    """The App log in `folder`, previous file first: (level, logger, words) of each line. A message of several
+    lines (Qt has them) is one, its later lines with its words."""
     found = []
     for name in (applog.PREVIOUS, applog.CURRENT):
         path = os.path.join(str(folder), name)
         if os.path.exists(path):
             with open(path, encoding="utf-8") as f:
-                found += [LINE.fullmatch(line).group(2, 3, 4) for line in f.read().splitlines()]
+                for line in f.read().splitlines():
+                    begins = LINE.fullmatch(line)
+                    if begins:
+                        found.append(begins.group(2, 3, 4))
+                    else:
+                        assert found, line
+                        found[-1] = (*found[-1][:2], found[-1][2] + "\n" + line)
     return found
 
 
@@ -294,6 +301,46 @@ def test_a_start_sets_the_level_stored_before_its_first_line_and_qts_debug_lines
     # the choice made in the start is the one the next start finds
     if then:
         assert json.loads((data / "gui.json").read_text(encoding="utf-8"))["appLogLevel"] == then
+
+
+# What the setting is for (R14.6.1), on the real start: AppKata itself as a process of its own, at Debug, with
+# `QSG_INFO=1` in its environment, its window drawn offscreen. Qt's "null" graphics backend runs Qt Quick's own
+# renderer and needs no graphics card (the offscreen platform draws in software unless a backend is asked for by
+# name), so what Qt Quick says of how the window is drawn is said here as an installed build says it, and it has
+# to be in the App log: before the setting it was written nowhere. The Windows VM has the same check with
+# Direct3D's name in the line.
+def test_a_start_at_debug_with_qsg_info_writes_what_its_window_is_drawn_with_to_the_app_log(tmp_path):
+    import time
+    home, data = tmp_path / "home", tmp_path / "data"
+    home.mkdir()
+    data.mkdir()
+    (data / "gui.json").write_text(json.dumps({"appLogLevel": "debug"}), encoding="utf-8")
+    # a home of the start's own, and no forge to reach: the start asks the network nothing this test waits for
+    env = {name: value for name, value in os.environ.items() if not name.startswith("XDG_") and name not in ("APPKATA_LOG_DIR", "QT_LOGGING_RULES")}
+    env.update(PYTHONPATH=os.pathsep.join(p for p in sys.path if p), HOME=str(home), LOCALAPPDATA=str(home / "Local"), APPKATA_DATA=str(data), QT_QPA_PLATFORM="offscreen",
+               QSG_INFO="1", QT_QUICK_BACKEND="rhi", QSG_RHI_BACKEND="null", http_proxy="http://127.0.0.1:9", https_proxy="http://127.0.0.1:9")
+
+    def drawn_with():
+        return [words.splitlines()[0] for level, logger, words in _lines(data / "logs")
+                if (level, logger) == ("DEBUG", "appkata.qt") and words.startswith("Creating QRhi with backend ")]
+
+    with open(tmp_path / "stdout.txt", "w") as out, open(tmp_path / "stderr.txt", "w") as err:
+        ran = subprocess.Popen([sys.executable, "-B", "-m", "appkata.app", "--data-dir", str(data)], env=env, cwd=HERE, stdout=out, stderr=err)
+        try:
+            deadline = time.monotonic() + 300         # for a busy machine: the window is drawn in a second or two
+            while not drawn_with() and ran.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.1)
+        finally:
+            ran.kill()
+            ran.wait()
+    said = (tmp_path / "stderr.txt").read_text(encoding="utf-8", errors="replace")
+    assert len(drawn_with()) == 1 and drawn_with()[0].startswith("Creating QRhi with backend Null for window "), (
+        "the start never wrote what Qt Quick draws its window with to the App log", ran.returncode, _lines(data / "logs")[-20:], said[-2000:])
+    # ...after it said it started, and that its level is Debug; and to the App log alone
+    words = [words.splitlines()[0] for _, _, words in _lines(data / "logs")]
+    started = next(i for i, line in enumerate(words) if line.startswith("AppKata started (pid "))
+    assert words[started + 1] == "App log level: Debug" and started + 1 < words.index(drawn_with()[0])
+    assert "Creating QRhi" not in said
 
 
 def test_the_requirements_say_the_setting_as_it_is_built():
