@@ -7536,3 +7536,65 @@ def test_the_mockups_texts_that_name_the_app_are_the_windows_words_or_listed_wit
     speaks = re.compile(r"\bAppKata (can't|couldn't|doesn't|won't|will|looks|asks|only|keeps to|adds|downloads|installs it|shows)\b|by AppKata\b|let AppKata\b|with AppKata\b")
     assert [(line, text) for line, text in texts if speaks.search(text) and text not in _MOCKUP_ONLY] == []
     assert len([t for _, t in texts if _names_it(t)]) > 30         # (the reader reads: the names on buttons and titles are there)
+
+
+# #1042's Windows VM run, item 3 (Dec 30; fixed in #1057). With Qt's caches told their places in the data folder (CR1
+# #1026), Qt still made an empty `%LOCALAPPDATA%\AppKata\AppKata\cache\qtpipelinecache-<abi>\` at every start, with
+# `--data-dir` too, where R1.8 says "never in a place of Qt's own choosing". Why (qsgrhisupport.cpp at Qt 6.12.1):
+# Qt Quick has a pipeline cache of its own beside the file AppKata names, on unless it is turned off, in a folder
+# under Qt's cache place for the application; and to look for a file to read it makes that folder
+# (automaticPipelineCacheDir), whenever no file to read is named. AppKata names its file to read only once there is
+# one, and on Windows there never is: Direct3D keeps only shaders it compiled from source, and Qt Quick's own come
+# compiled, so Qt has nothing to save and writes no file (finalizePipelineCache; qrhid3d11.cpp). How it slipped
+# past: #1026's test holds what Qt is told, and what Qt then writes was left to the VM's run, the only place that
+# looked. The class is #1026's, "a file AppKata's process writes that AppKata's data folder doesn't hold", so a real
+# Qt window is drawn here, set up as AppKata's start sets Qt up, with a QRhi that needs no graphics card, and what
+# Qt left in its own place afterward is read: nothing.
+_ONE_WINDOW = """
+import os, sys
+from appkata import app as appkata_app
+folder = appkata_app.qt_cache_in_the_data_folder()          # as main() does, before Qt is
+from PySide6.QtCore import QStandardPaths, QUrl
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickView
+app = QGuiApplication(sys.argv[:1])
+app.setApplicationName("AppKata")
+app.setOrganizationName("AppKata")
+view = QQuickView()
+view.setSource(QUrl.fromLocalFile(sys.argv[1]))
+view.frameSwapped.connect(app.quit)
+view.show()
+app.exec()
+view.destroy()
+del view
+print(folder)
+print(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation))
+"""
+
+
+def test_qt_keeps_its_caches_in_the_data_folder_and_makes_nothing_in_a_place_of_its_own(tmp_path):
+    import subprocess
+    import sys
+    from appkata import app
+    qml = tmp_path / "one.qml"
+    qml.write_text('import QtQuick\n\nRectangle {\n    width: 200; height: 100\n    Text { anchors.centerIn: parent; text: "one window" }\n}\n')
+    home, data = tmp_path / "home", tmp_path / "data"
+    home.mkdir()
+    set_by_appkata = ("QML_DISK_CACHE_PATH", "QSG_RHI_PIPELINE_CACHE_SAVE", "QSG_RHI_PIPELINE_CACHE_LOAD", "QT_DISABLE_SHADER_DISK_CACHE")
+    env = {name: value for name, value in os.environ.items() if name not in set_by_appkata and not name.startswith("XDG_")}
+    # a home of the test's own, so Qt's own place is in it; and a QRhi, which the offscreen platform has only when asked
+    # for by name (it draws with the software backend otherwise, which has no pipeline and makes no such folder)
+    env.update(PYTHONPATH=os.pathsep.join(p for p in sys.path if p), HOME=str(home), LOCALAPPDATA=str(home / "Local"), APPKATA_DATA=str(data),
+               QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="rhi", QSG_RHI_BACKEND="null", QSG_INFO="1")
+    # (the deadline is for a busy machine: the window draws in under a second)
+    ran = subprocess.run([sys.executable, "-B", "-c", _ONE_WINDOW, str(qml)], env=env, capture_output=True, text=True, timeout=300)
+    assert ran.returncode == 0, ran.stderr
+    assert "Creating QRhi with backend Null" in ran.stderr and "Shader/pipeline cache collection: 1" in ran.stderr, ran.stderr
+    folder, qts_own = ran.stdout.split("\n")[:2]
+    assert folder == os.path.join(str(data), app.QT_CACHE) and qts_own.startswith(str(home)) and os.path.basename(qts_own) == "AppKata", ran.stdout
+    # the compiled QML is in the data folder, and Qt's own place holds nothing: it had `qtpipelinecache-<abi>`
+    assert [name for name in os.listdir(os.path.join(folder, "qml")) if name.endswith(".qmlc")], os.listdir(folder)
+    left = [os.path.relpath(os.path.join(at, name), qts_own) for at, folders, files in os.walk(qts_own) for name in folders + files]
+    assert left == [], left
+    # whatever else the window's start made under the home is none of Qt's caches either
+    assert not [at for at, _, _ in os.walk(str(home)) if "qtpipelinecache" in at or "qmlcache" in at or "qtshadercache" in at]

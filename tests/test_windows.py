@@ -5596,6 +5596,10 @@ def test_on_windows_qts_caches_are_kept_in_the_data_folder_and_the_uninstaller_r
         assert os.environ["QML_DISK_CACHE_PATH"] == os.path.join(folder, "qml")
         assert os.environ["QSG_RHI_PIPELINE_CACHE_SAVE"] == os.path.join(folder, "pipeline.bin")
         assert "QSG_RHI_PIPELINE_CACHE_LOAD" not in os.environ                  # nothing to read yet: Qt warns of a file that isn't there
+        # ...and the caches Qt keeps by itself, in a place of its own that nothing can name, are off: with no file to
+        # read named, Qt Quick made `qtpipelinecache-<abi>` there at every start to look for one (#1042's Windows VM
+        # run, item 3; tests/test_backend.py draws a window and reads what Qt left)
+        assert os.environ["QT_DISABLE_SHADER_DISK_CACHE"] == "1"
         assert platform.child_env(frozen_home="") == {**users, **given}         # this process's own: no started program is given them
         # the next start reads what this one saved
         with open(os.path.join(folder, "pipeline.bin"), "wb") as f:
@@ -5609,6 +5613,10 @@ def test_on_windows_qts_caches_are_kept_in_the_data_folder_and_the_uninstaller_r
     monkeypatch.setattr(platform, "_own", {})
     app.qt_cache_in_the_data_folder()
     assert os.environ["QML_DISK_CACHE_PATH"] == "D:\\qml" and platform.child_env(frozen_home="")["QML_DISK_CACHE_PATH"] == "D:\\qml"
+    monkeypatch.setattr(os, "environ", {**users, "QT_DISABLE_SHADER_DISK_CACHE": "0"})
+    monkeypatch.setattr(platform, "_own", {})
+    app.qt_cache_in_the_data_folder()
+    assert os.environ["QT_DISABLE_SHADER_DISK_CACHE"] == "0" == platform.child_env(frozen_home="")["QT_DISABLE_SHADER_DISK_CACHE"]
     # a data folder that can't be made changes nothing: Qt keeps its own place
     monkeypatch.setattr(os, "environ", dict(users))
     monkeypatch.setattr(platform, "_own", {})

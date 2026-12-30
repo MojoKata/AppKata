@@ -634,7 +634,21 @@ def qt_cache_in_the_data_folder() -> str:
     left the folder behind (CR1 #1026; #1022's VM run). Qt has no one setting for the place, so each cache is
     told its own: the QML cache its folder, and the pipeline cache its file, which is read only once there is one
     (Qt warns of a file to load that isn't there). They are settings of this process's own, written as each is
-    (set_own), so no program AppKata starts is given them, and one the user set stays the user's."""
+    (set_own), so no program AppKata starts is given them, and one the user set stays the user's.
+
+    Qt's shader caches of its own making are turned off besides (`QT_DISABLE_SHADER_DISK_CACHE`): they have no
+    setting for their place. Qt Quick keeps a pipeline cache by itself, beside the file named here, in
+    `qtpipelinecache-<abi>` under its own cache place, and makes that folder just to look for a file to read
+    whenever none is named (qsgrhisupport.cpp, automaticPipelineCacheDir; Qt 6.12.1). With the file to save named
+    and none yet to read, every start made the folder, empty, in the place this function is there to keep Qt out
+    of, with `--data-dir` too (#1042's Windows VM run, item 3; a first start on Linux did the same). The setting
+    turns off that cache, and the one Qt's OpenGL programs have in the same place, and leaves the file named here
+    in use: Qt collects for a named file whatever the setting says.
+
+    There may never be a file. Qt writes one at the window's end only when it has something to keep, which on
+    Windows it has not: Direct3D's cache holds the shaders Qt compiled from source while it ran, and Qt Quick's own
+    come compiled (qrhid3d11.cpp, compileHlslShaderSource). AppKata draws with no shader of its own, so there
+    `pipeline.bin` isn't written, and that is no fault."""
     from appkata_core.platform import data_dir, set_own
     folder = os.path.join(data_dir(), QT_CACHE)
     try:
@@ -646,6 +660,7 @@ def qt_cache_in_the_data_folder() -> str:
     set_own("QSG_RHI_PIPELINE_CACHE_SAVE", pipeline, unless_set=True)
     if os.path.isfile(pipeline):
         set_own("QSG_RHI_PIPELINE_CACHE_LOAD", pipeline, unless_set=True)
+    set_own("QT_DISABLE_SHADER_DISK_CACHE", "1", unless_set=True)
     return folder
 
 
