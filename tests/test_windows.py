@@ -6941,8 +6941,10 @@ def test_windows_is_asked_why_with_every_sharing_allowed_and_nothing_made():
     import inspect
     from appkata_core import applog
     source = inspect.getsource(applog._why_refused)
-    assert "append, share_all, open_existing, normal = 0x0004, 0x0007, 3, 0x0080" in source
-    assert "kernel32.CreateFileW(path, append, share_all, None, open_existing, normal, None)" in source
+    # (for writing, GENERIC_WRITE, which is what Python's own open of the log asks: it asked FILE_APPEND_DATA alone,
+    # 0x0004, a question a file may answer otherwise than the open it is asked about: #1042's review, P1-305)
+    assert "write, share_all, open_existing, normal = 0x40000000, 0x0007, 3, 0x0080" in source and "0x0004" not in source
+    assert "kernel32.CreateFileW(path, write, share_all, None, open_existing, normal, None)" in source
     assert 'ctypes.WinDLL("kernel32", use_last_error=True)' in source and "return ctypes.get_last_error() or 5" in source
     assert "kernel32.CloseHandle(handle)" in source
     calls = [ast.unparse(n.func) for n in ast.walk(ast.parse(inspect.getsource(applog.TwoFileHandler._write_kept).lstrip())) if isinstance(n, ast.Call)]

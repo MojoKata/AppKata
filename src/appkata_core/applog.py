@@ -27,7 +27,7 @@ _SHARING_VIOLATION, _LOCK_VIOLATION = 32, 33        # Windows' codes for a file,
 
 
 def _why_refused(path: str) -> int:
-    """Windows' own code for why a file can't be opened to add to it, 0 where it can (now): 32
+    """Windows' own code for why a file can't be opened for writing, as Python opens it to add to it, 0 where it can (now): 32
     while another program has it and doesn't share it for writing, 5 ("Access is denied") for a
     file or a folder that is read-only or not the user's to write. Asked of Windows itself, with
     every sharing allowed and nothing made: Python's own `open` says "Permission denied" for both."""
@@ -38,8 +38,12 @@ def _why_refused(path: str) -> int:
                                      ctypes.c_void_p]
     kernel32.CreateFileW.restype = ctypes.c_void_p
     kernel32.CloseHandle.argtypes, kernel32.CloseHandle.restype = [ctypes.c_void_p], wintypes.BOOL
-    append, share_all, open_existing, normal = 0x0004, 0x0007, 3, 0x0080       # FILE_APPEND_DATA; read, write and delete; OPEN_EXISTING
-    handle = kernel32.CreateFileW(path, append, share_all, None, open_existing, normal, None)
+    # With the access the open that failed asked for: Python's `open(path, "ab")` is the C runtime's open for
+    # writing, which asks GENERIC_WRITE. It asked for FILE_APPEND_DATA alone, so a file the user may add to and
+    # not write (an ACL that grants the one right) opened here, which counts as a hold, while every real open was
+    # denied: its lines were kept and tried again for a minute, #1035's own case (#1042's review, P1-305).
+    write, share_all, open_existing, normal = 0x40000000, 0x0007, 3, 0x0080     # GENERIC_WRITE; read, write and delete; OPEN_EXISTING
+    handle = kernel32.CreateFileW(path, write, share_all, None, open_existing, normal, None)
     if handle in (None, ctypes.c_void_p(-1).value):                           # INVALID_HANDLE_VALUE
         return ctypes.get_last_error() or 5
     kernel32.CloseHandle(handle)
