@@ -198,14 +198,27 @@ class Preview:
 
 
 def trust_name(url: str, content: str) -> str:
+    """What a Trust is called until the user names it: its repository's owner and name, or its file's title (R7.6.3).
+
+    The repository is the one the address was read to (gitsig.locate): an address of a file names it by a
+    `name.git` part or a forge's words, and the name was read from the whole address as a Source's is
+    (urls.parse), which knows neither, so `https://example.org/jo/reviews.git/docs/AppKata.md` was
+    "docs / AppKata.md" where the same Trust by its repository's address is "jo / reviews" (#1042's review,
+    P1-103)."""
+    repository = url
     try:
-        r = urls.parse(url)
+        repository = gitsig.locate(url).clone_url
+        repository = repository[:-4] if repository[-4:].lower() == ".git" else repository      # (in capitals too, which urls.parse leaves)
+    except gitsig.GitError:
+        pass
+    try:
+        r = urls.parse(repository)
         if r.kind == "forge":
             return f"{r.owner.split('/')[-1]} / {r.name}" if r.owner else r.name
     except ValueError:
         pass
     m = re.search(r"^#\s+(.+)$", content or "", re.M)
-    return m.group(1).strip() if m else os.path.basename(url.rstrip("/"))
+    return m.group(1).strip() if m else os.path.basename(repository.rstrip("/"))
 
 
 @dataclass

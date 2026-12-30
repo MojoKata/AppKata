@@ -1,6 +1,7 @@
 """Trust verification against real git repositories (R7.6, R10.7, R10.8)."""
 
 import contextlib
+import inspect
 import json
 import os
 import re
@@ -6146,6 +6147,39 @@ def test_a_git_part_before_a_forges_words_ends_the_repository_and_r7_6_1_says_th
 def test_an_https_address_of_a_file_ends_its_repository_at_the_first_part_that_ends_in_git(url, repository, path):
     assert gitsig.locate(url) == gitsig.Location(repository, path) == gitsig.locate(f" {url}\n")
     assert gitsig.https_target(repository) is not None          # the repository is an address git is given
+
+
+# #1042's review, P1-103 (Low, a regression: #1010 made the form addable). A Trust was named by reading its address
+# as a Source's (`urls.parse`), which knows nothing of the `.git` rule: one added from
+# `https://example.org/jo/reviews.git/docs/AppKata.md` was "docs / AppKata.md" in Add trust's preview, the Trust's
+# row, the Audit and an export, where R7.6.3 has the repository's owner and name. How it slipped past: #1010's test
+# holds what `locate` reads, and no test asks what a Trust of such an address is called. The class: an address read
+# twice, by two readers. So the name is made from what `locate` read, and held here for every row of both tables.
+TRUSTS_NAME = {"in-the-repository": "jo / reviews", "in-a-folder": "jo / reviews", "a-repository-at-the-host": "reviews", "a-user-and-a-port": "c / reviews",
+               "the-first-such-part": "jo / reviews", "in-capitals": "jo / Reviews", "percent-encoded-in-the-file": "jo / reviews",
+               "a-host-of-another-script": "jo / reviews", "a-file-named-as-a-repository-is": "jo / reviews",
+               "a-folder-named-raw": "jo / reviews", "a-folder-named-blob": "jo / reviews", "a-folder-src-branch": "jo / reviews",
+               "a-dash-and-the-words-further-on": "jo / reviews", "the-words-in-capitals": "jo / reviews", "the-words-straight-after": "jo / reviews",
+               "a-dash-straight-after": "jo / reviews", "src-branch-straight-after": "jo / reviews", "github-straight-after": "jo / reviews",
+               "the-part-is-the-branch": "jo / reviews", "the-part-is-in-the-file": "jo / reviews", "the-part-is-the-word": "jo / reviews"}
+
+
+def test_a_trust_added_from_a_files_address_is_named_after_its_repository(tmp_path):
+    from appkata_core import transfer
+    rows = {**A_FILE_WITHOUT_A_FORGES_WORDS, **A_GIT_PART_AND_A_FORGES_WORDS}
+    assert set(rows) == set(TRUSTS_NAME)
+    for row, (url, repository, *_rest) in rows.items():
+        # the same name as the Trust by its repository's address, whatever the file says its title is
+        at_the_host = row == "a-repository-at-the-host"            # no owner there: the file's title, or the repository's name
+        assert sync.trust_name(url, "") == TRUSTS_NAME[row] == sync.trust_name(repository, ""), row
+        assert sync.trust_name(url, "# Jo's picks\n") == ("Jo's picks" if at_the_host else TRUSTS_NAME[row]) == sync.trust_name(repository, "# Jo's picks\n"), row
+    # a forge's address, an SSH one and a repository's are named as before, and an address that is none by the file's title
+    assert sync.trust_name("https://github.com/jo/reviews/blob/main/docs/AppKata.md", "") == "jo / reviews" == sync.trust_name("git@example.org:jo/reviews.git", "")
+    assert sync.trust_name("nothing", "# Picks\n") == "Picks" and sync.trust_name("nothing", "") == "nothing"
+    # the two places a Trust is named: Add trust's preview and an import with no name of its own
+    source = inspect.getsource(sync) + inspect.getsource(transfer)
+    assert source.count("trust_name(") == 3 and "Preview(url, trust_name(url, content)" in source and 'sync.trust_name(t["url"], "")' in source
+    assert "the repo owner and name, or the file's title" in " ".join(reqdocs.item("R7.6.3").split())
 
 
 @pytest.mark.parametrize("url", [pytest.param(url, id=name) for name, url in NO_PART_ENDS_THE_REPOSITORY.items()])
