@@ -192,9 +192,18 @@ def test_the_runs_temp_place_is_its_checkouts_and_a_tests_own_is_a_folder_in_it(
         assert "/temp/" in f.read().split()
     assert conftest.RUN_TEMP in (conftest.TESTS_TEMP, conftest.SYSTEM_TEMP)
     if conftest.RUN_TEMP == conftest.TESTS_TEMP:
-        assert [os.environ[name] for name in conftest.TEMP_NAMES] == [conftest.TESTS_TEMP] * len(conftest.TEMP_NAMES)
+        assert [os.environ[name] for name in conftest.TEMP_NAMES] == [conftest.RUN_TEMP_NAME] * len(conftest.TEMP_NAMES)
+        # ...by a short name, a link to it in the system's own temp place, which leaves a socket named in it room
+        # whatever the checkout's path (P4-4); on Windows, where a local server's name is no path, by its own
+        named = conftest.RUN_TEMP_NAME
+        if os.name == "nt":
+            assert named == conftest.TESTS_TEMP
+        else:
+            assert os.path.islink(named) and os.path.realpath(named) == os.path.realpath(conftest.TESTS_TEMP)
+            assert os.path.dirname(named) == conftest.SHORT_TEMP and re.fullmatch(r"akr-[0-9a-f]{8}", os.path.basename(named))
+            assert len(os.fsencode(named)) + len("/appkata-") + 12 <= conftest.SOCKET_MAX == 106
     else:               # a run that can't write its checkout keeps the system's (a sandbox tier's container)
-        assert not os.access(conftest.TESTS_TEMP, os.W_OK)
+        assert not os.access(conftest.TESTS_TEMP, os.W_OK) and conftest.RUN_TEMP_NAME == conftest.RUN_TEMP
     assert conftest.TEMP_NAMES == (("TMPDIR", "TEMP", "TMP") if os.name == "nt" else ("TMPDIR",))
     # pytest's own folders are in it, and so is the test's own, beside its tmp_path
     assert conftest._within(tmp_path, conftest.RUN_TEMP) and conftest._within(own_temp, conftest.RUN_TEMP)
@@ -209,7 +218,7 @@ def test_the_runs_temp_place_is_its_checkouts_and_a_tests_own_is_a_folder_in_it(
     said = subprocess.run([sys.executable, "-c", "import os, tempfile; print(os.environ.get('TMPDIR')); print(tempfile.gettempdir())"],
                           capture_output=True, text=True, check=True).stdout.splitlines()
     if conftest.RUN_TEMP == conftest.TESTS_TEMP:
-        assert said == [conftest.RUN_TEMP, conftest.RUN_TEMP], said
+        assert said == [conftest.RUN_TEMP_NAME, conftest.RUN_TEMP_NAME], said
     # what is within a place: the place, and what is under it, never a folder that only starts with its name
     for inside in (own_temp, os.path.join(own_temp, "a", "b")):
         assert conftest._within(inside, own_temp)
@@ -243,9 +252,10 @@ def test_makes_its_temp_files_in_its_own_place(tmp_path):
 def test_a_program_it_starts_has_the_runs_temp_place():
     said = subprocess.run([sys.executable, "-c", "import os, tempfile; print(os.environ['TMPDIR']); print(tempfile.gettempdir())"],
                           capture_output=True, text=True, check=True).stdout.splitlines()
-    assert said == [conftest.RUN_TEMP, conftest.RUN_TEMP] and conftest.RUN_TEMP == conftest.TESTS_TEMP, said
+    assert said == [conftest.RUN_TEMP_NAME, conftest.RUN_TEMP_NAME] and conftest.RUN_TEMP == conftest.TESTS_TEMP, said
+    assert os.path.realpath(conftest.RUN_TEMP_NAME) == os.path.realpath(conftest.RUN_TEMP)
     if os.name == "nt":
-        assert os.environ["TEMP"] == os.environ["TMP"] == conftest.RUN_TEMP
+        assert os.environ["TEMP"] == os.environ["TMP"] == conftest.RUN_TEMP_NAME == conftest.RUN_TEMP
 
 
 def test_another_program_writes_in_the_systems_temp_place():
@@ -276,6 +286,7 @@ def test_a_program_it_starts_leaves_a_checks_folder():
 def test_has_the_systems_temp_place():
     up = os.path.dirname
     assert conftest.RUN_TEMP == conftest.SYSTEM_TEMP == up(up(up(tempfile.gettempdir()))) != conftest.TESTS_TEMP     # (pytest's own folders are there too)
+    assert conftest.RUN_TEMP_NAME == conftest.RUN_TEMP                       # by its own name, as it was started with
 '''
 OUTSIDE_HEADING = " failed: temp files made outside the run's temp place, "
 TEMP_HEADING = " failed: folders of Add trust's Check left in the run's temp place during the run"
@@ -432,6 +443,80 @@ def test_a_sandbox_tests_folder_is_a_short_one_of_the_systems_that_goes_when_the
         with open(path, encoding="utf-8") as f:
             if "XDG_RUNTIME" + "_DIR" in f.read():                  # (written in two, so this file is none of them)
                 assert conftest.has_short_paths(os.path.basename(path)[:-3]), path
+
+
+# ---- the run's place has a short name (conftest.short_name; #1057's review, P4-4) ----
+# Qt names a local server's socket in the temp place, and with the run's place in its checkout the tests of one
+# AppKata finding another failed once the checkout's path was 75 bytes ("QLocalServer::listen: Name error"). How it
+# slipped past, and the class: conftest's comment. Held by a run in a checkout whose path is longer than any
+# socket's name, which names a socket where Qt names AppKata's and finds it in the checkout; by what a name is
+# where no link can be made; and, in tests/test_backend.py, by Qt's own listening in this run's place.
+INNER_NAME = '''import os
+import socket
+import subprocess
+import sys
+import tempfile
+import conftest
+
+
+def test_names_a_socket_in_the_temp_place():
+    named, name = os.environ[conftest.TEMP_NAMES[0]], "appkata-" + "0" * 12        # as Qt names AppKata's (single.server_name)
+    assert named == conftest.RUN_TEMP_NAME and conftest.RUN_TEMP == conftest.TESTS_TEMP and len(conftest.RUN_TEMP) > 150
+    said = subprocess.run([sys.executable, "-c", "import os, sys, tempfile; print(os.environ[sys.argv[1]]); print(tempfile.gettempdir())", conftest.TEMP_NAMES[0]],
+                          capture_output=True, text=True, check=True).stdout.splitlines()
+    assert said == [named, named], said                    # a program the test starts has the name, and Python takes it as it is
+    if os.name != "nt":
+        at = os.path.join(named, name)
+        assert len(os.fsencode(at)) <= conftest.SOCKET_MAX and len(os.fsencode(named)) == len("/akr-12345678") + len(conftest.SHORT_TEMP), at
+        with socket.socket(socket.AF_UNIX) as s:
+            s.bind(at)
+        assert os.path.exists(os.path.join(conftest.RUN_TEMP, name))       # in the checkout, by the place's own path
+        os.unlink(at)
+        try:
+            from PySide6.QtCore import QCoreApplication
+            from PySide6.QtNetwork import QLocalServer
+        except ImportError:                                  # (a Python without Qt: the sandbox tiers', a run inside tier 1's)
+            pass
+        else:
+            app, server = QCoreApplication.instance() or QCoreApplication([]), QLocalServer()
+            assert server.listen(name), server.errorString()
+            assert server.fullServerName() == at and os.path.exists(os.path.join(conftest.RUN_TEMP, name))
+            server.close()
+    with tempfile.NamedTemporaryFile() as f:                 # the test's own temp place, and pytest's folders, are the checkout's own paths
+        assert conftest._within(f.name, conftest.RUN_TEMP) and f.name.startswith(conftest.RUN_TEMP)
+    with open(os.environ["WHERE"], "w") as f:
+        f.write(named)
+'''
+
+
+def test_the_runs_temp_place_has_a_name_short_enough_for_a_socket_whatever_its_checkouts_path(tmp_path, monkeypatch):
+    checkout, where = tmp_path / ("a-checkout-" + "c" * 150) / "checkout", tmp_path / "where"
+    monkeypatch.setenv("WHERE", str(where))
+    rc, out, _ = _run(tmp_path, inner=INNER_NAME, checkout=checkout)
+    assert rc == 0 and "1 passed" in out and OUTSIDE_HEADING not in out, out
+    named, place = where.read_text(), str(checkout / "temp" / "tests")
+    (pytests,) = os.listdir(place)                               # pytest's own folders, and no socket left
+    assert pytests.startswith("pytest-of-")
+    if os.name == "nt":
+        assert named == place
+        return
+    # the name was the run's alone, in the system's own temp place, and went with the run
+    assert os.path.dirname(named) == conftest.SHORT_TEMP and re.fullmatch(r"akr-[0-9a-f]{8}", os.path.basename(named)) and not os.path.lexists(named)
+    # a name: a link in the folder asked for, another where one is taken, and the place itself where none can be made
+    short = tmp_path / "short"
+    short.mkdir()
+    names = iter(["11111111", "11111111", "22222222", "33333333"])
+    monkeypatch.setattr(conftest.secrets, "token_hex", lambda n: next(names))
+    first, second = conftest.short_name(place, short), conftest.short_name(place, short)
+    assert (first, second) == (str(short / "akr-11111111"), str(short / "akr-22222222")) and os.readlink(first) == os.readlink(second) == place
+    assert conftest.short_name(place, tmp_path / "no-such-folder") == place
+    # ...and it goes when the run's process ends, not when a process a test forked does
+    conftest._unlink(first, os.getpid() + 1)
+    assert os.path.islink(first)
+    conftest._unlink(first, os.getpid())
+    conftest._unlink(first, os.getpid())                         # (gone already: nothing to do)
+    assert not os.path.lexists(first) and os.path.isdir(place)   # the link, never the place
+    conftest._unlink(second, os.getpid())
 
 
 # ---- a gpg home's sockets (conftest.gpg_home_too_long; #1057's CI run on 92b24c4) ----

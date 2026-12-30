@@ -43,20 +43,30 @@ checkout's tests left there failed another's run.
   makes anything, so every pytest run has it, however it was started; on Windows `TEMP` and `TMP`
   too, which programs read there. `scripts/test-tier1.sh` sets it as well, and mounts the folder
   into its container, which sees the rest of the checkout read-only.
+- The variable names the place by a short name, not by the checkout's path: a link to it in the
+  system's own temp place, `/tmp/akr-<8 characters>`, the run's alone and removed when the run's
+  process ends (`conftest.short_name`; a run that was killed leaves its link, which holds
+  nothing). Programs name sockets in the temp place, and a socket's path is 106 bytes at most
+  as Qt, gpg and its agent take it, one less than Linux does: Qt names a local server's
+  `<TMPDIR>/<name>`, AppKata's own is `appkata-<12 hex>`, and by the checkout's path it failed
+  to listen ("QLocalServer::listen: Name error") once that path was 75 bytes, which a worktree's
+  soon is. By the link the path is 17 bytes and the name, whatever the checkout's, and what is
+  made there is in the checkout all the same. On Windows the variables name the place itself:
+  a local server's name is no path there.
 - pytest's own folders land there (`pytest-of-<user>/pytest-<n>`, each test's `tmp_path` in one).
   pytest keeps its last three runs and removes older ones as a run starts (`pyproject.toml`).
 - Python's `tempfile` lands there: each test has a folder of its own for it, `<tmp_path>.temp`
   beside its `tmp_path`, which goes when pytest clears that run.
 - A program a test starts is given the variable, so its temp files are in `temp/tests` itself.
-  It isn't given the test's own folder: Qt and others name sockets in the temp place, and a
-  socket's path is 107 bytes at most.
+  It isn't given the test's own folder, whose path is pytest's and as long as the checkout's:
+  the sockets Qt and others name in the temp place need the short name.
 - A run fails when `tempfile` made anything outside the place, and names each file with its test
   (Python's audit events `tempfile.mkstemp` and `tempfile.mkdtemp`). A test that needs a folder
   elsewhere (a folder of `/tmp` itself, a path short enough for a socket) says so where it makes
   it, inside `conftest.outside_on_purpose()`.
 - The sandbox's tests keep a short folder of the system's temp place instead
   (`conftest.SHORT_PATHS`: `tests/test_sandbox*.py` and the other files the launcher tiers run).
-  A Unix socket's path is 107 bytes at most, those tests lay a session's sockets out under
+  A Unix socket's path is 107 bytes at most on Linux, those tests lay a session's sockets out under
   `tmp_path` (the bus filter's is `run/appkata/bus-<16 hex>.<pid>`), and under a checkout's
   `temp/tests` the path is past the limit, in tier 1's container too; the sandbox also reads
   `/tmp` as one of the system's places, which some of those tests ask it about. So the folder is

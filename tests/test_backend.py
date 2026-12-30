@@ -3192,6 +3192,35 @@ def test_a_setups_reason_that_finds_no_appkata_running_opens_no_window_and_is_ke
             ) in " ".join(req[req.index("R2.11.5. "):req.index("R2.11.6. ")].split())
 
 
+# #1057's review, P4-4: Qt names the socket in the temp place, which was the checkout's `temp/tests` by its own
+# path, and in a checkout of 75 bytes or more every test here that listens failed with "QLocalServer::listen: Name
+# error". The run's place has a short name now (conftest.short_name), and this holds Qt's own answer in it: where
+# it names AppKata's socket, that the name fits, and where its limit is (conftest.SOCKET_MAX).
+@pytest.mark.skipif(os.name == "nt", reason="a local server's name is no path on Windows")
+def test_the_socket_one_appkata_finds_another_by_has_a_name_qt_takes_in_the_runs_temp_place(be, tmp_path, monkeypatch):
+    import conftest
+    from PySide6.QtNetwork import QLocalServer
+    from appkata import single
+    monkeypatch.setenv("APPKATA_DATA", str(tmp_path))
+    server, name = QLocalServer(), single.server_name()
+    assert re.fullmatch(r"appkata-[0-9a-f]{12}", name) and server.listen(name), server.errorString()
+    at = server.fullServerName()
+    server.close()
+    assert at == os.path.join(conftest.RUN_TEMP_NAME, name) and len(os.fsencode(at)) <= conftest.SOCKET_MAX, at
+    # Qt's limit, in a folder of the test's own: a path of SOCKET_MAX bytes listens, and one byte more doesn't
+    with conftest.outside_on_purpose():
+        import tempfile
+        folder = tempfile.mkdtemp(prefix="ak-", dir=conftest.SHORT_TEMP)
+    try:
+        for size, listens in ((conftest.SOCKET_MAX, True), (conftest.SOCKET_MAX + 1, False)):
+            server, path = QLocalServer(), os.path.join(folder, "s" * (size - len(os.fsencode(folder)) - 1))
+            assert len(os.fsencode(path)) == size and server.listen(path) is listens, (size, server.errorString())
+            server.close()
+    finally:
+        import shutil
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 # #845's review, U07-2. How it slipped past: #889's test above runs the setup's start with no AppKata at all, and
 # the hand-over itself was run by no test: only its place in main()'s text was read. Between "an AppKata took it"
 # and "none is there" is an AppKata that accepts the connection and reads nothing, which it is for the last moment

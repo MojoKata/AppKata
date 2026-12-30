@@ -15,10 +15,12 @@ And every test's own home (issue #718), below: `own_home` and the check of AppKa
 And the run's own temp place, in its checkout (the owner's decision of Dec 30), with every test's own folder in it
 (#1057's review, P2-1): `take_tests_temp`, `own_temp`, and the checks of what the run made outside it and of Add
 trust's Checks left in it. And a gpg home's sockets, which a run's place is too long for where the system keeps
-them in the home (#1057's CI run on 92b24c4): `gpg_home_too_long`.
+them in the home (#1057's CI run on 92b24c4): `gpg_home_too_long`. And the run's place by a short name, for
+the sockets programs name in the temp place (#1057's review, P4-4): `short_name`.
 And the real system, read by every module that reads it as it loads, before a test stands in for another
 (#1057's round 3; the owner's decision of Dec 30): READS_THE_SYSTEM, at the end."""
 
+import atexit
 import contextlib
 import functools
 import importlib
@@ -26,6 +28,7 @@ import json
 import os
 import pathlib
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -177,7 +180,8 @@ def pytest_terminal_summary(terminalreporter):
 
 
 def temp_place():
-    return f"temp place: {RUN_TEMP}" + ("" if RUN_TEMP == TESTS_TEMP else f" (the system's: {TESTS_TEMP} can't be written by this run)")
+    return (f"temp place: {RUN_TEMP}" + ("" if RUN_TEMP == TESTS_TEMP else f" (the system's: {TESTS_TEMP} can't be written by this run)")
+            + ("" if RUN_TEMP_NAME == RUN_TEMP else f", named {RUN_TEMP_NAME}"))
 
 
 def pytest_report_header(config):
@@ -290,30 +294,86 @@ SYSTEM_TEMP = tempfile.gettempdir()
 TESTS_TEMP = os.path.join(ROOT, "temp", "tests")
 # what names the temp place: Python reads the first of the three that is set, and a program on Windows reads the other two
 TEMP_NAMES = ("TMPDIR", "TEMP", "TMP") if os.name == "nt" else ("TMPDIR",)
+# The longest path of a Unix socket that every program takes: Qt's local server listens at 106 bytes and not at
+# 107 ("QLocalServer::listen: Name error"), and gpg and its agent are the same (below); Linux itself takes 107.
+SOCKET_MAX = 106
+
+
+def systems_own_temp(candidates=("/tmp", "/var/tmp")):
+    """The system's own temp place, by its path, whatever names one for this run: the first of `candidates` that
+    is a folder this run can write, each of them one of the system's places to the sandbox (sandbox.SYSTEM_PLACES).
+    Where none will do, and on Windows, where a user's temp place has no path of its own, the place the run was
+    started with (SYSTEM_TEMP)."""
+    if os.name != "nt":
+        for place in candidates:
+            if os.path.isdir(place) and os.access(place, os.W_OK | os.X_OK):
+                return place
+    return SYSTEM_TEMP
+
+
+SHORT_TEMP = systems_own_temp()
+
+
+# ---- the run's place has a short name (#1057's review, P4-4) ----
+# Programs name sockets in the temp place: Qt names a local server's `<TMPDIR>/<name>`, and AppKata's own, by
+# which a second start finds the first, is `appkata-<12 hex>` (single.server_name). With the run's place in its
+# checkout that path was as long as the checkout's: past SOCKET_MAX once the checkout's path was 75 bytes, which
+# a worktree under `.claude/worktrees/` soon is, and the tests of one AppKata finding another then failed with
+# "QLocalServer::listen: Name error" and nothing that said why. How it slipped past: the
+# checkouts the change was run in were shorter, and the limit was written down as one byte more than Qt takes.
+# The class is SHORT_PATHS's once more, "a socket in a folder whose path is long", for a socket a program names
+# in the temp place it is told. So the variable names the run's place by a link to it in the system's own temp
+# place, `akr-<8 characters>`: what is made there is in the checkout as before, and its path is 17 bytes and a
+# name, whatever the checkout's is. Qt, Python and the programs a test starts take the name as it is given;
+# pytest reads the place behind it, so a test's tmp_path is the checkout's own path.
+def short_name(place, short=None):
+    """A short name for `place`: a link to it in the system's own temp place (`short`, SHORT_TEMP), its name the
+    run's alone and gone when this process ends. The place itself on Windows, where a local server's name is no
+    path and a link is an administrator's to make, and where no link can be made."""
+    if os.name == "nt":
+        return place
+    for _ in range(100):
+        link = os.path.join(short or SHORT_TEMP, "akr-" + secrets.token_hex(4))
+        try:
+            os.symlink(place, link)
+        except FileExistsError:              # (another run's)
+            continue
+        except OSError:
+            break
+        atexit.register(_unlink, link, os.getpid())
+        return link
+    return place
+
+
+def _unlink(link, pid):
+    if os.getpid() == pid and os.path.islink(link):      # (not as a process a test forked ends)
+        os.unlink(link)
 
 
 def take_tests_temp(place=TESTS_TEMP):
     """Make `place` the run's temp place, for this process and every program it starts, and return the place the
-    run has. Where the checkout can't be written it is the system's, as before: the sandbox tiers' containers see
-    the checkout read-only and are removed with all they wrote when their run ends (scripts/test-sandbox.sh), and
-    such a run says which place it has before its count (pytest_terminal_summary)."""
+    run has with the name the variable gives it (short_name). Where the checkout can't be written the place is
+    the system's, as before, by its own name: the sandbox tiers' containers see the checkout read-only and are
+    removed with all they wrote when their run ends (scripts/test-sandbox.sh), and such a run says which place
+    it has before its count (pytest_terminal_summary)."""
     try:
         os.makedirs(place, exist_ok=True)
     except OSError:
-        return SYSTEM_TEMP
+        return SYSTEM_TEMP, SYSTEM_TEMP
     if not os.access(place, os.W_OK | os.X_OK):
-        return SYSTEM_TEMP
+        return SYSTEM_TEMP, SYSTEM_TEMP
+    named = short_name(place)
     for name in TEMP_NAMES:
-        os.environ[name] = place
+        os.environ[name] = named
     tempfile.tempdir = None                  # (Python read the variable once, for SYSTEM_TEMP: it reads it again)
     # A test's folders are inside this checkout now, and git looks upward from a folder for its repository: a
     # folder of a test that is no repository would be this checkout's to every git run in it. git is told to
     # look no higher than the run's place, where it found none above the system's.
     os.environ["GIT_CEILING_DIRECTORIES"] = os.pathsep.join([os.path.realpath(place), *filter(None, [os.environ.get("GIT_CEILING_DIRECTORIES")])])
-    return place
+    return place, named
 
 
-RUN_TEMP = take_tests_temp()
+RUN_TEMP, RUN_TEMP_NAME = take_tests_temp()
 CHECKS = "appkata-trust-"                # what sync._preview_trust names the folder of a Check
 
 
@@ -376,20 +436,6 @@ def outside_on_purpose():
 # of its own, had the same.
 SHORT_PATHS = ("test_sandbox", "test_platform_matrix", "test_booted", "test_channels", "test_launcher_golden")   # a test file's name, or its start
 
-
-def systems_own_temp(candidates=("/tmp", "/var/tmp")):
-    """The system's own temp place, by its path, whatever names one for this run: the first of `candidates` that
-    is a folder this run can write, each of them one of the system's places to the sandbox (sandbox.SYSTEM_PLACES).
-    Where none will do, and on Windows, where a user's temp place has no path of its own, the place the run was
-    started with (SYSTEM_TEMP)."""
-    if os.name != "nt":
-        for place in candidates:
-            if os.path.isdir(place) and os.access(place, os.W_OK | os.X_OK):
-                return place
-    return SYSTEM_TEMP
-
-
-SHORT_TEMP = systems_own_temp()
 
 
 _short_bases = []    # each SHORT_PATHS test's folder of this run, removed as its test ends and once more as the run does
@@ -476,7 +522,6 @@ def another_tmp_path(tmp_path, tmp_path_factory, short_base):
 # own: tier 1's container gives its user a runtime folder (scripts/lib-tier1.sh), as every system AppKata runs
 # on does. And where a run has none (a login without a session, another container), a home too long fails where
 # it is handed to a program, naming the home and what is missing, never as gpg's "exit status 2".
-GPG_SOCKET_MAX = 106                     # bytes of a socket's name that gpg and its agent take
 GPG_SOCKETS = {False: "S.gpg-agent.browser", True: "S.gpg-agent"}    # the longest name a home's programs use: an agent's, or (True) a run's that starts none
 OWN_GPG_HOMES = "appkata-gpg-"           # AppKata's own homes (gitsig.py): it starts no agent in one, which tests/test_trust.py holds it to
 _gpg_in_homes = []   # gpg's answer, once asked: whether this system keeps a home's sockets in the home
@@ -508,13 +553,13 @@ def gpg_home_too_long(home):
     home = home.rstrip("/")
     socket = GPG_SOCKETS[os.path.basename(home).startswith(OWN_GPG_HOMES)]
     size = len(os.fsencode(home)) + 1 + len(socket)
-    if size <= GPG_SOCKET_MAX:
+    if size <= SOCKET_MAX:
         return ""
     if not _gpg_in_homes:
         _gpg_in_homes.append(gpg_keeps_sockets_in(home))
     if not _gpg_in_homes[0]:
         return ""
-    return (f"gpg home too long: {home}/{socket} is {size} bytes, and gpg takes a socket's name of {GPG_SOCKET_MAX} at most. This system keeps"
+    return (f"gpg home too long: {home}/{socket} is {size} bytes, and gpg takes a socket's name of {SOCKET_MAX} at most. This system keeps"
             f" a gpg home's sockets in the home: its user has no runtime folder (/run/user/{os.getuid()}), which a desktop's login gives"
             " and tier 1's container has (scripts/lib-tier1.sh). Run the tests where there is one, or from a shorter path.")
 
