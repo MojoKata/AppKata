@@ -917,7 +917,9 @@ def run_held(file: str, sha256: str, program: str, args: str = "", timeout: floa
 
 
 def run_hidden(cmd: list[str], **kw) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, capture_output=True, text=True, creationflags=CREATE_NO_WINDOW if IS_WINDOWS else 0, **kw)
+    """A command run to its end with no console window, its output kept: as text in Windows' own code page, which
+    its own commands write, unless the caller asks for the bytes (`text=False`)."""
+    return subprocess.run(cmd, capture_output=True, **{"text": True, "creationflags": CREATE_NO_WINDOW if IS_WINDOWS else 0, **kw})
 
 
 def powershell(script: str, env: dict | None = None, timeout: float = 120, started: bool = False) -> str:
@@ -2403,10 +2405,15 @@ def git_gpg() -> str:
     its TimeoutExpired left here as it was, and a Trust's row showed it."""
     try:
         from .platform import git_env
-        p = run_hidden(["git", "--exec-path"], timeout=10, env=git_env())
-    except (OSError, subprocess.TimeoutExpired):
+        p = run_hidden(["git", "--exec-path"], timeout=10, env=git_env(), text=False)
+    except (OSError, subprocess.SubprocessError):
         return ""
-    d = os.path.normpath(p.stdout.strip()) if p.returncode == 0 and p.stdout.strip() else ""
+    # git writes its folder in UTF-8, whatever Windows' code page is. It was read as text in that code page: a
+    # folder with `é` came out as two other letters, no file was found there and the check said "gpg isn't
+    # installed"; and one with a byte the code page has no character for (`Á`, `Í`, `Ï`, `Ð`, `Ý` in UTF-8) left
+    # here as a UnicodeDecodeError, shown raw in the Trust's row (#1042's review, P1-262).
+    said = p.stdout.decode("utf-8", "replace").strip()
+    d = os.path.normpath(said) if p.returncode == 0 and said else ""
     if not os.path.isabs(d):
         return ""
     for _ in range(4):

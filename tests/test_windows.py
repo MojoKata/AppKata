@@ -7364,7 +7364,9 @@ def test_git_for_windows_gpg_is_found_only_under_the_folder_git_names(monkeypatc
     def git_says(out, code=0):
         def run(cmd, kw):
             assert cmd == ["git", "--exec-path"] and kw["timeout"] == 10
-            return subprocess.CompletedProcess(cmd, code, out if kw.get("text", True) else out.encode(), "" if kw.get("text", True) else b"")
+            # (git writes UTF-8; read as text it is decoded as Windows does, strictly and in its own code page: P1-262 below)
+            raw = out.encode("utf-8")
+            return subprocess.CompletedProcess(cmd, code, raw.decode("cp1252") if kw.get("text", True) else raw, "" if kw.get("text", True) else b"")
         return run
 
     def raises(error):
@@ -7385,6 +7387,26 @@ def test_git_for_windows_gpg_is_found_only_under_the_folder_git_names(monkeypatc
     os.remove(found)
     answers.append(git_says(exec_path + "\n"))
     assert w.git_gpg() == "" and answers == []                                    # none under git's folder: not the current folder's
+    # #1042's review, P1-262 (Low, latent, an additional finding): git's answer is UTF-8, and was read as text in
+    # Windows' code page, strictly. A folder with an accent was then another folder, where no gpg is ("gpg isn't
+    # installed"), and one with a byte that code page has no character for raised UnicodeDecodeError out of the check,
+    # as any error of the run but an OSError did. How it slipped past: no test called git_gpg, and Git's own folder
+    # is ASCII on the VM. The class: a program's output read in a coding it wasn't written in.
+    for user in ("Jos\u00e9", "\u00c1ngel", "\u0399\u03c9\u03ac\u03bd\u03bd\u03b1", "\u00d0or\u00f0e \u00cf"):
+        root = tmp_path / user / "Git"
+        (root / "usr" / "bin").mkdir(parents=True)
+        (root / "usr" / "bin" / "gpg.exe").write_text("")
+        (root / "mingw64" / "libexec" / "git-core").mkdir(parents=True)
+        answers.append(git_says(str(root / "mingw64" / "libexec" / "git-core") + "\n"))
+        assert w.git_gpg() == str(root / "usr" / "bin" / "gpg.exe"), user
+    for error in (subprocess.CalledProcessError(1, ["git"]), subprocess.SubprocessError("no answer")):
+        answers.append(raises(error))
+        assert w.git_gpg() == ""
+    answers.append(lambda cmd, kw: subprocess.CompletedProcess(cmd, 0, b"\xff\xfe not a path \x81", b""))        # bytes that are no UTF-8: no folder
+    assert w.git_gpg() == "" and answers == []
+    monkeypatch.undo()
+    assert w.run_hidden([__import__("sys").executable, "-c", "print('text')"]).stdout.strip() == "text"                  # a command's output is text, as before
+    assert w.run_hidden([__import__("sys").executable, "-c", "print('bytes')"], text=False).stdout.strip() == b"bytes"
     import reqdocs
     assert ("On every system the gpg that verifies a signature is one in a folder the user's PATH names by an absolute path, or Git for "
             "Windows' own under the folder git names: never one in the folder AppKata was started in, unless the PATH names that "
