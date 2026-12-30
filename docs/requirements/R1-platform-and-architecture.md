@@ -3,18 +3,17 @@
 R1.1. AppKata runs on what its tests cover (`docs/testing.md`):
 
 - Linux x86_64:
-  - Linux Mint 22.3, the current release.
-  - LMDE 7, Mint's Debian edition, its current release.
+  - Linux Mint 22.3.
+  - LMDE 7, Mint's Debian edition.
   - Ubuntu 24.04 LTS.
   - Ubuntu 26.04 LTS.
   - Ubuntu 22.04 LTS, without the sandbox: the AppImage is built there, for its glibc (2.35), and
     starts there, but sandboxing (R17) isn't tested on it.
 
   A later Mint or LMDE release joins once the tests move to it. Package channels (R16) use apt and
-  Flatpak. Fedora, RHEL and the other RPM-based distributions aren't supported until RPM packaging
-  is taken up again, and openSUSE isn't supported.
+  Flatpak. Fedora, RHEL, the other RPM-based distributions and openSUSE aren't supported.
 - Windows 10 22H2, the last release, with every update up to its end of support, x64. Windows 11
-  isn't tested yet. Earlier Windows 10 releases aren't supported, nor is Windows on arm64.
+  isn't supported. Earlier Windows 10 releases aren't supported, nor is Windows on arm64.
 
 R1.2. Everything is written in Python, and AppKata runs on the Python its release carries: the
 AppImage and the Windows installer each carry one, of one version for
@@ -76,7 +75,7 @@ R1.6. Distribution:
   R3-32). From the computer it takes only
   libraries every R1.1 distro's desktop installs: glibc, the GCC runtime, zlib, zstd and Brotli,
   GLib, D-Bus, OpenGL and EGL, Fontconfig and FreeType, X11 and XCB, xkbcommon, Wayland, OpenSSL 3
-  and Kerberos (GSSAPI), each listed by library in `packaging/appimage-host-libs.txt` (R3-31). Qt
+  and Kerberos (GSSAPI), each listed by library in `packaging/appimage-host-libs.txt`. Qt
   also uses GTK 3 for its theme and the desktop portal where the desktop has them, and does without
   them otherwise.
 - Windows: a signed Inno Setup installer, for the current user by default, without a UAC prompt
