@@ -19,8 +19,7 @@ R1.2. Everything is written in Python, and AppKata runs on the Python its releas
 AppImage and the Windows installer each carry one, of one version for
 both, with one PySide6, both set in `packaging/versions.env`. Running from source is for development
 only, never a way to install AppKata, and uses that same version (`scripts/python-standalone.sh`
-fetches it); the tests run AppKata's code on it too (review 3, R3-21: from source on Debian 12's own
-Python 3.11.2, no tarball could be installed). The one exception is what a sandboxed app's launcher
+fetches it); the tests run AppKata's code on it too. The one exception is what a sandboxed app's launcher
 runs on the computer's own `python3`, the file-argument helper and the `xdg-open` shim (R17.6.2,
 R17.6.3): they work on the `python3` and `gi` of every platform whose sandbox R1.1 supports, the oldest
 being Mint 22.3's and Ubuntu 24.04's 3.12.
@@ -72,8 +71,7 @@ R1.6. Distribution:
   unlikely to accept. The AppImage is AppKata's only form on Linux, so there are no `.deb` or
   `.rpm` packages, which would also compete with the package manager over AppKata's own updates
   (R2.11.4). It carries its Python, PySide6's Qt, RE2 (which runs download filters, R2.6.4) and
-  the xcb-util libraries Qt's X11 plugin needs, which no Debian-family desktop installs (review 3,
-  R3-32). From the computer it takes only
+  the xcb-util libraries Qt's X11 plugin needs, which no Debian-family desktop installs. From the computer it takes only
   libraries every R1.1 distro's desktop installs: glibc, the GCC runtime, zlib, zstd and Brotli,
   GLib, D-Bus, OpenGL and EGL, Fontconfig and FreeType, X11 and XCB, xkbcommon, Wayland, OpenSSL 3
   and Kerberos (GSSAPI), each listed by library in `packaging/appimage-host-libs.txt`. Qt

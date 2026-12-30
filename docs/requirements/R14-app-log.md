@@ -19,7 +19,7 @@ R14.2.1. An app AppKata launches (R4.3.1.1) writes its own output to `logs/apps/
 same folder, keyed by the install's own id (R17.6), so two apps with one name each have their own
 (appended under a dated line at each launch; past 2 MB the file becomes `<id>-prev.log`), and its
 last lines are copied into the App log when it exits. A log an older AppKata kept by name moves to
-its install's id at start, unless two installs share the name (review 2, F14: they shared one log). A sandboxed app
+its install's id at start, unless two installs share the name. A sandboxed app
 started from the app menu, a file manager or a shortcut writes its launcher's errors to the same file
 (the entry passes `--appkata-menu`; from a terminal or a script, stderr stays the caller's), so a
 refused launch leaves the same trace whichever way it was started. If it fails to start — the

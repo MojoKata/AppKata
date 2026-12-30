@@ -70,7 +70,6 @@ differ from its list (review 3, harness B).
 | R17.3.1 | A path with a .. in it is refused | test_a_folder_is_kept_shown_and_mounted_under_one_name_and_never_with_a_dotdot, test_a_review_cannot_write_a_folder_so_that_it_reads_as_another_and_two_ways_of_writing_one_are_one_grant |
 | R17.3.1 | So is a path with a control character in it | test_a_review_whose_folder_has_a_control_character_breaks_nothing_and_is_refused, test_a_hostile_folder_path_is_bound_whole_or_refused_and_the_launcher_stays_valid_shell, test_parse_folders_keeps_every_hostile_path_whole |
 | R17.3.1 | A grant is kept, shown (the summary | test_a_folder_is_kept_shown_and_mounted_under_one_name_and_never_with_a_dotdot, test_a_review_cannot_write_a_folder_so_that_it_reads_as_another_and_two_ways_of_writing_one_are_one_grant |
-| R17.3.1 | Sandbox folders: home bound the real /home). | statement |
 | R17.3.1 | Secrets are refused when a review asks | test_a_secret_folder_is_one_a_review_cannot_grant_but_the_user_can, test_the_users_own_secret_folder_stands_with_a_warning, test_a_chromium_data_folder_is_never_shared_at_its_top_and_what_is_in_it_is_a_secret |
 | R17.3.1 | A review's request shows as refused | test_a_review_cannot_grant_a_secret_folder_and_the_summary_says_so |
 | R17.3.1 | The list is _secret_roots() in | statement |
@@ -236,7 +235,6 @@ differ from its list (review 3, harness B).
 | R17.9 | Only GNOME Wayland needs no warning: the rule | test_the_display_leak_warning_clears_only_gnome_wayland, test_app_detail_shows_the_session_and_bus_caveats_the_backend_has |
 | R17.9 | A desktop's name can mislead, though | test_the_warning_matches_the_display_the_app_gets_and_what_its_compositor_leaks_but_the_listed, test_the_fake_compositors_offer_what_the_table_says_they_leak, harness:wayland, harness:kwin, harness:kwin-lmde7 |
 | R17.9 | The globals only add to the warning; | test_the_warning_matches_the_display_the_app_gets_and_what_its_compositor_leaks_but_the_listed, harness:wayland, harness:kwin, harness:kwin-lmde7 |
-| R17.9 | AppKata's reading of sway, mutter and kwin 5 and 6 | harness:wayland, harness:kwin, harness:kwin-lmde7 |
 | R17.10 | AppArmor setup (where the kernel restricts unprivileged user | statement |
 | R17.10 | There bwrap won't run until an AppArmor profile | harness:launcher-vm, claim |
 | R17.10 | AppKata detects this (a one-off bwrap --unshare-user probe) | test_setup_counts_only_when_bwrap_then_works, test_apps_installed_before_sandbox_support_get_their_launcher_once_it_works, test_the_support_status_matches_what_each_levels_launcher_does_but_the_listed, test_the_first_install_that_needs_the_sandbox_asks_to_set_it_up |
