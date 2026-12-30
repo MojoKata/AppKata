@@ -16,7 +16,9 @@ A start that the running AppKata takes (R1.9) is a line here that says what the 
 link, a start in the tray, the setup's reason), and never the link itself.
 A start writes "AppKata started", with its process id and the system, once it knows it is the one
 AppKata (R1.9), and the tour, which asks nobody, writes it too. A start that hands over to the
-running AppKata, or ends without opening, writes no such line. Every line names the process that
+running AppKata, or ends before it knows it is the one AppKata, writes no such line. A start that
+is the one AppKata and then can't listen for the starts after it (R1.9), or can't load its window,
+has written the line, and ends. Every line names the process that
 wrote it, by its process id in brackets after the time (`[4321]`): a start's lines from before it
 knew it was the one AppKata stand before its "AppKata started" line, and a start that hands over
 writes beside the running AppKata's own.
