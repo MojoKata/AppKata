@@ -3,7 +3,8 @@
 # desktop image (scripts/test-appimage.sh's trace and untrimmed steps: scripts/appimage_trace.sh,
 # then scripts/appimage_trim.py check), so a Qt or Python bump that makes AppKata load a file the
 # trim leaves out (packaging/appimage-trim.txt) fails here. A pull request that changes the pins,
-# the trim list or the tools runs it; else by hand (Actions, appimage-trace, Run workflow).
+# the trim list or the tools runs it (the paths below, which tests/test_workflows.py holds to what
+# the build and the test read); else by hand (Actions, appimage-trace, Run workflow).
 # Each action is pinned by its commit SHA (tests/test_pinned_inputs.py).
 name: appimage-trace
 
@@ -15,6 +16,7 @@ on:
       - packaging/versions.env
       - packaging/appimage-trim.txt
       - scripts/build-appimage.sh
+      - scripts/lib-python.sh
       - scripts/test-appimage.sh
       - scripts/appimage_trace.sh
       - scripts/appimage_trim.py

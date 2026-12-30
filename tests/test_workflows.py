@@ -574,6 +574,73 @@ def test_every_job_a_pull_request_runs_is_skipped_when_its_tree_was_tested():
     assert shortcut_faults(workflows()["mutate.yml"]) == ["there is no changes job"]
 
 
+# #1057's review, P1-6 (a regression of the trace's own pull request). `appimage-trace` runs on a pull request that
+# changes one of the files its `paths` name, and the list left out `scripts/lib-python.sh`, which the AppImage's build
+# sources and which picks the Python the AppImage carries: a change of it built another AppImage with no trace. How
+# it slipped past: the workflow's run proves its steps, and the paths are the one part of it no run can prove, since
+# a path that is missing shows as a run that never started; nothing read the trigger. The class is "a list that
+# decides whether a check runs at all, held by nothing": so the list is held here to what the document says (the
+# pins, the trim list, the AppImage's build and test scripts, the trace's tools, the workflow), and to what the build
+# and the test read by themselves: every file one of them sources is in it.
+TRACED = [".github/workflows/appimage-trace.yml", "packaging/versions.env", "packaging/appimage-trim.txt", "scripts/build-appimage.sh",
+          "scripts/lib-python.sh", "scripts/test-appimage.sh", "scripts/appimage_trace.sh", "scripts/appimage_trim.py"]
+
+
+def triggers(text):
+    """{event: the paths it is held to} of a workflow's `on:`, as this repository writes one; a shape it doesn't know
+    is refused."""
+    lines = text.splitlines()
+    found, event = {}, None
+    for line in lines[lines.index("on:") + 1:]:
+        if re.match(r"\S", line):
+            break
+        named, path = re.fullmatch(r"  (\w+):", line), re.fullmatch(r"      - (\S+)", line)
+        if named:
+            event = named.group(1)
+            found[event] = []
+        elif path and event:
+            found[event].append(path.group(1))
+        else:
+            assert line in ("", "    paths:") and (not line or event), f"in on: {line}"
+    return found
+
+
+def sourced(script):
+    """The files of the repository a shell script reads into itself (`. "$HERE/<file>"`)."""
+    return re.findall(r'(?m)^\. "\$HERE/([^"]+)"', _read(script))
+
+
+def trace_faults(text):
+    faults = []
+    on = triggers(text)
+    if set(on) != {"workflow_dispatch", "pull_request"} or on.get("workflow_dispatch"):
+        faults.append("the trace doesn't run by hand and on a pull request, and on nothing else")
+    paths = on.get("pull_request", [])
+    faults += [f"a change of {path} runs no trace" for path in TRACED if path not in paths]
+    faults += [f"{path} is no file the trace is about" for path in paths if path not in TRACED]
+    return faults
+
+
+def test_the_trim_trace_runs_on_a_change_of_each_file_the_appimage_is_built_and_traced_from():
+    trace = workflows()["appimage-trace.yml"]
+    assert trace_faults(trace) == []
+    assert all(os.path.isfile(written.path(path)) for path in TRACED)
+    # what the build and the test read by themselves is in the list: a file one of them comes to source is asked for here
+    read = sourced("scripts/build-appimage.sh") + sourced("scripts/test-appimage.sh")
+    assert set(read) == {"packaging/versions.env", "scripts/lib-python.sh"} <= set(TRACED), read
+    # what it finds: a path dropped, each of them; one that is no file of the trace's; a trigger more or less
+    for path in TRACED:
+        assert trace_faults(_changed(trace, f"      - {path}\n", "")) == [f"a change of {path} runs no trace"]
+    assert trace_faults(_changed(trace, "      - packaging/versions.env\n", "      - packaging/versions.env\n      - src/**\n")) == [
+        "src/** is no file the trace is about"]
+    for was, now in (("  workflow_dispatch:\n", ""), ("  pull_request:\n", "  push:\n")):
+        assert trace_faults(_changed(trace, was, now))[0] == "the trace doesn't run by hand and on a pull request, and on nothing else"
+    doc = " ".join(_read("docs/github-workflows.md").split())
+    assert ("A pull request that changes `packaging/versions.env`, the trim list, the AppImage's build or test scripts (with "
+            "`scripts/lib-python.sh`, which the build reads), the trace's tools or the workflow runs it, and so does Run workflow on the "
+            "Actions page.") in doc
+
+
 # the release job as it was until CR1's #592: every artifact of the run, and every file of the folder
 AS_IT_WAS = """\
   release:

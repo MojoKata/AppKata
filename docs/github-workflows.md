@@ -233,8 +233,8 @@ Mint 22.3 desktop image: the demo data as the tour makes it, then the AppImage b
 and with nothing left out (`APPKATA_TRIM=0`), then `scripts/test-appimage.sh`'s `trace` and
 `untrimmed` steps ([`build.md`](build.md#linux)). A run fails when AppKata used a file the trim
 leaves out. A pull request that changes `packaging/versions.env`, the trim list, the AppImage's
-build or test scripts, the trace's tools or the workflow runs it, and so does Run workflow on the
-Actions page. It isn't part of `ci`: a failure shows on the pull request's checks, and
+build or test scripts (with `scripts/lib-python.sh`, which the build reads), the trace's tools or
+the workflow runs it, and so does Run workflow on the Actions page. It isn't part of `ci`: a failure shows on the pull request's checks, and
 holds no merge by itself.
 
 ## The Pages site
