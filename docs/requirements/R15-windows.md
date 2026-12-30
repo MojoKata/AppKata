@@ -401,7 +401,7 @@ R15.14. **Registering with Windows.** All of this is under HKCU and needs no UAC
   setting does it for other builds.
 - **Notifications** (R9.3): AppKata sets its AppUserModelID, `AppKata.AppKata`, at startup, the
   same as on its Start-menu shortcut, so its toasts are shown as AppKata's. Clicking an update
-  toast, including one in the Action Center, opens the Apps view.
+  toast, including one in the Action Center, opens the Apps perspective.
 
 R15.15. **git and gpg** (R1.4). When git is missing, AppKata suggests `winget install Git.Git`.
 AppKata looks for `gpg` on the PATH, then in Git for Windows' `usr\bin` (found from

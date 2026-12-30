@@ -328,7 +328,7 @@ R4.5.1. Foreign-installed apps are flagged with an **Installed outside AppKata**
 wherever they appear: Catalog tiles, the App Detail panel, and Source rows. The badge's
 tooltip says where the install was found, and its version if known.
 
-R4.5.2. Foreign-installed apps are never listed in the Apps view (R6) and are never managed by
+R4.5.2. Foreign-installed apps are never listed in the Apps perspective (R6) and are never managed by
 AppKata, unless the user adopts one that a package channel matches exactly (R16.4.2).
 
 R4.5.3. AppKata does not install on top of a foreign install. The Install button is replaced

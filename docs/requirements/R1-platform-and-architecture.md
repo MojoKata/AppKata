@@ -89,7 +89,7 @@ updates (R9.3). On a desktop with no tray, closing the window quits AppKata: it 
 whether the window's own button closes it or the desktop does (Alt+F4, the taskbar's Close window).
 
 R1.7.2. The tray menu has **Open AppKata**, **Check for updates**, an "N updates available"
-item that opens the Apps view, and **Quit AppKata**.
+item that opens the Apps perspective, and **Quit AppKata**.
 
 R1.7.3. Quitting stops all background work. While an install is running or queued, **Quit**
 (from ⋮, the tray, or the shortcut, R5.4; or, on a desktop with no tray, by closing the window,
