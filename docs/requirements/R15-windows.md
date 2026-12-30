@@ -1,6 +1,6 @@
 # R15. Windows
 
-R15.1. AppKata runs on Windows 10 22H2 (fully updated), x64 only; Windows 11 isn't tested yet (R1.1). This section
+R15.1. AppKata runs on Windows 10 22H2 (fully updated), x64 only; Windows 11 isn't supported (R1.1). This section
 collects what is specific to Windows. The sections it refers to still apply.
 
 R15.2. **Elevation.** AppKata runs without administrator rights (what a headless VM can't show of
