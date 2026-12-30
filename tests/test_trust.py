@@ -6228,7 +6228,7 @@ def test_a_trust_is_named_after_its_repository(tmp_path):
     assert sync.trust_name("nothing", "# Picks\n") == "Picks" and sync.trust_name("nothing", "") == "nothing"
     # the two places a Trust is named: Add trust's preview and an import with no name of its own
     source = inspect.getsource(sync) + inspect.getsource(transfer)
-    assert source.count("trust_name(") == 3 and "Preview(url, trust_name(url, content)" in source and 'sync.trust_name(t["url"], "")' in source
+    assert source.count("trust_name(") == 3 and "Preview(url, trust_name(url, content)" in source and 'sync.trust_name(url, "")' in source
     assert "the repo owner and name, or the file's title" in " ".join(reqdocs.item("R7.6.3").split())
 
 
