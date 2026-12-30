@@ -219,10 +219,14 @@ Dialog {
             id: previewView; objectName: "previewView"
             x: 16; y: 44; width: parent.width - 32; height: parent.height - 52
             visible: tabs.preview
-            contentWidth: availableWidth        // nothing to scroll sideways: the text wraps, and only its height is the content's
+            // The content is as wide as the view shows, where the text wraps, and as wide as what doesn't wrap where that
+            // is wider: a code block's line, or a line with no place to break. It was pinned to the view's width ("nothing
+            // to scroll sideways: the text wraps"), so such a line was cut at the right edge and couldn't be scrolled to
+            // (#1042's review, P1-304).
+            contentWidth: Math.max(availableWidth, previewText.contentWidth)
             // As wide as the view shows: the text's parent in a ScrollView is the view's content, which is as wide as the
             // text itself, so `parent.width` gave it no width to wrap at and a long paragraph ran off the right edge (CR1 #1033).
-            MarkdownText { objectName: "previewText"; width: previewView.availableWidth; text: editorArea.text; wrapMode: Text.WordWrap
+            MarkdownText { id: previewText; objectName: "previewText"; width: previewView.availableWidth; text: editorArea.text; wrapMode: Text.WordWrap
                            color: Theme.text; font.pixelSize: 13 }
         }
     }

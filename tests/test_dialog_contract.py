@@ -1200,6 +1200,20 @@ def test_a_reviews_preview_wraps_a_long_paragraph_at_the_width_the_dialog_shows(
         assert text.property("contentWidth") <= text.property("width") + 0.5
         assert text.property("implicitHeight") >= 4 * short                     # twelve times the line, in a view some seven wide
         assert view.property("contentWidth") <= view.property("width") + 0.5    # and the view has nothing to scroll sideways
+        # A line that doesn't wrap, a command in a code block, is wider than the view: the content is then as wide as
+        # the line, so it can be scrolled to, and the paragraph beside it still wraps at the view's width. The content
+        # was pinned to the view's width, and the line was cut at the right edge with nothing to scroll (#1042's
+        # review, P1-304; #1033's test had no text that doesn't wrap).
+        command = "winget install --id Example.App --exact --silent --accept-package-agreements --accept-source-agreements --scope machine --override /quiet"
+        editor.setProperty("text", long + "\n\n```\n" + command + "\n```\n")
+        assert running(lambda: command in text.property("text") and text.property("contentWidth") > view.property("width"), 2)
+        assert text.property("width") == view.property("availableWidth")                         # the text's own width: where a paragraph wraps
+        assert view.property("contentWidth") == text.property("contentWidth") > view.property("availableWidth")
+        flick = view.property("contentItem")
+        assert flick.property("contentWidth") == view.property("contentWidth") and flick.property("contentWidth") > flick.property("width")
+        # ...and back to what wraps: nothing to scroll sideways again
+        editor.setProperty("text", long)
+        assert running(lambda: view.property("contentWidth") <= view.property("width") + 0.5, 2)
     finally:
         root.deleteLater()
         engine.deleteLater()
