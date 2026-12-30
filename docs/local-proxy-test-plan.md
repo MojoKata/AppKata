@@ -48,7 +48,7 @@ MANUAL table, plus `env.txt`, logs and screenshots, and a `.tar.gz` of it all. *
 [`testing.md`](testing.md), "Tracking the runs on GitHub".
 
 **Tested.** `tests/test_sandbox_run.py::test_the_field_test_checks_the_product_and_leaves_the_testers_home_alone`
-runs it on every launcher tier: the Mint 22.3 and LMDE 7 containers and the Ubuntu 24.04 and 26.04
+runs it in every launcher run: the Mint 22.3 and LMDE 7 containers and the Ubuntu 24.04 and 26.04
 VMs. The Mint 22.3 and LMDE 7 desktop VMs, installed from the official ISOs
 (`scripts/test-desktop-vm.sh run mint22.3|lmde7`), run the whole script with `--non-interactive`, as
 a user logged in to Cinnamon: every automatic check passes or is blocked as it should be, and the

@@ -48,7 +48,7 @@ The sandbox's own runs are in containers and VMs (`scripts/test-sandbox.sh`; wha
 `consumers`, `wayland`, `kwin` and `inputmethod`, with `filedialogs-lmde7` and `kwin-lmde7` on LMDE 7
 (real toolkits, the real portal, headless sway, mutter and kwin, PipeWire, IBus and Fcitx 5). Each
 verdict harness prints `EXPECTED: ok` or exits 1.
-Run the launcher tiers after any change to `src/appkata_core/sandbox.py` or `install.py`, and the
+Start the launcher runs after any change to `src/appkata_core/sandbox.py` or `install.py`, and the
 verdict harnesses after a change to the proxy rules, the shim, the marker or the launcher's
 environment words. CI's `launcher` job runs `launcher` and `launcher-lmde7` on every pull request
 ([`github-workflows.md`](github-workflows.md#the-container-runs)); the VMs and the harnesses stay on
@@ -131,7 +131,7 @@ images CI's container runs test on (the package channels' and the sandbox's, `sc
 and `scripts/test-sandbox.sh`) are pinned by digest too, here and in CI alike, so a run that goes red
 always has a commit behind it (the owner, 2026-12-23;
 [`github-workflows.md`](github-workflows.md#what-the-builds-take-from-outside)). The local desktop
-tiers take the same digests from the same place: `scripts/test-appimage.sh` each distribution's
+runs take the same digests from the same place: `scripts/test-appimage.sh` each distribution's
 image, and `scripts/test-desktop-vm.sh` the Ubuntu 24.04 its QEMU and disk tools run on (the
 distributions it tests are their ISOs, each checked against its SHA-256). The two apps the sandboxing
 experiment's local runs put in a sandbox (`scripts/test-sandbox.sh` `probe`, `gui` and `session`:
