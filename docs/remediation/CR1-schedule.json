@@ -1294,6 +1294,7 @@
     "docs/requirements/R17-app-sandboxing/R17.18-what-the-sandbox-doesnt-do.md",
     "docs/requirements/R17-app-sandboxing/R17.3-templates.md",
     "docs/requirements/R17-app-sandboxing/R17.4-the-launcher.md",
+    "docs/requirements/R17-app-sandboxing/R17.5-filtered-session-bus.md",
     "docs/requirements/R17-app-sandboxing/R17.6-app-identity.md",
     "docs/requirements/R17-app-sandboxing/R17.8-sound.md",
     "docs/requirements/R17-app-sandboxing/R17.9-display-and-the-session-warning.md",
