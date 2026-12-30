@@ -99,7 +99,7 @@ def save(path: str, app: str, source: str, tags: list[str], trust: int | None, r
             res.error = f"Commit {res.committed[:7]} isn't signed, so it wasn't pushed."
             return res
         try:
-            gitsig.git(st.top, "push", "--quiet", "origin", "HEAD", timeout=180, user_waits=True)
+            gitsig.git(st.top, "push", "--quiet", "origin", "HEAD", user_waits=True)
             res.pushed = True
         except gitsig.GitError as e:
             res.error = f"Push failed: {e}"

@@ -8503,3 +8503,84 @@ def test_an_imported_trusts_address_is_kept_as_it_was_read_without_the_white_spa
     # white space inside an address is a fault still, and what is taken off is only at its ends
     inside = repo.url.replace("/reviews", "/re views")
     assert transfer.apply(db, Http(), {"trusts": [{**entry, "url": inside}]}, root)["problems"][0].endswith(f"Trust address {gitsig.ADDRESS_FAULTS[gitsig.NO_SPACE]}")
+
+
+# #1057's review, P1-8 (latent; found while the second run's claims were checked). R1.3 lets a sign-in happen in a git
+# the user started and waits for (Add trust's Check, a review's save, its push and its amend with signing), and
+# those gits ended at the time set for a git that asks nothing: two minutes, three for the push. A sign-in that
+# takes longer (a browser's, with a second factor; an askpass window left a moment) ended in "git clone timed out"
+# with the window still open. How it slipped past: the mark decided what a run may ask and nothing asked how long
+# an answer may take; one constant served both kinds of run. The class is "a limit set for a machine's answer,
+# met by a person's", so the mark that lets a run ask also gives it a person's time, in the one function every
+# marked run goes through, and its message says how long that was.
+def test_a_git_the_user_waits_for_has_time_for_a_sign_in_and_says_how_long_it_waited(env, monkeypatch, tmp_path):
+    import sys
+    from appkata_core import platform, review
+    assert (gitsig.GIT_TIMEOUT, gitsig.USER_WAITS_TIMEOUT) == (120, 600)
+    repo, db, root = env
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", ssh_seed=A)
+    # each real run, by its mark: Add trust's Check, a Sync, a review's save with its push, the amend
+    given, real, watched = [], subprocess.run, [True]
+
+    def run(cmd, *args, **kw):
+        if watched[0] and cmd[0] == "git":
+            given.append((next((a for a in cmd if a in ("clone", "fetch", "commit", "push")), cmd[-1]), kw["timeout"], "GIT_TERMINAL_PROMPT" not in kw["env"]))
+        return real(cmd, *args, **kw)
+    for name in platform.GIT_NEVER_ASKS:                 # (the user's own are none, so a run that may ask is one without them)
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(subprocess, "run", run)
+    p = sync.preview_trust(Http(), repo.url)
+    assert not p.error and {(what, limit) for what, limit, waits in given if waits} == {("clone", 600)}, given
+    assert len(given) > 3 and {limit for _, limit, waits in given if not waits} == {120}
+    del given[:]
+    tid = sync.add_trust(db, p, root)
+    sync.sync_trust(db, Http(), tid, root)
+    assert any(what == "fetch" for what, _, _ in given) and {(limit, waits) for _, limit, waits in given} <= {(120, False), (gitsig.GPG_TIMEOUT, False)}, given
+    watched[0] = False
+    mine, origin = str(tmp_path / "mine"), str(tmp_path / "origin.git")
+    for args in (["init", "-q", "--bare", "-b", "main", origin], ["init", "-q", "-b", "main", mine], ["-C", mine, "remote", "add", "origin", origin],
+                 ["-C", mine, "config", "user.name", "Me"], ["-C", mine, "config", "user.email", "me@example.org"],
+                 ["-C", mine, "config", "commit.gpgsign", "false"]):
+        real(["git", *args], check=True, capture_output=True)
+    watched[0] = True
+    del given[:]
+    real_git = gitsig.git
+    # (as git says of a signed commit: this one isn't, and what is watched is the push that allows, and the amend without its -S)
+    monkeypatch.setattr(gitsig, "git", lambda top, *args, **kw: "G\n" if args[:2] == ("log", "-1") else real_git(top, *(a for a in args if a != "-S"), **kw))
+    res = review.save(os.path.join(mine, "AppKata.md"), "Xz", "https://github.com/tukaani-project/xz", [], 5, 4, "", commit=True, push=True)
+    assert res.committed and res.pushed and review.amend_signed(os.path.join(mine, "AppKata.md")).committed
+    assert [(what, limit) for what, limit, waits in given if waits] == [("commit", 600), ("push", 600), ("commit", 600)], given
+    assert {limit for _, limit, waits in given if not waits} == {120}
+    monkeypatch.setattr(gitsig, "git", real_git)
+    monkeypatch.setattr(subprocess, "run", real)
+    # a real run that outlasts the time of a git that asks nothing: an ssh that takes three seconds to give up, as a
+    # person takes time to answer, with that time set to one second. Unmarked, the git is ended; marked, it is waited
+    # for. (The stand-in's sleep is the answer that is slow in coming: what is checked is that no deadline cuts it.)
+    monkeypatch.setattr(gitsig, "GIT_TIMEOUT", 1)
+    monkeypatch.setattr(gitsig, "USER_WAITS_TIMEOUT", 120)
+    stand_in = tmp_path / "slow_ssh.py"
+    stand_in.write_text("import sys, time\ntime.sleep(3)\nsys.stderr.write('Permission denied (publickey).\\n')\nsys.exit(255)\n")
+    slow = {"GIT_SSH_COMMAND": f'"{sys.executable}" "{stand_in}"'.replace("\\", "/"), "GIT_SSH_VARIANT": "ssh"}
+    with pytest.raises(gitsig.GitError, match="^git ls-remote timed out$"):
+        gitsig.git(None, "ls-remote", "--", "ssh://git@example.org/jo/reviews.git", env=slow)
+    with pytest.raises(gitsig.GitError) as answered:
+        gitsig.git(None, "ls-remote", "--", "ssh://git@example.org/jo/reviews.git", env=slow, user_waits=True)
+    assert "timed out" not in str(answered.value), answered.value         # git's own line about a repository it couldn't read
+    # ...and one that outlasts a person's time too says how long that was, wherever it is shown
+    monkeypatch.setattr(gitsig, "USER_WAITS_TIMEOUT", 600)
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: (_ for _ in ()).throw(subprocess.TimeoutExpired(cmd, kw["timeout"])) if cmd[1] == "clone" else real(cmd, **kw))
+    assert sync.preview_trust(Http(), repo.url).error == "git clone timed out after 10 minutes"
+    with pytest.raises(gitsig.GitError, match="^git clone timed out$"):
+        gitsig.fetch(gitsig.locate(repo.url), str(tmp_path / "unmarked" / "repo"))
+    # a time a call names is that call's, marked or not
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: (_ for _ in ()).throw(subprocess.TimeoutExpired(cmd, kw["timeout"])))
+    for mark, said in ((False, "git status timed out"), (True, "git status timed out after 3 minutes")):
+        with pytest.raises(gitsig.GitError) as e:
+            gitsig.git(None, "status", timeout=180, user_waits=mark)
+        assert str(e.value) == said
+    monkeypatch.setattr(subprocess, "run", real)
+    assert "timeout=" not in inspect.getsource(review)                   # no marked run names a shorter one
+    said = " ".join(reqdocs.item("R1.3").split())
+    assert ("A git the user waits for has ten minutes to end, time for a sign-in, where one that asks nothing has two, and one that isn't "
+            "done by then says how long it waited.") in said

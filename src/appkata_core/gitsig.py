@@ -22,6 +22,10 @@ from .http import _IDNA_DOTS, _LONGEST_NAME, _LONGEST_PART, _a_host
 from .platform import child_env, git_env, git_session
 
 GIT_TIMEOUT = 120
+# ...and of a git the user started and waits for (`user_waits`), which may ask them to sign in (R1.3): a person's
+# time, where GIT_TIMEOUT is a machine's. A sign-in in a browser with a second factor, or an askpass window left a
+# moment, ended at two minutes in "git clone timed out", its window still open (#1057's review, P1-8).
+USER_WAITS_TIMEOUT = 600
 GPG_TIMEOUT = 60                # one gpg run, and git's one run of gpg for a commit (verify-commit)
 # What is read of the keys a Trust publishes (R10.7.1): so many files, none over a size, so much in all
 KEY_FILES, KEY_FILE_BYTES, KEY_BYTES = 64, 256 * 1024, 1024 * 1024
@@ -37,7 +41,12 @@ class KeysOverLimit(GitError):
 
 
 def git(repo: str | None, *args: str, env: dict | None = None, check: bool = True, input: bytes | None = None,
-        timeout: int = GIT_TIMEOUT, cwd: str | None = None, user_waits: bool = False) -> str:
+        timeout: int | None = None, cwd: str | None = None, user_waits: bool = False) -> str:
+    """What a git run prints. It ends by `timeout` seconds, or where none is named by GIT_TIMEOUT, or by
+    USER_WAITS_TIMEOUT where the user waits for it (`user_waits`): the mark that lets a run ask also gives it the
+    time an answer takes. A run that isn't done by then is a GitError, and a marked one says how long it waited."""
+    if timeout is None:
+        timeout = USER_WAITS_TIMEOUT if user_waits else GIT_TIMEOUT
     cmd = ["git"] + (["-C", repo] if repo else []) + list(args)
     # the user's environment, as every program AppKata starts is given, without the names that tell git which
     # repository it is in, with what keeps git from asking anything unless the user waits for this run
@@ -50,7 +59,7 @@ def git(repo: str | None, *args: str, env: dict | None = None, check: bool = Tru
     except FileNotFoundError:
         raise GitError("git isn't installed" + (": install Git for Windows (winget install Git.Git)" if os.name == "nt" else "")) from None
     except subprocess.TimeoutExpired:
-        raise GitError(f"git {args[0]} timed out") from None
+        raise GitError(f"git {args[0]} timed out" + (f" after {timeout // 60} minutes" if user_waits else "")) from None
     if check and p.returncode != 0:
         msg = p.stderr.decode("utf-8", "replace").strip().splitlines()
         import logging
