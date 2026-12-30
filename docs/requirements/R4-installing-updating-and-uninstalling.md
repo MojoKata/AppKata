@@ -448,7 +448,7 @@ R4.9.4. Apps installed before a choice was saved keep to the kind of file they w
 from.
 
 R4.9.5. The App Detail panel shows how the app is, or would be, installed: a chip such as
-"AppImage · portable", "flatpak · per-user package" or ".rpm · system package". For installed
+"AppImage · portable", "flatpak · per-user package" or "rpm · system package". For installed
 apps, the ⋯ menu has **Install options…**, which opens the same dialog with **Save** instead of
 Install; changes apply from the next update, except the Sandbox card's, which applies at once
 (R17.13).
