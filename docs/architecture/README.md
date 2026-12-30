@@ -14,7 +14,7 @@ how the work went is in [`../reviews/`](../reviews/), and git holds the rest.
 # 1. App sandboxing (Linux)
 
 [A1](A1-app-sandboxing/README.md): what a hostile app can do, the approach (bubblewrap, the
-AppArmor profile, the launcher, Landlock later), templates, AppImages and tarballs, the screens, the
+AppArmor profile, the launcher), templates, AppImages and tarballs, the screens, the
 experiments, the limits, the evidence for the UI's words and the third-party claims, and the
 decisions behind R17.
 

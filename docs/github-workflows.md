@@ -369,7 +369,7 @@ image by its digest too (the owner, 2026-12-23): a distribution's update reaches
 commit that moves its pin, so a run that goes red always has a commit behind it.
 
 `tests/test_pinned_inputs.py`, in tier 1, reads every file the builds and CI run, the container
-runs' scripts among them, and the local desktop tiers' (`test-appimage.sh`, `test-desktop-vm.sh`, which
+runs' scripts among them, and the local desktop runs' (`test-appimage.sh`, `test-desktop-vm.sh`, which
 take the same digests), and fails on an input named by something that moves: a URL through `latest` or
 `continuous`, an image without its digest, a pip install that leaves a version or a dependency open,
 a download pin without its SHA-256 or fetched without a check against it, appimagetool without
@@ -407,12 +407,12 @@ as one error annotation: the reason shows on the pull request's Checks page and 
 (`gh api repos/OWNER/NAME/check-runs/JOB/annotations`). Steps run under `bash -eo pipefail`, so a
 script's failure isn't hidden by the `tee`.
 
-## Not yet
+## What the workflows don't do
 
-- **Signing Windows' installer** (Authenticode), and a signed `SHA256SUMS` covering every file:
-  the owner's next topic.
+- **Signing Windows' installer** (Authenticode): [G#60](https://github.com/MojoKata/AppKata/issues/60), the code-signing certificate.
+- **A signed `SHA256SUMS` covering every file**: a release has each file's `.sha256` and the
+  AppImage's `.asc`, and no list of them all ([`gpg.md`](gpg.md)).
 - **macOS**: `build.md`'s hand-off to a Mac stays as it is; a `macos-latest` job could sign and
   notarize once Apple's certificate is in secrets.
 - **AppKata checking signatures itself**: it checks a release's `.sha256`, not its `.asc`; checking
-  a publisher's signature is a feature of its own (`gpg.md`).
-- **Field-test tracking issues** ([`testing.md`](testing.md), "Tracking the runs on GitHub").
+  a publisher's signature is [#115](https://github.com/MojoKata/AppKata/issues/115) (`gpg.md`).

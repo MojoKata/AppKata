@@ -10,11 +10,12 @@ app, Source, Trust, Authority or file), the URL when there is one, and details.
 
 - The actor is **You** for what the user does, **Sync** for what AppKata does on its own, or
   **System** for changes AppKata found made by something else (R16.9).
-- **Apps**: installed, updated, uninstalled (with the version and file), how to install chosen (R4.9), pinned, unpinned, and installs of older versions (pinned); a kept version removed; AppKata's own AppImage adopted as installed (R2.11); the sandbox set or kept, with the template and level (R17.16); an app sandboxed by a setup, an update or AppKata's start once the system can (R17.13); a launcher rewritten at AppKata's start, with a hash of its text (R17.4).
+- **Apps**: installed, updated, uninstalled (with the version and file), how to install chosen (R4.9), pinned, unpinned, and installs of older versions (pinned); a kept version removed; AppKata's own AppImage adopted as installed (R2.11); a package channel's copy adopted (R16.4.2), removed outside AppKata (R16.4.1) or updated outside it (R16.5.4), the last two with the actor **System**; the Visual C++ run-time installed (R15.18.3); the sandbox set or kept, with the template and level (R17.16); an app sandboxed by a setup, an update or AppKata's start once the system can (R17.13); a launcher rewritten at AppKata's start, with a hash of its text (R17.4).
 - **Sources**: added, removed (and whether the app was uninstalled too), settings changed; Sources
   kept from a removed Trust.
 - **Trusts**: added (with their Score), removed, Score changed; Sync applying newly verified changes (commit, app count) and
-  refusing a change (unsigned, disabled authority, bad signature, rewritten history).
+  refusing a change (unsigned, disabled authority, bad signature, an OpenPGP key that can't be found, the keys folder
+  over a limit, rewritten history; R10.8).
 - **Authorities**: added with a Trust, enabled, disabled, removed; a new signer found by Sync,
   approved or ignored.
 - **Reviews**: saved (Trust, Rating, tags, commit, signed, pushed); a commit re-signed.
@@ -24,9 +25,9 @@ Failed operations aren't Audit entries; they're in the App log (R14).
 
 R13.4. **Layout.** A title with the entry count and "newest first", a filter box
 (subject, action, details, URL) and kind chips (All, Apps, Sources, Trusts, Authorities,
-Reviews, Settings). Entries are grouped under day headings ("Today", "Yesterday", then the
-date). Each row shows an icon for the kind, a sentence ("You installed **KeePassXC**"), detail
-chips, the URL, a **You** or **Sync** pill and the time.
+Reviews, Settings), with a **System** chip for the entries of that actor. Entries are grouped under day headings ("Today", "Yesterday", then the
+date). Each row shows an icon for the kind, a sentence ("You installed **KeePassXC**"; for System, "**KeePassXC** was removed outside AppKata"), detail
+chips, the URL, a **You**, **Sync** or **System** pill and the time.
 
 R13.5. The list is virtualized and loads 100 entries at a time as it scrolls; "Start of the
 audit" marks the end.

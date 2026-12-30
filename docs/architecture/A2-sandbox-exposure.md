@@ -2,10 +2,9 @@
 
 Everything of the host a sandboxed app can see: each mount, environment variable, device, socket,
 identifier and network reach a generated launcher gives it, when, and which sentence of the
-requirements says so. Review 3 built this as harness 3, the exposure inventory. Review 2's F18
-showed the class: the launcher binds `/sys` (MAC addresses, USB serials) and nothing written said
-so. Every earlier test asked whether one thing the tester thought of was hidden. None listed what
-is in view.
+requirements says so. A test of one thing its writer thought of asks whether that thing is
+hidden; this table, the exposure inventory, lists what is in view, so what nobody thought to hide
+is written down too: the launcher binds `/sys`, with its MAC addresses and USB serials.
 
 `tests/test_sandbox_exposure.py` keeps this table true from both sides:
 

@@ -37,7 +37,7 @@ R8.4.2. **Tags**: a multi-select dropdown.
 - Warning tags (`spyware`, `malware`, `ads`, `tracking`, `knownvuln`) are shown in the
   warning color.
 
-R8.4.3. **Trust**: a row of clickable symbols, `–★★★★★`.
+R8.4.3. **Trust**, the app's Trust value (R10.1.4): a row of clickable symbols, `–★★★★★`.
 
 - Clicking `–` sets **0, Avoid**, and the row turns the error color.
 - Clicking a star sets 1–5.
@@ -78,7 +78,7 @@ for the app themselves (not one from the reviews or the default) is written whol
 lines a reader's AppKata reads back to the same thing, and the dialog shows it first as one line
 ("Sandbox: Offline editor, with ~/Notes (read-write)") with **Include my sandbox**, on by default,
 since it can name personal folders; what a review can't grant (R17.3.1) is left out, and the dialog
-says so (review 2, F9).
+says so.
 
 R8.4.8. **Save** and **Cancel** buttons.
 

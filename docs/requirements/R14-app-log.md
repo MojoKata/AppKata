@@ -14,12 +14,20 @@ debugger output (what DebugView shows) when AppKata was started with neither (th
 Explorer). An output the start was given (`> file`, `2> file`) stays the one it was given.
 A start that the running AppKata takes (R1.9) is a line here that says what the start brought (a
 link, a start in the tray, the setup's reason), and never the link itself.
+A start writes "AppKata started", with its process id and the system, once it knows it is the one
+AppKata (R1.9), and the tour, which asks nobody, writes it too. A start that hands over to the
+running AppKata, or ends before it knows it is the one AppKata, writes no such line. A start that
+is the one AppKata and then can't listen for the starts after it (R1.9), or can't load its window,
+has written the line, and ends. Every line names the process that
+wrote it, by its process id in brackets after the time (`[4321]`): a start's lines from before it
+knew it was the one AppKata stand before its "AppKata started" line, and a start that hands over
+writes beside the running AppKata's own.
 
 R14.2.1. An app AppKata launches (R4.3.1.1) writes its own output to `logs/apps/<id>.log` in the
 same folder, keyed by the install's own id (R17.6), so two apps with one name each have their own
 (appended under a dated line at each launch; past 2 MB the file becomes `<id>-prev.log`), and its
 last lines are copied into the App log when it exits. A log an older AppKata kept by name moves to
-its install's id at start, unless two installs share the name (review 2, F14: they shared one log). A sandboxed app
+its install's id at start, unless two installs share the name. A sandboxed app
 started from the app menu, a file manager or a shortcut writes its launcher's errors to the same file
 (the entry passes `--appkata-menu`; from a terminal or a script, stderr stays the caller's), so a
 refused launch leaves the same trace whichever way it was started. If it fails to start — the
@@ -38,6 +46,16 @@ archiver), which a file kept open for writing refuses. Such a program can find a
 the moment a line is written. A line AppKata can't write while a program has the file is kept
 and written once the file is let go (the newest 2,000; past that, a line says how many were lost).
 As AppKata ends it tries such lines for a second more; one the file still refuses then is lost.
+Only a file another program has is waited for. Once a start has its log folder (one that was
+there, or that it made), a log that can't be written for another reason (a
+read-only file or folder, a full disk, a folder that is gone) loses each line at once: the line is
+kept nowhere and not tried again, AppKata goes on without it and shows nothing of it, and the
+error goes to stderr, where the start has one. A line the file took only a part of (a disk that
+fills in the middle of it) keeps its rest, which is written before the next line once the file can
+be written, and reports no error, so the file never holds half a line with another after it. Once
+the file can be written, the next line is
+written, and no line says that any were lost. On Windows, where a read-only file and one another
+program has give the same error, AppKata asks Windows which it is.
 
 R14.4.1. When AppKata.log would pass 2 MB:
 

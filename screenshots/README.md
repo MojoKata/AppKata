@@ -101,7 +101,7 @@ has Minimize and Maximize (R15.13), and Settings has the Windows rows (R11.1.4, 
 | `X12-choose-review-file` | Mockup only. The first review asks where `AppKata.md` goes (R8.2), in the system's save dialog |
 | `X13-macos-menu-bar` | Mockup only. macOS: the menu-bar extra (R1.7) with ⌘Q and an update notification |
 | `X14-install-appkata` | First start of the downloaded AppImage (R2.11.3.1): **Install AppKata?** with where it goes, what it adds (app-menu entry, icon, appkata:// and login at the installed copy), **Delete the downloaded file**, **Run from here** and **Install**; also in ⋮ as **Install AppKata…** |
-| `X16-first-start` | The same first start as it really is: an empty database, nothing synced yet ("Not synced yet"), and the Apps view behind the dialog with AppKata alone, by its name and icon (R2.11.3; review 3, R3-36). Taken from an empty database, not the demo data |
+| `X16-first-start` | The same first start as it really is: an empty database, nothing synced yet ("Not synced yet"), and the Apps perspective behind the dialog with AppKata alone, by its name and icon (R2.11.3). Taken from an empty database, not the demo data |
 | `X02-tray` | Tray menu (R1.7) with **Quit AppKata**, and the update notification (R9.3) |
 
 App names are real FOSS projects used as sample data. Their icons are generated

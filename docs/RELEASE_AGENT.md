@@ -16,9 +16,9 @@ The owner says: **"Prepare release `<version>`"**. `<last>` is the version relea
    pull request's branch, gone once it merges; `master` stays the only line.
 2. **`tier1`:** `scripts/test-tier1.sh` passes, and `scripts/test-clock.sh` too. CI runs tier 1
    again on the pull request.
-3. **`sandbox`:** if anything the sandbox runs changed since `v<last>`, the sandbox tiers
-   ([`build.md`](build.md#running-from-source-tests-and-screenshots); which tier is which is in
-   [`testing.md`](testing.md)):
+3. **`sandbox`:** if anything the sandbox runs changed since `v<last>`, the sandbox runs
+   ([`build.md`](build.md#running-from-source-tests-and-screenshots); which tier each belongs to is
+   in [`testing.md`](testing.md)):
    ```sh
    git diff --stat v<last>..HEAD -- src/appkata_core/sandbox.py src/appkata_core/install.py tests/data/launchers
    ```

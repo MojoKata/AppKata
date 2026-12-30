@@ -301,7 +301,7 @@ is their answer, kept in the install record (R4.1). A copy that hasn't changed k
 R16.4. **Tracking.**
 
 R16.4.1. **Still installed?** Each sync checks every channel install (`flatpak list`, `dpkg-query`,
-`rpm -q`). One removed outside AppKata leaves the Apps view, and the Audit records "Removed outside
+`rpm -q`). One removed outside AppKata leaves the Apps perspective, and the Audit records "Removed outside
 AppKata" (R13; actor **System**). A check that couldn't be made removes nothing: when flatpak or the
 package manager isn't there to ask, its command fails, or the package is in the middle of a change,
 the install stays as it is until a sync that can ask. A Flatpak is checked in the installation
@@ -312,7 +312,7 @@ changes nothing of the one AppKata tracks.
 R16.4.2. **Adopting.** A foreign install (R4.5) that a channel link (R16.1.3) matches exactly (the
 Flatpak app ID, or the package name) is adoptable: the disabled **Installed outside AppKata**
 button (R4.5.3) becomes **Adopt**, with the tooltip "Track this copy, without
-reinstalling". Adopting records it as if AppKata had installed it, adds it to the Apps view, and
+reinstalling". Adopting records it as if AppKata had installed it, adds it to the Apps perspective, and
 is recorded in the Audit. A Flatpak installed for all users (`--system`) can be adopted too; changing
 it then needs the administrator password, which flatpak asks for itself. Matches by name only stay
 foreign.

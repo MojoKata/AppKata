@@ -1,11 +1,18 @@
 # R4. Installing, updating and uninstalling
 
-R4.1. AppKata manages only the apps it installed. Each install is recorded with:
+R4.1. AppKata manages only the apps it installed or adopted. Each install is recorded with:
 
 - Its Source and version.
 - The asset it came from, and the SHA-256 of that file as it was downloaded.
 - Its install type (R4.3).
 - Everything needed to uninstall it.
+
+An adopted copy is one AppKata found and didn't install: a foreign install a package channel
+matches exactly, when the user adopts it (R16.4.2), AppKata's own AppImage (R2.11.3) and its own
+Windows installation (R2.11.5). It is recorded like an install, marked as adopted, with the copy as
+it was found (the Flatpak's app ID or the package's name, AppKata's own file, its Uninstall
+registry entry) in place of a downloaded asset: no file was downloaded, so the record has no
+SHA-256.
 
 R4.2. **Choosing an asset.** For the current OS and architecture:
 
@@ -171,7 +178,9 @@ R4.3.1.4. Uninstalling removes the app's folder (every version), its launcher an
 R4.3.1.5. **Older versions.** After an update, AppKata keeps up to *N* previous versions in the
 app's folder (Keep older versions, R11.1.4; default 2) and removes older ones. A kept version
 reinstalls instantly, without downloading (R5.7.5.1); the user can also remove a kept version
-from the version list.
+from the version list. Keeping only *N* never removes the file AppKata adopted as its own AppImage
+(R2.11.3), which is outside the app's folder: it counts as a previous version like any other, and
+when it is no longer kept, only its record goes.
 
 R4.3.1.6. **Per-app options.** The three options above (app menu, stable name, command link) are
 copied into each app's own settings when it's installed, so changing Settings later doesn't
@@ -319,7 +328,7 @@ R4.5.1. Foreign-installed apps are flagged with an **Installed outside AppKata**
 wherever they appear: Catalog tiles, the App Detail panel, and Source rows. The badge's
 tooltip says where the install was found, and its version if known.
 
-R4.5.2. Foreign-installed apps are never listed in the Apps view (R6) and are never managed by
+R4.5.2. Foreign-installed apps are never listed in the Apps perspective (R6) and are never managed by
 AppKata, unless the user adopts one that a package channel matches exactly (R16.4.2).
 
 R4.5.3. AppKata does not install on top of a foreign install. The Install button is replaced
@@ -403,8 +412,9 @@ R4.9.2. **The dialog**, titled "Install <App> <version>":
   **Install** takes the file of the card that is chosen.
 - For an unclassified `.exe`: "This file is **A portable program** / **An installer**"; Install
   stays disabled until one is picked.
-- For a portable choice: where it will go (`<install folder>/<app>`), and this app's **Add to
-  the app menu** and **Command `<app>` in `<folder>`** checkboxes, starting from Settings (R11.1.4).
+- For a portable choice: where it will go (`<install folder>/<app>`), and this app's three options
+  as checkboxes, **Add to the app menu**, **Stable name link** and **Command `<app>` in
+  `<folder>`**, with the starting values R4.3.1.6 gives.
   On Linux the command checkbox is disabled and unticked when no command link would be made for
   the app's name (R4.3.1.3), with the reason as its tooltip ("No command will be added: `ls` is
   already a command on this computer (/usr/bin/ls)."); the option itself stays as it was.
@@ -422,7 +432,7 @@ R4.9.2. **The dialog**, titled "Install <App> <version>":
 - "You can change this later from the app's ⋯ menu.", **Cancel** and **Install**.
 
 R4.9.3. **The answer is saved** with the app (the kind of file and the file's name, what an `.exe`
-is, the two portable options, on Linux the app's kind and the sandbox when the card was changed,
+is, the three portable options, on Linux the app's kind and the sandbox when the card was changed,
 and on Windows who it's for) and recorded in the Audit. Updates use it without asking: an update
 takes the later release's file of that name, else its file of that kind, and where several files
 of that kind rank the same there (R4.9.1), the one of them whose name is most like the saved
@@ -438,7 +448,7 @@ R4.9.4. Apps installed before a choice was saved keep to the kind of file they w
 from.
 
 R4.9.5. The App Detail panel shows how the app is, or would be, installed: a chip such as
-"AppImage · portable", "flatpak · per-user package" or ".rpm · system package". For installed
+"AppImage · portable", "flatpak · per-user package" or "rpm · system package". For installed
 apps, the ⋯ menu has **Install options…**, which opens the same dialog with **Save** instead of
 Install; changes apply from the next update, except the Sandbox card's, which applies at once
 (R17.13).

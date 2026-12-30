@@ -64,8 +64,8 @@ R7.6. **Trust panel.** A collapsible panel on the right side of the Sources pers
 the Trusts (R10). When it is collapsed, it becomes a narrow rail with a shield icon and a
 warning dot if any Trust needs attention.
 
-R7.6.1. A **Trust** is a git repository URL. It may be the repository root, or point to a
-specific `AppKata.md` file. The URL is an `https` or `ssh` URL, or the short SSH form with its
+R7.6.1. A Trust (R2.1) is added by its git repository URL, which may be the repository root, or
+point to a specific `AppKata.md` file. The URL is an `https` or `ssh` URL, or the short SSH form with its
 user (`user@host:path`, as in `git@host:path`; any user, and a host that is an IPv6 address in
 brackets, `git@[::1]:path`), and nothing else: a `git://` or `http://` URL, a `file://` URL, the
 path of a folder or file on this computer and a network share are refused, and so is a `nostr://`

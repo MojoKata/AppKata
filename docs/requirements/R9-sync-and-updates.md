@@ -42,7 +42,7 @@ R9.3. **Background checks.** While AppKata is running, including in the tray, it
 automatically every 6 hours by default (R11.1).
 
 When new updates are found, AppKata shows a system notification: "3 app updates available".
-Clicking it opens the Apps view.
+Clicking it opens the Apps perspective.
 
 R9.4. **Comparing versions.** A version is newer when it compares greater as semver, after
 stripping a leading `v` and taking the version-extraction regex (R2.6.2) into account. If

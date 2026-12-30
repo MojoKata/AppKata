@@ -3,25 +3,23 @@
 R1.1. AppKata runs on what its tests cover (`docs/testing.md`):
 
 - Linux x86_64:
-  - Linux Mint 22.3, the current release.
-  - LMDE 7, Mint's Debian edition, its current release.
+  - Linux Mint 22.3.
+  - LMDE 7, Mint's Debian edition.
   - Ubuntu 24.04 LTS.
   - Ubuntu 26.04 LTS.
   - Ubuntu 22.04 LTS, without the sandbox: the AppImage is built there, for its glibc (2.35), and
     starts there, but sandboxing (R17) isn't tested on it.
 
   A later Mint or LMDE release joins once the tests move to it. Package channels (R16) use apt and
-  Flatpak. Fedora, RHEL and the other RPM-based distributions aren't supported until RPM packaging
-  is taken up again, and openSUSE isn't supported.
+  Flatpak. Fedora, RHEL, the other RPM-based distributions and openSUSE aren't supported.
 - Windows 10 22H2, the last release, with every update up to its end of support, x64. Windows 11
-  isn't tested yet. Earlier Windows 10 releases aren't supported, nor is Windows on arm64.
+  isn't supported. Earlier Windows 10 releases aren't supported, nor is Windows on arm64.
 
 R1.2. Everything is written in Python, and AppKata runs on the Python its release carries: the
 AppImage and the Windows installer each carry one, of one version for
 both, with one PySide6, both set in `packaging/versions.env`. Running from source is for development
 only, never a way to install AppKata, and uses that same version (`scripts/python-standalone.sh`
-fetches it); the tests run AppKata's code on it too (review 3, R3-21: from source on Debian 12's own
-Python 3.11.2, no tarball could be installed). The one exception is what a sandboxed app's launcher
+fetches it); the tests run AppKata's code on it too. The one exception is what a sandboxed app's launcher
 runs on the computer's own `python3`, the file-argument helper and the `xdg-open` shim (R17.6.2,
 R17.6.3): they work on the `python3` and `gi` of every platform whose sandbox R1.1 supports, the oldest
 being Mint 22.3's and Ubuntu 24.04's 3.12.
@@ -66,17 +64,17 @@ relays (R11.1).
 R1.6. Distribution:
 
 - Linux: an AppImage, x86_64. It needs no installation and updates itself
-  (R2.11.3), and it installs itself into the app menu on first start (R2.11.3.1). There is no Flatpak
+  (R2.11.3), and on first start it offers to install itself into the app menu, or runs where it
+  is (R2.11.3.1). There is no Flatpak
   of AppKata: the sandbox would have to be opened to the host for portable installs into `~/bin`,
   for package channels (R16) and for PackageKit, which defeats the sandbox and which Flathub is
   unlikely to accept. The AppImage is AppKata's only form on Linux, so there are no `.deb` or
   `.rpm` packages, which would also compete with the package manager over AppKata's own updates
   (R2.11.4). It carries its Python, PySide6's Qt, RE2 (which runs download filters, R2.6.4) and
-  the xcb-util libraries Qt's X11 plugin needs, which no Debian-family desktop installs (review 3,
-  R3-32). From the computer it takes only
+  the xcb-util libraries Qt's X11 plugin needs, which no Debian-family desktop installs. From the computer it takes only
   libraries every R1.1 distro's desktop installs: glibc, the GCC runtime, zlib, zstd and Brotli,
   GLib, D-Bus, OpenGL and EGL, Fontconfig and FreeType, X11 and XCB, xkbcommon, Wayland, OpenSSL 3
-  and Kerberos (GSSAPI), each listed by library in `packaging/appimage-host-libs.txt` (R3-31). Qt
+  and Kerberos (GSSAPI), each listed by library in `packaging/appimage-host-libs.txt`. Qt
   also uses GTK 3 for its theme and the desktop portal where the desktop has them, and does without
   them otherwise.
 - Windows: a signed Inno Setup installer, for the current user by default, without a UAC prompt
@@ -89,7 +87,7 @@ updates (R9.3). On a desktop with no tray, closing the window quits AppKata: it 
 whether the window's own button closes it or the desktop does (Alt+F4, the taskbar's Close window).
 
 R1.7.2. The tray menu has **Open AppKata**, **Check for updates**, an "N updates available"
-item that opens the Apps view, and **Quit AppKata**.
+item that opens the Apps perspective, and **Quit AppKata**.
 
 R1.7.3. Quitting stops all background work. While an install is running or queued, **Quit**
 (from ⋮, the tray, or the shortcut, R5.4; or, on a desktop with no tray, by closing the window,

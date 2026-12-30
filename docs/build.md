@@ -48,7 +48,7 @@ The sandbox's own runs are in containers and VMs (`scripts/test-sandbox.sh`; wha
 `consumers`, `wayland`, `kwin` and `inputmethod`, with `filedialogs-lmde7` and `kwin-lmde7` on LMDE 7
 (real toolkits, the real portal, headless sway, mutter and kwin, PipeWire, IBus and Fcitx 5). Each
 verdict harness prints `EXPECTED: ok` or exits 1.
-Run the launcher tiers after any change to `src/appkata_core/sandbox.py` or `install.py`, and the
+Start the launcher runs after any change to `src/appkata_core/sandbox.py` or `install.py`, and the
 verdict harnesses after a change to the proxy rules, the shim, the marker or the launcher's
 environment words. CI's `launcher` job runs `launcher` and `launcher-lmde7` on every pull request
 ([`github-workflows.md`](github-workflows.md#the-container-runs)); the VMs and the harnesses stay on
@@ -110,7 +110,7 @@ and what it prints: the owner's steps in [`RELEASE.md`](RELEASE.md), the agent's
 | Platform | Built on | Output | Finished on |
 |---|---|---|---|
 | Linux x86_64 | Linux, in an Ubuntu 22.04 container | AppImage, AppKata's only Linux form (R1.6) | the same; tested in Mint/Ubuntu containers |
-| Windows 10 22H2, Windows 11 x64 | Linux (PyInstaller + Inno Setup under Wine, in Docker) | `AppKata-<version>-setup.exe` | the same; tested in a Windows 10 VM; signing needs a code-signing certificate |
+| Windows 10 22H2 x64 (Windows 11 isn't supported, R1.1) | Linux (PyInstaller + Inno Setup under Wine, in Docker) | `AppKata-<version>-setup.exe` | the same; tested in a Windows 10 VM; signing needs a code-signing certificate |
 | macOS 13+ (universal2) | Linux: unsigned `AppKata.app` | `AppKata-<version>-macos-unsigned.tar.gz` | **a Mac** (an Intel MacBook is fine): `mac-sign.sh` → signed, notarized `AppKata-<version>.dmg` |
 
 Every release file gets a `.sha256` next to it in `releases/`. On a release, CI also signs the
@@ -131,7 +131,7 @@ images CI's container runs test on (the package channels' and the sandbox's, `sc
 and `scripts/test-sandbox.sh`) are pinned by digest too, here and in CI alike, so a run that goes red
 always has a commit behind it (the owner, 2026-12-23;
 [`github-workflows.md`](github-workflows.md#what-the-builds-take-from-outside)). The local desktop
-tiers take the same digests from the same place: `scripts/test-appimage.sh` each distribution's
+runs take the same digests from the same place: `scripts/test-appimage.sh` each distribution's
 image, and `scripts/test-desktop-vm.sh` the Ubuntu 24.04 its QEMU and disk tools run on (the
 distributions it tests are their ISOs, each checked against its SHA-256). The two apps the sandboxing
 experiment's local runs put in a sandbox (`scripts/test-sandbox.sh` `probe`, `gui` and `session`:
@@ -306,7 +306,7 @@ leaves the Flatpak no safer than the AppImage.
 A system package would put AppKata in the app menu with no first-run step. But it can't update
 itself without competing with the package manager, so AppKata would only notify about its own
 updates, unless it also published apt and dnf repositories. The AppImage carries everything AppKata
-needs, updates itself (R2.11.3) and installs itself into the app menu on first start
+needs, updates itself (R2.11.3) and offers to install itself into the app menu on first start
 (R2.11.3.1), so it is AppKata's only form on Linux (R1.6).
 
 ### License files
