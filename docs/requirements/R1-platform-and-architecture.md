@@ -43,7 +43,14 @@ manager, PowerShell) is such a program too, and is given the user's environment 
 command's own settings over it. A git AppKata runs is given none of the names by which an
 environment tells git which repository it is in (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`
 and their like): it reads the repository AppKata names. Configuration the environment gives git
-(`GIT_CONFIG_COUNT` and its keys and values) is the user's, and is passed on. AppKata's own setup is such a program too: an
+(`GIT_CONFIG_COUNT` and its keys and values) is the user's, and is passed on. A git AppKata runs
+for work it starts itself (a Sync, a background check) asks its user nothing: git's question on
+a terminal, the password programs git and ssh start, and the sign-in window of Git Credential
+Manager, the credential helper Git for Windows turns on, are all off (`GIT_TERMINAL_PROMPT=0`,
+empty `GIT_ASKPASS` and `SSH_ASKPASS`, `GCM_INTERACTIVE=never`), and a credential that is stored
+still works. Only in an action the user starts and waits for (Add trust's **Check**, R7.6.2; a
+review's save and its push, R8.5) are they as the user has them, so a sign-in window may open
+there. AppKata's own setup is such a program too: an
 AppKata it starts is given `--data-dir`'s folder as that argument (R2.11.5).
 An AppKata that AppKata starts itself (**Restart AppKata** to a new version, and the installed
 copy's first start) begins from the user's environment as well, and is given `--data-dir`'s folder

@@ -109,14 +109,15 @@ def _git_out(args: list[str]) -> str:
     it takes over two minutes, too (CR1 #269: those two raised, and ended the Sync).
 
     It is given what every git AppKata runs is (platform.git_env): the user's environment, with
-    no name that tells git which repository it is in, and never a prompt. It was given three names,
+    no name that tells git which repository it is in, and never a prompt or a sign-in window: it
+    is a Sync's, which nobody waits for. It was given three names,
     `GIT_TERMINAL_PROMPT`, `PATH` and `HOME`: behind a proxy the environment names, AppKata's own
     requests went by it and these runs connected directly and came back with no branch, no tags
     and no files, and on Windows git had no `SystemRoot`, `USERPROFILE` or `APPDATA` (CR1 #1027;
     #1042's review, P1-203)."""
     try:
         p = _sp.run(["git", *args], capture_output=True, text=True, timeout=120,
-                    env=git_env({"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS": ""}))
+                    env=git_env())
     except (OSError, _sp.TimeoutExpired):
         return ""
     return p.stdout if p.returncode == 0 else ""

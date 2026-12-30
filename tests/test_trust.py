@@ -5953,7 +5953,7 @@ def test_a_trusts_address_with_a_path_of_any_length_is_read_in_a_time_that_grows
     assert loc == gitsig.Location(url)                  # what it names is itself: the repository, and nothing else
     asked = []
 
-    def fetch(loc, dest):
+    def fetch(loc, dest, **kw):
         asked.append(loc)
         raise gitsig.GitError("no such repository")
     monkeypatch.setattr(gitsig, "fetch", fetch)
@@ -6464,7 +6464,7 @@ def folders(env, monkeypatch):
         write(repo, TABLE + row("Xz", 5 - n), folder + "AppKata.md")
     first = devtools.commit(repo, "first", ssh_seed=A)
     real = gitsig.fetch
-    monkeypatch.setattr(gitsig, "fetch", lambda loc, dest: real(gitsig.Location(repo.url), dest))
+    monkeypatch.setattr(gitsig, "fetch", lambda loc, dest, **kw: real(gitsig.Location(repo.url), dest, **kw))
     return repo, first
 
 
@@ -8083,7 +8083,7 @@ def test_a_git_appkata_runs_reads_the_repository_appkata_names_whatever_the_envi
     assert platform.git_env({"GIT_DIR": "/the/run's/own"})["GIT_DIR"] == "/the/run's/own"         # a run's own setting is the run's
     # Windows' names have no case
     monkeypatch.setattr(platform, "OS", "windows")
-    assert platform.git_env(env={"Git_Dir": "x", "git_work_tree": "y", "Path": "p", "Git_Config_Count": "0", "GIT_DIRS": "kept"}) == \
+    assert platform.git_env(env={"Git_Dir": "x", "git_work_tree": "y", "Path": "p", "Git_Config_Count": "0", "GIT_DIRS": "kept"}, user_waits=True) == \
         {"Path": "p", "Git_Config_Count": "0", "GIT_DIRS": "kept"}
     monkeypatch.undo()
     # git's own list of the names (what it takes out for a hook's git in another repository): each is in the rule's,
@@ -8111,3 +8111,119 @@ def test_a_git_appkata_runs_reads_the_repository_appkata_names_whatever_the_envi
     assert ("A git AppKata runs is given none of the names by which an environment tells git which repository it is in (`GIT_DIR`, "
             "`GIT_WORK_TREE`, `GIT_INDEX_FILE` and their like): it reads the repository AppKata names. Configuration the environment "
             "gives git (`GIT_CONFIG_COUNT` and its keys and values) is the user's, and is passed on.") in said
+
+
+# CR1 #1046 (#1042's review pass 2, P2-54; the owner's decision of Dec 29 in place of its remedy). A git AppKata runs
+# was given `GIT_TERMINAL_PROMPT=0` and empty askpass programs, which stop git's own question and the programs it
+# starts, and not a credential helper's own window: Git Credential Manager, which Git for Windows turns on, shows its
+# sign-in window whenever it runs in a desktop session, so a Trust whose https repository answers 401 opened one at
+# every background Sync, and the run waited on it. How it slipped past: the settings were written at each call, for
+# the prompts git itself has, and nothing asked what else can ask. The class is "work nobody started that asks
+# somebody something", so the rule is one function's (platform.git_env): a git asks nothing unless its run is marked
+# as one the user started and waits for, which two actions are (Add trust's Check, a review's save and push). It is
+# held four ways: the function, real runs of a Sync, an import and Add trust's Check, a review's save, and a
+# reading of every mark in src.
+def test_a_git_appkata_runs_asks_nothing_unless_the_user_started_it_and_waits(env, monkeypatch, tmp_path):
+    import ast
+    import inspect
+    from appkata_core import platform, review, transfer
+    never = platform.GIT_NEVER_ASKS
+    assert never == {"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS": "", "GCM_INTERACTIVE": "never"}
+    users = {"PATH": "/usr/bin", "HOME": "/home/u", "GIT_ASKPASS": "/usr/bin/ksshaskpass", "SSH_ASKPASS": "/usr/bin/ksshaskpass", "GCM_INTERACTIVE": "always"}
+    # in a run nobody marked, over the user's own; where the user waits, as the user has them, and none where they have none
+    assert platform.git_env(env=users) == {**users, **never} == platform.git_env(env=users, user_waits=False)
+    assert platform.git_env(env=users, user_waits=True) == users
+    assert platform.git_env({"LC_ALL": "C"}, env={"PATH": "p"}, user_waits=True) == {"PATH": "p", "LC_ALL": "C"}
+    assert platform.git_env({"GIT_TERMINAL_PROMPT": "1"}, env=users)["GIT_TERMINAL_PROMPT"] == "1"          # (a run's own setting is the run's)
+
+    def asks(given):
+        return {name: given.get(name) for name in never}
+    # real runs: which of AppKata's gits may ask
+    repo, db, root = env
+    write(repo, TABLE + row("Xz", 5))
+    devtools.commit(repo, "first", ssh_seed=A)
+    for name in ("GIT_TERMINAL_PROMPT", "GIT_ASKPASS", "SSH_ASKPASS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GCM_INTERACTIVE", "always")                    # the user's own choice
+    ran, real, watched = [], subprocess.run, [True]
+
+    def run(cmd, *args, **kw):
+        if watched[0] and cmd[0] == "git":
+            ran.append((cmd, kw["env"]))
+        return real(cmd, *args, **kw)
+    monkeypatch.setattr(subprocess, "run", run)
+    # Add trust's Check: the one git that reaches the repository may ask, as the user has it; the others, which read the clone, never
+    p = sync.preview_trust(Http(), repo.url)
+    assert not p.error, p.error
+    may_ask = [(cmd, given) for cmd, given in ran if asks(given) != never]
+    assert len(ran) > 3 and [cmd[1] for cmd, _ in may_ask] == ["clone"], [cmd[:4] for cmd, _ in may_ask]
+    assert asks(may_ask[0][1]) == {"GIT_TERMINAL_PROMPT": None, "GIT_ASKPASS": None, "SSH_ASKPASS": None, "GCM_INTERACTIVE": "always"}
+    # a Sync: each fetch of the Trust (its clone is the Check's, kept), and every reading of it
+    del ran[:]
+    tid = sync.add_trust(db, p, root)
+    for n in (4, 3):
+        watched[0] = False
+        write(repo, TABLE + row("Xz", n))
+        devtools.commit(repo, f"row {n}", ssh_seed=A)
+        watched[0] = True
+        sync.sync_trust(db, Http(), tid, root)
+        assert db.one("SELECT problem FROM trusts WHERE id=?", (tid,))["problem"] == "" and rows(db, tid)["Xz"]["trust"] == n
+    reached = {cmd[3] if cmd[1] == "-C" else cmd[1] for cmd, _ in ran}
+    assert "fetch" in reached and len(ran) > 6 and all(asks(given) == never for _, given in ran), reached
+    # an import, which nobody named as one the user waits for
+    del ran[:]
+    db.x("DELETE FROM trusts")
+    out = transfer.apply(db, Http(), {"trusts": [{"url": repo.url, "name": "Reviews",
+                                                  "authorities": [{"kind": "ssh", "fingerprint": SshKeys().fingerprint(0), "key": SshKeys().key(0)}]}]}, root)
+    assert out["trusts"] == 1 and any(cmd[1] == "clone" for cmd, _ in ran) and all(asks(given) == never for _, given in ran), out
+    monkeypatch.setattr(subprocess, "run", real)
+    # a review's save: its commit and its push are what the user asked for, and its amend
+    mine, origin = str(tmp_path / "mine"), str(tmp_path / "origin.git")
+    for args in (["init", "-q", "--bare", "-b", "main", origin], ["init", "-q", "-b", "main", mine], ["-C", mine, "remote", "add", "origin", origin],
+                 ["-C", mine, "config", "user.name", "Me"], ["-C", mine, "config", "user.email", "me@example.org"],
+                 ["-C", mine, "config", "commit.gpgsign", "false"]):
+        subprocess.run(["git", *args], check=True, capture_output=True)
+    marked, real_git = [], gitsig.git
+
+    def git(top, *args, **kw):
+        marked.append((" ".join(a for a in args[:3] if a in ("commit", "push", "--amend")) or args[0], kw.get("user_waits", False)))
+        if args[:2] == ("log", "-1"):
+            return "G\n"                # as git says of a signed commit: this one isn't, and what is watched is the push it allows
+        return real_git(top, *(a for a in args if a != "-S"), **kw)
+    monkeypatch.setattr(gitsig, "git", git)
+    res = review.save(os.path.join(mine, "AppKata.md"), "Xz", "https://github.com/tukaani-project/xz", [], 5, 4, "", commit=True, push=True)
+    assert res.committed and res.pushed and not res.error, res
+    assert [what for what, user_waits in marked if user_waits] == ["commit", "push"] and len(marked) > 6
+    del marked[:]
+    assert review.amend_signed(os.path.join(mine, "AppKata.md")).committed
+    assert [what for what, user_waits in marked if user_waits] == ["commit --amend"]
+    monkeypatch.setattr(gitsig, "git", real_git)
+    # ...and the mark is the run's environment: the same run, marked and not
+    given = []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: (given.append(kw["env"]), real(cmd, **kw))[1])
+    gitsig.git(None, "--version")
+    gitsig.git(None, "--version", user_waits=True)
+    assert asks(given[0]) == never and asks(given[1]) == {"GIT_TERMINAL_PROMPT": None, "GIT_ASKPASS": None, "SSH_ASKPASS": None, "GCM_INTERACTIVE": "always"}
+    monkeypatch.setattr(subprocess, "run", real)
+    # every mark in src: a run is marked where it is called, by these and no other, and nothing else sets what asks
+    src = os.path.dirname(os.path.dirname(inspect.getsourcefile(gitsig)))
+    marks, sets = {}, []
+    for folder, _, files in os.walk(src):
+        for name in (n for n in files if n.endswith(".py")):
+            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                text = f.read()
+            for function in (n for n in ast.walk(ast.parse(text)) if isinstance(n, ast.FunctionDef)):
+                for call in (n for n in ast.walk(function) if isinstance(n, ast.Call)):
+                    for keyword in call.keywords:
+                        if keyword.arg == "user_waits" and not (isinstance(keyword.value, ast.Name) and keyword.value.id == "user_waits"):
+                            marks.setdefault(f"{name}:{function.name}", []).append(ast.unparse(keyword.value))
+            sets += [f"{name}:{n}" for n, line in enumerate(text.splitlines(), 1) if re.search(r"GIT_TERMINAL_PROMPT|GIT_ASKPASS|SSH_ASKPASS|GCM_INTERACTIVE", line)
+                     and not line.lstrip().startswith("#") and "`" not in line]
+    assert marks == {"sync.py:_preview_trust": ["True"], "review.py:save": ["True", "True"], "review.py:amend_signed": ["True"]}, marks
+    assert len(sets) == 1 and sets[0].startswith("platform.py:"), sets
+    said = " ".join(reqdocs.item("R1.3").split())
+    assert ("A git AppKata runs for work it starts itself (a Sync, a background check) asks its user nothing: git's question on a terminal, "
+            "the password programs git and ssh start, and the sign-in window of Git Credential Manager, the credential helper Git for "
+            "Windows turns on, are all off (`GIT_TERMINAL_PROMPT=0`, empty `GIT_ASKPASS` and `SSH_ASKPASS`, `GCM_INTERACTIVE=never`), and a "
+            "credential that is stored still works. Only in an action the user starts and waits for (Add trust's **Check**, R7.6.2; a "
+            "review's save and its push, R8.5) are they as the user has them, so a sign-in window may open there.") in said

@@ -37,11 +37,12 @@ class KeysOverLimit(GitError):
 
 
 def git(repo: str | None, *args: str, env: dict | None = None, check: bool = True, input: bytes | None = None,
-        timeout: int = GIT_TIMEOUT, cwd: str | None = None) -> str:
+        timeout: int = GIT_TIMEOUT, cwd: str | None = None, user_waits: bool = False) -> str:
     cmd = ["git"] + (["-C", repo] if repo else []) + list(args)
     # the user's environment, as every program AppKata starts is given, without the names that tell git which
-    # repository it is in (platform.git_env), and with git's own settings over it
-    e = git_env({"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS": "", "LC_ALL": "C", **(env or {})})
+    # repository it is in, with what keeps git from asking anything unless the user waits for this run
+    # (platform.git_env), and with git's own settings over it
+    e = git_env({"LC_ALL": "C", **(env or {})}, user_waits=user_waits)
     try:
         p = subprocess.run(cmd, capture_output=True, env=e, input=input, timeout=timeout, **({"cwd": cwd} if cwd else {}))
     except FileNotFoundError:
@@ -512,11 +513,12 @@ def locate(url: str) -> Location:
     return Location(u)
 
 
-def fetch(loc: Location, dest: str) -> str:
+def fetch(loc: Location, dest: str, user_waits: bool = False) -> str:
     """Clone or update a Trust repository into dest; return the commit at the tip of its default branch: an
-    address names a repository and no branch of it (R7.6.1)."""
+    address names a repository and no branch of it (R7.6.1). With `user_waits` the git that reaches the
+    repository may ask the user to sign in (Add trust's Check); a Sync's never does (R1.3)."""
     if os.path.isdir(os.path.join(dest, ".git")) or os.path.isfile(os.path.join(dest, "HEAD")):
-        git(dest, "fetch", "--quiet", "--prune", "--force", "origin", "+refs/heads/*:refs/remotes/origin/*")
+        git(dest, "fetch", "--quiet", "--prune", "--force", "origin", "+refs/heads/*:refs/remotes/origin/*", user_waits=user_waits)
     else:
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         tmp = dest + ".tmp"
@@ -528,7 +530,8 @@ def fetch(loc: Location, dest: str) -> str:
         # with "/", so in an empty folder nothing is there to find.
         empty = tempfile.mkdtemp(prefix="appkata-clone-")
         try:
-            git(None, "clone", "--quiet", "--no-checkout", "--filter=blob:none", "--", loc.clone_url, os.path.abspath(tmp), cwd=empty)
+            git(None, "clone", "--quiet", "--no-checkout", "--filter=blob:none", "--", loc.clone_url, os.path.abspath(tmp), cwd=empty,
+                user_waits=user_waits)
         finally:
             shutil.rmtree(empty, ignore_errors=True)
         os.replace(tmp, dest)

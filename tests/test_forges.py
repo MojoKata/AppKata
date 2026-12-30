@@ -2938,7 +2938,7 @@ def test_the_forges_git_is_given_the_users_environment_and_no_repository_of_its(
     monkeypatch.setattr(forges._sp, "run", run)
     assert forges._git_out(["ls-remote", "--symref", "https://example.org/o/r", "HEAD"]) == "ref: refs/heads/main\tHEAD\n"
     assert given == [(["git", "ls-remote", "--symref", "https://example.org/o/r", "HEAD"],
-                      {**users, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS": ""})]
+                      {**users, **platform.GIT_NEVER_ASKS})]          # a Sync's: it asks nothing (CR1 #1046; tests/test_trust.py holds the names)
 
 
 # ---- a whole Sync

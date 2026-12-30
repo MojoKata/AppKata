@@ -333,7 +333,7 @@ def _preview_trust(http: Http, url: str) -> Preview:
         return Preview(url, "", "", "", "", error=e.said("Address"), faults=e.faults)         # dialog's field, whose label is beside it
     dest = tempfile.mkdtemp(prefix="appkata-trust-")
     try:
-        tip = gitsig.fetch(loc, os.path.join(dest, "repo"))
+        tip = gitsig.fetch(loc, os.path.join(dest, "repo"), user_waits=True)      # Add trust's Check: the user started it and waits (R1.3)
         repo = os.path.join(dest, "repo")
         path = gitsig.find_file(repo, tip, "")
         # Each file the Trust is made of, its AppKata.md and each key file, with its owner: the commit that last

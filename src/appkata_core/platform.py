@@ -457,9 +457,26 @@ GITS_REPOSITORY = frozenset({
 GITS_CONFIGURATION = frozenset({"GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"})
 
 
-def git_env(settings: dict | None = None, env: dict | None = None) -> dict[str, str]:
+# What keeps a git from asking its user anything, each a way it can: git's own question on a terminal, the program
+# git starts for a password and the one ssh starts (an empty name is no program), and the window of Git Credential
+# Manager, the credential helper Git for Windows turns on in its system configuration. That one reads none of the
+# first three: it shows its sign-in window whenever it runs in a desktop session, on Linux wherever `DISPLAY` or
+# `WAYLAND_DISPLAY` is set, and a Trust whose https repository answers 401 (deleted, renamed away, made private)
+# opened it at every background Sync, which nobody asked for and which the run then waited on (CR1 #1046; read from
+# GCM's own `docs/environment.md`). A credential that is stored still works with all four.
+GIT_NEVER_ASKS = {"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS": "", "GCM_INTERACTIVE": "never"}
+
+
+def git_env(settings: dict | None = None, env: dict | None = None, user_waits: bool = False) -> dict[str, str]:
     """The environment of a git AppKata runs: the user's (child_env), without the names that tell git which
-    repository it is in (GITS_REPOSITORY), and with the run's own settings over it.
+    repository it is in (GITS_REPOSITORY), with what keeps git from asking anything (GIT_NEVER_ASKS), and with
+    the run's own settings over it.
+
+    A git never asks, unless the user started what it is run for and waits for it (`user_waits`: Add trust's
+    Check, a review's save and push), where a sign-in window is an answer to what they did; there those four
+    names are as the user has them. Every other run is work AppKata started itself (a Sync, a background check),
+    and is the default, so a run nobody marked asks nothing (R1.3; the owner's decision on #1046). Each run is
+    marked once, where it is called.
 
     AppKata names the repository of every git it runs (`-C`, a clone's folder, an address), and git reads these
     names before that: started from a shell that has `GIT_DIR` (a hook, a rebase's `exec` line, a tool that sets
@@ -470,7 +487,7 @@ def git_env(settings: dict | None = None, env: dict | None = None) -> dict[str, 
     environment and stay. `env` is a test's: the environment in child_env's place."""
     users = child_env() if env is None else env
     return {**{name: value for name, value in users.items() if (name.upper() if OS == "windows" else name) not in GITS_REPOSITORY},
-            **(settings or {})}
+            **({} if user_waits else GIT_NEVER_ASKS), **(settings or {})}
 
 
 def desktop_dir() -> str:
