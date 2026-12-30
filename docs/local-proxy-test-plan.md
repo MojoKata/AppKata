@@ -45,8 +45,7 @@ and the GPU. (Review 2, D1: the script it replaced wrote a canary into the teste
 **Output.** It writes `appkata-fieldtest-<host>-<date>/`: `report.md`, a PASS/BLOCKED/LEAK/FAIL/
 MANUAL table, plus `env.txt`, logs and screenshots, and a `.tar.gz` of it all. **Bring back the
 `.tar.gz`.** Where each run goes, a release's tracking issue on GitHub, is in
-[`testing.md`](testing.md), "Tracking the runs on GitHub" (not set up yet: once the repository is
-published).
+[`testing.md`](testing.md), "Tracking the runs on GitHub".
 
 **Tested.** `tests/test_sandbox_run.py::test_the_field_test_checks_the_product_and_leaves_the_testers_home_alone`
 runs it on every launcher tier: the Mint 22.3 and LMDE 7 containers and the Ubuntu 24.04 and 26.04

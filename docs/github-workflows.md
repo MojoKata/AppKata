@@ -415,4 +415,3 @@ script's failure isn't hidden by the `tee`.
   notarize once Apple's certificate is in secrets.
 - **AppKata checking signatures itself**: it checks a release's `.sha256`, not its `.asc`; checking
   a publisher's signature is a feature of its own (`gpg.md`).
-- **Field-test tracking issues** ([`testing.md`](testing.md), "Tracking the runs on GitHub").

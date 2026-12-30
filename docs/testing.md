@@ -140,7 +140,6 @@ can't carry the report.
    the questions the field test itself asks there (`scripts/sandbox/fieldtest_questions.py`), so the
    plan, the script and the issue are one list: E11, in `tests/test_field_test_plan.py`, compares
    the checklist too, and the environments are this file's table.
-4. Still to do, at the first release: point this section and RELEASE.md's step 4 at its tracking issue.
 
 ## Mutation testing
 
