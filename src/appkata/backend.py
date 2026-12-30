@@ -2697,16 +2697,22 @@ class Backend(QObject):
     @Slot(int, bool)
     def removeTrust(self, tid: int, keep_as_sources: bool = False) -> None:
         """Remove a Trust. With keep_as_sources, its installed apps that have no other origin become
-        Sources first, so they keep getting updates (R7.5)."""
+        Sources first, so they keep getting updates (R7.5). Its clone in the data folder goes with it
+        (sync.remove_clone), and what of it can't be removed is said, as an uninstall says it."""
         info = self.trustRemoval(tid)
+        cloned = bool(self.db.one("SELECT 1 FROM trusts WHERE id=? AND own=0", (tid,)))    # the user's own file has none
         if keep_as_sources:
             for a in info["alone"]:
                 self.db.x("INSERT OR IGNORE INTO sources(url, input_url, added_at) VALUES(?,?,?)", (a["url"], a["url"], now()))
                 self._audit("you", "source", "added", a["name"], a["url"], {"kept from": info["name"]})
         self.db.x("DELETE FROM trusts WHERE id=?", (tid,))
+        left = sync.remove_clone(info["url"]) if cloned else ""
         if info["name"]:
             self._audit("you", "trust", "removed", info["name"], info["url"],
                         {"kept as sources": [a["name"] for a in info["alone"]]} if keep_as_sources and info["alone"] else None)
+        if left:
+            log.warning("trust %s: removed, and its clone couldn't be removed whole: %s", info["url"], left)
+            self._toast.emit("info", f"{info['name'] or 'Trust'} removed.{self._left_note([left])}")
         self.reload()
 
     @Slot(int, str, bool)

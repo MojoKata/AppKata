@@ -608,6 +608,18 @@ def add_trust(db: DB, p: Preview, root: str | None = None) -> int:
     return tid
 
 
+def remove_clone(url: str, root: str | None = None) -> str:
+    """Remove the clone of the Trust at `url` from the data folder, for a Trust that is removed (R7.5), with what
+    a clone of it that was cut short left beside it (`gitsig.fetch`); the folder, when it couldn't be removed
+    whole, for whoever removes the Trust to name. Only a Trust added at the same address again removed it, in
+    `add_trust`: every other removed Trust's clone stayed in the data folder for good, and one that Add trust's
+    Check made is the repository's whole history (#1057's review, P2-4)."""
+    dest = trust_dir(url, root)
+    remove_tree(dest + ".tmp")
+    remove_tree(dest)           # its objects are read-only (platform.remove_tree)
+    return dest if os.path.lexists(dest) else ""
+
+
 def _store_reviews(db: DB, tid: int, tf: trustfile.TrustFile) -> None:
     db.x("DELETE FROM reviews WHERE trust_id=?", (tid,))
     for r in tf.rows:

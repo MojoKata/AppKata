@@ -58,7 +58,8 @@ the App Detail panel (R5.7.1). Minimum age is set only in Settings (R9.5.2, R11.
 R7.5. **Removing a Trust.** If an installed app has no other origin, the confirmation warns
 that the app will get no more updates. It lists them and offers **Keep updating as my sources**, which
 adds them as Sources and then removes the Trust. This is the only case where AppKata turns a Trust's app into a Source,
-and only when the user asks.
+and only when the user asks. The Trust's clone of its repository is removed from AppKata's data
+folder with it; if it can't be removed whole, a notice names the folder that is left.
 
 R7.6. **Trust panel.** A collapsible panel on the right side of the Sources perspective lists
 the Trusts (R10). When it is collapsed, it becomes a narrow rail with a shield icon and a

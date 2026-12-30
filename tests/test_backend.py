@@ -6287,6 +6287,7 @@ _TOASTS = [
     ("removeSource", 'Source not removed: built in'),
     ("removeSource", '{} uninstalled.{}'),
     ("addTrustScored", 'That Trust is already added.'),
+    ("removeTrust", '{} removed.{}'),
     ("setSandbox", "That sandbox choice can't be applied: {}."),
     ("setSandbox", 'Not shared: {}. No app is ever given these folders.'),
     ("_apply_sandbox", "Couldn't change the sandbox of {}: {}. It couldn't all be put back either: {} {}'t as {}."),
@@ -7733,3 +7734,42 @@ def test_the_add_trust_dialog_leaves_nothing_in_the_temp_place_however_it_closes
         root.deleteLater()
         engine.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
+
+
+# ---------------------------------------------------------------- Remove trust (R7.5; #1057's review, P2-4)
+# Remove trust deleted the Trust's row and left its clone in the data folder for good: only adding a Trust at the
+# same address again removed it. A Trust added by the Check has the repository's whole history there (P1-2). How
+# it slipped past: no test removed a Trust through the backend, and the tests of adding one read the database.
+# The class is P2-1's, "a folder with no owner once its row is gone": so a Trust is added here as the dialog
+# adds one, removed as the dialog removes it, and the data folder is read.
+def test_removing_a_trust_removes_its_clone_from_the_data_folder_and_says_what_it_couldnt(be, checks, monkeypatch, tmp_path):
+    import reqdocs
+    toasts, tids = [], {}
+    be.toast.connect(lambda kind, text: toasts.append((kind, text)))
+    for n, address in enumerate((TRUST, OTHER_TRUST), 1):
+        be.previewTrust(address)
+        assert wait(lambda: len(checks.shown) == n)
+        be.addTrustScored(address, 4)
+        tids[address] = be.db.one("SELECT id FROM trusts WHERE url=?", (address,))["id"]
+    clone, other = sync.trust_dir(TRUST), sync.trust_dir(OTHER_TRUST)
+    assert os.path.isdir(os.path.join(clone, ".git", "objects")) and os.path.isdir(os.path.join(other, ".git")) and clone != other
+    assert os.path.dirname(clone) == str(tmp_path / ".local" / "share" / "appkata" / "trusts")           # the test's own data folder
+    os.makedirs(os.path.join(clone + ".tmp", ".git"))           # and what a clone of it that was cut short left beside it
+    be.removeTrust(tids[TRUST], False)
+    assert not be.db.one("SELECT 1 FROM trusts WHERE url=?", (TRUST,))
+    assert not os.path.lexists(clone) and not os.path.lexists(clone + ".tmp"), os.listdir(os.path.dirname(clone))
+    assert os.path.isdir(os.path.join(other, ".git")) and toasts == []           # another Trust's is its own, and nothing is said
+    assert [(a["action"], a["subject"]) for a in audit.page(be.db, kind="trust")][:1] == [("removed", "Reviews")]
+    # a clone that can't be removed whole: the Trust is removed all the same, and the folder that is left is named
+    monkeypatch.setattr(sync, "remove_tree", lambda path: None)
+    be.removeTrust(tids[OTHER_TRUST], True)
+    assert not be.db.all("SELECT 1 FROM trusts WHERE own=0") and toasts == [("info", f"Reviews removed. Not removed: {other}.")]
+    # the user's own file is no clone: nothing is looked for, or removed, for it
+    asked = []
+    monkeypatch.setattr(sync, "remove_clone", lambda url, root=None: asked.append(url) or "")
+    mine = sync.own_trust(be.db, str(tmp_path / "AppKata.md"))
+    be.removeTrust(mine, False)
+    be.removeTrust(12345, False)                                # nor for a Trust that isn't there
+    assert asked == [] and len(toasts) == 1
+    assert ("The Trust's clone of its repository is removed from AppKata's data folder with it; if it can't be removed whole, a "
+            "notice names the folder that is left.") in " ".join(reqdocs.item("R7.5").split())
