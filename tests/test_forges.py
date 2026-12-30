@@ -1330,27 +1330,67 @@ def test_a_host_that_is_not_one_name_in_every_reading_of_idna_is_asked_for_nowhe
 # the rule's parts are each one object under http.py, gitsig's being the same ones, Http's module brings in no
 # module that reads it, and a name's two limits are each written once in src.
 def homes_of_a_names_limits(sources: dict[str, str]) -> list[tuple[str, str]]:
-    """Where src writes a name's two limits, read from its syntax, as (file, what is written): every assignment of
-    253 or 63, or to one of the limits' two names (a plain one, an annotated one, one made inside an expression,
-    and a parameter's default), and every comparison with either number or the one after it."""
+    """Where src writes a name's two limits, read from its syntax, as (file, what is written): every place 253 or
+    63 is written as a number (whole or with a point), and every assignment to one of the limits' two names. What
+    is written is the assignment the number is in (a plain one, an annotated one, one made inside an expression,
+    with the number anywhere in its value or its targets: a tuple, a dict, a sum), a parameter's default, the
+    comparison it is in (also one with the number after either, 254 or 64), or else the call, the slice or the sum
+    it stands in. Each place is named once, by the outermost of those.
+
+    It read an assignment only where its whole value was the number, and no number outside an assignment, a
+    default or a comparison: `_HOST_LIMITS = (253, 63)`, `_MAX_HOST = 250 + 3` (a sum of numbers that comes to one), `_MAX_HOST = 253.0`,
+    `min(len(n), 253)`, `n[:253]` and `check(n, longest=253)` were each no second home to it, where its words and
+    the test's said every one is (#1042's review, P1-107)."""
     import ast
 
     def is_one(node, numbers=(253, 63)):
-        return isinstance(node, ast.Constant) and type(node.value) is int and node.value in numbers
+        return isinstance(node, ast.Constant) and type(node.value) in (int, float) and node.value in numbers
+
+    def makes_one(node):
+        """A sum of numbers alone that comes to one of the two (`250 + 3`)."""
+        if not isinstance(node, (ast.BinOp, ast.UnaryOp)) or not all(
+                isinstance(n, (ast.BinOp, ast.UnaryOp, ast.operator, ast.unaryop)) or isinstance(n, ast.Constant) and type(n.value) in (int, float)
+                for n in ast.walk(node)):
+            return False
+        try:
+            return eval(compile(ast.Expression(node), "<a sum>", "eval"), {"__builtins__": {}}) in (253, 63)        # noqa: S307
+        except (ArithmeticError, ValueError):
+            return False
+
+    def holds_one(node):
+        return node is not None and any(is_one(n) or makes_one(n) for n in ast.walk(node))
 
     found = []
     for name, text in sorted(sources.items()):
-        for node in ast.walk(ast.parse(text)):
+        tree = ast.parse(text)
+        parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+        inside = set()
+
+        def take(node):
+            found.append((name, ast.unparse(node)))
+            inside.update(ast.walk(node))
+
+        for node in ast.walk(tree):                 # (the outermost first)
+            if node in inside:
+                continue
             if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                 named = [t for target in targets for t in ast.walk(target)
                          if getattr(t, "id", getattr(t, "attr", "")) in ("_LONGEST_NAME", "_LONGEST_PART")]
-                if named or node.value is not None and is_one(node.value):
-                    found.append((name, ast.unparse(node)))
+                # (a statement's own value and targets: a number in a function a name is given, a lambda, is found at its place)
+                if named or holds_one(node.value) and not isinstance(node.value, ast.Lambda) or any(holds_one(t) for t in targets):
+                    take(node)
             elif isinstance(node, ast.arguments):
-                found += [(name, ast.unparse(d)) for d in node.defaults + node.kw_defaults if d is not None and is_one(d)]
+                for default in (d for d in node.defaults + node.kw_defaults if holds_one(d)):
+                    take(default)
             elif isinstance(node, ast.Compare) and any(is_one(c, (253, 63, 254, 64)) for c in [node.left, *node.comparators]):
-                found.append((name, ast.unparse(node)))
+                take(node)
+        for node in ast.walk(tree):                 # and a number that is in none of those: by what it stands in
+            if is_one(node) and node not in inside:
+                at = parent[node]
+                while not isinstance(at, (ast.Call, ast.Subscript, ast.BinOp, ast.Compare, ast.stmt)):
+                    at = parent[at]
+                take(at)
     return found
 
 
@@ -1372,7 +1412,9 @@ def test_the_host_rule_and_a_names_limits_have_one_home_under_http():
     assert len(sources) >= 44 and {os.path.join("appkata", "backend.py"), os.path.join("appkata_core", "install.py"),
                                   os.path.join("appkata", "single.py")} <= set(sources)
     core = os.path.join("appkata_core", "")
-    assert homes_of_a_names_limits(sources) == [(core + "http.py", "_LONGEST_NAME = 253"), (core + "http.py", "_LONGEST_PART = 63"),
+    # (the one other 63 in src is no name's limit: the six bits of an OpenPGP packet's tag, written `0x3F`, in gitsig)
+    assert homes_of_a_names_limits(sources) == [(core + "gitsig.py", "tag, one = (first & 63, data[at + 1])"),
+                                                (core + "http.py", "_LONGEST_NAME = 253"), (core + "http.py", "_LONGEST_PART = 63"),
                                                 (core + "sshsig.py", "len(sig) != 64")]
 
 
@@ -1406,14 +1448,30 @@ SECOND_HOMES = {
     "an-attribute-of-a-class": ("appkata/app.py", "class A:\n    def __init__(self):\n        self.longest = 63\n", "self.longest = 63"),
     "inside-an-expression": ("appkata/app.py", "def f(host):\n    return len(host) < (most := 253) or most\n", "(most := 253)"),
     "a-parameters-default": ("appkata/app.py", "def f(host, most=253):\n    return len(host) < most\n", "253"),
+    # #1042's review, P1-107: the forms the check's own words claimed and it didn't read. #1014's class again, "a check
+    # that reads less than it says", one level on: the rows above were the forms #1012 named, and nothing asked the
+    # check's words ("every assignment", "nor is either number written out where something is measured") of it.
+    "both-in-a-tuple": ("appkata_core/urls.py", "_HOST_LIMITS = (253, 63)\n", "_HOST_LIMITS = (253, 63)"),
+    "two-names-at-once": ("appkata_core/urls.py", "_MAX_NAME, _MAX_PART = 253, 63\n", "_MAX_NAME, _MAX_PART = (253, 63)"),
+    "in-a-dict": ("appkata_core/urls.py", "LIMITS = {'name': 253, 'part': 63}\n", "LIMITS = {'name': 253, 'part': 63}"),
+    "inside-a-sum": ("appkata_core/urls.py", "_MAX_PART = 63 + 0\n", "_MAX_PART = 63 + 0"),
+    "with-a-point": ("appkata_core/urls.py", "_MAX_HOST = 253.0\n", "_MAX_HOST = 253.0"),
+    "a-parameters-default-in-a-tuple": ("appkata/app.py", "def f(host, *, limits=(253, 63)):\n    return limits\n", "(253, 63)"),
+    "cut-to-it": ("appkata_core/install.py", "def f(n):\n    return n[:253]\n", "n[:253]"),
+    "the-smaller-of-it": ("appkata_core/install.py", "def f(n):\n    return min(len(n), 253)\n", "min(len(n), 253)"),
+    "given-to-a-check": ("appkata_core/install.py", "def f(n):\n    return check(n, longest=63)\n", "check(n, longest=63)"),
+    "returned": ("appkata_core/install.py", "def longest():\n    return 253\n", "return 253"),
+    "a-sum-that-makes-it": ("appkata_core/urls.py", "_MAX_HOST = 250 + 3\n", "_MAX_HOST = 250 + 3"),
+    "taken-from-a-length": ("appkata_core/install.py", "def f(n):\n    return len(n) - 253 > 0\n", "len(n) - 253"),
 }
 
 
 @pytest.mark.parametrize("file, text, written", [pytest.param(*case, id=name) for name, case in SECOND_HOMES.items()])
 def test_a_second_home_of_a_names_limit_is_named_wherever_in_src_it_is_written(file, text, written):
     assert homes_of_a_names_limits({file: text}) == [(file, written)]
-    # (the name brought in and used is no home, nor are the numbers where nothing is assigned or measured)
-    used = "from .http import _LONGEST_NAME\n\n\ndef f(name, sig):\n    return len(name) > _LONGEST_NAME or sig[:64] or True == 1 or range(63)\n"
+    # (the name brought in and used is no home, nor is another number, or one of the two inside a text)
+    used = ("from .http import _LONGEST_NAME\n\n\ndef f(name, sig):\n    return len(name) > _LONGEST_NAME or sig[:64] or True == 1 or range(630) "
+            "or 'at most 253' or 2530 or 6.3\n")
     assert homes_of_a_names_limits({"appkata_core/install.py": used, file: text}) == [(file, written)]
 
 
