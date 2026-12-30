@@ -21,7 +21,7 @@ from appkata_core import versions as vcmp
 from appkata_core.catalog import authority_view, short_fp
 from appkata_core.db import DB, now
 from appkata_core.forges import Asset
-from appkata_core.http import LIMIT_STATUSES, Http, SourceError, token_host_shown, token_key, two_hosts
+from appkata_core.http import IN_IDNA_2008, LIMIT_STATUSES, Http, SourceError, token_host_shown, token_key, two_hosts
 from appkata_core import APPKATA_REPO, __version__ as APPKATA_VERSION
 from appkata_core.platform import data_dir
 
@@ -1561,7 +1561,10 @@ class Backend(QObject):
         host = token_key(host)
         reason = token and two_hosts(host)
         if reason:
-            self._toast.emit("error", f"No token kept for {host}: {reason}; typed in its IDNA 2008 form (xn--…), it is")
+            # (the form Http's own refusal of such a name has, "<thing> <state> (<host>): <cause> (<action>)": it said
+            # "No token kept for <host>: ...; typed in its IDNA 2008 form (xn--…), it is", the words #1030 took out of
+            # every other refusal of such a name: #1042's review, P1-106)
+            self._toast.emit("error", f"Token not kept ({host}): {reason} ({IN_IDNA_2008})")
             return False
         t = self.db.get("tokens", {})
         if token:

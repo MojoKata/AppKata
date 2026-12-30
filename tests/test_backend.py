@@ -699,7 +699,14 @@ def test_a_token_typed_for_a_name_idna_2003_and_2008_read_apart_isnt_kept_and_a_
     logged = audit.count(be.db)
     be.setToken(typed, "a-token")
     assert be.db.get("tokens", {}) == {} == be.http.tokens and audit.count(be.db) == logged
-    assert [kind for kind, _ in toasts] == ["error"] and toasts[0][1].startswith(f"No token kept for {said} is two different hosts")
+    # In the form Http's own refusal of such a name has (R3.1.1), "<thing> <state> (<host>): <cause> (<action>)". It was
+    # "No token kept for <host>: ...; typed in its IDNA 2008 form (xn--…), it is", the old words #1030 took out of
+    # http.py alone, and #1020's table then held them as they were (#1042's review, P1-106).
+    host, _, why = said.partition(": ")
+    text = toasts[0][1]
+    assert [kind for kind, _ in toasts] == ["error"] and text.startswith(f"Token not kept ({host}): {why} is two different hosts, one by IDNA 2003")
+    assert text.endswith(" (write the host in its IDNA 2008 form, xn--…)") and "AppKata" not in text and ", it is" not in text and "No token" not in text
+    assert re.fullmatch(r"Token not kept \([^()]+\): [^()]+( \([^()]+\))? \([^()]+\)", text), text
 
 
 @pytest.mark.parametrize("typed, kept", [
@@ -6219,7 +6226,7 @@ _TOASTS = [
     ("_say_setup_end", 'Restart to finish update'),
     ("setupStopped", '{|Update not installed: setup ended without installing. Restart to try again}'),
     ("setPref", "Couldn't change start at login: {}"),
-    ("setToken", 'No token kept for {}: {}; typed in its IDNA 2008 form (xn--…), it is'),
+    ("setToken", 'Token not kept ({}): {} ({})'),
     ("syncNow", 'Sync failed: {}'),
     ("installWith", "That sandbox choice can't be applied: {}."),
     ("flathubDeclined", '{}: {}'),
