@@ -315,9 +315,11 @@ def _build(db: DB, os_name: str, cpu: str | None, runs_sandboxed: Callable[[str,
             # the saved answer's own file, or this release's file of its card (R4.9.3; CR1 #792)
             ch = choose_with(eff, [Asset(**a) for a in rel.get("assets", [])], os_name, cpu, family, prefer, saved.get("file") or "")
             if ch.asset:
-                # what an .exe is (R4.2.1): the install dialog's saved answer, then the project's manifest, then what AppKata finds (R2.7)
+                # what an .exe is (R4.2.1): the install dialog's saved answer, then the project's manifest for
+                # the file it describes, then what AppKata finds (R2.7)
+                names = [x["name"] for x in rel.get("assets", [])]
                 ek = exe_kind_saved(saved, ch.asset.name) or \
-                    (manifest.exe_kind(declared, exe_type(ch.asset.name, release=[x["name"] for x in rel.get("assets", [])])) if ch.kind == "exe" else "")
+                    (manifest.exe_kind(declared, exe_type(ch.asset.name, release=names), ch.asset.name, names, cpu) if ch.kind == "exe" else "")
                 chosen = {"name": ch.asset.name, "url": ch.asset.url, "size": ch.asset.size, "digest": ch.asset.digest,
                           "kind": ch.kind, "exeKind": ek, "category": category(ch.kind, ek)}
         c1, c2 = colors(url)

@@ -12,8 +12,8 @@ what the user set for the Source (R2.6):
     linux-x86_64 = 'widget-.*-x86_64\\.AppImage$'
     windows = 'widget-.*-setup\\.exe$'
 
-    [install]                           # what its Windows .exe is (R4.2.1), and how an installer runs silently
-    type = "installer"                  # or "portable"
+    [install]                           # what its Windows .exe is (R4.2.1), and how an installer runs silently:
+    type = "installer"                  # or "portable"; said of the one file the `windows` pattern matches
     silent = ["/S"]
 
 The file is the project's own text, as its metainfo is. A file that isn't TOML is no manifest, and
@@ -120,20 +120,44 @@ def asset_pattern(manifest: dict, os_name: str, cpu: str) -> str:
     return assets.get(f"{os_name}-{cpu}") or assets.get(os_name) or ""
 
 
-def exe_kind(manifest: dict, probed: str) -> str:
+def describes(manifest: dict, name: str, release: list[str] | tuple, cpu: str) -> bool:
+    """Whether the manifest's `[install]` table is said of this file of a release (R2.7.1). The
+    table describes one program, the project's Windows `.exe`: the file its own `[assets]` pattern
+    for Windows matches, or, where it gives no such pattern, the release's only `.exe`. It is said
+    of no other file: a release may hold a portable `.exe` beside an installer (R4.9.1, R15.3), and
+    one `type` said of both ran the portable program as an installer, or placed the installer as a
+    portable program (PR #1096's review, P1-1). `release` is the names of the release's files; a
+    pattern that can't be read matches no file."""
+    if not name.lower().endswith(".exe"):
+        return False
+    pattern = asset_pattern(manifest, "windows", cpu)
+    if pattern:
+        from .assets import FilterError, name_filter
+        try:
+            return bool(name_filter(pattern)(name))
+        except FilterError:
+            return False
+    return [n for n in release if n.lower().endswith(".exe")] == [name]
+
+
+def exe_kind(manifest: dict, probed: str, name: str, release: list[str] | tuple, cpu: str) -> str:
     """What a Windows `.exe` is, with what the manifest says of it ahead of what AppKata found
-    (`probed`: assets.exe_type's answer, R4.2.1). A manifest's "portable" is that. Its "installer"
-    keeps the installer AppKata recognized (Inno Setup, NSIS and the others), whose kind gives the
-    scopes it can be asked for, and is "installer" where AppKata found none or took the file for a
-    portable program. With no type in the manifest, what was found."""
+    (`probed`: assets.exe_type's answer, R4.2.1). The manifest's type is said of one file
+    (:func:`describes`), and of that file a "portable" is that. Its "installer" keeps the installer
+    AppKata recognized (Inno Setup, NSIS and the others), whose kind gives the scopes it can be
+    asked for, and is "installer" where AppKata found none or took the file for a portable program.
+    With no type in the manifest, and for every other `.exe`, what was found."""
     said = (manifest.get("install") or {}).get("type") or ""
+    if not said or not describes(manifest, name, release, cpu):
+        return probed
     if said == "portable":
         return "portable"
-    if said == "installer":
-        return probed if probed not in ("", "portable", "unknown") else "installer"
-    return probed
+    return probed if probed not in ("", "portable", "unknown") else "installer"
 
 
-def silent(manifest: dict) -> list[str]:
-    """The arguments the manifest gives for a silent run of the project's installer `.exe`; [] with none."""
+def silent(manifest: dict, name: str, release: list[str] | tuple, cpu: str) -> list[str]:
+    """The arguments the manifest gives for a silent run of the project's installer `.exe`, for the
+    file they are said of (:func:`describes`); [] with none, and for any other file."""
+    if not describes(manifest, name, release, cpu):
+        return []
     return list((manifest.get("install") or {}).get("silent") or [])

@@ -2661,13 +2661,17 @@ def test_a_manifest_says_what_an_exe_is_and_how_its_installer_runs_silently(tmp_
     from appkata_core import windows as w
     from appkata_core.db import DB
     portable, installer, none = {"install": {"type": "portable"}}, {"install": {"type": "installer"}}, {}
+
+    def kind(declared, probed):         # of a release's only .exe, which a manifest with no Windows pattern describes
+        return manifest.exe_kind(declared, probed, "Widget-1.0.exe", ["Widget-1.0.exe", "notes.txt"], "x86_64")
     for probed in ("inno", "nsis", "electron", "squirrel", "wix", "installshield", "installer"):
-        assert (manifest.exe_kind(none, probed), manifest.exe_kind(installer, probed), manifest.exe_kind(portable, probed)) == (probed, probed, "portable")
+        assert (kind(none, probed), kind(installer, probed), kind(portable, probed)) == (probed, probed, "portable")
     for probed in ("portable", "unknown", ""):
-        assert (manifest.exe_kind(none, probed), manifest.exe_kind(installer, probed), manifest.exe_kind(portable, probed)) == (probed, "installer", "portable")
+        assert (kind(none, probed), kind(installer, probed), kind(portable, probed)) == (probed, "installer", "portable")
     # the arguments: each is one argument of the installer's own command line, in place of the kind's own
-    silent = manifest.silent(DECLARED)
-    assert silent == ["/S", "/D=C:\\My Tools\\Widget"] and manifest.silent({}) == [] and manifest.silent(portable) == []
+    setup = ("widget-1.0-setup.exe", ["widget-1.0-setup.exe", "widget-1.0-portable.exe"], "x86_64")
+    silent = manifest.silent(DECLARED, *setup)
+    assert silent == ["/S", "/D=C:\\My Tools\\Widget"] and manifest.silent({}, *setup) == [] and manifest.silent(portable, *setup) == []
     assert w.installer_command("exe", "installer", "s.exe", "me", declared=silent) == ("s.exe", '/S "/D=C:\\My Tools\\Widget"', False)
     assert w.installer_command("exe", "unknown", "s.exe", "everyone", declared=["/quiet"]) == ("s.exe", "/quiet", False)
     assert w.installer_command("exe", "inno", "s.exe", "everyone", declared=["/SILENT"]) == ("s.exe", "/SILENT /ALLUSERS", True)
@@ -2679,8 +2683,9 @@ def test_a_manifest_says_what_an_exe_is_and_how_its_installer_runs_silently(tmp_
     ran = []
     monkeypatch.setattr(w, "uninstall_entries", lambda: {})
     monkeypatch.setattr(w, "run_held", lambda file, sha256, prog, args="": ran.append((prog, args)) or 0)
-    for app in ({"name": "Widget", "repo": "acme/widget", "manifest": DECLARED}, {"name": "Widget", "repo": "acme/widget"}):
-        install._run_installer(app, str(tmp_path / "widget-setup.exe"), "0" * 64, "exe", "installer", types.SimpleNamespace(scope="me"), {}, str(tmp_path))
+    for declared in (silent, None):
+        install._run_installer({"name": "Widget", "repo": "acme/widget", "manifest": DECLARED}, str(tmp_path / "widget-setup.exe"), "0" * 64,
+                               "exe", "installer", types.SimpleNamespace(scope="me"), {}, str(tmp_path), declared)
     assert ran == [(str(tmp_path / "widget-setup.exe"), '/S "/D=C:\\My Tools\\Widget"'), (str(tmp_path / "widget-setup.exe"), "")]
     # the catalog: an .exe is what the manifest says, unless the install dialog's saved answer says otherwise (R2.7's last line)
     db = DB(str(tmp_path / "a.db"))
@@ -2693,14 +2698,87 @@ def test_a_manifest_says_what_an_exe_is_and_how_its_installer_runs_silently(tmp_
         (app,) = catalog.build(db, "windows", "x86_64")
         return app["asset"]["exeKind"], app["asset"]["category"], app["manifest"]
     assert built() == ("unknown", "unknown", {})
-    db.x("INSERT INTO app_meta(url, manifest) VALUES(?,?)", (url, json.dumps(DECLARED)))
-    assert built() == ("installer", "system", DECLARED)
+    db.x("INSERT INTO app_meta(url, manifest) VALUES(?,?)", (url, json.dumps(installer)))
+    assert built() == ("installer", "system", installer)
+    db.x("UPDATE app_meta SET manifest=? WHERE url=?", (json.dumps(DECLARED), url))        # its pattern is for another file
+    assert built() == ("unknown", "unknown", DECLARED)
     db.x("UPDATE app_meta SET manifest=? WHERE url=?", (json.dumps(portable), url))
     assert built() == ("portable", "portable", portable)
     db.x("INSERT INTO app_settings(url, install) VALUES(?,?)", (url, json.dumps({"kind": "exe", "exeKind": "nsis", "file": "Widget-1.0.exe"})))
     assert built()[:2] == ("nsis", "system")
     db.x("UPDATE app_meta SET manifest='not json' WHERE url=?", (url,))        # what can't be read back declares nothing
     assert built()[2] == {} and catalog.manifest_for(db, url) == {} and catalog.manifest_for(db, "https://github.com/no/such") == {}
+
+
+# PR #1096's review, P1-1: the manifest's one `[install]` was said of every `.exe` of every release.
+# A release with a portable `.exe` and an installer had both cards "installer" (so the dialog no
+# longer asked, and the portable program was started with `/S` and waited on), or both "portable"
+# (an Inno Setup installer placed as a program). How it slipped past: the tests gave `exe_kind` a
+# manifest and a probe's answer and no file, so nothing asked which file the table is about. The
+# class is a value said of one thing and read for each of a list: this holds the table to the one
+# file it describes, through each reader (the catalog, the plan's cards, the install's arguments).
+PAIR = ["Widget-1.0-portable.exe", "Widget-1.0-setup.exe"]
+
+
+@pytest.mark.parametrize("declared, kinds, quiet", [
+    # no manifest: each file is what it shows itself to be
+    ({}, {"Widget-1.0-portable.exe": "portable", "Widget-1.0-setup.exe": "inno"}, None),
+    # a type and no Windows pattern, in a release of two .exe files: said of neither
+    ({"install": {"type": "installer", "silent": ["/S"]}}, {"Widget-1.0-portable.exe": "portable", "Widget-1.0-setup.exe": "inno"}, None),
+    ({"install": {"type": "portable"}}, {"Widget-1.0-portable.exe": "portable", "Widget-1.0-setup.exe": "inno"}, None),
+    # with its pattern: said of the file the pattern matches alone
+    ({"assets": {"windows": r"-setup\.exe$"}, "install": {"type": "installer", "silent": ["/S"]}},
+     {"Widget-1.0-portable.exe": "portable", "Widget-1.0-setup.exe": "inno"}, "Widget-1.0-setup.exe"),
+    ({"assets": {"windows": r"-portable\.exe$"}, "install": {"type": "portable"}},
+     {"Widget-1.0-portable.exe": "portable", "Widget-1.0-setup.exe": "inno"}, None),
+    # the pattern for this architecture comes before the OS's
+    ({"assets": {"windows": r"-setup\.exe$", "windows-x86_64": r"-portable\.exe$"}, "install": {"type": "installer", "silent": ["/q"]}},
+     {"Widget-1.0-portable.exe": "installer", "Widget-1.0-setup.exe": "inno"}, "Widget-1.0-portable.exe"),
+    # a pattern that can't be read matches no file
+    ({"assets": {"windows": "("}, "install": {"type": "portable", "silent": ["/S"]}},
+     {"Widget-1.0-portable.exe": "portable", "Widget-1.0-setup.exe": "inno"}, None),
+])
+def test_a_manifests_install_table_is_said_of_one_file_of_a_release(declared, kinds, quiet):
+    """R2.7.1, R4.2.1: a release's portable `.exe` and its installer stay two kinds, whatever the manifest's type."""
+    from appkata_core import manifest
+    from appkata_core.assets import category, exe_type
+    heads = {"Widget-1.0-portable.exe": b"MZ", "Widget-1.0-setup.exe": b"MZ Inno Setup"}
+    got = {name: manifest.exe_kind(declared, exe_type(name, heads[name], PAIR), name, PAIR, "x86_64") for name in PAIR}
+    assert got == kinds
+    assert [name for name in PAIR if manifest.silent(declared, name, PAIR, "x86_64")] == ([quiet] if quiet else [])
+    if "installer" not in kinds.values():
+        assert [category("exe", got[name]) for name in PAIR] == ["portable", "system"]
+    # never of a file that is no .exe, though the pattern matches it or it is the release's only file
+    assert manifest.exe_kind({"assets": {"windows": "widget"}, "install": {"type": "portable"}}, "", "widget.msi", ["widget.msi"], "x86_64") == ""
+    assert not manifest.describes({"install": {"type": "portable"}}, "widget.zip", ["widget.zip"], "x86_64")
+    assert manifest.describes({"install": {"type": "portable"}}, "Widget.EXE", ["Widget.EXE", "notes.txt"], "x86_64")
+
+
+def test_a_release_of_a_portable_exe_and_an_installer_keeps_two_cards_with_a_manifest(tmp_path):
+    """R4.9.1, R15.3: the catalog's card of each file is what that file is; the manifest's type reaches only its own."""
+    import json
+    import reqdocs
+    from appkata_core import catalog
+    from appkata_core.db import DB
+    db = DB(str(tmp_path / "a.db"))
+    url = "https://github.com/acme/widget"
+    rel = [{"version": "1.0", "date": "2026-01-01", "assets": [{"name": n, "url": "https://x/" + n, "size": 1, "digest": ""} for n in PAIR]}]
+    db.x("INSERT INTO sources(url, settings, added_at) VALUES(?,?,?)", (url, "{}", "2026-01-01"))
+    db.x("INSERT INTO apps(url, name, releases) VALUES(?,?,?)", (url, "Widget", json.dumps(rel)))
+    db.x("INSERT INTO app_meta(url, manifest) VALUES(?,?)", (url, json.dumps({"install": {"type": "installer", "silent": ["/S"]}})))
+
+    def card(file=""):
+        if file:
+            db.x("INSERT OR REPLACE INTO app_settings(url, install) VALUES(?,?)", (url, json.dumps({"kind": "exe", "file": file})))
+        (app,) = catalog.build(db, "windows", "x86_64")
+        return app["asset"]["name"], app["asset"]["exeKind"], app["asset"]["category"]
+    assert card() == ("Widget-1.0-portable.exe", "portable", "portable")       # the portable one first (R15.3), as a portable program
+    assert card("Widget-1.0-setup.exe") == ("Widget-1.0-setup.exe", "installer", "system")     # by its name: the catalog reads no bytes
+    db.x("UPDATE app_meta SET manifest=? WHERE url=?", (json.dumps({"assets": {"windows": "setup"}, "install": {"type": "portable"}}), url))
+    db.x("DELETE FROM app_settings")
+    assert card() == ("Widget-1.0-setup.exe", "portable", "portable")           # the file its pattern picks is the one it describes
+    said = " ".join(reqdocs.item("R2.7.1").split())
+    assert "`[install]` is said of one file of a release" in said and "or, where it gives no such pattern, the release's only `.exe`" in said
 
 
 def test_an_install_made_outside_is_matched_by_the_manifests_ids(tmp_path, monkeypatch):

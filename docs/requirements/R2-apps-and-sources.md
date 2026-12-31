@@ -184,8 +184,8 @@ R2.7.1. **What the file says.** The manifest is a TOML file. Each key is optiona
 | `icon`, `hero` | A file of the repository, by its path from the root (`data/widget.svg`) | Item 1 of R3.2 and of R3.3 |
 | `ids` | A list of at most 8 names an install of the app is known by on a computer: its AppStream or Flatpak ID, its package's name, its name in Windows' list of installed apps | Finding a foreign install (R4.5) |
 | `[assets]` | For a platform, a pattern in a download filter's syntax (R2.6.4) that a release's file name matches. A platform is an OS (`linux`, `windows`, `macos`), or an OS and an architecture (`linux-x86_64`, `windows-arm64`: `x86_64` or `arm64`), which comes first | Step 2 of choosing a file (R4.2) |
-| `[install]` `type` | `"portable"` or `"installer"`: what the project's Windows `.exe` is | In place of the probe (R4.2.1) |
-| `[install]` `silent` | A list of at most 16 arguments that make the project's `.exe` installer run silently | In place of the arguments AppKata knows for the installer's kind, and for an installer it doesn't recognize (R15.7.2) |
+| `[install]` `type` | `"portable"` or `"installer"`: what the project's Windows `.exe` is | In place of the probe (R4.2.1), for the one file `[install]` is said of |
+| `[install]` `silent` | A list of at most 16 arguments that make the project's `.exe` installer run silently | In place of the arguments AppKata knows for the installer's kind, and for an installer it doesn't recognize (R15.7.2), for the one file `[install]` is said of |
 
 ```toml
 name = "Widget"
@@ -207,7 +207,14 @@ isn't TOML, or is longer than 64 KB, is no manifest. A value of another type or 
 table gives is left out alone, and the rest of the file still counts: text with a line break or
 a control character in it, an image that is an address, that leaves the repository (`..`) or
 that the repository doesn't have, a platform that is none of these. An image is a path and never
-an address, so a manifest sends no request anywhere but the Source's own repository. A manifest's
+an address, so a manifest sends no request anywhere but the Source's own repository.
+
+`[install]` is said of one file of a release, the project's Windows `.exe`: the file the
+manifest's own `[assets]` pattern for Windows matches, or, where it gives no such pattern, the
+release's only `.exe`. Every other `.exe` is probed (R4.2.1) and run as if the manifest had no
+`[install]`: a release may hold a portable `.exe` beside an installer (R4.9.1), and the portable
+one is never run as an installer, nor the installer placed as a portable program. So a project
+whose releases hold more than one `.exe` gives the pattern of the one it describes. A manifest's
 `"installer"` keeps the kind of an installer AppKata recognizes, which gives the scopes it can be
 asked for (R15.7.2). Each silent argument is one argument of the installer's own command line:
 none of them is read by a shell, and an `.msi`, which Windows' own msiexec installs, takes none.

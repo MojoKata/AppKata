@@ -1904,9 +1904,12 @@ class Backend(QObject):
         # with the Source's download filter, as the catalog and the install choose (R4.2; CR1 #788)
         for ch in catalog.candidates_with(a.get("sourceSettings") or {}, assets, OS, arch(), linux_family()):
             ek = ""
-            if ch.kind == "exe":        # look inside the file for an installer's markers (R4.2.1); the project's manifest says first (R2.7)
+            if ch.kind == "exe":        # look inside the file for an installer's markers (R4.2.1); the project's manifest says first,
+                                        # of the file it describes (R2.7.1)
                 from appkata_core import manifest
-                ek = manifest.exe_kind(a.get("manifest") or {}, exe_type(ch.asset.name, install.head_bytes(ch.asset.url), [x.name for x in assets]))
+                names = [x.name for x in assets]
+                ek = manifest.exe_kind(a.get("manifest") or {}, exe_type(ch.asset.name, install.head_bytes(ch.asset.url), names),
+                                       ch.asset.name, names, arch())
             cat = category(ch.kind, ek)
             from appkata_core.windows import scopes
             offered = scopes(ch.kind, ek) if OS == "windows" else []
@@ -2317,7 +2320,9 @@ class Backend(QObject):
                     from appkata_core import manifest
                     from appkata_core.assets import exe_type
                     # the install dialog's answer, then the project's manifest, then what the file shows (R4.2.1, R2.7)
-                    ek = manifest.exe_kind(a.get("manifest") or {}, exe_type(ch.asset.name, install.head_bytes(ch.asset.url), [x.name for x in assets]))
+                    names = [x.name for x in assets]
+                    ek = manifest.exe_kind(a.get("manifest") or {}, exe_type(ch.asset.name, install.head_bytes(ch.asset.url), names),
+                                           ch.asset.name, names, arch())
                 port = self._app_options(url, choice)
                 sbx = self._sandbox_for_install(url, kind=ch.kind)    # the grant set to bake in (R17.4, R17.11)
                 refused = self._command_refused(url)      # before: a refusal is said when it is news (R4.3.1.3)

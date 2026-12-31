@@ -34,7 +34,7 @@ from .assets import checksums_for, shown, tools_missing
 from .db import DB, now
 from .forges import Asset
 from .http import UA
-from .platform import OS, apps_dir, child_env, data_dir, desktop_dir
+from .platform import OS, apps_dir, arch, child_env, data_dir, desktop_dir
 from .platform import not_read_only as _not_read_only       # Windows' rule for what is read-only, an app's files or a clone's
 
 
@@ -1855,8 +1855,10 @@ def _secure_target(portable: "Portable", target: str, prev: dict) -> None:
         raise InstallError(str(e)) from None
 
 
-def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, portable: "Portable", prev: dict, tmpdir: str) -> dict:
+def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, portable: "Portable", prev: dict, tmpdir: str,
+                   declared: list[str] | None = None) -> dict:
     """Run a Windows installer for the app's scope, and find the Uninstall entry it made (R15.7, R15.8).
+    `declared` is the silent arguments the project's manifest gives for this file (manifest.silent, R2.7.1).
     `sha256` is the downloaded file's, as AppKata checked it: an installer started with administrator
     rights is started from a copy that is held to it, and any other from the download itself, held
     open and read against it once more, until the installer exits (R15.7.5)."""
@@ -1875,7 +1877,7 @@ def _run_installer(app: dict, file: str, sha256: str, kind: str, exe_kind: str, 
         scope = "everyone"
     msi_log = os.path.join(tmpdir, "msi.log") if kind == "msi" else ""
     # the project's manifest may give its installer's silent arguments (R2.7), ahead of the ones AppKata knows
-    prog, args, elevate = windows.installer_command(kind, exe_kind, file, scope, msi_log, manifest.silent(app.get("manifest") or {}))
+    prog, args, elevate = windows.installer_command(kind, exe_kind, file, scope, msi_log, declared)
     before = windows.uninstall_entries()
     try:
         if elevate:
@@ -2463,7 +2465,9 @@ def install(db: DB, app: dict, asset: Asset, kind: str, assets: list[Asset], pro
             rec["kept"] = [k for k in rec["kept"] if k not in again]
             retired = _retain(rec, portable.keep) + again
         elif kind in ("exe", "msi") and OS == "windows":     # an installer (R15.7)
-            rec.update(_run_installer(app, file, got, kind, app.get("exeKind") or "unknown", portable, prev, tmpdir))
+            # the manifest's silent arguments are said of one file of the release, as its type is (R2.7.1)
+            declared = manifest.silent(app.get("manifest") or {}, asset.name, [x.name for x in assets], arch())
+            rec.update(_run_installer(app, file, got, kind, app.get("exeKind") or "unknown", portable, prev, tmpdir, declared))
         elif kind == "msix" and OS == "windows":            # R15.7.4
             from . import windows
             try:

@@ -91,7 +91,7 @@ R4.2.1. **Portable, per-user package or system package.** AppKata decides from t
 | AppImage, `.tar.*` with a program inside, Windows `.zip` with a `.exe` inside | Portable (R4.3.1) |
 | Flatpak bundle | Per-user package (R4.3.2): installed for you only, with no admin password |
 | `.deb`, `.rpm`, `.msi`, `.msix` | System package (R4.3.3) |
-| Windows `.exe` | What the project's manifest says it is (R2.7.1). With none, probed: AppKata reads the file's first megabyte (a ranged download) for Inno Setup, NSIS, WiX and InstallShield markers, which also give the silent-install arguments (R4.3.3). Otherwise its name decides (`portable`, `standalone` → portable; `setup`, `installer` → installer). If neither does, it's **unknown** and the install dialog asks (R4.9). |
+| Windows `.exe` | What the project's manifest says it is, for the one file its `[install]` is said of (R2.7.1). With none, and for every other `.exe`, probed: AppKata reads the file's first megabyte (a ranged download) for Inno Setup, NSIS, WiX and InstallShield markers, which also give the silent-install arguments (R4.3.3). Otherwise its name decides (`portable`, `standalone` → portable; `setup`, `installer` → installer). If neither does, it's **unknown** and the install dialog asks (R4.9). |
 
 R4.3. **Install types.**
 
