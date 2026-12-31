@@ -381,6 +381,58 @@ def test_an_export_holds_the_portable_settings_and_an_import_takes_none_that_is_
     be.setPref("appLogLevel", "info")
 
 
+@pytest.mark.parametrize("typed, relay", [
+    ("wss://relay.example.com", "wss://relay.example.com"),
+    ("  ws://127.0.0.1:7000\n", "ws://127.0.0.1:7000"),                 # the white space around it is no part of it
+    ("wss://relay.example.com wss://nos.lol", ""),                      # two pasted: a space inside
+    ("wss://relay.example.com\u00a0x", ""),                             # a no-break space inside
+    ("wss://relay.example.com\u0085x", ""),                             # white space to Python and none to JavaScript's \S
+    ("wss://", ""), ("https://nos.lol", ""), ("", ""),
+], ids=ascii)
+def test_settings_plus_takes_a_relay_the_table_takes_and_empties_the_field_only_once_it_is_stored(qapp, be, app_log, typed, relay):
+    """P2-1. The "+" was enabled by a pattern of the dialog's own, anchored at its start only, where the table
+    holds an address whole (`fullmatch`): text with white space inside enabled it, the click's list was refused, and
+    the field was emptied all the same, with nothing in the window. How it slipped past: the test compared the two
+    patterns' text, which were alike but for the anchor and the call. The class is "one rule written twice, in two
+    languages", so the dialog asks the Backend, which asks the table, and what is held is what each says of a
+    string: the real dialog's button, the table, and what a click stores and leaves in the field."""
+    from PySide6.QtCore import QCoreApplication, QEvent, QMetaObject, QObject, QUrl
+    from PySide6.QtQml import QQmlApplicationEngine
+    from appkata import prefs
+    engine = QQmlApplicationEngine()
+    for name, value in (("backend", be), ("appVersion", "test"), ("themeOverride", ""), ("tourMode", False), ("platformOs", "linux")):
+        engine.rootContext().setContextProperty(name, value)
+    engine.loadData(b'import QtQuick\nimport QtQuick.Controls.Basic\nimport "../src/appkata/qml"\n'
+                    b'ApplicationWindow { width: 1920; height: 1040; visible: true; SettingsDialog { objectName: "settings" } }',
+                    QUrl.fromLocalFile(os.path.join(HERE, "tests", "settings-relays.qml")))
+    assert engine.rootObjects(), "Settings did not load"
+    root = engine.rootObjects()[0]
+    try:
+        dlg = root.findChild(QObject, "settings")
+        QMetaObject.invokeMethod(dlg, "show")                       # as Main.qml opens Settings
+        within = dlg.findChildren(QObject)
+        field = next(o for o in within if o.property("placeholder") == "wss://relay.example.com")
+        plus = next(o for o in within if o.property("tip") == "Add relay")
+        had = list(prefs.DEFAULTS["relays"])
+        assert not plus.property("enabledButton") and be.prefs["relays"] == had     # nothing typed yet
+        field.setProperty("text", typed)
+        # the table's word on the address, without the white space around it; the button's is the same
+        takes = settings.checked("relays", had + [typed.strip()])[1] == ""
+        assert takes == bool(relay) and settings.relay_of(typed) == relay
+        assert plus.property("enabledButton") is takes, "the + and the table differ"
+        plus.clicked.emit()                                         # a click, also one that got past the button's own test
+        if relay:                                                   # stored, saved and listed, and the field is free for the next
+            assert be.prefs["relays"] == had + [relay] == prefs.load()["relays"] and field.property("text") == ""
+            assert not plus.property("enabledButton")
+        else:                                                       # nothing stored, and the text is there to put right
+            assert be.prefs["relays"] == had == prefs.load()["relays"] and field.property("text") == typed
+        assert [words for level, _, words in app_log() if level in ("WARNING", "ERROR")] == []
+    finally:
+        root.deleteLater()
+        engine.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # before the backend goes
+
+
 def test_the_requirements_say_the_settings_table_as_it_is_built():
     """R11.1 and R11.2, each sentence held to the table."""
     import reqdocs
@@ -409,5 +461,4 @@ def test_the_requirements_say_the_settings_table_as_it_is_built():
     assert settings.SETTINGS["syncHours"].choices == (0, 1, 6, 24)
     assert 'IntValidator { bottom: 0; top: 365 }\n                            onAccepted: backend.setPref("minAgeDefault"' in qml
     assert 'IntValidator { bottom: 0; top: 20 }\n                            onAccepted: backend.setPref("keepVersions"' in qml
-    assert 'enabledButton: /^wss?:\\/\\/\\S+/.test(relayField.text.trim())' in qml and settings.RELAY.pattern == r"wss?://\S+"
     assert logging.getLogger("appkata.prefs").name == "appkata.prefs"

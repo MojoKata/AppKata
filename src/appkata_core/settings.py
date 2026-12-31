@@ -23,7 +23,8 @@ from .platform import command_dir_default
 
 # a setting's kinds: what `checked` holds a value to
 BOOL, BOOL_OR_NONE, CHOICE, NUMBER, TEXT, RELAYS = "bool", "bool or none", "choice", "number", "text", "relays"
-# a relay's address as Settings' "+" takes it (SettingsDialog.qml)
+# A relay's address, whole: ws:// or wss://, then no white space to its end. The one place the rule is written:
+# Settings' "+" asks it of the table (`relay_of`, by `Backend.isRelay` and `addRelay`).
 RELAY = re.compile(r"wss?://\S+")
 
 
@@ -133,6 +134,21 @@ def checked(name: str, value) -> tuple[object, str]:
     if setting is None:
         return None, "is no setting"
     return setting.take(value)
+
+
+def relay_of(typed) -> str:
+    """The relay address in what was typed into Settings' field, without the white space around it, or "" where
+    that is no address a list of relays takes.
+
+    Settings' "+" had a pattern of its own, in QML: anchored at its start only, where the table holds an address
+    whole, so text with white space inside (two addresses pasted, a no-break space) enabled the button, and the
+    click's list was refused and the field emptied (#1079's review, pass 2, P2-1). A second pattern anchored at
+    both ends would still be a second rule, and in another language: U+0085 is white space to Python's `\\S` and
+    none to JavaScript's. So the button and its click both ask here."""
+    if not isinstance(typed, str):
+        return ""
+    address = typed.strip()
+    return "" if SETTINGS["relays"].take([address])[1] else address
 
 
 def from_file(found) -> tuple[dict, list[str]]:

@@ -1567,12 +1567,32 @@ class Backend(QObject):
     def setPref(self, key: str, value) -> None:
         """A change in Settings, or by a choice made elsewhere in the window: stored and applied at once (R11.1).
         The value is held to what the setting takes (`settings.checked`), as a start's read of the settings file
-        and an import are; one refused changes nothing, and the App log says which. No control gives one."""
+        and an import are; one refused changes nothing, and the App log says which. No control gives one: a
+        control whose text may be none its setting takes asks first (`isRelay`)."""
         value, fault = settings_table.checked(key, _plain(value))
         if fault:
             log.warning("setting %s not changed: it %s", key, fault)
             return
         self._take_prefs({key: value})
+
+    @Slot(str, result=bool)
+    def isRelay(self, typed: str) -> bool:
+        """Whether what is typed into Settings' relay field is an address the setting takes, the white space
+        around it aside: what enables its "+" (`settings.relay_of`, the one rule; R11.1.7)."""
+        return bool(settings_table.relay_of(typed))
+
+    @Slot(str, result=bool)
+    def addRelay(self, typed: str) -> bool:
+        """Settings' "+" for a relay: the address typed joins the list, stored and applied as any change in
+        Settings is. Says whether it did, so the "+" empties its field only then, as a token's does (`setToken`):
+        the field was emptied after every click, also one whose text the table refused (#1079's review, pass 2,
+        P2-1)."""
+        address = settings_table.relay_of(typed)
+        relays, fault = settings_table.checked("relays", list(self._prefs.get("relays") or []) + [address])
+        if not address or fault:
+            return False
+        self._take_prefs({"relays": relays})
+        return True
 
     def _take_prefs(self, values: dict) -> None:
         """Store settings and apply them: the one road a value takes into the settings, for a change in Settings
