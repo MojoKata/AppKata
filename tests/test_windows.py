@@ -188,6 +188,47 @@ def _installer_ran(monkeypatch, tmp_path, entries, prev, app=None):
                                   types.SimpleNamespace(scope="me"), prev, str(tmp_path))
 
 
+# CR1, #1003 (seen on the Windows VM). WinMerge's portable zip was recorded with WinMerge32BitPluginProxy.exe as its
+# program: every .exe whose name holds the app's counted alike, and the first one the folder listed was taken.
+# How it slipped past: the tests' archives have one program. The class is a pick among equals left to the order
+# a folder is listed in. So the pick is ranked to the end (the name, how near it is, the depth, the alphabet),
+# and held here to WinMerge's own layout and to the other shapes an archive has.
+def test_a_portable_apps_program_is_the_one_nearest_the_apps_name_whatever_order_the_folder_lists_them_in(tmp_path, monkeypatch):
+    from appkata_core import install
+
+    def archive(name, files):
+        root = tmp_path / name
+        for f in files:
+            (root / f).parent.mkdir(parents=True, exist_ok=True)
+            (root / f).write_bytes(b"MZ")
+        return str(root)
+
+    def picked(root, names):
+        found = set()
+        for order in (sorted, lambda fs: sorted(fs, reverse=True)):        # whatever order the folder is listed in
+            real = os.walk
+            monkeypatch.setattr(os, "walk", lambda top, real=real, order=order: [(d, ds, order(fs)) for d, ds, fs in real(top)])
+            try:
+                found.add(os.path.relpath(install._find_exe(root, names), root).replace(os.sep, "/"))
+            finally:
+                monkeypatch.setattr(os, "walk", real)
+        assert len(found) == 1, found
+        return found.pop()
+    winmerge = archive("winmerge", ["WinMerge/WinMerge32BitPluginProxy.exe", "WinMerge/WinMergeU.exe", "WinMerge/Frhed/Frhed.exe",
+                                    "WinMerge/WinIMerge/WinIMerge.exe", "WinMerge/Commands/jq/jq.exe", "WinMerge/Merge7z/7z.dll"])
+    assert picked(winmerge, ["WinMerge", "winmerge"]) == "WinMerge/WinMergeU.exe"
+    exact = archive("exact", ["tool/tool-cli.exe", "tool/bin/Tool.exe", "tool/toolbox.exe"])
+    assert picked(exact, ["Tool", "tool"]) == "tool/bin/Tool.exe"                    # the app's own name, wherever it is
+    held = archive("held", ["VSCodium/bin/tunnel.exe", "VSCodium/Codium.exe", "VSCodium/a.exe"])
+    assert picked(held, ["VSCodium", "vscodium"]) == "VSCodium/Codium.exe"           # a name the app's holds
+    none = archive("none", ["app/zz.exe", "app/deep/aa.exe", "app/bb.exe", "app/unins000.exe", "app/updater.exe", "app/crashpad_handler.exe"])
+    assert picked(none, ["Something Else", "else"]) == "app/bb.exe"                  # the top first, then the alphabet; never a helper
+    spaced = archive("spaced", ["My Tool/My-Tool.exe", "My Tool/mytool64.exe"])
+    assert picked(spaced, ["My Tool", "my_tool"]) == "My Tool/My-Tool.exe"           # without case or punctuation
+    with pytest.raises(install.InstallError, match="couldn't find the program in the archive"):
+        install._find_exe(archive("empty", ["x/readme.txt", "x/unins000.exe"]), ["x"])
+
+
 def test_a_reinstall_that_changes_no_entry_keeps_the_apps_recorded_entry(monkeypatch, tmp_path):
     """R15.8.1 (PR #1037's review, P1-1): the entry recorded with the install is the app's. A
     first install can take one whose name only holds the app's ("Foo Tool", a setup for the user

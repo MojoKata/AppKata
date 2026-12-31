@@ -907,13 +907,31 @@ def _desktop_entry(app_id: str, name: str, exec_path: str, icon: str, summary: s
 
 
 def _find_exe(root: str, names: list[str]) -> str:
-    want = [n.lower().replace(" ", "") for n in names]
+    """The program of an unpacked Windows archive (R15.5): what its shortcut and its command link
+    start. Among its `.exe` files, never an uninstaller, an updater, a crash handler or a helper,
+    in this order, as :func:`_find_executable` ranks a name:
+
+    1. the one named as the app or its repository, compared without case or punctuation;
+    2. one whose name holds such a name, the nearest to it first (the fewest letters more:
+       `WinMergeU.exe` before `WinMerge32BitPluginProxy.exe`);
+    3. one whose name such a name holds;
+    4. then the one nearest the archive's top, then by alphabet.
+
+    Every name that held the app's counted alike, and the first the folder listed won: WinMerge's
+    archive was recorded with `WinMerge32BitPluginProxy.exe`, so Open started a helper (CR1, #1003)."""
+    want = [w for w in map(_squash, names) if w]
     exes = [os.path.join(d, f) for d, _, fs in os.walk(root) for f in fs if f.lower().endswith(".exe")
             and not re.search(r"unins|update|crash|helper", f, re.I)]
     if not exes:
         raise InstallError("couldn't find the program in the archive")
-    exes.sort(key=lambda p: (not any(w in os.path.basename(p).lower() for w in want), p.count(os.sep)))
-    return exes[0]
+
+    def rank(p: str) -> tuple:
+        n = _squash(os.path.splitext(os.path.basename(p))[0])
+        by_name = (0 if n in want else 1 if any(w in n for w in want)
+                   else 2 if len(n) > 2 and any(n in w for w in want) else 3)
+        more = min(len(n) - len(w) for w in want if w in n) if by_name == 1 else 0
+        return by_name, more, p.count(os.sep), p.lower()
+    return min(exes, key=rank)
 
 
 # what comes with a program and is never the program itself: Chromium's sandbox helper and crash
