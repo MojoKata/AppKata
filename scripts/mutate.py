@@ -4,8 +4,9 @@ at a time and runs the tests that reach it; a change no test fails on survives.
 
     sh scripts/test-mutate.sh run MODULE... [--workers N] [--only NAME...] [--resume DIR]
     sh scripts/test-mutate.sh summary | check CHANGE TEST | export DIR --name N --area A --modules M
-    scripts/mutate.py plan [--areas GLOB...] [--size LINES] [--jobs NAME...] [--modules PATH...]
+    scripts/mutate.py plan [--areas GLOB...] [--size LINES] [--jobs NAME...] [--modules PATH...] | plan --trial
     scripts/mutate.py gather RUN... [--repo OWNER/NAME] | record --from DIR... [--commit REV] | stale
+    scripts/mutate.py trial DIR
 
 `run`, `summary`, `check` and `export` need mutmut, and run in tier 1's container
 (scripts/test-mutate.sh); `plan`, `gather` and `record` run on any Python 3.
@@ -41,6 +42,13 @@ A later directory's outcome for a change wins over an earlier one's (a job run a
 
 `stale` names each module whose content (its git blob) isn't what its area's latest record mutated,
 and each module an area holds that no record covers: the counts out of date, for the next run.
+
+The trial (a pull request that changes these tools; docs/testing.md, "The trial"): `plan --trial`
+is the one job of a module made to be mutated, tests/mutate_trial/faux.py, which `run` takes alone
+and with its own test as the only tests. Its functions are planted for every outcome, a known
+number of changes each (planted.json, beside it); the run fails on any other count. `gather` and
+`record` write its record only where --records says, never among the areas', and `trial DIR` holds
+that record to the same counts.
 """
 
 from __future__ import annotations
@@ -81,6 +89,16 @@ SOURCES = ("src", "scripts")  # mutmut's source_paths: where a change's file is
 # make there: a survivor recorded here could only be settled in another repository. The table of AppKata's own
 # messages, wording.py, is mutated as any module.
 NOT_MUTATED = ["scripts/mutate_plugin.py", "src/appkata_core/messages.py"]
+# The trial (docs/testing.md, "The trial"): a run of these tools from end to end on a module made
+# for it, with its own test as the only tests, so its first pass takes seconds. The module is planted
+# for every outcome, each a known number of times (TRIAL_PLANTED), and the trial fails on any other
+# count. It is in no area: no plan of the areas holds it, and its record is never kept with theirs.
+TRIAL = "tests/mutate_trial"
+TRIAL_MODULE = f"{TRIAL}/faux.py"
+TRIAL_TEST = f"{TRIAL}/trial.py"
+TRIAL_PLANTED = f"{TRIAL}/planted.json"
+TRIAL_AREA = "trial"
+KEPT = (*SOURCES, TRIAL)  # where a run's outcomes are, beside each file mutmut mutated
 LIMIT_GB = 5.0  # the run stops past this (PSS); CI's runners give it more (--limit)
 WORKER_GB = 2.0  # one change's worker past this much of its own is stopped, the change killed
 # mutmut keeps a worker stopped so as this exit code: the signal's number, negated. Windows' Python
@@ -182,7 +200,18 @@ def plan_jobs(found: dict[str, tuple[str, int]], globs: list[str], size: int) ->
     return out
 
 
+def trial_job(root: Path = ROOT) -> dict:
+    """The trial's one job, in the plan's form: its module alone, in no area's name."""
+    lines = code_lines(root / TRIAL_MODULE)
+    return {"name": f"{TRIAL_AREA}-1", "area": TRIAL_AREA, "lines": lines, "size": f"{lines} lines",
+            "modules": TRIAL_MODULE}  # fmt: skip
+
+
 def plan(args) -> int:
+    if args.trial:  # the trial alone: no area's module runs in one
+        print(json.dumps([trial_job()]))
+        print(f"the trial: 1 job, {trial_job()['lines']} code lines", file=sys.stderr)
+        return 0
     found = modules()
     if args.modules:
         unknown = sorted(set(args.modules) - set(found))
@@ -275,11 +304,12 @@ def resume(earlier: Path) -> int:
 def settings(mutate: list[str], selected: list[str], text: str, debug: bool = False,
              dropped: dict | None = None) -> str:
     """pyproject.toml with mutmut's settings: the modules, the tests, PYTEST_ARGS; with `debug`,
-    mutmut prints each pytest run's command and output (a first run that fails says which test)."""
+    mutmut prints each pytest run's command and output (a first run that fails says which test).
+    The trial's folder is a source only for the trial's module: mutmut mutates under its sources."""
     text = re.sub(r"\n\[tool\.mutmut\][^\[]*", "\n", text)
     return text + (
         "\n[tool.mutmut]\n"
-        f"source_paths = {json.dumps(list(SOURCES))}\n"
+        f"source_paths = {json.dumps(list(KEPT if TRIAL_MODULE in mutate else SOURCES))}\n"
         f"only_mutate = {json.dumps(mutate)}\n"
         f"do_not_mutate = {json.dumps(NOT_MUTATED)}\n"
         f"pytest_add_cli_args_test_selection = {json.dumps(selected)}\n"
@@ -377,12 +407,16 @@ DROPPED = 40  # the most tests a run leaves out as failing in its copy (DROPPED_
 
 
 def run(args) -> int:
+    trial = TRIAL_MODULE in args.modules
+    if trial and args.modules != [TRIAL_MODULE]:
+        print(f"{TRIAL_MODULE} is the trial's module and runs alone, with its own test: no area's module runs in a trial")
+        return 2
     known = modules()
-    unknown = [m for m in args.modules if m not in known and not (ROOT / m).is_dir()]
+    unknown = [m for m in args.modules if m not in known and not (ROOT / m).is_dir() and not trial]
     if unknown:
         print(f"not a module an area holds: {' '.join(unknown)}")
         return 2
-    selected = tests()
+    selected = [TRIAL_TEST] if trial else tests()
     print(f"mutating {', '.join(args.modules)}, with {len(selected)} test files")
     make_copy()
     link_mutmut()
@@ -420,18 +454,123 @@ def run(args) -> int:
     if dropped:
         print(f"{len(dropped)} tests left out, failing in the copy: {' '.join(dropped)}")
     summary(None)
-    if stopped:
-        return 1
+    ended = 1 if stopped else rc
     # Many changes whose test run couldn't start: the run stops here, failed, and says so, rather
     # than end as a run whose changes were all tried (issue #1072).
     lost = unstarted(codes(MUTANTS))
-    if sum(n for n, _ in lost.values()) >= MANY_UNSTARTED:
+    if not stopped and sum(n for n, _ in lost.values()) >= MANY_UNSTARTED:
         print(unstarted_report(lost, why_unstarted(next(iter(lost)))))
-        return UNSTARTED_EXIT
-    return rc
+        ended = UNSTARTED_EXIT
+    return trial_ended(ended, bool(dropped)) if trial else ended
 
 
 DROPPED_FILE = "dropped.json"
+
+
+# --- the trial: a run held to what its module is planted for -------------------------------------
+
+
+def planted(root: Path = ROOT) -> dict[str, dict[str, int]]:
+    """What the trial's module is planted for: each function's outcomes, and how many changes of
+    each (TRIAL_PLANTED)."""
+    return json.loads((root / TRIAL_PLANTED).read_text(encoding="utf-8"))["functions"]
+
+
+def totals(by_function: dict[str, dict[str, int]]) -> dict[str, int]:
+    """Outcomes by function as each outcome's count, in COUNTED's order."""
+    whole = sum((Counter(c) for c in by_function.values()), Counter())
+    return {k: whole[k] for k in COUNTED}
+
+
+def trial_outcomes(by_file_codes: dict[str, dict[str, int | None]]) -> dict[str, dict[str, int]]:
+    """A run's outcomes for the trial's module, by function, as `planted` gives them."""
+    out: dict[str, Counter] = defaultdict(Counter)
+    for name, code in by_file_codes.get(TRIAL_MODULE, {}).items():
+        out[function_of(name)][outcome(code)] += 1
+    return {fn: dict(c) for fn, c in out.items()}
+
+
+def _said(outcomes: dict[str, int] | None) -> str:
+    return ", ".join(f"{k} {n}" for k, n in outcomes.items() if n) if outcomes else "nothing"
+
+
+def trial_faults(got: dict[str, dict[str, int]], want: dict[str, dict[str, int]]) -> list[str]:
+    """Where outcomes by function aren't exactly what was planted, a line each."""
+    return [f"{fn}: planted {_said(want.get(fn))}; got {_said(got.get(fn))}"
+            for fn in sorted({*got, *want}) if got.get(fn, {}) != want.get(fn, {})]  # fmt: skip
+
+
+def trial_table(got: dict[str, dict[str, int]], want: dict[str, dict[str, int]]) -> str:
+    """Each function's outcomes, planted and got, and each outcome's totals."""
+    lines = [f"  {'function':12} {'outcome':9} {'planted':>7} {'got':>5}"]
+    for fn in sorted({*got, *want}):
+        for k in COUNTED:
+            if want.get(fn, {}).get(k) or got.get(fn, {}).get(k):
+                lines.append(f"  {fn:12} {k:9} {want.get(fn, {}).get(k, 0):7} {got.get(fn, {}).get(k, 0):5}")
+    for k in COUNTED:
+        lines.append(f"  {'in all':12} {k:9} {totals(want)[k]:7} {totals(got)[k]:5}")
+    return "\n".join(lines)
+
+
+def trial_ended(ended: int, dropped: bool) -> int:
+    """A trial's run held to what was planted: every outcome of every function, no file but the
+    trial's module, no test left out, and the run's own end, which is failed on the planted changes
+    whose test run couldn't start. 0 when all of it is so."""
+    by_file_codes = codes(MUTANTS)
+    got, want = trial_outcomes(by_file_codes), planted()
+    faults = trial_faults(got, want)
+    faults += [f"{rel}: a trial mutates its own module alone" for rel in by_file_codes if rel != TRIAL_MODULE]
+    faults += ["a test was left out of the run: the trial's own test fails in the copy"] if dropped else []
+    planted_end = UNSTARTED_EXIT if totals(want)["not run"] >= MANY_UNSTARTED else 0
+    if ended != planted_end:
+        faults.append(f"the run ended {ended}; planted to end {planted_end}"
+                      + (" (failed on the changes whose test run couldn't start)" if planted_end else ""))  # fmt: skip
+    print("\nthe trial's outcomes, as planted and as this run got them:\n" + trial_table(got, want))
+    if faults:
+        print("the trial failed: not as planted:\n" + "\n".join(f"  {x}" for x in faults))
+        return 1
+    print(f"the trial passed: every outcome as planted, and the run ended {ended}, as planted"
+          + (": failed on the changes whose test run couldn't start, which it named above" if planted_end else ""))  # fmt: skip
+    return 0
+
+
+def trial_record_faults(records: Path, want: dict[str, dict[str, int]]) -> list[str]:
+    """Where the trial's gathered record (baseline-trial.json and its survivors, in `records`) isn't
+    what was planted: its counts, its one file's, and its survivors, each with its line and change."""
+    try:
+        record = json.loads(baseline_path(TRIAL_AREA, records).read_text(encoding="utf-8"))
+        survivors = json.loads(survivors_path(TRIAL_AREA, records).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return [f"no record of the trial in {records}: {e}"]
+    counts = {"mutants": sum(totals(want).values()), **totals(want)}
+    faults = []
+    if {k: record.get(k) for k in counts} != counts:
+        faults.append(f"the record's counts: planted {_said(counts)}; got {_said({k: record.get(k) for k in counts})}")
+    files = {rel: {k: c.get(k) for k in counts} for rel, c in record.get("files", {}).items()}
+    if files != {TRIAL_MODULE: counts}:
+        faults.append(f"the record's files: planted {TRIAL_MODULE} alone with the record's counts; got {files}")
+    if not all(c.get("content") for c in record.get("files", {}).values()):
+        faults.append("the record's file has no content: its git blob at the run's commit")
+    by_fn = dict(Counter(s["function"] for s in survivors))
+    surviving = {fn: c["survived"] for fn, c in want.items() if c.get("survived")}
+    if by_fn != surviving:
+        faults.append(f"the survivors by function: planted {surviving}; got {by_fn}")
+    bare = [s["name"] for s in survivors if not (s["line"] and s["removed"] and s["added"])]
+    if bare:
+        faults.append(f"survivors without their line or their change: {' '.join(bare)}")
+    if record.get("dropped"):
+        faults.append(f"the record names tests left out: {' '.join(record['dropped'])}")
+    return faults
+
+
+def trial(args) -> int:
+    """The trial's gathered record held to what was planted."""
+    faults = trial_record_faults(Path(args.records), planted())
+    if faults:
+        print("the trial's record isn't as planted:\n" + "\n".join(f"  {x}" for x in faults))
+        return 1
+    print(f"the trial's record is as planted: {_said(totals(planted()))}, each survivor with its line and change")
+    return 0
 
 
 def mutmut(args) -> tuple[int, bool]:
@@ -599,7 +738,7 @@ def _progress() -> str:
 def codes(mutants: Path) -> dict[str, dict[str, int | None]]:
     """Each change's exit code from mutmut's .meta files under `mutants`, by file from the root."""
     out = {}
-    for top in SOURCES:
+    for top in KEPT:
         for meta in sorted((mutants / top).rglob("*.meta")):
             rel = meta.relative_to(mutants).as_posix().removesuffix(".meta")
             out[rel] = json.loads(meta.read_text())["exit_code_by_key"]
@@ -766,7 +905,7 @@ def export(args) -> int:
             os.kill(pid, signal.SIGKILL)
     out = Path(args.dir)
     out.mkdir(parents=True, exist_ok=True)
-    for top in SOURCES:
+    for top in KEPT:
         for meta in (MUTANTS / top).rglob("*.meta"):
             at = out / meta.relative_to(MUTANTS)
             at.parent.mkdir(parents=True, exist_ok=True)
@@ -984,10 +1123,15 @@ def made_by(made: dict, dirs: list[Path]) -> dict:
 
 def write_baselines(dirs: list[Path], made: dict, commit: str, repo: str, records: Path = RECORDS) -> int:
     """Each area's baseline from the jobs' directories, in baseline-<area>.json, and its survivors, in
-    survivors/<area>.json; an area whose job ran nothing isn't written."""
+    survivors/<area>.json; an area whose job ran nothing isn't written. The trial's record is
+    written like an area's, but never among the areas' own (RECORDS): it is of a module made to be
+    mutated, and is kept only to be held to what was planted."""
     by_area: dict[str, list[Path]] = defaultdict(list)
     for d in dirs:
         by_area[json.loads((d / "job.json").read_text())["area"]].append(d)
+    if TRIAL_AREA in by_area and records.resolve() == RECORDS.resolve():
+        print(f"the trial's record isn't kept with the areas' in {RECORDS}: give --records a folder for it")
+        return 1
     print(f"{'area':12} {'mutants':>8}" + "".join(f" {k:>9}" for k in COUNTED))
     empty, dropped = [], {}
     (records / "survivors").mkdir(parents=True, exist_ok=True)
@@ -1051,14 +1195,19 @@ def gather(args) -> int:
         commit = same
     where = args.repo if args.repo == REPO else "a fork"
     made = {"repo": where, "runs": [int(r) for r in args.run], "commit": commit, "mutmut": mutmut_pin()}
-    return write_baselines(dirs, made, commit, args.repo if not args.same_as else REPO)
+    return write_baselines(dirs, made, commit, args.repo if not args.same_as else REPO, *_records(args))
+
+
+def _records(args) -> list[Path]:
+    """--records' folder, when given, as write_baselines' last argument: where the records go."""
+    return [Path(args.records)] if getattr(args, "records", None) else []
 
 
 def record(args) -> int:
     """Local runs' directories as each area's baseline, of the commit they ran."""
     commit = _git("rev-parse", args.commit)
     made = {"repo": None, "runs": [], "commit": commit, "mutmut": mutmut_pin()}
-    return write_baselines([Path(d) for d in args.from_], made, commit, REPO)
+    return write_baselines([Path(d) for d in args.from_], made, commit, REPO, *_records(args))
 
 
 # --- what changed since its record --------------------------------------------------------------
@@ -1142,7 +1291,8 @@ def main(argv: list[str] | None = None) -> int:
     pl.add_argument("--areas", nargs="*", default=["*"], help="area globs (scripts/areas.py)")
     pl.add_argument("--size", type=int, default=1000, help="code lines per job")
     pl.add_argument("--jobs", nargs="*", help="only these jobs, by name")
-    pl.add_argument("--modules", nargs="*", help="only these modules (a trial)")
+    pl.add_argument("--modules", nargs="*", help="only these modules")
+    pl.add_argument("--trial", action="store_true", help=f"the trial's one job, of {TRIAL_MODULE}, and no area's")
     e = sub.add_parser("export", help="the last run's outcomes, kept in a directory")
     e.add_argument("dir")
     e.add_argument("--name", required=True)
@@ -1152,16 +1302,20 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("run", nargs="+", help="the runs' ids, the earliest first")
     g.add_argument("--repo", default=REPO, help="the repository the runs are in (a fork's, say)")
     g.add_argument("--same-as", help="record this commit, whose code is the runs' own, as theirs")
+    g.add_argument("--records", help=f"write the records here, not in {RECORDS.relative_to(ROOT)} (the trial's)")
     k = sub.add_parser("record", help="directories export wrote, as each area's baseline")
     k.add_argument("--from", dest="from_", nargs="+", required=True)
     k.add_argument("--commit", default="HEAD", help="the commit the runs ran")
+    k.add_argument("--records", help=f"write the records here, not in {RECORDS.relative_to(ROOT)} (the trial's)")
+    t = sub.add_parser("trial", help="the trial's gathered record, held to what its module is planted for")
+    t.add_argument("records", help="the folder gather or record wrote it in (--records)")
     sub.add_parser("stale", help="the modules changed since their latest record, and those none covers")
     rm = sub.add_parser("remake", help="survivors' changes from mutmut's mutants made afresh (in the container)")
     rm.add_argument("file", help='{"names": {change: path}, "sources": {path: text}}')
     rm.add_argument("out", help="where {change: diff lines} is written")
     args = p.parse_args(argv)
     commands = {"run": run, "summary": summary, "check": check, "plan": plan, "export": export,
-                "gather": gather, "record": record, "stale": stale, "remake": remake}  # fmt: skip
+                "gather": gather, "record": record, "stale": stale, "remake": remake, "trial": trial}  # fmt: skip
     return commands[args.what](args)
 
 

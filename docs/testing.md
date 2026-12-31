@@ -311,7 +311,7 @@ area at once on GitHub's runners, started by hand (Actions, `mutate`, Run workfl
   changes it left without an outcome (`run --resume`; mutmut keeps an outcome while its function's
   code is the same), so a job out of time goes on where it stopped. Its artifact holds every
   outcome, the earlier ones too.
-- A pull request that changes the workflow or these tools runs a trial on one small module.
+- A pull request that changes the workflow or these tools runs the trial, below, and no area's module.
 
 A run of every area is 20 jobs and takes about 4 hours. Most jobs take 3 to 30 minutes; the ones
 whose code the most tests reach take longest, `store-1` (`db.py` and the rest of the store, about
@@ -330,6 +330,56 @@ without its name, and `--same-as COMMIT` records a commit of this repository who
 run's own (checked file by file) in place of the run's: a run started from a branch made only to
 start it, with a `push` trigger in its copy of the workflow (GitHub starts a `workflow_dispatch`
 only from a workflow on the default branch).
+
+### The trial
+
+The trial proves the tools work from end to end, without a module of AppKata's: the plan makes
+its job, mutmut runs in tier 1's container on the release's Python, installed as a real run
+installs it, and the outcomes are counted, kept as an artifact and gathered. It runs on a pull
+request that changes the workflow, the tools (`scripts/mutate.py`, `scripts/mutate_plugin.py`,
+`scripts/test-mutate.sh`), the container (`scripts/lib-tier1.sh`), mutmut's pin
+(`packaging/versions.env`) or the trial's own files.
+
+What it mutates is a module made for it, [`tests/mutate_trial/faux.py`](../tests/mutate_trial/faux.py),
+and its only tests are that module's own, [`tests/mutate_trial/trial.py`](../tests/mutate_trial/trial.py),
+so mutmut's first pass takes seconds, where all of tier 1's tests take over 20 minutes in its one
+process, and the whole run about half a minute, half of it the wait for `looping`'s changes to
+time out. Each function of the module is planted for one outcome, and
+[`tests/mutate_trial/planted.json`](../tests/mutate_trial/planted.json) holds how many of its
+changes end in it:
+
+| Function | Outcome | How |
+| --- | --- | --- |
+| `caught` | killed | its test holds the value |
+| `missed` | survived | its test runs it and checks nothing a change moves |
+| `unreached` | no tests | no test calls it |
+| `looping` | timeout | each change loops until mutmut's limit ends it, about 15 seconds |
+| `unstartable` | not run | its one test has an id that holds its process, which pytest can't find again in the process of a change's run, so no run starts (mutmut's exit 255) |
+
+The trial fails unless every function's outcomes are exactly those, in two places:
+
+- **In the job**: `run`, given the trial's module, checks the counts itself and prints them,
+  planted and got. The planted changes that are not run are enough to end a run failed, so the
+  run must also have stopped on them and named `unstartable`.
+- **In the gathered record**: the workflow's `trial` job gathers the job's artifact as a
+  hand-started run's is gathered (`gather`), into a folder of its own (`--records`), and
+  `scripts/mutate.py trial DIR` holds the record's counts and its survivors, each with its line and
+  change, to the same file.
+
+The counts are of the changes mutmut makes, so they move only with the module or with mutmut's
+pin: a trial that fails after a pin moved says which function's changes did, and `planted.json`
+follows once the new changes are read.
+
+The trial's module is in no area: `plan` leaves it out unless asked (`--trial`, the one job
+`trial-1`), a run of it takes no other module, and its record is never written among the areas'
+in `docs/hardening/mutation/`. Its test is not one of tier 1's: pytest collects it only when it is
+named, since its one id isn't the same in every process. `tests/test_mutate.py` runs the test on
+the module as written, and holds the planted table to the module. By hand:
+
+    sh scripts/test-mutate.sh run tests/mutate_trial/faux.py --workers 4
+    sh scripts/test-mutate.sh export /work/export --name trial-1 --area trial --modules tests/mutate_trial/faux.py
+    python3 scripts/mutate.py record --from build/mutate/export --records build/mutate/trial-record
+    python3 scripts/mutate.py trial build/mutate/trial-record
 
 ### Reading a baseline
 

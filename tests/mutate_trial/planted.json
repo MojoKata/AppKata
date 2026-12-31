@@ -1,0 +1,10 @@
+{
+  "about": "What tests/mutate_trial/faux.py is planted for: each function's outcomes in a mutation trial, and how many of its changes end in each (docs/testing.md, \"The trial\"). scripts/mutate.py fails a trial on any other count.",
+  "functions": {
+    "caught": {"killed": 3},
+    "missed": {"survived": 3},
+    "unreached": {"no tests": 2},
+    "looping": {"timeout": 3},
+    "unstartable": {"not run": 21}
+  }
+}

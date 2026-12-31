@@ -6,7 +6,14 @@
 # writes each area's baseline to docs/hardening/mutation/ (baseline-<area>.json, survivors/<area>.json). `jobs` runs only the named
 # jobs again (after a fix to the tools); `resume` goes on from an earlier run's outcomes, running
 # only the changes its jobs left unrun (a job out of time); gather takes a later run's outcome for a
-# change over the earlier one's. A pull request that changes this file or the tools runs a trial on one small module.
+# change over the earlier one's.
+#
+# A pull request that changes this file, the tools, what they run in or the trial itself runs the
+# trial (docs/testing.md, "The trial"): the same jobs over a module made to be mutated
+# (tests/mutate_trial/), with its own test as the only tests, never a module of AppKata's. The
+# plan has the trial's one job; that job's run fails unless every outcome is what the module is
+# planted for; and the `trial` job gathers the job's artifact as a hand-started run's is gathered,
+# and holds the record to the same counts.
 # Each action is pinned by its commit SHA (tests/test_pinned_inputs.py).
 name: mutate
 
@@ -34,6 +41,9 @@ on:
       - scripts/mutate.py
       - scripts/mutate_plugin.py
       - scripts/test-mutate.sh
+      - scripts/lib-tier1.sh          # the container a run is in
+      - packaging/versions.env        # mutmut's pin, which makes the changes the trial counts
+      - tests/mutate_trial/**
 
 permissions:
   contents: read
@@ -62,7 +72,7 @@ jobs:
           AREAS: ${{ inputs.areas || '*' }}
           SIZE: ${{ inputs.size || '1000' }}
           JOBS: ${{ inputs.jobs && format('--jobs {0}', inputs.jobs) || '' }}
-          TRIAL: ${{ github.event_name == 'pull_request' && '--modules src/appkata_core/versions.py' || '' }}
+          TRIAL: ${{ github.event_name == 'pull_request' && '--trial' || '' }}
         run: |
           set -f  # the areas are globs for plan, not for the shell
           # shellcheck disable=SC2086 # the areas, jobs and trial are words
@@ -137,3 +147,29 @@ jobs:
           path: build/mutate/export/
           if-no-files-found: error
           retention-days: 90
+
+  # The trial's last part: its job's artifact gathered as a hand-started run's is (`gather`:
+  # downloaded from this run, recorded of this run's commit), into a folder of its own, never the
+  # areas', and the record held to what the trial's module is planted for.
+  trial:
+    name: the trial's record
+    needs: mutate
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read     # this run's artifact
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          # the commit `gather` records the run as, its head, which the checkout of the merge lacks
+          ref: ${{ github.event.pull_request.head.sha }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 scripts/mutate.py gather "$RUN" --repo "$REPO" --records build/mutate/trial-record
+          python3 scripts/mutate.py trial build/mutate/trial-record
