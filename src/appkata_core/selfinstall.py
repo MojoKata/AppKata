@@ -152,13 +152,20 @@ def write_desktop_entry(exec_path: str) -> str:
     """appkata.desktop: its name matches the window's desktop file name (app.setDesktopFileName).
     Written whole beside it and renamed over it (install._write_whole), as an app's entry is, so a
     write that fails (a full disk, a quota) leaves the entry as it was. #689's review, P7-B3: it
-    was emptied before it was written, so such a write left AppKata in no app menu."""
+    was emptied before it was written, so such a write left AppKata in no app menu.
+
+    It names no `MimeType=`: it is the menu's entry, and no handler of `appkata://` links. With the
+    handler registered it said `MimeType=x-scheme-handler/appkata;` too, beside an `Exec=` that ends in
+    `%U` with no `--` before it, so a desktop that chose this entry for a link handed AppKata the link as
+    any argument, and one that begins with `-` was read as an option: the rule that a link comes only
+    after `--` (app.arguments; CR1, #376) held for one of the two entries. The handler is the entry
+    desktop.register_scheme writes, which has the `--`; this one can't have it, since the menu starts
+    AppKata from it with no link (CR1, #1086)."""
     exec_value = _exec_value(exec_path)
     p = desktop_entry_path()
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    mime = "MimeType=x-scheme-handler/appkata;\n" if desktop.scheme_registered() else ""
     _write_whole(p, ("[Desktop Entry]\nType=Application\nName=AppKata\nComment=A FOSS app store built on git\n"
-                     f"Exec={exec_value}\nIcon=appkata\nCategories=System;PackageManager;\n{mime}"
+                     f"Exec={exec_value}\nIcon=appkata\nCategories=System;PackageManager;\n"
                      "StartupWMClass=appkata\nTerminal=false\n").encode("utf-8"), 0o755)
     if shutil.which("update-desktop-database"):
         subprocess.run(["update-desktop-database", os.path.dirname(p)], capture_output=True)
