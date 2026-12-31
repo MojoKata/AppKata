@@ -2,6 +2,7 @@
 # A skip not listed here fails the run, and so does a listed test that ran (tests/conftest.py).
 tests/test_app_log_level.py::*  # could not import 'PySide6': No module named 'PySide6'
 tests/test_appkind.py::test_a_real_system_program_is_read  # no /usr/bin/true
+tests/test_audit_log_explore.py::test_a_write_of_a_desktop_entry_that_fails_part_way_leaves_the_entry_that_was_there  # Linux desktop files; Windows: tests/test_windows.py
 tests/test_audit_log_explore.py::test_autostart_and_links  # Linux desktop files; Windows: tests/test_windows.py
 tests/test_audit_log_explore.py::test_the_data_and_log_folders_and_the_database_are_the_users_alone  # POSIX file modes; on Windows %LOCALAPPDATA% is the user's own
 tests/test_backend.py::*  # could not import 'PySide6': No module named 'PySide6'
