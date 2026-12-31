@@ -141,7 +141,7 @@ class TwoFileHandler(logging.Handler):
         # AppKata run with administrator rights left `Logs` to Administrators alone), can't be made, or isn't the
         # user's to narrow. Making it raised from here, through setup() and out of main(): AppKata didn't start,
         # with "Unhandled exception in script" (CR1, #886). The start goes on, each line is lost as any line the
-        # file refuses is, and `unwritable` says why, for the start to tell (`unwritable()`).
+        # file refuses is, and `unwritable` says why (`unwritable()`).
         self.unwritable = ""
         try:
             private_dir(folder)                # the log names the user's Sources, paths and commands (CR1 #434)
@@ -340,14 +340,14 @@ def setup() -> TwoFileHandler:
     root = logging.getLogger()
     root.addHandler(_handler)
     root.setLevel(LEVELS[INFO])
-    if _handler.unwritable and sys.stderr is not None:      # (a windowed start has none: its window says it, app.main)
+    if _handler.unwritable and sys.stderr is not None:      # (R14.4: "the error goes to stderr, where the start has one")
         print(f"App log not written: {_handler.unwritable}", file=sys.stderr)
     return _handler
 
 
 def unwritable() -> str:
-    """Why this process's App log can't be written, as its setup found it, or "": the start says it, once, where
-    the user sees it (R14.4), since the log can't."""
+    """Why this process's App log can't be written, as its setup found it, or "": for whoever tells the user,
+    since the log can't."""
     return _handler.unwritable if _handler else ""
 
 

@@ -2342,7 +2342,7 @@ def test_a_transaction_that_cant_begin_or_cant_commit_gives_the_databases_lock_b
 # log that can't be written made the fault after the handler was made, and #1005 and #1018, which reworked the
 # writing, left the making as it was (on Linux a folder that isn't the user's to narrow still raised there, and on
 # every system one that can't be made). The class is a start that depends on something it only reports with. So the
-# handler is made whatever the folder is, says why it can't write, and the start says that once.
+# handler is made whatever the folder is, and says why it can't write, once, on stderr (R14.4).
 @pytest.mark.parametrize("fault", ["the folder can't be made", "the folder isn't the user's to narrow", "the file can't be opened"])
 def test_a_start_whose_log_cant_be_written_starts_all_the_same_and_says_why_once(fault, tmp_path, monkeypatch, capsys):
     import logging
@@ -2377,9 +2377,3 @@ def test_a_start_whose_log_cant_be_written_starts_all_the_same_and_says_why_once
     fine = applog.TwoFileHandler(str(tmp_path / "fine"))
     assert fine.unwritable == "" and os.path.isfile(tmp_path / "fine" / applog.CURRENT)
     fine.close()
-    # the start says it where the user sees it, once its window is there (app.main), in the words R14.4 gives
-    import reqdocs
-    root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    with open(os.path.join(root_dir, "src", "appkata", "app.py"), encoding="utf-8") as f:
-        assert 'backend._toast.emit("error", f"App log not written: {applog.unwritable()}")' in f.read().split("\ndef main(")[1]
-    assert '"App log not written: Permission denied (…\\AppKata\\Logs)"' in " ".join(reqdocs.item("R14.4").split())

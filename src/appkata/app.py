@@ -833,8 +833,6 @@ def main(argv: list[str] | None = None) -> int:
         QTimer.singleShot(400, lambda: QMetaObject.invokeMethod(win, "openDeepLink", Q_ARG("QVariant", url)))
     if link:
         open_link(link)
-    if not a.tour and applog.unwritable():       # the one thing the App log can't say itself (R14.4; CR1, #886)
-        QTimer.singleShot(1500, lambda: backend._toast.emit("error", f"App log not written: {applog.unwritable()}"))
     if server is not None:
         server.received.connect(lambda msg: from_other(msg, backend, show_window, open_link))     # a second start (R1.9)
     return app.exec()
