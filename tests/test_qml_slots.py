@@ -253,7 +253,6 @@ def test_update_url_gives_a_moved_source_its_new_address_with_its_settings_pins_
     assert kept_by(be, MOVED) == after and threads == []
 
 
-@pytest.mark.skipif(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, reason="a folder's mode stops no write here")
 def test_update_url_goes_through_where_a_private_homes_owner_cant_be_rewritten(ui, be, threads, monkeypatch, caplog):
     """PR #1096's review, P1-15: the owners' files are rewritten after the Source has moved, and one that couldn't be
     written raised out of the slot: the Source was at its new address with no Audit entry, no reload and no Sync.
@@ -261,6 +260,8 @@ def test_update_url_goes_through_where_a_private_homes_owner_cant_be_rewritten(u
     that can still fail: the slot's every step after the move is held here with that step failing."""
     import logging
     from appkata_core import sandbox, sync
+    if getattr(os, "geteuid", lambda: 0)() == 0:
+        pytest.skip("a folder's mode stops no write by this account")
     moved_source(be)
     sandbox.record_home_owner("demo", URL)
     sandbox.record_home_owner("demo-two", URL)
