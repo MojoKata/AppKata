@@ -988,6 +988,22 @@ def test_a_start_at_login_entry_is_stale_when_the_program_it_starts_is_gone(comm
     assert "The start-at-login entry (R15.14) it removes is that account's too" in " ".join(reqdocs.item("R15.10").split())
 
 
+# CR1, #1001: scripts/test-windows-vm.sh wrote build/src-tests.zip before any step had made build/, unless the VM's
+# Python had to be fetched, which made it on its way: --tests failed in a fresh checkout. How it slipped past: every
+# checkout it had run in had a build/ from a build. The class is a step that relies on an earlier step's side
+# effect, so the folder is made once, before the first line that names it, and that order is held here.
+def test_the_windows_vm_script_makes_its_build_folder_before_any_step_writes_in_it():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "scripts", "test-windows-vm.sh"), encoding="utf-8") as f:
+        lines = f.read().split("\n")
+    made = lines.index('mkdir -p "$HERE/build"')
+    code = [(n, line) for n, line in enumerate(lines) if not line.lstrip().startswith("#")]
+    import re
+    uses = [n for n, line in code if re.search(r'\$HERE/build/| build/|"\$[TWC][/".]', line)]      # (T, W and C are folders and files in it)
+    assert uses and made < min(uses), lines[min(uses)]
+    assert not any(line.strip().startswith(("exit", "exec")) for n, line in code if made < n < min(uses))       # and nothing skips it
+
+
 @on_windows
 def test_registering_with_windows():
     import winreg

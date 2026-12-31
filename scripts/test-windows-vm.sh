@@ -20,6 +20,10 @@ if [ -z "${COWORKER_VM_LOCKED:-}" ]; then
     exec "$HERE/coworker/bin/vms" run "$WINDOWS_VM" "$HERE" $KEEP -- sh "$0" "$@"
 fi
 R="$VM_SSH_USER@$VM_SSH_HOST"
+# Every step below writes in build/ (the tests' sources, the Python, a limited run's script, pytest's output), and
+# only some made it: in a checkout with none, --tests failed at build/src-tests.zip whenever the VM's Python was
+# current, which is the one step that made the folder on its way (CR1, #1001).
+mkdir -p "$HERE/build"
 SHOTS=0; ONLY=""; TESTS=0; E2E=0
 while [ $# -gt 0 ]; do
     case "$1" in
