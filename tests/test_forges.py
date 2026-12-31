@@ -4596,9 +4596,12 @@ def test_a_manifests_name_icon_and_hero_come_before_the_metainfos_and_the_heuris
 @pytest.mark.parametrize("text", [
     b'name = "Widget Studio', b"\xff\xfe\x00", b"<html>Sign in to continue</html>", _status(404), _status(500),
     urllib.error.URLError(OSError(111, "Connection refused")), b"x" * (2 << 20),
+    'name = "Caf\xe9 Widget"\nids = ["org.acme.widget"]'.encode("latin-1"), 'name = "Widget Studio"'.encode("utf-16"),
+    b"\xef\xbb\xbf\xef\xbb\xbf" + b'name = "Widget Studio"', b'name = "Widget Studio" # ' + b"x" * (64 << 10),
     'name = 5\nicon = "https://cdn.example/other.png"\nhero = "../../other/hero.png"',
     'icon = "data/no-such-file.png"\nhero = "/etc/passwd"',
-], ids=["cut-short", "not-text", "a-page", "404", "500", "refused", "too-long", "an-address-and-a-climb", "not-in-the-repository"])
+], ids=["cut-short", "not-text", "a-page", "404", "500", "refused", "too-long", "latin-1", "utf-16", "two-marks", "a-byte-too-long",
+        "an-address-and-a-climb", "not-in-the-repository"])
 def test_a_manifest_that_cannot_be_read_is_ignored_and_the_heuristics_kept(tmp_path, monkeypatch, text):
     w = with_manifest("forgejo", text)
     db, asked = sync_of(tmp_path, monkeypatch, w)
@@ -4663,6 +4666,22 @@ def test_a_sync_that_cannot_fetch_the_manifest_keeps_the_one_the_last_sync_read(
         db, _ = sync_of(tmp_path, monkeypatch, w, db=db)
         assert declared(db, w.source)["name"] == "Widget Studio"
     assert "A Sync that couldn't fetch it keeps what the last one read" in " ".join(reqdocs.item("R2.7.1").split())
+
+
+def test_a_manifest_is_read_as_utf_8_with_or_without_a_byte_order_mark(tmp_path, monkeypatch):
+    """PR #1096's review, P1-4: a file some Windows editors save, with the mark, was no manifest; a Latin-1 one was
+    kept with U+FFFD in the app's name (the "latin-1" case above). The length is the file's bytes, the mark with them."""
+    from appkata_core import manifest
+    text = 'name = "Caf\u00e9 Widget"\n'
+    w = with_manifest("forgejo", b"\xef\xbb\xbf" + text.encode())
+    db, _ = sync_of(tmp_path, monkeypatch, w)
+    assert rows(db)[w.source]["name"] == "Caf\u00e9 Widget" and declared(db, w.source) == {"name": "Caf\u00e9 Widget"}
+    assert manifest.read(text.encode()) == manifest.read(b"\xef\xbb\xbf" + text.encode()) == {"name": "Caf\u00e9 Widget"}
+    assert manifest.read(text.encode("latin-1")) == {} and manifest.read(text) == {} and manifest.read(None) == {}
+    fits = b'name = "W"  # '
+    fits += b"\xc3\xa9" * ((manifest.MAX_BYTES - len(fits)) // 2)
+    assert len(fits) == manifest.MAX_BYTES and manifest.read(fits) == {"name": "W"} and manifest.read(fits + b" ") == {}
+    assert "a file in another encoding is none, and a byte-order mark at its start is passed over" in " ".join(reqdocs.item("R2.7.1").split())
 
 
 def test_a_project_with_a_manifest_and_nothing_else_is_stored_as_it_declares(tmp_path, monkeypatch):

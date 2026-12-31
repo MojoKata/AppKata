@@ -208,7 +208,8 @@ longer lists it, or it answers "not found") or that is no manifest is one no lon
 couldn't list the repository's files likewise keeps all that the last one read from them: the
 manifest, the AppStream ID (R3.2.1), the icon, the hero image, the README, and the project's own
 name and summary. A file that
-isn't TOML, or is longer than 64 KB, is no manifest. A value of another type or form than the
+isn't TOML, or is longer than 64 KB, is no manifest: TOML is UTF-8, so a file in another
+encoding is none, and a byte-order mark at its start is passed over. A value of another type or form than the
 table gives is left out alone, and the rest of the file still counts: text with a line break or
 a control character in it, an image that is an address, that leaves the repository (`..`) or
 that the repository doesn't have, a platform that is none of these. An image is a path and never

@@ -175,7 +175,7 @@ def sync_app(db: DB, http: Http, url: str, root: str | None = None) -> None:
         declared: dict = {}
         if manifest.FILE in paths:
             try:
-                declared = manifest.parse(f.raw(manifest.FILE, info.default_branch).decode("utf-8", "replace"))
+                declared = manifest.read(f.raw(manifest.FILE, info.default_branch))
             except NotFound:
                 pass
             except SourceError:

@@ -70,6 +70,20 @@ def _platform(key: str) -> bool:
     return os_name in OS_NAMES and (cpu in ARCH_NAMES if dash else True)
 
 
+def read(data: bytes) -> dict:
+    """What a manifest's file declares (:func:`parse`), from its bytes as the forge gave them. TOML
+    is UTF-8: a file in another encoding isn't TOML, so it is no manifest, and one byte-order mark
+    at its start, which some Windows editors write, is not part of its text. The length is the
+    file's own. The bytes were decoded with "replace", so a Latin-1 file was kept with U+FFFD in
+    its name, and a file with the mark was no manifest with nothing said (PR #1096's review, P1-4)."""
+    if not isinstance(data, bytes) or len(data) > MAX_BYTES:
+        return {}
+    try:
+        return parse(data.decode("utf-8-sig"))
+    except UnicodeDecodeError:
+        return {}
+
+
 def parse(text: str) -> dict:
     """What a manifest declares, as AppKata keeps it: `name`, `icon`, `hero`, `ids`, `assets`
     ({"linux-x86_64": pattern, "linux": pattern}) and `install` ({"type", "silent"}), each only
