@@ -273,6 +273,24 @@ def test_a_portable_apps_program_is_the_one_nearest_the_apps_name_whatever_order
         install._find_exe(archive("empty", ["x/readme.txt", "x/unins000.exe"]), ["x"])
 
 
+# CR1, #981: tests/test_backend.py is skipped whole on Windows (the VM's tier 1 has no PySide6), so no rule of a
+# start, a hand-over, the window or a Quit runs in the Windows suite, and nothing said what proves them there.
+# Giving the VM's Python PySide6 is a unit of its own (the owner's away decision of Dec 30 on #1079's skip list;
+# #1058 has what fails with it). Until then docs/testing.md says what stands in, and is held to the list here.
+def test_testing_md_says_what_stands_in_on_windows_for_the_test_files_that_need_pyside6():
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "tests", "skips", "windows.txt"), encoding="utf-8") as f:
+        whole = [line.split("::*")[0] for line in f if "::*" in line and "No module named 'PySide6'" in line]
+    assert "tests/test_backend.py" in whole and len(whole) >= 3, whole
+    with open(os.path.join(here, "docs", "testing.md"), encoding="utf-8") as f:
+        said = " ".join(f.read().split())
+    assert ("The Windows tier's Python has no PySide6, so a test file that imports it at its top is skipped there whole, by its `::*` "
+            "line in `tests/skips/windows.txt`: `tests/test_backend.py` among them, which holds the rules of a start, a hand-over "
+            "(R1.9), the window and a Quit (R1.7). No test of the suite proves those rules on Windows.") in said
+    assert ('What stands in for them is the Windows VM run of each pull request that changes one: its description lists, under "For the '
+            'Windows VM", what is proven on the installed build') in said
+
+
 def test_a_reinstall_that_changes_no_entry_keeps_the_apps_recorded_entry(monkeypatch, tmp_path):
     """R15.8.1 (PR #1037's review, P1-1): the entry recorded with the install is the app's. A
     first install can take one whose name only holds the app's ("Foo Tool", a setup for the user

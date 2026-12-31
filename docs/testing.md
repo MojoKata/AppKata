@@ -43,6 +43,14 @@ A skip that comes and goes with the machine (a VM that can't resolve names, a to
 image) is a fault of the run, not an entry for the list: the DNS test waits a minute for the
 resolver before it skips.
 
+The Windows tier's Python has no PySide6, so a test file that imports it at its top is skipped
+there whole, by its `::*` line in `tests/skips/windows.txt`: `tests/test_backend.py` among them,
+which holds the rules of a start, a hand-over (R1.9), the window and a Quit (R1.7). No test of the
+suite proves those rules on Windows. What stands in for them is the Windows VM run of each pull
+request that changes one: its description lists, under "For the Windows VM", what is proven on
+the installed build (a start, a second start, a Quit, the setup's restart), and the run's results
+are recorded there. A change to such a rule isn't proven on Windows until that run is made.
+
 ### Where a run's temp content goes
 
 A test run keeps its temp content under its checkout, in `temp/tests`, which git ignores
