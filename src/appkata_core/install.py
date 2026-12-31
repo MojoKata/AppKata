@@ -1172,7 +1172,7 @@ WINDOWS_RESERVED_COMMANDS = frozenset({
 
 
 def command_link_refusal_windows(name: str, link: str, path: str | None = None, pathext: str | None = None,
-                                 isfile=os.path.isfile) -> str:
+                                 isfile=os.path.isfile, samefile=os.path.samefile) -> str:
     """Why AppKata makes no command link `<name>.cmd` at `link` on Windows (R15.6, R4.3.1.3), or "" when it
     may, in :func:`command_link_refusal`'s words: the name is kept for the system's own commands
     (:data:`RESERVED_COMMANDS`, :data:`WINDOWS_RESERVED_COMMANDS`), or a file in a folder of the PATH, or in
@@ -1180,24 +1180,45 @@ def command_link_refusal_windows(name: str, link: str, path: str | None = None, 
     The file at `link` itself doesn't count. The owner's decision on #407 names no system, and its check was
     Linux's alone: Windows wrote `<app>.cmd` for any name. The command links folder is last on the user's
     PATH there, so such a link shadowed nothing, and it answered for a command that isn't installed (`git`,
-    `python3`) and for the reserved names (CR1, #687). `path` and `pathext` are the environment's, and
-    `isfile` the disk's, unless a test gives its own."""
+    `python3`) and for the reserved names (CR1, #687).
+
+    The PATH and PATHEXT are the ones Windows gives a program it starts for the user from now on, which
+    is where R15.6 says the command is found (windows.new_process_variable), and not this AppKata's own:
+    a start from a terminal whose PATH held more removed a working link, and the next start from the Start
+    menu wrote it again (PR #1085's review, P1-16).
+
+    The link's own file is told by what it is, not by how its path is spelled: a folder of the PATH that
+    names the command links folder another way (a junction or a `subst` drive to it, a short name) finds
+    the app's own `<name>.cmd`, which is the same file as the one at `link`, as Linux's check takes its
+    own link by where the folders lead. Compared as text alone, each start removed the link and the next
+    wrote it again (P1-3). A link that isn't written yet is the same file as nothing.
+
+    `path` and `pathext` are Windows' own, and `isfile` and `samefile` the disk's, unless a test gives its
+    own."""
     import ntpath
     if name.lower() in RESERVED_COMMANDS or name.lower() in WINDOWS_RESERVED_COMMANDS:
         return f"{name} is a name kept for the system's own command"
-    folders = (os.environ.get("PATH", "") if path is None else path).split(";")
+    from . import windows
+    folders = (windows.new_process_variable("Path") if path is None else path).split(";")
     if path is None:
-        from . import windows
         folders.append(windows.system_folder())
-    endings = [e for e in ((os.environ.get("PATHEXT") if pathext is None else pathext) or ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    endings = [e for e in ((windows.new_process_variable("PATHEXT") if pathext is None else pathext) or ".COM;.EXE;.BAT;.CMD").split(";") if e]
     at = ntpath.normcase(ntpath.normpath(link))
+
+    def the_link(found: str) -> bool:
+        if ntpath.normcase(ntpath.normpath(found)) == at:
+            return True
+        try:
+            return bool(samefile(found, link))
+        except OSError:             # nothing is at `link`, or one of the two can't be asked: not shown to be the link
+            return False
     for folder in folders:
         folder = folder.strip().strip('"')
         if not folder:
             continue
         for ending in endings:
             found = os.path.join(folder, name + ending)
-            if ntpath.normcase(ntpath.normpath(found)) != at and isfile(found):
+            if isfile(found) and not the_link(found):
                 return f"{name} is already a command on this computer ({found})"
     return ""
 

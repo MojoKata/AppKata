@@ -649,6 +649,14 @@ def test_an_app_whose_path_no_command_link_can_be_written_for_is_installed_witho
 # Linux's activation alone, so Windows wrote `<app>.cmd` for any name. How it slipped past: the rule was a step of
 # one system's road and not a question each road asks. So Windows' road asks it too, in its own terms (PATHEXT's
 # endings, the Command Prompt's built-in commands), at an install and at AppKata's start, and says the same words.
+#
+# PR #1085's review, P1-16 and P1-3. That check read the PATH of the running AppKata, which is whatever started it
+# said, and told the link's own file from a command by the spelling of its path. A start from a terminal with more
+# on its PATH, or a PATH that names the links folder another way, removed a working link, and the next start wrote
+# it again. How they slipped past: the test gave the check one PATH, the process's own, and named the links folder
+# one way. The class is "this computer" asked of this process. So the PATH is the one Windows keeps for the user
+# and the computer, the link is the same file however it is reached, and the test's process has a PATH of its own
+# that must not count.
 def test_on_windows_no_command_link_is_made_for_a_name_that_is_a_command_or_a_reserved_one(windows_road, env, server, tmp_path, monkeypatch):
     import reqdocs
     from appkata_core import install
@@ -657,20 +665,47 @@ def test_on_windows_no_command_link_is_made_for_a_name_that_is_a_command_or_a_re
     path = 'C:\\Empty;"C:\\Git\\cmd";;C:\\Tools; C:\\Links'
 
     def ask(name):
-        return install.command_link_refusal_windows(name, j("c:\\links", name + ".cmd"), path, ".COM;.EXE;.BAT;.CMD", lambda p: p in there)
+        return install.command_link_refusal_windows(name, j("c:\\links", name + ".cmd"), path, ".COM;.EXE;.BAT;.CMD", lambda p: p in there,
+                                                    lambda a, b: False)
     for name in ("git", "python3", "Python3", "ssh", "cmd", "CMD", "dir", "Start", "powershell", "winget", "nul", "COM1", "lpt9"):
         assert ask(name) == f"{name} is a name kept for the system's own command", name
     assert ask("hub") == f"hub is already a command on this computer ({j(git_cmd, 'hub.EXE')})"
     assert ask("tool") == f"tool is already a command on this computer ({j(tools_, 'tool.BAT')})"
     assert ask("mine") == ""                                    # the link's own file is no other command
     assert ask("notes") == "" and ask("free") == ""             # an ending PATHEXT doesn't have starts nothing
+    # P1-3: the link's own file reached by another spelling of its folder (a short name, a junction, a `subst` drive) is still
+    # the link, by what the disk says of the two; a file that only has its name, in a folder that is another, is a command
+    short, drive, link_at = j("C:\\LINKS~1", "mine.CMD"), j("L:\\", "mine.CMD"), j("c:\\links", "mine.cmd")
+    asked = []
+
+    def same(a, b):
+        asked.append((a, b))
+        if a == j("C:\\Gone", "mine.CMD"):
+            raise FileNotFoundError(a)
+        return a in (short, drive)
+
+    def by(path, more=()):
+        return install.command_link_refusal_windows("mine", link_at, path, ".COM;.EXE;.BAT;.CMD", lambda p: p in {*there, short, drive, *more}, same)
+    assert by("C:\\LINKS~1;L:\\;C:\\Links") == "" and asked == [(short, link_at), (drive, link_at)]      # (its own spelling asks nothing)
+    other = j("C:\\Tools", "mine.CMD")
+    assert by("C:\\LINKS~1;C:\\Tools", [other]) == f"mine is already a command on this computer ({other})"
+    gone = j("C:\\Gone", "mine.CMD")                              # one the disk can't compare is not shown to be the link
+    assert by("C:\\Gone", [gone]) == f"mine is already a command on this computer ({gone})"
     # the road: an app whose name a program on the PATH answers to is installed without the link, and says why
     root, base = server
     tools = tmp_path / "tools"
     tools.mkdir()
     (tools / "tool.EXE").write_text("")
-    monkeypatch.setenv("PATH", str(tools))
-    monkeypatch.setenv("PATHEXT", ".COM;.EXE")
+    # P1-16: the PATH is the one Windows keeps for the computer and the user. This AppKata's own, as a terminal with a
+    # tool's shell gives it, has a `tool.EXE` of its own from here on, and an ending Windows' PATHEXT doesn't have
+    theirs = tmp_path / "a terminal's own"
+    theirs.mkdir()
+    (theirs / "tool.EXE").write_text("")
+    (tools / "tool.PY").write_text("")
+    monkeypatch.setenv("PATH", str(theirs))
+    monkeypatch.setenv("PATHEXT", ".PY;.EXE")
+    kept = {"path": ";".join([str(tools), str(tmp_path / "bin again")]), "pathext": ".COM;.EXE;.CMD"}
+    monkeypatch.setattr(w, "new_process_variable", lambda name: kept[name.lower()])
     a = Asset(_plain_zip(root, "1.0"), f"{base}/tool-1.0-win-x64.zip")
     p = install.Portable(folder=str(tmp_path / "apps"), app_menu=True, stable_name=True, command_dir=str(tmp_path / "bin"))
     app = {**APP, "name": "Tool", "installVersion": "1.0"}
@@ -689,6 +724,14 @@ def test_on_windows_no_command_link_is_made_for_a_name_that_is_a_command_or_a_re
     assert install.refresh_command_link(env, app, p)
     assert record()["shims"] == [link] and "commandRefused" not in record() and w.is_shim(link)
     assert not install.refresh_command_link(env, app, p)
+    # P1-3: the links folder is on that PATH under another name too (a junction to it): the link it finds there is the
+    # app's own, and no start removes it
+    if os.name == "nt":
+        w.make_junction(str(tmp_path / "bin"), str(tmp_path / "bin again"))
+    else:
+        os.symlink(tmp_path / "bin", tmp_path / "bin again")
+    assert os.path.isfile(tmp_path / "bin again" / "tool.cmd") and install.command_link_refusal_windows("tool", link) == ""
+    assert not install.refresh_command_link(env, app, p) and record()["shims"] == [link] and w.is_shim(link)
     (tools / "tool.COM").write_text("")                         # ...and a command of that name installed since takes it away again
     assert install.refresh_command_link(env, app, p)
     assert record()["shims"] == [] and not os.path.exists(link)
@@ -702,7 +745,17 @@ def test_on_windows_no_command_link_is_made_for_a_name_that_is_a_command_or_a_re
     rule = " ".join(reqdocs.item("R15.6").split())
     assert ("As on Linux (R4.3.1.3), no command link is made for a name that is already a command on this computer (a file with one "
             "of `PATHEXT`'s endings, such as `git.exe`, in a folder of the PATH or in Windows' system folder), or that is kept for "
-            "the system's own commands whether or not they are installed") in rule
+            "the system's own commands whether or not they are installed") in rule.replace(
+                "; the PATH is the computer's and the user's as Windows keeps them, which a terminal opened afterward gets, and not the one "
+                "AppKata itself was started with; the link's own file is no such command, by whatever path a folder of the PATH reaches it", "")
+    assert "and not the one AppKata itself was started with" in rule and "by whatever path a folder of the PATH reaches it" in rule
+    if os.name == "nt":                                          # Windows' own: the computer's PATH has its system folder, whatever this
+        monkeypatch.setenv("PATH", str(tmp_path))                # process was started with, and PATHEXT its endings
+        monkeypatch.setenv("PATHEXT", ".PY")
+        folders = [os.path.normcase(os.path.normpath(f)) for f in NEW_PROCESS_VARIABLE("Path").split(";") if f]
+        assert os.path.normcase(os.path.normpath(SYSTEM_FOLDER())) in folders and os.path.normcase(str(tmp_path)) not in folders
+        assert not any("%" in f for f in folders) and ".EXE" in NEW_PROCESS_VARIABLE("PATHEXT").upper().split(";")
+        assert NEW_PROCESS_VARIABLE("AppKata no such variable") == ""
     assert install.WINDOWS_RESERVED_COMMANDS.isdisjoint(n for n in install.WINDOWS_RESERVED_COMMANDS if n != n.lower())
 
 
@@ -1621,6 +1674,7 @@ def _elevated_values(args: str) -> dict:
 
 SYSTEM_FOLDER, SHELL_EXECUTE, POWERSHELL, HANDLE_OF = w.system_folder, w.shell_execute, w.powershell, getattr(w, "handle_of", None)
 ASKER_SID = w.asker_sid
+NEW_PROCESS_VARIABLE = w.new_process_variable
 
 
 @pytest.fixture(autouse=True)

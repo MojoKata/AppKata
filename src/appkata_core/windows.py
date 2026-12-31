@@ -1508,6 +1508,44 @@ def _user_path(update) -> bool:
     return True
 
 
+ENVIRONMENT = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"       # the computer's variables (HKLM)
+
+
+def new_process_variable(name: str) -> str:
+    """The environment variable `name` as Windows gives it to a program it starts for the user from
+    now on (a terminal opened from the Start menu), read from where Windows keeps it: the computer's
+    (HKLM, ENVIRONMENT) and the user's (`HKCU\\Environment`). `Path` is the computer's followed by
+    the user's, as Windows joins the two; any other is the user's where the user has one, and the
+    computer's otherwise. Names between `%` are filled in, as Windows does.
+
+    The running AppKata's own environment is another thing: it is what whatever started this
+    AppKata said. "A command on this computer" was read from it, so a start from a terminal whose
+    PATH held more (a virtual environment, a tool's shell) removed a working command link, and the
+    next start from the Start menu wrote it again (PR #1085's review, P1-16). Where the registry
+    can't be read, and off Windows, the process's own value is the answer, with a line in the log."""
+    if not IS_WINDOWS:
+        return os.environ.get(name, "")
+    import winreg
+
+    def stored(hive, key: str) -> str:
+        try:
+            with winreg.OpenKey(hive, key, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
+                value, kind = winreg.QueryValueEx(k, name)
+        except FileNotFoundError:
+            return ""
+        if not isinstance(value, str):
+            return ""
+        return winreg.ExpandEnvironmentStrings(value) if kind == winreg.REG_EXPAND_SZ else value
+    try:
+        computers, users = stored(winreg.HKEY_LOCAL_MACHINE, ENVIRONMENT), stored(winreg.HKEY_CURRENT_USER, "Environment")
+    except OSError as e:
+        log.warning("couldn't read %s as Windows keeps it, so this AppKata's own is used: %s", name, e)
+        return os.environ.get(name, "")
+    if name.lower() == "path":
+        return ";".join(part for part in (computers, users) if part)
+    return users or computers
+
+
 def add_to_user_path(folder: str) -> bool:
     """Put the folder at the end of the user's PATH; False when it was there already."""
     return _user_path(lambda cur: path_with(cur, folder))
